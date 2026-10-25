@@ -1,9 +1,10 @@
 \set ON_ERROR_STOP on
 
--- Core schema checks for migrations 0001_extensions.sql through
--- 0003_channels_sources.sql.
+-- Schema checks for migrations 0001_extensions.sql through
+-- 0004_reference.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
--- column, geography type, named constraint, or unique index is missing.
+-- column, geography/geometry type, named constraint, or unique index is
+-- missing.
 
 DO $$
 DECLARE
@@ -215,6 +216,153 @@ BEGIN
           AND pg_get_indexdef(i.indexrelid) ILIKE '%coalesce(source_record_id%'
     ) THEN
         RAISE EXCEPTION 'missing unique index station_sources_identity_uq on station_sources (source_type, coalesce(source_record_id, ''''), row_hash)';
+    END IF;
+END
+$$;
+
+-- Reference and PKP tables (Task 5).
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'network_sites', 'registry_entries', 'reference_channels',
+        'reference_sectors', 'pkp_lines', 'pkp_gsm_r_segments'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_sites:business_key,source_type,network_type,band_min_hz,band_max_hz,center_hz,site_ref,location,status,row_hash',
+        'registry_entries:business_key,registry_type,permit_number,name,callsign,mmsi,atis,aircraft_type,frequency_min_hz,frequency_max_hz,status,row_hash',
+        'reference_channels:channel_group,channel_name,freq_hz,bandwidth_hz,mode,geometry,line_ids,confidence',
+        'reference_sectors:sector_type,name,airport_icao,freq_hz,geometry,airac,confidence',
+        'pkp_lines:line_number,name,start_point,start_km,end_point,end_km',
+        'pkp_gsm_r_segments:line_number,region,gsm_r_baseline,start_km,end_km'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geometry_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'reference_channels'
+          AND f_geometry_column = 'geometry'
+          AND srid = 4326
+          AND upper(type) = 'MULTILINESTRING'
+    ) THEN
+        RAISE EXCEPTION 'missing geometry(MultiLineString,4326) column public.reference_channels.geometry';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geometry_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'reference_sectors'
+          AND f_geometry_column = 'geometry'
+          AND srid = 4326
+          AND upper(type) = 'MULTIPOLYGON'
+    ) THEN
+        RAISE EXCEPTION 'missing geometry(MultiPolygon,4326) column public.reference_sectors.geometry';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'network_sites:network_sites_band_chk',
+        'registry_entries:registry_entries_type_chk',
+        'reference_channels:reference_channels_group_chk',
+        'reference_sectors:reference_sectors_type_chk',
+        'pkp_lines:pkp_lines_line_number_uq',
+        'pkp_gsm_r_segments:pkp_gsm_r_segments_identity_uq'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'pkp_lines_line_number_uq'
+          AND conrelid = to_regclass('public.pkp_lines')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint pkp_lines_line_number_uq is not a unique constraint';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'pkp_gsm_r_segments_identity_uq'
+          AND conrelid = to_regclass('public.pkp_gsm_r_segments')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint pkp_gsm_r_segments_identity_uq is not a unique constraint';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.pkp_gsm_r_segments')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.pkp_lines')
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (line_number) REFERENCES pkp_lines(line_number)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key pkp_gsm_r_segments.line_number -> pkp_lines.line_number';
     END IF;
 END
 $$;
