@@ -2,7 +2,8 @@
 
 Production runs on a single Coolify instance with manually triggered
 deployments. This guide covers the foundation stack: PostGIS, Redis, SeaweedFS,
-and the API. Frontend, workers, and the watchdog are added in later steps.
+the migration job, and the API. Frontend, workers, and the watchdog are added
+in later steps.
 
 ## Resources
 
@@ -11,6 +12,7 @@ and the API. Frontend, workers, and the watchdog are added in later steps.
 | PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.6` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
+| Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role. |
 | API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
 | Frontend | Git application (later) | TBD | Map UI with attribution. |
 | Workers | Git application (later) | TBD | Ingest and live workers. |
@@ -43,8 +45,8 @@ After the first start, confirm PostGIS is available:
 SELECT postgis_full_version();
 ```
 
-The pre-deployment migration creates the extensions, so an empty database is
-expected before the first deploy.
+The migration job (see [Migrations](#migrations)) creates the extensions, so
+an empty database is expected before the first deploy.
 
 ### Runtime role
 
@@ -73,9 +75,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO rf_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO rf_app;
 ```
 
-The API's `DATABASE_URL` then uses `rf_app`, while the pre-deployment command
-uses the owner role through `MIGRATION_DATABASE_URL`. `rf_app` has DML access
-only: no `CREATE`, no extension management, and no superuser rights.
+The API's `DATABASE_URL` then uses `rf_app`. The owner URL belongs only to the
+separate migration job (see [Migrations](#migrations)) and must never be added
+to the API resource's environment. `rf_app` has DML access only: no `CREATE`,
+no extension management, and no superuser rights.
 
 If you deliberately keep a single owner role for the foundation, the API runs
 with superuser database access. That is acceptable only for a private,
@@ -128,7 +131,6 @@ contains no Rust toolchain.
 | Key | Value |
 | --- | --- |
 | `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
-| `MIGRATION_DATABASE_URL` | `postgres://rf_owner:<password>@<postgis-service>:5432/rf_platform` (pre-deployment only) |
 | `REDIS_URL` | `redis://<redis-service>:6379` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
@@ -144,19 +146,44 @@ contains no Rust toolchain.
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
 
-### Pre-deployment command
+For database access, the API runtime environment contains only the limited
+`rf_app` `DATABASE_URL`. Never add the `rf_owner` URL or any migration
+credential here: Coolify exposes runtime environment variables to the running
+API container, so the API process could otherwise connect as the cluster
+superuser. The S3 and session secrets above are the API's own and grant no
+PostGIS ownership. Migrations use a separate job with its own environment (see
+[Migrations](#migrations)).
 
-Set the pre-deployment command to:
+### Migrations
+
+Coolify has no "pre-deployment only" environment scope: every variable set on
+the API resource is available to the running API container. Do not configure a
+pre-deployment command on the API resource and do not put the owner connection
+string in its environment.
+
+Run migrations in a separate Coolify application (the migration job), built
+from the same repository:
+
+- **Base directory:** `backend`
+- **Dockerfile:** `Dockerfile`
+- **Custom start command:** the command below
+- **Ports/domains:** none
+- **Restart policy:** no restart; the job exits after migrating
+- **Environment:** `DATABASE_URL` set to the `rf_owner` connection string, and
+  no API runtime variables
 
 ```bash
-sqlx migrate run --source /app/migrations --database-url "$MIGRATION_DATABASE_URL"
+sqlx migrate run --source /app/migrations
 ```
 
-This runs inside the built image as the owner role, where `/app/migrations`
-contains migrations `0001`–`0006`. It must succeed before the new container
-starts; if a migration fails, Coolify aborts the deployment and the previous
-container keeps serving. The API process itself starts with `DATABASE_URL`,
-which points at the limited `rf_app` role.
+The image already contains the pinned `sqlx` binary and `/app/migrations`
+(migrations `0001`–`0006`). Run the migration job manually and confirm it exits
+`0` before deploying the API. If a migration fails, fix it and re-run the job;
+the API is not replaced until you deploy it separately.
+
+The API resource then runs with only its `rf_app` `DATABASE_URL` and has no
+path to the owner credentials. Do not merge the two resources or copy the
+migration job's environment into the API.
 
 ### Deployment settings
 
@@ -194,14 +221,23 @@ Three different durability rules apply:
     container:
 
     ```bash
-    pg_dump --format=custom --no-owner --file=/tmp/rf.dump "$MIGRATION_DATABASE_URL"
+    pg_dump --format=custom --no-owner --file=/tmp/rf.dump "$BACKUP_DATABASE_URL"
     aws --endpoint-url "$S3_ENDPOINT" s3 cp /tmp/rf.dump "s3://rf-backups/postgis/$(date +%F).dump"
     ```
+
+    Give this job its own environment: `BACKUP_DATABASE_URL` for a read-only
+    backup role (or the owner role if no dedicated role exists), plus
+    `S3_ENDPOINT` and the S3 credentials. Coolify environment variables are
+    per resource, so the backup job must not reuse the API resource's
+    environment and must not expect the migration job's variables to be
+    present.
 
   - **Split job.** Run `pg_dump` inside the PostGIS container, writing the dump
     to a mounted backup volume, then upload that file from a separate job
     container that has `aws-cli`. `pg_dump` is already present in the PostGIS
-    image; only the upload needs the extra tooling.
+    image; only the upload needs the extra tooling. The upload job still needs
+    its own S3 credentials; the dump itself uses a connection string supplied
+    to the PostGIS-side task, not one inherited from the API.
 
   Do not run a `pg_dump` older than 18 against the PostgreSQL 18 server.
 
@@ -214,9 +250,9 @@ Three different durability rules apply:
   ```
 
   Use a separate bucket or prefix from `rf-raw` so raw snapshots and database
-  dumps have independent retention. The dump role needs read access to every
-  table and sequence; `MIGRATION_DATABASE_URL` works, but a dedicated
-  read-only backup role is better hardening.
+  dumps have independent retention. `BACKUP_DATABASE_URL` should point at a
+  role with read access to every table and sequence; a dedicated read-only
+  backup role is better hardening than the owner role.
 
 - **SeaweedFS — back up.** Snapshot or copy the data volume on the same
   schedule as PostGIS. Raw snapshots cannot always be re-downloaded from the
@@ -231,9 +267,8 @@ scheduled backups actually run by checking object timestamps.
 ## Upgrades and rollback
 
 1. Review the commit and any new migration locally.
-2. Press **Deploy** in Coolify (manual only).
-3. Watch the pre-deployment `sqlx migrate run` step and the `/health`
-   healthcheck.
+2. Run the migration job and confirm it exits `0`.
+3. Deploy the API in Coolify (manual only) and watch the `/health` healthcheck.
 4. If the API fails readiness, roll back to the previous image in Coolify.
 
 Migrations are forward-only. Take a PostGIS backup before deploying a commit
