@@ -6,4 +6,5 @@
 pub mod coords;
 pub mod enums;
 pub mod error;
+pub mod puwg92;
 pub mod text;
