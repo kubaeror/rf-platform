@@ -1,1 +1,8 @@
-//! Core domain models shared across the RF platform.
+//! Core domain models, parsers, keys, and dedup helpers for the RF platform.
+//!
+//! This crate is pure: it performs no I/O and has no database or network
+//! dependencies.
+
+pub mod enums;
+pub mod error;
+pub mod text;
