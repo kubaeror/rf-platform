@@ -1,10 +1,10 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0005_auth_community.sql.
+-- 0006_indexes_triggers.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
--- column, geography/geometry type, named constraint, or unique index is
--- missing.
+-- column, geography/geometry type, named constraint, index, trigger, or
+-- function is missing.
 
 DO $$
 DECLARE
@@ -169,7 +169,11 @@ DECLARE
         'station_channels_station_channel_uq',
         'station_channels_freq_tx_chk',
         'station_channels_freq_rx_chk',
-        'station_channels_valid_window_chk'
+        'station_channels_bandwidth_chk',
+        'station_channels_valid_window_chk',
+        'station_channels_modulation_source_chk',
+        'station_channels_role_chk',
+        'station_channels_polarization_chk'
     ];
 BEGIN
     FOREACH con IN ARRAY expected LOOP
@@ -204,6 +208,9 @@ BEGIN
 END
 $$;
 
+-- The identity index uses an expression, so compare each key definition
+-- rather than just the index name. PostgreSQL renders the varchar cast as
+-- ''::character varying; this project pins PostgreSQL 18.
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -213,9 +220,14 @@ BEGIN
         WHERE idx.relname = 'station_sources_identity_uq'
           AND i.indrelid = to_regclass('public.station_sources')
           AND i.indisunique
-          AND pg_get_indexdef(i.indexrelid) ILIKE '%coalesce(source_record_id%'
+          AND i.indnkeyatts = 3
+          AND i.indnatts = 3
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'source_type'
+          AND pg_get_indexdef(i.indexrelid, 2, true) =
+              $idxdef$COALESCE(source_record_id, ''::character varying)$idxdef$
+          AND pg_get_indexdef(i.indexrelid, 3, true) = 'row_hash'
     ) THEN
-        RAISE EXCEPTION 'missing unique index station_sources_identity_uq on station_sources (source_type, coalesce(source_record_id, ''''), row_hash)';
+        RAISE EXCEPTION 'station_sources_identity_uq must be a unique index on station_sources (source_type, coalesce(source_record_id, ''''), row_hash)';
     END IF;
 END
 $$;
@@ -241,7 +253,7 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'network_sites:business_key,source_type,network_type,band_min_hz,band_max_hz,center_hz,site_ref,location,status,row_hash',
+        'network_sites:business_key,source_type,network_type,operator_id,band_min_hz,band_max_hz,center_hz,site_ref,location,status,row_hash',
         'registry_entries:business_key,registry_type,permit_number,name,callsign,mmsi,atis,aircraft_type,frequency_min_hz,frequency_max_hz,status,row_hash',
         'reference_channels:channel_group,channel_name,freq_hz,bandwidth_hz,mode,geometry,line_ids,confidence',
         'reference_sectors:sector_type,name,airport_icao,freq_hz,geometry,airac,confidence',
@@ -306,12 +318,21 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
+        'network_sites:network_sites_business_key_uq',
         'network_sites:network_sites_band_chk',
+        'registry_entries:registry_entries_business_key_uq',
         'registry_entries:registry_entries_type_chk',
+        'registry_entries:registry_entries_freq_chk',
         'reference_channels:reference_channels_group_chk',
+        'reference_channels:reference_channels_identity_uq',
+        'reference_channels:reference_channels_confidence_chk',
+        'reference_channels:reference_channels_freq_chk',
         'reference_sectors:reference_sectors_type_chk',
+        'reference_sectors:reference_sectors_confidence_chk',
+        'reference_sectors:reference_sectors_freq_chk',
         'pkp_lines:pkp_lines_line_number_uq',
-        'pkp_gsm_r_segments:pkp_gsm_r_segments_identity_uq'
+        'pkp_gsm_r_segments:pkp_gsm_r_segments_identity_uq',
+        'pkp_gsm_r_segments:pkp_gsm_r_segments_km_chk'
     ];
     tbl text;
     con text;
@@ -348,6 +369,36 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'constraint pkp_gsm_r_segments_identity_uq is not a unique constraint';
     END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'network_sites_business_key_uq'
+          AND conrelid = to_regclass('public.network_sites')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint network_sites_business_key_uq is not a unique constraint';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'registry_entries_business_key_uq'
+          AND conrelid = to_regclass('public.registry_entries')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint registry_entries_business_key_uq is not a unique constraint';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'reference_channels_identity_uq'
+          AND conrelid = to_regclass('public.reference_channels')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint reference_channels_identity_uq is not a unique constraint';
+    END IF;
 END
 $$;
 
@@ -359,10 +410,11 @@ BEGIN
         WHERE conrelid = to_regclass('public.pkp_gsm_r_segments')
           AND contype = 'f'
           AND confrelid = to_regclass('public.pkp_lines')
+          AND confdeltype = 'c'
           AND pg_get_constraintdef(oid) ILIKE
               'FOREIGN KEY (line_number) REFERENCES pkp_lines(line_number)%'
     ) THEN
-        RAISE EXCEPTION 'missing foreign key pkp_gsm_r_segments.line_number -> pkp_lines.line_number';
+        RAISE EXCEPTION 'missing foreign key pkp_gsm_r_segments.line_number -> pkp_lines.line_number with ON DELETE CASCADE';
     END IF;
 END
 $$;
@@ -425,9 +477,13 @@ DECLARE
         'community_reports:community_reports_type_chk',
         'community_reports:community_reports_moderation_chk',
         'community_reports:community_reports_target_chk',
+        'community_reports:community_reports_freq_chk',
+        'community_reports:community_reports_votes_chk',
         'report_votes:report_votes_value_chk',
         'watchdogs:watchdogs_channel_type_chk',
-        'watchdogs:watchdogs_target_chk'
+        'watchdogs:watchdogs_target_chk',
+        'watchdogs:watchdogs_freq_chk',
+        'watchdogs:watchdogs_radius_chk'
     ];
     tbl text;
     con text;
@@ -479,6 +535,167 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'missing primary key report_votes_pkey on (report_id, user_id)';
     END IF;
+END
+$$;
+
+-- Indexes, updated_at function, and triggers (Task 7).
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'operators_normalized_name_trgm:operators:gin',
+        'admin_boundaries_geom_gist:admin_boundaries:gist',
+        'stations_location_gist:stations:gist',
+        'stations_point_b_gist:stations:gist',
+        'stations_name_trgm:stations:gin',
+        'stations_location_name_trgm:stations:gin',
+        'stations_status_idx:stations:btree',
+        'stations_source_type_idx:stations:btree',
+        'stations_station_kind_idx:stations:btree',
+        'stations_callsign_idx:stations:btree',
+        'stations_permit_number_idx:stations:btree',
+        'stations_last_seen_idx:stations:btree',
+        'stations_link_group_key_idx:stations:btree',
+        'station_channels_station_idx:station_channels:btree',
+        'station_channels_freq_tx_idx:station_channels:btree',
+        'station_channels_freq_rx_idx:station_channels:btree',
+        'station_channels_modulation_idx:station_channels:btree',
+        'station_channels_status_idx:station_channels:btree',
+        'station_sources_station_idx:station_sources:btree',
+        'station_sources_source_type_idx:station_sources:btree',
+        'station_history_station_date_idx:station_history:btree',
+        'station_history_snapshot_date_idx:station_history:btree',
+        'network_sites_location_gist:network_sites:gist',
+        'network_sites_teryt_idx:network_sites:btree',
+        'network_sites_network_type_idx:network_sites:btree',
+        'network_sites_site_ref_idx:network_sites:btree',
+        'registry_entries_type_idx:registry_entries:btree',
+        'registry_entries_callsign_idx:registry_entries:btree',
+        'registry_entries_mmsi_idx:registry_entries:btree',
+        'registry_entries_permit_idx:registry_entries:btree',
+        'reference_channels_geom_gist:reference_channels:gist',
+        'reference_channels_freq_idx:reference_channels:btree',
+        'reference_channels_group_idx:reference_channels:btree',
+        'reference_sectors_geom_gist:reference_sectors:gist',
+        'reference_sectors_type_idx:reference_sectors:btree',
+        'pkp_gsm_r_segments_line_idx:pkp_gsm_r_segments:btree',
+        'community_reports_location_gist:community_reports:gist',
+        'community_reports_station_idx:community_reports:btree',
+        'community_reports_user_idx:community_reports:btree',
+        'community_reports_moderation_idx:community_reports:btree',
+        'sessions_user_idx:sessions:btree',
+        'sessions_expires_idx:sessions:btree',
+        'watchdogs_center_gist:watchdogs:gist',
+        'watchdogs_active_idx:watchdogs:btree'
+    ];
+    idx text;
+    tbl text;
+    method text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using %', idx, tbl, method;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'operators_normalized_name_trgm:operators:normalized_name',
+        'stations_name_trgm:stations:station_name',
+        'stations_location_name_trgm:stations:location_name'
+    ];
+    idx text;
+    tbl text;
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        col := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_opclass oc ON oc.oid = i.indclass[0]
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND pg_get_indexdef(i.indexrelid, 1, true) = col
+              AND oc.opcname = 'gin_trgm_ops'
+        ) THEN
+            RAISE EXCEPTION 'index % on public.% is not a gin_trgm_ops index on %', idx, tbl, col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'operators:operators_set_updated_at',
+        'stations:stations_set_updated_at',
+        'station_channels:station_channels_set_updated_at',
+        'station_sources:station_sources_set_updated_at',
+        'network_sites:network_sites_set_updated_at',
+        'registry_entries:registry_entries_set_updated_at',
+        'reference_channels:reference_channels_set_updated_at',
+        'reference_sectors:reference_sectors_set_updated_at',
+        'pkp_lines:pkp_lines_set_updated_at',
+        'pkp_gsm_r_segments:pkp_gsm_r_segments_set_updated_at',
+        'users:users_set_updated_at',
+        'community_reports:community_reports_set_updated_at',
+        'watchdogs:watchdogs_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.proname = 'set_updated_at'
+          AND p.prorettype = 'trigger'::regtype
+    ) THEN
+        RAISE EXCEPTION 'missing function set_updated_at()';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+              AND (t.tgtype & 2) = 2   -- BEFORE
+              AND (t.tgtype & 16) = 16 -- UPDATE
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
 END
 $$;
 
