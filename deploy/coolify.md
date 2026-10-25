@@ -23,7 +23,10 @@ first boot.
 
 - **Image:** `postgis/postgis:18-3.6`
 - **Environment:**
-  - `POSTGRES_USER` — application role, not `postgres`.
+  - `POSTGRES_USER` — owner and migration role, for example `rf_owner`. The
+    official image creates this role as a cluster superuser, which the
+    migrations need for `CREATE EXTENSION`. It is not a least-privilege
+    application role; the API gets a separate `rf_app` role below.
   - `POSTGRES_PASSWORD` — generated long random value; store it in Coolify only.
   - `POSTGRES_DB` — `rf_platform`.
 - **Persistent volume:** mount at `/var/lib/postgresql`. PostgreSQL 18 keeps
@@ -40,8 +43,44 @@ After the first start, confirm PostGIS is available:
 SELECT postgis_full_version();
 ```
 
-The API's pre-deployment migration creates the extensions, so an empty
-database is expected before the first deploy.
+The pre-deployment migration creates the extensions, so an empty database is
+expected before the first deploy.
+
+### Runtime role
+
+Do not let the API connect as the owner/superuser role. Before the first API
+deploy, connect to `rf_platform` as `rf_owner` and create a limited login role
+for runtime traffic:
+
+```sql
+CREATE ROLE rf_app LOGIN PASSWORD '<generated>';
+GRANT CONNECT ON DATABASE rf_platform TO rf_app;
+GRANT USAGE ON SCHEMA public TO rf_app;
+
+-- Apply to tables the owner creates during and after migrations.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO rf_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO rf_app;
+```
+
+Run this as `rf_owner` so the default privileges apply to objects that the
+migrations create. If the role is added after migrations have already run,
+also grant on the existing objects:
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO rf_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO rf_app;
+```
+
+The API's `DATABASE_URL` then uses `rf_app`, while the pre-deployment command
+uses the owner role through `MIGRATION_DATABASE_URL`. `rf_app` has DML access
+only: no `CREATE`, no extension management, and no superuser rights.
+
+If you deliberately keep a single owner role for the foundation, the API runs
+with superuser database access. That is acceptable only for a private,
+non-exposed deployment and must be hardened with the split above before public
+exposure.
 
 ## 2. Redis
 
@@ -88,7 +127,8 @@ contains no Rust toolchain.
 
 | Key | Value |
 | --- | --- |
-| `DATABASE_URL` | `postgres://<user>:<password>@<postgis-service>:5432/rf_platform` |
+| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `MIGRATION_DATABASE_URL` | `postgres://rf_owner:<password>@<postgis-service>:5432/rf_platform` (pre-deployment only) |
 | `REDIS_URL` | `redis://<redis-service>:6379` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
@@ -109,12 +149,14 @@ and never reuse the throwaway credentials from `.env.example`.
 Set the pre-deployment command to:
 
 ```bash
-sqlx migrate run --source /app/migrations
+sqlx migrate run --source /app/migrations --database-url "$MIGRATION_DATABASE_URL"
 ```
 
-This runs inside the built image, where `/app/migrations` contains migrations
-`0001`–`0006`. It must succeed before the new container starts; if a migration
-fails, Coolify aborts the deployment and the previous container keeps serving.
+This runs inside the built image as the owner role, where `/app/migrations`
+contains migrations `0001`–`0006`. It must succeed before the new container
+starts; if a migration fails, Coolify aborts the deployment and the previous
+container keeps serving. The API process itself starts with `DATABASE_URL`,
+which points at the limited `rf_app` role.
 
 ### Deployment settings
 
@@ -143,24 +185,38 @@ code changes are needed.
 Three different durability rules apply:
 
 - **PostGIS — back up.** Schedule a daily `pg_dump` (custom format) to the
-  S3-compatible bucket. Run it from a small backup job image that contains
-  `postgresql-client` and `aws-cli` (the PostGIS image contains neither),
-  pointing at the PostGIS service over the internal network:
+  S3-compatible bucket. `postgis/postgis:18-3.6` is based on the official
+  `postgres:18` image, so it already contains `pg_dump`, `pg_restore`, and
+  `psql`; it does **not** contain `aws-cli`. Use one of these arrangements and
+  keep the client at PostgreSQL 18:
+  - **Dedicated backup image (recommended).** Base the job on `postgres:18`
+    (pinned 18 client) and add the AWS CLI, then run both steps in one
+    container:
 
-  ```bash
-  pg_dump --format=custom --no-owner --file=/tmp/rf.dump "$DATABASE_URL"
-  aws --endpoint-url "$S3_ENDPOINT" s3 cp /tmp/rf.dump "s3://rf-backups/postgis/$(date +%F).dump"
-  ```
+    ```bash
+    pg_dump --format=custom --no-owner --file=/tmp/rf.dump "$MIGRATION_DATABASE_URL"
+    aws --endpoint-url "$S3_ENDPOINT" s3 cp /tmp/rf.dump "s3://rf-backups/postgis/$(date +%F).dump"
+    ```
+
+  - **Split job.** Run `pg_dump` inside the PostGIS container, writing the dump
+    to a mounted backup volume, then upload that file from a separate job
+    container that has `aws-cli`. `pg_dump` is already present in the PostGIS
+    image; only the upload needs the extra tooling.
+
+  Do not run a `pg_dump` older than 18 against the PostgreSQL 18 server.
 
   Keep at least 14 daily copies plus one monthly copy, and test a restore into
-  a scratch database before relying on it:
+  a scratch database before relying on it (`pg_restore` is present in both the
+  PostGIS image and `postgres:18`):
 
   ```bash
   pg_restore --clean --if-exists --no-owner --dbname "$SCRATCH_DATABASE_URL" /tmp/rf.dump
   ```
 
   Use a separate bucket or prefix from `rf-raw` so raw snapshots and database
-  dumps have independent retention.
+  dumps have independent retention. The dump role needs read access to every
+  table and sequence; `MIGRATION_DATABASE_URL` works, but a dedicated
+  read-only backup role is better hardening.
 
 - **SeaweedFS — back up.** Snapshot or copy the data volume on the same
   schedule as PostGIS. Raw snapshots cannot always be re-downloaded from the
