@@ -1,0 +1,10 @@
+[package]
+name = "uke-ingestor"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "uke-ingestor"
+path = "src/main.rs"
