@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0004_reference.sql.
+-- 0005_auth_community.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, or unique index is
 -- missing.
@@ -363,6 +363,121 @@ BEGIN
               'FOREIGN KEY (line_number) REFERENCES pkp_lines(line_number)%'
     ) THEN
         RAISE EXCEPTION 'missing foreign key pkp_gsm_r_segments.line_number -> pkp_lines.line_number';
+    END IF;
+END
+$$;
+
+-- Auth, community, and watchdog tables (Task 6).
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'users', 'sessions', 'community_reports', 'report_votes', 'watchdogs'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'users:username,password_hash,role',
+        'sessions:token_hash,expires_at',
+        'community_reports:moderation_status,reporter_hash',
+        'report_votes:value',
+        'watchdogs:is_active'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'users:users_username_uq',
+        'users:users_role_chk',
+        'sessions:sessions_token_hash_uq',
+        'community_reports:community_reports_type_chk',
+        'community_reports:community_reports_moderation_chk',
+        'community_reports:community_reports_target_chk',
+        'report_votes:report_votes_value_chk',
+        'watchdogs:watchdogs_channel_type_chk',
+        'watchdogs:watchdogs_target_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'users_username_uq'
+          AND conrelid = to_regclass('public.users')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint users_username_uq is not a unique constraint';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'sessions_token_hash_uq'
+          AND conrelid = to_regclass('public.sessions')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint sessions_token_hash_uq is not a unique constraint';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'report_votes_pkey'
+          AND conrelid = to_regclass('public.report_votes')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (report_id, user_id)'
+    ) THEN
+        RAISE EXCEPTION 'missing primary key report_votes_pkey on (report_id, user_id)';
     END IF;
 END
 $$;
