@@ -1,0 +1,94 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.99.1
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Check formatting
+        run: (cd backend && cargo fmt --all --check)
+
+      - name: Run clippy
+        run: (cd backend && cargo clippy --workspace --all-targets -- -D warnings)
+
+      - name: Run tests
+        run: (cd backend && cargo test --workspace)
+
+      - name: Build workspace
+        run: (cd backend && cargo build --workspace)
+
+      - name: Check docs
+        run: ./scripts/check-docs.sh
+
+  migrations:
+    name: migrations
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:18-3.6
+        env:
+          POSTGRES_USER: rf
+          POSTGRES_PASSWORD: rf_dev_password
+          POSTGRES_DB: rf_platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rf -d rf_platform"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 10s
+    env:
+      DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.99.1
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Install sqlx-cli 0.9.0
+        run: cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls
+
+      - name: Run migrations
+        run: (cd backend && sqlx migrate run)
+
+      - name: Check schema
+        run: psql "$DATABASE_URL" -f scripts/check-schema.sql
+
+      - name: Check constraints
+        run: psql "$DATABASE_URL" -f scripts/check-constraints.sql
