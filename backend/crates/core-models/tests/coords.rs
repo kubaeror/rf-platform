@@ -1,0 +1,97 @@
+use core_models::coords::{
+    Coordinate, parse_coordinate_dms, parse_latitude_dms, parse_longitude_dms,
+    parse_packed_coordinate, parse_packed_dms_value,
+};
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+#[test]
+fn parses_rrl_dms() {
+    let c = parse_coordinate_dms("51N02'21\"", "21E03'40\"").unwrap();
+    assert!(close(c.lat(), 51.0 + 2.0 / 60.0 + 21.0 / 3600.0));
+    assert!(close(c.lon(), 21.0 + 3.0 / 60.0 + 40.0 / 3600.0));
+}
+
+#[test]
+fn parses_radiolink_decimal_seconds_with_double_apostrophe() {
+    let c = parse_coordinate_dms("54N20'45.3''", "18E43'49.2''").unwrap();
+    assert!(close(c.lat(), 54.0 + 20.0 / 60.0 + 45.3 / 3600.0));
+    assert!(close(c.lon(), 18.0 + 43.0 / 60.0 + 49.2 / 3600.0));
+}
+
+#[test]
+fn parses_hemisphere_after_seconds_and_degree_symbol() {
+    let c = parse_coordinate_dms("49°51'00\"N", "19°19'41\"E").unwrap();
+    assert!(close(c.lat(), 49.0 + 51.0 / 60.0));
+    assert!(close(c.lon(), 19.0 + 19.0 / 60.0 + 41.0 / 3600.0));
+}
+
+#[test]
+fn parses_southern_and_western_hemispheres() {
+    assert!(parse_latitude_dms("33S30'00\"").unwrap() < 0.0);
+    assert!(parse_longitude_dms("70W15'00\"").unwrap() < 0.0);
+}
+
+#[test]
+fn rejects_minutes_or_seconds_at_sixty() {
+    assert!(parse_latitude_dms("51N60'00\"").is_err());
+    assert!(parse_latitude_dms("51N02'60\"").is_err());
+}
+
+#[test]
+fn rejects_wrong_hemisphere_for_axis() {
+    assert!(parse_latitude_dms("51E02'21\"").is_err());
+    assert!(parse_longitude_dms("21N03'40\"").is_err());
+}
+
+#[test]
+fn rejects_out_of_range_latitude_and_longitude() {
+    assert!(parse_latitude_dms("91N00'00\"").is_err());
+    assert!(parse_longitude_dms("181E00'00\"").is_err());
+    assert!(parse_latitude_dms("90N00'01\"").is_err());
+}
+
+#[test]
+fn parses_airport_and_pwp_packed_dms() {
+    let airport = parse_packed_coordinate("501920", "212744").unwrap();
+    assert!(close(airport.lat(), 50.0 + 19.0 / 60.0 + 20.0 / 3600.0));
+    assert!(close(airport.lon(), 21.0 + 27.0 / 60.0 + 44.0 / 3600.0));
+
+    let pwp = parse_packed_coordinate("500828", "192405").unwrap();
+    assert!(close(pwp.lat(), 50.0 + 8.0 / 60.0 + 28.0 / 3600.0));
+    assert!(close(pwp.lon(), 19.0 + 24.0 / 60.0 + 5.0 / 3600.0));
+}
+
+#[test]
+fn parses_seven_digit_packed_values() {
+    assert!(close(
+        parse_packed_dms_value("0212744").unwrap(),
+        21.0 + 27.0 / 60.0 + 44.0 / 3600.0
+    ));
+    let c = parse_packed_coordinate("0501920", "0212744").unwrap();
+    assert!(close(c.lat(), 50.0 + 19.0 / 60.0 + 20.0 / 3600.0));
+}
+
+#[test]
+fn rejects_invalid_packed_dms() {
+    assert!(parse_packed_coordinate("501960", "212744").is_err());
+    assert!(parse_packed_coordinate("50192", "212744").is_err());
+    assert!(parse_packed_coordinate("911920", "212744").is_err());
+    assert!(parse_packed_coordinate("501920", "212760").is_err());
+}
+
+#[test]
+fn coordinate_new_rejects_non_finite_and_out_of_range() {
+    assert!(Coordinate::new(f64::NAN, 0.0).is_err());
+    assert!(Coordinate::new(0.0, f64::INFINITY).is_err());
+    assert!(Coordinate::new(91.0, 0.0).is_err());
+    assert!(Coordinate::new(0.0, 181.0).is_err());
+}
+
+#[test]
+fn coordinate_deserialization_rejects_invalid_values() {
+    assert!(serde_json::from_str::<Coordinate>(r#"{"lat": 91.0, "lon": 0.0}"#).is_err());
+    assert!(serde_json::from_str::<Coordinate>(r#"{"lat": 52.0, "lon": 21.0}"#).is_ok());
+}

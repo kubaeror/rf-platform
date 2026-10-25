@@ -3,6 +3,7 @@
 //! This crate is pure: it performs no I/O and has no database or network
 //! dependencies.
 
+pub mod coords;
 pub mod enums;
 pub mod error;
 pub mod text;
