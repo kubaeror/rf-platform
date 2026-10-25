@@ -1,5 +1,7 @@
 # RF Platform
 
+## Overview
+
 RF Platform is a self-hosted, private platform for Polish RF and spectrum
 intelligence. It collects licensed station data, radio-link records, reference
 geometry, and (later) community observations into one queryable PostGIS
@@ -27,6 +29,9 @@ see [`deploy/coolify.md`](deploy/coolify.md).
 ```text
 rf-platform/
 ├── .env.example
+├── .github/
+│   └── workflows/
+│       └── ci.yml
 ├── .gitignore
 ├── Makefile
 ├── README.md
@@ -37,7 +42,7 @@ rf-platform/
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
 │   ├── check-docs.sh
-│   └── smoke.sh            # added with the Step 3 ingestor
+│   └── smoke.sh            # foundation smoke test
 └── backend/
     ├── .dockerignore
     ├── Cargo.toml
@@ -100,7 +105,21 @@ curl http://localhost:8080/health
 non-zero, inspect the failing service with `docker compose logs <service>`.
 
 The local Compose stack publishes 5432 (PostGIS), 6379 (Redis), and 8333
-(SeaweedFS S3 API) on localhost. The API listens on 8080.
+(SeaweedFS S3 API) on `127.0.0.1` only, so they are not reachable from other
+hosts. The API listens on 8080.
+
+## Smoke test
+
+`make smoke` (equivalent to `./scripts/smoke.sh`) runs the foundation check
+end to end: it sources `.env`, starts the Compose stack, asserts that PostGIS,
+Redis, and SeaweedFS are healthy, verifies authenticated S3 access and that the
+`S3_BUCKET` bucket exists, applies migrations twice (idempotency), validates
+the schema and constraints, runs the Rust tests, and probes `/health` and
+`/ready` on a locally started API.
+
+It needs Docker Compose v2, `sqlx-cli` 0.9.0, `ss` (from `iproute2`), and a
+`curl` built with `--aws-sigv4` support (curl 7.75 or newer; confirm with
+`curl --version`). The script refuses to run if port 8080 is already in use.
 
 ## Environment variables
 

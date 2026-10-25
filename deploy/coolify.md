@@ -75,10 +75,22 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO rf_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO rf_app;
 ```
 
+Either way, once the migrations have created their tables, tighten the two
+tables the API must not write. The blanket grants above also cover bookkeeping
+and reference data, so revoke access explicitly:
+
+```sql
+REVOKE ALL ON TABLE _sqlx_migrations FROM rf_app;
+REVOKE ALL ON TABLE spatial_ref_sys FROM rf_app;
+GRANT SELECT ON TABLE spatial_ref_sys TO rf_app;
+```
+
 The API's `DATABASE_URL` then uses `rf_app`. The owner URL belongs only to the
 separate migration job (see [Migrations](#migrations)) and must never be added
 to the API resource's environment. `rf_app` has DML access only: no `CREATE`,
-no extension management, and no superuser rights.
+no extension management, and no superuser rights. It can read
+`spatial_ref_sys` for PostGIS functions but cannot modify spatial reference
+data or the migration history.
 
 If you deliberately keep a single owner role for the foundation, the API runs
 with superuser database access. That is acceptable only for a private,
@@ -216,18 +228,20 @@ Three different durability rules apply:
   `postgres:18` image, so it already contains `pg_dump`, `pg_restore`, and
   `psql`; it does **not** contain `aws-cli`. Use one of these arrangements and
   keep the client at PostgreSQL 18:
-  - **Dedicated backup image (recommended).** Base the job on `postgres:18`
+  - **Dedicated backup image (recommended).** Base the job on
+    `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
     (pinned 18 client) and add the AWS CLI, then run both steps in one
     container:
 
     ```bash
     pg_dump --format=custom --no-owner --file=/tmp/rf.dump "$BACKUP_DATABASE_URL"
-    aws --endpoint-url "$S3_ENDPOINT" s3 cp /tmp/rf.dump "s3://rf-backups/postgis/$(date +%F).dump"
+    aws --endpoint-url "$S3_ENDPOINT" --region "$S3_REGION" s3 cp /tmp/rf.dump "s3://rf-backups/postgis/$(date +%F).dump"
     ```
 
     Give this job its own environment: `BACKUP_DATABASE_URL` for a read-only
     backup role (or the owner role if no dedicated role exists), plus
-    `S3_ENDPOINT` and the S3 credentials. Coolify environment variables are
+    `S3_ENDPOINT`, `S3_REGION`, and the S3 credentials. `S3_REGION` may also be
+    supplied as `AWS_DEFAULT_REGION`. Coolify environment variables are
     per resource, so the backup job must not reuse the API resource's
     environment and must not expect the migration job's variables to be
     present.
@@ -243,7 +257,7 @@ Three different durability rules apply:
 
   Keep at least 14 daily copies plus one monthly copy, and test a restore into
   a scratch database before relying on it (`pg_restore` is present in both the
-  PostGIS image and `postgres:18`):
+  PostGIS image and `postgres:18.6`):
 
   ```bash
   pg_restore --clean --if-exists --no-owner --dbname "$SCRATCH_DATABASE_URL" /tmp/rf.dump

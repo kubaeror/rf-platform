@@ -37,6 +37,27 @@ if [[ "$healthy" -ne 3 ]]; then
   exit 1
 fi
 
+# Verify authenticated S3 access and that the expected bucket exists. The
+# container healthcheck only proves the port is open; this proves the
+# credentials and bucket the ingestors depend on actually work. SeaweedFS
+# creates the bucket shortly after startup, so retry briefly.
+s3_ready=0
+for _ in $(seq 1 15); do
+  if s3_buckets=$(curl -fsS --connect-timeout 2 --max-time 5 \
+    --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+    --user "${S3_ACCESS_KEY}:${S3_SECRET_KEY}" \
+    "${S3_ENDPOINT}/" 2>/dev/null) \
+    && grep -q "<Name>${S3_BUCKET}</Name>" <<<"$s3_buckets"; then
+    s3_ready=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$s3_ready" -ne 1 ]]; then
+  echo "S3 check failed: cannot list bucket ${S3_BUCKET} at ${S3_ENDPOINT}" >&2
+  exit 1
+fi
+
 (cd backend && sqlx migrate run)
 (cd backend && sqlx migrate run) # idempotency check
 
@@ -53,7 +74,7 @@ echo "$API_PID" >"$API_PID_FILE"
 trap 'kill "$API_PID" 2>/dev/null || true; wait "$API_PID" 2>/dev/null || true; rm -f "$API_PID_FILE"' EXIT
 
 for _ in $(seq 1 30); do
-  if curl -fsS http://localhost:8080/health >/dev/null 2>&1; then
+  if curl -fsS --connect-timeout 2 --max-time 5 http://localhost:8080/health >/dev/null 2>&1; then
     break
   fi
   if ! kill -0 "$API_PID" 2>/dev/null; then
@@ -64,7 +85,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-curl -fsS http://localhost:8080/health | grep -q '"status":"ok"'
-curl -fsS http://localhost:8080/ready | grep -q '"status":"ready"'
+curl -fsS --connect-timeout 2 --max-time 5 http://localhost:8080/health | grep -q '"status":"ok"'
+curl -fsS --connect-timeout 2 --max-time 5 http://localhost:8080/ready | grep -q '"status":"ready"'
 
 echo "smoke ok"
