@@ -1,5 +1,6 @@
 //! Source identifiers shared by discovery, parsing, and reporting.
 
+pub mod radiolink;
 pub mod rrl;
 
 use clap::ValueEnum;
