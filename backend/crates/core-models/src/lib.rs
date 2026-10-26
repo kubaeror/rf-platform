@@ -5,6 +5,7 @@
 
 pub mod coords;
 pub mod dates;
+pub mod dedup;
 pub mod enums;
 pub mod error;
 pub mod frequency;
