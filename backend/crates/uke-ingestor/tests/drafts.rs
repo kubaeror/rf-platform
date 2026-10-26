@@ -141,3 +141,26 @@ fn latest_metadata_wins_within_a_business_key() {
     assert_eq!(output[0].station.valid_to, Some(date(2027, 1, 1)));
     assert_eq!(output[0].station.data_quality, DataQuality::High);
 }
+
+#[test]
+fn occurrence_count_tracks_the_selected_variant() {
+    let mut older = station("Alpha", vec![channel(100_000_000, Some(date(2026, 1, 1)))]);
+    older.station.valid_to = Some(date(2026, 1, 1));
+
+    let mut newer = station("Alpha", vec![channel(100_000_000, Some(date(2027, 1, 1)))]);
+    newer.station.valid_to = Some(date(2027, 1, 1));
+
+    let mut accumulator = StationAccumulator::new();
+    accumulator.add(older.clone());
+    accumulator.add(older);
+    accumulator.add(newer.clone());
+    accumulator.add(newer);
+
+    let output = accumulator.finish();
+
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0].station.valid_to, Some(date(2027, 1, 1)));
+    // Each variant was observed twice; the selected variant's count is 2, not
+    // the sum (4) or the maximum over every row hash.
+    assert_eq!(output[0].station.occurrence_count, 2);
+}

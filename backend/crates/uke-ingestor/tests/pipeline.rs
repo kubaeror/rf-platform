@@ -1,14 +1,36 @@
 //! Tests for the shared pipeline seam (`run_parsed`) and source error reporting.
 
+use std::fs;
+
 use chrono::NaiveDate;
 use core_models::enums::{DataQuality, SourceType, StationKind};
 use core_models::models::StationDraft;
+use sqlx::PgPool;
+use tempfile::tempdir;
 use uke_ingestor::config::Config;
 use uke_ingestor::dane::Snapshot;
+use uke_ingestor::db::DbWriter;
 use uke_ingestor::drafts::{ParseResult, ParsedData, ParsedStation};
 use uke_ingestor::error::IngestError;
-use uke_ingestor::pipeline::{IngestContext, RunOptions, run_all, run_parsed};
+use uke_ingestor::pipeline::{
+    IngestContext, RunOptions, load_fixture_snapshots, run_all, run_parsed, run_source,
+};
 use uke_ingestor::sources::Source;
+
+const FIXTURE_MANIFEST: &str = r#"{
+  "snapshots": [
+    {
+      "source": "RRL",
+      "dataset_id": "1070",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://rrl",
+      "filename": "rrl.zip",
+      "format": "zip",
+      "title": "RRL fixture",
+      "license": "CC BY 4.0"
+    }
+  ]
+}"#;
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).expect("valid test date")
@@ -153,4 +175,146 @@ async fn fail_fast_stops_after_the_first_source_error() {
 
     assert_eq!(reports.len(), 1);
     assert!(reports[0].error.is_some());
+}
+
+#[test]
+fn loads_fixture_manifest_without_discovery() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+
+    let snapshots = load_fixture_snapshots(directory.path()).unwrap();
+
+    assert_eq!(snapshots.len(), 1);
+    let snapshot = &snapshots[0];
+    assert_eq!(snapshot.source, Source::Rrl);
+    assert_eq!(snapshot.dataset_id, "1070");
+    assert_eq!(snapshot.snapshot_date, date(2026, 9, 30));
+    assert_eq!(snapshot.resource_url, "fixture://rrl");
+    assert_eq!(snapshot.filename, "rrl.zip");
+    assert_eq!(snapshot.format, "zip");
+    assert_eq!(snapshot.title, "RRL fixture");
+    assert_eq!(snapshot.license, "CC BY 4.0");
+}
+
+#[test]
+fn rejects_unknown_fixture_source() {
+    let directory = tempdir().unwrap();
+    fs::write(
+        directory.path().join("manifest.json"),
+        FIXTURE_MANIFEST.replace("\"RRL\"", "\"UNKNOWN\""),
+    )
+    .unwrap();
+
+    let error = load_fixture_snapshots(directory.path()).unwrap_err();
+
+    assert!(matches!(error, IngestError::Config(message) if message.contains("UNKNOWN")));
+}
+
+#[tokio::test]
+async fn fixture_mode_skips_discovery() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+    fs::write(directory.path().join("rrl.zip"), b"fixture bytes").unwrap();
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
+        ..RunOptions::default()
+    });
+
+    let error = run_source(&ctx, Source::Rrl).await.unwrap_err();
+    let message = error.to_string();
+
+    // Discovery would have failed with "discovery for RRL is not implemented
+    // yet"; reaching the parser stub proves the manifest replaced discovery.
+    assert!(message.contains("parser not implemented yet"), "{message}");
+    assert!(!message.contains("discovery"), "{message}");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn run_parsed_writes_through_the_shared_seam(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            ..RunOptions::default()
+        },
+    );
+
+    let counts = run_parsed(&ctx, &snapshot(), stations()).await.unwrap();
+
+    assert_eq!(counts.rows_read, 2);
+    assert_eq!(counts.inserted, 2);
+
+    let station_count: i64 = sqlx::query_scalar("SELECT count(*) FROM stations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(station_count, 2);
+
+    let succeeded_runs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest_runs WHERE status = 'SUCCEEDED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(succeeded_runs, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn empty_and_invalid_parses_do_not_expire_stations(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            ..RunOptions::default()
+        },
+    );
+
+    let first = snapshot();
+    let counts = run_parsed(&ctx, &first, stations()).await.unwrap();
+    assert_eq!(counts.inserted, 2);
+
+    let mut later = snapshot();
+    later.snapshot_date = date(2026, 11, 1);
+    later.resource_url = "https://example.test/rrl-later.zip".to_string();
+
+    let empty = ParseResult {
+        data: ParsedData::Stations(Vec::new()),
+        rows_read: 0,
+        issues: Vec::new(),
+    };
+    let counts = run_parsed(&ctx, &later, empty).await.unwrap();
+    assert_eq!(counts.expired, 0);
+
+    let mut invalid = station("Invalid");
+    invalid.station.valid_from = Some(date(2027, 1, 1));
+    invalid.station.valid_to = Some(date(2026, 1, 1));
+    let skipped = ParseResult {
+        data: ParsedData::Stations(vec![invalid]),
+        rows_read: 1,
+        issues: Vec::new(),
+    };
+    let skip_ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            skip_invalid: true,
+            ..RunOptions::default()
+        },
+    );
+    let counts = run_parsed(&skip_ctx, &later, skipped).await.unwrap();
+    assert_eq!(counts.expired, 0);
+
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM stations WHERE status = 'ACTIVE'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(active, 2);
+}
+
+fn db_context(pool: &PgPool, options: RunOptions) -> IngestContext {
+    let config = Config::from_lookup(|_| None).expect("config defaults");
+    IngestContext::new(config, options, Some(DbWriter::new(pool.clone())), None).expect("context")
 }

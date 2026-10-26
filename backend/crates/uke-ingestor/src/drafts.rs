@@ -181,7 +181,8 @@ impl Default for ReferenceChannelRow {
 /// two channels share a `channel_key` but have different row hashes, the one
 /// with the later `valid_to`/`last_seen_snapshot` wins and a conflict is
 /// counted. Station metadata comes from the latest row, and the output
-/// `occurrence_count` is the largest exact-duplicate count (at least 1).
+/// `occurrence_count` is that selected row's exact-duplicate count (at least
+/// 1), not a sum or maximum across different variants.
 #[derive(Debug, Default)]
 pub struct StationAccumulator {
     groups: Vec<StationGroup>,
@@ -206,18 +207,23 @@ impl StationAccumulator {
             Some(position) => *position,
             None => {
                 let position = self.groups.len();
-                self.groups.push(StationGroup::new(station.clone(), rank));
+                self.groups
+                    .push(StationGroup::new(station.clone(), rank, row_hash.clone()));
                 self.index.insert(key, position);
                 position
             }
         };
 
         let group = &mut self.groups[position];
-        let occurrence = group.occurrence_by_row_hash.entry(row_hash).or_insert(0);
+        let occurrence = group
+            .occurrence_by_row_hash
+            .entry(row_hash.clone())
+            .or_insert(0);
         *occurrence = occurrence.saturating_add(station.occurrence_count.max(1));
 
         if is_later(rank, group.rank) {
             group.rank = rank;
+            group.selected_row_hash = row_hash;
             group.station = station.clone();
             group.station.channels.clear();
         }
@@ -247,9 +253,8 @@ impl StationAccumulator {
 
                 let occurrence_count = group
                     .occurrence_by_row_hash
-                    .values()
+                    .get(&group.selected_row_hash)
                     .copied()
-                    .max()
                     .unwrap_or(1);
                 station.occurrence_count = occurrence_count;
 
@@ -266,16 +271,18 @@ impl StationAccumulator {
 struct StationGroup {
     station: StationDraft,
     rank: MetadataRank,
+    selected_row_hash: String,
     occurrence_by_row_hash: HashMap<String, u32>,
     channels: HashMap<String, MergedChannel>,
     sources: Vec<SourceDraft>,
 }
 
 impl StationGroup {
-    fn new(station: StationDraft, rank: MetadataRank) -> Self {
+    fn new(station: StationDraft, rank: MetadataRank, selected_row_hash: String) -> Self {
         Self {
             station,
             rank,
+            selected_row_hash,
             occurrence_by_row_hash: HashMap::new(),
             channels: HashMap::new(),
             sources: Vec::new(),

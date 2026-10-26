@@ -14,6 +14,7 @@ use chrono::NaiveDate;
 use core_models::dedup::deduplicate_network_sites;
 use core_models::keys::registry_entry_business_key;
 use core_models::models::RegistryEntryDraft;
+use serde::Deserialize;
 
 use crate::archive::{RawArchive, sha256_hex};
 use crate::cli::RunArgs;
@@ -144,6 +145,128 @@ impl IngestContext {
     }
 }
 
+/// Loads snapshots from `manifest.json` in a fixture directory.
+///
+/// Fixture mode replaces discovery entirely: the manifest is the source of
+/// truth for which snapshots exist, and files are read by `filename` from the
+/// same directory.
+pub fn load_fixture_snapshots(directory: &Path) -> Result<Vec<Snapshot>> {
+    let path = directory.join("manifest.json");
+    let json = std::fs::read_to_string(&path).map_err(|error| {
+        IngestError::Config(format!(
+            "failed to read fixture manifest {}: {error}",
+            path.display()
+        ))
+    })?;
+    let manifest: FixtureManifest = serde_json::from_str(&json).map_err(|error| {
+        IngestError::Config(format!(
+            "invalid fixture manifest {}: {error}",
+            path.display()
+        ))
+    })?;
+
+    manifest
+        .snapshots
+        .into_iter()
+        .map(|snapshot| snapshot.into_snapshot())
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct FixtureManifest {
+    snapshots: Vec<FixtureSnapshot>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FixtureSnapshot {
+    source: String,
+    dataset_id: String,
+    snapshot_date: NaiveDate,
+    resource_url: String,
+    filename: String,
+    format: String,
+    title: String,
+    license: String,
+}
+
+impl FixtureSnapshot {
+    fn into_snapshot(self) -> Result<Snapshot> {
+        let source = source_from_str(&self.source)?;
+        Ok(Snapshot {
+            source,
+            dataset_id: self.dataset_id,
+            snapshot_date: self.snapshot_date,
+            resource_url: self.resource_url,
+            filename: self.filename,
+            format: self.format,
+            title: self.title,
+            license: self.license,
+        })
+    }
+}
+
+fn source_from_str(raw: &str) -> Result<Source> {
+    let normalized = raw.trim();
+    Source::all()
+        .iter()
+        .copied()
+        .find(|source| source.as_str().eq_ignore_ascii_case(normalized))
+        .ok_or_else(|| IngestError::Config(format!("unknown fixture source {raw:?}")))
+}
+
+type SnapshotDates = HashMap<(Source, String), NaiveDate>;
+
+/// Computes the latest snapshot date for every `(source, dataset_id)` pair.
+fn latest_snapshot_dates(snapshots: &[Snapshot]) -> SnapshotDates {
+    let mut latest = SnapshotDates::new();
+    for snapshot in snapshots {
+        let key = (snapshot.source, snapshot.dataset_id.clone());
+        latest
+            .entry(key)
+            .and_modify(|date| {
+                if snapshot.snapshot_date > *date {
+                    *date = snapshot.snapshot_date;
+                }
+            })
+            .or_insert(snapshot.snapshot_date);
+    }
+    latest
+}
+
+/// Reports whether `snapshot` is the latest date for its `(source, dataset_id)`.
+fn is_latest_snapshot(latest: &SnapshotDates, snapshot: &Snapshot) -> bool {
+    latest.get(&(snapshot.source, snapshot.dataset_id.clone())) == Some(&snapshot.snapshot_date)
+}
+
+/// Filters snapshots by cutoff and an optional exact `--snapshot` date.
+fn eligible_snapshots(
+    snapshots: Vec<Snapshot>,
+    cutoff: NaiveDate,
+    snapshot: Option<NaiveDate>,
+) -> Vec<Snapshot> {
+    snapshots
+        .into_iter()
+        .filter(|candidate| {
+            candidate.snapshot_date >= cutoff
+                && snapshot.is_none_or(|date| date == candidate.snapshot_date)
+        })
+        .collect()
+}
+
+/// Decides whether a write may expire rows.
+///
+/// Expiration is destructive, so it requires all of: a latest-snapshot
+/// candidate, a non-dry and unlimited run, non-empty prepared data, and no
+/// parse or validation issue (which could mean rows were skipped).
+fn expire_allowed(
+    options: &RunOptions,
+    latest: bool,
+    data: &ParsedData,
+    issues: &[ParseIssue],
+) -> bool {
+    latest && options.should_expire() && !data.is_empty() && issues.is_empty()
+}
+
 /// Counters and problems reported for one source.
 #[derive(Debug, Clone)]
 pub struct SourceReport {
@@ -184,22 +307,22 @@ impl SourceReport {
 /// Runs the shared validation, accumulation, and write path for one snapshot.
 ///
 /// In dry-run mode this validates and accumulates rows but never touches the
-/// database. Expiration is enabled unless the run is dry or limited; callers
-/// that process several snapshots of one source should use the internal
-/// variant that only expires the latest snapshot.
+/// database. Expiration is enabled unless the run is dry or limited, the
+/// parsed data is empty, or any row was skipped with an issue; callers that
+/// process several snapshots of one source pass a latest-snapshot candidate
+/// through [`run_parsed_in_run`].
 pub async fn run_parsed(
     ctx: &IngestContext,
     snapshot: &Snapshot,
     parsed: ParseResult,
 ) -> Result<RunCounts> {
-    let expire = ctx.options.should_expire();
     let run_id = if ctx.options.dry_run {
         None
     } else {
         Some(ctx.writer()?.start_run(snapshot).await?)
     };
 
-    match execute_parsed(ctx, snapshot, run_id, parsed, expire).await {
+    match run_parsed_in_run(ctx, snapshot, run_id, parsed, true).await {
         Ok((counts, _issues)) => Ok(counts),
         Err(error) => {
             fail_run(ctx, run_id, &error).await;
@@ -209,17 +332,24 @@ pub async fn run_parsed(
 }
 
 /// Discovers and ingests every snapshot of one source.
+///
+/// In fixture mode the local `manifest.json` replaces discovery, so no network
+/// call is made. The latest date per `(source, dataset_id)` is computed from
+/// the unfiltered discovery list before `--snapshot`/cutoff filtering, so an
+/// older backfill can never expire rows.
 pub async fn run_source(ctx: &IngestContext, source: Source) -> Result<SourceReport> {
-    let mut snapshots = source.discover(ctx).await?;
-    snapshots.retain(|snapshot| {
-        snapshot.snapshot_date >= ctx.config.cutoff
-            && ctx
-                .options
-                .snapshot
-                .is_none_or(|date| date == snapshot.snapshot_date)
-    });
+    let discovered = match &ctx.options.fixture_dir {
+        Some(directory) => load_fixture_snapshots(directory)?
+            .into_iter()
+            .filter(|snapshot| snapshot.source == source)
+            .collect::<Vec<_>>(),
+        None => source.discover(ctx).await?,
+    };
 
-    run_snapshot_group(ctx, source, snapshots).await
+    let latest = latest_snapshot_dates(&discovered);
+    let snapshots = eligible_snapshots(discovered, ctx.config.cutoff, ctx.options.snapshot);
+
+    run_snapshot_group(ctx, source, snapshots, &latest).await
 }
 
 /// Ingests every source in canonical order.
@@ -259,6 +389,7 @@ pub async fn run_snapshots(
     ctx: &IngestContext,
     snapshots: Vec<Snapshot>,
 ) -> Result<Vec<SourceReport>> {
+    let latest = latest_snapshot_dates(&snapshots);
     let mut groups: Vec<(Source, Vec<Snapshot>)> = Vec::new();
     let mut index: HashMap<Source, usize> = HashMap::new();
 
@@ -277,7 +408,7 @@ pub async fn run_snapshots(
 
     let mut reports = Vec::with_capacity(groups.len());
     for (source, snapshots) in groups {
-        reports.push(run_snapshot_group(ctx, source, snapshots).await?);
+        reports.push(run_snapshot_group(ctx, source, snapshots, &latest).await?);
     }
     Ok(reports)
 }
@@ -286,12 +417,9 @@ async fn run_snapshot_group(
     ctx: &IngestContext,
     source: Source,
     mut snapshots: Vec<Snapshot>,
+    latest: &SnapshotDates,
 ) -> Result<SourceReport> {
     snapshots.sort_by_key(|snapshot| snapshot.snapshot_date);
-    let latest = snapshots
-        .iter()
-        .map(|snapshot| snapshot.snapshot_date)
-        .max();
 
     let mut report = SourceReport::new(source);
     report.snapshots = snapshots.len();
@@ -309,8 +437,8 @@ async fn run_snapshot_group(
             }
         }
 
-        let expire = ctx.options.should_expire() && Some(snapshot.snapshot_date) == latest;
-        let (counts, issues) = run_snapshot(ctx, source, snapshot, expire).await?;
+        let latest_snapshot = is_latest_snapshot(latest, snapshot);
+        let (counts, issues) = run_snapshot(ctx, source, snapshot, latest_snapshot).await?;
 
         report.rows_read += counts.rows_read;
         report.inserted += counts.inserted;
@@ -326,7 +454,7 @@ async fn run_snapshot(
     ctx: &IngestContext,
     source: Source,
     snapshot: &Snapshot,
-    expire: bool,
+    expire_candidate: bool,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
     let run_id = if ctx.options.dry_run {
         None
@@ -334,7 +462,7 @@ async fn run_snapshot(
         Some(ctx.writer()?.start_run(snapshot).await?)
     };
 
-    let result = run_snapshot_body(ctx, source, snapshot, run_id, expire).await;
+    let result = run_snapshot_body(ctx, source, snapshot, run_id, expire_candidate).await;
     match result {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
@@ -349,7 +477,7 @@ async fn run_snapshot_body(
     source: Source,
     snapshot: &Snapshot,
     run_id: Option<i64>,
-    expire: bool,
+    expire_candidate: bool,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
     let bytes = fetch_snapshot(ctx, snapshot).await?;
     let sha256 = sha256_hex(&bytes);
@@ -364,7 +492,7 @@ async fn run_snapshot_body(
 
     let archive = RawArchive::from_bytes(snapshot, bytes)?;
     let parsed = source.parse(&archive, ctx)?;
-    execute_parsed(ctx, snapshot, run_id, parsed, expire).await
+    run_parsed_in_run(ctx, snapshot, run_id, parsed, expire_candidate).await
 }
 
 async fn fetch_snapshot(ctx: &IngestContext, snapshot: &Snapshot) -> Result<Bytes> {
@@ -447,14 +575,18 @@ fn content_type(format: &str) -> &'static str {
 
 /// Validates, accumulates, and writes parsed rows.
 ///
-/// On success the run is finished; on error it is left running so the caller
-/// can record the failure with [`DbWriter::fail_run`].
-async fn execute_parsed(
+/// This is the shared inner path used by both [`run_parsed`] and
+/// [`run_snapshot_body`]. Expiration is allowed only when `expire_candidate`
+/// is true, the run is not dry or limited, the prepared data is non-empty, and
+/// no parse or validation issue was recorded. On success the run is finished;
+/// on error it is left running so the caller can record the failure with
+/// [`DbWriter::fail_run`].
+async fn run_parsed_in_run(
     ctx: &IngestContext,
     snapshot: &Snapshot,
     run_id: Option<i64>,
     parsed: ParseResult,
-    expire: bool,
+    expire_candidate: bool,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
     let data_len = parsed.data.len();
     let rows_read = match ctx.options.limit {
@@ -463,6 +595,7 @@ async fn execute_parsed(
     };
 
     let (data, issues) = prepare_data(ctx, snapshot, parsed.data, parsed.issues)?;
+    let expire = expire_allowed(&ctx.options, expire_candidate, &data, &issues);
 
     if ctx.options.dry_run {
         return Ok((
@@ -658,5 +791,79 @@ mod tests {
         assert_eq!(content_type("ZIP"), "application/zip");
         assert_eq!(content_type("pdf"), "application/pdf");
         assert_eq!(content_type("bin"), "application/octet-stream");
+    }
+
+    #[test]
+    fn expiration_is_gated_by_latest_data_and_issues() {
+        let options = RunOptions::default();
+        let data = ParsedData::Reference(vec![crate::drafts::ReferenceChannelRow::default()]);
+        let empty = ParsedData::Reference(Vec::new());
+        let issues = vec![ParseIssue {
+            file: "rrl.xlsx".to_string(),
+            row: 2,
+            message: "skipped".to_string(),
+        }];
+
+        assert!(expire_allowed(&options, true, &data, &[]));
+        assert!(!expire_allowed(&options, false, &data, &[]));
+        assert!(!expire_allowed(&options, true, &empty, &[]));
+        assert!(!expire_allowed(&options, true, &data, &issues));
+        assert!(!expire_allowed(
+            &RunOptions {
+                dry_run: true,
+                ..RunOptions::default()
+            },
+            true,
+            &data,
+            &[]
+        ));
+        assert!(!expire_allowed(
+            &RunOptions {
+                limit: Some(1),
+                ..RunOptions::default()
+            },
+            true,
+            &data,
+            &[]
+        ));
+    }
+
+    #[test]
+    fn latest_is_computed_per_dataset_before_filtering() {
+        let old = snapshot("1070", "2026-09-01");
+        let new = snapshot("1070", "2026-10-01");
+        let latest = latest_snapshot_dates(&[old.clone(), new.clone()]);
+
+        assert!(!is_latest_snapshot(&latest, &old));
+        assert!(is_latest_snapshot(&latest, &new));
+
+        // An old `--snapshot` backfill is selected for parsing but is not the
+        // latest snapshot, so it cannot expire rows.
+        let selected = eligible_snapshots(
+            vec![old.clone(), new.clone()],
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            Some(old.snapshot_date),
+        );
+        assert_eq!(selected.len(), 1);
+        assert!(!is_latest_snapshot(&latest, &selected[0]));
+
+        // An old snapshot of another dataset is still that dataset's latest.
+        let other = snapshot("1071", "2026-08-01");
+        let latest = latest_snapshot_dates(&[old.clone(), new, other.clone()]);
+        assert!(!is_latest_snapshot(&latest, &old));
+        assert!(is_latest_snapshot(&latest, &other));
+    }
+
+    fn snapshot(dataset_id: &str, snapshot_date: &str) -> Snapshot {
+        Snapshot {
+            source: Source::Rrl,
+            dataset_id: dataset_id.to_string(),
+            snapshot_date: NaiveDate::parse_from_str(snapshot_date, "%Y-%m-%d").unwrap(),
+            resource_url: format!("https://example.test/{dataset_id}"),
+            filename: format!("{dataset_id}.zip"),
+            format: "zip".to_string(),
+            title: dataset_id.to_string(),
+            license: "CC BY 4.0".to_string(),
+        }
     }
 }

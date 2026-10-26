@@ -47,6 +47,9 @@ The 2026-09-30 snapshots are the reference fixtures for expected counts. Counts 
 - Raw snapshots are archived before parsing. Database writes happen only after a successful archive and parse.
 - Runs are idempotent by `(source_type, dataset_id, snapshot_date, resource_url)`. Re-running a successful snapshot is a no-op unless `--force`. Re-running the same snapshot after a failure is allowed.
 - Never delete stations, channels, sources, or history. Missing rows become `EXPIRED`; reappearing rows become `REACTIVATED`. `CONFIRMED_DEAD` is a terminal human-confirmed state and is never downgraded by source absence.
+- Expiration is destructive: only the latest snapshot per `(source_type, dataset_id)` may expire rows, computed from the unfiltered discovery list before `--snapshot`/cutoff filtering. It also requires a non-dry, unlimited run, non-empty prepared data, and zero skipped parse/validation issues. Empty or partially skipped parses never expire a source.
+- `--fixture-dir` is local-only: it reads `manifest.json` for snapshots and files from the directory, replaces network discovery and downloads entirely, and never touches S3.
+- Station `occurrence_count` is the exact-duplicate count of the selected station variant (same business key and row hash), not a sum or maximum across differing variants.
 - `ingest_runs` records every run: RUNNING → SUCCEEDED/FAILED, with rows read/inserted/updated/expired and error text.
 - Exact dependency pins are in Task 2. Do not add dependencies after Task 2 without a plan update.
 - Tests are network-free by default. Network discovery tests use committed JSON/HTML fixtures. Database tests are `#[ignore]` and run against local PostGIS/CI.
@@ -117,7 +120,7 @@ The reference seed lives at `backend/data/reference/pkp_channels.csv` (outside t
 2. **Deduplicate snapshots** — skip a `(source_type, dataset_id, snapshot_date, resource_url)` already SUCCEEDED unless `--force`.
 3. **Fetch/archive** — download bytes (or read fixture), SHA-256, put the raw file and a manifest in S3, insert/update `ingest_runs`.
 4. **Parse** — extract ZIP entries / XLSX sheets / CSV records / PDF text; map rows to `ParsedStation`, `RegistryEntryDraft`, or PKP rows; collect `ParseIssue`s with file/row context.
-5. **Group/merge** — `StationAccumulator` groups by `business_key`, merges channels by `channel_key`, sums exact-duplicate `occurrence_count`, and deduplicates sources.
+5. **Group/merge** — `StationAccumulator` groups by `business_key`, merges channels by `channel_key`, sets `occurrence_count` to the selected variant's exact-duplicate count, and deduplicates sources.
 6. **Validate** — `StationDraft::validate`, `ChannelDraft::validate`, `NetworkSiteDraft::validate`, `RegistryEntryDraft::validate`; fail unless `--skip-invalid`.
 7. **Write** — one transaction: upsert operators, stations, channels, sources, history; mark missing rows EXPIRED; update `ingest_runs` counts.
 8. **Report** — print per-source counts, issues, and run ID; exit nonzero if any source failed.
@@ -167,7 +170,7 @@ uke-ingestor sources
 uke-ingestor seed-reference --file data/reference/pkp_channels.csv
 ```
 
-`--all` and `--source` are mutually exclusive. `--dry-run` fetches/parses/validates but does not write DB or S3. `--limit N` stops after N source rows and disables expiration. `--fixture-dir` replaces network downloads with local files. `--skip-invalid` continues after validation/parse issues (up to 100 reported); default fails.
+`--all` and `--source` are mutually exclusive. `--dry-run` fetches/parses/validates but does not write DB or S3. `--limit N` stops after N source rows and disables expiration. `--fixture-dir` reads `manifest.json` from the directory and uses it instead of network discovery and downloads. `--skip-invalid` continues after validation/parse issues (up to 100 reported); default fails.
 
 ### S3 layout
 
@@ -633,7 +636,7 @@ Station column mapping: `operator_id = upsert_operator(operator_name)`; `locatio
 
 **Sources:** `INSERT ... ON CONFLICT DO NOTHING`, then `UPDATE station_sources SET occurrence_count=$1, raw=$2, retrieved_at=$3 WHERE source_type=$4 AND COALESCE(source_record_id, '')=$5 AND row_hash=$6`. This avoids relying on expression-index inference for the `COALESCE` unique index. The station_id is the upserted station.
 
-**Expiration:** use a temporary table `ingest_seen_stations(business_key char(64) PRIMARY KEY)`; insert every seen key. After all writes, for `stations` with `source_type = $1`, `status NOT IN ('EXPIRED', 'CONFIRMED_DEAD')`, `last_seen_snapshot <= $snapshot` (or null), and not in the temp table, set `status='EXPIRED'`, set their channels EXPIRED, reload the station state from the database, and insert history EXPIRED with that before/after (so the history shows the expired channel statuses). `CONFIRMED_DEAD` is terminal and is never downgraded by source absence. Do this only when `expire` is true: the snapshot is the latest for that source and `--limit` is not set. Running an older snapshot with `--snapshot` disables expiration.
+**Expiration:** use a temporary table `ingest_seen_stations(business_key char(64) PRIMARY KEY)`; insert every seen key. After all writes, for `stations` with `source_type = $1`, `status NOT IN ('EXPIRED', 'CONFIRMED_DEAD')`, `last_seen_snapshot <= $snapshot` (or null), and not in the temp table, set `status='EXPIRED'`, set their channels EXPIRED, reload the station state from the database, and insert history EXPIRED with that before/after (so the history shows the expired channel statuses). `CONFIRMED_DEAD` is terminal and is never downgraded by source absence. Do this only when `expire` is true. Expiration requires all of: the run is not dry-run and `--limit` is not set; the snapshot is the true latest date for its `(source_type, dataset_id)` computed from the unfiltered discovery list before `--snapshot`/cutoff filtering; the prepared data for the relevant variant is non-empty; and no parse/validation issue was skipped. Running an older snapshot with `--snapshot` therefore never expires rows, and an empty or partially skipped parse never wipes a source.
 
 **History JSON:** `station_to_json` includes `business_key`, `source_type`, `source_record_id`, `permit_number`, `permit_status`, `operator_name`, `station_name`, `station_kind`, `network_type`, location `{lat,lon}`, `location_name`, `location_precision`, `teryt_code`, `coverage_radius_km`, `point_b_location`, `link_group_key`, `link_length_km`, `link_bearing_deg`, `callsign`, `status`, `valid_from`, `valid_to`, `data_quality`, `occurrence_count`, and channels as an array of `{channel_key, freq_tx_hz, freq_rx_hz, bandwidth_hz, emission_code, modulation, is_digital, modulation_source, erp_dbw, erp_watts, eirp_dbm, antenna_height_agl, azimuth_deg, elevation_deg, antenna_gain_db, polarization, channel_role, status, valid_from, valid_to}`. `diff` is an object of changed top-level fields plus `channels.added`/`channels.removed`/`channels.changed` channel keys.
 
@@ -681,6 +684,7 @@ git commit -m "feat: add idempotent station writer and history"
 - `ParseResult { data: ParsedData, rows_read: usize, issues: Vec<ParseIssue> }`.
 - `StationAccumulator::add(ParsedStation)` and `finish() -> Vec<ParsedStation>`.
 - `IngestContext`; `run_parsed(ctx, snapshot, ParseResult) -> Result<RunCounts>` (the test seam and shared write path), `run_source`, `run_all`, and public `run_snapshots(ctx, Vec<Snapshot>)` used by acceptance tests.
+- `load_fixture_snapshots(fixture_dir) -> Result<Vec<Snapshot>>` reads `manifest.json`; fixture mode skips discovery and S3 entirely.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -693,6 +697,7 @@ git commit -m "feat: add idempotent station writer and history"
 `tests/drafts.rs`:
 - Two identical station drafts → one output, `occurrence_count == 2`.
 - Same business key with different channels → one output with both channels; `occurrence_count == 1`.
+- Two distinct variants each repeated twice → one output; `occurrence_count` is the selected variant's count (2), not the sum (4) or a maximum.
 - Same channel_key with different row hashes → one channel; later `valid_to` wins; conflict count 1.
 - Source drafts with same identity/raw → one source with occurrence_count 2.
 
@@ -700,7 +705,9 @@ git commit -m "feat: add idempotent station writer and history"
 - A pre-built `ParseResult` with two station drafts passed to `run_parsed` with `dry_run=true` produces counts and no DB writes.
 - `--limit 1` reads one row and disables expiration.
 - A validation error fails unless `skip_invalid`.
-- `run_source`/`run_all` dispatch remains a thin wrapper; their success path is exercised by Task 17/18 once parser modules exist.
+- Expiration gating: empty data, skipped issues, dry runs, limits, and non-latest snapshots all disable expiration; latest dates are computed per `(source, dataset_id)` before `--snapshot` filtering.
+- Fixture mode: `load_fixture_snapshots` reads `manifest.json`, rejects unknown sources, and `run_source` reaches parsing without calling discovery.
+- `run_source`/`run_all` dispatch remains a thin wrapper; their success path is exercised by Task 17/18 once parser modules exist. A non-dry-run `run_parsed` DB test verifies the shared write seam.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -714,21 +721,23 @@ Run: `cargo test -p uke-ingestor --test common --test drafts --test pipeline`
 
 **PDF:** `extract_text(bytes) -> Result<String>` runs `pdftotext -layout -enc UTF-8 - -` with bytes on stdin; if `pdftotext` is missing, return a clear `IngestError::Pdf`. `parse_text` is pure and testable.
 
-**Accumulator:** group by `business_key`; per group keep `occurrence_by_row_hash: HashMap<String,u32>`, `channels: HashMap<String,ChannelDraft>`, `sources: Vec<SourceDraft>`, and the latest station metadata (by `valid_to`, then `last_seen_snapshot`, then input order). Exact duplicate station row hashes increment occurrence; different row hashes merge channels. Channel conflicts: if same `channel_key` and different `channel_row_hash`, choose the channel with the later `valid_to`/`last_seen_snapshot` and increment a conflict counter. After merging, sort channels by `channel_key`, set `occurrence_count` to the sum of exact duplicates (min 1), recompute row hash only when writing (not stored). `deduplicate_sources` per station.
+**Accumulator:** group by `business_key`; per group keep `occurrence_by_row_hash: HashMap<String,u32>`, `channels: HashMap<String,ChannelDraft>`, `sources: Vec<SourceDraft>`, and the latest station metadata (by `valid_to`, then `last_seen_snapshot`, then input order). Exact duplicate station row hashes increment occurrence; different row hashes merge channels. Channel conflicts: if same `channel_key` and different `channel_row_hash`, choose the channel with the later `valid_to`/`last_seen_snapshot` and increment a conflict counter. After merging, sort channels by `channel_key`, set `occurrence_count` to the selected metadata variant's exact-duplicate count (min 1) — not a sum or maximum across different row hashes — recompute row hash only when writing (not stored). `deduplicate_sources` per station.
 
 **Pipeline:** `run_source`:
-1. `source.discover(ctx)`.
-2. Filter by `snapshot`/cutoff; sort by date.
+1. When `--fixture-dir` is set, load `fixture-dir/manifest.json` with `load_fixture_snapshots` and filter it by source; otherwise `source.discover(ctx)`. Fixture mode never performs discovery or S3 access.
+2. Compute the true latest snapshot date per `(source, dataset_id)` from the unfiltered list; then filter by `snapshot`/cutoff; sort by date.
 3. For each snapshot: check successful run; if not dry-run, `start_run`; fetch (`fixture_dir` or HTTP); compute SHA; `set_file_sha256`; archive unless dry-run or `fixture_dir` is set (fixture mode is local-only); parse; validate; accumulate; write (unless dry-run); `finish_run`; on any error `fail_run` and propagate.
 4. `run_all` iterates all sources; collects `SourceReport { source, snapshots, rows_read, inserted, updated, expired, issues, error }`; exit nonzero if any error.
 
 `source.parse` dispatch is a `match` over `Source`; parser modules implement `pub fn parse(archive, ctx) -> Result<ParseResult>`. The pipeline matches `ParseResult.data`:
-- `Stations` → `StationAccumulator` + `write_stations` (expire only for the latest snapshot of that source and when `--limit` is not set).
-- `NetworkSites` → `deduplicate_network_sites` + `write_network_sites` (expire missing sites for the latest snapshot).
+- `Stations` → `StationAccumulator` + `write_stations`.
+- `NetworkSites` → `deduplicate_network_sites` + `write_network_sites`.
 - `Registry` → deduplicate by `registry_entry_business_key` + `write_registry`.
 - `PkpLines` / `PkpGsmR` / `Reference` → the corresponding writer.
 
-`run_parsed(ctx, snapshot, parsed)` is the shared validation/accumulation/write path and the unit-test seam; it honors `dry_run`, `limit`, `skip_invalid`, and `expire`. `run_source` fetches/parses then calls it. `run_snapshots(ctx, snapshots)` is public for the acceptance test and processes a pre-built snapshot list without discovery.
+Expiration is passed to `write_stations`/`write_network_sites` only when all of these hold: the run is not dry-run and has no `--limit`; the snapshot is the latest for its `(source, dataset_id)` in the unfiltered discovery list; the prepared variant is non-empty; and no parse/validation issue was skipped. An empty or partially skipped parse therefore never expires a source.
+
+`run_parsed(ctx, snapshot, parsed)` is the public shared validation/accumulation/write path and the unit-test seam; it honors `dry_run`, `limit`, `skip_invalid`, and expiration gating. `run_source` fetches/parses and calls the same inner `run_parsed_in_run` with the latest-snapshot candidate, so production and tests share one write path. `run_snapshots(ctx, snapshots)` is public for the acceptance test and processes a pre-built snapshot list without discovery.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -1411,7 +1420,7 @@ git commit -m "feat: parse pkp metadata and seed reference channels"
   ingest-smoke:
       ./scripts/ingest-smoke.sh
   ```
-- `scripts/ingest-smoke.sh`: source `.env`; create a temp database `rf_platform_ingest_test` via the PostGIS container; run migrations; run `uke-ingestor run --all --fixture-dir tests/fixtures`; assert `stations > 0`, `ingest_runs` succeeded, and no amateur personal fields; drop the test DB. Use `set -euo pipefail`; no destructive operations on `rf_platform`.
+- `scripts/ingest-smoke.sh`: source `.env`; create a temp database `rf_platform_ingest_test` via the PostGIS container; run migrations; run `uke-ingestor run --all --fixture-dir tests/fixtures` (requires `tests/fixtures/manifest.json`); assert `stations > 0`, `ingest_runs` succeeded, and no amateur personal fields; drop the test DB. Use `set -euo pipefail`; no destructive operations on `rf_platform`.
 
 - [ ] **Step 3: Run checks**
 
@@ -1442,7 +1451,7 @@ git commit -m "feat: wire ingestor orchestration and deployment"
 - Modify: `deploy/coolify.md` if needed
 
 **Interfaces:**
-- A fixture archive set under `tests/fixtures/` covering every source.
+- A fixture archive set under `tests/fixtures/` covering every source, with `manifest.json` for CLI fixture runs.
 - `acceptance.rs` runs the full pipeline with `--fixture-dir` against a test DB, then asserts counts, idempotency, expiration, history, and RODO.
 
 - [ ] **Step 1: Write the acceptance test (`#[ignore]`)**
