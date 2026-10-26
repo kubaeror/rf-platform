@@ -24,20 +24,17 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 /// Writes parsed source data into the foundation schema.
 ///
-/// The writer caches operator ids for the lifetime of the value so a run does
-/// not repeat the same operator upsert for every station.
+/// Operator ids are cached within each write call so one run does not repeat
+/// the same operator upsert for every station, while a rolled-back transaction
+/// cannot leave stale ids behind.
 pub struct DbWriter {
     pool: PgPool,
-    operators: HashMap<String, i32>,
 }
 
 impl DbWriter {
     /// Creates a writer over `pool`.
     pub fn new(pool: PgPool) -> Self {
-        Self {
-            pool,
-            operators: HashMap::new(),
-        }
+        Self { pool }
     }
 
     /// Starts an ingest run and returns its id.
@@ -114,8 +111,8 @@ impl DbWriter {
     /// Writes station drafts, their channels, and their source records.
     ///
     /// `expire` must only be true for the newest snapshot of a source when the
-    /// run is not limited: it marks active stations missing from this snapshot
-    /// as `EXPIRED` and records `EXPIRED` history.
+    /// run is not limited: it marks non-terminal stations missing from this
+    /// snapshot as `EXPIRED` and records `EXPIRED` history.
     pub async fn write_stations(
         &mut self,
         snapshot: &Snapshot,
@@ -129,15 +126,19 @@ impl DbWriter {
         };
         let mut tx = self.pool.begin().await?;
         reset_seen_stations(&mut tx).await?;
+        let mut operators = HashMap::new();
 
         for parsed in &stations {
             let business_key = keys::business_key(&parsed.station);
             let row_hash = keys::station_row_hash(&parsed.station);
             mark_seen_station(&mut tx, &business_key).await?;
 
-            let operator_id = self
-                .upsert_operator(&mut tx, parsed.station.operator_name.as_deref())
-                .await?;
+            let operator_id = upsert_operator(
+                &mut operators,
+                &mut tx,
+                parsed.station.operator_name.as_deref(),
+            )
+            .await?;
             let existing: Option<(Uuid, String, String)> = sqlx::query_as(
                 "SELECT id, row_hash, status::text FROM stations WHERE business_key = $1",
             )
@@ -257,14 +258,14 @@ impl DbWriter {
         };
         let mut tx = self.pool.begin().await?;
         reset_seen_sites(&mut tx).await?;
+        let mut operators = HashMap::new();
 
         for site in &sites {
             let business_key = keys::network_site_business_key(site);
             let row_hash = keys::network_site_row_hash(site);
             mark_seen_site(&mut tx, &business_key).await?;
-            let operator_id = self
-                .upsert_operator(&mut tx, site.operator_name.as_deref())
-                .await?;
+            let operator_id =
+                upsert_operator(&mut operators, &mut tx, site.operator_name.as_deref()).await?;
 
             let existing: Option<(Uuid, String)> =
                 sqlx::query_as("SELECT id, row_hash FROM network_sites WHERE business_key = $1")
@@ -492,33 +493,33 @@ impl DbWriter {
         tx.commit().await?;
         Ok(counts)
     }
+}
 
-    /// Resolves an operator name to its id, caching the result for this run.
-    async fn upsert_operator(
-        &mut self,
-        tx: &mut Tx<'_>,
-        name: Option<&str>,
-    ) -> Result<Option<i32>> {
-        let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
-            return Ok(None);
-        };
-        if let Some(id) = self.operators.get(name) {
-            return Ok(Some(*id));
-        }
-
-        let normalized = normalize_text(name);
-        let id = sqlx::query_scalar::<_, i32>(
-            "INSERT INTO operators (name, normalized_name, category) VALUES ($1, $2, 'other') \
-             ON CONFLICT (name) DO UPDATE SET normalized_name = EXCLUDED.normalized_name \
-             RETURNING id",
-        )
-        .bind(name)
-        .bind(normalized)
-        .fetch_one(&mut **tx)
-        .await?;
-        self.operators.insert(name.to_string(), id);
-        Ok(Some(id))
+/// Resolves an operator name to its id, caching the result for one write call.
+async fn upsert_operator(
+    cache: &mut HashMap<String, i32>,
+    tx: &mut Tx<'_>,
+    name: Option<&str>,
+) -> Result<Option<i32>> {
+    let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
+        return Ok(None);
+    };
+    if let Some(id) = cache.get(name) {
+        return Ok(Some(*id));
     }
+
+    let normalized = normalize_text(name);
+    let id = sqlx::query_scalar::<_, i32>(
+        "INSERT INTO operators (name, normalized_name, category) VALUES ($1, $2, 'other') \
+         ON CONFLICT (name) DO UPDATE SET normalized_name = EXCLUDED.normalized_name \
+         RETURNING id",
+    )
+    .bind(name)
+    .bind(normalized)
+    .fetch_one(&mut **tx)
+    .await?;
+    cache.insert(name.to_string(), id);
+    Ok(Some(id))
 }
 
 async fn reset_seen_stations(tx: &mut Tx<'_>) -> Result<()> {
@@ -842,7 +843,7 @@ async fn write_sources(
         .bind(&source.raw)
         .bind(source.retrieved_at)
         .bind(source.source_type.as_str())
-        .bind(&source.source_record_id)
+        .bind(source.source_record_id.as_deref().unwrap_or(""))
         .bind(&row_hash)
         .execute(&mut **tx)
         .await?;
@@ -881,7 +882,7 @@ async fn insert_history(
 async fn expire_stations(tx: &mut Tx<'_>, snapshot: &Snapshot, run_id: i64) -> Result<usize> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM stations \
-         WHERE source_type = $1 AND status = 'ACTIVE' \
+         WHERE source_type = $1 AND status NOT IN ('EXPIRED', 'CONFIRMED_DEAD') \
            AND (last_seen_snapshot IS NULL OR last_seen_snapshot <= $2) \
            AND NOT EXISTS (SELECT 1 FROM ingest_seen_stations seen \
                            WHERE seen.business_key = stations.business_key)",
@@ -906,8 +907,9 @@ async fn expire_stations(tx: &mut Tx<'_>, snapshot: &Snapshot, run_id: i64) -> R
         .execute(&mut **tx)
         .await?;
 
-        let mut after = before.clone();
-        after["status"] = json!("EXPIRED");
+        // Reload after both updates so the history reflects the expired
+        // channel statuses as well as the station status.
+        let after = load_station_state(tx, station_id).await?;
         let diff = station_diff(&before, &after);
         insert_history(
             tx,
@@ -959,12 +961,17 @@ struct ChannelState {
 struct StationState {
     business_key: String,
     source_type: String,
+    source_record_id: Option<String>,
     permit_number: Option<String>,
+    permit_status: Option<String>,
+    operator_name: Option<String>,
     station_name: Option<String>,
     station_kind: String,
+    network_type: Option<String>,
     location: Option<GeoPoint>,
     location_name: Option<String>,
     location_precision: String,
+    teryt_code: Option<String>,
     coverage_radius_km: Option<f64>,
     point_b_location: Option<GeoPoint>,
     link_group_key: Option<String>,
@@ -981,20 +988,23 @@ struct StationState {
 
 async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> {
     let row = sqlx::query(
-        "SELECT business_key::text AS business_key, source_type, permit_number, \
-                station_name, station_kind, \
-                ST_Y(location::geometry)::float8 AS lat, \
-                ST_X(location::geometry)::float8 AS lon, \
-                location_name, location_precision::text AS location_precision, \
-                coverage_radius_km::float8 AS coverage_radius_km, \
-                ST_Y(point_b_location::geometry)::float8 AS point_b_lat, \
-                ST_X(point_b_location::geometry)::float8 AS point_b_lon, \
-                link_group_key::text AS link_group_key, \
-                link_length_km::float8 AS link_length_km, \
-                link_bearing_deg::float8 AS link_bearing_deg, callsign, \
-                status::text AS status, valid_from, valid_to, \
-                data_quality::text AS data_quality, occurrence_count \
-         FROM stations WHERE id = $1",
+        "SELECT s.business_key::text AS business_key, s.source_type, s.source_record_id, \
+                s.permit_number, s.permit_status, o.name AS operator_name, \
+                s.station_name, s.station_kind, s.network_type, \
+                ST_Y(s.location::geometry)::float8 AS lat, \
+                ST_X(s.location::geometry)::float8 AS lon, \
+                s.location_name, \
+                s.location_precision::text AS location_precision, s.teryt_code, \
+                s.coverage_radius_km::float8 AS coverage_radius_km, \
+                ST_Y(s.point_b_location::geometry)::float8 AS point_b_lat, \
+                ST_X(s.point_b_location::geometry)::float8 AS point_b_lon, \
+                s.link_group_key::text AS link_group_key, \
+                s.link_length_km::float8 AS link_length_km, \
+                s.link_bearing_deg::float8 AS link_bearing_deg, s.callsign, \
+                s.status::text AS status, s.valid_from, s.valid_to, \
+                s.data_quality::text AS data_quality, s.occurrence_count \
+         FROM stations s LEFT JOIN operators o ON o.id = s.operator_id \
+         WHERE s.id = $1",
     )
     .bind(station_id)
     .fetch_one(&mut **tx)
@@ -1050,12 +1060,17 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
     let state = StationState {
         business_key: row.try_get("business_key")?,
         source_type: row.try_get("source_type")?,
+        source_record_id: row.try_get("source_record_id")?,
         permit_number: row.try_get("permit_number")?,
+        permit_status: row.try_get("permit_status")?,
+        operator_name: row.try_get("operator_name")?,
         station_name: row.try_get("station_name")?,
         station_kind: row.try_get("station_kind")?,
+        network_type: row.try_get("network_type")?,
         location: lat.zip(lon).map(|(lat, lon)| GeoPoint { lat, lon }),
         location_name: row.try_get("location_name")?,
         location_precision: row.try_get("location_precision")?,
+        teryt_code: row.try_get("teryt_code")?,
         coverage_radius_km: row.try_get("coverage_radius_km")?,
         point_b_location: point_b_lat
             .zip(point_b_lon)
@@ -1086,15 +1101,27 @@ fn station_to_json(business_key: &str, station: &StationDraft) -> Value {
         .collect();
     channels.sort_by(|left, right| left.0.cmp(&right.0));
 
+    // The database stores the trimmed operator name, or NULL for a blank one.
+    let operator_name = station
+        .operator_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+
     json!({
         "business_key": business_key,
         "source_type": station.source_type,
+        "source_record_id": &station.source_record_id,
         "permit_number": &station.permit_number,
+        "permit_status": &station.permit_status,
+        "operator_name": operator_name,
         "station_name": &station.station_name,
         "station_kind": station.station_kind,
+        "network_type": &station.network_type,
         "location": station.location,
         "location_name": &station.location_name,
         "location_precision": station.location_precision,
+        "teryt_code": &station.teryt_code,
         "coverage_radius_km": station.coverage_radius_km,
         "point_b_location": station.point_b_location,
         "link_group_key": &station.link_group_key,

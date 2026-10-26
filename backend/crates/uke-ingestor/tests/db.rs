@@ -343,6 +343,18 @@ async fn missing_station_expires_and_readds(pool: PgPool) {
             .expect("history rows are readable");
     assert_eq!(actions, vec!["CREATED", "EXPIRED"]);
 
+    let (after, diff): (Value, Value) =
+        sqlx::query_as("SELECT after, diff FROM station_history WHERE action = 'EXPIRED'")
+            .fetch_one(&pool)
+            .await
+            .expect("expired history is readable");
+    assert_eq!(after["status"], json!("EXPIRED"));
+    assert_eq!(after["channels"][0]["status"], json!("EXPIRED"));
+    let changed = diff["channels"]["changed"]
+        .as_array()
+        .expect("channel change set");
+    assert_eq!(changed.len(), 1);
+
     let third = snapshot(
         Source::Rrl,
         "1070",
@@ -679,4 +691,181 @@ async fn reference_channels_upsert(pool: PgPool) {
     assert_eq!(name, "R8");
     assert_eq!(line_ids, vec!["1".to_string(), "2".to_string()]);
     assert!(reviewed.is_some());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn source_without_record_id_refreshes_occurrence(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let mut parsed = parsed_station("NoRecord");
+    parsed.sources[0].source_record_id = None;
+
+    write_stations(&pool, &snap, vec![parsed.clone()], false).await;
+    assert_eq!(count(&pool, "station_sources").await, 1);
+    let occurrences: i32 = sqlx::query_scalar("SELECT occurrence_count FROM station_sources")
+        .fetch_one(&pool)
+        .await
+        .expect("source row is readable");
+    assert_eq!(occurrences, 1);
+
+    let mut rerun = parsed;
+    rerun.sources[0].occurrence_count = 2;
+    write_stations(&pool, &snap, vec![rerun], false).await;
+
+    assert_eq!(count(&pool, "station_sources").await, 1);
+    let occurrences: i32 = sqlx::query_scalar("SELECT occurrence_count FROM station_sources")
+        .fetch_one(&pool)
+        .await
+        .expect("source row is readable");
+    assert_eq!(occurrences, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn changed_network_type_writes_diff(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &first, vec![parsed_station("Network")], false).await;
+
+    let mut changed = parsed_station("Network");
+    changed.station.network_type = Some("VHF".to_string());
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations(&pool, &second, vec![changed], false).await;
+    assert_eq!(counts.updated, 1);
+
+    let (diff, after): (Value, Value) =
+        sqlx::query_as("SELECT diff, after FROM station_history WHERE action = 'MODIFIED'")
+            .fetch_one(&pool)
+            .await
+            .expect("modified history is readable");
+    assert_eq!(diff["network_type"], json!("VHF"));
+    assert_eq!(after["network_type"], json!("VHF"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn changed_operator_name_writes_diff(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &first, vec![parsed_station("Operator")], false).await;
+
+    let mut changed = parsed_station("Operator");
+    changed.station.operator_name = Some("OTHER OPERATOR".to_string());
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations(&pool, &second, vec![changed], false).await;
+    assert_eq!(counts.updated, 1);
+
+    let (diff, after): (Value, Value) =
+        sqlx::query_as("SELECT diff, after FROM station_history WHERE action = 'MODIFIED'")
+            .fetch_one(&pool)
+            .await
+            .expect("modified history is readable");
+    assert_eq!(diff["operator_name"], json!("OTHER OPERATOR"));
+    assert_eq!(after["operator_name"], json!("OTHER OPERATOR"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn confirmed_dead_station_is_not_expired(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &first, vec![parsed_station("Dead")], true).await;
+
+    sqlx::query("UPDATE stations SET status = 'CONFIRMED_DEAD'")
+        .execute(&pool)
+        .await
+        .expect("station is marked confirmed dead");
+
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations(&pool, &second, Vec::new(), true).await;
+    assert_eq!(counts.expired, 0);
+
+    let status: String = sqlx::query_scalar("SELECT status::text FROM stations")
+        .fetch_one(&pool)
+        .await
+        .expect("station row is readable");
+    assert_eq!(status, "CONFIRMED_DEAD");
+    let expired_history: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM station_history WHERE action = 'EXPIRED'")
+            .fetch_one(&pool)
+            .await
+            .expect("history rows are readable");
+    assert_eq!(expired_history, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn failed_write_does_not_poison_operator_cache(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let mut writer = DbWriter::new(pool.clone());
+    let run = writer.start_run(&snap).await.expect("run starts");
+
+    let mut bad = parsed_station("TooLong");
+    bad.station.station_name = Some("x".repeat(300));
+    bad.station.operator_name = Some("CACHE OPERATOR".to_string());
+    let error = writer.write_stations(&snap, run, vec![bad], false).await;
+    assert!(error.is_err(), "a 300-character station name must fail");
+
+    let operators: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM operators WHERE name = 'CACHE OPERATOR'")
+            .fetch_one(&pool)
+            .await
+            .expect("operators are readable");
+    assert_eq!(
+        operators, 0,
+        "the failed transaction rolled the operator back"
+    );
+
+    let mut good = parsed_station("Good");
+    good.station.operator_name = Some("CACHE OPERATOR".to_string());
+    let counts = writer
+        .write_stations(&snap, run, vec![good], false)
+        .await
+        .expect("retry after a rollback succeeds");
+    assert_eq!(counts.inserted, 1);
+
+    let operator_name: Option<String> = sqlx::query_scalar(
+        "SELECT o.name FROM stations s JOIN operators o ON o.id = s.operator_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("station operator is readable");
+    assert_eq!(operator_name.as_deref(), Some("CACHE OPERATOR"));
 }
