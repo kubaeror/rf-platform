@@ -97,7 +97,7 @@ fn skips_files_without_download_url() {
 }
 
 #[test]
-fn skips_newer_resource_without_any_download_url() {
+fn newest_resource_without_any_download_url_is_rejected() {
     let resources = r#"
     {
       "data": [
@@ -135,11 +135,93 @@ fn skips_newer_resource_without_any_download_url() {
     }
     "#;
 
+    let error = discover_from_json(Source::Rrl, date(2026, 1, 1), None, resources)
+        .expect_err("newest resource has no downloadable file");
+
+    assert!(
+        matches!(error, IngestError::Parse(message) if message.contains("1070") && message.contains("300"))
+    );
+}
+
+#[test]
+fn id_tie_break_selects_highest_numeric_id() {
+    let resources = r#"
+    {
+      "data": [
+        {
+          "id": "300",
+          "type": "resource",
+          "attributes": {
+            "title": "Wrzesien 2026 - starszy",
+            "data_date": "2026-09-30",
+            "format": "zip",
+            "files": [
+              {
+                "format": "zip",
+                "download_url": "https://api.dane.gov.pl/resources/300/file"
+              }
+            ]
+          }
+        },
+        {
+          "id": "400",
+          "type": "resource",
+          "attributes": {
+            "title": "Wrzesien 2026 - nowszy",
+            "data_date": "2026-09-30",
+            "format": "zip",
+            "files": [
+              {
+                "format": "zip",
+                "download_url": "https://api.dane.gov.pl/resources/400/file"
+              }
+            ]
+          }
+        }
+      ]
+    }
+    "#;
+
     let snapshots =
         discover_from_json(Source::Rrl, date(2026, 1, 1), None, resources).expect("discovery");
 
     assert_eq!(snapshots.len(), 1);
-    assert_eq!(snapshots[0].snapshot_date, date(2026, 1, 15));
+    assert_eq!(snapshots[0].filename, "1070-400.zip");
+    assert_eq!(
+        snapshots[0].resource_url,
+        "https://api.dane.gov.pl/resources/400/file"
+    );
+}
+
+#[test]
+fn cutoff_boundary_includes_the_cutoff_date() {
+    let resources = r#"
+    {
+      "data": [
+        {
+          "id": "150",
+          "type": "resource",
+          "attributes": {
+            "title": "Styczen 2026",
+            "data_date": "2026-01-01",
+            "format": "zip",
+            "files": [
+              {
+                "format": "zip",
+                "download_url": "https://api.dane.gov.pl/resources/150/file"
+              }
+            ]
+          }
+        }
+      ]
+    }
+    "#;
+
+    let snapshots =
+        discover_from_json(Source::Rrl, date(2026, 1, 1), None, resources).expect("discovery");
+
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].snapshot_date, date(2026, 1, 1));
 }
 
 #[test]

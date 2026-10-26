@@ -40,12 +40,16 @@ impl HttpClient {
             let error = match self.client.get(url).send().await {
                 Ok(response) => {
                     let status = response.status();
-                    if status.is_success() {
-                        return response.bytes().await.map_err(|error| {
-                            IngestError::Http(format!("failed to read body from {url}: {error}"))
-                        });
+                    if !status.is_success() {
+                        IngestError::Http(format!("request to {url} returned HTTP {status}"))
+                    } else {
+                        match response.bytes().await {
+                            Ok(bytes) => return Ok(bytes),
+                            Err(error) => IngestError::Http(format!(
+                                "failed to read body from {url}: {error}"
+                            )),
+                        }
                     }
-                    IngestError::Http(format!("request to {url} returned HTTP {status}"))
                 }
                 Err(error) => IngestError::Http(format!("request to {url} failed: {error}")),
             };

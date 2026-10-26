@@ -66,7 +66,8 @@ impl DaneClient {
     /// Only dane.gov.pl sources are accepted. The returned vector contains at
     /// most one snapshot: the resource with the greatest `(data_date, id)` at
     /// or after `cutoff`. When `snapshot` is set, only that exact date is
-    /// considered.
+    /// considered. If the selected resource has no downloadable file,
+    /// discovery fails instead of falling back to an older resource.
     pub async fn discover(
         &self,
         source: Source,
@@ -123,49 +124,47 @@ pub fn discover_from_json(
         (right.data_date, right.id_numeric).cmp(&(left.data_date, left.id_numeric))
     });
 
-    for candidate in candidates {
-        let Some(download) = first_download(&candidate.resource.attributes) else {
-            tracing::warn!(
-                source = source.as_str(),
-                resource_id = candidate.resource.id,
-                "dane.gov.pl resource has no downloadable file; skipping"
-            );
-            continue;
-        };
+    let Some(candidate) = candidates.first() else {
+        return Ok(Vec::new());
+    };
 
-        let format = download
-            .format
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                candidate
-                    .resource
-                    .attributes
-                    .format
-                    .as_deref()
-                    .filter(|value| !value.is_empty())
-            })
-            .unwrap_or("zip");
-        let filename = format!("{dataset_id}-{}.{format}", candidate.resource.id);
+    let Some(download) = first_download(&candidate.resource.attributes) else {
+        return Err(IngestError::Parse(format!(
+            "dane.gov.pl dataset {dataset_id} resource {} ({}) has no downloadable file",
+            candidate.resource.id, candidate.data_date
+        )));
+    };
 
-        return Ok(vec![Snapshot {
-            source,
-            dataset_id: dataset_id.to_string(),
-            snapshot_date: candidate.data_date,
-            resource_url: download.download_url,
-            filename,
-            format: format.to_string(),
-            title: candidate
+    let format = download
+        .format
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            candidate
                 .resource
                 .attributes
-                .title
-                .clone()
-                .unwrap_or_default(),
-            license: DANE_LICENSE.to_string(),
-        }]);
-    }
+                .format
+                .as_deref()
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or("zip");
+    let filename = format!("{dataset_id}-{}.{format}", candidate.resource.id);
 
-    Ok(Vec::new())
+    Ok(vec![Snapshot {
+        source,
+        dataset_id: dataset_id.to_string(),
+        snapshot_date: candidate.data_date,
+        resource_url: download.download_url,
+        filename,
+        format: format.to_string(),
+        title: candidate
+            .resource
+            .attributes
+            .title
+            .clone()
+            .unwrap_or_default(),
+        license: DANE_LICENSE.to_string(),
+    }])
 }
 
 fn dane_dataset_id(source: Source) -> Result<&'static str> {
