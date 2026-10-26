@@ -1446,7 +1446,7 @@ fn golden_business_and_channel_keys_are_stable() {
 fn golden_station_row_hash_is_stable() {
     assert_eq!(
         station_row_hash(&station()),
-        "1002e2ea5c8c5347e0fbdbc16d129cdd5c55b8fe53efd7a46f4a75a495f9e168"
+        "ce496e8bcc6e05e088cc7c893d69bb6adf69f5b8f78977fd6bd2540771965d32"
     );
 }
 
@@ -1519,6 +1519,14 @@ fn station_row_hash_changes_when_technical_data_changes() {
     let a = station();
     let mut b = a.clone();
     b.channels[0].freq_tx_hz = 145_700_000;
+    assert_ne!(station_row_hash(&a), station_row_hash(&b));
+}
+
+#[test]
+fn station_row_hash_covers_channel_fields_outside_channel_key() {
+    let a = station();
+    let mut b = a.clone();
+    b.channels[0].emission_code = Some("5K00A3EJN".into());
     assert_ne!(station_row_hash(&a), station_row_hash(&b));
 }
 
@@ -1644,7 +1652,7 @@ When `link_group_key` is present it is the station identity: endpoint coordinate
 22. `valid_from` (`YYYY-MM-DD`)
 23. `valid_to`
 24. `data_quality`
-25. each channel's `channel_key`, sorted lexicographically, appended as extra fields
+25. each channel's `channel_row_hash`, sorted lexicographically, appended as extra fields
 
 When `link_group_key` is present and both `location` and `point_b_location` are set, replace the endpoint pair with `canonical_link_endpoints(location, point_b_location)` before formatting fields 9, 10, 15, and 16. This makes AB and BA rows hash identically; non-link station hashes keep their original coordinates.
 

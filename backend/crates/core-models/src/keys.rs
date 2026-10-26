@@ -74,7 +74,7 @@ pub fn channel_key(channel: &ChannelDraft) -> String {
 /// Computes the station row hash.
 ///
 /// The hash covers every persisted station field except provenance, seen
-/// timestamps, occurrence count, and derived keys. Channel keys are sorted
+/// timestamps, occurrence count, and derived keys. Channel hashes are sorted
 /// and appended so channel order does not affect the digest.
 pub fn station_row_hash(station: &StationDraft) -> String {
     let link_group = normalize_optional_text(station.link_group_key.as_deref());
@@ -120,9 +120,9 @@ pub fn station_row_hash(station: &StationDraft) -> String {
         Some(station.data_quality.to_string()),
     ];
 
-    let mut channel_keys: Vec<String> = station.channels.iter().map(channel_key).collect();
-    channel_keys.sort();
-    fields.extend(channel_keys.into_iter().map(Some));
+    let mut channel_hashes: Vec<String> = station.channels.iter().map(channel_row_hash).collect();
+    channel_hashes.sort();
+    fields.extend(channel_hashes.into_iter().map(Some));
 
     hash_fields(&fields)
 }
