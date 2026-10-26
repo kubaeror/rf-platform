@@ -4,6 +4,7 @@
 //! here. Later tasks add the database, pipeline, and parser modules.
 
 pub mod archive;
+pub mod bip;
 pub mod cli;
 pub mod config;
 pub mod dane;
@@ -13,6 +14,7 @@ pub mod s3;
 pub mod sources;
 
 pub use archive::{RawArchive, RawFile, sha256_hex};
+pub use bip::{PlkClient, UkeBipClient};
 pub use cli::{Cli, Command, RunArgs};
 pub use config::Config;
 pub use dane::{DaneClient, Snapshot};
