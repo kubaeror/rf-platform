@@ -9,6 +9,7 @@ pub mod enums;
 pub mod error;
 pub mod frequency;
 pub mod itu;
+pub mod models;
 pub mod puwg92;
 pub mod text;
 pub mod units;
