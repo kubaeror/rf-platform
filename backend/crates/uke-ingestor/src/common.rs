@@ -67,6 +67,18 @@ impl Cell {
         }
     }
 
+    /// Returns the cell as a number only when it is stored as a numeric cell.
+    ///
+    /// Unlike [`Cell::as_f64`], numeric-looking text stays text, so raw source
+    /// payloads keep the original cell type.
+    pub fn as_number(&self) -> Option<f64> {
+        match &self.0 {
+            Data::Int(value) => Some(*value as f64),
+            Data::Float(value) => Some(*value),
+            _ => None,
+        }
+    }
+
     /// Returns the cell as a date.
     ///
     /// Excel date cells use calamine's datetime conversion; text cells fall
@@ -338,5 +350,13 @@ mod tests {
         assert_eq!(parse_number("12,5"), Some(12.5));
         assert_eq!(parse_number(" 1 234.50 "), Some(1234.5));
         assert_eq!(parse_number("x"), None);
+    }
+
+    #[test]
+    fn distinguishes_numeric_cells_from_numeric_text() {
+        assert_eq!(Cell::from(12.5).as_number(), Some(12.5));
+        assert_eq!(Cell::from(12.5).as_f64(), Some(12.5));
+        assert_eq!(Cell::from("12.5").as_number(), None);
+        assert_eq!(Cell::from("12.5").as_f64(), Some(12.5));
     }
 }

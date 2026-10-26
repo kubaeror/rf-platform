@@ -139,7 +139,7 @@ fn parse_row(
         .parse::<StationKind>()
         .map_err(|error| format!("invalid rodz stacji: {error}"))?;
 
-    let (location, location_precision) = location(row)?;
+    let (location, location_precision) = location(row, file, row_number, issues);
     let polarization = match text(row, "polar") {
         Some(value) => Some(
             value
@@ -304,19 +304,45 @@ fn raw_json(headers: &[String], row: &HashMap<String, Cell>) -> serde_json::Valu
         let Some(cell) = row.get(header) else {
             continue;
         };
-        let Some(value) = cell.as_string() else {
-            continue;
-        };
-        if value.trim().is_empty() {
-            continue;
+        if let Some(value) = cell_to_json(cell) {
+            values.insert(header.clone(), value);
         }
-        values.insert(header.clone(), serde_json::Value::String(value));
     }
     serde_json::Value::Object(values)
 }
 
+/// Converts a source cell to its JSON representation.
+///
+/// Numeric cells become JSON numbers and date cells become ISO date strings;
+/// text (including numeric-looking text) stays a string. Blank cells are
+/// omitted.
+fn cell_to_json(cell: &Cell) -> Option<serde_json::Value> {
+    if cell.is_blank() {
+        return None;
+    }
+    if let Some(number) = cell.as_number() {
+        return Some(serde_json::Value::from(number));
+    }
+    let value = cell.as_string()?;
+    if value.trim().is_empty() {
+        return None;
+    }
+    Some(serde_json::Value::String(value))
+}
+
+/// Converts a source cell to text without losing typed numeric or date cells.
+fn cell_to_string(cell: &Cell) -> Option<String> {
+    if cell.is_blank() {
+        return None;
+    }
+    if let Some(number) = cell.as_number() {
+        return Some(number.to_string());
+    }
+    cell.as_string()
+}
+
 fn text(row: &HashMap<String, Cell>, header: &str) -> Option<String> {
-    let value = row.get(header)?.as_string()?;
+    let value = cell_to_string(row.get(header)?)?;
     let trimmed = value.trim();
     if trimmed.is_empty() {
         None
@@ -400,21 +426,45 @@ fn bandwidth_list(
         .collect()
 }
 
+/// Resolves a station location from the source DMS columns.
+///
+/// A location needs both coordinates. Missing/blank/`-` coordinates and
+/// unparseable or out-of-range values all degrade to `None` + `UNKNOWN`; a
+/// malformed value is reported as a non-fatal issue instead of aborting the
+/// row.
 fn location(
     row: &HashMap<String, Cell>,
-) -> std::result::Result<(Option<Coordinate>, LocationPrecision), String> {
-    let (Some(longitude), Some(latitude)) = (text(row, "dł geo"), text(row, "szer geo")) else {
-        return Ok((None, LocationPrecision::Unknown));
+    file: &str,
+    row_number: usize,
+    issues: &mut Vec<ParseIssue>,
+) -> (Option<Coordinate>, LocationPrecision) {
+    let longitude = coordinate_text(row, "dł geo");
+    let latitude = coordinate_text(row, "szer geo");
+    let (Some(longitude), Some(latitude)) = (longitude, latitude) else {
+        return (None, LocationPrecision::Unknown);
     };
 
-    let longitude =
-        parse_longitude_dms(&longitude).map_err(|error| format!("invalid dł geo: {error}"))?;
-    let latitude =
-        parse_latitude_dms(&latitude).map_err(|error| format!("invalid szer geo: {error}"))?;
-    let coordinate = Coordinate::new(latitude, longitude)
-        .map_err(|error| format!("invalid location: {error}"))?;
+    let parsed = parse_longitude_dms(&longitude)
+        .and_then(|longitude| parse_latitude_dms(&latitude).map(|latitude| (latitude, longitude)))
+        .and_then(|(latitude, longitude)| Coordinate::new(latitude, longitude));
 
-    Ok((Some(coordinate), LocationPrecision::Exact))
+    match parsed {
+        Ok(coordinate) => (Some(coordinate), LocationPrecision::Exact),
+        Err(error) => {
+            issues.push(ParseIssue {
+                file: file.to_string(),
+                row: row_number,
+                message: format!(
+                    "invalid coordinates (dł geo={longitude:?}, szer geo={latitude:?}): {error}"
+                ),
+            });
+            (None, LocationPrecision::Unknown)
+        }
+    }
+}
+
+fn coordinate_text(row: &HashMap<String, Cell>, header: &str) -> Option<String> {
+    text(row, header).filter(|value| value != "-")
 }
 
 fn is_xlsx(name: &str) -> bool {

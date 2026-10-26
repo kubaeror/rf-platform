@@ -6,13 +6,14 @@
 use std::io::{Cursor, Write};
 
 use bytes::Bytes;
-use chrono::{NaiveDate, TimeZone, Utc};
+use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use core_models::enums::{
     ChannelRole, DataQuality, LocationPrecision, Polarization, SourceType, StationKind,
     StationStatus,
 };
 use core_models::keys::business_key;
-use rust_xlsxwriter::Workbook;
+use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
+use serde_json::json;
 use uke_ingestor::archive::RawArchive;
 use uke_ingestor::dane::Snapshot;
 use uke_ingestor::drafts::{ParseContext, ParsedData};
@@ -157,9 +158,28 @@ fn context() -> ParseContext {
     )
 }
 
+enum FixtureCell {
+    Text(String),
+    Number(f64),
+    Date(NaiveDate),
+}
+
 fn build_xlsx(headers: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
+    let rows: Vec<Vec<FixtureCell>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|value| FixtureCell::Text((*value).to_string()))
+                .collect()
+        })
+        .collect();
+    build_typed_xlsx(headers, &rows)
+}
+
+fn build_typed_xlsx(headers: &[&str], rows: &[Vec<FixtureCell>]) -> Vec<u8> {
     let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet();
+    let date_format = Format::new().set_num_format("yyyy-mm-dd");
 
     for (column, header) in headers.iter().enumerate() {
         sheet
@@ -169,10 +189,31 @@ fn build_xlsx(headers: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
 
     for (row_index, row) in rows.iter().enumerate() {
         for (column, value) in row.iter().enumerate() {
-            if !value.is_empty() {
-                sheet
-                    .write_string((row_index + 1) as u32, column as u16, *value)
-                    .expect("write value");
+            let row_index = (row_index + 1) as u32;
+            let column = column as u16;
+            match value {
+                FixtureCell::Text(value) if value.is_empty() => {}
+                FixtureCell::Text(value) => {
+                    sheet
+                        .write_string(row_index, column, value)
+                        .expect("write text value");
+                }
+                FixtureCell::Number(value) => {
+                    sheet
+                        .write_number(row_index, column, *value)
+                        .expect("write numeric value");
+                }
+                FixtureCell::Date(value) => {
+                    let excel_date = ExcelDateTime::from_ymd(
+                        value.year() as u16,
+                        value.month() as u8,
+                        value.day() as u8,
+                    )
+                    .expect("valid Excel date");
+                    sheet
+                        .write_datetime_with_format(row_index, column, excel_date, &date_format)
+                        .expect("write date value");
+                }
             }
         }
     }
@@ -207,6 +248,10 @@ fn two_workbook_archive() -> Bytes {
     let first = build_xlsx(&HEADERS, &[ROW_1.to_vec(), ROW_2.to_vec()]);
     let second = build_xlsx(&HEADERS, &[ROW_3.to_vec()]);
     zip_bytes(&[("rrl-1.xlsx", &first), ("rrl-2.xlsx", &second)])
+}
+
+fn archive_with_row(row: Vec<&str>) -> Bytes {
+    zip_bytes(&[("rrl-row.xlsx", &build_xlsx(&HEADERS, &[row]))])
 }
 
 fn approx(actual: f64, expected: f64) {
@@ -417,4 +462,200 @@ fn skip_invalid_collects_issues() {
         panic!("expected stations, got {:?}", result.data);
     };
     assert!(stations.is_empty());
+}
+
+#[test]
+fn unparseable_longitude_degrades_to_unknown() {
+    let mut row = ROW_1.to_vec();
+    row[5] = "not-a-coordinate";
+    let result = parse_archive(archive_with_row(row), &context())
+        .expect("an unparseable coordinate must not abort the row");
+
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    assert_eq!(stations[0].station.location, None);
+    assert_eq!(
+        stations[0].station.location_precision,
+        LocationPrecision::Unknown
+    );
+    assert_eq!(result.issues.len(), 1);
+    assert!(
+        result.issues[0].message.contains("dł geo"),
+        "issue: {:?}",
+        result.issues[0]
+    );
+}
+
+#[test]
+fn one_valid_and_one_invalid_coordinate_degrades_to_unknown() {
+    let mut row = ROW_1.to_vec();
+    row[6] = "not-a-coordinate";
+    let result = parse_archive(archive_with_row(row), &context())
+        .expect("an unparseable coordinate must not abort the row");
+
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    assert_eq!(stations[0].station.location, None);
+    assert_eq!(
+        stations[0].station.location_precision,
+        LocationPrecision::Unknown
+    );
+    assert_eq!(result.issues.len(), 1);
+    assert!(
+        result.issues[0].message.contains("szer geo"),
+        "issue: {:?}",
+        result.issues[0]
+    );
+}
+
+#[test]
+fn dash_coordinates_are_missing() {
+    let mut row = ROW_1.to_vec();
+    row[5] = "-";
+    row[6] = "-";
+    let result = parse_archive(archive_with_row(row), &context()).expect("parse dash coordinates");
+
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    assert_eq!(stations[0].station.location, None);
+    assert_eq!(
+        stations[0].station.location_precision,
+        LocationPrecision::Unknown
+    );
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+}
+
+#[test]
+fn rx_only_frequencies_use_rx_role() {
+    let mut row = ROW_1.to_vec();
+    row[18] = "";
+    let result = parse_archive(archive_with_row(row), &context()).expect("parse RX-only row");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    let channels = &stations[0].station.channels;
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].freq_tx_hz, 448_687_500);
+    assert_eq!(channels[0].freq_rx_hz, None);
+    assert_eq!(channels[0].channel_role, ChannelRole::Rx);
+    assert_eq!(channels[0].bandwidth_hz, Some(12_500));
+    assert_eq!(channels[1].freq_tx_hz, 448_700_000);
+    assert_eq!(channels[1].freq_rx_hz, None);
+    assert_eq!(channels[1].channel_role, ChannelRole::Rx);
+}
+
+#[test]
+fn tx_longer_than_rx_leaves_second_rx_empty() {
+    let mut row = ROW_1.to_vec();
+    row[19] = "448.68750";
+    let result = parse_archive(archive_with_row(row), &context()).expect("parse unequal lists");
+
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    let channels = &stations[0].station.channels;
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].freq_tx_hz, 448_687_500);
+    assert_eq!(channels[0].freq_rx_hz, Some(448_687_500));
+    assert_eq!(channels[0].channel_role, ChannelRole::Tx);
+    assert_eq!(channels[1].freq_tx_hz, 448_700_000);
+    assert_eq!(channels[1].freq_rx_hz, None);
+    assert_eq!(channels[1].channel_role, ChannelRole::Tx);
+}
+
+#[test]
+fn bandwidth_falls_back_to_rx_list() {
+    let mut row = ROW_1.to_vec();
+    row[20] = "12.50";
+    row[21] = "12.50, 25.00";
+    let result = parse_archive(archive_with_row(row), &context()).expect("parse bandwidth lists");
+
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    let channels = &stations[0].station.channels;
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].bandwidth_hz, Some(12_500));
+    assert_eq!(channels[1].bandwidth_hz, Some(25_000));
+}
+
+#[test]
+fn bandwidth_without_frequencies_is_an_issue() {
+    let mut row = ROW_1.to_vec();
+    row[18] = "";
+    row[19] = "";
+    let result = parse_archive(archive_with_row(row), &context())
+        .expect("bandwidth-only rows stay non-fatal");
+
+    assert_eq!(result.issues.len(), 2);
+    assert!(
+        result
+            .issues
+            .iter()
+            .all(|issue| issue.message.contains("no frequency")),
+        "issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    assert!(stations[0].station.channels.is_empty());
+}
+
+#[test]
+fn raw_json_preserves_numeric_and_date_cells() {
+    let mut row: Vec<FixtureCell> = ROW_1
+        .iter()
+        .map(|value| FixtureCell::Text((*value).to_string()))
+        .collect();
+    row[1] = FixtureCell::Date(date(2027, 1, 10));
+    row[7] = FixtureCell::Number(5.0);
+    row[9] = FixtureCell::Number(6.0);
+    row[10] = FixtureCell::Number(120.0);
+    row[15] = FixtureCell::Number(260.0);
+    row[16] = FixtureCell::Number(1.0);
+    row[17] = FixtureCell::Number(2.0);
+    let bytes = zip_bytes(&[("rrl-typed.xlsx", &build_typed_xlsx(&HEADERS, &[row]))]);
+
+    let result = parse_archive(bytes, &context()).expect("parse typed cells");
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    let station = &stations[0].station;
+    assert_eq!(station.valid_to, Some(date(2027, 1, 10)));
+    assert_eq!(station.coverage_radius_km, Some(5.0));
+    assert_eq!(station.channels[0].erp_dbw, Some(6.0));
+    assert_eq!(station.channels[0].azimuth_deg, Some(120.0));
+
+    let raw = &stations[0].sources[0].raw;
+    assert_eq!(raw["ważna do"], json!("2027-01-10"));
+    assert_eq!(raw["r obsł"], json!(5.0));
+    assert_eq!(raw["erp"], json!(6.0));
+    assert_eq!(raw["azymut"], json!(120.0));
+    assert_eq!(raw["h terenu"], json!(260.0));
+    assert_eq!(raw["ch-ka poz"], json!(1.0));
+    assert_eq!(raw["ch-ka pion"], json!(2.0));
 }
