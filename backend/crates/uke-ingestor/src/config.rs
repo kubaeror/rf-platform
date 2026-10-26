@@ -1,0 +1,210 @@
+//! Ingestor configuration read from the environment.
+//!
+//! [`Config::from_lookup`] accepts an arbitrary lookup function so tests can
+//! build configuration without mutating the process environment.
+
+use std::fmt::Display;
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::time::Duration;
+
+use chrono::NaiveDate;
+
+use crate::error::{IngestError, Result};
+
+/// Default `INGEST_USER_AGENT`.
+pub const DEFAULT_USER_AGENT: &str = "rf-platform-uke-ingestor/0.1";
+/// Default `INGEST_HTTP_TIMEOUT_SECS`.
+pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 60;
+/// Default `INGEST_MAX_RETRIES`.
+pub const DEFAULT_MAX_RETRIES: u32 = 3;
+/// Default `INGEST_CUTOFF`.
+pub const DEFAULT_CUTOFF: &str = "2026-01-01";
+
+/// Runtime configuration for the ingestor.
+///
+/// Connection settings are optional so commands that do not touch external
+/// services (`sources`) and dry runs can start without a database or object
+/// store. Commands that need them return [`IngestError::Config`] when they
+/// are missing.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// PostgreSQL connection string (`DATABASE_URL`).
+    pub database_url: Option<String>,
+    /// S3-compatible endpoint (`S3_ENDPOINT`).
+    pub s3_endpoint: Option<String>,
+    /// S3 region (`S3_REGION`).
+    pub s3_region: Option<String>,
+    /// S3 access key (`S3_ACCESS_KEY`).
+    pub s3_access_key: Option<String>,
+    /// S3 secret key (`S3_SECRET_KEY`).
+    pub s3_secret_key: Option<String>,
+    /// Raw archive bucket (`S3_BUCKET`).
+    pub s3_bucket: Option<String>,
+    /// User agent sent with every request (`INGEST_USER_AGENT`).
+    pub user_agent: String,
+    /// Per-request HTTP timeout (`INGEST_HTTP_TIMEOUT_SECS`).
+    pub http_timeout: Duration,
+    /// Number of retries for transient HTTP failures (`INGEST_MAX_RETRIES`).
+    pub max_retries: u32,
+    /// Earliest snapshot date to ingest (`INGEST_CUTOFF`).
+    pub cutoff: NaiveDate,
+    /// Scratch directory for downloads and extraction (`INGEST_TEMP_DIR`).
+    pub temp_dir: PathBuf,
+}
+
+impl Config {
+    /// Build a configuration from the process environment.
+    pub fn from_env() -> Result<Self> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Build a configuration from a caller-provided lookup function.
+    ///
+    /// `lookup` is called once per known key and may return `None` when the
+    /// key is unset. Missing optional keys fall back to their defaults.
+    pub fn from_lookup<F>(lookup: F) -> Result<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let user_agent = non_empty(lookup("INGEST_USER_AGENT"))
+            .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
+        let http_timeout_secs = parse_env::<u64>(
+            lookup("INGEST_HTTP_TIMEOUT_SECS"),
+            "INGEST_HTTP_TIMEOUT_SECS",
+        )?
+        .unwrap_or(DEFAULT_HTTP_TIMEOUT_SECS);
+        let max_retries = parse_env::<u32>(lookup("INGEST_MAX_RETRIES"), "INGEST_MAX_RETRIES")?
+            .unwrap_or(DEFAULT_MAX_RETRIES);
+        let cutoff = parse_env::<NaiveDate>(lookup("INGEST_CUTOFF"), "INGEST_CUTOFF")?
+            .unwrap_or_else(default_cutoff);
+        let temp_dir = non_empty(lookup("INGEST_TEMP_DIR"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("uke-ingestor"));
+
+        Ok(Self {
+            database_url: non_empty(lookup("DATABASE_URL")),
+            s3_endpoint: non_empty(lookup("S3_ENDPOINT")),
+            s3_region: non_empty(lookup("S3_REGION")),
+            s3_access_key: non_empty(lookup("S3_ACCESS_KEY")),
+            s3_secret_key: non_empty(lookup("S3_SECRET_KEY")),
+            s3_bucket: non_empty(lookup("S3_BUCKET")),
+            user_agent,
+            http_timeout: Duration::from_secs(http_timeout_secs),
+            max_retries,
+            cutoff,
+            temp_dir,
+        })
+    }
+}
+
+fn default_cutoff() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 1, 1).expect("2026-01-01 is a valid date")
+}
+
+fn non_empty(raw: Option<String>) -> Option<String> {
+    raw.map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn parse_env<T>(raw: Option<String>, key: &str) -> Result<Option<T>>
+where
+    T: FromStr,
+    T::Err: Display,
+{
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed
+        .parse()
+        .map(Some)
+        .map_err(|error| IngestError::Config(format!("{key} has invalid value {raw:?}: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lookup_from<'a>(entries: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            entries
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_string())
+        }
+    }
+
+    #[test]
+    fn applies_defaults() {
+        let config = Config::from_lookup(lookup_from(&[])).unwrap();
+        assert_eq!(config.user_agent, DEFAULT_USER_AGENT);
+        assert_eq!(config.http_timeout, Duration::from_secs(60));
+        assert_eq!(config.max_retries, 3);
+        assert_eq!(config.cutoff, default_cutoff());
+        assert_eq!(config.temp_dir, std::env::temp_dir().join("uke-ingestor"));
+        assert!(config.database_url.is_none());
+        assert!(config.s3_bucket.is_none());
+    }
+
+    #[test]
+    fn reads_overrides() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://example/db"),
+            ("S3_ENDPOINT", "http://localhost:8333"),
+            ("S3_REGION", "us-east-1"),
+            ("S3_ACCESS_KEY", "key"),
+            ("S3_SECRET_KEY", "secret"),
+            ("S3_BUCKET", "rf-raw"),
+            ("INGEST_USER_AGENT", "test-agent/1.0"),
+            ("INGEST_HTTP_TIMEOUT_SECS", "5"),
+            ("INGEST_MAX_RETRIES", "7"),
+            ("INGEST_CUTOFF", "2026-02-03"),
+            ("INGEST_TEMP_DIR", "/tmp/ingest"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            config.database_url.as_deref(),
+            Some("postgres://example/db")
+        );
+        assert_eq!(config.s3_endpoint.as_deref(), Some("http://localhost:8333"));
+        assert_eq!(config.s3_region.as_deref(), Some("us-east-1"));
+        assert_eq!(config.s3_access_key.as_deref(), Some("key"));
+        assert_eq!(config.s3_secret_key.as_deref(), Some("secret"));
+        assert_eq!(config.s3_bucket.as_deref(), Some("rf-raw"));
+        assert_eq!(config.user_agent, "test-agent/1.0");
+        assert_eq!(config.http_timeout, Duration::from_secs(5));
+        assert_eq!(config.max_retries, 7);
+        assert_eq!(config.cutoff, NaiveDate::from_ymd_opt(2026, 2, 3).unwrap());
+        assert_eq!(config.temp_dir, PathBuf::from("/tmp/ingest"));
+    }
+
+    #[test]
+    fn rejects_invalid_numbers_and_dates() {
+        let error =
+            Config::from_lookup(lookup_from(&[("INGEST_MAX_RETRIES", "many")])).unwrap_err();
+        assert!(
+            matches!(error, IngestError::Config(message) if message.contains("INGEST_MAX_RETRIES"))
+        );
+
+        let error =
+            Config::from_lookup(lookup_from(&[("INGEST_CUTOFF", "01-01-2026")])).unwrap_err();
+        assert!(matches!(error, IngestError::Config(message) if message.contains("INGEST_CUTOFF")));
+    }
+
+    #[test]
+    fn blank_values_fall_back_to_defaults() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "  "),
+            ("INGEST_USER_AGENT", ""),
+            ("INGEST_MAX_RETRIES", " "),
+        ]))
+        .unwrap();
+        assert!(config.database_url.is_none());
+        assert_eq!(config.user_agent, DEFAULT_USER_AGENT);
+        assert_eq!(config.max_retries, DEFAULT_MAX_RETRIES);
+    }
+}
