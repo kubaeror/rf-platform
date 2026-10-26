@@ -28,7 +28,7 @@
 
 These are the failure modes most likely to bite a person using this library. Each line is pinned to a test in the owning task.
 
-1. **Ambiguous comma lists:** `"145,500,145,600"` must not silently parse as one frequency or the wrong split. Pinned in Task 4 (`rejects_bare_comma_ambiguity`, `parses_dot_decimal_bare_comma_list`, `parses_mixed_decimal_styles_with_comma_space`).
+1. **Ambiguous comma lists:** `"145,500,145,600"` and mixed decimal styles such as `"145,500,145.600"` must not silently parse as one frequency or the wrong split. Pinned in Task 4 (`rejects_bare_comma_ambiguity`, `rejects_mixed_decimal_ambiguity`, `parses_dot_decimal_bare_comma_list`, `parses_mixed_decimal_styles_with_comma_space`).
 2. **DMS boundaries and axis mismatch:** minutes/seconds at 60, latitude > 90, and an E/W hemisphere in a latitude column must error, not normalize. Pinned in Task 2 (`rejects_minutes_or_seconds_at_sixty`, `rejects_wrong_hemisphere_for_axis`, `rejects_out_of_range_latitude`).
 3. **Non-standard ITU codes:** `V1DBN`, `M7WAN`, and truncated codes must not panic or invent a bandwidth/modulation. Pinned in Task 6 (`non_standard_codes_degrade_to_unknown`, `parses_all_real_airport_codes_without_panicking`).
 4. **Excel fake leap day and cutoff:** serial `60` is not a real date; the 2026-01-01 cutoff must be explicit. Pinned in Task 5 (`rejects_invalid_dates_and_fake_excel_leap_day`, `cutoff_is_2026_01_01`).
@@ -666,6 +666,14 @@ fn rejects_bare_comma_ambiguity() {
 }
 
 #[test]
+fn rejects_mixed_decimal_ambiguity() {
+    assert!(parse_frequency_list_hz("145,500,145.600", FrequencyUnit::MHz).is_err());
+    assert!(parse_frequency_list_hz("145.500,145,600", FrequencyUnit::MHz).is_err());
+    assert!(parse_frequency_list_hz("1,234.5", FrequencyUnit::MHz).is_err());
+    assert!(parse_frequency_list_hz("145,500 145.600", FrequencyUnit::MHz).is_err());
+}
+
+#[test]
 fn empty_list_is_empty() {
     assert_eq!(parse_frequency_list_hz("  ", FrequencyUnit::MHz).unwrap(), Vec::<i64>::new());
 }
@@ -709,11 +717,11 @@ Add `pub mod frequency;` and `pub mod units;` to `src/lib.rs`.
 1. Replace `\r\n` with `\n`, replace `;` and `|` with `\n`, split on `\n`.
 2. For each non-empty segment, trim, then split on comma followed by whitespace (`,\s+`).
 3. For each resulting part:
-   - If it contains `.`, split on every bare `,` and parse each non-empty subpart (dot-decimal lists such as `145.500,145.600`).
+   - If it contains `.`, split on every bare `,`. Every non-empty subpart must itself contain a `.`; otherwise return `ParseError::AmbiguousFrequencyList(segment.to_string())`. This accepts dot-decimal lists such as `145.500,145.600` and rejects mixed styles such as `145,500,145.600`.
    - Otherwise, if it contains more than one comma, return `ParseError::AmbiguousFrequencyList(segment.to_string())`; a single comma is a decimal separator, and no comma means a single value.
 4. Flatten in input order. Empty input returns an empty vector.
 
-The rules above make `"145,500, 145,600"` two comma-decimal values, `"145.500,145.600"` two dot-decimal values, `"145,500, 145.600"` two mixed-style values, and `"145,500,145,600"` an ambiguity error.
+The rules above make `"145,500, 145,600"` two comma-decimal values, `"145.500,145.600"` two dot-decimal values, `"145,500, 145.600"` two mixed-style values, and `"145,500,145,600"`, `"145,500,145.600"`, `"145.500,145,600"`, `"1,234.5"`, and `"145,500 145.600"` ambiguity errors.
 
 `units.rs`:
 
@@ -778,11 +786,38 @@ fn parses_excel_serials() {
 #[test]
 fn parses_polish_and_iso_dates() {
     assert_eq!(parse_date("01.01.2026").unwrap(), d(2026, 1, 1));
+    assert_eq!(parse_date("1.1.2026").unwrap(), d(2026, 1, 1));
     assert_eq!(parse_date("2026-01-01").unwrap(), d(2026, 1, 1));
     assert_eq!(parse_date("2026/01/01").unwrap(), d(2026, 1, 1));
     assert_eq!(parse_date("01/01/2026").unwrap(), d(2026, 1, 1));
     assert_eq!(parse_date("2026-01-01T12:30:00Z").unwrap(), d(2026, 1, 1));
     assert_eq!(parse_date("01.01.2026 12:30").unwrap(), d(2026, 1, 1));
+}
+
+#[test]
+fn rejects_day_first_years_that_are_not_exactly_four_digits() {
+    assert!(parse_date("01.01.26").is_err());
+    assert!(parse_date("01.01.202").is_err());
+    assert!(parse_date("01/01/26").is_err());
+    assert!(parse_date("01/01/202").is_err());
+}
+
+#[test]
+fn rejects_numeric_dates_above_the_excel_serial_cap() {
+    assert!(parse_date("20260101").is_err());
+    assert!(parse_date("202601").is_err());
+    assert!(parse_date("2958466").is_err());
+    assert!(parse_date("73416").is_err());
+}
+
+#[test]
+fn parses_excel_serial_boundaries() {
+    assert_eq!(parse_date("00001").unwrap(), d(1900, 1, 1));
+    assert_eq!(parse_date("00059").unwrap(), d(1900, 2, 28));
+    assert!(parse_date("00060").is_err());
+    assert_eq!(parse_date("00061").unwrap(), d(1900, 3, 1));
+    assert!(parse_date("00000").is_err());
+    assert_eq!(parse_date("73415").unwrap(), d(2100, 12, 31));
 }
 
 #[test]
@@ -825,13 +860,15 @@ Add `pub mod dates;` to `src/lib.rs`.
 2. If the date part matches `^\d+(\.\d+)?$` **and the integer part has at least 5 digits**, treat it as an Excel serial:
    - Parse the integer part; reject `< 1`.
    - Reject serial `60` (Excel's non-existent 1900-02-29).
+   - Reject serials above `73415` (2100-12-31) so compact numeric dates such as `20260101` and `202601` cannot become far-future dates.
    - Use base `1899-12-31` for serials `1..=59`, and `1899-12-30` for serials `>= 61`; add with `checked_add_days`.
    - Shorter numeric strings (for example `2026` or `60`) are not Excel serials and fall through to the date-format checks, where they fail.
 3. Otherwise:
    - If the first four characters are digits and the fifth is `-` or `/`, parse as `%Y-%m-%d` or `%Y/%m/%d`.
-   - Else if it contains `.`, parse as `%d.%m.%Y`.
-   - Else if it contains `/`, parse as `%d/%m/%Y`.
+   - Else if it contains `.`, split on `.` and require exactly three parts: day and month are one or two ASCII digits, and the year is exactly four ASCII digits. Build the date with `NaiveDate::from_ymd_opt`.
+   - Else if it contains `/`, apply the same day-first rule with `/` separators.
    - Else return `ParseError::InvalidDate`.
+   - Truncated years such as `01.01.26` and `01.01.202` are rejected instead of becoming ancient dates.
 4. `data_cutoff()` returns `2026-01-01`; `is_on_or_after_cutoff` compares with `>=`.
 5. `parse_optional_date` returns `None` for empty or `-`, otherwise `parse_date(...).map(Some)`.
 
@@ -1078,6 +1115,16 @@ fn point_b_requires_link_group_key() {
 }
 
 #[test]
+fn point_b_rejects_blank_link_group_key() {
+    let mut station = StationDraft::new(SourceType::Radiolink, StationKind::Link);
+    station.point_b_location = Some(Coordinate::new(52.1, 21.1).unwrap());
+    station.link_group_key = Some("   ".into());
+    assert!(station.validate().is_err());
+    station.link_group_key = Some("\t\n".into());
+    assert!(station.validate().is_err());
+}
+
+#[test]
 fn channel_validation_rejects_bad_frequencies_and_bandwidth() {
     let mut channel = ChannelDraft::new(0);
     assert!(channel.validate().is_err());
@@ -1172,7 +1219,7 @@ Constructors:
 
 Validation:
 
-- `StationDraft::validate`: `location.is_none()` with a precision other than `Unknown` → `MissingLocationPrecision`; `valid_to < valid_from` → `InvalidValidityWindow`; `point_b_location.is_some()` without `link_group_key` → `MissingLinkGroupKey`; `occurrence_count == 0` → `InvalidOccurrenceCount`; validate every channel and return the first error.
+- `StationDraft::validate`: `location.is_none()` with a precision other than `Unknown` → `MissingLocationPrecision`; `valid_to < valid_from` → `InvalidValidityWindow`; `point_b_location.is_some()` without a non-blank `link_group_key` (missing, empty, or whitespace-only) → `MissingLinkGroupKey`; `occurrence_count == 0` → `InvalidOccurrenceCount`; validate every channel and return the first error.
 - `ChannelDraft::validate`: `freq_tx_hz <= 0` → `InvalidTxFrequency`; `freq_rx_hz <= 0` → `InvalidRxFrequency`; `bandwidth_hz <= 0` → `InvalidBandwidth`; invalid validity window → `InvalidValidityWindow`.
 
 Drafts carry `operator_name`, not `operator_id`; the ingestor resolves the database ID. Keys and row hashes are not stored on drafts; Task 9 computes them. Source-only fields with no foundation column (for example RRL ground height) stay in `SourceDraft.raw`; do not add extra model fields for them.
@@ -1343,7 +1390,7 @@ git commit -m "feat: add source and network site draft models"
 
 **Interfaces:**
 - Consumes: all draft models, `Coordinate`, `sha2`, `hex`, `serde_json`, text normalizers.
-- Produces: `business_key(&StationDraft) -> String`; `channel_key(&ChannelDraft) -> String`; `station_row_hash(&StationDraft) -> String`; `channel_row_hash(&ChannelDraft) -> String`; `source_row_hash(&SourceDraft) -> String`; `network_site_business_key(&NetworkSiteDraft) -> String`; `network_site_row_hash(&NetworkSiteDraft) -> String`; `link_group_key(Option<&str>, Coordinate, Coordinate) -> String`.
+- Produces: `business_key(&StationDraft) -> String`; `channel_key(&ChannelDraft) -> String`; `station_row_hash(&StationDraft) -> String`; `channel_row_hash(&ChannelDraft) -> String`; `source_row_hash(&SourceDraft) -> String`; `network_site_business_key(&NetworkSiteDraft) -> String`; `network_site_row_hash(&NetworkSiteDraft) -> String`; `link_group_key(Option<&str>, Coordinate, Coordinate) -> String`; `canonical_link_endpoints(Coordinate, Coordinate) -> (Coordinate, Coordinate)`.
 
 - [ ] **Step 1: Write the failing key tests**
 
@@ -1356,8 +1403,8 @@ use core_models::enums::{
     ChannelRole, LocationPrecision, NetworkType, SourceType, StationKind,
 };
 use core_models::keys::{
-    business_key, channel_key, channel_row_hash, link_group_key, network_site_business_key,
-    network_site_row_hash, source_row_hash, station_row_hash,
+    business_key, canonical_link_endpoints, channel_key, channel_row_hash, link_group_key,
+    network_site_business_key, network_site_row_hash, source_row_hash, station_row_hash,
 };
 use core_models::models::{ChannelDraft, NetworkSiteDraft, SourceDraft, StationDraft};
 use serde_json::json;
@@ -1372,6 +1419,17 @@ fn station() -> StationDraft {
     s
 }
 
+fn radiolink(a: Coordinate, b: Coordinate) -> StationDraft {
+    let mut s = StationDraft::new(SourceType::Radiolink, StationKind::Link);
+    s.permit_number = Some("RL/2026/1".into());
+    s.location = Some(a);
+    s.location_precision = LocationPrecision::Exact;
+    s.point_b_location = Some(b);
+    s.link_group_key = Some(link_group_key(Some("RL/2026/1"), a, b));
+    s.channels = vec![ChannelDraft::new(7_100_000_000), ChannelDraft::new(7_200_000_000)];
+    s
+}
+
 #[test]
 fn golden_business_and_channel_keys_are_stable() {
     assert_eq!(
@@ -1381,6 +1439,14 @@ fn golden_business_and_channel_keys_are_stable() {
     assert_eq!(
         channel_key(&ChannelDraft::new(145_500_000)),
         "d82cfea1d5c17bef4b8cba20d061cf67e9843407457423ef50c8b53a65bf4f8d"
+    );
+}
+
+#[test]
+fn golden_station_row_hash_is_stable() {
+    assert_eq!(
+        station_row_hash(&station()),
+        "1002e2ea5c8c5347e0fbdbc16d129cdd5c55b8fe53efd7a46f4a75a495f9e168"
     );
 }
 
@@ -1485,6 +1551,24 @@ fn link_group_key_is_order_independent() {
 }
 
 #[test]
+fn canonical_link_endpoints_are_order_independent() {
+    let a = Coordinate::new(52.1, 21.1).unwrap();
+    let b = Coordinate::new(52.2, 21.2).unwrap();
+    assert_eq!(canonical_link_endpoints(a, b), canonical_link_endpoints(b, a));
+    assert_eq!(canonical_link_endpoints(a, b), (a, b), "the lower endpoint should come first");
+}
+
+#[test]
+fn reversed_radiolink_rows_share_business_key_and_row_hash() {
+    let a = Coordinate::new(52.1, 21.1).unwrap();
+    let b = Coordinate::new(52.2, 21.2).unwrap();
+    let ab = radiolink(a, b);
+    let ba = radiolink(b, a);
+    assert_eq!(business_key(&ab), business_key(&ba));
+    assert_eq!(station_row_hash(&ab), station_row_hash(&ba));
+}
+
+#[test]
 fn network_site_keys_are_deterministic() {
     let mut site = NetworkSiteDraft::new(SourceType::Gsm, NetworkType::Lte);
     site.site_ref = Some("WAW123".into());
@@ -1524,11 +1608,13 @@ Canonical hashing: build a `Vec<Option<String>>` in the exact field order below,
 4. `station_kind`
 5. normalized callsign (uppercase)
 6. normalized `location_name`
-7. latitude 6dp
-8. longitude 6dp
+7. latitude 6dp, or `None` when the normalized `link_group_key` is present
+8. longitude 6dp, or `None` when the normalized `link_group_key` is present
 9. `coverage_radius_km` 2dp
 10. normalized `link_group_key`
 11. fallback: normalized `source_record_id` only when permit, name, callsign, location name, location, and link group are all absent; otherwise `None`
+
+When `link_group_key` is present it is the station identity: endpoint coordinates are omitted so AB and BA rows for the same link share a business key. Non-link station keys keep their coordinates.
 
 `channel_key(&ChannelDraft)` fields, in order: `freq_tx_hz`, `freq_rx_hz`, `bandwidth_hz`, `azimuth_deg` 2dp, `antenna_height_agl` 2dp, `polarization`, `channel_role`.
 
@@ -1558,7 +1644,9 @@ Canonical hashing: build a `Vec<Option<String>>` in the exact field order below,
 22. `valid_from` (`YYYY-MM-DD`)
 23. `valid_to`
 24. `data_quality`
-25. each channel's `channel_row_hash`, sorted lexicographically, appended as extra fields
+25. each channel's `channel_key`, sorted lexicographically, appended as extra fields
+
+When `link_group_key` is present and both `location` and `point_b_location` are set, replace the endpoint pair with `canonical_link_endpoints(location, point_b_location)` before formatting fields 9, 10, 15, and 16. This makes AB and BA rows hash identically; non-link station hashes keep their original coordinates.
 
 Excluded from `station_row_hash`: `first_seen_snapshot`, `last_seen_snapshot`, `last_confirmed_at`, `occurrence_count`, all source provenance fields, `business_key`, and `row_hash`.
 
@@ -1572,13 +1660,15 @@ Excluded from `station_row_hash`: `first_seen_snapshot`, `last_seen_snapshot`, `
 
 `link_group_key(permit, a, b)`: normalize the permit; order the two endpoints by `((lat * 1_000_000.0).round() as i64, (lon * 1_000_000.0).round() as i64)` ascending; fields are permit, endpoint A lat 6dp, endpoint A lon 6dp, endpoint B lat 6dp, endpoint B lon 6dp.
 
+`canonical_link_endpoints(a, b)`: return the pair ordered by the same rounded-microdegree rule, lower-first. This is the public helper Step 3 uses to treat AB and BA rows as one link; `link_group_key` and `station_row_hash` both use it.
+
 The golden values in the test pin this exact JSON-array encoding and field order. If the implementation changes the field order or normalization, update the golden test only as a deliberate re-keying decision.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test -p core-models --test keys`
 
-Expected: all tests pass, including the two golden hashes.
+Expected: all tests pass, including the three golden hashes.
 
 - [ ] **Step 5: Format, lint, and run the crate tests**
 
@@ -1612,8 +1702,10 @@ git commit -m "feat: add canonical keys and row hashes"
 `tests/dedup.rs`:
 
 ```rust
+use core_models::coords::Coordinate;
 use core_models::dedup::{deduplicate_network_sites, deduplicate_sources, deduplicate_stations};
-use core_models::enums::{NetworkType, SourceType, StationKind};
+use core_models::enums::{LocationPrecision, NetworkType, SourceType, StationKind};
+use core_models::keys::link_group_key;
 use core_models::models::{ChannelDraft, NetworkSiteDraft, SourceDraft, StationDraft};
 use serde_json::json;
 
@@ -1622,6 +1714,26 @@ fn station(name: &str) -> StationDraft {
     s.station_name = Some(name.into());
     s.channels = vec![ChannelDraft::new(145_500_000)];
     s
+}
+
+fn radiolink(a: Coordinate, b: Coordinate) -> StationDraft {
+    let mut s = StationDraft::new(SourceType::Radiolink, StationKind::Link);
+    s.permit_number = Some("RL/2026/1".into());
+    s.location = Some(a);
+    s.location_precision = LocationPrecision::Exact;
+    s.point_b_location = Some(b);
+    s.link_group_key = Some(link_group_key(Some("RL/2026/1"), a, b));
+    s.channels = vec![ChannelDraft::new(7_100_000_000)];
+    s
+}
+
+#[test]
+fn reversed_radiolink_rows_are_collapsed_as_one_station() {
+    let a = Coordinate::new(52.1, 21.1).unwrap();
+    let b = Coordinate::new(52.2, 21.2).unwrap();
+    let out = deduplicate_stations(vec![radiolink(a, b), radiolink(b, a)]);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].occurrence_count, 2);
 }
 
 #[test]

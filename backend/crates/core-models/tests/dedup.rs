@@ -1,5 +1,7 @@
+use core_models::coords::Coordinate;
 use core_models::dedup::{deduplicate_network_sites, deduplicate_sources, deduplicate_stations};
-use core_models::enums::{NetworkType, SourceType, StationKind};
+use core_models::enums::{LocationPrecision, NetworkType, SourceType, StationKind};
+use core_models::keys::link_group_key;
 use core_models::models::{ChannelDraft, NetworkSiteDraft, SourceDraft, StationDraft};
 use serde_json::json;
 
@@ -8,6 +10,26 @@ fn station(name: &str) -> StationDraft {
     s.station_name = Some(name.into());
     s.channels = vec![ChannelDraft::new(145_500_000)];
     s
+}
+
+fn radiolink(a: Coordinate, b: Coordinate) -> StationDraft {
+    let mut s = StationDraft::new(SourceType::Radiolink, StationKind::Link);
+    s.permit_number = Some("RL/2026/1".into());
+    s.location = Some(a);
+    s.location_precision = LocationPrecision::Exact;
+    s.point_b_location = Some(b);
+    s.link_group_key = Some(link_group_key(Some("RL/2026/1"), a, b));
+    s.channels = vec![ChannelDraft::new(7_100_000_000)];
+    s
+}
+
+#[test]
+fn reversed_radiolink_rows_are_collapsed_as_one_station() {
+    let a = Coordinate::new(52.1, 21.1).unwrap();
+    let b = Coordinate::new(52.2, 21.2).unwrap();
+    let out = deduplicate_stations(vec![radiolink(a, b), radiolink(b, a)]);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].occurrence_count, 2);
 }
 
 #[test]

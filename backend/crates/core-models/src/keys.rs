@@ -35,6 +35,13 @@ pub fn business_key(station: &StationDraft) -> String {
     } else {
         None
     };
+    // The link group identifies a radiolink station; endpoint coordinates only
+    // describe the direction of the row and would split reversed rows.
+    let (latitude_field, longitude_field) = if link_group.is_some() {
+        (None, None)
+    } else {
+        (latitude(station.location), longitude(station.location))
+    };
 
     hash_fields(&[
         Some(station.source_type.to_string()),
@@ -43,8 +50,8 @@ pub fn business_key(station: &StationDraft) -> String {
         Some(station.station_kind.to_string()),
         callsign,
         location_name,
-        latitude(station.location),
-        longitude(station.location),
+        latitude_field,
+        longitude_field,
         fixed(station.coverage_radius_km, 2),
         link_group,
         fallback,
@@ -67,9 +74,25 @@ pub fn channel_key(channel: &ChannelDraft) -> String {
 /// Computes the station row hash.
 ///
 /// The hash covers every persisted station field except provenance, seen
-/// timestamps, occurrence count, and derived keys. Channel hashes are sorted
+/// timestamps, occurrence count, and derived keys. Channel keys are sorted
 /// and appended so channel order does not affect the digest.
 pub fn station_row_hash(station: &StationDraft) -> String {
+    let link_group = normalize_optional_text(station.link_group_key.as_deref());
+    // A radiolink row can report the same link in either direction. Canonical
+    // endpoints make AB and BA rows hash identically while leaving non-link
+    // stations untouched.
+    let (location, point_b) = match (
+        link_group.as_ref(),
+        station.location,
+        station.point_b_location,
+    ) {
+        (Some(_), Some(a), Some(b)) => {
+            let (first, second) = canonical_link_endpoints(a, b);
+            (Some(first), Some(second))
+        }
+        _ => (station.location, station.point_b_location),
+    };
+
     let mut fields = vec![
         Some(station.source_type.to_string()),
         normalize_optional_text(station.source_record_id.as_deref()),
@@ -79,15 +102,15 @@ pub fn station_row_hash(station: &StationDraft) -> String {
         normalize_optional_text(station.station_name.as_deref()),
         Some(station.station_kind.to_string()),
         normalize_optional_text(station.network_type.as_deref()),
-        latitude(station.location),
-        longitude(station.location),
+        latitude(location),
+        longitude(location),
         normalize_optional_text(station.location_name.as_deref()),
         Some(station.location_precision.to_string()),
         normalize_optional_text(station.teryt_code.as_deref()),
         fixed(station.coverage_radius_km, 2),
-        latitude(station.point_b_location),
-        longitude(station.point_b_location),
-        normalize_optional_text(station.link_group_key.as_deref()),
+        latitude(point_b),
+        longitude(point_b),
+        link_group,
         fixed(station.link_length_km, 3),
         fixed(station.link_bearing_deg, 2),
         normalize_optional_callsign(station.callsign.as_deref()),
@@ -97,9 +120,9 @@ pub fn station_row_hash(station: &StationDraft) -> String {
         Some(station.data_quality.to_string()),
     ];
 
-    let mut channel_hashes: Vec<String> = station.channels.iter().map(channel_row_hash).collect();
-    channel_hashes.sort();
-    fields.extend(channel_hashes.into_iter().map(Some));
+    let mut channel_keys: Vec<String> = station.channels.iter().map(channel_key).collect();
+    channel_keys.sort();
+    fields.extend(channel_keys.into_iter().map(Some));
 
     hash_fields(&fields)
 }
@@ -185,17 +208,26 @@ pub fn network_site_row_hash(site: &NetworkSiteDraft) -> String {
     ])
 }
 
+/// Orders a link's two endpoints canonically, lower-first by microdegrees.
+///
+/// The pair is ordered by rounded microdegree coordinates so the result is
+/// independent of which endpoint is reported first. This is the public
+/// contract shared by [`link_group_key`] and [`station_row_hash`].
+pub fn canonical_link_endpoints(a: Coordinate, b: Coordinate) -> (Coordinate, Coordinate) {
+    if microdegrees(a) <= microdegrees(b) {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
 /// Computes the link group key for a permit and its two endpoints.
 ///
 /// Endpoints are ordered by rounded microdegree coordinates so the key is
 /// independent of which endpoint is reported first.
 pub fn link_group_key(permit: Option<&str>, a: Coordinate, b: Coordinate) -> String {
     let permit = normalize_optional_text(permit);
-    let (first, second) = if microdegrees(a) <= microdegrees(b) {
-        (a, b)
-    } else {
-        (b, a)
-    };
+    let (first, second) = canonical_link_endpoints(a, b);
 
     hash_fields(&[
         permit,

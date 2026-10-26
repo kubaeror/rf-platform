@@ -103,7 +103,12 @@ impl StationDraft {
         if is_invalid_window(self.valid_from, self.valid_to) {
             return Err(ValidationError::InvalidValidityWindow);
         }
-        if self.point_b_location.is_some() && self.link_group_key.is_none() {
+        if self.point_b_location.is_some()
+            && self
+                .link_group_key
+                .as_deref()
+                .is_none_or(|key| key.trim().is_empty())
+        {
             return Err(ValidationError::MissingLinkGroupKey);
         }
         if self.occurrence_count == 0 {

@@ -61,6 +61,16 @@ fn point_b_requires_link_group_key() {
 }
 
 #[test]
+fn point_b_rejects_blank_link_group_key() {
+    let mut station = StationDraft::new(SourceType::Radiolink, StationKind::Link);
+    station.point_b_location = Some(Coordinate::new(52.1, 21.1).unwrap());
+    station.link_group_key = Some("   ".into());
+    assert!(station.validate().is_err());
+    station.link_group_key = Some("\t\n".into());
+    assert!(station.validate().is_err());
+}
+
+#[test]
 fn channel_validation_rejects_bad_frequencies_and_bandwidth() {
     let mut channel = ChannelDraft::new(0);
     assert!(channel.validate().is_err());

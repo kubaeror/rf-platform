@@ -2,8 +2,8 @@ use chrono::NaiveDate;
 use core_models::coords::Coordinate;
 use core_models::enums::{ChannelRole, LocationPrecision, NetworkType, SourceType, StationKind};
 use core_models::keys::{
-    business_key, channel_key, channel_row_hash, link_group_key, network_site_business_key,
-    network_site_row_hash, source_row_hash, station_row_hash,
+    business_key, canonical_link_endpoints, channel_key, channel_row_hash, link_group_key,
+    network_site_business_key, network_site_row_hash, source_row_hash, station_row_hash,
 };
 use core_models::models::{ChannelDraft, NetworkSiteDraft, SourceDraft, StationDraft};
 use serde_json::json;
@@ -18,6 +18,20 @@ fn station() -> StationDraft {
     s
 }
 
+fn radiolink(a: Coordinate, b: Coordinate) -> StationDraft {
+    let mut s = StationDraft::new(SourceType::Radiolink, StationKind::Link);
+    s.permit_number = Some("RL/2026/1".into());
+    s.location = Some(a);
+    s.location_precision = LocationPrecision::Exact;
+    s.point_b_location = Some(b);
+    s.link_group_key = Some(link_group_key(Some("RL/2026/1"), a, b));
+    s.channels = vec![
+        ChannelDraft::new(7_100_000_000),
+        ChannelDraft::new(7_200_000_000),
+    ];
+    s
+}
+
 #[test]
 fn golden_business_and_channel_keys_are_stable() {
     assert_eq!(
@@ -27,6 +41,14 @@ fn golden_business_and_channel_keys_are_stable() {
     assert_eq!(
         channel_key(&ChannelDraft::new(145_500_000)),
         "d82cfea1d5c17bef4b8cba20d061cf67e9843407457423ef50c8b53a65bf4f8d"
+    );
+}
+
+#[test]
+fn golden_station_row_hash_is_stable() {
+    assert_eq!(
+        station_row_hash(&station()),
+        "1002e2ea5c8c5347e0fbdbc16d129cdd5c55b8fe53efd7a46f4a75a495f9e168"
     );
 }
 
@@ -140,6 +162,31 @@ fn link_group_key_is_order_independent() {
         link_group_key(Some("ABC/1"), a, b),
         link_group_key(Some("ABC/2"), a, b)
     );
+}
+
+#[test]
+fn canonical_link_endpoints_are_order_independent() {
+    let a = Coordinate::new(52.1, 21.1).unwrap();
+    let b = Coordinate::new(52.2, 21.2).unwrap();
+    assert_eq!(
+        canonical_link_endpoints(a, b),
+        canonical_link_endpoints(b, a)
+    );
+    assert_eq!(
+        canonical_link_endpoints(a, b),
+        (a, b),
+        "the lower endpoint should come first"
+    );
+}
+
+#[test]
+fn reversed_radiolink_rows_share_business_key_and_row_hash() {
+    let a = Coordinate::new(52.1, 21.1).unwrap();
+    let b = Coordinate::new(52.2, 21.2).unwrap();
+    let ab = radiolink(a, b);
+    let ba = radiolink(b, a);
+    assert_eq!(business_key(&ab), business_key(&ba));
+    assert_eq!(station_row_hash(&ab), station_row_hash(&ba));
 }
 
 #[test]

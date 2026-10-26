@@ -76,6 +76,14 @@ fn rejects_bare_comma_ambiguity() {
 }
 
 #[test]
+fn rejects_mixed_decimal_ambiguity() {
+    assert!(parse_frequency_list_hz("145,500,145.600", FrequencyUnit::MHz).is_err());
+    assert!(parse_frequency_list_hz("145.500,145,600", FrequencyUnit::MHz).is_err());
+    assert!(parse_frequency_list_hz("1,234.5", FrequencyUnit::MHz).is_err());
+    assert!(parse_frequency_list_hz("145,500 145.600", FrequencyUnit::MHz).is_err());
+}
+
+#[test]
 fn empty_list_is_empty() {
     assert_eq!(
         parse_frequency_list_hz("  ", FrequencyUnit::MHz).unwrap(),

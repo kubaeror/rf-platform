@@ -54,6 +54,16 @@ fn rejects_out_of_range_latitude_and_longitude() {
 }
 
 #[test]
+fn accepts_exact_latitude_and_longitude_boundaries() {
+    assert_eq!(parse_latitude_dms("90N00'00\"").unwrap(), 90.0);
+    assert_eq!(parse_longitude_dms("180E00'00\"").unwrap(), 180.0);
+
+    let c = parse_packed_coordinate("900000", "1800000").unwrap();
+    assert_eq!(c.lat(), 90.0);
+    assert_eq!(c.lon(), 180.0);
+}
+
+#[test]
 fn parses_airport_and_pwp_packed_dms() {
     let airport = parse_packed_coordinate("501920", "212744").unwrap();
     assert!(close(airport.lat(), 50.0 + 19.0 / 60.0 + 20.0 / 3600.0));
@@ -93,5 +103,6 @@ fn coordinate_new_rejects_non_finite_and_out_of_range() {
 #[test]
 fn coordinate_deserialization_rejects_invalid_values() {
     assert!(serde_json::from_str::<Coordinate>(r#"{"lat": 91.0, "lon": 0.0}"#).is_err());
+    assert!(serde_json::from_str::<Coordinate>(r#"{"lat": 52.0, "lon": 181.0}"#).is_err());
     assert!(serde_json::from_str::<Coordinate>(r#"{"lat": 52.0, "lon": 21.0}"#).is_ok());
 }

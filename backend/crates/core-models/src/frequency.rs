@@ -111,8 +111,10 @@ pub fn parse_frequency_hz(input: &str, default_unit: FrequencyUnit) -> Result<i6
 /// Newlines, semicolons, and pipes separate values. A comma followed by
 /// whitespace separates values, so `145,500, 145,600` is two comma-decimal
 /// values. Within a part containing a dot, every bare comma separates values,
-/// so `145.500,145.600` is two values. A part without a dot may contain at
-/// most one comma (the decimal separator); more is ambiguous.
+/// so `145.500,145.600` is two values, and every non-empty subpart must itself
+/// contain a dot. A part without a dot may contain at most one comma (the
+/// decimal separator); more is ambiguous. Mixed styles inside one bare-comma
+/// part, such as `145,500,145.600`, are ambiguous.
 pub fn parse_frequency_list_hz(
     input: &str,
     default_unit: FrequencyUnit,
@@ -137,6 +139,9 @@ pub fn parse_frequency_list_hz(
                     let subpart = subpart.trim();
                     if subpart.is_empty() {
                         continue;
+                    }
+                    if !subpart.contains('.') {
+                        return Err(ParseError::AmbiguousFrequencyList(segment.to_string()));
                     }
                     values.push(parse_frequency_hz(subpart, default_unit)?);
                 }
