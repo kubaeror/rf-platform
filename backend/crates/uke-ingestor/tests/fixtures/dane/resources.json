@@ -1,0 +1,56 @@
+{
+  "meta": {
+    "count": 3
+  },
+  "data": [
+    {
+      "id": "300",
+      "type": "resource",
+      "attributes": {
+        "title": "Wykaz pozwolen radiowych - wrzesien 2026",
+        "data_date": "2026-09-30",
+        "format": "zip",
+        "files": [
+          {
+            "format": "zip",
+            "download_url": null
+          },
+          {
+            "format": "zip",
+            "download_url": "https://api.dane.gov.pl/resources/300,wykaz-pozwolen-wrzesien-2026/file"
+          }
+        ]
+      }
+    },
+    {
+      "id": "200",
+      "type": "resource",
+      "attributes": {
+        "title": "Wykaz pozwolen radiowych - styczen 2026",
+        "data_date": "2026-01-15",
+        "format": "zip",
+        "files": [
+          {
+            "format": "zip",
+            "download_url": "https://api.dane.gov.pl/resources/200,wykaz-pozwolen-styczen-2026/file"
+          }
+        ]
+      }
+    },
+    {
+      "id": "100",
+      "type": "resource",
+      "attributes": {
+        "title": "Wykaz pozwolen radiowych - grudzien 2025",
+        "data_date": "2025-12-30",
+        "format": "zip",
+        "files": [
+          {
+            "format": "zip",
+            "download_url": "https://api.dane.gov.pl/resources/100,wykaz-pozwolen-grudzien-2025/file"
+          }
+        ]
+      }
+    }
+  ]
+}

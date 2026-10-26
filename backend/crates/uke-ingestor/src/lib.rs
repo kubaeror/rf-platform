@@ -1,14 +1,22 @@
 //! UKE ingestor library.
 //!
 //! The binary in `src/main.rs` is a thin wrapper around the modules exposed
-//! here. Later tasks add the network, database, pipeline, and parser modules.
+//! here. Later tasks add the database, pipeline, and parser modules.
 
+pub mod archive;
 pub mod cli;
 pub mod config;
+pub mod dane;
 pub mod error;
+pub mod http;
+pub mod s3;
 pub mod sources;
 
+pub use archive::{RawArchive, RawFile, sha256_hex};
 pub use cli::{Cli, Command, RunArgs};
 pub use config::Config;
+pub use dane::{DaneClient, Snapshot};
 pub use error::{IngestError, Result};
+pub use http::HttpClient;
+pub use s3::RawStore;
 pub use sources::Source;

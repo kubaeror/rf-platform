@@ -1,0 +1,172 @@
+//! dane.gov.pl resource discovery tests.
+//!
+//! These tests exercise the pure JSON selection logic so they never touch the
+//! network. The fixture mirrors the JSON:API payload returned by
+//! `api.dane.gov.pl/1.4/datasets/{id}/resources`.
+
+use chrono::NaiveDate;
+use uke_ingestor::dane::discover_from_json;
+use uke_ingestor::{IngestError, Source};
+
+const RESOURCES: &str = include_str!("fixtures/dane/resources.json");
+
+fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).expect("valid test date")
+}
+
+#[test]
+fn cutoff_selects_latest_resource() {
+    let snapshots =
+        discover_from_json(Source::Rrl, date(2026, 1, 1), None, RESOURCES).expect("discovery");
+
+    assert_eq!(snapshots.len(), 1);
+    let snapshot = &snapshots[0];
+    assert_eq!(snapshot.source, Source::Rrl);
+    assert_eq!(snapshot.dataset_id, "1070");
+    assert_eq!(snapshot.snapshot_date, date(2026, 9, 30));
+    assert_eq!(
+        snapshot.resource_url,
+        "https://api.dane.gov.pl/resources/300,wykaz-pozwolen-wrzesien-2026/file"
+    );
+    assert_eq!(snapshot.filename, "1070-300.zip");
+    assert_eq!(snapshot.format, "zip");
+    assert_eq!(snapshot.title, "Wykaz pozwolen radiowych - wrzesien 2026");
+    assert_eq!(snapshot.license, "CC BY 4.0");
+}
+
+#[test]
+fn snapshot_filter_selects_exact_date() {
+    let snapshots = discover_from_json(
+        Source::Rrl,
+        date(2026, 1, 1),
+        Some(date(2026, 1, 15)),
+        RESOURCES,
+    )
+    .expect("discovery");
+
+    assert_eq!(snapshots.len(), 1);
+    let snapshot = &snapshots[0];
+    assert_eq!(snapshot.snapshot_date, date(2026, 1, 15));
+    assert_eq!(snapshot.filename, "1070-200.zip");
+    assert_eq!(
+        snapshot.resource_url,
+        "https://api.dane.gov.pl/resources/200,wykaz-pozwolen-styczen-2026/file"
+    );
+}
+
+#[test]
+fn pre_cutoff_only_input_returns_empty() {
+    let resources = r#"
+    {
+      "data": [
+        {
+          "id": "100",
+          "type": "resource",
+          "attributes": {
+            "title": "Grudzien 2025",
+            "data_date": "2025-12-30",
+            "format": "zip",
+            "files": [
+              {
+                "format": "zip",
+                "download_url": "https://api.dane.gov.pl/resources/100/file"
+              }
+            ]
+          }
+        }
+      ]
+    }
+    "#;
+
+    let snapshots =
+        discover_from_json(Source::Rrl, date(2026, 1, 1), None, resources).expect("discovery");
+
+    assert!(snapshots.is_empty());
+}
+
+#[test]
+fn skips_files_without_download_url() {
+    let snapshots =
+        discover_from_json(Source::Rrl, date(2026, 1, 1), None, RESOURCES).expect("discovery");
+
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[0].resource_url,
+        "https://api.dane.gov.pl/resources/300,wykaz-pozwolen-wrzesien-2026/file"
+    );
+}
+
+#[test]
+fn skips_newer_resource_without_any_download_url() {
+    let resources = r#"
+    {
+      "data": [
+        {
+          "id": "300",
+          "type": "resource",
+          "attributes": {
+            "title": "Wrzesien 2026",
+            "data_date": "2026-09-30",
+            "format": "zip",
+            "files": [
+              {
+                "format": "zip",
+                "download_url": null
+              }
+            ]
+          }
+        },
+        {
+          "id": "200",
+          "type": "resource",
+          "attributes": {
+            "title": "Styczen 2026",
+            "data_date": "2026-01-15",
+            "format": "zip",
+            "files": [
+              {
+                "format": "zip",
+                "download_url": "https://api.dane.gov.pl/resources/200/file"
+              }
+            ]
+          }
+        }
+      ]
+    }
+    "#;
+
+    let snapshots =
+        discover_from_json(Source::Rrl, date(2026, 1, 1), None, resources).expect("discovery");
+
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].snapshot_date, date(2026, 1, 15));
+}
+
+#[test]
+fn unknown_snapshot_date_returns_empty() {
+    let snapshots = discover_from_json(
+        Source::Rrl,
+        date(2026, 1, 1),
+        Some(date(2026, 2, 1)),
+        RESOURCES,
+    )
+    .expect("discovery");
+
+    assert!(snapshots.is_empty());
+}
+
+#[test]
+fn source_without_dane_dataset_is_rejected() {
+    let error = discover_from_json(Source::Pkp, date(2026, 1, 1), None, RESOURCES)
+        .expect_err("PKP is not published on dane.gov.pl");
+
+    assert!(matches!(error, IngestError::Config(message) if message.contains("PKP")));
+}
+
+#[test]
+fn malformed_json_is_rejected() {
+    let error = discover_from_json(Source::Rrl, date(2026, 1, 1), None, "not json")
+        .expect_err("malformed payload");
+
+    assert!(matches!(error, IngestError::Http(_)));
+}
