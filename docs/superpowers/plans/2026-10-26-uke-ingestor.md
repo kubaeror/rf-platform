@@ -680,7 +680,7 @@ git commit -m "feat: add idempotent station writer and history"
 - `ParsedData` enum: `Stations(Vec<ParsedStation>)`, `NetworkSites(Vec<NetworkSiteDraft>)`, `Registry(Vec<RegistryEntryDraft>)`, `PkpLines(Vec<PkpLineRow>)`, `PkpGsmR(Vec<PkpGsmRRow>)`, `Reference(Vec<ReferenceChannelRow>)`.
 - `ParseResult { data: ParsedData, rows_read: usize, issues: Vec<ParseIssue> }`.
 - `StationAccumulator::add(ParsedStation)` and `finish() -> Vec<ParsedStation>`.
-- `IngestContext`; `run_source`, `run_all`, and public `run_snapshots(ctx, Vec<Snapshot>)` used by acceptance tests.
+- `IngestContext`; `run_parsed(ctx, snapshot, ParseResult) -> Result<RunCounts>` (the test seam and shared write path), `run_source`, `run_all`, and public `run_snapshots(ctx, Vec<Snapshot>)` used by acceptance tests.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -697,9 +697,10 @@ git commit -m "feat: add idempotent station writer and history"
 - Source drafts with same identity/raw → one source with occurrence_count 2.
 
 `tests/pipeline.rs`:
-- A fake `Source` parser returns two drafts; `--dry-run` produces counts and no DB writes.
+- A pre-built `ParseResult` with two station drafts passed to `run_parsed` with `dry_run=true` produces counts and no DB writes.
 - `--limit 1` reads one row and disables expiration.
 - A validation error fails unless `skip_invalid`.
+- `run_source`/`run_all` dispatch remains a thin wrapper; their success path is exercised by Task 17/18 once parser modules exist.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -727,7 +728,7 @@ Run: `cargo test -p uke-ingestor --test common --test drafts --test pipeline`
 - `Registry` → deduplicate by `registry_entry_business_key` + `write_registry`.
 - `PkpLines` / `PkpGsmR` / `Reference` → the corresponding writer.
 
-`run_snapshots(ctx, snapshots)` is public for the acceptance test and processes a pre-built snapshot list without discovery.
+`run_parsed(ctx, snapshot, parsed)` is the shared validation/accumulation/write path and the unit-test seam; it honors `dry_run`, `limit`, `skip_invalid`, and `expire`. `run_source` fetches/parses then calls it. `run_snapshots(ctx, snapshots)` is public for the acceptance test and processes a pre-built snapshot list without discovery.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
