@@ -1,11 +1,17 @@
 use chrono::NaiveDate;
 use core_models::coords::Coordinate;
-use core_models::enums::{ChannelRole, LocationPrecision, NetworkType, SourceType, StationKind};
+use core_models::enums::{
+    ChannelRole, LocationPrecision, NetworkType, RegistryType, SourceType, StationKind,
+    StationStatus,
+};
 use core_models::keys::{
     business_key, canonical_link_endpoints, channel_key, channel_row_hash, link_group_key,
-    network_site_business_key, network_site_row_hash, source_row_hash, station_row_hash,
+    network_site_business_key, network_site_row_hash, registry_entry_business_key,
+    registry_entry_row_hash, source_row_hash, station_row_hash,
 };
-use core_models::models::{ChannelDraft, NetworkSiteDraft, SourceDraft, StationDraft};
+use core_models::models::{
+    ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, SourceDraft, StationDraft,
+};
 use serde_json::json;
 
 fn station() -> StationDraft {
@@ -217,4 +223,22 @@ fn non_finite_numeric_values_do_not_panic() {
     s.coverage_radius_km = Some(f64::NAN);
     assert_eq!(business_key(&s).len(), 64);
     assert_eq!(station_row_hash(&s).len(), 64);
+}
+
+#[test]
+fn registry_business_key_ignores_state_but_row_hash_covers_it() {
+    let mut entry = RegistryEntryDraft::new(RegistryType::MaritimeShip, SourceType::Registry);
+    entry.name = Some("PAS-74".into());
+
+    let mut other = entry.clone();
+    other.status = StationStatus::Expired;
+    other.valid_to = Some(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
+    assert_eq!(
+        registry_entry_business_key(&entry),
+        registry_entry_business_key(&other)
+    );
+    assert_ne!(
+        registry_entry_row_hash(&entry),
+        registry_entry_row_hash(&other)
+    );
 }

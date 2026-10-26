@@ -10,7 +10,9 @@ use chrono::NaiveDate;
 use sha2::{Digest, Sha256};
 
 use crate::coords::Coordinate;
-use crate::models::{ChannelDraft, NetworkSiteDraft, SourceDraft, StationDraft};
+use crate::models::{
+    ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, SourceDraft, StationDraft,
+};
 use crate::text::{normalize_optional_callsign, normalize_optional_text};
 
 /// Computes the station business key.
@@ -206,6 +208,45 @@ pub fn network_site_row_hash(site: &NetworkSiteDraft) -> String {
         date(site.valid_from),
         date(site.valid_to),
     ])
+}
+
+/// Computes the registry entry business key.
+///
+/// The key identifies a registry row by its register identity: registry type,
+/// permit, name, callsign, MMSI, ATIS, aircraft type, frequency band, location
+/// name, and source type. Provenance and lifecycle state are excluded.
+pub fn registry_entry_business_key(entry: &RegistryEntryDraft) -> String {
+    registry_entry_fields(entry, false)
+}
+
+/// Computes the registry entry row hash.
+///
+/// The hash covers every business-key field plus the lifecycle status and
+/// validity end date. Provenance fields are excluded.
+pub fn registry_entry_row_hash(entry: &RegistryEntryDraft) -> String {
+    registry_entry_fields(entry, true)
+}
+
+/// Hashes the registry entry fields, optionally appending lifecycle state.
+fn registry_entry_fields(entry: &RegistryEntryDraft, include_state: bool) -> String {
+    let mut fields = vec![
+        Some(entry.registry_type.to_string()),
+        normalize_optional_text(entry.permit_number.as_deref()),
+        normalize_optional_text(entry.name.as_deref()),
+        normalize_optional_callsign(entry.callsign.as_deref()),
+        normalize_optional_text(entry.mmsi.as_deref()),
+        normalize_optional_text(entry.atis.as_deref()),
+        normalize_optional_text(entry.aircraft_type.as_deref()),
+        integer(entry.frequency_min_hz),
+        integer(entry.frequency_max_hz),
+        normalize_optional_text(entry.location_name.as_deref()),
+        Some(entry.source_type.to_string()),
+    ];
+    if include_state {
+        fields.push(Some(entry.status.to_string()));
+        fields.push(date(entry.valid_to));
+    }
+    hash_fields(&fields)
 }
 
 /// Orders a link's two endpoints canonically, lower-first by microdegrees.

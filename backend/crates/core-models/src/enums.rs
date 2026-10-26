@@ -168,10 +168,22 @@ string_enum! {
     /// Mobile network generation.
     pub enum NetworkType {
         Gsm => "GSM",
+        GsmR => "GSM-R",
         Umts => "UMTS",
         Lte => "LTE",
         Nr => "NR",
         Cdma => "CDMA",
         Unknown => "UNKNOWN",
+    }
+}
+
+string_enum! {
+    /// Registry dataset a non-station reference entry came from.
+    pub enum RegistryType {
+        MaritimeShip => "MARITIME_SHIP",
+        MaritimeCoast => "MARITIME_COAST",
+        AviationAircraft => "AVIATION_AIRCRAFT",
+        Radiolocation => "RADIOLOCATION",
+        Radionavigation => "RADIONAVIGATION",
     }
 }
