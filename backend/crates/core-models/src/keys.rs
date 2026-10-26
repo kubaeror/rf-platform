@@ -1,0 +1,270 @@
+//! Canonical keys and row hashes used to identify and deduplicate drafts.
+//!
+//! Every key and hash is the lowercase hexadecimal SHA-256 of a canonical
+//! JSON array. The array holds optional strings in a fixed field order, so the
+//! same logical record always produces the same digest regardless of source
+//! formatting, key order, or channel ordering. Field order and normalization
+//! are a stability contract: changing either re-keys every stored record.
+
+use chrono::NaiveDate;
+use sha2::{Digest, Sha256};
+
+use crate::coords::Coordinate;
+use crate::models::{ChannelDraft, NetworkSiteDraft, SourceDraft, StationDraft};
+use crate::text::{normalize_optional_callsign, normalize_optional_text};
+
+/// Computes the station business key.
+///
+/// The key identifies a station across sources: source type, permit, name,
+/// kind, callsign, location name, coordinates, coverage, and link group. The
+/// source record id is only used when nothing else identifies the station.
+pub fn business_key(station: &StationDraft) -> String {
+    let permit = normalize_optional_text(station.permit_number.as_deref());
+    let name = normalize_optional_text(station.station_name.as_deref());
+    let callsign = normalize_optional_callsign(station.callsign.as_deref());
+    let location_name = normalize_optional_text(station.location_name.as_deref());
+    let link_group = normalize_optional_text(station.link_group_key.as_deref());
+    let fallback = if permit.is_none()
+        && name.is_none()
+        && callsign.is_none()
+        && location_name.is_none()
+        && station.location.is_none()
+        && link_group.is_none()
+    {
+        normalize_optional_text(station.source_record_id.as_deref())
+    } else {
+        None
+    };
+
+    hash_fields(&[
+        Some(station.source_type.to_string()),
+        permit,
+        name,
+        Some(station.station_kind.to_string()),
+        callsign,
+        location_name,
+        latitude(station.location),
+        longitude(station.location),
+        fixed(station.coverage_radius_km, 2),
+        link_group,
+        fallback,
+    ])
+}
+
+/// Computes the channel business key from its technical identity.
+pub fn channel_key(channel: &ChannelDraft) -> String {
+    hash_fields(&[
+        Some(channel.freq_tx_hz.to_string()),
+        integer(channel.freq_rx_hz),
+        integer(channel.bandwidth_hz),
+        fixed(channel.azimuth_deg, 2),
+        fixed(channel.antenna_height_agl, 2),
+        channel.polarization.map(|value| value.to_string()),
+        Some(channel.channel_role.to_string()),
+    ])
+}
+
+/// Computes the station row hash.
+///
+/// The hash covers every persisted station field except provenance, seen
+/// timestamps, occurrence count, and derived keys. Channel hashes are sorted
+/// and appended so channel order does not affect the digest.
+pub fn station_row_hash(station: &StationDraft) -> String {
+    let mut fields = vec![
+        Some(station.source_type.to_string()),
+        normalize_optional_text(station.source_record_id.as_deref()),
+        normalize_optional_text(station.permit_number.as_deref()),
+        normalize_optional_text(station.permit_status.as_deref()),
+        normalize_optional_text(station.operator_name.as_deref()),
+        normalize_optional_text(station.station_name.as_deref()),
+        Some(station.station_kind.to_string()),
+        normalize_optional_text(station.network_type.as_deref()),
+        latitude(station.location),
+        longitude(station.location),
+        normalize_optional_text(station.location_name.as_deref()),
+        Some(station.location_precision.to_string()),
+        normalize_optional_text(station.teryt_code.as_deref()),
+        fixed(station.coverage_radius_km, 2),
+        latitude(station.point_b_location),
+        longitude(station.point_b_location),
+        normalize_optional_text(station.link_group_key.as_deref()),
+        fixed(station.link_length_km, 3),
+        fixed(station.link_bearing_deg, 2),
+        normalize_optional_callsign(station.callsign.as_deref()),
+        Some(station.status.to_string()),
+        date(station.valid_from),
+        date(station.valid_to),
+        Some(station.data_quality.to_string()),
+    ];
+
+    let mut channel_hashes: Vec<String> = station.channels.iter().map(channel_row_hash).collect();
+    channel_hashes.sort();
+    fields.extend(channel_hashes.into_iter().map(Some));
+
+    hash_fields(&fields)
+}
+
+/// Computes the channel row hash.
+///
+/// Every persisted channel field participates except `last_seen_snapshot`.
+pub fn channel_row_hash(channel: &ChannelDraft) -> String {
+    hash_fields(&[
+        Some(channel.freq_tx_hz.to_string()),
+        integer(channel.freq_rx_hz),
+        integer(channel.bandwidth_hz),
+        emission_code(channel.emission_code.as_deref()),
+        Some(channel.modulation.to_string()),
+        boolean(channel.is_digital),
+        Some(channel.modulation_source.to_string()),
+        fixed(channel.erp_dbw, 2),
+        fixed(channel.erp_watts, 2),
+        fixed(channel.eirp_dbm, 2),
+        fixed(channel.antenna_height_agl, 2),
+        fixed(channel.azimuth_deg, 2),
+        fixed(channel.elevation_deg, 2),
+        fixed(channel.antenna_gain_db, 2),
+        channel.polarization.map(|value| value.to_string()),
+        Some(channel.channel_role.to_string()),
+        Some(channel.status.to_string()),
+        date(channel.valid_from),
+        date(channel.valid_to),
+    ])
+}
+
+/// Computes the hash of a raw source payload.
+///
+/// Only `raw` is hashed: provenance and occurrence count are deliberately
+/// excluded so re-observing the same payload does not change its hash.
+pub fn source_row_hash(source: &SourceDraft) -> String {
+    let bytes = serde_json::to_vec(&source.raw).expect("source raw JSON is serializable");
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Computes the network site business key.
+///
+/// The site location name is excluded: it is descriptive, not identifying.
+pub fn network_site_business_key(site: &NetworkSiteDraft) -> String {
+    let permit = normalize_optional_text(site.permit_number.as_deref());
+    let site_ref = normalize_optional_text(site.site_ref.as_deref());
+    let fallback = if permit.is_none() && site_ref.is_none() && site.location.is_none() {
+        normalize_optional_text(site.source_record_id.as_deref())
+    } else {
+        None
+    };
+
+    hash_fields(&[
+        Some(site.source_type.to_string()),
+        permit,
+        Some(site.network_type.to_string()),
+        site_ref,
+        latitude(site.location),
+        longitude(site.location),
+        fallback,
+    ])
+}
+
+/// Computes the network site row hash.
+pub fn network_site_row_hash(site: &NetworkSiteDraft) -> String {
+    hash_fields(&[
+        Some(site.source_type.to_string()),
+        normalize_optional_text(site.source_record_id.as_deref()),
+        normalize_optional_text(site.permit_number.as_deref()),
+        normalize_optional_text(site.operator_name.as_deref()),
+        Some(site.network_type.to_string()),
+        integer(site.band_min_hz),
+        integer(site.band_max_hz),
+        integer(site.center_hz),
+        normalize_optional_text(site.site_ref.as_deref()),
+        latitude(site.location),
+        longitude(site.location),
+        normalize_optional_text(site.location_name.as_deref()),
+        normalize_optional_text(site.teryt_code.as_deref()),
+        Some(site.status.to_string()),
+        date(site.valid_from),
+        date(site.valid_to),
+    ])
+}
+
+/// Computes the link group key for a permit and its two endpoints.
+///
+/// Endpoints are ordered by rounded microdegree coordinates so the key is
+/// independent of which endpoint is reported first.
+pub fn link_group_key(permit: Option<&str>, a: Coordinate, b: Coordinate) -> String {
+    let permit = normalize_optional_text(permit);
+    let (first, second) = if microdegrees(a) <= microdegrees(b) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+
+    hash_fields(&[
+        permit,
+        Some(fixed_value(first.lat(), 6)),
+        Some(fixed_value(first.lon(), 6)),
+        Some(fixed_value(second.lat(), 6)),
+        Some(fixed_value(second.lon(), 6)),
+    ])
+}
+
+/// Hashes a canonical field array as lowercase SHA-256 hex.
+fn hash_fields(fields: &[Option<String>]) -> String {
+    let bytes = serde_json::to_vec(fields).expect("canonical field arrays are serializable");
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Formats a coordinate component at six decimal places.
+fn latitude(coordinate: Option<Coordinate>) -> Option<String> {
+    coordinate.map(|value| fixed_value(value.lat(), 6))
+}
+
+/// Formats a coordinate component at six decimal places.
+fn longitude(coordinate: Option<Coordinate>) -> Option<String> {
+    coordinate.map(|value| fixed_value(value.lon(), 6))
+}
+
+/// Rounds a coordinate to integer microdegrees for ordering.
+fn microdegrees(coordinate: Coordinate) -> (i64, i64) {
+    (
+        (coordinate.lat() * 1_000_000.0).round() as i64,
+        (coordinate.lon() * 1_000_000.0).round() as i64,
+    )
+}
+
+/// Formats an optional number with a fixed number of decimal places.
+fn fixed(value: Option<f64>, places: usize) -> Option<String> {
+    value.map(|value| fixed_value(value, places))
+}
+
+/// Formats a number with a fixed number of decimal places.
+///
+/// Negative zero is rendered without its sign and non-finite values fall back
+/// to Rust's `NaN`/`inf` spelling instead of panicking.
+fn fixed_value(value: f64, places: usize) -> String {
+    let mut formatted = format!("{value:.places$}");
+    if formatted.starts_with('-') && formatted[1..].chars().all(|c| c == '0' || c == '.') {
+        formatted.remove(0);
+    }
+    formatted
+}
+
+/// Formats an optional integer.
+fn integer<T: ToString>(value: Option<T>) -> Option<String> {
+    value.map(|value| value.to_string())
+}
+
+/// Formats an optional boolean.
+fn boolean(value: Option<bool>) -> Option<String> {
+    value.map(|value| value.to_string())
+}
+
+/// Formats an optional date as `YYYY-MM-DD`.
+fn date(value: Option<NaiveDate>) -> Option<String> {
+    value.map(|value| value.format("%Y-%m-%d").to_string())
+}
+
+/// Trims and uppercases an optional emission code, treating blank as absent.
+fn emission_code(value: Option<&str>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_ascii_uppercase())
+        .filter(|value| !value.is_empty())
+}
