@@ -8,6 +8,8 @@ pub mod bip;
 pub mod cli;
 pub mod config;
 pub mod dane;
+pub mod db;
+pub mod drafts;
 pub mod error;
 pub mod http;
 pub mod s3;

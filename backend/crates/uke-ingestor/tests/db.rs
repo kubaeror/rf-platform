@@ -1,0 +1,682 @@
+//! Database writer integration tests.
+//!
+//! These tests need a live PostGIS database. Run them with:
+//!
+//! ```text
+//! DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
+//!     cargo test -p uke-ingestor --test db -- --ignored
+//! ```
+
+use chrono::{NaiveDate, Utc};
+use core_models::coords::Coordinate;
+use core_models::enums::{
+    ChannelRole, DataQuality, LocationPrecision, Modulation, ModulationSource, NetworkType,
+    Polarization, RegistryType, SourceType, StationKind,
+};
+use core_models::models::{
+    ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, SourceDraft, StationDraft,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uke_ingestor::dane::Snapshot;
+use uke_ingestor::db::DbWriter;
+use uke_ingestor::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
+use uke_ingestor::sources::Source;
+
+fn date(value: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("test date is valid")
+}
+
+fn snapshot(source: Source, dataset: &str, snapshot_date: &str, url: &str) -> Snapshot {
+    Snapshot {
+        source,
+        dataset_id: dataset.to_string(),
+        snapshot_date: date(snapshot_date),
+        resource_url: url.to_string(),
+        filename: format!("{dataset}.zip"),
+        format: "zip".to_string(),
+        title: dataset.to_string(),
+        license: "CC BY 4.0".to_string(),
+    }
+}
+
+fn parsed_station(name: &str) -> ParsedStation {
+    let mut station = StationDraft::new(SourceType::Rrl, StationKind::Fb);
+    station.source_record_id = Some(format!("RRL/{name}"));
+    station.permit_number = Some(format!("RRL/{name}/2020"));
+    station.operator_name = Some("TEST OPERATOR".to_string());
+    station.station_name = Some(name.to_string());
+    station.location = Some(Coordinate::new(52.2297, 21.0122).expect("coordinate is valid"));
+    station.location_name = Some("Warszawa".to_string());
+    station.location_precision = LocationPrecision::Exact;
+    station.coverage_radius_km = Some(5.0);
+    station.valid_to = Some(date("2027-01-10"));
+    station.data_quality = DataQuality::High;
+    station.source_dataset = Some("1070".to_string());
+    station.source_file = Some("rrl.xlsx".to_string());
+    station.source_url = Some("https://example.test/rrl.xlsx".to_string());
+    station.source_license = Some("CC BY 4.0".to_string());
+    station.retrieved_at = Some(Utc::now());
+
+    let mut channel = ChannelDraft::new(448_687_500);
+    channel.bandwidth_hz = Some(12_500);
+    channel.modulation = Modulation::Fm;
+    channel.modulation_source = ModulationSource::Source;
+    channel.polarization = Some(Polarization::Vertical);
+    channel.channel_role = ChannelRole::Tx;
+    channel.emission_code = Some("11K0F3E".to_string());
+    station.channels = vec![channel];
+
+    let mut source = SourceDraft::new(SourceType::Rrl, json!({"name": name}));
+    source.source_record_id = Some(format!("RRL/{name}"));
+    source.source_dataset = Some("1070".to_string());
+    source.source_file = Some("rrl.xlsx".to_string());
+    source.source_url = Some("https://example.test/rrl.xlsx".to_string());
+    source.source_license = Some("CC BY 4.0".to_string());
+    source.retrieved_at = Some(Utc::now());
+
+    ParsedStation {
+        station,
+        sources: vec![source],
+    }
+}
+
+async fn write_stations(
+    pool: &PgPool,
+    snapshot: &Snapshot,
+    stations: Vec<ParsedStation>,
+    expire: bool,
+) -> (i64, RunCounts) {
+    let mut writer = DbWriter::new(pool.clone());
+    let run_id = writer.start_run(snapshot).await.expect("run starts");
+    writer
+        .set_file_sha256(run_id, &"a".repeat(64))
+        .await
+        .expect("file hash is recorded");
+    let counts = writer
+        .write_stations(snapshot, run_id, stations, expire)
+        .await
+        .expect("stations are written");
+    writer
+        .finish_run(run_id, counts)
+        .await
+        .expect("run finishes");
+    (run_id, counts)
+}
+
+async fn count(pool: &PgPool, table: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+        .fetch_one(pool)
+        .await
+        .expect("count query succeeds")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn inserts_new_station_and_created_history(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let (run_id, counts) = write_stations(&pool, &snap, vec![parsed_station("Alpha")], false).await;
+
+    assert_eq!(counts.rows_read, 1);
+    assert_eq!(counts.inserted, 1);
+    assert_eq!(counts.updated, 0);
+    assert_eq!(counts.expired, 0);
+
+    assert_eq!(count(&pool, "stations").await, 1);
+    assert_eq!(count(&pool, "station_channels").await, 1);
+    assert_eq!(count(&pool, "station_sources").await, 1);
+
+    let (name, status, lat, lon): (Option<String>, String, Option<f64>, Option<f64>) =
+        sqlx::query_as(
+            "SELECT station_name, status::text, \
+                ST_Y(location::geometry)::float8, ST_X(location::geometry)::float8 \
+         FROM stations",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("station row is readable");
+    assert_eq!(name.as_deref(), Some("Alpha"));
+    assert_eq!(status, "ACTIVE");
+    assert!((lat.expect("latitude") - 52.2297).abs() < 1e-6);
+    assert!((lon.expect("longitude") - 21.0122).abs() < 1e-6);
+
+    let (action, before, after): (String, Option<Value>, Value) =
+        sqlx::query_as("SELECT action::text, before, after FROM station_history")
+            .fetch_one(&pool)
+            .await
+            .expect("history row is readable");
+    assert_eq!(action, "CREATED");
+    assert!(before.is_none());
+    assert_eq!(after["station_name"], json!("Alpha"));
+    assert_eq!(after["channels"][0]["freq_tx_hz"], json!(448_687_500));
+
+    let (status, inserted): (String, i64) =
+        sqlx::query_as("SELECT status, rows_inserted FROM ingest_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("run row is readable");
+    assert_eq!(status, "SUCCEEDED");
+    assert_eq!(inserted, 1);
+
+    let sha: String = sqlx::query_scalar("SELECT file_sha256::text FROM ingest_runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("run row is readable");
+    assert_eq!(sha, "a".repeat(64));
+
+    let writer = DbWriter::new(pool.clone());
+    assert_eq!(
+        writer
+            .find_successful_run(&snap)
+            .await
+            .expect("successful run lookup"),
+        Some(run_id)
+    );
+
+    let failed_run = writer.start_run(&snap).await.expect("run starts");
+    writer
+        .fail_run(failed_run, "boom")
+        .await
+        .expect("run fails");
+    let (failed_status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM ingest_runs WHERE id = $1")
+            .bind(failed_run)
+            .fetch_one(&pool)
+            .await
+            .expect("failed run is readable");
+    assert_eq!(failed_status, "FAILED");
+    assert_eq!(error.as_deref(), Some("boom"));
+    assert_eq!(
+        writer
+            .find_successful_run(&snap)
+            .await
+            .expect("successful run lookup"),
+        Some(run_id)
+    );
+
+    let channel_freq: i64 = sqlx::query_scalar("SELECT freq_tx_hz FROM station_channels")
+        .fetch_one(&pool)
+        .await
+        .expect("channel row is readable");
+    assert_eq!(channel_freq, 448_687_500);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn rerun_is_idempotent(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let (_, first) = write_stations(&pool, &snap, vec![parsed_station("Alpha")], false).await;
+    let (_, second) = write_stations(&pool, &snap, vec![parsed_station("Alpha")], false).await;
+
+    assert_eq!(first.inserted, 1);
+    assert_eq!(second.rows_read, 1);
+    assert_eq!(second.inserted, 0);
+    assert_eq!(second.updated, 0);
+    assert_eq!(second.expired, 0);
+
+    assert_eq!(count(&pool, "stations").await, 1);
+    assert_eq!(count(&pool, "station_channels").await, 1);
+    assert_eq!(count(&pool, "station_sources").await, 1);
+    assert_eq!(count(&pool, "station_history").await, 1);
+
+    let station_occurrences: i32 = sqlx::query_scalar("SELECT occurrence_count FROM stations")
+        .fetch_one(&pool)
+        .await
+        .expect("station row is readable");
+    let source_occurrences: i32 =
+        sqlx::query_scalar("SELECT occurrence_count FROM station_sources")
+            .fetch_one(&pool)
+            .await
+            .expect("source row is readable");
+    assert_eq!(station_occurrences, 1);
+    assert_eq!(source_occurrences, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn changed_station_writes_modified_history(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &first, vec![parsed_station("Alpha")], false).await;
+
+    // The business key normalizes station names, so an upper-case spelling keeps
+    // the same identity. The data quality forces a new row hash; the frequency
+    // change gives the station a new channel key.
+    let mut changed = parsed_station("ALPHA");
+    changed.station.data_quality = DataQuality::Medium;
+    changed.station.channels[0].freq_tx_hz = 449_000_000;
+    changed.station.channels[0].emission_code = Some("11K0F3E".to_string());
+
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations(&pool, &second, vec![changed], false).await;
+    assert_eq!(counts.updated, 1);
+    assert_eq!(counts.inserted, 0);
+
+    let actions: Vec<String> =
+        sqlx::query_scalar("SELECT action::text FROM station_history ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("history rows are readable");
+    assert_eq!(actions, vec!["CREATED", "MODIFIED"]);
+
+    let diff: Value =
+        sqlx::query_scalar("SELECT diff FROM station_history WHERE action = 'MODIFIED'")
+            .fetch_one(&pool)
+            .await
+            .expect("modified history is readable");
+    assert_eq!(diff["station_name"], json!("ALPHA"));
+    assert_eq!(diff["data_quality"], json!("MEDIUM"));
+
+    let name: Option<String> = sqlx::query_scalar("SELECT station_name FROM stations")
+        .fetch_one(&pool)
+        .await
+        .expect("station row is readable");
+    assert_eq!(name.as_deref(), Some("ALPHA"));
+
+    let channel_freq: i64 = sqlx::query_scalar(
+        "SELECT freq_tx_hz FROM station_channels \
+         WHERE freq_tx_hz = 449000000 AND status = 'ACTIVE'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("active channel row is readable");
+    assert_eq!(channel_freq, 449_000_000);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn missing_station_expires_and_readds(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &first, vec![parsed_station("Alpha")], true).await;
+
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, expired) = write_stations(&pool, &second, Vec::new(), true).await;
+    assert_eq!(expired.expired, 1);
+
+    let status: String = sqlx::query_scalar("SELECT status::text FROM stations")
+        .fetch_one(&pool)
+        .await
+        .expect("station row is readable");
+    assert_eq!(status, "EXPIRED");
+
+    let channel_status: String = sqlx::query_scalar("SELECT status::text FROM station_channels")
+        .fetch_one(&pool)
+        .await
+        .expect("channel row is readable");
+    assert_eq!(channel_status, "EXPIRED");
+
+    let actions: Vec<String> =
+        sqlx::query_scalar("SELECT action::text FROM station_history ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("history rows are readable");
+    assert_eq!(actions, vec!["CREATED", "EXPIRED"]);
+
+    let third = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-03",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &third, vec![parsed_station("Alpha")], true).await;
+
+    let status: String = sqlx::query_scalar("SELECT status::text FROM stations")
+        .fetch_one(&pool)
+        .await
+        .expect("station row is readable");
+    assert_eq!(status, "ACTIVE");
+    let channel_status: String = sqlx::query_scalar("SELECT status::text FROM station_channels")
+        .fetch_one(&pool)
+        .await
+        .expect("channel row is readable");
+    assert_eq!(channel_status, "ACTIVE");
+
+    let actions: Vec<String> =
+        sqlx::query_scalar("SELECT action::text FROM station_history ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("history rows are readable");
+    assert_eq!(actions, vec!["CREATED", "EXPIRED", "REACTIVATED"]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn reverse_radiolink_sources_do_not_duplicate(pool: PgPool) {
+    let mut parsed = parsed_station("Link");
+    parsed.station.source_type = SourceType::Radiolink;
+    parsed.station.station_kind = StationKind::Link;
+    parsed.station.link_group_key = Some("link-group".to_string());
+
+    let mut first = parsed.sources[0].clone();
+    first.source_type = SourceType::Radiolink;
+    first.source_record_id = Some("A".to_string());
+    first.raw = json!({"direction": "AB"});
+
+    let mut second = first.clone();
+    second.source_record_id = Some("B".to_string());
+    second.raw = json!({"direction": "BA"});
+
+    parsed.sources = vec![first, second];
+
+    let snap = snapshot(
+        Source::Radiolink,
+        "1066",
+        "2026-01-01",
+        "https://example.test/1066.zip",
+    );
+    write_stations(&pool, &snap, vec![parsed], false).await;
+
+    assert_eq!(count(&pool, "stations").await, 1);
+    assert_eq!(count(&pool, "station_channels").await, 1);
+    assert_eq!(count(&pool, "station_sources").await, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn registry_upsert_is_idempotent(pool: PgPool) {
+    let snap = snapshot(
+        Source::Registry,
+        "REGISTRY",
+        "2026-01-01",
+        "https://example.test/registry.pdf",
+    );
+
+    let mut entry = RegistryEntryDraft::new(RegistryType::MaritimeShip, SourceType::Registry);
+    entry.permit_number = Some("MAR/1/2020".to_string());
+    entry.name = Some("SHIP ONE".to_string());
+    entry.callsign = Some("SP123".to_string());
+    entry.mmsi = Some("123456789".to_string());
+    entry.frequency_min_hz = Some(156_800_000);
+    entry.frequency_max_hz = Some(156_825_000);
+    entry.location_name = Some("Gdynia".to_string());
+    entry.valid_to = Some(date("2027-01-01"));
+    entry.source_dataset = Some("REGISTRY".to_string());
+    entry.source_file = Some("registry.pdf".to_string());
+    entry.source_url = Some("https://example.test/registry.pdf".to_string());
+    entry.source_license = Some("CC BY 4.0".to_string());
+    entry.retrieved_at = Some(Utc::now());
+
+    let mut writer = DbWriter::new(pool.clone());
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let first = writer
+        .write_registry(&snap, run, vec![entry.clone()])
+        .await
+        .expect("registry is written");
+    writer.finish_run(run, first).await.expect("run finishes");
+
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let second = writer
+        .write_registry(&snap, run, vec![entry])
+        .await
+        .expect("registry is written");
+    writer.finish_run(run, second).await.expect("run finishes");
+
+    assert_eq!(first.inserted, 1);
+    assert_eq!(second.inserted, 0);
+    assert_eq!(count(&pool, "registry_entries").await, 1);
+
+    let (name, status): (Option<String>, String) =
+        sqlx::query_as("SELECT name, status::text FROM registry_entries")
+            .fetch_one(&pool)
+            .await
+            .expect("registry row is readable");
+    assert_eq!(name.as_deref(), Some("SHIP ONE"));
+    assert_eq!(status, "ACTIVE");
+
+    let mut old_entry = RegistryEntryDraft::new(RegistryType::MaritimeShip, SourceType::Registry);
+    old_entry.name = Some("OLD SHIP".to_string());
+    old_entry.valid_to = Some(date("2020-01-01"));
+    let run = writer.start_run(&snap).await.expect("run starts");
+    writer
+        .write_registry(&snap, run, vec![old_entry])
+        .await
+        .expect("expired registry entry is written");
+    writer
+        .finish_run(run, RunCounts::default())
+        .await
+        .expect("run finishes");
+
+    let status: String =
+        sqlx::query_scalar("SELECT status::text FROM registry_entries WHERE name = 'OLD SHIP'")
+            .fetch_one(&pool)
+            .await
+            .expect("expired registry row is readable");
+    assert_eq!(status, "EXPIRED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn pkp_lines_and_segments_upsert(pool: PgPool) {
+    let snap = snapshot(
+        Source::Pkp,
+        "PKP_LINES",
+        "2026-01-01",
+        "https://example.test/pkp.xlsx",
+    );
+    let line = PkpLineRow {
+        line_number: "1".to_string(),
+        name: "WARSZAWA ZACHODNIA - KATOWICE".to_string(),
+        start_point: Some("WARSZAWA ZACHODNIA".to_string()),
+        start_km: Some(2.405),
+        end_point: Some("KATOWICE".to_string()),
+        end_km: Some(318.686),
+        notes: Some("line note".to_string()),
+        source: Some("PLK".to_string()),
+        source_url: Some("https://example.test/pkp.xlsx".to_string()),
+        valid_from: None,
+        valid_to: None,
+    };
+    let segment = PkpGsmRRow {
+        line_number: "1".to_string(),
+        region: Some("IZ WARSZAWA".to_string()),
+        gsm_r_baseline: Some("Baseline 1".to_string()),
+        start_km: Some(16.79),
+        end_km: Some(70.55),
+        notes: Some("segment note".to_string()),
+        source: Some("PLK".to_string()),
+        source_url: Some("https://example.test/pkp.xlsx".to_string()),
+    };
+
+    let mut writer = DbWriter::new(pool.clone());
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let first_lines = writer
+        .write_pkp_lines(&snap, run, vec![line.clone()])
+        .await
+        .expect("lines are written");
+    let first_segments = writer
+        .write_pkp_gsm_r(&snap, run, vec![segment.clone()])
+        .await
+        .expect("segments are written");
+    writer
+        .finish_run(run, first_lines)
+        .await
+        .expect("run finishes");
+
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let second_lines = writer
+        .write_pkp_lines(&snap, run, vec![line])
+        .await
+        .expect("lines are written");
+    let second_segments = writer
+        .write_pkp_gsm_r(&snap, run, vec![segment])
+        .await
+        .expect("segments are written");
+    writer
+        .finish_run(run, second_lines)
+        .await
+        .expect("run finishes");
+
+    assert_eq!(first_lines.inserted, 1);
+    assert_eq!(first_segments.inserted, 1);
+    assert_eq!(second_lines.inserted, 0);
+    assert_eq!(second_segments.inserted, 0);
+    assert_eq!(count(&pool, "pkp_lines").await, 1);
+    assert_eq!(count(&pool, "pkp_gsm_r_segments").await, 1);
+
+    let (line_name, region): (String, Option<String>) = sqlx::query_as(
+        "SELECT l.name, s.region \
+         FROM pkp_lines l JOIN pkp_gsm_r_segments s USING (line_number)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("segment joins its line");
+    assert_eq!(line_name, "WARSZAWA ZACHODNIA - KATOWICE");
+    assert_eq!(region.as_deref(), Some("IZ WARSZAWA"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_sites_upsert_and_expire(pool: PgPool) {
+    let snap = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+
+    let mut site = NetworkSiteDraft::new(SourceType::Gsm, NetworkType::Gsm);
+    site.source_record_id = Some("GSM/1".to_string());
+    site.permit_number = Some("GSM/1/2020".to_string());
+    site.operator_name = Some("MOBILE OPERATOR".to_string());
+    site.band_min_hz = Some(880_000_000);
+    site.band_max_hz = Some(915_000_000);
+    site.center_hz = Some(897_500_000);
+    site.site_ref = Some("SITE-1".to_string());
+    site.location = Some(Coordinate::new(52.1, 21.0).expect("coordinate is valid"));
+    site.location_name = Some("Warszawa".to_string());
+    site.valid_to = Some(date("2027-01-01"));
+    site.source_dataset = Some("1075".to_string());
+    site.source_file = Some("gsm.xlsx".to_string());
+    site.source_url = Some("https://example.test/1075.zip".to_string());
+    site.source_license = Some("CC BY 4.0".to_string());
+    site.retrieved_at = Some(Utc::now());
+
+    let mut writer = DbWriter::new(pool.clone());
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let first = writer
+        .write_network_sites(&snap, run, vec![site.clone()], true)
+        .await
+        .expect("sites are written");
+    writer.finish_run(run, first).await.expect("run finishes");
+
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let second = writer
+        .write_network_sites(&snap, run, vec![site], true)
+        .await
+        .expect("sites are written");
+    writer.finish_run(run, second).await.expect("run finishes");
+
+    assert_eq!(first.inserted, 1);
+    assert_eq!(second.inserted, 0);
+    assert_eq!(count(&pool, "network_sites").await, 1);
+
+    let (status, operator_id, lat): (String, Option<i32>, Option<f64>) = sqlx::query_as(
+        "SELECT status::text, operator_id, ST_Y(location::geometry)::float8 \
+         FROM network_sites",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("network site is readable");
+    assert_eq!(status, "ACTIVE");
+    assert!(operator_id.is_some());
+    assert!((lat.expect("latitude") - 52.1).abs() < 1e-6);
+
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let third = writer
+        .write_network_sites(&snap, run, Vec::new(), true)
+        .await
+        .expect("sites are written");
+    writer.finish_run(run, third).await.expect("run finishes");
+    assert_eq!(third.expired, 1);
+
+    let status: String = sqlx::query_scalar("SELECT status::text FROM network_sites")
+        .fetch_one(&pool)
+        .await
+        .expect("network site is readable");
+    assert_eq!(status, "EXPIRED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn reference_channels_upsert(pool: PgPool) {
+    let snap = snapshot(
+        Source::Pkp,
+        "PKP_REFERENCE",
+        "2026-01-01",
+        "https://example.test/pkp_channels.csv",
+    );
+    let channel = ReferenceChannelRow {
+        channel_group: "PKP".to_string(),
+        channel_name: "R8".to_string(),
+        freq_hz: 150_500_000,
+        bandwidth_hz: Some(12_500),
+        mode: Some("FM".to_string()),
+        description: Some("PKP R8 primary channel".to_string()),
+        line_ids: vec!["1".to_string(), "2".to_string()],
+        source: Some("PLK".to_string()),
+        source_url: Some("https://example.test/pkp_channels.csv".to_string()),
+        license: Some("CC BY 4.0".to_string()),
+        confidence: "MEDIUM".to_string(),
+        valid_from: None,
+        valid_to: None,
+    };
+
+    let mut writer = DbWriter::new(pool.clone());
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let first = writer
+        .write_reference_channels(&snap, run, vec![channel.clone()])
+        .await
+        .expect("channels are written");
+    writer.finish_run(run, first).await.expect("run finishes");
+
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let second = writer
+        .write_reference_channels(&snap, run, vec![channel])
+        .await
+        .expect("channels are written");
+    writer.finish_run(run, second).await.expect("run finishes");
+
+    assert_eq!(first.inserted, 1);
+    assert_eq!(second.inserted, 0);
+    assert_eq!(count(&pool, "reference_channels").await, 1);
+
+    let (name, line_ids, reviewed): (String, Vec<String>, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as("SELECT channel_name, line_ids, reviewed_at FROM reference_channels")
+            .fetch_one(&pool)
+            .await
+            .expect("reference channel is readable");
+    assert_eq!(name, "R8");
+    assert_eq!(line_ids, vec!["1".to_string(), "2".to_string()]);
+    assert!(reviewed.is_some());
+}
