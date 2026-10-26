@@ -6,21 +6,26 @@
 pub mod archive;
 pub mod bip;
 pub mod cli;
+pub mod common;
 pub mod config;
 pub mod dane;
 pub mod db;
 pub mod drafts;
 pub mod error;
 pub mod http;
+pub mod pdf;
+pub mod pipeline;
 pub mod s3;
 pub mod sources;
 
 pub use archive::{RawArchive, RawFile, sha256_hex};
 pub use bip::{PlkClient, UkeBipClient};
 pub use cli::{Cli, Command, RunArgs};
+pub use common::{Cell, CsvTable, XlsxTable};
 pub use config::Config;
 pub use dane::{DaneClient, Snapshot};
 pub use error::{IngestError, Result};
 pub use http::HttpClient;
+pub use pipeline::{IngestContext, RunOptions, SourceReport};
 pub use s3::RawStore;
 pub use sources::Source;

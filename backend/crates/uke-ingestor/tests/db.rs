@@ -87,7 +87,7 @@ async fn write_stations(
     stations: Vec<ParsedStation>,
     expire: bool,
 ) -> (i64, RunCounts) {
-    let mut writer = DbWriter::new(pool.clone());
+    let writer = DbWriter::new(pool.clone());
     let run_id = writer.start_run(snapshot).await.expect("run starts");
     writer
         .set_file_sha256(run_id, &"a".repeat(64))
@@ -439,7 +439,7 @@ async fn registry_upsert_is_idempotent(pool: PgPool) {
     entry.source_license = Some("CC BY 4.0".to_string());
     entry.retrieved_at = Some(Utc::now());
 
-    let mut writer = DbWriter::new(pool.clone());
+    let writer = DbWriter::new(pool.clone());
     let run = writer.start_run(&snap).await.expect("run starts");
     let first = writer
         .write_registry(&snap, run, vec![entry.clone()])
@@ -520,7 +520,7 @@ async fn pkp_lines_and_segments_upsert(pool: PgPool) {
         source_url: Some("https://example.test/pkp.xlsx".to_string()),
     };
 
-    let mut writer = DbWriter::new(pool.clone());
+    let writer = DbWriter::new(pool.clone());
     let run = writer.start_run(&snap).await.expect("run starts");
     let first_lines = writer
         .write_pkp_lines(&snap, run, vec![line.clone()])
@@ -594,7 +594,7 @@ async fn network_sites_upsert_and_expire(pool: PgPool) {
     site.source_license = Some("CC BY 4.0".to_string());
     site.retrieved_at = Some(Utc::now());
 
-    let mut writer = DbWriter::new(pool.clone());
+    let writer = DbWriter::new(pool.clone());
     let run = writer.start_run(&snap).await.expect("run starts");
     let first = writer
         .write_network_sites(&snap, run, vec![site.clone()], true)
@@ -664,7 +664,7 @@ async fn reference_channels_upsert(pool: PgPool) {
         valid_to: None,
     };
 
-    let mut writer = DbWriter::new(pool.clone());
+    let writer = DbWriter::new(pool.clone());
     let run = writer.start_run(&snap).await.expect("run starts");
     let first = writer
         .write_reference_channels(&snap, run, vec![channel.clone()])
@@ -834,7 +834,7 @@ async fn failed_write_does_not_poison_operator_cache(pool: PgPool) {
         "2026-01-01",
         "https://example.test/1070.zip",
     );
-    let mut writer = DbWriter::new(pool.clone());
+    let writer = DbWriter::new(pool.clone());
     let run = writer.start_run(&snap).await.expect("run starts");
 
     let mut bad = parsed_station("TooLong");

@@ -23,6 +23,10 @@ pub enum IngestError {
     #[error("parse error: {0}")]
     Parse(String),
 
+    /// PDF text extraction failed.
+    #[error("pdf error: {0}")]
+    Pdf(String),
+
     /// Parsed data failed validation.
     #[error("validation error: {0}")]
     Validation(String),

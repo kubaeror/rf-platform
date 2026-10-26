@@ -3,8 +3,14 @@
 //! Task 6 extends this module with the station accumulator. The types here stay
 //! plain so parser modules and tests can build them directly.
 
+use std::collections::HashMap;
+
 use chrono::NaiveDate;
-use core_models::models::{SourceDraft, StationDraft};
+use core_models::dedup::deduplicate_sources;
+use core_models::keys::{business_key, channel_key, channel_row_hash, station_row_hash};
+use core_models::models::{
+    ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, SourceDraft, StationDraft,
+};
 
 /// A station draft together with the source records that produced it.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +43,67 @@ impl RunCounts {
         self.inserted += other.inserted;
         self.updated += other.updated;
         self.expired += other.expired;
+    }
+}
+
+/// Parsed rows for one snapshot.
+///
+/// Every parser returns exactly one variant; the pipeline dispatches on it to
+/// the matching accumulator, deduplication, and database writer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParsedData {
+    /// Station rows (with their source records).
+    Stations(Vec<ParsedStation>),
+    /// Mobile network sites.
+    NetworkSites(Vec<NetworkSiteDraft>),
+    /// Registry entries from the UKE BIP PDFs.
+    Registry(Vec<RegistryEntryDraft>),
+    /// PKP railway line rows.
+    PkpLines(Vec<PkpLineRow>),
+    /// PKP GSM-R segment rows.
+    PkpGsmR(Vec<PkpGsmRRow>),
+    /// Curated reference channel rows.
+    Reference(Vec<ReferenceChannelRow>),
+}
+
+impl ParsedData {
+    /// Number of parsed rows in this variant.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Stations(rows) => rows.len(),
+            Self::NetworkSites(rows) => rows.len(),
+            Self::Registry(rows) => rows.len(),
+            Self::PkpLines(rows) => rows.len(),
+            Self::PkpGsmR(rows) => rows.len(),
+            Self::Reference(rows) => rows.len(),
+        }
+    }
+
+    /// Reports whether this variant contains no rows.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// The result of parsing one snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseResult {
+    /// Parsed rows.
+    pub data: ParsedData,
+    /// Number of source rows read, including skipped rows.
+    pub rows_read: usize,
+    /// Non-fatal problems found while parsing.
+    pub issues: Vec<ParseIssue>,
+}
+
+impl ParseResult {
+    /// Builds a result with no issues.
+    pub fn new(data: ParsedData, rows_read: usize) -> Self {
+        Self {
+            data,
+            rows_read,
+            issues: Vec::new(),
+        }
     }
 }
 
@@ -105,4 +172,174 @@ impl Default for ReferenceChannelRow {
             valid_to: None,
         }
     }
+}
+
+/// Accumulates station rows by business key.
+///
+/// Rows with the same business key are one station. Exact duplicate row hashes
+/// only increase `occurrence_count`; differing rows merge their channels. When
+/// two channels share a `channel_key` but have different row hashes, the one
+/// with the later `valid_to`/`last_seen_snapshot` wins and a conflict is
+/// counted. Station metadata comes from the latest row, and the output
+/// `occurrence_count` is the largest exact-duplicate count (at least 1).
+#[derive(Debug, Default)]
+pub struct StationAccumulator {
+    groups: Vec<StationGroup>,
+    index: HashMap<String, usize>,
+    conflict_count: usize,
+}
+
+impl StationAccumulator {
+    /// Creates an empty accumulator.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds one parsed station row.
+    pub fn add(&mut self, parsed: ParsedStation) {
+        let ParsedStation { station, sources } = parsed;
+        let key = business_key(&station);
+        let row_hash = station_row_hash(&station);
+        let rank = station_rank(&station);
+
+        let position = match self.index.get(&key) {
+            Some(position) => *position,
+            None => {
+                let position = self.groups.len();
+                self.groups.push(StationGroup::new(station.clone(), rank));
+                self.index.insert(key, position);
+                position
+            }
+        };
+
+        let group = &mut self.groups[position];
+        let occurrence = group.occurrence_by_row_hash.entry(row_hash).or_insert(0);
+        *occurrence = occurrence.saturating_add(station.occurrence_count.max(1));
+
+        if is_later(rank, group.rank) {
+            group.rank = rank;
+            group.station = station.clone();
+            group.station.channels.clear();
+        }
+
+        self.conflict_count += merge_channels(group, station.channels);
+        group.sources.extend(sources);
+    }
+
+    /// Returns the number of channel conflicts observed so far.
+    pub fn conflict_count(&self) -> usize {
+        self.conflict_count
+    }
+
+    /// Finishes accumulation and returns one station per business key.
+    pub fn finish(self) -> Vec<ParsedStation> {
+        self.groups
+            .into_iter()
+            .map(|group| {
+                let mut station = group.station;
+                let mut channels: Vec<(String, ChannelDraft)> = group
+                    .channels
+                    .into_iter()
+                    .map(|(key, channel)| (key, channel.channel))
+                    .collect();
+                channels.sort_by(|left, right| left.0.cmp(&right.0));
+                station.channels = channels.into_iter().map(|(_, channel)| channel).collect();
+
+                let occurrence_count = group
+                    .occurrence_by_row_hash
+                    .values()
+                    .copied()
+                    .max()
+                    .unwrap_or(1);
+                station.occurrence_count = occurrence_count;
+
+                ParsedStation {
+                    station,
+                    sources: deduplicate_sources(group.sources),
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+struct StationGroup {
+    station: StationDraft,
+    rank: MetadataRank,
+    occurrence_by_row_hash: HashMap<String, u32>,
+    channels: HashMap<String, MergedChannel>,
+    sources: Vec<SourceDraft>,
+}
+
+impl StationGroup {
+    fn new(station: StationDraft, rank: MetadataRank) -> Self {
+        Self {
+            station,
+            rank,
+            occurrence_by_row_hash: HashMap::new(),
+            channels: HashMap::new(),
+            sources: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct MergedChannel {
+    channel: ChannelDraft,
+    row_hash: String,
+}
+
+type MetadataRank = (Option<NaiveDate>, Option<NaiveDate>);
+
+fn station_rank(station: &StationDraft) -> MetadataRank {
+    (station.valid_to, station.last_seen_snapshot)
+}
+
+fn channel_rank(channel: &ChannelDraft) -> MetadataRank {
+    (channel.valid_to, channel.last_seen_snapshot)
+}
+
+/// Returns true when `candidate` is newer than `current`.
+///
+/// An open-ended `valid_to` is the latest possible date; an unknown
+/// `last_seen_snapshot` is the earliest. Ties keep the later input row.
+fn is_later(candidate: MetadataRank, current: MetadataRank) -> bool {
+    let candidate_valid_to = candidate.0.unwrap_or(NaiveDate::MAX);
+    let current_valid_to = current.0.unwrap_or(NaiveDate::MAX);
+    if candidate_valid_to != current_valid_to {
+        return candidate_valid_to > current_valid_to;
+    }
+
+    let candidate_seen = candidate.1.unwrap_or(NaiveDate::MIN);
+    let current_seen = current.1.unwrap_or(NaiveDate::MIN);
+    candidate_seen >= current_seen
+}
+
+/// Merges `channels` into the group, returning the number of conflicts.
+fn merge_channels(group: &mut StationGroup, channels: Vec<ChannelDraft>) -> usize {
+    let mut conflicts = 0;
+
+    for channel in channels {
+        let key = channel_key(&channel);
+        let row_hash = channel_row_hash(&channel);
+        let rank = channel_rank(&channel);
+
+        let replace = match group.channels.get(&key) {
+            None => true,
+            Some(existing) => {
+                if existing.row_hash != row_hash {
+                    conflicts += 1;
+                }
+                is_later(rank, channel_rank(&existing.channel))
+            }
+        };
+
+        if replace {
+            group
+                .channels
+                .insert(key, MergedChannel { channel, row_hash });
+        }
+    }
+
+    conflicts
 }

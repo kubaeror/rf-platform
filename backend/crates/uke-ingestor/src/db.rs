@@ -27,6 +27,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 /// Operator ids are cached within each write call so one run does not repeat
 /// the same operator upsert for every station, while a rolled-back transaction
 /// cannot leave stale ids behind.
+#[derive(Debug, Clone)]
 pub struct DbWriter {
     pool: PgPool,
 }
@@ -114,7 +115,7 @@ impl DbWriter {
     /// run is not limited: it marks non-terminal stations missing from this
     /// snapshot as `EXPIRED` and records `EXPIRED` history.
     pub async fn write_stations(
-        &mut self,
+        &self,
         snapshot: &Snapshot,
         run_id: i64,
         stations: Vec<ParsedStation>,
@@ -246,7 +247,7 @@ impl DbWriter {
     /// When `expire` is true, active sites from the same source that are absent
     /// from this snapshot become `EXPIRED`. Network sites have no history table.
     pub async fn write_network_sites(
-        &mut self,
+        &self,
         snapshot: &Snapshot,
         _run_id: i64,
         sites: Vec<NetworkSiteDraft>,
@@ -331,7 +332,7 @@ impl DbWriter {
     /// Registry rows carry no seen snapshot, so there is no removal tracking;
     /// entries whose validity ended before the snapshot are marked `EXPIRED`.
     pub async fn write_registry(
-        &mut self,
+        &self,
         snapshot: &Snapshot,
         _run_id: i64,
         entries: Vec<RegistryEntryDraft>,
@@ -366,7 +367,7 @@ impl DbWriter {
 
     /// Upserts PKP railway lines by line number.
     pub async fn write_pkp_lines(
-        &mut self,
+        &self,
         _snapshot: &Snapshot,
         _run_id: i64,
         lines: Vec<PkpLineRow>,
@@ -397,7 +398,7 @@ impl DbWriter {
 
     /// Upserts PKP GSM-R segments by line, region, and kilometre window.
     pub async fn write_pkp_gsm_r(
-        &mut self,
+        &self,
         _snapshot: &Snapshot,
         _run_id: i64,
         segments: Vec<PkpGsmRRow>,
@@ -461,7 +462,7 @@ impl DbWriter {
 
     /// Upserts curated reference channels by group, name, and frequency.
     pub async fn write_reference_channels(
-        &mut self,
+        &self,
         _snapshot: &Snapshot,
         _run_id: i64,
         channels: Vec<ReferenceChannelRow>,

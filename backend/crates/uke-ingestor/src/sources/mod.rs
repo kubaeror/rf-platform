@@ -2,6 +2,12 @@
 
 use clap::ValueEnum;
 
+use crate::archive::RawArchive;
+use crate::dane::Snapshot;
+use crate::drafts::ParseResult;
+use crate::error::{IngestError, Result};
+use crate::pipeline::IngestContext;
+
 /// Ingestor data sources.
 ///
 /// `SourceArg` is the command-line spelling of a source; `Source` is the
@@ -88,6 +94,27 @@ impl Source {
             Self::Gsm => Some("1075"),
             Self::Airport | Self::Pkp | Self::Registry => None,
         }
+    }
+
+    /// Discovers the snapshots published for this source.
+    ///
+    /// Task 17 wires each source's discovery module; until then every source
+    /// reports that discovery is not implemented.
+    pub async fn discover(self, _ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+        Err(IngestError::Config(format!(
+            "discovery for {} is not implemented yet",
+            self.as_str()
+        )))
+    }
+
+    /// Parses one downloaded snapshot.
+    ///
+    /// Task 17 wires each source's parser module; until then every source
+    /// reports that parsing is not implemented.
+    pub fn parse(self, _archive: &RawArchive, _ctx: &IngestContext) -> Result<ParseResult> {
+        Err(IngestError::Config(
+            "parser not implemented yet".to_string(),
+        ))
     }
 }
 
