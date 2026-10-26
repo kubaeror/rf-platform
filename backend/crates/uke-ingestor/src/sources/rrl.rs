@@ -1,0 +1,426 @@
+//! RRL (radio licence register) snapshot parser.
+//!
+//! An RRL snapshot is a ZIP with one XLSX workbook per administrative region.
+//! Every workbook has the same 24 columns; rows are one licensed station each
+//! and carry paired transmit/receive frequency and bandwidth lists.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::NaiveDate;
+use core_models::coords::{Coordinate, parse_latitude_dms, parse_longitude_dms};
+use core_models::enums::{
+    ChannelRole, DataQuality, LocationPrecision, Polarization, SourceType, StationKind,
+    StationStatus,
+};
+use core_models::frequency::{FrequencyUnit, parse_frequency_list_hz};
+use core_models::models::{ChannelDraft, SourceDraft, StationDraft};
+use core_models::numbers::parse_decimal_list;
+use core_models::units::dbw_to_watts;
+
+use crate::archive::RawArchive;
+use crate::common::{Cell, read_xlsx_table};
+use crate::dane::{DaneClient, Snapshot};
+use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData, ParsedStation};
+use crate::error::{IngestError, Result};
+use crate::pipeline::IngestContext;
+use crate::sources::Source;
+
+/// Normalized RRL column headers, in workbook order.
+const REQUIRED_HEADERS: [&str; 24] = [
+    "nr referencyjny",
+    "ważna do",
+    "nazwa stacji",
+    "rodz stacji",
+    "rodz sieci",
+    "dł geo",
+    "szer geo",
+    "r obsł",
+    "lokalizacja stacji",
+    "erp",
+    "azymut",
+    "elewacja",
+    "polar",
+    "zysk ant",
+    "h anteny",
+    "h terenu",
+    "ch-ka poz",
+    "ch-ka pion",
+    "częstotliwości nadawcze",
+    "częstotliwości odbiorcze",
+    "szer kanałów nad",
+    "szer kanałów odb",
+    "operator",
+    "adres operatora",
+];
+
+/// Discovers the newest RRL snapshot on dane.gov.pl (dataset `1070`).
+pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    DaneClient::new(ctx.http.clone())
+        .discover(Source::Rrl, ctx.config.cutoff, ctx.options.snapshot)
+        .await
+}
+
+/// Parses every XLSX workbook in an RRL snapshot archive.
+pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
+    let mut stations = Vec::new();
+    let mut issues = Vec::new();
+    let mut rows_read = 0;
+    let mut workbook_count = 0;
+
+    for file in &archive.files {
+        if !is_xlsx(&file.name) {
+            continue;
+        }
+        workbook_count += 1;
+
+        let table = read_xlsx_table(&file.bytes)
+            .map_err(|error| IngestError::Parse(format!("{}: {error}", file.name)))?;
+        validate_headers(&file.name, &table.headers)?;
+
+        for (index, row) in table.rows.iter().enumerate() {
+            if reached_limit(rows_read, ctx.limit) {
+                break;
+            }
+            rows_read += 1;
+
+            match parse_row(&file.name, index + 1, &table.headers, row, ctx, &mut issues) {
+                Ok(parsed) => stations.push(parsed),
+                Err(message) if ctx.skip_invalid => issues.push(ParseIssue {
+                    file: file.name.clone(),
+                    row: index + 1,
+                    message,
+                }),
+                Err(message) => {
+                    return Err(IngestError::Parse(format!(
+                        "{} row {}: {message}",
+                        file.name,
+                        index + 1
+                    )));
+                }
+            }
+        }
+
+        if reached_limit(rows_read, ctx.limit) {
+            break;
+        }
+    }
+
+    if workbook_count == 0 {
+        return Err(IngestError::Parse(format!(
+            "archive {} contains no XLSX files",
+            archive.snapshot.filename
+        )));
+    }
+
+    Ok(ParseResult {
+        data: ParsedData::Stations(stations),
+        rows_read,
+        issues,
+    })
+}
+
+fn parse_row(
+    file: &str,
+    row_number: usize,
+    headers: &[String],
+    row: &HashMap<String, Cell>,
+    ctx: &ParseContext,
+    issues: &mut Vec<ParseIssue>,
+) -> std::result::Result<ParsedStation, String> {
+    let permit = text(row, "nr referencyjny");
+    let valid_to = date_value(row, "ważna do")?;
+    let status = match valid_to {
+        Some(valid_to) if valid_to < ctx.snapshot.snapshot_date => StationStatus::Expired,
+        _ => StationStatus::Active,
+    };
+
+    let station_kind = text(row, "rodz stacji")
+        .ok_or_else(|| "missing rodz stacji".to_string())?
+        .parse::<StationKind>()
+        .map_err(|error| format!("invalid rodz stacji: {error}"))?;
+
+    let (location, location_precision) = location(row)?;
+    let polarization = match text(row, "polar") {
+        Some(value) => Some(
+            value
+                .parse::<Polarization>()
+                .map_err(|error| format!("invalid polar: {error}"))?,
+        ),
+        None => None,
+    };
+
+    let erp_dbw = number_value(row, "erp")?;
+    let erp_watts = erp_dbw.map(dbw_to_watts);
+    let azimuth = number_value(row, "azymut")?;
+    let elevation = number_value(row, "elewacja")?;
+    let antenna_gain = number_value(row, "zysk ant")?;
+    let antenna_height = number_value(row, "h anteny")?;
+
+    let channels = build_channels(
+        row,
+        ctx,
+        file,
+        row_number,
+        issues,
+        ChannelFields {
+            erp_dbw,
+            erp_watts,
+            azimuth,
+            elevation,
+            antenna_gain,
+            antenna_height,
+            polarization,
+            status,
+            valid_to,
+        },
+    )?;
+
+    let mut station = StationDraft::new(SourceType::Rrl, station_kind);
+    station.source_record_id = permit.clone();
+    station.permit_number = permit.clone();
+    station.station_name = text(row, "nazwa stacji");
+    station.network_type = text(row, "rodz sieci");
+    station.location = location;
+    station.location_name = text(row, "lokalizacja stacji");
+    station.location_precision = location_precision;
+    station.coverage_radius_km = number_value(row, "r obsł")?;
+    station.operator_name = text(row, "operator");
+    station.status = status;
+    station.valid_to = valid_to;
+    station.first_seen_snapshot = Some(ctx.snapshot.snapshot_date);
+    station.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
+    station.last_confirmed_at = Some(ctx.now);
+    station.data_quality = DataQuality::High;
+    station.occurrence_count = 1;
+    station.source_dataset = Some(ctx.snapshot.dataset_id.clone());
+    station.source_file = Some(file.to_string());
+    station.source_url = Some(ctx.snapshot.resource_url.clone());
+    station.source_license = Some(ctx.snapshot.license.clone());
+    station.retrieved_at = Some(ctx.now);
+    station.channels = channels;
+
+    let mut source = SourceDraft::new(SourceType::Rrl, raw_json(headers, row));
+    source.source_record_id = permit;
+    source.source_dataset = Some(ctx.snapshot.dataset_id.clone());
+    source.source_file = Some(file.to_string());
+    source.source_url = Some(ctx.snapshot.resource_url.clone());
+    source.source_license = Some(ctx.snapshot.license.clone());
+    source.retrieved_at = Some(ctx.now);
+
+    Ok(ParsedStation {
+        station,
+        sources: vec![source],
+    })
+}
+
+/// Technical channel values shared by every channel in one source row.
+struct ChannelFields {
+    erp_dbw: Option<f64>,
+    erp_watts: Option<f64>,
+    azimuth: Option<f64>,
+    elevation: Option<f64>,
+    antenna_gain: Option<f64>,
+    antenna_height: Option<f64>,
+    polarization: Option<Polarization>,
+    status: StationStatus,
+    valid_to: Option<NaiveDate>,
+}
+
+fn build_channels(
+    row: &HashMap<String, Cell>,
+    ctx: &ParseContext,
+    file: &str,
+    row_number: usize,
+    issues: &mut Vec<ParseIssue>,
+    fields: ChannelFields,
+) -> std::result::Result<Vec<ChannelDraft>, String> {
+    let tx = frequency_list(row, "częstotliwości nadawcze")?;
+    let rx = frequency_list(row, "częstotliwości odbiorcze")?;
+    let bandwidth_tx = bandwidth_list(row, "szer kanałów nad")?;
+    let bandwidth_rx = bandwidth_list(row, "szer kanałów odb")?;
+
+    let channel_count = tx
+        .len()
+        .max(rx.len())
+        .max(bandwidth_tx.len())
+        .max(bandwidth_rx.len());
+    let mut channels = Vec::with_capacity(channel_count);
+
+    for index in 0..channel_count {
+        let (freq_tx_hz, freq_rx_hz, role) = match (tx.get(index), rx.get(index)) {
+            (Some(tx), rx) => (*tx, rx.copied(), ChannelRole::Tx),
+            (None, Some(rx)) => (*rx, None, ChannelRole::Rx),
+            (None, None) => {
+                issues.push(ParseIssue {
+                    file: file.to_string(),
+                    row: row_number,
+                    message: format!("channel {} has no frequency", index + 1),
+                });
+                continue;
+            }
+        };
+
+        let mut channel = ChannelDraft::new(freq_tx_hz);
+        channel.freq_rx_hz = freq_rx_hz;
+        channel.bandwidth_hz = bandwidth_tx
+            .get(index)
+            .copied()
+            .or_else(|| bandwidth_rx.get(index).copied());
+        channel.erp_dbw = fields.erp_dbw;
+        channel.erp_watts = fields.erp_watts;
+        channel.azimuth_deg = fields.azimuth;
+        channel.elevation_deg = fields.elevation;
+        channel.antenna_gain_db = fields.antenna_gain;
+        channel.antenna_height_agl = fields.antenna_height;
+        channel.polarization = fields.polarization;
+        channel.channel_role = role;
+        channel.status = fields.status;
+        channel.valid_to = fields.valid_to;
+        channel.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
+        channels.push(channel);
+    }
+
+    Ok(channels)
+}
+
+fn validate_headers(file: &str, headers: &[String]) -> Result<()> {
+    let present: HashSet<&str> = headers.iter().map(String::as_str).collect();
+    for required in REQUIRED_HEADERS {
+        if !present.contains(required) {
+            return Err(IngestError::Parse(format!(
+                "file {file} is missing required RRL header {required:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn raw_json(headers: &[String], row: &HashMap<String, Cell>) -> serde_json::Value {
+    let mut values = serde_json::Map::new();
+    for header in headers {
+        if header.is_empty() {
+            continue;
+        }
+        let Some(cell) = row.get(header) else {
+            continue;
+        };
+        let Some(value) = cell.as_string() else {
+            continue;
+        };
+        if value.trim().is_empty() {
+            continue;
+        }
+        values.insert(header.clone(), serde_json::Value::String(value));
+    }
+    serde_json::Value::Object(values)
+}
+
+fn text(row: &HashMap<String, Cell>, header: &str) -> Option<String> {
+    let value = row.get(header)?.as_string()?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn number_value(
+    row: &HashMap<String, Cell>,
+    header: &str,
+) -> std::result::Result<Option<f64>, String> {
+    let Some(cell) = row.get(header) else {
+        return Ok(None);
+    };
+    if cell.is_blank() {
+        return Ok(None);
+    }
+    if let Some(value) = cell.as_string() {
+        let value = value.trim();
+        if value.is_empty() || value == "-" {
+            return Ok(None);
+        }
+    }
+    cell.as_f64()
+        .map(Some)
+        .ok_or_else(|| format!("invalid number in {header:?}"))
+}
+
+fn date_value(
+    row: &HashMap<String, Cell>,
+    header: &str,
+) -> std::result::Result<Option<NaiveDate>, String> {
+    let Some(cell) = row.get(header) else {
+        return Ok(None);
+    };
+    if cell.is_blank() {
+        return Ok(None);
+    }
+    if let Some(value) = cell.as_string() {
+        let value = value.trim();
+        if value.is_empty() || value == "-" {
+            return Ok(None);
+        }
+    }
+    cell.as_date()
+        .map(Some)
+        .ok_or_else(|| format!("invalid date in {header:?}"))
+}
+
+fn frequency_list(
+    row: &HashMap<String, Cell>,
+    header: &str,
+) -> std::result::Result<Vec<i64>, String> {
+    let Some(value) = text(row, header) else {
+        return Ok(Vec::new());
+    };
+    parse_frequency_list_hz(&value, FrequencyUnit::MHz)
+        .map_err(|error| format!("invalid {header}: {error}"))
+}
+
+fn bandwidth_list(
+    row: &HashMap<String, Cell>,
+    header: &str,
+) -> std::result::Result<Vec<i32>, String> {
+    let Some(value) = text(row, header) else {
+        return Ok(Vec::new());
+    };
+    let values =
+        parse_decimal_list(&value).map_err(|error| format!("invalid {header}: {error}"))?;
+
+    values
+        .into_iter()
+        .map(|khz| {
+            let hz = (khz * 1000.0).round();
+            if !hz.is_finite() || hz <= 0.0 || hz > f64::from(i32::MAX) {
+                return Err(format!("invalid bandwidth in {header}: {khz} kHz"));
+            }
+            Ok(hz as i32)
+        })
+        .collect()
+}
+
+fn location(
+    row: &HashMap<String, Cell>,
+) -> std::result::Result<(Option<Coordinate>, LocationPrecision), String> {
+    let (Some(longitude), Some(latitude)) = (text(row, "dł geo"), text(row, "szer geo")) else {
+        return Ok((None, LocationPrecision::Unknown));
+    };
+
+    let longitude =
+        parse_longitude_dms(&longitude).map_err(|error| format!("invalid dł geo: {error}"))?;
+    let latitude =
+        parse_latitude_dms(&latitude).map_err(|error| format!("invalid szer geo: {error}"))?;
+    let coordinate = Coordinate::new(latitude, longitude)
+        .map_err(|error| format!("invalid location: {error}"))?;
+
+    Ok((Some(coordinate), LocationPrecision::Exact))
+}
+
+fn is_xlsx(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".xlsx")
+}
+
+fn reached_limit(rows_read: usize, limit: Option<usize>) -> bool {
+    limit.is_some_and(|limit| rows_read >= limit)
+}

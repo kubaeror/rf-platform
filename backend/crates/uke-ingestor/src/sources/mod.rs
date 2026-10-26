@@ -1,5 +1,7 @@
 //! Source identifiers shared by discovery, parsing, and reporting.
 
+pub mod rrl;
+
 use clap::ValueEnum;
 
 use crate::archive::RawArchive;

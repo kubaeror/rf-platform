@@ -5,12 +5,43 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use core_models::dedup::deduplicate_sources;
 use core_models::keys::{business_key, channel_key, channel_row_hash, station_row_hash};
 use core_models::models::{
     ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, SourceDraft, StationDraft,
 };
+
+use crate::dane::Snapshot;
+
+/// Run-scoped inputs a parser needs that are not part of the raw archive.
+///
+/// Parsers stay independent of the database and object store: tests and the
+/// pipeline build a `ParseContext` directly from a snapshot plus the run
+/// options.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseContext {
+    /// Snapshot being parsed.
+    pub snapshot: Snapshot,
+    /// Timestamp recorded as `retrieved_at`/`last_confirmed_at`.
+    pub now: DateTime<Utc>,
+    /// Stop after this many source rows.
+    pub limit: Option<usize>,
+    /// Collect row problems as issues instead of failing the parse.
+    pub skip_invalid: bool,
+}
+
+impl ParseContext {
+    /// Builds an unlimited, strict context for one snapshot.
+    pub fn new(snapshot: Snapshot, now: DateTime<Utc>) -> Self {
+        Self {
+            snapshot,
+            now,
+            limit: None,
+            skip_invalid: false,
+        }
+    }
+}
 
 /// A station draft together with the source records that produced it.
 #[derive(Debug, Clone, PartialEq)]
