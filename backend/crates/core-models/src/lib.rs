@@ -4,6 +4,7 @@
 //! dependencies.
 
 pub mod coords;
+pub mod dates;
 pub mod enums;
 pub mod error;
 pub mod frequency;
