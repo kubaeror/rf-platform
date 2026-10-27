@@ -1,0 +1,144 @@
+{
+  "snapshots": [
+    {
+      "source": "RRL",
+      "dataset_id": "1070",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://rrl.zip",
+      "filename": "rrl.zip",
+      "format": "zip",
+      "title": "Wykaz pozwolen radiowych",
+      "license": "CC BY 4.0"
+    },
+    {
+      "source": "RADIOLINK",
+      "dataset_id": "1066",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://radiolink.zip",
+      "filename": "radiolink.zip",
+      "format": "zip",
+      "title": "Linie radiowe",
+      "license": "CC BY 4.0"
+    },
+    {
+      "source": "PWP",
+      "dataset_id": "940",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://pwp.xlsx",
+      "filename": "pwp.xlsx",
+      "format": "xlsx",
+      "title": "Wykaz pozwolen PWP",
+      "license": "CC BY 4.0"
+    },
+    {
+      "source": "BROADCAST_RADIO",
+      "dataset_id": "723",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://radio.zip",
+      "filename": "radio.zip",
+      "format": "zip",
+      "title": "Stacje radiofoniczne",
+      "license": "CC BY 4.0"
+    },
+    {
+      "source": "BROADCAST_TV",
+      "dataset_id": "994",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://tv.zip",
+      "filename": "tv.zip",
+      "format": "zip",
+      "title": "Stacje telewizyjne",
+      "license": "CC BY 4.0"
+    },
+    {
+      "source": "AMATEUR",
+      "dataset_id": "1051",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://amateur.zip",
+      "filename": "amateur.zip",
+      "format": "zip",
+      "title": "Pozwolenia amatorskie",
+      "license": "CC BY 4.0"
+    },
+    {
+      "source": "GSM",
+      "dataset_id": "1075",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://gsm.zip",
+      "filename": "gsm.zip",
+      "format": "zip",
+      "title": "Stacje sieci komórkowych",
+      "license": "CC BY 4.0"
+    },
+    {
+      "source": "AIRPORT",
+      "dataset_id": "BIP_AIRPORT",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://airport.txt",
+      "filename": "airport.txt",
+      "format": "txt",
+      "title": "Stacje lotniskowe",
+      "license": "UKE BIP"
+    },
+    {
+      "source": "REGISTRY",
+      "dataset_id": "BIP_SHIP",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://ship.txt",
+      "filename": "ship.txt",
+      "format": "txt",
+      "title": "Wykaz pozwoleń radiowych - statki",
+      "license": "UKE BIP"
+    },
+    {
+      "source": "REGISTRY",
+      "dataset_id": "BIP_COAST",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://coast.txt",
+      "filename": "coast.txt",
+      "format": "txt",
+      "title": "Wykaz pozwoleń radiowych - stacje nadbrzeżne",
+      "license": "UKE BIP"
+    },
+    {
+      "source": "REGISTRY",
+      "dataset_id": "BIP_AIRCRAFT",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://aircraft.txt",
+      "filename": "aircraft.txt",
+      "format": "txt",
+      "title": "Wykaz pozwoleń radiowych - statki powietrzne",
+      "license": "UKE BIP"
+    },
+    {
+      "source": "REGISTRY",
+      "dataset_id": "BIP_RLOC",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://rlok.txt",
+      "filename": "rlok.txt",
+      "format": "txt",
+      "title": "Wykaz pozwoleń radiowych - radiolokacja",
+      "license": "UKE BIP"
+    },
+    {
+      "source": "PKP",
+      "dataset_id": "PKP_LINES",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://pkp_lines.xlsx",
+      "filename": "pkp_lines.xlsx",
+      "format": "xlsx",
+      "title": "Regulamin sieci PLK - linie kolejowe",
+      "license": "PLK"
+    },
+    {
+      "source": "PKP",
+      "dataset_id": "PKP_GSM_R",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://pkp_gsm_r.xlsx",
+      "filename": "pkp_gsm_r.xlsx",
+      "format": "xlsx",
+      "title": "Regulamin sieci PLK - obszary GSM-R",
+      "license": "PLK"
+    }
+  ]
+}

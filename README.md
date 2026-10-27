@@ -259,6 +259,28 @@ fixture files, which is how parser tests and `make ingest-smoke` run without
 network access. `--snapshot YYYY-MM-DD` selects one date and `--limit N`
 stops after `N` rows; limited runs never expire missing rows.
 
+The committed fixture set lives in
+`backend/crates/uke-ingestor/tests/fixtures/`. Its `manifest.json` lists one
+small snapshot for every source — four registry documents and the two PKP
+workbooks — using the same `source`, `dataset_id`, and `filename` fields that
+`--fixture-dir` reads. `rrl_removed.zip` is the reduced RRL snapshot used by
+the expiration/reappearance acceptance test and is intentionally absent from
+the manifest. Regenerate the archives after changing a parser with:
+
+```bash
+(cd backend && cargo test -p uke-ingestor --test fixtures regenerate_fixtures -- --ignored)
+```
+
+For a live discovery/parse check that never writes to PostgreSQL or S3, run a
+single source at a published date:
+
+```bash
+cd backend
+cargo run -p uke-ingestor -- run --source rrl --snapshot 2026-09-30 --dry-run
+cargo run -p uke-ingestor -- run --source radiolink --snapshot 2026-09-30 --dry-run
+cargo run -p uke-ingestor -- run --source gsm --snapshot 2026-09-30 --dry-run
+```
+
 PDF sources (Airport and Registries) require `pdftotext` from
 `poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. Amateur
 data follows RODO minimisation: the parser reads only an allowlist of technical

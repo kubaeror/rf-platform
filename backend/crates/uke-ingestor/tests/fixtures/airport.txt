@@ -1,0 +1,10 @@
+Częstotliwość Offset Szerokość kanału Emisja Znak wywoławczy Rodzaj stacji Przeznaczenie Długość geograficzna Szerokość geograficzna Adres Nr dokumentu Rodzaj decyzji Ważna do
+3,400 8,33 J3E MIELEC TEST nadawczo-odbiorcza do łączności ze statkami powietrznymi 212744 501920 Mielec EPML DC.WML.5101.3328.2026.6 Pozwolenie 25.06.2036
+118,025 25 5K00A3EJN MAZURY TOWER nadawczo-odbiorcza wieża mobilna 205600 532905 Olsztyn-Mazury Port Lotniczy Olsztyn-Mazury DZC.WML.5101.508.2017.2 Pozwolenie 12.04.2027
+Strona 1 z 32
+Częstotliwość Offset Szerokość kanału Emisja Znak wywoławczy Rodzaj stacji Przeznaczenie Długość geograficzna Szerokość geograficzna Adres Nr dokumentu Rodzaj decyzji Ważna do
+110,300 A8XXF KRW radiodalmierz DME do radionawigacji lotniczej 194705 500440 Balice
+Międzynarodowy Port Lotniczy
+im. Jana Pawła II Kraków - Balice
+DC.WML.5101.1610.2020.6 Pozwolenie 28.07.2030
+Strona 2 z 32
