@@ -35,6 +35,8 @@ enum AdminCommand {
         #[arg(long)]
         password_stdin: bool,
     },
+    /// Rebuild the derived state-history tables from station history.
+    BackfillState,
 }
 
 #[tokio::main]
@@ -54,6 +56,9 @@ async fn main() -> anyhow::Result<()> {
                     password_stdin,
                 },
         } => create_admin(&username, password_stdin).await,
+        Command::Admin {
+            command: AdminCommand::BackfillState,
+        } => backfill_state().await,
     }
 }
 
@@ -129,6 +134,29 @@ async fn create_admin(username: &str, password_stdin: bool) -> anyhow::Result<()
         }
         Err(error) => Err(error.into()),
     }
+}
+
+async fn backfill_state() -> anyhow::Result<()> {
+    // The backfill only needs Postgres; do not require Redis or bind settings
+    // for a DB-only maintenance job.
+    let database_url =
+        std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL must be set"))?;
+
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&database_url)
+        .await?;
+
+    let counts = api_server::admin::backfill::backfill_state_history(&pool)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+
+    println!(
+        "backfilled state history: {} station rows, {} channel rows, {} network-site rows",
+        counts.stations, counts.channels, counts.network_sites
+    );
+
+    Ok(())
 }
 
 fn read_password_stdin() -> anyhow::Result<String> {
