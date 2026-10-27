@@ -4,6 +4,7 @@ pub mod airport;
 pub mod amateur;
 pub mod broadcast;
 pub mod gsm;
+pub mod pkp;
 pub mod pwp;
 pub mod radiolink;
 pub mod registry;

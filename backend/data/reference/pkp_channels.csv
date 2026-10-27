@@ -1,0 +1,3 @@
+channel_group,channel_name,freq_hz,bandwidth_hz,mode,description,line_ids,source,source_url,license,confidence
+PKP,R8,150500000,12500,FM,PKP R8 primary channel,"1,2",PLK,,CC BY 4.0,MEDIUM
+PKP,R8,150125000,12500,FM,PKP R8 low-confidence variant,"1,2",PLK,,CC BY 4.0,LOW
