@@ -13,7 +13,8 @@ use uke_ingestor::db::DbWriter;
 use uke_ingestor::drafts::{ParseResult, ParsedData, ParsedStation};
 use uke_ingestor::error::IngestError;
 use uke_ingestor::pipeline::{
-    IngestContext, RunOptions, load_fixture_snapshots, run_all, run_parsed, run_source,
+    BUNDLED_REFERENCE_CSV, IngestContext, RunOptions, load_fixture_snapshots, run_all, run_parsed,
+    run_source,
 };
 use uke_ingestor::sources::Source;
 
@@ -146,7 +147,7 @@ async fn validation_error_fails_unless_skip_invalid() {
 }
 
 #[tokio::test]
-async fn run_all_reports_every_source_error() {
+async fn run_all_continues_after_a_source_error() {
     let directory = tempdir().unwrap();
     fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
     fs::write(directory.path().join("rrl.zip"), b"not a zip").unwrap();
@@ -196,12 +197,44 @@ async fn fail_fast_stops_after_the_first_source_error() {
 
 #[test]
 fn source_order_and_formats() {
+    let expected = [
+        Source::Rrl,
+        Source::Radiolink,
+        Source::Pwp,
+        Source::BroadcastRadio,
+        Source::BroadcastTv,
+        Source::Amateur,
+        Source::Gsm,
+        Source::Airport,
+        Source::Registry,
+        Source::Pkp,
+    ];
+    assert_eq!(Source::all(), expected);
     assert_eq!(Source::all().last(), Some(&Source::Pkp));
-    assert_eq!(Source::Pkp.format(), "xlsx");
+
+    for source in [
+        Source::Rrl,
+        Source::Radiolink,
+        Source::Pwp,
+        Source::BroadcastRadio,
+        Source::BroadcastTv,
+        Source::Amateur,
+        Source::Gsm,
+    ] {
+        assert_eq!(source.format(), "zip", "{}", source.as_str());
+    }
     assert_eq!(Source::Airport.format(), "pdf");
     assert_eq!(Source::Registry.format(), "pdf");
-    assert_eq!(Source::Rrl.format(), "zip");
-    assert_eq!(Source::Gsm.format(), "zip");
+    assert_eq!(Source::Pkp.format(), "xlsx");
+}
+
+#[test]
+fn bundled_reference_csv_parses_to_the_seed_rows() {
+    let rows = uke_ingestor::sources::pkp::parse_reference_csv_bytes(BUNDLED_REFERENCE_CSV)
+        .expect("parse the embedded reference CSV");
+
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.channel_group == "PKP"));
 }
 
 #[test]
@@ -302,6 +335,8 @@ async fn run_all_seeds_the_bundled_reference_channels(pool: PgPool) {
         },
     );
 
+    // The empty manifest exercises the embedded-CSV seed path that `run --all`
+    // uses in the runtime image, where no source tree is present.
     let reports = run_all(&ctx).await;
 
     assert_eq!(reports.len(), Source::all().len());

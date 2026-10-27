@@ -352,6 +352,12 @@ pub async fn run_source(ctx: &IngestContext, source: Source) -> Result<SourceRep
     run_snapshot_group(ctx, source, snapshots, &latest).await
 }
 
+/// Bundled curated PKP reference channels.
+///
+/// The CSV is embedded at compile time so `run --all` can seed it in the
+/// runtime image, which contains only the binary and `/app/data/reference`.
+pub const BUNDLED_REFERENCE_CSV: &[u8] = include_bytes!("../../../data/reference/pkp_channels.csv");
+
 /// Ingests every source in canonical order.
 ///
 /// Errors are collected per source so one failing source does not stop the
@@ -380,9 +386,8 @@ async fn seed_reference(ctx: &IngestContext, reports: &mut [SourceReport]) {
         return;
     }
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/reference/pkp_channels.csv");
     let result = match ctx.writer() {
-        Ok(writer) => pkp::seed_reference(writer, &path).await,
+        Ok(writer) => pkp::seed_reference_bytes(writer, BUNDLED_REFERENCE_CSV).await,
         Err(error) => Err(error),
     };
 

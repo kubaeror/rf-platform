@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake clang \
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY data ./data
 RUN cargo build --release -p uke-ingestor --locked
 
 FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad

@@ -487,25 +487,53 @@ fn reference_error(row: usize, message: &str) -> IngestError {
     IngestError::Parse(format!("reference CSV row {row}: {message}"))
 }
 
-/// Seeds the curated reference channels, returning the upsert counts.
+/// Seeds the curated reference channels from a CSV file, returning the upsert
+/// counts.
 pub async fn seed_reference(writer: &DbWriter, path: &Path) -> Result<RunCounts> {
-    let rows = parse_reference_csv(path)?;
-    let snapshot = Snapshot {
-        source: Source::Pkp,
-        dataset_id: PKP_REFERENCE.to_string(),
-        snapshot_date: Utc::now().date_naive(),
-        resource_url: path.to_string_lossy().into_owned(),
-        filename: path
-            .file_name()
+    let bytes = std::fs::read(path)?;
+    let snapshot = reference_snapshot(
+        path.to_string_lossy().into_owned(),
+        path.file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("pkp_channels.csv")
             .to_string(),
+    );
+    seed_reference_snapshot(writer, &snapshot, &bytes).await
+}
+
+/// Seeds the curated reference channels embedded in the binary.
+///
+/// `run --all` uses this instead of reading a file, so the runtime image does
+/// not need the source tree layout.
+pub async fn seed_reference_bytes(writer: &DbWriter, bytes: &[u8]) -> Result<RunCounts> {
+    let snapshot = reference_snapshot(
+        "embedded://data/reference/pkp_channels.csv".to_string(),
+        "pkp_channels.csv".to_string(),
+    );
+    seed_reference_snapshot(writer, &snapshot, bytes).await
+}
+
+/// Builds the synthetic snapshot recorded for curated reference rows.
+fn reference_snapshot(resource_url: String, filename: String) -> Snapshot {
+    Snapshot {
+        source: Source::Pkp,
+        dataset_id: PKP_REFERENCE.to_string(),
+        snapshot_date: Utc::now().date_naive(),
+        resource_url,
+        filename,
         format: "csv".to_string(),
         title: "PKP reference channels".to_string(),
         license: REFERENCE_LICENSE.to_string(),
-    };
+    }
+}
 
-    writer.write_reference_channels(&snapshot, 0, rows).await
+async fn seed_reference_snapshot(
+    writer: &DbWriter,
+    snapshot: &Snapshot,
+    bytes: &[u8],
+) -> Result<RunCounts> {
+    let rows = parse_reference_csv_bytes(bytes)?;
+    writer.write_reference_channels(snapshot, 0, rows).await
 }
 
 fn is_xlsx(name: &str) -> bool {

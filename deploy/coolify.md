@@ -222,9 +222,9 @@ code changes are needed.
 
 ## 5. Scheduled ingestion
 
-The ingestor is a batch job, not a service: it runs, writes one snapshot per
-source, and exits. Coolify starts it from a scheduled task and there is no
-in-binary scheduler.
+The ingestor is a batch job, not a service: it runs, processes every eligible
+snapshot for each source, and exits. Coolify starts it from a scheduled task
+and there is no in-binary scheduler.
 
 - **Type:** Git application pointing at this repository.
 - **Base directory:** `backend`
@@ -265,7 +265,9 @@ Add one scheduled task to the ingestor resource:
 
 Run it **monthly**, after the publisher updates the datasets. The task
 processes RRL, Radiolink, PWP, Radio, TV, Amateur, GSM, Airport, Registries,
-and PKP in that order, then seeds the bundled PKP reference CSV. Snapshots
+and PKP in that order. The bundled PKP reference CSV is seeded automatically
+only after PKP completes without an error; a failed PKP run, a dry run, or a
+`--fail-fast` stop before PKP leaves the reference data untouched. Snapshots
 that already succeeded are skipped, so a rerun after a partial failure is
 safe.
 

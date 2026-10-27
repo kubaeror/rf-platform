@@ -18,12 +18,38 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
   exit 1
 fi
 
-# The smoke test writes only to a throwaway database. It is derived from the
-# configured URL so it uses the same server, but it never touches rf_platform.
+# The smoke test writes only to a throwaway database on the local Compose
+# PostGIS. Refuse remote or non-Compose URLs instead of creating a local
+# database and then migrating a different server.
 TEST_DB=rf_platform_ingest_test
-TEST_DATABASE_URL="${DATABASE_URL%/*}/${TEST_DB}"
+TEST_DATABASE_URL=$(
+  python3 - "$DATABASE_URL" "$TEST_DB" <<'PY'
+import sys
+from urllib.parse import urlsplit, urlunsplit
 
-if [[ "$TEST_DATABASE_URL" == "$DATABASE_URL" ]]; then
+url, test_db = sys.argv[1], sys.argv[2]
+parts = urlsplit(url)
+host = parts.hostname or ""
+port = parts.port or 5432
+user = parts.username or ""
+
+if parts.scheme not in {"postgres", "postgresql"}:
+    sys.exit(
+        "refusing to run: DATABASE_URL must be a postgres URL, "
+        f"got scheme {parts.scheme!r}"
+    )
+if host not in {"localhost", "127.0.0.1"} or port != 5432 or user != "rf":
+    sys.exit(
+        "refusing to run: DATABASE_URL must be the local Compose PostGIS URL "
+        "(host localhost/127.0.0.1, port 5432, user rf); "
+        f"got host={host!r} port={port} user={user!r}"
+    )
+
+print(urlunsplit(parts._replace(path=f"/{test_db}")))
+PY
+)
+
+if [[ -z "$TEST_DATABASE_URL" || "$TEST_DATABASE_URL" == "$DATABASE_URL" ]]; then
   echo "refusing to run: test database URL equals DATABASE_URL" >&2
   exit 1
 fi
@@ -70,20 +96,38 @@ if [[ "$succeeded_runs" -le 0 ]]; then
   exit 1
 fi
 
+# Derive the expected seed count from the CSV instead of hard-coding it.
+reference_csv=backend/data/reference/pkp_channels.csv
+expected_reference=$(
+  python3 - "$reference_csv" <<'PY'
+import csv
+import sys
+
+with open(sys.argv[1], newline="", encoding="utf-8") as handle:
+    print(sum(1 for _ in csv.DictReader(handle)))
+PY
+)
 reference_channels=$(scalar "SELECT count(*) FROM reference_channels")
-if [[ "$reference_channels" -ne 2 ]]; then
-  echo "expected exactly 2 reference_channels rows, got $reference_channels" >&2
+if [[ "$reference_channels" -ne "$expected_reference" ]]; then
+  echo "expected ${expected_reference} reference_channels rows, got ${reference_channels}" >&2
   exit 1
 fi
 
+# The amateur parser uses a technical-field allowlist. This scan is a proxy for
+# that allowlist: it checks stored JSON keys for known personal fields. It does
+# not replace reviewing the allowlist itself.
 personal_fields=$(scalar "
   SELECT count(*) FROM station_sources
   WHERE source_type = 'AMATEUR'
-    AND (
-      raw::text ILIKE '%applicant%'
-      OR raw::text ILIKE '%enduser%'
-      OR raw::text ILIKE '%street%'
-      OR raw::text ILIKE '%house%'
+    AND EXISTS (
+      SELECT 1 FROM jsonb_object_keys(raw) AS field_name
+      WHERE field_name ILIKE '%applicant%'
+         OR field_name ILIKE '%enduser%'
+         OR field_name ILIKE '%end_user%'
+         OR field_name ILIKE '%street%'
+         OR field_name ILIKE '%house%'
+         OR field_name ILIKE '%address%'
+         OR field_name = 'station_number'
     )")
 if [[ "$personal_fields" -ne 0 ]]; then
   echo "amateur rows contain personal fields in station_sources.raw: $personal_fields" >&2

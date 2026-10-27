@@ -197,7 +197,7 @@ counts and status, so reruns skip snapshots that already succeeded.
 | --- | --- | --- | --- |
 | RRL | dane.gov.pl `1070` | ZIP (XLSX) | Radiocommunication licence register. |
 | Radiolink | dane.gov.pl `1066` | ZIP (XLSX) | Point-to-point radio links. |
-| PWP | dane.gov.pl `940` | ZIP or XLSX | Licence register with channel assignments. |
+| PWP | dane.gov.pl `940` | ZIP (XLSX) | Licence register with channel assignments. |
 | Radio (`radio`) | dane.gov.pl `723` | ZIP | FM/AM broadcast stations. |
 | TV (`tv`) | dane.gov.pl `994` | ZIP | DVB-T broadcast stations. |
 | Amateur | dane.gov.pl `1051` | ZIP | Amateur licences, minimised to technical fields. |
@@ -207,10 +207,15 @@ counts and status, so reruns skip snapshots that already succeeded.
 | PKP | PLK BIP | XLSX | Line register and GSM-R coverage register. |
 | Reference CSV | bundled | CSV | Curated PKP reference channels. |
 
-The source table above is also printed by the binary:
+`sources` prints the canonical download format for each source. PWP is
+published as a ZIP archive (`zip`), and its parser also accepts a direct XLSX
+snapshot.
+
+The ten source rows (source, dataset, and format) are also printed by the
+binary:
 
 ```bash
-cargo run -p uke-ingestor -- sources
+(cd backend && cargo run -p uke-ingestor -- sources)
 ```
 
 Common commands:
@@ -227,8 +232,9 @@ make ingest-dry
 make ingest-test
 make ingest-test-db
 
-# End-to-end fixture run in a throwaway database (needs the fixtures and a
-# running PostGIS container).
+# End-to-end fixture run in a throwaway database. Needs `sqlx-cli` 0.9.0, a
+# running PostGIS container, and `poppler-utils` when the fixtures include
+# PDF sources.
 make ingest-smoke
 
 # Re-seed the bundled reference channels only.
