@@ -1,0 +1,564 @@
+//! Airport station snapshot parser.
+//!
+//! The UKE BIP airport snapshot is a single PDF whose `pdftotext -layout`
+//! output is one row per licensed station: frequency in MHz, an optional
+//! offset and channel width, an ITU emission designator, callsign, station
+//! type and purpose, packed DMS coordinates, address, document number,
+//! decision type, and valid-to date. Rows wrap across lines, so continuation
+//! lines are joined until the next row starts with a frequency.
+
+use chrono::NaiveDate;
+use core_models::coords::parse_packed_coordinate;
+use core_models::dates::parse_date;
+use core_models::enums::{
+    ChannelRole, DataQuality, LocationPrecision, ModulationSource, SourceType, StationKind,
+    StationStatus,
+};
+use core_models::frequency::{FrequencyUnit, parse_frequency_hz};
+use core_models::itu::{EmissionCode, parse_emission_code};
+use core_models::models::{ChannelDraft, SourceDraft, StationDraft};
+
+use crate::archive::{RawArchive, RawFile};
+use crate::bip::UkeBipClient;
+use crate::dane::Snapshot;
+use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData, ParsedStation};
+use crate::error::{IngestError, Result};
+use crate::pdf;
+use crate::pipeline::IngestContext;
+
+/// One-word decision types accepted before the valid-to date.
+const DECISION_TYPES: [&str; 2] = ["Pozwolenie", "Zezwolenie"];
+
+/// Station-type phrases used to split the callsign from the purpose.
+///
+/// Longer phrases must win when they start at the same position
+/// (`radiodalmierz DME` over `radiodalmierz`).
+const STATION_TYPES: [&str; 10] = [
+    "radiolatarnia kierunku ILS",
+    "radiolatarnia DVOR",
+    "radiodalmierz DME",
+    "radiolatarnia",
+    "radiodalmierz",
+    "nadawczo-odbiorcza",
+    "nadawczo odbiorcza",
+    "radiodalmierz VOR",
+    "radiolatarnia NDB",
+    "radiodalmierz TACAN",
+];
+
+/// Discovers the UKE BIP airport snapshot (`BIP_AIRPORT`).
+pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    Ok(UkeBipClient::new()
+        .discover(&ctx.http)
+        .await?
+        .into_iter()
+        .filter(|snapshot| snapshot.dataset_id == "BIP_AIRPORT")
+        .collect())
+}
+
+/// Parses the airport PDF (or text) entry in a snapshot archive.
+///
+/// A `.pdf` entry is preferred; a plain-text entry is accepted so fixtures and
+/// manually extracted `pdftotext` output can be parsed without Poppler.
+pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
+    let file = select_document(archive)?;
+    let text = if is_pdf(&file.name) {
+        pdf::extract_text(&file.bytes)?
+    } else {
+        decode_text(&file.bytes)
+    };
+
+    Ok(parse_lines(&pdf::parse_text(&text), &file.name, ctx))
+}
+
+/// Parses extracted airport text. This is the pure test seam: it touches
+/// neither the filesystem nor the network.
+pub fn parse_text(text: &str, ctx: &ParseContext) -> ParseResult {
+    parse_lines(&pdf::parse_text(text), &ctx.snapshot.filename, ctx)
+}
+
+fn select_document(archive: &RawArchive) -> Result<&RawFile> {
+    archive
+        .files
+        .iter()
+        .find(|file| is_pdf(&file.name))
+        .or_else(|| archive.files.iter().find(|file| is_txt(&file.name)))
+        .ok_or_else(|| {
+            let entries = archive
+                .files
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            IngestError::Parse(format!(
+                "archive {} contains no PDF or text airport document; entries: [{entries}]",
+                archive.snapshot.filename
+            ))
+        })
+}
+
+/// Joins continuation lines into records and parses each record.
+fn parse_lines(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
+    let mut stations = Vec::new();
+    let mut issues = Vec::new();
+    let mut rows_read = 0;
+
+    for (index, record) in records(lines).iter().enumerate() {
+        if reached_limit(rows_read, ctx.limit) {
+            break;
+        }
+        rows_read += 1;
+
+        match parse_record(record, file, index + 1, ctx) {
+            Ok(parsed) => stations.push(parsed),
+            Err(message) => issues.push(ParseIssue {
+                file: file.to_string(),
+                row: index + 1,
+                message,
+            }),
+        }
+    }
+
+    ParseResult {
+        data: ParsedData::Stations(stations),
+        rows_read,
+        issues,
+    }
+}
+
+/// Groups layout lines into one record per frequency-starting line.
+fn records(lines: &[String]) -> Vec<String> {
+    let mut records = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_page_or_header(trimmed) {
+            continue;
+        }
+
+        let starts_record = trimmed
+            .split_whitespace()
+            .next()
+            .is_some_and(is_frequency_token);
+
+        if starts_record {
+            if !current.is_empty() {
+                records.push(collapse_whitespace(&current.join(" ")));
+                current.clear();
+            }
+            current.push(trimmed.to_string());
+        } else if !current.is_empty() {
+            current.push(trimmed.to_string());
+        }
+    }
+
+    if !current.is_empty() {
+        records.push(collapse_whitespace(&current.join(" ")));
+    }
+
+    records
+}
+
+fn parse_record(
+    record: &str,
+    file: &str,
+    row: usize,
+    ctx: &ParseContext,
+) -> std::result::Result<ParsedStation, String> {
+    let tokens: Vec<&str> = record.split_whitespace().collect();
+    let Some(freq_token) = tokens.first().copied() else {
+        return Err("empty record".to_string());
+    };
+    let freq_hz = parse_frequency_hz(freq_token, FrequencyUnit::MHz)
+        .map_err(|error| format!("invalid frequency {freq_token:?}: {error}"))?;
+
+    let (valid_to, valid_to_raw, decision, document, document_index) =
+        parse_trailing_fields(&tokens)?;
+    let (emission, bandwidth_hz, left_end) = parse_leading_fields(&tokens, document_index)?;
+
+    let middle = &tokens[left_end..document_index];
+    let Some((phrase_start, phrase_end, phrase)) = find_station_phrase(middle) else {
+        return Err("missing station type".to_string());
+    };
+
+    let callsign = middle[..phrase_start].join(" ");
+    if callsign.is_empty() {
+        return Err("missing callsign".to_string());
+    }
+
+    let Some(coordinates_index) = find_packed_coordinates(&middle[phrase_end..]) else {
+        return Err("missing packed DMS coordinates".to_string());
+    };
+    let coordinates_index = phrase_end + coordinates_index;
+    let longitude = middle[coordinates_index];
+    let latitude = middle[coordinates_index + 1];
+    let location = parse_packed_coordinate(latitude, longitude).map_err(|error| {
+        format!("invalid packed coordinates (lon={longitude}, lat={latitude}): {error}")
+    })?;
+
+    let purpose = middle[phrase_end..coordinates_index].join(" ");
+    let address = middle[coordinates_index + 2..].join(" ");
+    let address = (!address.is_empty()).then_some(address);
+
+    let status = if valid_to < ctx.snapshot.snapshot_date {
+        StationStatus::Expired
+    } else {
+        StationStatus::Active
+    };
+
+    let mut station = StationDraft::new(SourceType::Airport, StationKind::Airport);
+    station.source_record_id = Some(document.clone());
+    station.permit_number = Some(document.clone());
+    station.permit_status = Some(decision.clone());
+    station.station_name = Some(callsign.clone());
+    station.callsign = Some(callsign.clone());
+    station.network_type = Some("LOTNICZA".to_string());
+    station.location = Some(location);
+    station.location_name = address.clone();
+    station.location_precision = LocationPrecision::PackedDms;
+    station.status = status;
+    station.valid_to = Some(valid_to);
+    station.first_seen_snapshot = Some(ctx.snapshot.snapshot_date);
+    station.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
+    station.last_confirmed_at = Some(ctx.now);
+    station.data_quality = DataQuality::High;
+    station.occurrence_count = 1;
+    station.source_dataset = Some(ctx.snapshot.dataset_id.clone());
+    station.source_file = Some(file.to_string());
+    station.source_url = Some(ctx.snapshot.resource_url.clone());
+    station.source_license = Some(ctx.snapshot.license.clone());
+    station.retrieved_at = Some(ctx.now);
+    station.channels = vec![build_channel(
+        freq_hz,
+        bandwidth_hz,
+        emission.as_ref(),
+        status,
+        valid_to,
+        ctx,
+    )];
+
+    let emission_code = emission.as_ref().map(|code| code.raw.clone());
+    let raw = serde_json::json!({
+        "record": record,
+        "frequency_mhz": freq_token,
+        "frequency_hz": freq_hz,
+        "bandwidth_hz": bandwidth_hz,
+        "emission_code": emission_code,
+        "callsign": callsign,
+        "station_type": phrase,
+        "purpose": purpose,
+        "longitude": longitude,
+        "latitude": latitude,
+        "address": address,
+        "document": document,
+        "decision_type": decision,
+        "valid_to": valid_to_raw,
+        "row": row,
+    });
+
+    let mut source = SourceDraft::new(SourceType::Airport, raw);
+    source.source_record_id = Some(document);
+    source.source_dataset = Some(ctx.snapshot.dataset_id.clone());
+    source.source_file = Some(file.to_string());
+    source.source_url = Some(ctx.snapshot.resource_url.clone());
+    source.source_license = Some(ctx.snapshot.license.clone());
+    source.retrieved_at = Some(ctx.now);
+
+    Ok(ParsedStation {
+        station,
+        sources: vec![source],
+    })
+}
+
+/// Parses the valid-to date, decision type, and document number from the end
+/// of a record.
+fn parse_trailing_fields<'a>(
+    tokens: &[&'a str],
+) -> std::result::Result<(NaiveDate, &'a str, String, String, usize), String> {
+    let Some((&valid_to_raw, before_date)) = tokens.split_last() else {
+        return Err("empty record".to_string());
+    };
+    if !is_dotted_date(valid_to_raw) {
+        return Err(format!("missing valid-to date in {valid_to_raw:?}"));
+    }
+    let valid_to = parse_date(valid_to_raw)
+        .map_err(|error| format!("invalid valid-to date {valid_to_raw:?}: {error}"))?;
+
+    let (decision_start, decision) = split_decision(before_date)?;
+    let document_index = before_date[..decision_start]
+        .iter()
+        .rposition(|token| is_document_token(token))
+        .ok_or_else(|| "missing document number".to_string())?;
+    let document = before_date[document_index].to_string();
+
+    Ok((valid_to, valid_to_raw, decision, document, document_index))
+}
+
+fn split_decision(tokens: &[&str]) -> std::result::Result<(usize, String), String> {
+    if tokens.len() >= 2 {
+        let pair = &tokens[tokens.len() - 2..];
+        if eq_ignore_case(pair[0], "Decyzja") && eq_ignore_case(pair[1], "zmieniająca") {
+            return Ok((tokens.len() - 2, format!("{} {}", pair[0], pair[1])));
+        }
+    }
+
+    if let Some(last) = tokens.last()
+        && DECISION_TYPES
+            .iter()
+            .any(|decision| eq_ignore_case(last, decision))
+    {
+        return Ok((tokens.len() - 1, last.to_string()));
+    }
+
+    Err("missing decision type".to_string())
+}
+
+/// Parses the frequency-side numeric tokens and the emission designator.
+///
+/// Returns the emission code (if any), the channel width in hertz (if any),
+/// and the index where the callsign/station text starts.
+fn parse_leading_fields(
+    tokens: &[&str],
+    document_index: usize,
+) -> std::result::Result<(Option<EmissionCode>, Option<i32>, usize), String> {
+    let mut numeric: Vec<&str> = Vec::new();
+    let mut index = 1;
+    let mut emission = None;
+
+    while index < document_index {
+        let token = tokens[index];
+        if is_numeric_token(token) {
+            if numeric.len() == 2 {
+                break;
+            }
+            numeric.push(token);
+            index += 1;
+            continue;
+        }
+        if is_emission_token(token) {
+            emission = parse_emission_code(token).ok();
+            index += 1;
+        }
+        break;
+    }
+
+    // Two numerics: offset then channel width. One comma decimal: an offset.
+    // One integer: the channel width.
+    let bandwidth_hz = match numeric.as_slice() {
+        [only] if is_integer_token(only) => Some(khz_to_hz(only)?),
+        [_, second] if is_integer_token(second) => Some(khz_to_hz(second)?),
+        _ => None,
+    };
+
+    Ok((emission, bandwidth_hz, index))
+}
+
+fn build_channel(
+    freq_hz: i64,
+    bandwidth_hz: Option<i32>,
+    emission: Option<&EmissionCode>,
+    status: StationStatus,
+    valid_to: NaiveDate,
+    ctx: &ParseContext,
+) -> ChannelDraft {
+    let mut channel = ChannelDraft::new(freq_hz);
+    channel.bandwidth_hz = bandwidth_hz;
+    channel.emission_code = emission.map(|code| code.raw.clone());
+    if let Some(code) = emission {
+        channel.modulation = code.modulation;
+        channel.is_digital = code.is_digital;
+        channel.modulation_source = ModulationSource::Itu;
+    }
+    channel.channel_role = ChannelRole::Tx;
+    channel.status = status;
+    channel.valid_to = Some(valid_to);
+    channel.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
+    channel
+}
+
+/// Finds the earliest known station-type phrase in the middle tokens.
+///
+/// Ties at the same start position go to the phrase with more words, so
+/// `radiodalmierz DME` beats `radiodalmierz`.
+fn find_station_phrase(tokens: &[&str]) -> Option<(usize, usize, &'static str)> {
+    let mut best: Option<(usize, usize, &'static str)> = None;
+
+    for phrase in STATION_TYPES {
+        let words: Vec<&str> = phrase.split_whitespace().collect();
+        if words.len() > tokens.len() {
+            continue;
+        }
+
+        for start in 0..=tokens.len() - words.len() {
+            let matches = tokens[start..start + words.len()]
+                .iter()
+                .zip(&words)
+                .all(|(token, word)| eq_ignore_case(token, word));
+            if !matches {
+                continue;
+            }
+
+            let candidate = (start, start + words.len(), phrase);
+            best = match best {
+                None => Some(candidate),
+                Some(current)
+                    if start < current.0
+                        || (start == current.0 && words.len() > current.1 - current.0) =>
+                {
+                    Some(candidate)
+                }
+                other => other,
+            };
+            break;
+        }
+    }
+
+    best
+}
+
+/// Returns the index of the first pair of consecutive packed DMS tokens.
+fn find_packed_coordinates(tokens: &[&str]) -> Option<usize> {
+    tokens
+        .windows(2)
+        .position(|pair| is_packed_token(pair[0]) && is_packed_token(pair[1]))
+}
+
+fn khz_to_hz(khz: &str) -> std::result::Result<i32, String> {
+    let khz: i64 = khz
+        .parse()
+        .map_err(|_| format!("invalid channel width {khz:?}"))?;
+    let hz = khz
+        .checked_mul(1000)
+        .ok_or_else(|| format!("channel width {khz} kHz is out of range"))?;
+    i32::try_from(hz).map_err(|_| format!("channel width {khz} kHz is out of range"))
+}
+
+/// Drops page numbers, `Strona N z M`/`Page N of M` footers, and repeated
+/// table headers.
+fn is_page_or_header(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.is_empty() && trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return true;
+    }
+
+    let lower = trimmed.to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    if let ["strona" | "page", number, "z" | "of", total] = words.as_slice()
+        && is_integer_token(number)
+        && is_integer_token(total)
+    {
+        return true;
+    }
+
+    lower.contains("częstotliwość")
+        || lower.contains("nr dokumentu")
+        || lower.contains("rodzaj decyzji")
+}
+
+fn is_frequency_token(token: &str) -> bool {
+    let Some((integer, fraction)) = token.split_once(',') else {
+        return false;
+    };
+    (1..=3).contains(&integer.len())
+        && integer.bytes().all(|byte| byte.is_ascii_digit())
+        && !fraction.is_empty()
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_numeric_token(token: &str) -> bool {
+    match token.split_once(',') {
+        Some((integer, fraction)) => {
+            !integer.is_empty()
+                && integer.bytes().all(|byte| byte.is_ascii_digit())
+                && !fraction.is_empty()
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        None => is_integer_token(token),
+    }
+}
+
+fn is_integer_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_dotted_date(token: &str) -> bool {
+    let parts: Vec<&str> = token.split('.').collect();
+    matches!(
+        parts.as_slice(),
+        [day, month, year]
+            if (1..=2).contains(&day.len())
+                && day.bytes().all(|byte| byte.is_ascii_digit())
+                && (1..=2).contains(&month.len())
+                && month.bytes().all(|byte| byte.is_ascii_digit())
+                && year.len() == 4
+                && year.bytes().all(|byte| byte.is_ascii_digit())
+    )
+}
+
+fn is_document_token(token: &str) -> bool {
+    let Some(rest) = token
+        .strip_prefix("DC.")
+        .or_else(|| token.strip_prefix("DZC."))
+    else {
+        return false;
+    };
+
+    !rest.is_empty()
+        && rest
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '.')
+        && rest
+            .chars()
+            .any(|character| character.is_ascii_alphanumeric())
+}
+
+/// Matches an ITU designator token: `[A-Z0-9]{2,10}` with a digit and a letter.
+fn is_emission_token(token: &str) -> bool {
+    let length = token.chars().count();
+    (2..=10).contains(&length)
+        && token
+            .chars()
+            .all(|character| character.is_ascii_uppercase() || character.is_ascii_digit())
+        && token.chars().any(|character| character.is_ascii_digit())
+        && token
+            .chars()
+            .any(|character| character.is_ascii_uppercase())
+}
+
+fn is_packed_token(token: &str) -> bool {
+    token.len() == 6 && token.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn eq_ignore_case(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Decodes a plain-text entry as UTF-8 or, for legacy exports, Windows-1250.
+fn decode_text(bytes: &[u8]) -> String {
+    if let Some((encoding, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
+        let (text, _, _) = encoding.decode(&bytes[bom_len..]);
+        return text.into_owned();
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let (text, _, _) = encoding_rs::WINDOWS_1250.decode(bytes);
+    text.into_owned()
+}
+
+fn is_pdf(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".pdf")
+}
+
+fn is_txt(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".txt")
+}
+
+fn reached_limit(rows_read: usize, limit: Option<usize>) -> bool {
+    limit.is_some_and(|limit| rows_read >= limit)
+}
