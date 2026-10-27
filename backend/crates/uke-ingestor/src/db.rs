@@ -126,6 +126,7 @@ impl DbWriter {
             ..RunCounts::default()
         };
         let mut tx = self.pool.begin().await?;
+        set_snapshot_date(&mut tx, snapshot).await?;
         reset_seen_stations(&mut tx).await?;
         let mut operators = HashMap::new();
 
@@ -259,7 +260,8 @@ impl DbWriter {
     /// Writes network sites, keyed by business key.
     ///
     /// When `expire` is true, active sites from the same source that are absent
-    /// from this snapshot become `EXPIRED`. Network sites have no history table.
+    /// from this snapshot become `EXPIRED`. Network sites have no change-log
+    /// table; their per-snapshot state is recorded by the state-history trigger.
     pub async fn write_network_sites(
         &self,
         snapshot: &Snapshot,
@@ -272,6 +274,7 @@ impl DbWriter {
             ..RunCounts::default()
         };
         let mut tx = self.pool.begin().await?;
+        set_snapshot_date(&mut tx, snapshot).await?;
         reset_seen_sites(&mut tx).await?;
         let mut operators = HashMap::new();
 
@@ -539,6 +542,18 @@ impl DbWriter {
         tx.commit().await?;
         Ok(counts)
     }
+}
+
+/// Publishes the snapshot date to the state-history triggers in this transaction.
+///
+/// The setting is transaction-local, so it disappears when the transaction
+/// commits or rolls back and never leaks into a pooled connection.
+async fn set_snapshot_date(tx: &mut Tx<'_>, snapshot: &Snapshot) -> Result<()> {
+    sqlx::query("SELECT set_config('app.snapshot_date', $1, true)")
+        .bind(snapshot.snapshot_date.to_string())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Resolves an operator name to its id, caching the result for one write call.
