@@ -1,8 +1,41 @@
+use std::io::BufRead;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use api_server::{ApiConfig, AppState, app};
+use api_server::{ApiConfig, AppState, app, hash_password};
+use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(name = "api-server", version, about = "RF platform API server")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the HTTP API server (default).
+    Serve,
+    /// Administrative commands.
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AdminCommand {
+    /// Create an admin account, reading the password from stdin.
+    Create {
+        #[arg(long)]
+        username: String,
+        /// Read the password from stdin instead of an argument.
+        #[arg(long)]
+        password_stdin: bool,
+    },
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -12,6 +45,19 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
 
+    match Cli::parse().command.unwrap_or(Command::Serve) {
+        Command::Serve => serve().await,
+        Command::Admin {
+            command:
+                AdminCommand::Create {
+                    username,
+                    password_stdin,
+                },
+        } => create_admin(&username, password_stdin).await,
+    }
+}
+
+async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(ApiConfig::from_env()?);
     let bind = config.bind;
 
@@ -27,11 +73,65 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("api-server listening on {bind}");
 
-    axum::serve(listener, app(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     Ok(())
+}
+
+async fn create_admin(username: &str, password_stdin: bool) -> anyhow::Result<()> {
+    if !password_stdin {
+        anyhow::bail!("admin create requires --password-stdin");
+    }
+
+    let username = username.trim();
+    if username.is_empty() {
+        anyhow::bail!("username must not be empty");
+    }
+
+    let password = read_password_stdin()?;
+    if password.is_empty() {
+        anyhow::bail!("password must not be empty");
+    }
+
+    let config = ApiConfig::from_env()?;
+    let password_hash = hash_password(&password).map_err(|error| anyhow::anyhow!("{error}"))?;
+
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&config.database_url)
+        .await?;
+
+    let result = sqlx::query(
+        "INSERT INTO users (username, password_hash, role)
+         VALUES ($1, $2, 'admin')",
+    )
+    .bind(username)
+    .bind(password_hash)
+    .execute(&pool)
+    .await;
+
+    match result {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error
+                .as_database_error()
+                .is_some_and(|database_error| database_error.is_unique_violation()) =>
+        {
+            anyhow::bail!("user {username:?} already exists")
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_password_stdin() -> anyhow::Result<String> {
+    let mut password = String::new();
+    std::io::stdin().lock().read_line(&mut password)?;
+    Ok(password.trim_end_matches(['\n', '\r']).to_string())
 }
 
 async fn shutdown_signal() {

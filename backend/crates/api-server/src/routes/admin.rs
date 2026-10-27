@@ -1,0 +1,253 @@
+use axum::Extension;
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, patch};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::auth::password::hash_password;
+use crate::error::ApiError;
+use crate::models::{
+    CreateUserRequest, CurrentUser, ListUsersQuery, Role, UpdateUserRequest, UserResponse, UserRow,
+    UserSummary, UsersResponse,
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/admin/users", get(list_users).post(create_user))
+        .route("/api/v1/admin/users/{id}", patch(update_user))
+}
+
+pub async fn list_users(
+    State(state): State<AppState>,
+    Query(query): Query<ListUsersQuery>,
+) -> Result<Json<UsersResponse>, ApiError> {
+    let limit = i64::from(query.limit.unwrap_or(50).clamp(1, 200));
+    let offset = i64::from(query.offset.unwrap_or(0));
+    let pattern = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|query| !query.is_empty())
+        .map(like_pattern);
+
+    let (rows, total) = if let Some(pattern) = pattern {
+        let rows = sqlx::query_as::<_, UserRow>(
+            "SELECT id, username, role, is_active, last_login_at, created_at
+             FROM users
+             WHERE username ILIKE $1 ESCAPE '\\'
+             ORDER BY username ASC
+             LIMIT $2 OFFSET $3",
+        )
+        .bind(&pattern)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "admin user list failed");
+            ApiError::internal("user list unavailable")
+        })?;
+
+        let total = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM users WHERE username ILIKE $1 ESCAPE '\\'",
+        )
+        .bind(&pattern)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "admin user count failed");
+            ApiError::internal("user list unavailable")
+        })?;
+
+        (rows, total)
+    } else {
+        let rows = sqlx::query_as::<_, UserRow>(
+            "SELECT id, username, role, is_active, last_login_at, created_at
+             FROM users
+             ORDER BY username ASC
+             LIMIT $1 OFFSET $2",
+        )
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "admin user list failed");
+            ApiError::internal("user list unavailable")
+        })?;
+
+        let total = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users")
+            .fetch_one(&state.db)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "admin user count failed");
+                ApiError::internal("user list unavailable")
+            })?;
+
+        (rows, total)
+    };
+
+    Ok(Json(UsersResponse {
+        users: rows.into_iter().map(UserSummary::from).collect(),
+        total,
+    }))
+}
+
+pub async fn create_user(
+    State(state): State<AppState>,
+    Json(payload): Json<CreateUserRequest>,
+) -> Result<(StatusCode, Json<UserResponse>), ApiError> {
+    let username = payload.username.trim();
+    validate_username(username)?;
+    if payload.password.is_empty() {
+        return Err(ApiError::bad_request("password must not be empty"));
+    }
+
+    let password_hash = hash_password(&payload.password)?;
+
+    let row = sqlx::query_as::<_, UserRow>(
+        "INSERT INTO users (username, password_hash, role)
+         VALUES ($1, $2, $3)
+         RETURNING id, username, role, is_active, last_login_at, created_at",
+    )
+    .bind(username)
+    .bind(password_hash)
+    .bind(payload.role.as_str())
+    .fetch_one(&state.db)
+    .await;
+
+    match row {
+        Ok(row) => Ok((StatusCode::CREATED, Json(UserResponse { user: row.into() }))),
+        Err(error) if is_unique_violation(&error) => {
+            Err(ApiError::conflict("username already exists"))
+        }
+        Err(error) => {
+            tracing::error!(%error, "admin user create failed");
+            Err(ApiError::internal("user create unavailable"))
+        }
+    }
+}
+
+pub async fn update_user(
+    State(state): State<AppState>,
+    Extension(current): Extension<CurrentUser>,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<UpdateUserRequest>,
+) -> Result<Json<UserResponse>, ApiError> {
+    if payload.role.is_none() && payload.is_active.is_none() && payload.password.is_none() {
+        return Err(ApiError::bad_request("no fields to update"));
+    }
+
+    if let Some(password) = payload.password.as_deref()
+        && password.is_empty()
+    {
+        return Err(ApiError::bad_request("password must not be empty"));
+    }
+
+    if id == current.id && payload.is_active == Some(false) {
+        return Err(ApiError::unprocessable(
+            "cannot deactivate your own account",
+        ));
+    }
+
+    if id == current.id && payload.role == Some(Role::User) {
+        return Err(ApiError::unprocessable("cannot demote your own account"));
+    }
+
+    let password_hash = match payload.password.as_deref() {
+        Some(password) => Some(hash_password(password)?),
+        None => None,
+    };
+    let revoke_sessions = password_hash.is_some();
+
+    let mut transaction = state.db.begin().await.map_err(|error| {
+        tracing::error!(%error, "admin user update transaction failed");
+        ApiError::internal("user update unavailable")
+    })?;
+
+    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "admin user lookup failed");
+            ApiError::internal("user update unavailable")
+        })?;
+
+    if exists.is_none() {
+        return Err(ApiError::not_found("user not found"));
+    }
+
+    let row = sqlx::query_as::<_, UserRow>(
+        "UPDATE users
+         SET role = COALESCE($2, role),
+             is_active = COALESCE($3, is_active),
+             password_hash = COALESCE($4, password_hash)
+         WHERE id = $1
+         RETURNING id, username, role, is_active, last_login_at, created_at",
+    )
+    .bind(id)
+    .bind(payload.role.map(Role::as_str))
+    .bind(payload.is_active)
+    .bind(password_hash.as_deref())
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "admin user update failed");
+        ApiError::internal("user update unavailable")
+    })?;
+
+    if revoke_sessions {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "admin session revocation failed");
+                ApiError::internal("user update unavailable")
+            })?;
+    }
+
+    transaction.commit().await.map_err(|error| {
+        tracing::error!(%error, "admin user update commit failed");
+        ApiError::internal("user update unavailable")
+    })?;
+
+    Ok(Json(UserResponse { user: row.into() }))
+}
+
+fn validate_username(username: &str) -> Result<(), ApiError> {
+    if username.is_empty() {
+        return Err(ApiError::bad_request("username must not be empty"));
+    }
+
+    if username.chars().count() > 50 {
+        return Err(ApiError::bad_request("username is too long"));
+    }
+
+    Ok(())
+}
+
+fn like_pattern(query: &str) -> String {
+    let mut pattern = String::with_capacity(query.len() + 2);
+    pattern.push('%');
+
+    for character in query.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+
+    pattern.push('%');
+    pattern
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(|database_error| database_error.is_unique_violation())
+}
