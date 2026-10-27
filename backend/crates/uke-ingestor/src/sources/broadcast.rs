@@ -807,7 +807,7 @@ fn filename_has_any(name: &str, hints: &[&str]) -> bool {
     hints.iter().any(|hint| lower.contains(hint))
 }
 
-fn status_for(valid_to: Option<NaiveDate>, snapshot_date: NaiveDate) -> StationStatus {
+pub(crate) fn status_for(valid_to: Option<NaiveDate>, snapshot_date: NaiveDate) -> StationStatus {
     match valid_to {
         Some(valid_to) if valid_to < snapshot_date => StationStatus::Expired,
         _ => StationStatus::Active,
@@ -818,7 +818,7 @@ fn status_for(valid_to: Option<NaiveDate>, snapshot_date: NaiveDate) -> StationS
 ///
 /// Every non-empty value is preserved as a string, including the 36 directional
 /// pattern values. Blank cells are omitted.
-fn raw_json(table: &BroadcastTable, row: &[String]) -> serde_json::Value {
+pub(crate) fn raw_json(table: &BroadcastTable, row: &[String]) -> serde_json::Value {
     let mut values = serde_json::Map::new();
 
     for (header, value) in table.headers.iter().zip(row) {

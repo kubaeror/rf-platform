@@ -4,6 +4,7 @@ pub mod broadcast;
 pub mod pwp;
 pub mod radiolink;
 pub mod rrl;
+pub mod tv;
 
 use clap::ValueEnum;
 
