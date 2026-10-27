@@ -27,7 +27,7 @@ use crate::drafts::{
 use crate::error::{IngestError, Result};
 use crate::http::HttpClient;
 use crate::s3::RawStore;
-use crate::sources::Source;
+use crate::sources::{Source, pkp};
 
 /// Options that control one pipeline run.
 #[derive(Debug, Clone, Default)]
@@ -355,9 +355,45 @@ pub async fn run_source(ctx: &IngestContext, source: Source) -> Result<SourceRep
 /// Ingests every source in canonical order.
 ///
 /// Errors are collected per source so one failing source does not stop the
-/// others unless `fail_fast` is set.
+/// others unless `fail_fast` is set. After a successful PKP run the bundled
+/// reference channel CSV is seeded, so `--all` leaves the reference data in a
+/// consistent state. `run --source ...` never seeds the reference.
 pub async fn run_all(ctx: &IngestContext) -> Vec<SourceReport> {
-    run_selected(ctx, Source::all()).await
+    let mut reports = run_selected(ctx, Source::all()).await;
+    seed_reference(ctx, &mut reports).await;
+    reports
+}
+
+/// Seeds the bundled PKP reference CSV when the last report is a successful
+/// PKP run.
+///
+/// Reference seeding writes to the database, so dry runs skip it. A failed or
+/// skipped PKP run (including a `fail_fast` stop before PKP) also skips it.
+async fn seed_reference(ctx: &IngestContext, reports: &mut [SourceReport]) {
+    if ctx.options.dry_run {
+        return;
+    }
+    let Some(report) = reports.last_mut() else {
+        return;
+    };
+    if report.source != Source::Pkp || report.error.is_some() {
+        return;
+    }
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/reference/pkp_channels.csv");
+    let result = match ctx.writer() {
+        Ok(writer) => pkp::seed_reference(writer, &path).await,
+        Err(error) => Err(error),
+    };
+
+    match result {
+        Ok(counts) => {
+            report.rows_read += counts.rows_read;
+            report.inserted += counts.inserted;
+            report.updated += counts.updated;
+        }
+        Err(error) => report.error = Some(format!("reference seed failed: {error}")),
+    }
 }
 
 /// Ingests the given sources in order, collecting per-source reports.

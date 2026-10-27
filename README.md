@@ -42,13 +42,18 @@ rf-platform/
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
 │   ├── check-docs.sh
+│   ├── ingest-smoke.sh     # ingestor fixture smoke test
 │   └── smoke.sh            # foundation smoke test
 └── backend/
     ├── .dockerignore
     ├── Cargo.toml
     ├── Cargo.lock
     ├── Dockerfile
+    ├── Dockerfile.ingestor  # scheduled UKE/PLK ingestion job
     ├── rust-toolchain.toml
+    ├── data/
+    │   └── reference/
+    │       └── pkp_channels.csv
     ├── migrations/
     │   ├── 0001_extensions.sql
     │   ├── 0002_core.sql
@@ -180,6 +185,97 @@ set -a && . ./.env && set +a
 psql "$DATABASE_URL" -c '\dt'              # list tables
 psql "$DATABASE_URL" -f scripts/check-schema.sql
 ```
+
+## Data ingestion
+
+`uke-ingestor` downloads the published UKE and PLK datasets, archives each raw
+snapshot in S3, parses it, and writes stations, channels, provenance, and
+reference data to PostGIS. Every snapshot gets an `ingest_runs` row with its
+counts and status, so reruns skip snapshots that already succeeded.
+
+| Source | Dataset | Format | Content |
+| --- | --- | --- | --- |
+| RRL | dane.gov.pl `1070` | ZIP (XLSX) | Radiocommunication licence register. |
+| Radiolink | dane.gov.pl `1066` | ZIP (XLSX) | Point-to-point radio links. |
+| PWP | dane.gov.pl `940` | ZIP or XLSX | Licence register with channel assignments. |
+| Radio (`radio`) | dane.gov.pl `723` | ZIP | FM/AM broadcast stations. |
+| TV (`tv`) | dane.gov.pl `994` | ZIP | DVB-T broadcast stations. |
+| Amateur | dane.gov.pl `1051` | ZIP | Amateur licences, minimised to technical fields. |
+| GSM | dane.gov.pl `1075` | ZIP | GSM/UMTS/LTE network sites. |
+| Airport | UKE BIP | PDF | Airport and airband assignments. |
+| Registries | UKE BIP | PDF | Ship, aircraft, coast, and `rlok` registries. |
+| PKP | PLK BIP | XLSX | Line register and GSM-R coverage register. |
+| Reference CSV | bundled | CSV | Curated PKP reference channels. |
+
+The source table above is also printed by the binary:
+
+```bash
+cargo run -p uke-ingestor -- sources
+```
+
+Common commands:
+
+```bash
+# Full run: archive snapshots to S3, write PostGIS, then seed the PKP
+# reference CSV. `--source <SOURCE>` ingests one source and never seeds.
+make ingest
+
+# Fetch, parse, and validate without writing to the database or S3.
+make ingest-dry
+
+# Parser and unit tests; the ignored tests need a migrated database.
+make ingest-test
+make ingest-test-db
+
+# End-to-end fixture run in a throwaway database (needs the fixtures and a
+# running PostGIS container).
+make ingest-smoke
+
+# Re-seed the bundled reference channels only.
+(cd backend && cargo run -p uke-ingestor -- seed-reference --file data/reference/pkp_channels.csv)
+```
+
+`run --all` processes RRL, Radiolink, PWP, Radio, TV, Amateur, GSM, Airport,
+Registries, and PKP in that order. PKP runs last so its reference CSV can be
+seeded immediately afterwards. `--fail-fast` stops at the first failing source;
+without it, a failing source is reported and the remaining sources still run.
+
+Raw snapshots are uploaded to the `S3_BUCKET` archive with their SHA-256
+digest and a manifest before any derived rows are written, so the derived
+data can always be traced back to the exact bytes that produced it. A failed
+upload fails that snapshot and records the run failure without writing
+derived rows.
+
+The default cutoff is **2026-01-01** (`INGEST_CUTOFF`): older snapshots are
+ignored. `--dry-run` never connects to PostgreSQL or S3, and
+`--fixture-dir <DIR>` replaces discovery with a local `manifest.json` plus
+fixture files, which is how parser tests and `make ingest-smoke` run without
+network access. `--snapshot YYYY-MM-DD` selects one date and `--limit N`
+stops after `N` rows; limited runs never expire missing rows.
+
+PDF sources (Airport and Registries) require `pdftotext` from
+`poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. Amateur
+data follows RODO minimisation: the parser reads only an allowlist of technical
+fields (callsign, city, frequencies, power, emission), and applicant/end-user
+names, street/house addresses, and station numbers are never parsed or kept in
+`station_sources.raw`. UKE datasets are **CC BY 4.0** and must be attributed to
+UKE with a link to the dataset; PKP/PLK rows keep their own attribution.
+
+There is no scheduler inside the binary. Run it from an external scheduler —
+for example the monthly Coolify scheduled task described in
+[`deploy/coolify.md`](deploy/coolify.md) — and inspect `ingest_runs` plus the
+container logs for failures. Out of scope: APRS, Signal Wiki, Uniden exports,
+and device registry 53.
+
+Ingestion-specific environment variables:
+
+| Key | Purpose |
+| --- | --- |
+| `INGEST_USER_AGENT` | User agent sent to publishers; set a contactable value in production. |
+| `INGEST_CUTOFF` | Earliest snapshot date to ingest, default `2026-01-01`. |
+| `INGEST_TEMP_DIR` | Scratch directory for downloads and extraction, default under the system temp directory. |
+| `INGEST_HTTP_TIMEOUT_SECS` | Per-request HTTP timeout, default `60`. |
+| `INGEST_MAX_RETRIES` | Retries for transient HTTP failures, default `3`. |
 
 ## API
 

@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: up down ps logs migrate test lint fmt smoke
+.PHONY: up down ps logs migrate test lint fmt smoke ingest ingest-dry ingest-test ingest-test-db ingest-smoke
 
 up:
 	docker compose up -d --wait
@@ -30,3 +30,18 @@ fmt:
 
 smoke:
 	./scripts/smoke.sh
+
+ingest:
+	cd backend && cargo run -p uke-ingestor -- run --all
+
+ingest-dry:
+	cd backend && cargo run -p uke-ingestor -- run --all --dry-run
+
+ingest-test:
+	cd backend && cargo test -p uke-ingestor
+
+ingest-test-db:
+	cd backend && cargo test -p uke-ingestor -- --ignored
+
+ingest-smoke:
+	./scripts/ingest-smoke.sh

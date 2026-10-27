@@ -147,34 +147,61 @@ async fn validation_error_fails_unless_skip_invalid() {
 
 #[tokio::test]
 async fn run_all_reports_every_source_error() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+    fs::write(directory.path().join("rrl.zip"), b"not a zip").unwrap();
+
     let ctx = context(RunOptions {
         dry_run: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
         ..RunOptions::default()
     });
 
     let reports = run_all(&ctx).await;
 
     assert_eq!(reports.len(), Source::all().len());
-    assert!(reports.iter().all(|report| report.error.is_some()));
+    let rrl = reports
+        .iter()
+        .find(|report| report.source == Source::Rrl)
+        .expect("RRL report");
+    assert!(rrl.error.is_some());
     assert!(
         reports
             .iter()
-            .any(|report| report.error.as_deref().unwrap_or("").contains("discovery"))
+            .filter(|report| report.source != Source::Rrl)
+            .all(|report| report.error.is_none()),
+        "a failing source must not stop the others: {reports:?}"
     );
 }
 
 #[tokio::test]
 async fn fail_fast_stops_after_the_first_source_error() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+    fs::write(directory.path().join("rrl.zip"), b"not a zip").unwrap();
+
     let ctx = context(RunOptions {
         dry_run: true,
         fail_fast: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
         ..RunOptions::default()
     });
 
     let reports = run_all(&ctx).await;
 
     assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].source, Source::Rrl);
     assert!(reports[0].error.is_some());
+}
+
+#[test]
+fn source_order_and_formats() {
+    assert_eq!(Source::all().last(), Some(&Source::Pkp));
+    assert_eq!(Source::Pkp.format(), "xlsx");
+    assert_eq!(Source::Airport.format(), "pdf");
+    assert_eq!(Source::Registry.format(), "pdf");
+    assert_eq!(Source::Rrl.format(), "zip");
+    assert_eq!(Source::Gsm.format(), "zip");
 }
 
 #[test]
@@ -225,10 +252,72 @@ async fn fixture_mode_skips_discovery() {
     let error = run_source(&ctx, Source::Rrl).await.unwrap_err();
     let message = error.to_string();
 
-    // Discovery would have failed with "discovery for RRL is not implemented
-    // yet"; reaching the parser stub proves the manifest replaced discovery.
-    assert!(message.contains("parser not implemented yet"), "{message}");
+    // The fixture manifest replaces discovery, and the wired RRL parser now
+    // rejects the non-XLSX payload instead of reporting a stub.
+    assert!(matches!(error, IngestError::Parse(_)), "{message}");
+    assert!(message.contains("rrl.zip"), "{message}");
     assert!(!message.contains("discovery"), "{message}");
+    assert!(!message.contains("parser not implemented yet"), "{message}");
+}
+
+#[tokio::test]
+async fn dry_run_does_not_seed_reference_channels() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+    fs::write(directory.path().join("rrl.zip"), b"not a zip").unwrap();
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
+        ..RunOptions::default()
+    });
+
+    let reports = run_all(&ctx).await;
+    let pkp = reports
+        .iter()
+        .find(|report| report.source == Source::Pkp)
+        .expect("PKP report");
+
+    // Seeding requires a database writer; a dry run must not attempt it.
+    assert!(pkp.error.is_none(), "{pkp:?}");
+    assert_eq!(pkp.rows_read, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn run_all_seeds_the_bundled_reference_channels(pool: PgPool) {
+    let directory = tempdir().unwrap();
+    fs::write(
+        directory.path().join("manifest.json"),
+        r#"{"snapshots": []}"#,
+    )
+    .unwrap();
+
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            fixture_dir: Some(directory.path().to_path_buf()),
+            ..RunOptions::default()
+        },
+    );
+
+    let reports = run_all(&ctx).await;
+
+    assert_eq!(reports.len(), Source::all().len());
+    let pkp = reports
+        .iter()
+        .find(|report| report.source == Source::Pkp)
+        .expect("PKP report");
+    assert!(pkp.error.is_none(), "{pkp:?}");
+    assert_eq!(pkp.rows_read, 2);
+    assert_eq!(pkp.inserted, 2);
+
+    let channels: i64 = sqlx::query_scalar("SELECT count(*) FROM reference_channels")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(channels, 2);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

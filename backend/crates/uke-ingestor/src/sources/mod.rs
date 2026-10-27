@@ -11,12 +11,13 @@ pub mod registry;
 pub mod rrl;
 pub mod tv;
 
+use chrono::Utc;
 use clap::ValueEnum;
 
 use crate::archive::RawArchive;
 use crate::dane::Snapshot;
-use crate::drafts::ParseResult;
-use crate::error::{IngestError, Result};
+use crate::drafts::{ParseContext, ParseResult};
+use crate::error::Result;
 use crate::pipeline::IngestContext;
 
 /// Ingestor data sources.
@@ -107,25 +108,58 @@ impl Source {
         }
     }
 
-    /// Discovers the snapshots published for this source.
-    ///
-    /// Task 17 wires each source's discovery module; until then every source
-    /// reports that discovery is not implemented.
-    pub async fn discover(self, _ctx: &IngestContext) -> Result<Vec<Snapshot>> {
-        Err(IngestError::Config(format!(
-            "discovery for {} is not implemented yet",
-            self.as_str()
-        )))
+    /// File format published for this source.
+    pub fn format(self) -> &'static str {
+        match self {
+            Self::Rrl
+            | Self::Radiolink
+            | Self::Pwp
+            | Self::BroadcastRadio
+            | Self::BroadcastTv
+            | Self::Amateur
+            | Self::Gsm => "zip",
+            Self::Airport | Self::Registry => "pdf",
+            Self::Pkp => "xlsx",
+        }
     }
 
-    /// Parses one downloaded snapshot.
-    ///
-    /// Task 17 wires each source's parser module; until then every source
-    /// reports that parsing is not implemented.
-    pub fn parse(self, _archive: &RawArchive, _ctx: &IngestContext) -> Result<ParseResult> {
-        Err(IngestError::Config(
-            "parser not implemented yet".to_string(),
-        ))
+    /// Discovers the snapshots published for this source.
+    pub async fn discover(self, ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+        match self {
+            Self::Rrl => rrl::discover(ctx).await,
+            Self::Radiolink => radiolink::discover(ctx).await,
+            Self::Pwp => pwp::discover(ctx).await,
+            Self::BroadcastRadio => broadcast::discover(ctx).await,
+            Self::BroadcastTv => tv::discover(ctx).await,
+            Self::Amateur => amateur::discover(ctx).await,
+            Self::Airport => airport::discover(ctx).await,
+            Self::Gsm => gsm::discover(ctx).await,
+            Self::Pkp => pkp::discover(ctx).await,
+            Self::Registry => registry::discover(ctx).await,
+        }
+    }
+
+    /// Parses one downloaded snapshot with the source's parser.
+    pub fn parse(self, archive: &RawArchive, ctx: &IngestContext) -> Result<ParseResult> {
+        let parse_ctx = ParseContext {
+            snapshot: archive.snapshot.clone(),
+            now: Utc::now(),
+            limit: ctx.options.limit,
+            skip_invalid: ctx.options.skip_invalid,
+        };
+
+        match self {
+            Self::Rrl => rrl::parse(archive, &parse_ctx),
+            Self::Radiolink => radiolink::parse(archive, &parse_ctx),
+            Self::Pwp => pwp::parse(archive, &parse_ctx),
+            Self::BroadcastRadio => broadcast::parse(archive, &parse_ctx),
+            Self::BroadcastTv => tv::parse(archive, &parse_ctx),
+            Self::Amateur => amateur::parse(archive, &parse_ctx),
+            Self::Airport => airport::parse(archive, &parse_ctx),
+            Self::Gsm => gsm::parse(archive, &parse_ctx),
+            Self::Pkp => pkp::parse(archive, &parse_ctx),
+            Self::Registry => registry::parse(archive, &parse_ctx),
+        }
     }
 }
 
@@ -136,8 +170,8 @@ const ALL: [Source; 10] = [
     Source::BroadcastRadio,
     Source::BroadcastTv,
     Source::Amateur,
-    Source::Airport,
     Source::Gsm,
-    Source::Pkp,
+    Source::Airport,
     Source::Registry,
+    Source::Pkp,
 ];
