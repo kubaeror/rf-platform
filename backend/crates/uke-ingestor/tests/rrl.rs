@@ -536,6 +536,84 @@ fn dash_coordinates_are_missing() {
 }
 
 #[test]
+fn dash_frequency_and_bandwidth_lists_are_absent() {
+    let mut row = ROW_1.to_vec();
+    row[18] = "-";
+    row[19] = "-";
+    row[20] = "-";
+    row[21] = "-";
+    let result =
+        parse_archive(archive_with_row(row), &context()).expect("parse dash frequency row");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    assert!(
+        stations[0].station.channels.is_empty(),
+        "dash frequency lists must produce no channels"
+    );
+}
+
+#[test]
+fn dash_tokens_inside_frequency_lists_are_ignored() {
+    let mut row = ROW_1.to_vec();
+    row[18] = "-, 448.70000";
+    row[19] = "448.70000";
+    row[20] = "-, 12.50";
+    row[21] = "12.50";
+    let result = parse_archive(archive_with_row(row), &context())
+        .expect("parse a mixed dash frequency list");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    let channels = &stations[0].station.channels;
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].freq_tx_hz, 448_700_000);
+    assert_eq!(channels[0].freq_rx_hz, Some(448_700_000));
+    assert_eq!(channels[0].bandwidth_hz, Some(12_500));
+}
+
+#[test]
+fn unknown_polarization_degrades_to_absent() {
+    let mut row = ROW_1.to_vec();
+    row[12] = "U";
+    let result =
+        parse_archive(archive_with_row(row), &context()).expect("unknown polarization must parse");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    assert_eq!(stations[0].station.channels.len(), 2);
+    assert!(
+        stations[0]
+            .station
+            .channels
+            .iter()
+            .all(|channel| channel.polarization.is_none()),
+        "unknown polarization must be stored as absent"
+    );
+}
+
+#[test]
 fn rx_only_frequencies_use_rx_role() {
     let mut row = ROW_1.to_vec();
     row[18] = "";

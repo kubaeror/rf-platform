@@ -637,9 +637,39 @@ fn rrl_row_two() -> Vec<String> {
     ])
 }
 
-fn rrl_zip(with_second_station: bool) -> Vec<u8> {
-    let mut data = vec![rrl_row_one()];
-    if with_second_station {
+/// A published-data row whose frequency and bandwidth cells are all `-`.
+fn rrl_row_dash() -> Vec<String> {
+    rows(&[
+        "RRL/A/A/0003/2017",
+        "2027-01-10",
+        "Dash Station",
+        "FB",
+        "A",
+        "21E03'40\"",
+        "51N02'21\"",
+        "5",
+        "Starachowice, 1 Maja 12",
+        "6",
+        "",
+        "",
+        "V",
+        "2",
+        "3",
+        "260",
+        "1",
+        "2",
+        "-",
+        "-",
+        "-",
+        "-",
+        "Dash Operator",
+        "ul. Testowa 2, 00-001 Warszawa",
+    ])
+}
+
+fn rrl_zip(with_removed_station: bool) -> Vec<u8> {
+    let mut data = vec![rrl_row_one(), rrl_row_dash()];
+    if with_removed_station {
         data.push(rrl_row_two());
     }
     let workbook = workbook_bytes(None, &RRL_HEADERS, &data);
@@ -1157,9 +1187,18 @@ fn pkp_gsm_r_xlsx() -> Vec<u8> {
 }
 
 /// Rewrites every committed fixture from the in-memory builders.
+///
+/// This test is ignored and additionally requires `REGENERATE_FIXTURES=1`, so
+/// running all ignored tests (for example `make ingest-test-db`) never dirties
+/// tracked fixture files.
 #[test]
 #[ignore = "regenerates committed fixtures"]
 fn regenerate_fixtures() {
+    if std::env::var("REGENERATE_FIXTURES").as_deref() != Ok("1") {
+        eprintln!("set REGENERATE_FIXTURES=1 to rewrite tracked fixture files");
+        return;
+    }
+
     fs::create_dir_all(fixtures_dir()).expect("create fixtures directory");
 
     write_fixture("rrl.zip", &rrl_zip(true));
@@ -1300,6 +1339,41 @@ fn amateur_fixture_has_no_personal_fields() {
         }
     }
     assert!(source_rows > 0, "amateur fixture produced no source rows");
+}
+
+#[test]
+fn rrl_fixture_covers_dash_frequency_cells() {
+    let snapshot = snapshot_for(Source::Rrl);
+    let result = parse_snapshot(&snapshot);
+    let ParsedData::Stations(stations) = result.data else {
+        panic!("expected RRL stations");
+    };
+
+    assert_eq!(stations.len(), 3, "RRL fixture has three stations");
+    let dash = stations
+        .iter()
+        .find(|parsed| parsed.station.station_name.as_deref() == Some("Dash Station"))
+        .expect("RRL fixture has the published dash-frequency row");
+    assert!(
+        dash.station.channels.is_empty(),
+        "a whole-cell dash must produce no channels"
+    );
+    assert!(
+        dash.sources.iter().any(|source| {
+            source.raw["częstotliwości nadawcze"].as_str() == Some("-")
+                && source.raw["szer kanałów nad"].as_str() == Some("-")
+        }),
+        "the dash source row must preserve the raw `-` cells"
+    );
+
+    let with_channels = stations
+        .iter()
+        .filter(|parsed| !parsed.station.channels.is_empty())
+        .count();
+    assert_eq!(
+        with_channels, 2,
+        "the other RRL stations keep their channels"
+    );
 }
 
 #[test]

@@ -71,12 +71,16 @@ fn assert_reports_succeeded(reports: &[SourceReport]) {
     }
 }
 
-async fn counts(pool: &PgPool) -> (i64, i64, i64, i64) {
+async fn counts(pool: &PgPool) -> (i64, i64, i64, i64, i64, i64, i64, i64) {
     sqlx::query_as(
         "SELECT (SELECT count(*) FROM stations), \
                 (SELECT count(*) FROM station_channels), \
                 (SELECT count(*) FROM station_sources), \
-                (SELECT count(*) FROM station_history)",
+                (SELECT count(*) FROM station_history), \
+                (SELECT count(*) FROM network_sites), \
+                (SELECT count(*) FROM pkp_lines), \
+                (SELECT count(*) FROM pkp_gsm_r_segments), \
+                (SELECT count(*) FROM reference_channels)",
     )
     .fetch_one(pool)
     .await
@@ -103,7 +107,7 @@ async fn fixture_pipeline_satisfies_the_acceptance_contract(pool: PgPool) {
         .expect("seed bundled reference channels");
 
     // 3. Core tables are populated and every run succeeded.
-    let (stations, channels, sources, _) = counts(&pool).await;
+    let (stations, channels, sources, _, _, _, _, _) = counts(&pool).await;
     assert!(stations > 0, "expected stations, got {stations}");
     assert!(channels > 0, "expected station channels, got {channels}");
     assert!(sources > 0, "expected station sources, got {sources}");
@@ -124,7 +128,8 @@ async fn fixture_pipeline_satisfies_the_acceptance_contract(pool: PgPool) {
     let after = counts(&pool).await;
     assert_eq!(
         before, after,
-        "a forced rerun must not add stations, channels, sources, or history"
+        "a forced rerun must not add stations, channels, sources, history, \
+         network sites, PKP rows, or reference channels"
     );
 
     // 5. The AB/BA radiolink rows collapse to one station with two sources and
@@ -221,6 +226,15 @@ async fn fixture_pipeline_satisfies_the_acceptance_contract(pool: PgPool) {
     assert!(segments > 0, "expected PKP GSM-R segments");
     assert!(joined > 0, "PKP GSM-R segments must join their line");
 
+    let orphan_segments: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pkp_gsm_r_segments s \
+         LEFT JOIN pkp_lines l USING (line_number) WHERE l.id IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("PKP orphan check is readable");
+    assert_eq!(orphan_segments, 0, "PKP GSM-R segments must not be orphans");
+
     // 10. The reference seed has both curated R8 channels.
     let (r8, medium, low): (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM reference_channels \
@@ -269,6 +283,22 @@ async fn fixture_pipeline_satisfies_the_acceptance_contract(pool: PgPool) {
     .expect("retained RRL station is readable");
     assert_eq!(removed_status, "EXPIRED");
     assert_eq!(retained_status, "ACTIVE");
+
+    let expired_history: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM station_history h \
+         JOIN stations s ON s.id = h.station_id \
+         WHERE s.source_type = 'RRL' AND s.station_name = $1 \
+           AND h.action = 'EXPIRED' AND h.snapshot_date = $2",
+    )
+    .bind("ML")
+    .bind(date(2026, 10, 1))
+    .fetch_one(&pool)
+    .await
+    .expect("expiration history is readable");
+    assert!(
+        expired_history > 0,
+        "the removed station must record an EXPIRED history row"
+    );
 
     let reappeared = rrl_snapshot(date(2026, 10, 2), "rrl.zip");
     let reports = run_snapshots(&ctx, vec![reappeared])

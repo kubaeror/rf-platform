@@ -265,10 +265,12 @@ small snapshot for every source — four registry documents and the two PKP
 workbooks — using the same `source`, `dataset_id`, and `filename` fields that
 `--fixture-dir` reads. `rrl_removed.zip` is the reduced RRL snapshot used by
 the expiration/reappearance acceptance test and is intentionally absent from
-the manifest. Regenerate the archives after changing a parser with:
+the manifest. Regenerating rewrites tracked files, so it is gated behind an
+explicit variable:
 
 ```bash
-(cd backend && cargo test -p uke-ingestor --test fixtures regenerate_fixtures -- --ignored)
+# Warning: rewrites the tracked files under tests/fixtures/.
+(cd backend && REGENERATE_FIXTURES=1 cargo test -p uke-ingestor --test fixtures -- --ignored regenerate_fixtures)
 ```
 
 For a live discovery/parse check that never writes to PostgreSQL or S3, run a

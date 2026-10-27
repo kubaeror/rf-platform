@@ -140,12 +140,11 @@ fn parse_row(
         .map_err(|error| format!("invalid rodz stacji: {error}"))?;
 
     let (location, location_precision) = location(row, file, row_number, issues);
+    // The published workbook also uses values outside the enum (for example
+    // `U`, `SR`, and `CR`). An unrecognized polarization is treated as absent,
+    // matching a blank cell; the raw value stays in station_sources.raw.
     let polarization = match text(row, "polar") {
-        Some(value) => Some(
-            value
-                .parse::<Polarization>()
-                .map_err(|error| format!("invalid polar: {error}"))?,
-        ),
+        Some(value) => value.parse::<Polarization>().ok(),
         None => None,
     };
 
@@ -393,6 +392,21 @@ fn date_value(
         .ok_or_else(|| format!("invalid date in {header:?}"))
 }
 
+/// Drops standalone `-` tokens from a comma/semicolon-separated list.
+///
+/// The published RRL workbook uses `-` for an absent frequency or bandwidth
+/// list, sometimes next to real values (`-, 448.70000`). Treating those tokens
+/// as absent matches [`number_value`] and [`date_value`] instead of failing the
+/// whole row.
+fn drop_absent_list_tokens(input: &str) -> String {
+    input
+        .split([',', ';', '|', '\n', '\r'])
+        .map(str::trim)
+        .filter(|token| !token.is_empty() && *token != "-")
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn frequency_list(
     row: &HashMap<String, Cell>,
     header: &str,
@@ -400,6 +414,10 @@ fn frequency_list(
     let Some(value) = text(row, header) else {
         return Ok(Vec::new());
     };
+    let value = drop_absent_list_tokens(&value);
+    if value.is_empty() {
+        return Ok(Vec::new());
+    }
     parse_frequency_list_hz(&value, FrequencyUnit::MHz)
         .map_err(|error| format!("invalid {header}: {error}"))
 }
@@ -411,6 +429,10 @@ fn bandwidth_list(
     let Some(value) = text(row, header) else {
         return Ok(Vec::new());
     };
+    let value = drop_absent_list_tokens(&value);
+    if value.is_empty() {
+        return Ok(Vec::new());
+    }
     let values =
         parse_decimal_list(&value).map_err(|error| format!("invalid {header}: {error}"))?;
 
