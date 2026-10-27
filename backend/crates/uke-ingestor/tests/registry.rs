@@ -236,6 +236,26 @@ stacja RADIONAWIGACYJNA do detekcji
 }
 
 #[test]
+fn ignores_radionavigation_in_the_user_name() {
+    let text = "\
+31.10.2026 DC.WML.5101.7254.2025.3 RADIONAWIGACJA Sp. z o.o.
+stacja radarowa do detekcji bezzałogowych statków powietrznych
+9700-10000 Mhz Warszawa
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].registry_type, RegistryType::Radiolocation);
+}
+
+#[test]
 fn parses_single_frequency_as_equal_bounds() {
     let text = "\
 31.10.2026 DC.WML.5101.7254.2025.3 Advanced Protection Systems S.A.

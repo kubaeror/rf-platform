@@ -408,12 +408,11 @@ fn parse_rlok_record(
     };
 
     let purpose_text = purpose.join(" ");
-    let registry_type =
-        if contains_radionavigation(&purpose_text) || contains_radionavigation(first) {
-            RegistryType::Radionavigation
-        } else {
-            RegistryType::Radiolocation
-        };
+    let registry_type = if contains_radionavigation(&purpose_text) {
+        RegistryType::Radionavigation
+    } else {
+        RegistryType::Radiolocation
+    };
 
     let location_name = location.or_else(|| {
         let joined = trailing.join(" ").trim().to_string();
