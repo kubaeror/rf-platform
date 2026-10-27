@@ -1,0 +1,612 @@
+//! Station read queries.
+//!
+//! Current reads use the live `stations`/`station_channels` tables; `as_of`
+//! reads use the append-only state-history mirrors. Provenance metadata is not
+//! versioned, so both paths return the current `station_sources` rows. The
+//! `station_sources.raw` column is never selected.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use sqlx::postgres::Postgres;
+use sqlx::{PgPool, QueryBuilder};
+use uuid::Uuid;
+
+use crate::error::ApiError;
+use crate::models::{
+    ChannelSummary, GeoPoint, HistoryItem, Page, SourceSummary, StationDetail, StationSummary,
+};
+
+/// A validated bounding box in WGS84 decimal degrees.
+#[derive(Debug, Clone, Copy)]
+pub struct Bbox {
+    pub min_lon: f64,
+    pub min_lat: f64,
+    pub max_lon: f64,
+    pub max_lat: f64,
+}
+
+/// A clamped page request.
+#[derive(Debug, Clone, Copy)]
+pub struct Pagination {
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// Filters shared by the current and historical station list.
+#[derive(Debug, Clone, Default)]
+pub struct StationFilters {
+    pub q: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
+    pub bbox: Option<Bbox>,
+    pub as_of: Option<NaiveDate>,
+}
+
+const SUMMARY_COLUMNS: &str = "\
+    s.station_name, s.callsign, s.station_kind, s.network_type, s.source_type, \
+    s.status::text AS status, \
+    ST_Y(s.location::geometry)::float8 AS lat, \
+    ST_X(s.location::geometry)::float8 AS lon, \
+    s.location_name, s.location_precision::text AS location_precision, \
+    s.valid_to, s.data_quality::text AS data_quality";
+
+const DETAIL_COLUMNS: &str = "\
+    s.station_name, s.callsign, s.station_kind, s.network_type, s.source_type, \
+    s.status::text AS status, \
+    ST_Y(s.location::geometry)::float8 AS lat, \
+    ST_X(s.location::geometry)::float8 AS lon, \
+    s.location_name, s.location_precision::text AS location_precision, \
+    s.valid_to, s.data_quality::text AS data_quality, \
+    s.permit_number, s.permit_status, o.name AS operator_name, s.teryt_code, \
+    s.coverage_radius_km::float8 AS coverage_radius_km, \
+    ST_Y(s.point_b_location::geometry)::float8 AS point_b_lat, \
+    ST_X(s.point_b_location::geometry)::float8 AS point_b_lon, \
+    s.link_group_key::text AS link_group_key, \
+    s.link_length_km::float8 AS link_length_km, \
+    s.link_bearing_deg::float8 AS link_bearing_deg, \
+    s.first_seen_snapshot, s.last_seen_snapshot";
+
+const CURRENT_DETAIL_SOURCE: &str = "\
+    FROM stations s \
+    LEFT JOIN operators o ON o.id = s.operator_id \
+    WHERE s.id = ";
+
+const HISTORICAL_DETAIL_SOURCE: &str = "\
+    FROM ( \
+        SELECT station_id AS id, station_name, callsign, station_kind, network_type, \
+               source_type, status, location, location_name, location_precision, \
+               valid_to, data_quality, permit_number, permit_status, operator_id, \
+               teryt_code, coverage_radius_km, point_b_location, link_group_key, \
+               link_length_km, link_bearing_deg, first_seen_snapshot, last_seen_snapshot \
+        FROM station_state_history \
+        WHERE station_id = ";
+
+const HISTORICAL_DETAIL_END: &str = "\
+     ORDER BY snapshot_date DESC, station_state_history.id DESC \
+     LIMIT 1 \
+    ) s \
+    LEFT JOIN operators o ON o.id = s.operator_id";
+
+const CURRENT_CHANNELS_SQL: &str = "\
+    SELECT channel_key::text AS channel_key, freq_tx_hz, freq_rx_hz, bandwidth_hz, \
+           emission_code, modulation, is_digital, \
+           erp_dbw::float8 AS erp_dbw, erp_watts::float8 AS erp_watts, \
+           eirp_dbm::float8 AS eirp_dbm, \
+           antenna_height_agl::float8 AS antenna_height_agl, \
+           azimuth_deg::float8 AS azimuth_deg, \
+           elevation_deg::float8 AS elevation_deg, \
+           antenna_gain_db::float8 AS antenna_gain_db, \
+           polarization, channel_role, status::text AS status, valid_from, valid_to \
+    FROM station_channels \
+    WHERE station_id = $1 \
+    ORDER BY freq_tx_hz, channel_key";
+
+const HISTORICAL_CHANNELS_SQL: &str = "\
+    SELECT c.channel_key::text AS channel_key, c.freq_tx_hz, c.freq_rx_hz, \
+           c.bandwidth_hz, c.emission_code, c.modulation, c.is_digital, \
+           c.erp_dbw::float8 AS erp_dbw, c.erp_watts::float8 AS erp_watts, \
+           c.eirp_dbm::float8 AS eirp_dbm, \
+           c.antenna_height_agl::float8 AS antenna_height_agl, \
+           c.azimuth_deg::float8 AS azimuth_deg, \
+           c.elevation_deg::float8 AS elevation_deg, \
+           c.antenna_gain_db::float8 AS antenna_gain_db, \
+           c.polarization, c.channel_role, c.status::text AS status, \
+           c.valid_from, c.valid_to \
+    FROM ( \
+        SELECT DISTINCT ON (channel_key) \
+               channel_key, freq_tx_hz, freq_rx_hz, bandwidth_hz, emission_code, \
+               modulation, is_digital, erp_dbw, erp_watts, eirp_dbm, \
+               antenna_height_agl, azimuth_deg, elevation_deg, antenna_gain_db, \
+               polarization, channel_role, status, valid_from, valid_to \
+        FROM station_channel_state_history \
+        WHERE station_id = $1 AND snapshot_date <= $2 \
+        ORDER BY channel_key, snapshot_date DESC, id DESC \
+    ) c \
+    ORDER BY c.freq_tx_hz, c.channel_key";
+
+const SOURCES_SQL: &str = "\
+    SELECT source_type, source_record_id, source_dataset, source_file, source_url, \
+           source_license, retrieved_at \
+    FROM station_sources \
+    WHERE station_id = $1 \
+    ORDER BY source_type, id";
+
+#[derive(Debug, sqlx::FromRow)]
+struct StationSummaryRow {
+    id: Uuid,
+    station_name: Option<String>,
+    callsign: Option<String>,
+    station_kind: String,
+    network_type: Option<String>,
+    source_type: String,
+    status: String,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    location_name: Option<String>,
+    location_precision: String,
+    valid_to: Option<NaiveDate>,
+    data_quality: String,
+}
+
+impl From<StationSummaryRow> for StationSummary {
+    fn from(row: StationSummaryRow) -> Self {
+        Self {
+            id: row.id,
+            station_name: row.station_name,
+            callsign: row.callsign,
+            station_kind: row.station_kind,
+            network_type: row.network_type,
+            source_type: row.source_type,
+            status: row.status,
+            location: geo_point(row.lat, row.lon),
+            location_name: row.location_name,
+            location_precision: row.location_precision,
+            valid_to: row.valid_to,
+            data_quality: row.data_quality,
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct StationDetailRow {
+    id: Uuid,
+    station_name: Option<String>,
+    callsign: Option<String>,
+    station_kind: String,
+    network_type: Option<String>,
+    source_type: String,
+    status: String,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    location_name: Option<String>,
+    location_precision: String,
+    valid_to: Option<NaiveDate>,
+    data_quality: String,
+    permit_number: Option<String>,
+    permit_status: Option<String>,
+    operator_name: Option<String>,
+    teryt_code: Option<String>,
+    coverage_radius_km: Option<f64>,
+    point_b_lat: Option<f64>,
+    point_b_lon: Option<f64>,
+    link_group_key: Option<String>,
+    link_length_km: Option<f64>,
+    link_bearing_deg: Option<f64>,
+    first_seen_snapshot: Option<NaiveDate>,
+    last_seen_snapshot: Option<NaiveDate>,
+}
+
+impl StationDetailRow {
+    fn into_detail(self, channels: Vec<ChannelRow>, sources: Vec<SourceRow>) -> StationDetail {
+        StationDetail {
+            id: self.id,
+            station_name: self.station_name,
+            callsign: self.callsign,
+            station_kind: self.station_kind,
+            network_type: self.network_type,
+            source_type: self.source_type,
+            status: self.status,
+            location: geo_point(self.lat, self.lon),
+            location_name: self.location_name,
+            location_precision: self.location_precision,
+            valid_to: self.valid_to,
+            data_quality: self.data_quality,
+            permit_number: self.permit_number,
+            permit_status: self.permit_status,
+            operator_name: self.operator_name,
+            teryt_code: self.teryt_code,
+            coverage_radius_km: self.coverage_radius_km,
+            point_b_location: geo_point(self.point_b_lat, self.point_b_lon),
+            link_group_key: self.link_group_key,
+            link_length_km: self.link_length_km,
+            link_bearing_deg: self.link_bearing_deg,
+            first_seen_snapshot: self.first_seen_snapshot,
+            last_seen_snapshot: self.last_seen_snapshot,
+            channels: channels.into_iter().map(ChannelSummary::from).collect(),
+            sources: sources.into_iter().map(SourceSummary::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ChannelRow {
+    channel_key: String,
+    freq_tx_hz: i64,
+    freq_rx_hz: Option<i64>,
+    bandwidth_hz: Option<i32>,
+    emission_code: Option<String>,
+    modulation: String,
+    is_digital: Option<bool>,
+    erp_dbw: Option<f64>,
+    erp_watts: Option<f64>,
+    eirp_dbm: Option<f64>,
+    antenna_height_agl: Option<f64>,
+    azimuth_deg: Option<f64>,
+    elevation_deg: Option<f64>,
+    antenna_gain_db: Option<f64>,
+    polarization: Option<String>,
+    channel_role: String,
+    status: String,
+    valid_from: Option<NaiveDate>,
+    valid_to: Option<NaiveDate>,
+}
+
+impl From<ChannelRow> for ChannelSummary {
+    fn from(row: ChannelRow) -> Self {
+        Self {
+            channel_key: row.channel_key,
+            freq_tx_hz: row.freq_tx_hz,
+            freq_rx_hz: row.freq_rx_hz,
+            bandwidth_hz: row.bandwidth_hz,
+            emission_code: row.emission_code,
+            modulation: row.modulation,
+            is_digital: row.is_digital,
+            erp_dbw: row.erp_dbw,
+            erp_watts: row.erp_watts,
+            eirp_dbm: row.eirp_dbm,
+            antenna_height_agl: row.antenna_height_agl,
+            azimuth_deg: row.azimuth_deg,
+            elevation_deg: row.elevation_deg,
+            antenna_gain_db: row.antenna_gain_db,
+            polarization: row.polarization,
+            channel_role: row.channel_role,
+            status: row.status,
+            valid_from: row.valid_from,
+            valid_to: row.valid_to,
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SourceRow {
+    source_type: String,
+    source_record_id: Option<String>,
+    source_dataset: Option<String>,
+    source_file: Option<String>,
+    source_url: Option<String>,
+    source_license: Option<String>,
+    retrieved_at: Option<DateTime<Utc>>,
+}
+
+impl From<SourceRow> for SourceSummary {
+    fn from(row: SourceRow) -> Self {
+        Self {
+            source_type: row.source_type,
+            source_record_id: row.source_record_id,
+            source_dataset: row.source_dataset,
+            source_file: row.source_file,
+            source_url: row.source_url,
+            source_license: row.source_license,
+            retrieved_at: row.retrieved_at,
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct HistoryRow {
+    id: i64,
+    snapshot_date: NaiveDate,
+    action: String,
+    diff: serde_json::Value,
+    created_at: DateTime<Utc>,
+}
+
+impl From<HistoryRow> for HistoryItem {
+    fn from(row: HistoryRow) -> Self {
+        Self {
+            id: row.id,
+            snapshot_date: row.snapshot_date,
+            action: row.action,
+            diff: row.diff,
+            created_at: row.created_at,
+        }
+    }
+}
+
+/// Escape a user query for a `LIKE`/`ILIKE` pattern.
+pub fn like_pattern(query: &str) -> String {
+    let mut pattern = String::with_capacity(query.len() + 2);
+    pattern.push('%');
+
+    for character in query.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+
+    pattern.push('%');
+    pattern
+}
+
+/// List stations from the live tables or the latest state at or before
+/// `filters.as_of`.
+pub async fn list_stations(
+    pool: &PgPool,
+    filters: &StationFilters,
+    page: Pagination,
+) -> Result<Page<StationSummary>, ApiError> {
+    let (rows, total) = match filters.as_of {
+        Some(_) => {
+            let mut query = historical_summary_query(filters);
+            query.push(" ORDER BY s.station_name ASC NULLS LAST, s.station_id ASC LIMIT ");
+            query.push_bind(page.limit);
+            query.push(" OFFSET ");
+            query.push_bind(page.offset);
+            let rows = query
+                .build_query_as::<StationSummaryRow>()
+                .fetch_all(pool)
+                .await
+                .map_err(|error| query_error("station list", error))?;
+
+            let mut count = historical_count_query(filters);
+            let total = count
+                .build_query_scalar::<i64>()
+                .fetch_one(pool)
+                .await
+                .map_err(|error| query_error("station count", error))?;
+
+            (rows, total)
+        }
+        None => {
+            let mut query = current_summary_query(filters);
+            query.push(" ORDER BY s.station_name ASC NULLS LAST, s.id ASC LIMIT ");
+            query.push_bind(page.limit);
+            query.push(" OFFSET ");
+            query.push_bind(page.offset);
+            let rows = query
+                .build_query_as::<StationSummaryRow>()
+                .fetch_all(pool)
+                .await
+                .map_err(|error| query_error("station list", error))?;
+
+            let mut count = current_count_query(filters);
+            let total = count
+                .build_query_scalar::<i64>()
+                .fetch_one(pool)
+                .await
+                .map_err(|error| query_error("station count", error))?;
+
+            (rows, total)
+        }
+    };
+
+    Ok(Page {
+        items: rows.into_iter().map(StationSummary::from).collect(),
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+/// Fetch one station with its channels and provenance metadata.
+///
+/// Returns `None` when the live station is absent, or when no state row exists
+/// at or before `as_of` for a historical read.
+pub async fn get_station(
+    pool: &PgPool,
+    id: Uuid,
+    as_of: Option<NaiveDate>,
+) -> Result<Option<StationDetail>, ApiError> {
+    let mut query = QueryBuilder::<Postgres>::new("SELECT s.id, ");
+    query.push(DETAIL_COLUMNS);
+    query.push(" ");
+    match as_of {
+        Some(as_of) => {
+            query.push(HISTORICAL_DETAIL_SOURCE);
+            query.push_bind(id);
+            query.push(" AND snapshot_date <= ");
+            query.push_bind(as_of);
+            query.push(" ");
+            query.push(HISTORICAL_DETAIL_END);
+        }
+        None => {
+            query.push(CURRENT_DETAIL_SOURCE);
+            query.push_bind(id);
+        }
+    }
+
+    let row = query
+        .build_query_as::<StationDetailRow>()
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| query_error("station detail", error))?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let channels = match as_of {
+        Some(as_of) => sqlx::query_as::<_, ChannelRow>(HISTORICAL_CHANNELS_SQL)
+            .bind(id)
+            .bind(as_of)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| query_error("station channels", error))?,
+        None => sqlx::query_as::<_, ChannelRow>(CURRENT_CHANNELS_SQL)
+            .bind(id)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| query_error("station channels", error))?,
+    };
+
+    let sources = sqlx::query_as::<_, SourceRow>(SOURCES_SQL)
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| query_error("station sources", error))?;
+
+    Ok(Some(row.into_detail(channels, sources)))
+}
+
+/// Fetch a station's change log, newest first.
+///
+/// Returns `None` when the station does not exist.
+pub async fn list_station_history(
+    pool: &PgPool,
+    id: Uuid,
+    page: Pagination,
+) -> Result<Option<Page<HistoryItem>>, ApiError> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stations WHERE id = $1)")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| query_error("station history lookup", error))?;
+
+    if !exists {
+        return Ok(None);
+    }
+
+    let rows = sqlx::query_as::<_, HistoryRow>(
+        "SELECT id, snapshot_date, action::text AS action, diff, created_at \
+         FROM station_history \
+         WHERE station_id = $1 \
+         ORDER BY snapshot_date DESC, id DESC \
+         LIMIT $2 OFFSET $3",
+    )
+    .bind(id)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| query_error("station history", error))?;
+
+    let total =
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM station_history WHERE station_id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| query_error("station history count", error))?;
+
+    Ok(Some(Page {
+        items: rows.into_iter().map(HistoryItem::from).collect(),
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    }))
+}
+
+fn current_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
+    let mut builder = QueryBuilder::new("SELECT s.id, ");
+    builder.push(SUMMARY_COLUMNS);
+    builder.push(" FROM stations s WHERE TRUE");
+    push_summary_filters(&mut builder, filters);
+    builder
+}
+
+fn current_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
+    let mut builder = QueryBuilder::new("SELECT count(*) FROM stations s WHERE TRUE");
+    push_summary_filters(&mut builder, filters);
+    builder
+}
+
+fn historical_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
+    let as_of = filters.as_of.expect("historical query requires as_of");
+    let mut builder = QueryBuilder::new("SELECT s.station_id AS id, ");
+    builder.push(SUMMARY_COLUMNS);
+    builder.push(
+        " FROM ( \
+             SELECT DISTINCT ON (station_id) \
+                    station_id, station_name, callsign, station_kind, network_type, \
+                    source_type, status, location, location_name, location_precision, \
+                    valid_to, data_quality \
+             FROM station_state_history \
+             WHERE snapshot_date <= ",
+    );
+    builder.push_bind(as_of);
+    builder.push(" ORDER BY station_id, snapshot_date DESC, id DESC) s WHERE TRUE");
+    push_summary_filters(&mut builder, filters);
+    builder
+}
+
+fn historical_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
+    let as_of = filters.as_of.expect("historical query requires as_of");
+    let mut builder = QueryBuilder::new(
+        "SELECT count(*) FROM ( \
+             SELECT DISTINCT ON (station_id) \
+                    station_id, station_name, callsign, station_kind, network_type, \
+                    source_type, status, location, location_name, location_precision, \
+                    valid_to, data_quality \
+             FROM station_state_history \
+             WHERE snapshot_date <= ",
+    );
+    builder.push_bind(as_of);
+    builder.push(" ORDER BY station_id, snapshot_date DESC, id DESC) s WHERE TRUE");
+    push_summary_filters(&mut builder, filters);
+    builder
+}
+
+fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationFilters) {
+    if let Some(query) = filters.q.as_deref() {
+        let pattern = like_pattern(query);
+        builder.push(" AND (s.station_name ILIKE ");
+        builder.push_bind(pattern.clone());
+        builder.push(" ESCAPE '\\' OR s.callsign ILIKE ");
+        builder.push_bind(pattern.clone());
+        builder.push(" ESCAPE '\\' OR s.location_name ILIKE ");
+        builder.push_bind(pattern);
+        builder.push(" ESCAPE '\\')");
+    }
+
+    if let Some(kind) = filters.kind.as_deref() {
+        builder.push(" AND s.station_kind = ");
+        builder.push_bind(kind);
+    }
+
+    if let Some(status) = filters.status.as_deref() {
+        builder.push(" AND s.status::text = ");
+        builder.push_bind(status);
+    }
+
+    if let Some(source_type) = filters.source_type.as_deref() {
+        builder.push(" AND s.source_type = ");
+        builder.push_bind(source_type);
+    }
+
+    if let Some(bbox) = filters.bbox {
+        builder.push(
+            " AND s.location IS NOT NULL AND ST_Intersects(s.location::geometry, \
+             ST_MakeEnvelope(",
+        );
+        builder.push_bind(bbox.min_lon);
+        builder.push(", ");
+        builder.push_bind(bbox.min_lat);
+        builder.push(", ");
+        builder.push_bind(bbox.max_lon);
+        builder.push(", ");
+        builder.push_bind(bbox.max_lat);
+        builder.push(", 4326))");
+    }
+}
+
+fn geo_point(lat: Option<f64>, lon: Option<f64>) -> Option<GeoPoint> {
+    match (lat, lon) {
+        (Some(lat), Some(lon)) => Some(GeoPoint { lat, lon }),
+        _ => None,
+    }
+}
+
+fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
+    tracing::error!(%error, context = context, "station query failed");
+    ApiError::internal("station data unavailable")
+}

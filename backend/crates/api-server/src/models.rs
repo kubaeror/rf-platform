@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -145,4 +145,136 @@ pub struct UserResponse {
 pub struct UsersResponse {
     pub users: Vec<UserSummary>,
     pub total: i64,
+}
+
+/// A WGS84 point in the API wire shape.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct GeoPoint {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// One station row as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationSummary {
+    pub id: Uuid,
+    pub station_name: Option<String>,
+    pub callsign: Option<String>,
+    pub station_kind: String,
+    pub network_type: Option<String>,
+    pub source_type: String,
+    pub status: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub location_precision: String,
+    pub valid_to: Option<NaiveDate>,
+    pub data_quality: String,
+}
+
+/// One frequency channel attached to a station.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelSummary {
+    pub channel_key: String,
+    pub freq_tx_hz: i64,
+    pub freq_rx_hz: Option<i64>,
+    pub bandwidth_hz: Option<i32>,
+    pub emission_code: Option<String>,
+    pub modulation: String,
+    pub is_digital: Option<bool>,
+    pub erp_dbw: Option<f64>,
+    pub erp_watts: Option<f64>,
+    pub eirp_dbm: Option<f64>,
+    pub antenna_height_agl: Option<f64>,
+    pub azimuth_deg: Option<f64>,
+    pub elevation_deg: Option<f64>,
+    pub antenna_gain_db: Option<f64>,
+    pub polarization: Option<String>,
+    pub channel_role: String,
+    pub status: String,
+    pub valid_from: Option<NaiveDate>,
+    pub valid_to: Option<NaiveDate>,
+}
+
+/// Provenance metadata for a station. Never includes `station_sources.raw`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceSummary {
+    pub source_type: String,
+    pub source_record_id: Option<String>,
+    pub source_dataset: Option<String>,
+    pub source_file: Option<String>,
+    pub source_url: Option<String>,
+    pub source_license: Option<String>,
+    pub retrieved_at: Option<DateTime<Utc>>,
+}
+
+/// A station plus its channels and provenance metadata.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationDetail {
+    pub id: Uuid,
+    pub station_name: Option<String>,
+    pub callsign: Option<String>,
+    pub station_kind: String,
+    pub network_type: Option<String>,
+    pub source_type: String,
+    pub status: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub location_precision: String,
+    pub valid_to: Option<NaiveDate>,
+    pub data_quality: String,
+    pub permit_number: Option<String>,
+    pub permit_status: Option<String>,
+    pub operator_name: Option<String>,
+    pub teryt_code: Option<String>,
+    pub coverage_radius_km: Option<f64>,
+    pub point_b_location: Option<GeoPoint>,
+    pub link_group_key: Option<String>,
+    pub link_length_km: Option<f64>,
+    pub link_bearing_deg: Option<f64>,
+    pub first_seen_snapshot: Option<NaiveDate>,
+    pub last_seen_snapshot: Option<NaiveDate>,
+    pub channels: Vec<ChannelSummary>,
+    pub sources: Vec<SourceSummary>,
+}
+
+/// One `station_history` row as returned by the history endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryItem {
+    pub id: i64,
+    pub snapshot_date: NaiveDate,
+    pub action: String,
+    pub diff: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A paginated list response.
+#[derive(Debug, Clone, Serialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationListQuery {
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationHistoryQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
