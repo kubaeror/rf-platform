@@ -1,5 +1,6 @@
 //! Source identifiers shared by discovery, parsing, and reporting.
 
+pub mod amateur;
 pub mod broadcast;
 pub mod pwp;
 pub mod radiolink;
