@@ -136,6 +136,9 @@ fn records(lines: &[String]) -> Vec<String> {
         if trimmed.is_empty() || is_page_or_header(trimmed) {
             continue;
         }
+        if is_page_number_line(trimmed, &current) {
+            continue;
+        }
 
         let starts_record = trimmed
             .split_whitespace()
@@ -434,13 +437,12 @@ fn khz_to_hz(khz: &str) -> std::result::Result<i32, String> {
     i32::try_from(hz).map_err(|_| format!("channel width {khz} kHz is out of range"))
 }
 
-/// Drops page numbers, `Strona N z M`/`Page N of M` footers, and repeated
-/// table headers.
+/// Drops `Strona N z M`/`Page N of M` footers and repeated table headers.
+///
+/// Bare numeric lines are handled by [`is_page_number_line`] because the same
+/// shape can be a wrapped continuation token.
 fn is_page_or_header(line: &str) -> bool {
     let trimmed = line.trim();
-    if !trimmed.is_empty() && trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
-        return true;
-    }
 
     let lower = trimmed.to_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
@@ -454,6 +456,28 @@ fn is_page_or_header(line: &str) -> bool {
     lower.contains("częstotliwość")
         || lower.contains("nr dokumentu")
         || lower.contains("rodzaj decyzji")
+}
+
+/// Recognizes a bare page-number footer without discarding wrapped data.
+///
+/// A bare numeric line is only a page number when it is short (page numbers
+/// are 1-4 digits) and either no record is active or the active record already
+/// ended with its valid-to date. Otherwise it is a wrapped channel width
+/// (`25`) or packed coordinate (`212744`/`501920`) and must stay in the record.
+fn is_page_number_line(line: &str, current: &[String]) -> bool {
+    if !is_integer_token(line) || line.len() > 4 {
+        return false;
+    }
+
+    current.is_empty() || record_is_complete(current)
+}
+
+/// Reports whether the accumulated record already ends with its valid-to date.
+fn record_is_complete(lines: &[String]) -> bool {
+    lines
+        .last()
+        .and_then(|line| line.split_whitespace().last())
+        .is_some_and(is_dotted_date)
 }
 
 fn is_frequency_token(token: &str) -> bool {

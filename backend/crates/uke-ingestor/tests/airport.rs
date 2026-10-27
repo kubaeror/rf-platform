@@ -354,6 +354,87 @@ fn decodes_cp1250_text_archive_entry() {
 }
 
 #[test]
+fn keeps_wrapped_channel_width_continuation() {
+    // `pdftotext` can wrap the channel width onto its own line.
+    let text = "\
+118,025
+25
+5K00A3EJN MAZURY TOWER nadawczo-odbiorcza wieża mobilna 205600 532905 Olsztyn-Mazury Port Lotniczy Olsztyn-Mazury DZC.WML.5101.508.2017.2 Pozwolenie 12.04.2027
+";
+
+    let result = airport::parse_text(text, &context());
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(station.callsign.as_deref(), Some("MAZURY TOWER"));
+    assert_eq!(
+        station.location_name.as_deref(),
+        Some("Olsztyn-Mazury Port Lotniczy Olsztyn-Mazury")
+    );
+    let channel = &station.channels[0];
+    assert_eq!(channel.freq_tx_hz, 118_025_000);
+    assert_eq!(channel.bandwidth_hz, Some(25_000));
+}
+
+#[test]
+fn keeps_wrapped_coordinates_continuation() {
+    // Both packed DMS coordinates arrive on separate bare-digit lines.
+    let text = "\
+3,400 8,33 J3E MIELEC TEST nadawczo-odbiorcza do łączności ze statkami powietrznymi
+212744
+501920
+Mielec EPML DC.WML.5101.3328.2026.6 Pozwolenie 25.06.2036
+";
+
+    let result = airport::parse_text(text, &context());
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(
+        station.location,
+        Some(parse_packed_coordinate("501920", "212744").expect("valid packed coordinate"))
+    );
+    assert_eq!(station.location_name.as_deref(), Some("Mielec EPML"));
+    assert_eq!(station.channels[0].freq_tx_hz, 3_400_000);
+    assert_eq!(station.channels[0].bandwidth_hz, None);
+}
+
+#[test]
+fn drops_bare_page_number_after_complete_record() {
+    let text = "\
+118,025 25 5K00A3EJN MAZURY TOWER nadawczo-odbiorcza wieża mobilna 205600 532905 Olsztyn-Mazury DZC.WML.5101.508.2017.2 Pozwolenie 12.04.2027
+1
+";
+
+    let result = airport::parse_text(text, &context());
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    assert_eq!(
+        stations[0].station.callsign.as_deref(),
+        Some("MAZURY TOWER")
+    );
+    assert_eq!(stations[0].station.channels[0].bandwidth_hz, Some(25_000));
+}
+
+#[test]
 fn errors_when_archive_has_no_airport_document() {
     let ctx = context();
     let archive = archive_with("airport_layout.csv", Bytes::from_static(b"a,b,c\n"), &ctx);
