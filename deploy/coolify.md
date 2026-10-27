@@ -283,6 +283,11 @@ Validate changes manually before relying on the schedule:
 /app/uke-ingestor run --source pkp
 ```
 
+Before enabling the monthly schedule, run the live `--dry-run` after publisher
+updates and review the Airport, Registry, and PKP summaries for parse issues.
+The dry run fetches and validates current snapshots without writing to PostGIS
+or S3.
+
 For the first deployment (or to repair the reference table), seed the bundled
 PKP reference channels once:
 
@@ -323,6 +328,12 @@ the new image manually, then let the next scheduled task use it.
   command manually) after fixing the cause; successful snapshots are skipped.
 - Missing `S3_*` or `DATABASE_URL` settings fail fast at startup with a clear
   configuration error. Confirm the resource environment before rerunning.
+- If remaining PDF page chrome or other malformed rows produce parse issues,
+  rerun with `--skip-invalid` (for example,
+  `/app/uke-ingestor run --source registry --skip-invalid`). This is the
+  sanctioned remediation for noisy PDFs: ingestion continues past invalid
+  rows, and the issues are recorded in the run report/logs for review instead
+  of failing the entire strict run.
 
 ## Backups
 

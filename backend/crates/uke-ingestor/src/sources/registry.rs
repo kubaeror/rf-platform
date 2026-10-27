@@ -159,7 +159,7 @@ where
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || is_page_or_header(trimmed) {
             continue;
         }
         if reached_limit(rows_read, ctx.limit) {
@@ -182,6 +182,48 @@ where
         rows_read,
         issues,
     }
+}
+
+/// Drops page-number footers and repeated registry table headers.
+fn is_page_or_header(line: &str) -> bool {
+    let lower = line.trim().to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    if let ["strona" | "page", number, "z" | "of", total] = words.as_slice()
+        && is_page_number(number)
+        && is_page_number(total)
+    {
+        return true;
+    }
+
+    if is_page_number(&lower) {
+        return true;
+    }
+
+    const HEADER_KEYWORDS: &[&str] = &[
+        "wykaz",
+        "nazwa",
+        "numer",
+        "dokument",
+        "rodzaj",
+        "decyzja",
+        "ważności",
+        "użytkownik",
+        "częstotliwość",
+        "miejscowość",
+        "statek",
+        "samolot",
+        "radiolokacja",
+    ];
+    HEADER_KEYWORDS
+        .iter()
+        .filter(|keyword| lower.contains(**keyword))
+        .take(2)
+        .count()
+        >= 2
+}
+
+fn is_page_number(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn parse_ship(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {

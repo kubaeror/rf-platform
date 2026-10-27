@@ -277,15 +277,27 @@ impl DbWriter {
 
         for site in &sites {
             let business_key = keys::network_site_business_key(site);
-            let row_hash = keys::network_site_row_hash(site);
             mark_seen_site(&mut tx, &business_key).await?;
-            let operator_id =
-                upsert_operator(&mut operators, &mut tx, site.operator_name.as_deref()).await?;
 
-            let existing: Option<(Uuid, String)> =
-                sqlx::query_as("SELECT id, row_hash FROM network_sites WHERE business_key = $1")
-                    .bind(&business_key)
-                    .fetch_optional(&mut *tx)
+            let existing: Option<(Uuid, String, String)> = sqlx::query_as(
+                "SELECT id, row_hash, status::text FROM network_sites WHERE business_key = $1",
+            )
+            .bind(&business_key)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let effective_storage = existing
+                .as_ref()
+                .filter(|(_, _, status)| status == "CONFIRMED_DEAD")
+                .map(|_| {
+                    let mut effective = site.clone();
+                    effective.status = StationStatus::ConfirmedDead;
+                    effective
+                });
+            let effective = effective_storage.as_ref().unwrap_or(site);
+            let row_hash = keys::network_site_row_hash(effective);
+            let operator_id =
+                upsert_operator(&mut operators, &mut tx, effective.operator_name.as_deref())
                     .await?;
 
             match existing {
@@ -293,7 +305,7 @@ impl DbWriter {
                     insert_network_site(
                         &mut tx,
                         snapshot,
-                        site,
+                        effective,
                         &business_key,
                         &row_hash,
                         operator_id,
@@ -301,7 +313,7 @@ impl DbWriter {
                     .await?;
                     counts.inserted += 1;
                 }
-                Some((id, existing_hash)) if existing_hash == row_hash => {
+                Some((id, existing_hash, _)) if existing_hash == row_hash => {
                     sqlx::query(
                         "UPDATE network_sites SET last_seen_snapshot = $2, retrieved_at = $3, \
                          status = $4::station_status, source_dataset = $5, source_file = $6, \
@@ -309,17 +321,17 @@ impl DbWriter {
                     )
                     .bind(id)
                     .bind(snapshot.snapshot_date)
-                    .bind(site.retrieved_at)
-                    .bind(site.status.as_str())
-                    .bind(&site.source_dataset)
-                    .bind(&site.source_file)
-                    .bind(&site.source_url)
-                    .bind(&site.source_license)
+                    .bind(effective.retrieved_at)
+                    .bind(effective.status.as_str())
+                    .bind(&effective.source_dataset)
+                    .bind(&effective.source_file)
+                    .bind(&effective.source_url)
+                    .bind(&effective.source_license)
                     .execute(&mut *tx)
                     .await?;
                 }
-                Some((id, _)) => {
-                    update_network_site(&mut tx, snapshot, id, site, operator_id, &row_hash)
+                Some((id, _, _)) => {
+                    update_network_site(&mut tx, snapshot, id, effective, operator_id, &row_hash)
                         .await?;
                     counts.updated += 1;
                 }
@@ -364,16 +376,30 @@ impl DbWriter {
 
         for entry in &entries {
             let business_key = keys::registry_entry_business_key(entry);
-            let row_hash = keys::registry_entry_row_hash(entry);
-            let status = effective_registry_status(entry, snapshot.snapshot_date);
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM registry_entries WHERE business_key = $1)",
+            let existing_status: Option<String> = sqlx::query_scalar(
+                "SELECT status::text FROM registry_entries WHERE business_key = $1",
             )
             .bind(&business_key)
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-            upsert_registry_entry(&mut tx, entry, &business_key, &row_hash, status).await?;
-            if exists {
+
+            let effective_storage = existing_status
+                .as_deref()
+                .filter(|status| *status == "CONFIRMED_DEAD")
+                .map(|_| {
+                    let mut effective = entry.clone();
+                    effective.status = StationStatus::ConfirmedDead;
+                    effective
+                });
+            let effective = effective_storage.as_ref().unwrap_or(entry);
+            let row_hash = keys::registry_entry_row_hash(effective);
+            let status = if effective_storage.is_some() {
+                StationStatus::ConfirmedDead
+            } else {
+                effective_registry_status(entry, snapshot.snapshot_date)
+            };
+            upsert_registry_entry(&mut tx, effective, &business_key, &row_hash, status).await?;
+            if existing_status.is_some() {
                 counts.updated += 1;
             } else {
                 counts.inserted += 1;

@@ -182,6 +182,38 @@ fn parses_aircraft_fixture() {
 }
 
 #[test]
+fn line_registry_parsers_ignore_page_chrome() {
+    let header = "Wykaz Nazwa Numer Dokument Rodzaj Decyzja Ważności Użytkownik Częstotliwość Miejscowość Statek Samolot Radiolokacja";
+    let cases = [
+        ("BIP_SHIP", "3.10.2026 PAS-74 SPG4490", date(2026, 10, 1)),
+        (
+            "BIP_COAST",
+            "OGD.WKR.5101.686.2016.2 14.10.2026 BCT - Bałtycki Terminal Kontenerowy Spółka z o.o.",
+            date(2026, 10, 1),
+        ),
+        (
+            "BIP_AIRCRAFT",
+            "DZC.WML.5101.915.2016.2 29.08.2026 Samolot ultralekki Rotax 912 UL SPYUR Aktualna Pozwolenie",
+            date(2026, 10, 1),
+        ),
+    ];
+
+    for (dataset_id, record, snapshot_date) in cases {
+        let ctx = context(dataset_id, "registry.txt", snapshot_date);
+        let text = format!("{header}\n{record}\nStrona 1 z 2\nPage 1 of 2\n1");
+        let result = registry::parse_text(&text, dataset_id, &ctx);
+
+        assert_eq!(result.rows_read, 1, "dataset {dataset_id}");
+        assert!(
+            result.issues.is_empty(),
+            "dataset {dataset_id}: {:?}",
+            result.issues
+        );
+        assert_eq!(entries(&result).len(), 1, "dataset {dataset_id}");
+    }
+}
+
+#[test]
 fn parses_rlok_fixture() {
     let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
     let result = registry::parse_text(RLOC, "BIP_RLOC", &ctx);

@@ -497,6 +497,59 @@ async fn registry_upsert_is_idempotent(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn confirmed_dead_registry_entry_stays_terminal_on_source_update(pool: PgPool) {
+    let first_snapshot = snapshot(
+        Source::Registry,
+        "REGISTRY",
+        "2026-01-01",
+        "https://example.test/registry.pdf",
+    );
+    let mut entry = RegistryEntryDraft::new(RegistryType::MaritimeShip, SourceType::Registry);
+    entry.permit_number = Some("MAR/DEAD/2020".to_string());
+    entry.name = Some("CONFIRMED DEAD SHIP".to_string());
+    entry.callsign = Some("SPDEAD".to_string());
+    entry.valid_to = Some(date("2027-01-01"));
+
+    let writer = DbWriter::new(pool.clone());
+    let run = writer.start_run(&first_snapshot).await.expect("run starts");
+    let counts = writer
+        .write_registry(&first_snapshot, run, vec![entry.clone()])
+        .await
+        .expect("registry entry is written");
+    writer.finish_run(run, counts).await.expect("run finishes");
+    sqlx::query("UPDATE registry_entries SET status = 'CONFIRMED_DEAD'")
+        .execute(&pool)
+        .await
+        .expect("entry is marked confirmed dead");
+
+    let second_snapshot = snapshot(
+        Source::Registry,
+        "REGISTRY",
+        "2026-02-01",
+        "https://example.test/registry.pdf",
+    );
+    entry.valid_to = Some(date("2028-01-01"));
+    let run = writer
+        .start_run(&second_snapshot)
+        .await
+        .expect("run starts");
+    let counts = writer
+        .write_registry(&second_snapshot, run, vec![entry])
+        .await
+        .expect("changed registry entry is written");
+    writer.finish_run(run, counts).await.expect("run finishes");
+
+    let (status, valid_to): (String, NaiveDate) =
+        sqlx::query_as("SELECT status::text, valid_to FROM registry_entries")
+            .fetch_one(&pool)
+            .await
+            .expect("registry entry is readable");
+    assert_eq!(status, "CONFIRMED_DEAD");
+    assert_eq!(valid_to, date("2028-01-01"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn pkp_lines_and_segments_upsert(pool: PgPool) {
     let snap = snapshot(
         Source::Pkp,
@@ -669,6 +722,62 @@ async fn network_sites_upsert_and_expire(pool: PgPool) {
         .await
         .expect("network site is readable");
     assert_eq!(status, "EXPIRED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn confirmed_dead_network_site_stays_terminal_on_source_update(pool: PgPool) {
+    let first_snapshot = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+    let mut site = NetworkSiteDraft::new(SourceType::Gsm, NetworkType::Gsm);
+    site.permit_number = Some("GSM/DEAD/2020".to_string());
+    site.operator_name = Some("MOBILE OPERATOR".to_string());
+    site.band_min_hz = Some(880_000_000);
+    site.band_max_hz = Some(915_000_000);
+    site.center_hz = Some(897_500_000);
+    site.location = Some(Coordinate::new(52.1, 21.0).expect("coordinate is valid"));
+    site.location_name = Some("Warszawa".to_string());
+
+    let writer = DbWriter::new(pool.clone());
+    let run = writer.start_run(&first_snapshot).await.expect("run starts");
+    let counts = writer
+        .write_network_sites(&first_snapshot, run, vec![site.clone()], false)
+        .await
+        .expect("network site is written");
+    writer.finish_run(run, counts).await.expect("run finishes");
+    sqlx::query("UPDATE network_sites SET status = 'CONFIRMED_DEAD'")
+        .execute(&pool)
+        .await
+        .expect("site is marked confirmed dead");
+
+    let second_snapshot = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-02-01",
+        "https://example.test/1075.zip",
+    );
+    site.center_hz = Some(900_000_000);
+    let run = writer
+        .start_run(&second_snapshot)
+        .await
+        .expect("run starts");
+    let counts = writer
+        .write_network_sites(&second_snapshot, run, vec![site], false)
+        .await
+        .expect("changed network site is written");
+    writer.finish_run(run, counts).await.expect("run finishes");
+
+    let (status, center_hz): (String, Option<i64>) =
+        sqlx::query_as("SELECT status::text, center_hz FROM network_sites")
+            .fetch_one(&pool)
+            .await
+            .expect("network site is readable");
+    assert_eq!(status, "CONFIRMED_DEAD");
+    assert_eq!(center_hz, Some(900_000_000));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
