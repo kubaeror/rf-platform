@@ -2,8 +2,8 @@
 
 Production runs on a single Coolify instance with manually triggered
 deployments. This guide covers the foundation stack: PostGIS, Redis, SeaweedFS,
-the migration job, and the API. Frontend, workers, and the watchdog are added
-in later steps.
+the migration job, the API, and the scheduled ingestor. Frontend, workers, and
+the watchdog are added in later steps.
 
 ## Resources
 
@@ -14,6 +14,7 @@ in later steps.
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
 | Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role. |
 | API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
+| Ingestor | Git application (scheduled) | `backend/Dockerfile.ingestor` | Scheduled UKE/PLK ingestion; no public port. |
 | Frontend | Git application (later) | TBD | Map UI with attribution. |
 | Workers | Git application (later) | TBD | Ingest and live workers. |
 | Watchdog | Git application (later) | TBD | Health notifications. |
@@ -121,9 +122,11 @@ exposure.
   it.
 - **Backups:** snapshot or copy the data volume (see [Backups](#backups)).
 
-Raw files are immutable source snapshots. Losing them means re-downloading
-from the original publisher, which may no longer be possible, so treat the
-volume as durable data.
+Archived raw files are immutable source snapshots. Losing them means
+re-downloading from the original publisher, which may no longer be possible, so
+treat the volume as durable data. **RODO exception to the raw-archive rule:**
+Amateur source ZIPs contain personal data and are never archived; only
+sanitized parsed records and provenance are stored for Amateur.
 
 ## 4. API
 
@@ -218,6 +221,119 @@ an `sslip.io` hostname pointing at the server IP, for example
 server address). Point the API resource at port `8080` and enable HTTPS.
 Replace the temporary hostname with the real domain when it is available; no
 code changes are needed.
+
+## 5. Scheduled ingestion
+
+The ingestor is a batch job, not a service: it runs, processes every eligible
+snapshot for each source, and exits. Coolify starts it from a scheduled task
+and there is no in-binary scheduler.
+
+- **Type:** Git application pointing at this repository.
+- **Base directory:** `backend`
+- **Dockerfile:** `Dockerfile.ingestor`
+- **Ports/domains:** none. Do not publish a port or attach a domain.
+- **Restart policy:** no restart; the scheduled run exits after ingesting.
+- **Deployment:** manual deployments only.
+
+The image builds `uke-ingestor` in release mode, installs `poppler-utils` for
+the PDF sources, and runs as the unprivileged `rf` user (uid 10001). The
+bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
+
+### Environment variables
+
+| Key | Value |
+| --- | --- |
+| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `S3_ENDPOINT` | `http://<seaweedfs-service>:8333` |
+| `S3_REGION` | `us-east-1` |
+| `S3_ACCESS_KEY` | SeaweedFS access key generated for production |
+| `S3_SECRET_KEY` | SeaweedFS secret generated for production |
+| `S3_BUCKET` | `rf-raw` |
+| `RUST_LOG` | `info` |
+| `INGEST_USER_AGENT` | Contactable value, for example `rf-platform-uke-ingestor/0.1 (+https://<host>)` |
+
+Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
+ingestor only needs DML rights on the data tables plus the ability to write
+`ingest_runs`; it does not create schema objects. The S3 credentials are its
+own and must not be shared with the API resource.
+
+### Scheduled task
+
+Add one scheduled task to the ingestor resource:
+
+```bash
+/app/uke-ingestor run --all
+```
+
+Run it **monthly**, after the publisher updates the datasets. The task
+processes RRL, Radiolink, PWP, Radio, TV, Amateur, GSM, Airport, Registries,
+and PKP in that order. The bundled PKP reference CSV is seeded automatically
+only after PKP completes without an error; a failed PKP run, a dry run, or a
+`--fail-fast` stop before PKP leaves the reference data untouched. Snapshots
+that already succeeded are skipped, so a rerun after a partial failure is
+safe.
+
+Validate changes manually before relying on the schedule:
+
+```bash
+# Parse and validate without writing to PostGIS or S3.
+/app/uke-ingestor run --all --dry-run
+
+# Ingest a single source only; this never seeds the reference CSV.
+/app/uke-ingestor run --source pkp
+```
+
+Before enabling the monthly schedule, run the live `--dry-run` after publisher
+updates and review the Airport, Registry, and PKP summaries for parse issues.
+The dry run fetches and validates current snapshots without writing to PostGIS
+or S3.
+
+For the first deployment (or to repair the reference table), seed the bundled
+PKP reference channels once:
+
+```bash
+/app/uke-ingestor seed-reference --file /app/data/reference/pkp_channels.csv
+```
+
+### Deployment settings
+
+In **Advanced > Deployment > Auto deploy**, select **Manual deployments only**:
+
+- No auto-deploy on push.
+- No Git webhooks.
+- No preview deployments (leave Preview Deployments disabled).
+- Deploy only by pressing **Deploy** in Coolify after reviewing the commit.
+
+A code change does not need to be deployed on the ingestion schedule; deploy
+the new image manually, then let the next scheduled task use it.
+
+### Logs and failure handling
+
+- Watch the ingestor container logs for the per-source summary. A source that
+  fails is printed with `FAILED` and a reason; the remaining sources still run
+  unless `--fail-fast` is set.
+- Inspect `ingest_runs` in PostGIS for status, counts, and error text:
+
+  ```sql
+  SELECT source_type, dataset_id, snapshot_date, status,
+         rows_read, rows_inserted, rows_updated, rows_expired, error
+  FROM ingest_runs
+  ORDER BY started_at DESC
+  LIMIT 20;
+  ```
+
+- A failed run leaves an archived raw snapshot in S3, so the failure can be
+  diagnosed and the run repeated without re-downloading. Amateur snapshots are
+  not archived under the RODO exception. Rerun the scheduled task (or the
+  command manually) after fixing the cause; successful snapshots are skipped.
+- Missing `S3_*` or `DATABASE_URL` settings fail fast at startup with a clear
+  configuration error. Confirm the resource environment before rerunning.
+- If remaining PDF page chrome or other malformed rows produce parse issues,
+  rerun with `--skip-invalid` (for example,
+  `/app/uke-ingestor run --source registry --skip-invalid`). This is the
+  sanctioned remediation for noisy PDFs: ingestion continues past invalid
+  rows, and the issues are recorded in the run report/logs for review instead
+  of failing the entire strict run.
 
 ## Backups
 

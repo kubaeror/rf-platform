@@ -1,0 +1,549 @@
+//! UKE BIP and PLK page discovery.
+//!
+//! UKE publishes the airport and registry PDFs as links on a single BIP page;
+//! PLK publishes the network statement attachments on its regulations page.
+//! Both sources are plain HTML, so discovery parses the page and returns one
+//! [`Snapshot`] per selected document. Parsing the documents themselves is
+//! handled by the source-specific parsers.
+
+use chrono::{NaiveDate, Utc};
+use scraper::{Html, Selector};
+
+use crate::dane::Snapshot;
+use crate::error::{IngestError, Result};
+use crate::http::HttpClient;
+use crate::sources::Source;
+
+/// UKE BIP page listing the airport and registry documents.
+pub const UKE_BIP_PAGE_URL: &str = "https://bip.uke.gov.pl/pozwolenia-radiowe/wykaz-pozwolen-radiowych-tresci/stacje-morskie-lotnicze-radiolokacyjne-i-radionawigacyjne,15.html";
+
+/// PLK page listing the 2026/2027 network statement attachments.
+pub const PLK_PAGE_URL: &str = "https://www.plk-sa.pl/klienci-i-kontrahenci/warunki-udostepniania-infrastruktury-i-regulaminy/regulamin-sieci/regulamin-sieci-2026/2027";
+
+/// Licence declared for UKE BIP documents.
+pub const UKE_BIP_LICENSE: &str = "UKE BIP";
+
+/// Licence declared for PLK documents.
+pub const PLK_LICENSE: &str = "PLK";
+
+/// Directory PLK keeps the 2026/2027 network statement attachments in.
+const PLK_REGULAMIN_DIRECTORY: &str = "/Regulamin_sieci_2026-2027/";
+
+/// UKE datasets in the order discovery returns them.
+///
+/// The airport snapshot comes first because it feeds the `AIRPORT` source; the
+/// four registry documents follow in their archive order.
+const UKE_DATASETS: [(&str, Source); 5] = [
+    ("BIP_AIRPORT", Source::Airport),
+    ("BIP_SHIP", Source::Registry),
+    ("BIP_COAST", Source::Registry),
+    ("BIP_AIRCRAFT", Source::Registry),
+    ("BIP_RLOC", Source::Registry),
+];
+
+/// Client for the UKE BIP page.
+#[derive(Debug, Clone)]
+pub struct UkeBipClient {
+    page_url: String,
+}
+
+impl UkeBipClient {
+    /// Build a client using the public UKE BIP page.
+    pub fn new() -> Self {
+        Self::with_page_url(UKE_BIP_PAGE_URL)
+    }
+
+    /// Build a client against an alternative page (used by tests or proxies).
+    pub fn with_page_url(page_url: impl Into<String>) -> Self {
+        Self {
+            page_url: page_url.into(),
+        }
+    }
+
+    /// Discover the airport and registry snapshots.
+    ///
+    /// The returned vector is in [`UKE_DATASETS`] order and contains at most
+    /// one snapshot per dataset. Documents without a parseable date fall back
+    /// to the current UTC date.
+    pub async fn discover(&self, http: &HttpClient) -> Result<Vec<Snapshot>> {
+        let html = http.get_text(&self.page_url).await?;
+        discover_bip_from_html(&self.page_url, &html, Utc::now().date_naive())
+    }
+}
+
+impl Default for UkeBipClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Client for the PLK network statement page.
+#[derive(Debug, Clone)]
+pub struct PlkClient {
+    page_url: String,
+}
+
+impl PlkClient {
+    /// Build a client using the public PLK regulations page.
+    pub fn new() -> Self {
+        Self::with_page_url(PLK_PAGE_URL)
+    }
+
+    /// Build a client against an alternative page (used by tests or proxies).
+    pub fn with_page_url(page_url: impl Into<String>) -> Self {
+        Self {
+            page_url: page_url.into(),
+        }
+    }
+
+    /// Discover the PKP lines and GSM-R snapshots.
+    ///
+    /// `PKP_LINES` is always returned before `PKP_GSM_R` so the segment rows
+    /// can reference their line. Documents without a page date fall back to
+    /// the current UTC date.
+    pub async fn discover(&self, http: &HttpClient) -> Result<Vec<Snapshot>> {
+        let html = http.get_text(&self.page_url).await?;
+        discover_plk_from_html(&self.page_url, &html, Utc::now().date_naive())
+    }
+}
+
+impl Default for PlkClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Select the UKE BIP snapshots from an already downloaded page.
+///
+/// `today` is the fallback date for documents whose link carries no date. The
+/// real page does not expose its `Last-Modified` header through
+/// [`HttpClient`], so [`UkeBipClient::discover`] passes the current UTC date.
+pub fn discover_bip_from_html(
+    page_url: &str,
+    html: &str,
+    today: NaiveDate,
+) -> Result<Vec<Snapshot>> {
+    let document = Html::parse_document(html);
+    let selector = link_selector()?;
+    let mut snapshots: [Option<Snapshot>; UKE_DATASETS.len()] = std::array::from_fn(|_| None);
+
+    for element in document.select(&selector) {
+        let Some(href) = element.value().attr("href") else {
+            continue;
+        };
+        let href = href.trim();
+        if href.is_empty() {
+            continue;
+        }
+
+        let resource_url = resolve_url(page_url, href);
+        let filename = filename_of(&resource_url);
+        let title = collapse_whitespace(&element.text().collect::<String>());
+        let haystack = normalize(&format!("{title} {filename}"));
+
+        let Some(index) = classify_uke(&haystack) else {
+            continue;
+        };
+        if snapshots[index].is_some() {
+            continue;
+        }
+
+        let snapshot_date = parse_snapshot_date(&haystack).unwrap_or(today);
+        let format = extension_of(&filename).unwrap_or("pdf").to_string();
+        let title = if title.is_empty() {
+            filename.clone()
+        } else {
+            title
+        };
+
+        snapshots[index] = Some(Snapshot {
+            source: UKE_DATASETS[index].1,
+            dataset_id: UKE_DATASETS[index].0.to_string(),
+            snapshot_date,
+            resource_url,
+            filename,
+            format,
+            title,
+            license: UKE_BIP_LICENSE.to_string(),
+        });
+    }
+
+    Ok(snapshots.into_iter().flatten().collect())
+}
+
+/// Select the PLK snapshots from an already downloaded page.
+///
+/// `today` is the fallback date when the page carries no print date and no
+/// "Stan na dzień" date.
+pub fn discover_plk_from_html(
+    page_url: &str,
+    html: &str,
+    today: NaiveDate,
+) -> Result<Vec<Snapshot>> {
+    let document = Html::parse_document(html);
+    let selector = link_selector()?;
+    let snapshot_date = parse_plk_page_date(html).unwrap_or(today);
+    let mut lines: Option<(u32, Snapshot)> = None;
+    let mut gsm_r: Option<(u32, Snapshot)> = None;
+
+    for element in document.select(&selector) {
+        let Some(href) = element.value().attr("href") else {
+            continue;
+        };
+        let href = href.trim();
+        if href.is_empty() {
+            continue;
+        }
+
+        let resource_url = resolve_url(page_url, href);
+        if !path_of(&resource_url).contains(PLK_REGULAMIN_DIRECTORY) {
+            continue;
+        }
+
+        let filename = filename_of(&resource_url);
+        let dataset_id = if filename.contains("ZAL_1_") {
+            "PKP_LINES"
+        } else if filename.contains("ZAL_2.3_") {
+            "PKP_GSM_R"
+        } else {
+            continue;
+        };
+
+        let title = collapse_whitespace(&element.text().collect::<String>());
+        let title = if title.is_empty() {
+            filename.clone()
+        } else {
+            title
+        };
+        let format = extension_of(&filename).unwrap_or("xlsx").to_string();
+        let snapshot = Snapshot {
+            source: Source::Pkp,
+            dataset_id: dataset_id.to_string(),
+            snapshot_date,
+            resource_url,
+            filename,
+            format,
+            title,
+            license: PLK_LICENSE.to_string(),
+        };
+
+        // The highest `v.N` wins; `>=` keeps the last link on a version tie.
+        let version = version_of(&snapshot.resource_url);
+        let slot = if dataset_id == "PKP_LINES" {
+            &mut lines
+        } else {
+            &mut gsm_r
+        };
+        if slot.as_ref().is_none_or(|(best, _)| version >= *best) {
+            *slot = Some((version, snapshot));
+        }
+    }
+
+    Ok([lines, gsm_r]
+        .into_iter()
+        .flatten()
+        .map(|(_, snapshot)| snapshot)
+        .collect())
+}
+
+fn link_selector() -> Result<Selector> {
+    Selector::parse("a[href]")
+        .map_err(|error| IngestError::Parse(format!("invalid link selector: {error:?}")))
+}
+
+/// Map a normalized link text/filename to its [`UKE_DATASETS`] index.
+fn classify_uke(haystack: &str) -> Option<usize> {
+    if haystack.contains("stacje lotniskowe") {
+        Some(0)
+    } else if haystack.contains("statkowe") {
+        Some(1)
+    } else if haystack.contains("nadbrzezne") {
+        Some(2)
+    } else if haystack.contains("stacje pokladowe") {
+        Some(3)
+    } else if haystack.contains("rlok") {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+/// Parse a UKE document date from `stan na DD.MM.YYYY`, `MM YYYY`, or
+/// `MM.YYYY`.
+fn parse_snapshot_date(haystack: &str) -> Option<NaiveDate> {
+    if let Some(position) = haystack.find("stan na") {
+        let rest = &haystack[position + "stan na".len()..];
+        if let Some(date) = find_date(rest) {
+            return Some(date);
+        }
+    }
+    find_date(haystack)
+}
+
+/// Parse the PLK page date: `Data wydruku`/`Print Date`, then `Stan na dzień`.
+fn parse_plk_page_date(html: &str) -> Option<NaiveDate> {
+    let text = normalize(html);
+    for marker in ["data wydruku", "print date", "stan na dzien"] {
+        if let Some(position) = text.find(marker)
+            && let Some(date) = find_date(&text[position + marker.len()..])
+        {
+            return Some(date);
+        }
+    }
+    None
+}
+
+/// Find the first date-like token in `text`.
+fn find_date(text: &str) -> Option<NaiveDate> {
+    let tokens: Vec<&str> = text
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.'))
+        .filter(|token| !token.is_empty())
+        .collect();
+
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some(date) = parse_dotted_date(token) {
+            return Some(date);
+        }
+
+        if is_four_digit_year(token)
+            && let Some(previous) = index.checked_sub(1).and_then(|index| tokens.get(index))
+            && let Some(date) = parse_month_year(previous, token)
+        {
+            return Some(date);
+        }
+    }
+
+    None
+}
+
+/// Parse `DD.MM.YYYY` or `MM.YYYY`.
+fn parse_dotted_date(token: &str) -> Option<NaiveDate> {
+    if !token.contains('.') {
+        return None;
+    }
+
+    let parts: Vec<&str> = token.split('.').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [day, month, year] => {
+            NaiveDate::from_ymd_opt(parse_year(year)?, parse_number(month)?, parse_number(day)?)
+        }
+        [month, year] => parse_month_year(month, year),
+        _ => None,
+    }
+}
+
+/// Parse a separate `MM YYYY` token pair into the first day of the month.
+fn parse_month_year(month: &str, year: &str) -> Option<NaiveDate> {
+    let month = parse_number(month)?;
+    let year = parse_year(year)?;
+    if (1..=12).contains(&month) {
+        NaiveDate::from_ymd_opt(year, month, 1)
+    } else {
+        None
+    }
+}
+
+fn parse_year(raw: &str) -> Option<i32> {
+    if !is_four_digit_year(raw) {
+        return None;
+    }
+    raw.parse().ok().filter(|year| (1900..=9999).contains(year))
+}
+
+fn is_four_digit_year(raw: &str) -> bool {
+    raw.len() == 4 && raw.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn parse_number(raw: &str) -> Option<u32> {
+    raw.parse().ok()
+}
+
+/// Highest `v.N` version found in `text`, or zero when there is none.
+fn version_of(text: &str) -> u32 {
+    let bytes = text.as_bytes();
+    let mut best = 0;
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'v' || bytes[index] == b'V' {
+            let start = index + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > start {
+                if let Ok(version) = text[start..end].parse::<u32>() {
+                    best = best.max(version);
+                }
+                index = end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+
+    best
+}
+
+/// Lowercase `text`, fold Polish diacritics to ASCII, and turn underscores
+/// into spaces so filenames and link texts classify the same way.
+fn normalize(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            'ą' | 'Ą' => 'a',
+            'ć' | 'Ć' => 'c',
+            'ę' | 'Ę' => 'e',
+            'ł' | 'Ł' => 'l',
+            'ń' | 'Ń' => 'n',
+            'ó' | 'Ó' => 'o',
+            'ś' | 'Ś' => 's',
+            'ź' | 'Ź' => 'z',
+            'ż' | 'Ż' => 'z',
+            '_' => ' ',
+            other => other,
+        })
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Resolve `href` against `base`, which may be a full page URL.
+fn resolve_url(base: &str, href: &str) -> String {
+    let href = href.trim();
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return href.to_string();
+    }
+    if let Some(rest) = href.strip_prefix("//") {
+        return format!("https://{rest}");
+    }
+
+    let Some((scheme, rest)) = base.split_once("://") else {
+        return href.to_string();
+    };
+    let (authority, base_path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+
+    let (reference, suffix) = split_suffix(href);
+    let path = if reference.starts_with('/') {
+        reference.to_string()
+    } else {
+        let directory = base_path
+            .rsplit_once('/')
+            .map(|(directory, _)| format!("{directory}/"))
+            .unwrap_or_else(|| "/".to_string());
+        format!("{directory}{reference}")
+    };
+
+    format!("{scheme}://{authority}{}{suffix}", normalize_path(&path))
+}
+
+fn split_suffix(href: &str) -> (&str, &str) {
+    match href.find(['?', '#']) {
+        Some(index) => (&href[..index], &href[index..]),
+        None => (href, ""),
+    }
+}
+
+fn normalize_path(path: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            other => segments.push(other),
+        }
+    }
+
+    let mut normalized = String::from("/");
+    normalized.push_str(&segments.join("/"));
+    if path.ends_with('/') && !segments.is_empty() {
+        normalized.push('/');
+    }
+    normalized
+}
+
+/// Path component of `url`, without query string or fragment.
+fn path_of(url: &str) -> &str {
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let path = match rest.find('/') {
+        Some(index) => &rest[index..],
+        None => "/",
+    };
+    path.split(['?', '#']).next().unwrap_or(path)
+}
+
+fn filename_of(url: &str) -> String {
+    let path = path_of(url);
+    path.rsplit('/').next().unwrap_or(path).to_string()
+}
+
+fn extension_of(filename: &str) -> Option<&str> {
+    let (_, extension) = filename.rsplit_once('.')?;
+    (!extension.is_empty()).then_some(extension)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).expect("valid test date")
+    }
+
+    #[test]
+    fn parses_supported_date_shapes() {
+        assert_eq!(
+            parse_snapshot_date("stacje lotniskowe stan na 24.08.2026 r."),
+            Some(date(2026, 8, 24))
+        );
+        assert_eq!(
+            parse_snapshot_date("statkowe 10 2026 pdf"),
+            Some(date(2026, 10, 1))
+        );
+        assert_eq!(
+            parse_snapshot_date("wykaz pozwolen rlok 09.2026 pdf"),
+            Some(date(2026, 9, 1))
+        );
+        assert_eq!(parse_snapshot_date("wykaz pozwolen rlok pdf"), None);
+    }
+
+    #[test]
+    fn resolves_relative_and_absolute_urls() {
+        let base = "https://bip.uke.gov.pl/pozwolenia-radiowe/tresc,15.html";
+
+        assert_eq!(
+            resolve_url(base, "/pliki/statkowe_10_2026.pdf"),
+            "https://bip.uke.gov.pl/pliki/statkowe_10_2026.pdf"
+        );
+        assert_eq!(
+            resolve_url(base, "pliki/statkowe_10_2026.pdf"),
+            "https://bip.uke.gov.pl/pozwolenia-radiowe/pliki/statkowe_10_2026.pdf"
+        );
+        assert_eq!(
+            resolve_url(base, "../pliki/statkowe_10_2026.pdf"),
+            "https://bip.uke.gov.pl/pliki/statkowe_10_2026.pdf"
+        );
+        assert_eq!(
+            resolve_url(base, "//bip.uke.gov.pl/pliki/x.pdf"),
+            "https://bip.uke.gov.pl/pliki/x.pdf"
+        );
+        assert_eq!(
+            resolve_url(base, "https://example.com/x.pdf"),
+            "https://example.com/x.pdf"
+        );
+    }
+
+    #[test]
+    fn reads_highest_version_from_a_path() {
+        assert_eq!(version_of("ZAL_1_Reg_26-27_v22_publ.xlsx"), 22);
+        assert_eq!(version_of("ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx"), 7);
+        assert_eq!(version_of("Regulamin_sieci_2026-2027.pdf"), 0);
+    }
+}

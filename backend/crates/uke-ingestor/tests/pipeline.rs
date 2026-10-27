@@ -1,0 +1,444 @@
+//! Tests for the shared pipeline seam (`run_parsed`) and source error reporting.
+
+use std::fs;
+
+use chrono::NaiveDate;
+use core_models::enums::{DataQuality, SourceType, StationKind};
+use core_models::models::StationDraft;
+use sqlx::PgPool;
+use tempfile::tempdir;
+use uke_ingestor::config::Config;
+use uke_ingestor::dane::Snapshot;
+use uke_ingestor::db::DbWriter;
+use uke_ingestor::drafts::{ParseResult, ParsedData, ParsedStation};
+use uke_ingestor::error::IngestError;
+use uke_ingestor::pipeline::{
+    BUNDLED_REFERENCE_CSV, IngestContext, RunOptions, load_fixture_snapshots, run_all, run_parsed,
+    run_source,
+};
+use uke_ingestor::sources::Source;
+
+const FIXTURE_MANIFEST: &str = r#"{
+  "snapshots": [
+    {
+      "source": "RRL",
+      "dataset_id": "1070",
+      "snapshot_date": "2026-09-30",
+      "resource_url": "fixture://rrl",
+      "filename": "rrl.zip",
+      "format": "zip",
+      "title": "RRL fixture",
+      "license": "CC BY 4.0"
+    }
+  ]
+}"#;
+
+fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).expect("valid test date")
+}
+
+fn snapshot() -> Snapshot {
+    Snapshot {
+        source: Source::Rrl,
+        dataset_id: "1070".to_string(),
+        snapshot_date: date(2026, 10, 1),
+        resource_url: "https://example.test/rrl.zip".to_string(),
+        filename: "rrl.zip".to_string(),
+        format: "zip".to_string(),
+        title: "RRL".to_string(),
+        license: "CC BY 4.0".to_string(),
+    }
+}
+
+fn context(options: RunOptions) -> IngestContext {
+    let config = Config::from_lookup(|_| None).expect("config defaults");
+    IngestContext::new(config, options, None, None).expect("context")
+}
+
+fn station(name: &str) -> ParsedStation {
+    let mut station = StationDraft::new(SourceType::Rrl, StationKind::Fb);
+    station.permit_number = Some(format!("RRL/{name}"));
+    station.station_name = Some(name.to_string());
+    station.data_quality = DataQuality::High;
+
+    ParsedStation {
+        station,
+        sources: Vec::new(),
+    }
+}
+
+fn stations() -> ParseResult {
+    ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha"), station("Beta")]),
+        rows_read: 2,
+        issues: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn dry_run_reports_counts_without_writing() {
+    let ctx = context(RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    });
+
+    let counts = run_parsed(&ctx, &snapshot(), stations()).await.unwrap();
+
+    assert_eq!(counts.rows_read, 2);
+    assert_eq!(counts.inserted, 0);
+    assert_eq!(counts.updated, 0);
+    assert_eq!(counts.expired, 0);
+}
+
+#[tokio::test]
+async fn limit_reads_one_row_and_disables_expiration() {
+    let ctx = context(RunOptions {
+        dry_run: true,
+        limit: Some(1),
+        ..RunOptions::default()
+    });
+
+    let counts = run_parsed(&ctx, &snapshot(), stations()).await.unwrap();
+
+    assert_eq!(counts.rows_read, 1);
+    assert!(!ctx.options.should_expire());
+
+    let unlimited = RunOptions {
+        dry_run: false,
+        ..RunOptions::default()
+    };
+    assert!(unlimited.should_expire());
+    let limited = RunOptions {
+        dry_run: false,
+        limit: Some(1),
+        ..RunOptions::default()
+    };
+    assert!(!limited.should_expire());
+}
+
+#[tokio::test]
+async fn validation_error_fails_unless_skip_invalid() {
+    let mut invalid = station("Invalid");
+    invalid.station.valid_from = Some(date(2027, 1, 1));
+    invalid.station.valid_to = Some(date(2026, 1, 1));
+    let parsed = ParseResult {
+        data: ParsedData::Stations(vec![invalid]),
+        rows_read: 1,
+        issues: Vec::new(),
+    };
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    });
+    let error = run_parsed(&ctx, &snapshot(), parsed.clone())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, IngestError::Validation(_)));
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        skip_invalid: true,
+        ..RunOptions::default()
+    });
+    let counts = run_parsed(&ctx, &snapshot(), parsed).await.unwrap();
+    assert_eq!(counts.rows_read, 1);
+    assert_eq!(counts.inserted, 0);
+}
+
+#[tokio::test]
+async fn run_all_continues_after_a_source_error() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+    fs::write(directory.path().join("rrl.zip"), b"not a zip").unwrap();
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
+        ..RunOptions::default()
+    });
+
+    let reports = run_all(&ctx).await;
+
+    assert_eq!(reports.len(), Source::all().len());
+    let rrl = reports
+        .iter()
+        .find(|report| report.source == Source::Rrl)
+        .expect("RRL report");
+    assert!(rrl.error.is_some());
+    assert!(
+        reports
+            .iter()
+            .filter(|report| report.source != Source::Rrl)
+            .all(|report| report.error.is_none()),
+        "a failing source must not stop the others: {reports:?}"
+    );
+}
+
+#[tokio::test]
+async fn fail_fast_stops_after_the_first_source_error() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+    fs::write(directory.path().join("rrl.zip"), b"not a zip").unwrap();
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fail_fast: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
+        ..RunOptions::default()
+    });
+
+    let reports = run_all(&ctx).await;
+
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].source, Source::Rrl);
+    assert!(reports[0].error.is_some());
+}
+
+#[test]
+fn source_order_and_formats() {
+    let expected = [
+        Source::Rrl,
+        Source::Radiolink,
+        Source::Pwp,
+        Source::BroadcastRadio,
+        Source::BroadcastTv,
+        Source::Amateur,
+        Source::Gsm,
+        Source::Airport,
+        Source::Registry,
+        Source::Pkp,
+    ];
+    assert_eq!(Source::all(), expected);
+    assert_eq!(Source::all().last(), Some(&Source::Pkp));
+
+    for source in [
+        Source::Rrl,
+        Source::Radiolink,
+        Source::Pwp,
+        Source::BroadcastRadio,
+        Source::BroadcastTv,
+        Source::Amateur,
+        Source::Gsm,
+    ] {
+        assert_eq!(source.format(), "zip", "{}", source.as_str());
+    }
+    assert_eq!(Source::Airport.format(), "pdf");
+    assert_eq!(Source::Registry.format(), "pdf");
+    assert_eq!(Source::Pkp.format(), "xlsx");
+}
+
+#[test]
+fn bundled_reference_csv_parses_to_the_seed_rows() {
+    let rows = uke_ingestor::sources::pkp::parse_reference_csv_bytes(BUNDLED_REFERENCE_CSV)
+        .expect("parse the embedded reference CSV");
+
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.channel_group == "PKP"));
+}
+
+#[test]
+fn loads_fixture_manifest_without_discovery() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+
+    let snapshots = load_fixture_snapshots(directory.path()).unwrap();
+
+    assert_eq!(snapshots.len(), 1);
+    let snapshot = &snapshots[0];
+    assert_eq!(snapshot.source, Source::Rrl);
+    assert_eq!(snapshot.dataset_id, "1070");
+    assert_eq!(snapshot.snapshot_date, date(2026, 9, 30));
+    assert_eq!(snapshot.resource_url, "fixture://rrl");
+    assert_eq!(snapshot.filename, "rrl.zip");
+    assert_eq!(snapshot.format, "zip");
+    assert_eq!(snapshot.title, "RRL fixture");
+    assert_eq!(snapshot.license, "CC BY 4.0");
+}
+
+#[test]
+fn rejects_unknown_fixture_source() {
+    let directory = tempdir().unwrap();
+    fs::write(
+        directory.path().join("manifest.json"),
+        FIXTURE_MANIFEST.replace("\"RRL\"", "\"UNKNOWN\""),
+    )
+    .unwrap();
+
+    let error = load_fixture_snapshots(directory.path()).unwrap_err();
+
+    assert!(matches!(error, IngestError::Config(message) if message.contains("UNKNOWN")));
+}
+
+#[tokio::test]
+async fn fixture_mode_skips_discovery() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+    fs::write(directory.path().join("rrl.zip"), b"fixture bytes").unwrap();
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
+        ..RunOptions::default()
+    });
+
+    let error = run_source(&ctx, Source::Rrl).await.unwrap_err();
+    let message = error.to_string();
+
+    // The fixture manifest replaces discovery, and the wired RRL parser now
+    // rejects the non-XLSX payload instead of reporting a stub.
+    assert!(matches!(error, IngestError::Parse(_)), "{message}");
+    assert!(message.contains("rrl.zip"), "{message}");
+    assert!(!message.contains("discovery"), "{message}");
+    assert!(!message.contains("parser not implemented yet"), "{message}");
+}
+
+#[tokio::test]
+async fn dry_run_does_not_seed_reference_channels() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("manifest.json"), FIXTURE_MANIFEST).unwrap();
+    fs::write(directory.path().join("rrl.zip"), b"not a zip").unwrap();
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
+        ..RunOptions::default()
+    });
+
+    let reports = run_all(&ctx).await;
+    let pkp = reports
+        .iter()
+        .find(|report| report.source == Source::Pkp)
+        .expect("PKP report");
+
+    // Seeding requires a database writer; a dry run must not attempt it.
+    assert!(pkp.error.is_none(), "{pkp:?}");
+    assert_eq!(pkp.rows_read, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn run_all_seeds_the_bundled_reference_channels(pool: PgPool) {
+    let directory = tempdir().unwrap();
+    fs::write(
+        directory.path().join("manifest.json"),
+        r#"{"snapshots": []}"#,
+    )
+    .unwrap();
+
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            fixture_dir: Some(directory.path().to_path_buf()),
+            ..RunOptions::default()
+        },
+    );
+
+    // The empty manifest exercises the embedded-CSV seed path that `run --all`
+    // uses in the runtime image, where no source tree is present.
+    let reports = run_all(&ctx).await;
+
+    assert_eq!(reports.len(), Source::all().len());
+    let pkp = reports
+        .iter()
+        .find(|report| report.source == Source::Pkp)
+        .expect("PKP report");
+    assert!(pkp.error.is_none(), "{pkp:?}");
+    assert_eq!(pkp.rows_read, 2);
+    assert_eq!(pkp.inserted, 2);
+
+    let channels: i64 = sqlx::query_scalar("SELECT count(*) FROM reference_channels")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(channels, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn run_parsed_writes_through_the_shared_seam(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            ..RunOptions::default()
+        },
+    );
+
+    let counts = run_parsed(&ctx, &snapshot(), stations()).await.unwrap();
+
+    assert_eq!(counts.rows_read, 2);
+    assert_eq!(counts.inserted, 2);
+
+    let station_count: i64 = sqlx::query_scalar("SELECT count(*) FROM stations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(station_count, 2);
+
+    let succeeded_runs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest_runs WHERE status = 'SUCCEEDED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(succeeded_runs, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn empty_and_invalid_parses_do_not_expire_stations(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            ..RunOptions::default()
+        },
+    );
+
+    let first = snapshot();
+    let counts = run_parsed(&ctx, &first, stations()).await.unwrap();
+    assert_eq!(counts.inserted, 2);
+
+    let mut later = snapshot();
+    later.snapshot_date = date(2026, 11, 1);
+    later.resource_url = "https://example.test/rrl-later.zip".to_string();
+
+    let empty = ParseResult {
+        data: ParsedData::Stations(Vec::new()),
+        rows_read: 0,
+        issues: Vec::new(),
+    };
+    let counts = run_parsed(&ctx, &later, empty).await.unwrap();
+    assert_eq!(counts.expired, 0);
+
+    let mut invalid = station("Invalid");
+    invalid.station.valid_from = Some(date(2027, 1, 1));
+    invalid.station.valid_to = Some(date(2026, 1, 1));
+    let skipped = ParseResult {
+        data: ParsedData::Stations(vec![invalid]),
+        rows_read: 1,
+        issues: Vec::new(),
+    };
+    let skip_ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            skip_invalid: true,
+            ..RunOptions::default()
+        },
+    );
+    let counts = run_parsed(&skip_ctx, &later, skipped).await.unwrap();
+    assert_eq!(counts.expired, 0);
+
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM stations WHERE status = 'ACTIVE'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(active, 2);
+}
+
+fn db_context(pool: &PgPool, options: RunOptions) -> IngestContext {
+    let config = Config::from_lookup(|_| None).expect("config defaults");
+    IngestContext::new(config, options, Some(DbWriter::new(pool.clone())), None).expect("context")
+}

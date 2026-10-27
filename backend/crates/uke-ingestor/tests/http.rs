@@ -1,0 +1,127 @@
+//! HTTP retry tests against a local TCP server.
+//!
+//! The server writes a truncated body and closes the connection, which makes
+//! `reqwest` fail while reading the response body rather than while sending
+//! the request.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use bytes::Bytes;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use uke_ingestor::{Config, HttpClient, IngestError};
+
+fn config(max_retries: u32) -> Config {
+    Config::from_lookup(|key| match key {
+        "INGEST_MAX_RETRIES" => Some(max_retries.to_string()),
+        "INGEST_HTTP_TIMEOUT_SECS" => Some("5".to_string()),
+        _ => None,
+    })
+    .expect("test configuration")
+}
+
+struct MockResponse {
+    status: &'static str,
+    declared_len: usize,
+    body: &'static [u8],
+}
+
+async fn start_server(responses: Vec<MockResponse>) -> (String, Arc<AtomicUsize>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test listener");
+    let address = listener.local_addr().expect("listener address");
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+
+    let handle = tokio::spawn(async move {
+        let mut index = 0;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+
+            // Read the request headers before replying so closing the socket
+            // does not reset the connection before the response is consumed.
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                match socket.read(&mut buffer).await {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        request.extend_from_slice(&buffer[..read]);
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            let response = responses
+                .get(index)
+                .or_else(|| responses.last())
+                .expect("at least one mock response");
+            index += 1;
+
+            let head = format!(
+                "HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+                response.status, response.declared_len
+            );
+            if socket.write_all(head.as_bytes()).await.is_err() {
+                continue;
+            }
+            let _ = socket.write_all(response.body).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    (format!("http://{address}/data"), connections, handle)
+}
+
+#[tokio::test]
+async fn retries_when_body_read_fails() {
+    let (url, connections, server) = start_server(vec![
+        MockResponse {
+            status: "200 OK",
+            declared_len: 128,
+            body: b"truncated",
+        },
+        MockResponse {
+            status: "200 OK",
+            declared_len: 13,
+            body: b"complete body",
+        },
+    ])
+    .await;
+
+    let client = HttpClient::new(&config(1)).expect("client");
+    let bytes = client.get_bytes(&url).await.expect("retry should succeed");
+
+    assert_eq!(bytes, Bytes::from_static(b"complete body"));
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn returns_error_after_body_read_retries_are_exhausted() {
+    let (url, connections, server) = start_server(vec![MockResponse {
+        status: "200 OK",
+        declared_len: 128,
+        body: b"truncated",
+    }])
+    .await;
+
+    let client = HttpClient::new(&config(1)).expect("client");
+    let error = client
+        .get_bytes(&url)
+        .await
+        .expect_err("every attempt truncates the body");
+
+    assert!(matches!(error, IngestError::Http(message) if message.contains("failed to read body")));
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    server.abort();
+}

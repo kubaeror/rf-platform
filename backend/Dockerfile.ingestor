@@ -1,0 +1,18 @@
+FROM rust:1.99.1-trixie@sha256:931c2c0531a8b143e044f0f3914dfe802f15bb3d1955f0b657e9359327ac2ffc AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends cmake clang \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY data ./data
+RUN cargo build --release -p uke-ingestor --locked
+
+FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates poppler-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home rf
+WORKDIR /app
+COPY --from=builder /app/target/release/uke-ingestor /app/uke-ingestor
+COPY data/reference /app/data/reference
+USER rf
+ENTRYPOINT ["/app/uke-ingestor"]

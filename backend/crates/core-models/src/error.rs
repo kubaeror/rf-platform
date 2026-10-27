@@ -23,6 +23,8 @@ pub enum ParseError {
     InvalidEmissionCode(String),
     #[error("invalid PUWG-92 point: {0}")]
     InvalidPuwg92(String),
+    #[error("invalid number list: {0}")]
+    InvalidNumberList(String),
     #[error("projection error: {0}")]
     Projection(String),
 }

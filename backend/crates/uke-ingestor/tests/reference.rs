@@ -1,0 +1,129 @@
+//! Curated PKP reference-channel tests.
+//!
+//! The seed file lives in `backend/data/reference/pkp_channels.csv`; these
+//! tests parse it and verify the database upsert is idempotent.
+
+use std::path::Path;
+
+use sqlx::PgPool;
+use uke_ingestor::db::DbWriter;
+use uke_ingestor::sources::pkp;
+
+fn reference_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/reference/pkp_channels.csv")
+}
+
+#[test]
+fn parses_pkp_reference_channels() {
+    let rows = pkp::parse_reference_csv(&reference_path()).expect("parse reference CSV");
+
+    assert_eq!(rows.len(), 2);
+
+    let primary = &rows[0];
+    assert_eq!(primary.channel_group, "PKP");
+    assert_eq!(primary.channel_name, "R8");
+    assert_eq!(primary.freq_hz, 150_500_000);
+    assert_eq!(primary.bandwidth_hz, Some(12_500));
+    assert_eq!(primary.mode.as_deref(), Some("FM"));
+    assert_eq!(
+        primary.description.as_deref(),
+        Some("PKP R8 primary channel")
+    );
+    assert_eq!(primary.line_ids, vec!["1".to_string(), "2".to_string()]);
+    assert_eq!(primary.source.as_deref(), Some("PLK"));
+    assert_eq!(primary.source_url, None);
+    assert_eq!(primary.license.as_deref(), Some("CC BY 4.0"));
+    assert_eq!(primary.confidence, "MEDIUM");
+    assert_eq!(primary.valid_from, None);
+    assert_eq!(primary.valid_to, None);
+
+    let variant = &rows[1];
+    assert_eq!(variant.channel_group, "PKP");
+    assert_eq!(variant.channel_name, "R8");
+    assert_eq!(variant.freq_hz, 150_125_000);
+    assert_eq!(variant.bandwidth_hz, Some(12_500));
+    assert_eq!(
+        variant.description.as_deref(),
+        Some("PKP R8 low-confidence variant")
+    );
+    assert_eq!(variant.line_ids, vec!["1".to_string(), "2".to_string()]);
+    assert_eq!(variant.confidence, "LOW");
+}
+
+#[test]
+fn parses_quoted_line_ids_and_blank_optionals() {
+    let csv = concat!(
+        "channel_group,channel_name,freq_hz,bandwidth_hz,mode,description,line_ids,",
+        "source,source_url,license,confidence\n",
+        "PKP,R8,150500000,,FM,,\"1, 2\",,,,HIGH\n",
+    );
+
+    let rows = pkp::parse_reference_csv_bytes(csv.as_bytes()).expect("parse reference bytes");
+
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.freq_hz, 150_500_000);
+    assert_eq!(row.bandwidth_hz, None);
+    assert_eq!(row.description, None);
+    assert_eq!(row.line_ids, vec!["1".to_string(), "2".to_string()]);
+    assert_eq!(row.source, None);
+    assert_eq!(row.source_url, None);
+    assert_eq!(row.license, None);
+    assert_eq!(row.confidence, "HIGH");
+}
+
+#[test]
+fn rejects_unknown_confidence() {
+    let csv = concat!(
+        "channel_group,channel_name,freq_hz,confidence\n",
+        "PKP,R8,150500000,CERTAIN\n",
+    );
+
+    let error =
+        pkp::parse_reference_csv_bytes(csv.as_bytes()).expect_err("invalid confidence is rejected");
+
+    assert!(
+        matches!(error, uke_ingestor::IngestError::Parse(ref message) if message.contains("confidence")),
+        "unexpected error: {error}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn seed_reference_channels_is_idempotent(pool: PgPool) {
+    let writer = DbWriter::new(pool.clone());
+    let path = reference_path();
+
+    let first = pkp::seed_reference(&writer, &path)
+        .await
+        .expect("seed reference channels");
+    assert_eq!(first.rows_read, 2);
+    assert_eq!(first.inserted, 2);
+
+    let second = pkp::seed_reference(&writer, &path)
+        .await
+        .expect("seed reference channels again");
+    assert_eq!(second.inserted, 0);
+    assert_eq!(second.updated, 2);
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM reference_channels")
+        .fetch_one(&pool)
+        .await
+        .expect("reference channels are readable");
+    assert_eq!(count, 2);
+
+    let rows: Vec<(i64, String, Vec<String>)> = sqlx::query_as(
+        "SELECT freq_hz, confidence, line_ids FROM reference_channels ORDER BY freq_hz",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("reference channel rows are readable");
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, 150_125_000);
+    assert_eq!(rows[0].1, "LOW");
+    assert_eq!(rows[0].2, vec!["1".to_string(), "2".to_string()]);
+    assert_eq!(rows[1].0, 150_500_000);
+    assert_eq!(rows[1].1, "MEDIUM");
+    assert_eq!(rows[1].2, vec!["1".to_string(), "2".to_string()]);
+}

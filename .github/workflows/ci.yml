@@ -76,10 +76,10 @@ jobs:
         with:
           workspaces: backend
 
-      - name: Install PostgreSQL client
+      - name: Install PostgreSQL client and poppler
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-client
+          sudo apt-get install -y postgresql-client poppler-utils
 
       - name: Install sqlx-cli 0.9.0
         run: cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls
@@ -92,3 +92,8 @@ jobs:
 
       - name: Check constraints
         run: psql "$DATABASE_URL" -f scripts/check-constraints.sql
+
+      - name: Ingestor DB tests
+        run: (cd backend && cargo test -p uke-ingestor -- --ignored)
+        env:
+          DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform

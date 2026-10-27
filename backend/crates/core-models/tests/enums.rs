@@ -1,6 +1,6 @@
 use core_models::enums::{
     ChannelRole, DataQuality, LocationPrecision, Modulation, ModulationSource, NetworkType,
-    Polarization, SourceType, StationKind, StationStatus,
+    Polarization, RegistryType, SourceType, StationKind, StationStatus,
 };
 
 #[test]
@@ -19,6 +19,30 @@ fn enum_strings_match_database_values() {
     assert_eq!(Polarization::RightCircular.as_str(), "R");
     assert_eq!(StationStatus::ConfirmedDead.as_str(), "CONFIRMED_DEAD");
     assert_eq!(NetworkType::Nr.as_str(), "NR");
+    assert_eq!(NetworkType::GsmR.as_str(), "GSM-R");
+}
+
+#[test]
+fn registry_type_matches_database_values_and_round_trips() {
+    let values: Vec<&str> = RegistryType::ALL.iter().map(|v| v.as_str()).collect();
+    assert_eq!(
+        values,
+        vec![
+            "MARITIME_SHIP",
+            "MARITIME_COAST",
+            "AVIATION_AIRCRAFT",
+            "RADIOLOCATION",
+            "RADIONAVIGATION",
+        ]
+    );
+
+    for value in RegistryType::ALL {
+        let json = serde_json::to_string(value).unwrap();
+        assert_eq!(json, format!("\"{}\"", value.as_str()));
+        let back: RegistryType = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, *value);
+        assert_eq!(value.as_str().parse::<RegistryType>().unwrap(), *value);
+    }
 }
 
 #[test]
