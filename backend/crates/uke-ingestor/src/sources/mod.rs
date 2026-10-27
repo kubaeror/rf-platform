@@ -6,6 +6,7 @@ pub mod broadcast;
 pub mod gsm;
 pub mod pwp;
 pub mod radiolink;
+pub mod registry;
 pub mod rrl;
 pub mod tv;
 
