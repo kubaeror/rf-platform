@@ -1,7 +1,7 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
-use api_server::{AppState, app};
+use api_server::{ApiConfig, AppState, app};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -12,19 +12,19 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
 
-    let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL must be set")?;
-    let redis_url = std::env::var("REDIS_URL").context("REDIS_URL must be set")?;
-    let bind = std::env::var("API_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    let config = Arc::new(ApiConfig::from_env()?);
+    let bind = config.bind;
 
     let state = AppState {
         db: sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(5))
-            .connect_lazy(&database_url)?,
-        redis: deadpool_redis::Config::from_url(&redis_url)
+            .connect_lazy(&config.database_url)?,
+        redis: deadpool_redis::Config::from_url(&config.redis_url)
             .create_pool(Some(deadpool_redis::Runtime::Tokio1))?,
+        config,
     };
 
-    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("api-server listening on {bind}");
 
     axum::serve(listener, app(state))

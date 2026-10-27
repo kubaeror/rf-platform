@@ -1,3 +1,8 @@
+pub mod auth;
+pub mod config;
+pub mod error;
+
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -9,34 +14,42 @@ use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
+pub use auth::{
+    CSRF_COOKIE, SESSION_COOKIE, clear_cookie, cookie_value, csrf_cookie, hash_password,
+    hash_token, new_csrf_token, new_token, session_cookie, validate_csrf, verify_password,
+};
+pub use config::ApiConfig;
+pub use error::ApiError;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
     pub redis: deadpool_redis::Pool,
+    pub config: Arc<ApiConfig>,
 }
 
 impl AppState {
     pub fn for_test() -> Self {
-        Self {
-            db: sqlx::postgres::PgPoolOptions::new()
-                .acquire_timeout(Duration::from_millis(200))
-                .connect_lazy("postgres://rf:rf_dev_password@127.0.0.1:5432/rf_platform")
-                .expect("lazy postgres pool"),
-            redis: deadpool_redis::Config::from_url("redis://127.0.0.1:6379")
-                .create_pool(Some(deadpool_redis::Runtime::Tokio1))
-                .expect("redis pool"),
-        }
+        Self::from_config(Arc::new(ApiConfig::for_test()))
     }
 
     pub fn for_test_unreachable() -> Self {
+        let mut config = ApiConfig::for_test();
+        config.database_url = "postgres://rf:rf_dev_password@127.0.0.1:1/rf_platform".to_string();
+        config.redis_url = "redis://127.0.0.1:1".to_string();
+        Self::from_config(Arc::new(config))
+    }
+
+    fn from_config(config: Arc<ApiConfig>) -> Self {
         Self {
             db: sqlx::postgres::PgPoolOptions::new()
                 .acquire_timeout(Duration::from_millis(200))
-                .connect_lazy("postgres://rf:rf_dev_password@127.0.0.1:1/rf_platform")
+                .connect_lazy(&config.database_url)
                 .expect("lazy postgres pool"),
-            redis: deadpool_redis::Config::from_url("redis://127.0.0.1:1")
+            redis: deadpool_redis::Config::from_url(&config.redis_url)
                 .create_pool(Some(deadpool_redis::Runtime::Tokio1))
                 .expect("redis pool"),
+            config,
         }
     }
 }
