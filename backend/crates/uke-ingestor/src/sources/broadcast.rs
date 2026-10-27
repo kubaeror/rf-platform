@@ -792,10 +792,10 @@ fn network_type(schema: BroadcastSchema, file: &str) -> &'static str {
             }
         }
         BroadcastSchema::Lw => {
-            if filename_has_any(file, &["dług", "dlug", "long", "lw"]) {
-                "LW"
-            } else {
+            if filename_has_any(file, &["śred", "sred", "medium", "mw"]) {
                 "MW"
+            } else {
+                "LW"
             }
         }
     }

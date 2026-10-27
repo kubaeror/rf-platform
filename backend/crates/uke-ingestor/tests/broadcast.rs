@@ -419,6 +419,21 @@ fn parses_longwave_directional_row() {
 }
 
 #[test]
+fn generic_longwave_filename_defaults_to_lw() {
+    let bytes = lw_csv(&[lw_row()]);
+    let result = parse_archive(
+        archive(&[("723-2026.csv", bytes.as_bytes())]),
+        &context("723-2026.zip"),
+    )
+    .expect("parse generically named longwave archive");
+
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    assert_eq!(stations[0].station.network_type.as_deref(), Some("LW"));
+    assert_eq!(stations[0].station.channels.len(), 36);
+}
+
+#[test]
 fn decodes_utf8_bom_and_cp1250() {
     let ukf_csv = ukf_csv(&[ukf_row_named("Radio Łódź", "POZ/1/2020")]);
     let mut ukf_bytes = vec![0xEF, 0xBB, 0xBF];
