@@ -71,21 +71,36 @@ async fn backfill_in_transaction(
             .into_iter()
             .collect();
 
-    let history: Vec<(Uuid, NaiveDate, String)> = sqlx::query_as(
-        "SELECT station_id, snapshot_date, after::text \
-         FROM station_history ORDER BY snapshot_date, id",
-    )
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db_error("reading station history"))?;
-
     let mut counts = BackfillCounts {
         stations: 0,
         channels: 0,
         network_sites: 0,
     };
 
-    for (station_id, snapshot_date, after_text) in history {
+    // Read one history row at a time instead of buffering the whole change log.
+    // `station_history` can be large, and the backfill holds the state-table
+    // locks for the whole transaction.
+    let mut cursor: Option<(NaiveDate, i64)> = None;
+    loop {
+        let row: Option<(i64, Uuid, NaiveDate, String)> = sqlx::query_as(
+            "SELECT id, station_id, snapshot_date, after::text \
+             FROM station_history \
+             WHERE $1::date IS NULL \
+                OR (snapshot_date, id) > ($1::date, $2::bigint) \
+             ORDER BY snapshot_date, id \
+             LIMIT 1",
+        )
+        .bind(cursor.map(|(snapshot_date, _)| snapshot_date))
+        .bind(cursor.map(|(_, history_id)| history_id))
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_error("reading station history"))?;
+
+        let Some((history_id, station_id, snapshot_date, after_text)) = row else {
+            break;
+        };
+        cursor = Some((snapshot_date, history_id));
+
         let after: Value = serde_json::from_str(&after_text).map_err(|error| {
             tracing::error!(
                 %error,
@@ -93,7 +108,7 @@ async fn backfill_in_transaction(
                 %snapshot_date,
                 "station history payload is not valid JSON"
             );
-            ApiError::internal("state history backfill failed: invalid station history payload")
+            invalid_payload()
         })?;
         if !after.is_object() {
             tracing::error!(
@@ -101,9 +116,7 @@ async fn backfill_in_transaction(
                 %snapshot_date,
                 "station history payload is not a JSON object"
             );
-            return Err(ApiError::internal(
-                "state history backfill failed: invalid station history payload",
-            ));
+            return Err(invalid_payload());
         }
 
         let operator_id = after
@@ -121,11 +134,21 @@ async fn backfill_in_transaction(
             .map_err(db_error("inserting a station state row"))?;
         counts.stations += 1;
 
-        let channels = after
-            .get("channels")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        // Absent and explicit-null channels are tolerated for older payloads;
+        // any other non-array shape is a corrupt payload, not an empty station.
+        let channels: &[Value] = match after.get("channels") {
+            None | Some(Value::Null) => &[],
+            Some(Value::Array(channels)) => channels,
+            Some(_) => {
+                tracing::error!(
+                    %station_id,
+                    %snapshot_date,
+                    "station history channels payload is not an array"
+                );
+                return Err(invalid_payload());
+            }
+        };
+
         for channel in channels {
             if !channel.is_object() {
                 tracing::error!(
@@ -133,15 +156,13 @@ async fn backfill_in_transaction(
                     %snapshot_date,
                     "station history channel payload is not a JSON object"
                 );
-                return Err(ApiError::internal(
-                    "state history backfill failed: invalid station history payload",
-                ));
+                return Err(invalid_payload());
             }
 
             sqlx::query(INSERT_CHANNEL_STATE)
                 .bind(station_id)
                 .bind(snapshot_date)
-                .bind(&channel)
+                .bind(channel)
                 .execute(&mut **tx)
                 .await
                 .map_err(db_error("inserting a channel state row"))?;
@@ -156,6 +177,11 @@ async fn backfill_in_transaction(
     counts.network_sites = sites.rows_affected();
 
     Ok(counts)
+}
+
+/// The fixed error returned for malformed `station_history.after` payloads.
+fn invalid_payload() -> ApiError {
+    ApiError::internal("state history backfill failed: invalid station history payload")
 }
 
 /// Builds a sanitized error mapper: the database error is logged, but the

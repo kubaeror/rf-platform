@@ -325,3 +325,37 @@ async fn backfill_rebuilds_state_history_idempotently(pool: PgPool) {
         "a second backfill does not duplicate rows"
     );
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backfill_rejects_non_array_channels(pool: PgPool) {
+    let mut tx = pool.begin().await.expect("transaction starts");
+    let station_id = insert_station(&mut tx, "station-bad-channels").await;
+    let mut after = station_after(
+        "station-bad-channels",
+        "Alpha",
+        "ACTIVE",
+        vec![channel_json("chan-a", "ACTIVE")],
+    );
+    after["channels"] = json!({"unexpected": "shape"});
+    insert_history(&mut tx, station_id, date("2026-09-01"), "CREATED", &after).await;
+    tx.commit().await.expect("transaction commits");
+
+    let error = backfill_state_history(&pool)
+        .await
+        .expect_err("a non-array channels payload is rejected");
+    assert_eq!(
+        error.to_string(),
+        "state history backfill failed: invalid station history payload"
+    );
+
+    // The failed run must not leave a partially rebuilt derived table behind.
+    let station_count: i64 = sqlx::query_scalar("SELECT count(*) FROM station_state_history")
+        .fetch_one(&pool)
+        .await
+        .expect("station state history is readable");
+    assert_eq!(
+        station_count, 1,
+        "the failed backfill rolls back to the trigger-created state row"
+    );
+}
