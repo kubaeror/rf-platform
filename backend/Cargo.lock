@@ -2246,6 +2246,11 @@ dependencies = [
 [[package]]
 name = "rf-engine"
 version = "0.1.0"
+dependencies = [
+ "core-models",
+ "csv",
+ "thiserror",
+]
 
 [[package]]
 name = "ring"
