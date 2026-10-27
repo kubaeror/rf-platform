@@ -161,7 +161,10 @@ pub async fn update_user(
         Some(password) => Some(hash_password(password)?),
         None => None,
     };
-    let revoke_sessions = password_hash.is_some();
+    // Deactivation must revoke live sessions too, otherwise a session that was
+    // valid before deactivation would work again after reactivation. Password
+    // resets always revoke.
+    let revoke_sessions = password_hash.is_some() || payload.is_active == Some(false);
 
     let mut transaction = state.db.begin().await.map_err(|error| {
         tracing::error!(%error, "admin user update transaction failed");

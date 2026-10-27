@@ -45,10 +45,17 @@ impl AppState {
         Self::from_config(Arc::new(config))
     }
 
-    /// Test state with an isolated `#[sqlx::test]` database and the local
-    /// Redis instance.
+    /// Test state with an isolated `#[sqlx::test]` database.
+    ///
+    /// The Redis pool honors `REDIS_URL` and falls back to the local default
+    /// (`redis://127.0.0.1:6379`) when it is unset or blank.
     pub fn for_test_with_db(db: sqlx::PgPool) -> Self {
-        let mut state = Self::from_config(Arc::new(ApiConfig::for_test()));
+        let redis_url = std::env::var("REDIS_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| ApiConfig::for_test().redis_url);
+
+        let mut state = Self::from_config(Arc::new(ApiConfig::for_test_with_redis(redis_url)));
         state.db = db;
         state
     }

@@ -46,6 +46,14 @@ fn test_config_matches_documented_defaults() {
 }
 
 #[test]
+fn test_config_with_redis_uses_supplied_url() {
+    let config = ApiConfig::for_test_with_redis("redis://127.0.0.1:6390");
+    assert_eq!(config.redis_url, "redis://127.0.0.1:6390");
+    assert_eq!(config.database_url, ApiConfig::for_test().database_url);
+    assert_eq!(config.login_max_attempts, 5);
+}
+
+#[test]
 fn password_hash_round_trips_and_rejects_wrong_password() {
     let hash = hash_password("secret").expect("hash password");
     assert_ne!(hash, "secret");

@@ -23,6 +23,7 @@ const IP_ADMIN_PATCH: &str = "203.0.113.13";
 const IP_ADMIN_SELF: &str = "203.0.113.14";
 const IP_ADMIN_RESET: &str = "203.0.113.15";
 const IP_ADMIN_UNAUTH: &str = "203.0.113.16";
+const IP_ADMIN_REVOKE: &str = "203.0.113.17";
 
 fn user_names(body: &Value) -> Vec<String> {
     body["users"]
@@ -331,6 +332,118 @@ async fn admin_patch_updates_role_and_deactivation_invalidates_sessions(pool: Pg
     .await;
     let body = body_json(response).await;
     assert_eq!(body["users"][0]["is_active"], false);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn deactivation_revokes_sessions_and_reactivation_does_not_restore_them(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (admin, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ADMIN_REVOKE,
+        "root",
+        "root password",
+    )
+    .await;
+    let bob_id = seed_user(&state.db, "bob", "bob password", Role::User, true).await;
+
+    let mut bob = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut bob,
+        IP_ADMIN_REVOKE,
+        "bob",
+        "bob password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(
+        &app,
+        request(
+            Method::PATCH,
+            &format!("/api/v1/admin/users/{bob_id}"),
+            IP_ADMIN_REVOKE,
+            &admin,
+            true,
+            Some(json!({"is_active": false})),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(bob_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("count sessions");
+    assert_eq!(sessions, 0, "deactivation must revoke all sessions");
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/auth/me",
+            IP_ADMIN_REVOKE,
+            &bob,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let response = send(
+        &app,
+        request(
+            Method::PATCH,
+            &format!("/api/v1/admin/users/{bob_id}"),
+            IP_ADMIN_REVOKE,
+            &admin,
+            true,
+            Some(json!({"is_active": true})),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/auth/me",
+            IP_ADMIN_REVOKE,
+            &bob,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "reactivation must not resurrect a session revoked by deactivation"
+    );
+
+    let mut fresh = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut fresh,
+        IP_ADMIN_REVOKE,
+        "bob",
+        "bob password",
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "bob must be able to log in again"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

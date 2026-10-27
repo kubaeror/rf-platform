@@ -98,12 +98,15 @@ async fn create_admin(username: &str, password_stdin: bool) -> anyhow::Result<()
         anyhow::bail!("password must not be empty");
     }
 
-    let config = ApiConfig::from_env()?;
+    // Account creation only needs Postgres; do not require Redis or bind
+    // settings for a DB-only seed job.
+    let database_url =
+        std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL must be set"))?;
     let password_hash = hash_password(&password).map_err(|error| anyhow::anyhow!("{error}"))?;
 
     let pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(5))
-        .connect(&config.database_url)
+        .connect(&database_url)
         .await?;
 
     let result = sqlx::query(

@@ -49,6 +49,17 @@ impl ApiConfig {
             login_window_secs: 900,
         }
     }
+
+    /// Test configuration with an explicit Redis URL.
+    ///
+    /// `for_test()` deliberately ignores the process environment; DB tests use
+    /// this constructor so they can honor `REDIS_URL`.
+    pub fn for_test_with_redis(redis_url: impl Into<String>) -> Self {
+        Self {
+            redis_url: redis_url.into(),
+            ..Self::for_test()
+        }
+    }
 }
 
 fn env_string(name: &str) -> Option<String> {

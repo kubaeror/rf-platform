@@ -20,7 +20,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use api_server::{AppState, CSRF_COOKIE, Role, SESSION_COOKIE, hash_password};
+use api_server::{ApiConfig, AppState, CSRF_COOKIE, Role, SESSION_COOKIE, hash_password};
 
 pub const JSON_CONTENT_TYPE: &str = "application/json";
 
@@ -84,7 +84,21 @@ impl CookieJar {
 }
 
 pub fn state(pool: PgPool) -> AppState {
-    AppState::for_test_with_db(pool)
+    let state = AppState::for_test_with_db(pool);
+
+    // The DB tests must use the Redis instance selected by REDIS_URL, with the
+    // local default as the documented fallback. Assert it here so a test run
+    // cannot silently use the wrong Redis.
+    let expected_redis_url = std::env::var("REDIS_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| ApiConfig::for_test().redis_url);
+    assert_eq!(
+        state.config.redis_url, expected_redis_url,
+        "test state must honor REDIS_URL"
+    );
+
+    state
 }
 
 pub async fn send(app: &Router, request: Request<Body>) -> Response {
