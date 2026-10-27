@@ -607,6 +607,16 @@ pub(crate) fn is_omnidirectional(characteristic: Option<&str>, values: &[f64]) -
     characteristic_is_nd(characteristic) || values.iter().all(|value| *value == 0.0)
 }
 
+/// Reports whether a TV row is directional.
+///
+/// The TV source uses an OR rule: a `D` characteristic or any nonzero
+/// direction value makes the row directional. Unlike broadcast radio, `ND` is
+/// not authoritative over a nonzero pattern.
+fn tv_is_directional(characteristic: Option<&str>, values: &[f64]) -> bool {
+    characteristic.is_some_and(|value| value.trim().eq_ignore_ascii_case("D"))
+        || values.iter().any(|value| *value != 0.0)
+}
+
 /// Builds one channel per direction, or a single channel with no azimuth for an
 /// omnidirectional pattern.
 pub(crate) fn build_directional_channels(
@@ -646,8 +656,30 @@ pub(crate) fn build_directional_channels(
         .collect()
 }
 
+/// Directional-pattern policy for a broadcast-family parser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirectionPolicy {
+    /// `ND` is authoritative; otherwise an all-zero/blank pattern is
+    /// omnidirectional.
+    Broadcast,
+    /// Directional when `Charakterystyka` is `D` or any direction value is
+    /// nonzero; otherwise omnidirectional.
+    Tv,
+}
+
+/// Per-source options for the shared broadcast-family row mapper.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BroadcastRowOptions<'a> {
+    /// Source type written to the station and source drafts.
+    pub source_type: SourceType,
+    /// Station network type.
+    pub network_type: Option<&'a str>,
+    /// How the directional pattern is interpreted.
+    pub direction_policy: DirectionPolicy,
+}
+
 /// A row-level parse failure.
-enum RowError {
+pub(crate) enum RowError {
     /// Missing or unparseable coordinates: always non-fatal.
     Coordinates(String),
     /// Any other malformed row: fatal unless `skip_invalid` is set.
@@ -659,6 +691,27 @@ fn parse_row(
     layout: &BroadcastLayout,
     row: &[String],
     ctx: &ParseContext,
+) -> std::result::Result<ParsedStation, RowError> {
+    parse_broadcast_row(
+        table,
+        layout,
+        row,
+        ctx,
+        BroadcastRowOptions {
+            source_type: SourceType::BroadcastRadio,
+            network_type: Some(network_type(layout.schema, &table.file)),
+            direction_policy: DirectionPolicy::Broadcast,
+        },
+    )
+}
+
+/// Maps one broadcast-family CSV row to a station draft.
+pub(crate) fn parse_broadcast_row(
+    table: &BroadcastTable,
+    layout: &BroadcastLayout,
+    row: &[String],
+    ctx: &ParseContext,
+    options: BroadcastRowOptions<'_>,
 ) -> std::result::Result<ParsedStation, RowError> {
     let longitude = text_at(row, Some(layout.longitude));
     let latitude = text_at(row, Some(layout.latitude));
@@ -713,7 +766,10 @@ fn parse_row(
     let modulation = broadcast_modulation(text_at(row, layout.system).as_deref());
     let characteristic = text_at(row, Some(layout.characteristic));
     let values = direction_values(row, &layout.directions).map_err(RowError::Row)?;
-    let omnidirectional = is_omnidirectional(characteristic.as_deref(), &values);
+    let omnidirectional = match options.direction_policy {
+        DirectionPolicy::Broadcast => is_omnidirectional(characteristic.as_deref(), &values),
+        DirectionPolicy::Tv => !tv_is_directional(characteristic.as_deref(), &values),
+    };
 
     let valid_from = date_at(row, layout.valid_from).map_err(RowError::Row)?;
     let valid_to = date_at(row, layout.valid_to).map_err(RowError::Row)?;
@@ -741,13 +797,13 @@ fn parse_row(
     let station_name =
         text_at(row, layout.multiplex_name).or_else(|| text_at(row, layout.station_name));
 
-    let mut station = StationDraft::new(SourceType::BroadcastRadio, StationKind::Broadcast);
+    let mut station = StationDraft::new(options.source_type, StationKind::Broadcast);
     station.source_record_id = permit.clone();
     station.permit_number = permit.clone();
     station.permit_status = text_at(row, layout.permit_status);
     station.operator_name = text_at(row, layout.operator);
     station.station_name = station_name;
-    station.network_type = Some(network_type(layout.schema, &table.file).to_string());
+    station.network_type = options.network_type.map(str::to_string);
     station.location = Some(location);
     station.location_name = text_at(row, layout.location_name);
     station.location_precision = LocationPrecision::Exact;
@@ -766,7 +822,7 @@ fn parse_row(
     station.retrieved_at = Some(ctx.now);
     station.channels = channels;
 
-    let mut source = SourceDraft::new(SourceType::BroadcastRadio, raw_json(table, row));
+    let mut source = SourceDraft::new(options.source_type, raw_json(table, row));
     source.source_record_id = permit;
     source.source_dataset = Some(ctx.snapshot.dataset_id.clone());
     source.source_file = Some(table.file.clone());

@@ -174,7 +174,7 @@ fn nd_row() -> Vec<String> {
         "ND",
         "DVB-T",
         "POZ/TV/ND",
-        "5.0",
+        "0",
     )
 }
 
@@ -326,6 +326,63 @@ fn parses_tv_stations_and_channels() {
     assert_eq!(nd.channels[0].freq_tx_hz, 522_000_000);
     assert_eq!(nd.channels[0].bandwidth_hz, Some(8_000_000));
     assert_eq!(nd.channels[0].modulation, Modulation::Ofdm);
+}
+
+#[test]
+fn tv_direction_policy_is_d_or_any_nonzero() {
+    let nd_nonzero = tv_row(
+        "530",
+        "MUX ND 5G",
+        "TVP4",
+        "Gdańsk",
+        "18.6466",
+        "54.3520",
+        "10",
+        "0.01",
+        "ND",
+        "5G Broadcast",
+        "POZ/TV/ND-5G",
+        "3.0",
+    );
+    let d_zero = tv_row(
+        "538",
+        "MUX D ZERO",
+        "TVP5",
+        "Poznań",
+        "16.9252",
+        "52.4064",
+        "10",
+        "0.01",
+        "D",
+        "DVB-T2",
+        "POZ/TV/D-ZERO",
+        "0",
+    );
+    let bytes = cp1250(&tv_csv(&[nd_nonzero, d_zero]));
+    let result = parse_archive(
+        zip_bytes(&[("pozwolenia_ntc_h1.csv", &bytes)]),
+        &context("994-tv.zip"),
+    )
+    .expect("parse TV direction-policy archive");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 2);
+
+    let nd_nonzero = &stations[0].station;
+    assert_eq!(nd_nonzero.channels.len(), 36);
+    assert_eq!(nd_nonzero.channels[0].azimuth_deg, Some(0.0));
+    assert_eq!(nd_nonzero.channels[35].azimuth_deg, Some(350.0));
+
+    let d_zero = &stations[1].station;
+    assert_eq!(d_zero.channels.len(), 36);
+    assert_eq!(d_zero.channels[0].azimuth_deg, Some(0.0));
+    assert_eq!(d_zero.channels[35].azimuth_deg, Some(350.0));
 }
 
 #[test]

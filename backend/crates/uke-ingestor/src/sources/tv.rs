@@ -6,10 +6,7 @@
 //! radiation pattern. Header detection, coordinate parsing, modulation
 //! mapping, and channel construction live in [`crate::sources::broadcast`].
 
-use core_models::enums::{DataQuality, LocationPrecision, Polarization, SourceType, StationKind};
-use core_models::frequency::FrequencyUnit;
-use core_models::models::{SourceDraft, StationDraft};
-use core_models::units::{dbw_to_watts, watts_to_dbw};
+use core_models::enums::SourceType;
 
 use crate::archive::RawArchive;
 use crate::dane::{DaneClient, Snapshot};
@@ -18,10 +15,8 @@ use crate::error::{IngestError, Result};
 use crate::pipeline::IngestContext;
 use crate::sources::Source;
 use crate::sources::broadcast::{
-    BroadcastChannelTemplate, BroadcastLayout, BroadcastSchema, BroadcastTable, bandwidth_at,
-    broadcast_modulation, build_directional_channels, date_at, direction_values, frequency_at,
-    is_omnidirectional, number_at, parse_broadcast_coordinate, raw_json, read_broadcast_table,
-    status_for, text_at,
+    BroadcastLayout, BroadcastRowOptions, BroadcastSchema, BroadcastTable, DirectionPolicy,
+    RowError, parse_broadcast_row, read_broadcast_table, text_at,
 };
 
 /// Discovers the newest TV snapshot on dane.gov.pl (dataset `994`).
@@ -123,135 +118,25 @@ fn is_tv_csv(name: &str) -> bool {
     normalized.contains("pozwoleniantc")
 }
 
-/// A row-level parse failure.
-enum RowError {
-    /// Missing or unparseable coordinates: always non-fatal.
-    Coordinates(String),
-    /// Any other malformed row: fatal unless `skip_invalid` is set.
-    Row(String),
-}
-
+/// Maps one TV CSV row to a station draft.
 fn parse_row(
     table: &BroadcastTable,
     layout: &BroadcastLayout,
     row: &[String],
     ctx: &ParseContext,
 ) -> std::result::Result<ParsedStation, RowError> {
-    let longitude = text_at(row, Some(layout.longitude));
-    let latitude = text_at(row, Some(layout.latitude));
-    let (Some(longitude), Some(latitude)) = (longitude, latitude) else {
-        return Err(RowError::Coordinates(format!(
-            "missing coordinates ({} , {})",
-            table.headers[layout.longitude].raw, table.headers[layout.latitude].raw
-        )));
-    };
-    let location = parse_broadcast_coordinate(&longitude, &latitude).map_err(|error| {
-        RowError::Coordinates(format!(
-            "invalid coordinates ({}={longitude:?}, {}={latitude:?}): {error}",
-            table.headers[layout.longitude].raw, table.headers[layout.latitude].raw
-        ))
-    })?;
-
-    let freq_hz = frequency_at(row, Some(layout.frequency), FrequencyUnit::MHz)
-        .map_err(RowError::Row)?
-        .ok_or_else(|| {
-            RowError::Row(format!(
-                "missing frequency in {:?}",
-                table.headers[layout.frequency].raw
-            ))
-        })?;
-    let bandwidth_hz = bandwidth_at(row, layout.bandwidth).map_err(RowError::Row)?;
-
-    let erp_dbw_value = number_at(row, layout.erp_dbw).map_err(RowError::Row)?;
-    let erp_kw = number_at(row, layout.erp_kw).map_err(RowError::Row)?;
-    let (erp_dbw, erp_watts) = match (erp_dbw_value, erp_kw) {
-        (Some(dbw), _) => (Some(dbw), Some(dbw_to_watts(dbw))),
-        (None, Some(kw)) => {
-            let watts = kw * 1000.0;
-            let dbw = (watts > 0.0).then(|| watts_to_dbw(watts));
-            (dbw, Some(watts))
-        }
-        (None, None) => (None, None),
-    };
-
-    let antenna_height_agl = number_at(row, layout.antenna_height).map_err(RowError::Row)?;
-    let polarization =
-        match text_at(row, layout.polarization) {
-            Some(value) => Some(value.parse::<Polarization>().map_err(|error| {
-                RowError::Row(format!("invalid polarization {value:?}: {error}"))
-            })?),
-            None => None,
-        };
-
     let system = text_at(row, layout.system);
-    let modulation = broadcast_modulation(system.as_deref());
-    let characteristic = text_at(row, Some(layout.characteristic));
-    let values = direction_values(row, &layout.directions).map_err(RowError::Row)?;
-    let omnidirectional = is_omnidirectional(characteristic.as_deref(), &values);
-
-    let valid_from = date_at(row, layout.valid_from).map_err(RowError::Row)?;
-    let valid_to = date_at(row, layout.valid_to).map_err(RowError::Row)?;
-    let status = status_for(valid_to, ctx.snapshot.snapshot_date);
-
-    let template = BroadcastChannelTemplate {
-        freq_hz,
-        bandwidth_hz,
-        emission_code: modulation.emission_code,
-        modulation: modulation.modulation,
-        is_digital: modulation.is_digital,
-        modulation_source: modulation.source,
-        erp_dbw,
-        erp_watts,
-        antenna_height_agl,
-        polarization,
-        status,
-        valid_from,
-        valid_to,
-    };
-    let channels =
-        build_directional_channels(&template, omnidirectional, ctx.snapshot.snapshot_date);
-
-    let permit = text_at(row, layout.permit);
-    let station_name =
-        text_at(row, layout.multiplex_name).or_else(|| text_at(row, layout.station_name));
-
-    let mut station = StationDraft::new(SourceType::BroadcastTv, StationKind::Broadcast);
-    station.source_record_id = permit.clone();
-    station.permit_number = permit.clone();
-    station.permit_status = text_at(row, layout.permit_status);
-    station.operator_name = text_at(row, layout.operator);
-    station.station_name = station_name;
-    station.network_type = network_type(system.as_deref()).map(str::to_string);
-    station.location = Some(location);
-    station.location_name = text_at(row, layout.location_name);
-    station.location_precision = LocationPrecision::Exact;
-    station.status = status;
-    station.valid_from = valid_from;
-    station.valid_to = valid_to;
-    station.first_seen_snapshot = Some(ctx.snapshot.snapshot_date);
-    station.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
-    station.last_confirmed_at = Some(ctx.now);
-    station.data_quality = DataQuality::High;
-    station.occurrence_count = 1;
-    station.source_dataset = Some(ctx.snapshot.dataset_id.clone());
-    station.source_file = Some(table.file.clone());
-    station.source_url = Some(ctx.snapshot.resource_url.clone());
-    station.source_license = Some(ctx.snapshot.license.clone());
-    station.retrieved_at = Some(ctx.now);
-    station.channels = channels;
-
-    let mut source = SourceDraft::new(SourceType::BroadcastTv, raw_json(table, row));
-    source.source_record_id = permit;
-    source.source_dataset = Some(ctx.snapshot.dataset_id.clone());
-    source.source_file = Some(table.file.clone());
-    source.source_url = Some(ctx.snapshot.resource_url.clone());
-    source.source_license = Some(ctx.snapshot.license.clone());
-    source.retrieved_at = Some(ctx.now);
-
-    Ok(ParsedStation {
-        station,
-        sources: vec![source],
-    })
+    parse_broadcast_row(
+        table,
+        layout,
+        row,
+        ctx,
+        BroadcastRowOptions {
+            source_type: SourceType::BroadcastTv,
+            network_type: network_type(system.as_deref()),
+            direction_policy: DirectionPolicy::Tv,
+        },
+    )
 }
 
 /// Maps the emission-system column to the TV network type.

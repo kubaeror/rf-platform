@@ -380,6 +380,25 @@ fn parses_dab_omnidirectional_row() {
 }
 
 #[test]
+fn nd_characteristic_wins_over_nonzero_dab_pattern() {
+    let mut row = dab_row();
+    for value in row.iter_mut().skip(30) {
+        *value = "1.0".to_string();
+    }
+    let bytes = dab_csv(&[row]);
+    let result = parse_archive(
+        archive(&[("multipleksy_dab.csv", bytes.as_bytes())]),
+        &context("723-dab.zip"),
+    )
+    .expect("parse DAB archive");
+
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    assert_eq!(stations[0].station.channels.len(), 1);
+    assert_eq!(stations[0].station.channels[0].azimuth_deg, None);
+}
+
+#[test]
 fn parses_longwave_directional_row() {
     let bytes = lw_csv(&[lw_row()]);
     let result = parse_archive(
