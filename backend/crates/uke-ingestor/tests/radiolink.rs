@@ -320,6 +320,21 @@ fn column(headers: &[&str], header: &str) -> Option<u16> {
         .map(|index| index as u16)
 }
 
+fn unrelated_xlsx() -> Vec<u8> {
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet
+        .write_string(0, 0, "unrelated")
+        .expect("write unrelated header");
+    sheet
+        .write_string(0, 1, "data")
+        .expect("write unrelated header");
+    sheet
+        .write_string(0, 2, "here")
+        .expect("write unrelated header");
+    workbook.save_to_buffer().expect("serialize workbook")
+}
+
 fn zip_bytes(entries: &[(&str, &[u8])]) -> Bytes {
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -495,6 +510,92 @@ fn parses_workbook_with_default_sheet_name() {
     let stations = stations(&result);
     assert_eq!(stations.len(), 1);
     assert_eq!(stations[0].station.channels.len(), 1);
+}
+
+#[test]
+fn channels_use_canonical_row_technical_values() {
+    // The canonical direction row (A -> B) is second in the file; the BA row
+    // carries a frequency that appears only in the reverse direction.
+    let mut ab = ab_row(22.1165, "1");
+    ab.eirp_dbm = 55.0;
+    ab.polarization = "V";
+    ab.antenna_tx = 15.0;
+    ab.antenna_rx = 11.0;
+
+    let mut ba = ba_row(23.1245, "2");
+    ba.eirp_dbm = 42.0;
+    ba.polarization = "H";
+    ba.antenna_tx = 30.0;
+    ba.antenna_rx = 25.0;
+
+    let result = parse_archive(archive(&[ba, ab]), &context()).expect("parse mixed rows");
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let station = &stations(&result)[0].station;
+    assert_eq!(station.channels.len(), 2);
+    let mut freqs: Vec<i64> = station
+        .channels
+        .iter()
+        .map(|channel| channel.freq_tx_hz)
+        .collect();
+    freqs.sort_unstable();
+    assert_eq!(freqs, vec![22_116_500_000, 23_124_500_000]);
+
+    for channel in &station.channels {
+        assert_eq!(channel.eirp_dbm, Some(55.0));
+        assert_eq!(channel.antenna_height_agl, Some(15.0));
+        assert_eq!(channel.polarization, Some(Polarization::Vertical));
+    }
+}
+
+#[test]
+fn ignores_unrelated_xlsx_in_archive() {
+    let bytes = zip_bytes(&[
+        (
+            "linie_radiowe_stan_na_2026-09-30.xlsx",
+            &build_xlsx(&[ab_row(22.1165, "1")]),
+        ),
+        ("notes.xlsx", &unrelated_xlsx()),
+    ]);
+
+    let result = parse_archive(bytes, &context()).expect("ignore unrelated XLSX");
+    assert_eq!(result.rows_read, 1);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    assert_eq!(stations(&result).len(), 1);
+}
+
+#[test]
+fn matches_workbook_name_case_insensitively() {
+    let bytes = zip_bytes(&[(
+        "LINIE_RADIOWE_STAN_NA_2026-09-30.XLSX",
+        &build_xlsx(&[ab_row(22.1165, "1")]),
+    )]);
+
+    let result = parse_archive(bytes, &context()).expect("match workbook case-insensitively");
+    assert_eq!(stations(&result).len(), 1);
+}
+
+#[test]
+fn rejects_archive_without_radiolink_workbook() {
+    let bytes = zip_bytes(&[("notes.xlsx", &unrelated_xlsx())]);
+    let error = parse_archive(bytes, &context()).expect_err("unrelated workbook must fail");
+
+    let IngestError::Parse(message) = error else {
+        panic!("expected parse error, got {error:?}");
+    };
+    assert!(
+        message.contains("no radiolink workbook"),
+        "message: {message}"
+    );
+    assert!(message.contains("notes.xlsx"), "message: {message}");
 }
 
 #[test]

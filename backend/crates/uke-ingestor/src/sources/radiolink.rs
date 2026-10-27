@@ -58,7 +58,10 @@ pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
         .await
 }
 
-/// Parses every radiolink XLSX workbook in a snapshot archive.
+/// Filename prefix of the radiolink workbook inside the snapshot archive.
+const WORKBOOK_PREFIX: &str = "linie_radiowe_stan_na_";
+
+/// Parses the `linie_radiowe_stan_na_*.xlsx` workbook in a snapshot archive.
 pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let mut groups: HashMap<String, LinkGroup> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -67,7 +70,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let mut workbook_count = 0;
 
     for file in &archive.files {
-        if !is_xlsx(&file.name) {
+        if !is_radiolink_workbook(&file.name) {
             continue;
         }
         workbook_count += 1;
@@ -122,8 +125,14 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     }
 
     if workbook_count == 0 {
+        let entries = archive
+            .files
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(IngestError::Parse(format!(
-            "archive {} contains no XLSX files",
+            "archive {} contains no radiolink workbook matching {WORKBOOK_PREFIX}*.xlsx; entries: [{entries}]",
             archive.snapshot.filename
         )));
     }
@@ -276,9 +285,10 @@ impl LinkGroup {
 
     /// Builds one channel per distinct frequency/bandwidth pair.
     ///
-    /// Technical values come from the row whose Tx endpoint is the canonical
-    /// first endpoint. When a frequency only appears in reverse rows, the
-    /// first row carrying that frequency supplies them.
+    /// Every channel uses the canonical row's technical values, regardless of
+    /// which row carries the frequency. The canonical row is the first row
+    /// whose Tx endpoint is the canonical first endpoint, falling back to the
+    /// group's first row.
     fn build_channels(
         &self,
         canonical: &LinkRow,
@@ -295,24 +305,14 @@ impl LinkGroup {
                 continue;
             }
 
-            let selected = self
-                .rows
-                .iter()
-                .find(|candidate| {
-                    candidate.freq_tx_hz == row.freq_tx_hz
-                        && candidate.bandwidth_hz == row.bandwidth_hz
-                        && same_endpoint(candidate.tx, self.first)
-                })
-                .unwrap_or(row);
-
-            let mut channel = ChannelDraft::new(selected.freq_tx_hz);
+            let mut channel = ChannelDraft::new(row.freq_tx_hz);
             channel.freq_rx_hz = None;
-            channel.bandwidth_hz = selected.bandwidth_hz;
+            channel.bandwidth_hz = row.bandwidth_hz;
             channel.erp_dbw = None;
-            channel.eirp_dbm = selected.eirp_dbm;
-            channel.antenna_height_agl = selected.canonical_tx_height();
+            channel.eirp_dbm = canonical.eirp_dbm;
+            channel.antenna_height_agl = canonical.canonical_tx_height();
             channel.azimuth_deg = Some(link_bearing_deg);
-            channel.polarization = selected.polarization;
+            channel.polarization = canonical.polarization;
             channel.channel_role = ChannelRole::Link;
             channel.status = status;
             channel.valid_from = canonical.valid_from;
@@ -574,8 +574,14 @@ fn date_value(
         .ok_or_else(|| format!("invalid date in {header:?}"))
 }
 
-fn is_xlsx(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".xlsx")
+/// Reports whether an archive entry is the radiolink workbook.
+///
+/// The basename must be `linie_radiowe_stan_na_*.xlsx`; matching is
+/// case-insensitive so archive paths or alternate capitalisation still work.
+fn is_radiolink_workbook(name: &str) -> bool {
+    let basename = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let lower = basename.to_ascii_lowercase();
+    lower.starts_with(WORKBOOK_PREFIX) && lower.ends_with(".xlsx")
 }
 
 fn reached_limit(rows_read: usize, limit: Option<usize>) -> bool {
