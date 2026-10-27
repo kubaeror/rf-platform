@@ -587,11 +587,14 @@ fn dash_tokens_inside_frequency_lists_are_ignored() {
 }
 
 #[test]
-fn unknown_polarization_degrades_to_absent() {
+fn trailing_dash_tokens_are_ignored() {
     let mut row = ROW_1.to_vec();
-    row[12] = "U";
-    let result =
-        parse_archive(archive_with_row(row), &context()).expect("unknown polarization must parse");
+    row[18] = "145.5, -";
+    row[19] = "- , 145.5";
+    row[20] = "12.5, -";
+    row[21] = "- , 12.5";
+    let result = parse_archive(archive_with_row(row), &context())
+        .expect("parse trailing dash frequency lists");
 
     assert!(
         result.issues.is_empty(),
@@ -601,16 +604,127 @@ fn unknown_polarization_degrades_to_absent() {
     let ParsedData::Stations(stations) = &result.data else {
         panic!("expected stations, got {:?}", result.data);
     };
-    assert_eq!(stations.len(), 1);
-    assert_eq!(stations[0].station.channels.len(), 2);
+    let channels = &stations[0].station.channels;
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].freq_tx_hz, 145_500_000);
+    assert_eq!(channels[0].freq_rx_hz, Some(145_500_000));
+    assert_eq!(channels[0].bandwidth_hz, Some(12_500));
+}
+
+#[test]
+fn comma_decimal_frequency_lists_are_preserved() {
+    let mut row = ROW_1.to_vec();
+    row[18] = "145,500, 145,600";
+    row[19] = "145,500, 145,600";
+    row[20] = "12.50, 12.50";
+    row[21] = "12.50, 12.50";
+    let result = parse_archive(archive_with_row(row), &context())
+        .expect("parse comma-decimal frequency lists");
+
     assert!(
-        stations[0]
-            .station
-            .channels
-            .iter()
-            .all(|channel| channel.polarization.is_none()),
-        "unknown polarization must be stored as absent"
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
     );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    let freqs: Vec<i64> = stations[0]
+        .station
+        .channels
+        .iter()
+        .map(|channel| channel.freq_tx_hz)
+        .collect();
+    assert_eq!(freqs, vec![145_500_000, 145_600_000]);
+}
+
+#[test]
+fn comma_decimal_bandwidth_lists_are_preserved() {
+    let mut row = ROW_1.to_vec();
+    row[18] = "145.500, 145.600";
+    row[19] = "145.500, 145.600";
+    row[20] = "12,50, 12,50";
+    row[21] = "12,50, 12,50";
+    let result = parse_archive(archive_with_row(row), &context())
+        .expect("parse comma-decimal bandwidth lists");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    let bandwidths: Vec<Option<i32>> = stations[0]
+        .station
+        .channels
+        .iter()
+        .map(|channel| channel.bandwidth_hz)
+        .collect();
+    assert_eq!(bandwidths, vec![Some(12_500), Some(12_500)]);
+}
+
+#[test]
+fn published_unknown_polarizations_degrade_to_absent() {
+    for value in ["U", "u", "SR", "sr", "CR", "cr"] {
+        let mut row = ROW_1.to_vec();
+        row[12] = value;
+        let result = parse_archive(archive_with_row(row), &context())
+            .expect("a published unknown polarization must parse");
+
+        assert!(
+            result.issues.is_empty(),
+            "unexpected issues for {value:?}: {:?}",
+            result.issues
+        );
+        let ParsedData::Stations(stations) = &result.data else {
+            panic!("expected stations, got {:?}", result.data);
+        };
+        assert_eq!(stations.len(), 1);
+        assert_eq!(stations[0].station.channels.len(), 2);
+        assert!(
+            stations[0]
+                .station
+                .channels
+                .iter()
+                .all(|channel| channel.polarization.is_none()),
+            "{value:?} must be stored as absent"
+        );
+        assert_eq!(
+            stations[0].sources[0].raw["polar"],
+            json!(value),
+            "the raw polarization cell must be preserved"
+        );
+    }
+}
+
+#[test]
+fn arbitrary_unknown_polarization_is_an_error() {
+    let mut row = ROW_1.to_vec();
+    row[12] = "ZZ";
+    let error = parse_archive(archive_with_row(row.clone()), &context())
+        .expect_err("an arbitrary unknown polarization must fail in strict mode");
+    let IngestError::Parse(message) = error else {
+        panic!("expected parse error, got {error:?}");
+    };
+    assert!(message.contains("invalid polar"), "message: {message}");
+
+    let ctx = ParseContext {
+        skip_invalid: true,
+        ..context()
+    };
+    let result = parse_archive(archive_with_row(row), &ctx).expect("skip invalid row");
+    assert_eq!(result.issues.len(), 1);
+    assert!(
+        result.issues[0].message.contains("invalid polar"),
+        "issue: {:?}",
+        result.issues[0]
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert!(stations.is_empty());
 }
 
 #[test]

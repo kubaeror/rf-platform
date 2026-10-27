@@ -140,11 +140,12 @@ fn parse_row(
         .map_err(|error| format!("invalid rodz stacji: {error}"))?;
 
     let (location, location_precision) = location(row, file, row_number, issues);
-    // The published workbook also uses values outside the enum (for example
-    // `U`, `SR`, and `CR`). An unrecognized polarization is treated as absent,
-    // matching a blank cell; the raw value stays in station_sources.raw.
+    // The published workbook also uses three values outside the enum (`U`,
+    // `SR`, and `CR`). Those are treated as absent, matching a blank cell; any
+    // other unknown value stays an error. The raw cell is preserved in
+    // station_sources.raw either way.
     let polarization = match text(row, "polar") {
-        Some(value) => value.parse::<Polarization>().ok(),
+        Some(value) => polarization_value(&value)?,
         None => None,
     };
 
@@ -392,15 +393,61 @@ fn date_value(
         .ok_or_else(|| format!("invalid date in {header:?}"))
 }
 
-/// Drops standalone `-` tokens from a comma/semicolon-separated list.
+/// Parses an RRL polarization cell.
+///
+/// The published workbook uses `U`, `SR`, and `CR` for values the domain enum
+/// does not represent. Those three become `None`; every other unrecognized
+/// value is still a row error.
+fn polarization_value(value: &str) -> std::result::Result<Option<Polarization>, String> {
+    match value.trim().to_ascii_uppercase().as_str() {
+        "U" | "SR" | "CR" => Ok(None),
+        _ => value
+            .parse::<Polarization>()
+            .map(Some)
+            .map_err(|error| format!("invalid polar: {error}")),
+    }
+}
+
+/// Drops standalone `-` tokens from an RRL list without splitting decimals.
 ///
 /// The published RRL workbook uses `-` for an absent frequency or bandwidth
-/// list, sometimes next to real values (`-, 448.70000`). Treating those tokens
-/// as absent matches [`number_value`] and [`date_value`] instead of failing the
-/// whole row.
+/// list, sometimes next to real values (`-, 448.70000`). Only whole cells that
+/// are `-`, and tokens separated by `;`, `|`, a newline, or a comma followed by
+/// whitespace, are removed. A bare comma stays a decimal mark, so
+/// `145,500, 145,600` remains two comma-decimal values and `1,234.5` remains
+/// ambiguous for the shared parser to reject as before.
 fn drop_absent_list_tokens(input: &str) -> String {
-    input
-        .split([',', ';', '|', '\n', '\r'])
+    if input.trim() == "-" {
+        return String::new();
+    }
+
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    let bytes = input.as_bytes();
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let explicit = matches!(byte, b';' | b'|' | b'\n' | b'\r');
+        let comma_space = byte == b',' && bytes.get(index + 1).is_some_and(u8::is_ascii_whitespace);
+
+        if explicit || comma_space {
+            tokens.push(&input[start..index]);
+            index += 1;
+            if comma_space {
+                while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+                    index += 1;
+                }
+            }
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    tokens.push(&input[start..]);
+
+    tokens
+        .into_iter()
         .map(str::trim)
         .filter(|token| !token.is_empty() && *token != "-")
         .collect::<Vec<_>>()
