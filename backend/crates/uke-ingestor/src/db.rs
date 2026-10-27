@@ -131,15 +131,8 @@ impl DbWriter {
 
         for parsed in &stations {
             let business_key = keys::business_key(&parsed.station);
-            let row_hash = keys::station_row_hash(&parsed.station);
             mark_seen_station(&mut tx, &business_key).await?;
 
-            let operator_id = upsert_operator(
-                &mut operators,
-                &mut tx,
-                parsed.station.operator_name.as_deref(),
-            )
-            .await?;
             let existing: Option<(Uuid, String, String)> = sqlx::query_as(
                 "SELECT id, row_hash, status::text FROM stations WHERE business_key = $1",
             )
@@ -147,11 +140,32 @@ impl DbWriter {
             .fetch_optional(&mut *tx)
             .await?;
 
+            let mut effective_storage = None;
+            if existing
+                .as_ref()
+                .is_some_and(|(_, _, status)| status == "CONFIRMED_DEAD")
+            {
+                let mut effective = parsed.clone();
+                effective.station.status = StationStatus::ConfirmedDead;
+                for channel in &mut effective.station.channels {
+                    channel.status = StationStatus::ConfirmedDead;
+                }
+                effective_storage = Some(effective);
+            }
+            let effective = effective_storage.as_ref().unwrap_or(parsed);
+            let row_hash = keys::station_row_hash(&effective.station);
+            let operator_id = upsert_operator(
+                &mut operators,
+                &mut tx,
+                effective.station.operator_name.as_deref(),
+            )
+            .await?;
+
             let Some((station_id, existing_hash, existing_status)) = existing else {
                 let station_id = insert_station(
                     &mut tx,
                     snapshot,
-                    parsed,
+                    effective,
                     &business_key,
                     &row_hash,
                     operator_id,
@@ -161,12 +175,12 @@ impl DbWriter {
                     &mut tx,
                     snapshot,
                     station_id,
-                    &parsed.station.channels,
+                    &effective.station.channels,
                     expire,
                 )
                 .await?;
-                write_sources(&mut tx, station_id, &parsed.sources).await?;
-                let after = station_to_json(&business_key, &parsed.station);
+                write_sources(&mut tx, station_id, &effective.sources).await?;
+                let after = station_to_json(&business_key, &effective.station);
                 insert_history(
                     &mut tx,
                     station_id,
@@ -185,7 +199,7 @@ impl DbWriter {
             let same_row = existing_hash == row_hash;
             let reactivating = same_row
                 && existing_status == "EXPIRED"
-                && parsed.station.status == StationStatus::Active;
+                && effective.station.status == StationStatus::Active;
             let before = if same_row && !reactivating {
                 None
             } else {
@@ -193,13 +207,13 @@ impl DbWriter {
             };
 
             if same_row {
-                update_station_seen(&mut tx, snapshot, station_id, &parsed.station).await?;
+                update_station_seen(&mut tx, snapshot, station_id, &effective.station).await?;
             } else {
                 update_station(
                     &mut tx,
                     snapshot,
                     station_id,
-                    parsed,
+                    effective,
                     operator_id,
                     &row_hash,
                 )
@@ -209,14 +223,14 @@ impl DbWriter {
                 &mut tx,
                 snapshot,
                 station_id,
-                &parsed.station.channels,
+                &effective.station.channels,
                 expire,
             )
             .await?;
-            write_sources(&mut tx, station_id, &parsed.sources).await?;
+            write_sources(&mut tx, station_id, &effective.sources).await?;
 
             if let Some(before) = before {
-                let after = station_to_json(&business_key, &parsed.station);
+                let after = station_to_json(&business_key, &effective.station);
                 let diff = station_diff(&before, &after);
                 let action = if same_row { "REACTIVATED" } else { "MODIFIED" };
                 insert_history(
@@ -290,12 +304,17 @@ impl DbWriter {
                 Some((id, existing_hash)) if existing_hash == row_hash => {
                     sqlx::query(
                         "UPDATE network_sites SET last_seen_snapshot = $2, retrieved_at = $3, \
-                         status = $4::station_status WHERE id = $1",
+                         status = $4::station_status, source_dataset = $5, source_file = $6, \
+                         source_url = $7, source_license = $8 WHERE id = $1",
                     )
                     .bind(id)
                     .bind(snapshot.snapshot_date)
                     .bind(site.retrieved_at)
                     .bind(site.status.as_str())
+                    .bind(&site.source_dataset)
+                    .bind(&site.source_file)
+                    .bind(&site.source_url)
+                    .bind(&site.source_license)
                     .execute(&mut *tx)
                     .await?;
                 }

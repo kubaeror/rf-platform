@@ -5,7 +5,7 @@
 //! more downloadable files. Discovery selects the newest resource at or after
 //! the configured cutoff and converts it into a [`Snapshot`].
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate};
 use serde::Deserialize;
 
 use crate::error::{IngestError, Result};
@@ -99,24 +99,27 @@ pub fn discover_from_json(
         IngestError::Http(format!("invalid dane.gov.pl resources response: {error}"))
     })?;
 
-    let mut candidates: Vec<Candidate<'_>> = response
-        .data
-        .iter()
-        .filter_map(|resource| {
-            let data_date = parse_data_date(resource.attributes.data_date.as_deref())?;
-            if data_date < cutoff {
-                return None;
-            }
-            if snapshot.is_some_and(|required| required != data_date) {
-                return None;
-            }
-            Some(Candidate {
-                resource,
-                data_date,
-                id_numeric: resource.id.parse::<i64>().unwrap_or(0),
-            })
-        })
-        .collect();
+    let mut candidates: Vec<Candidate<'_>> = Vec::new();
+    for resource in &response.data {
+        let data_date =
+            parse_data_date(resource.attributes.data_date.as_deref()).map_err(|error| {
+                IngestError::Parse(format!(
+                    "dane.gov.pl dataset {dataset_id} resource {}: {error}",
+                    resource.id
+                ))
+            })?;
+        let Some(data_date) = data_date else {
+            continue;
+        };
+        if data_date < cutoff || snapshot.is_some_and(|required| required != data_date) {
+            continue;
+        }
+        candidates.push(Candidate {
+            resource,
+            data_date,
+            id_numeric: resource.id.parse::<i64>().unwrap_or(0),
+        });
+    }
 
     // Newest first; the numeric id breaks ties between resources published on
     // the same day.
@@ -176,11 +179,21 @@ fn dane_dataset_id(source: Source) -> Result<&'static str> {
     })
 }
 
-fn parse_data_date(raw: Option<&str>) -> Option<NaiveDate> {
-    let raw = raw?.trim();
-    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-        .ok()
-        .or_else(|| NaiveDate::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.fZ").ok())
+fn parse_data_date(raw: Option<&str>) -> std::result::Result<Option<NaiveDate>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let value = raw.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return Ok(Some(date));
+    }
+    if let Ok(datetime) = DateTime::parse_from_rfc3339(value) {
+        return Ok(Some(datetime.date_naive()));
+    }
+    Err(format!("invalid data_date {raw:?}"))
 }
 
 struct Candidate<'a> {
@@ -220,7 +233,6 @@ fn first_download(attributes: &ResourceAttributes) -> Option<Download> {
 
 #[derive(Debug, Deserialize)]
 struct ResourcesResponse {
-    #[serde(default)]
     data: Vec<Resource>,
 }
 

@@ -3,7 +3,7 @@
 //! [`Config::from_lookup`] accepts an arbitrary lookup function so tests can
 //! build configuration without mutating the process environment.
 
-use std::fmt::Display;
+use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
@@ -27,7 +27,7 @@ pub const DEFAULT_CUTOFF: &str = "2026-01-01";
 /// services (`sources`) and dry runs can start without a database or object
 /// store. Commands that need them return [`IngestError::Config`] when they
 /// are missing.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// PostgreSQL connection string (`DATABASE_URL`).
     pub database_url: Option<String>,
@@ -51,6 +51,34 @@ pub struct Config {
     pub cutoff: NaiveDate,
     /// Scratch directory for downloads and extraction (`INGEST_TEMP_DIR`).
     pub temp_dir: PathBuf,
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Config")
+            .field(
+                "database_url",
+                &self.database_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("s3_endpoint", &self.s3_endpoint)
+            .field("s3_region", &self.s3_region)
+            .field(
+                "s3_access_key",
+                &self.s3_access_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "s3_secret_key",
+                &self.s3_secret_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("s3_bucket", &self.s3_bucket)
+            .field("user_agent", &self.user_agent)
+            .field("http_timeout", &self.http_timeout)
+            .field("max_retries", &self.max_retries)
+            .field("cutoff", &self.cutoff)
+            .field("temp_dir", &self.temp_dir)
+            .finish()
+    }
 }
 
 impl Config {
@@ -206,5 +234,25 @@ mod tests {
         assert!(config.database_url.is_none());
         assert_eq!(config.user_agent, DEFAULT_USER_AGENT);
         assert_eq!(config.max_retries, DEFAULT_MAX_RETRIES);
+    }
+
+    #[test]
+    fn debug_redacts_connection_and_s3_secrets() {
+        let config = Config::from_lookup(lookup_from(&[
+            (
+                "DATABASE_URL",
+                "postgres://db-user:db-password@localhost/rf",
+            ),
+            ("S3_ACCESS_KEY", "access-secret"),
+            ("S3_SECRET_KEY", "secret-secret"),
+        ]))
+        .unwrap();
+
+        let debug = format!("{config:?}");
+
+        assert!(debug.contains("<redacted>"));
+        for secret in ["db-password", "access-secret", "secret-secret"] {
+            assert!(!debug.contains(secret), "Debug output exposed {secret}");
+        }
     }
 }

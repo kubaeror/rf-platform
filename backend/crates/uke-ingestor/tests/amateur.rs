@@ -175,7 +175,7 @@ fn clubs_csv() -> Vec<u8> {
                 "SP1ABC",
                 "Kategoria1",
                 "100",
-                "",
+                "UL. TAJNA 12",
                 "STAROGARD GDAŃSKI",
                 "53.9",
                 "18.7",
@@ -266,7 +266,7 @@ fn club_devices_csv() -> Vec<u8> {
             "\"\"",
             "145.6",
             "145.0",
-            "",
+            "ULICA SEKRETNA 7",
             "Gdańsk",
             "54.35",
             "18.65",
@@ -492,11 +492,6 @@ fn club_personal_fields_are_not_persisted() {
         "call_sign",
         "category",
         "transmitter_power",
-        "name_type_station",
-        "emission",
-        "input_frequency",
-        "output_frequency",
-        "station_location",
         "station_city",
         "lat",
         "lng",
@@ -516,6 +511,35 @@ fn club_personal_fields_are_not_persisted() {
     assert_eq!(raw["lng"], json!("18.7"));
     assert_eq!(parsed.station.operator_name, None);
     assert_eq!(parsed.station.station_name.as_deref(), Some("SP1ABC"));
+}
+
+#[test]
+fn club_station_location_is_ignored_in_name_and_raw_source() {
+    let result = parse_bytes(fixture_archive(), &context()).expect("parse amateur archive");
+
+    for (callsign, sensitive_location, expected_city) in [
+        ("SP1ABC", "UL. TAJNA 12", "STAROGARD GDAŃSKI"),
+        ("SP3CLB", "ULICA SEKRETNA 7", "Gdańsk"),
+    ] {
+        let parsed = station_by_callsign(stations(&result), callsign);
+        assert_eq!(parsed.station.location_name.as_deref(), Some(expected_city));
+
+        let raw = serde_json::to_string(&parsed.sources[0].raw).expect("serialize raw");
+        let source = serde_json::to_string(&parsed.sources[0]).expect("serialize source");
+        assert!(!raw.contains(sensitive_location), "raw contains address");
+        assert!(
+            !source.contains(sensitive_location),
+            "source contains address"
+        );
+        assert!(
+            !parsed.sources[0]
+                .raw
+                .as_object()
+                .unwrap()
+                .contains_key("station_location"),
+            "club raw payload contains station_location"
+        );
+    }
 }
 
 #[test]

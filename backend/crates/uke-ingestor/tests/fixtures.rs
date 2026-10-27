@@ -1286,6 +1286,12 @@ fn all_fixtures_parse_without_fatal_errors() {
     for snapshot in load_snapshots() {
         let result = parse_snapshot(&snapshot);
         assert!(
+            result.issues.is_empty(),
+            "{} fixture has parse issues: {:?}",
+            snapshot.source.as_str(),
+            result.issues
+        );
+        assert!(
             !result.data.is_empty(),
             "{} fixture parsed no rows",
             snapshot.source.as_str()

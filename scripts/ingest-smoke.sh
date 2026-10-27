@@ -28,6 +28,11 @@ import sys
 from urllib.parse import urlsplit, urlunsplit
 
 url, test_db = sys.argv[1], sys.argv[2]
+if "?" in url:
+    sys.exit(
+        "refusing to run: DATABASE_URL must not contain a query string; "
+        "use a local, query-free smoke URL"
+    )
 parts = urlsplit(url)
 host = parts.hostname or ""
 port = parts.port or 5432

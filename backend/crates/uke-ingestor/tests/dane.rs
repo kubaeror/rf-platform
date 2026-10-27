@@ -252,3 +252,44 @@ fn malformed_json_is_rejected() {
 
     assert!(matches!(error, IngestError::Http(_)));
 }
+
+#[test]
+fn missing_data_field_is_rejected() {
+    let error = discover_from_json(Source::Rrl, date(2026, 1, 1), None, "{}")
+        .expect_err("missing data must not look like an empty resource list");
+
+    assert!(matches!(error, IngestError::Http(_)));
+}
+
+#[test]
+fn malformed_data_date_names_resource_and_value() {
+    let resources = r#"{"data":[{"id":"bad-date","attributes":{"data_date":"yesterday"}}]}"#;
+
+    let error = discover_from_json(Source::Rrl, date(2026, 1, 1), None, resources)
+        .expect_err("malformed dates must fail discovery");
+
+    assert!(
+        matches!(error, IngestError::Parse(message) if message.contains("bad-date") && message.contains("yesterday"))
+    );
+}
+
+#[test]
+fn rfc3339_offset_data_date_is_accepted() {
+    let resources = r#"{"data":[{"id":"offset","attributes":{"data_date":"2026-09-30T12:00:00+02:00","files":[{"download_url":"https://example.test/resource.zip"}]}}]}"#;
+
+    let snapshots = discover_from_json(Source::Rrl, date(2026, 1, 1), None, resources)
+        .expect("RFC3339 date should parse");
+
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].snapshot_date, date(2026, 9, 30));
+}
+
+#[test]
+fn null_data_date_is_skipped() {
+    let resources = r#"{"data":[{"id":"undated","attributes":{"data_date":null,"files":[{"download_url":"https://example.test/resource.zip"}]}}]}"#;
+
+    let snapshots = discover_from_json(Source::Rrl, date(2026, 1, 1), None, resources)
+        .expect("null data date should be skipped");
+
+    assert!(snapshots.is_empty());
+}

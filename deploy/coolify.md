@@ -122,9 +122,11 @@ exposure.
   it.
 - **Backups:** snapshot or copy the data volume (see [Backups](#backups)).
 
-Raw files are immutable source snapshots. Losing them means re-downloading
-from the original publisher, which may no longer be possible, so treat the
-volume as durable data.
+Archived raw files are immutable source snapshots. Losing them means
+re-downloading from the original publisher, which may no longer be possible, so
+treat the volume as durable data. **RODO exception to the raw-archive rule:**
+Amateur source ZIPs contain personal data and are never archived; only
+sanitized parsed records and provenance are stored for Amateur.
 
 ## 4. API
 
@@ -315,8 +317,9 @@ the new image manually, then let the next scheduled task use it.
   LIMIT 20;
   ```
 
-- A failed run leaves the raw snapshot in S3, so the failure can be diagnosed
-  and the run repeated without re-downloading. Rerun the scheduled task (or the
+- A failed run leaves an archived raw snapshot in S3, so the failure can be
+  diagnosed and the run repeated without re-downloading. Amateur snapshots are
+  not archived under the RODO exception. Rerun the scheduled task (or the
   command manually) after fixing the cause; successful snapshots are skipped.
 - Missing `S3_*` or `DATABASE_URL` settings fail fast at startup with a clear
   configuration error. Confirm the resource environment before rerunning.

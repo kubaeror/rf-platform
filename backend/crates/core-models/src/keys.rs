@@ -167,7 +167,8 @@ pub fn source_row_hash(source: &SourceDraft) -> String {
 
 /// Computes the network site business key.
 ///
-/// The site location name is excluded: it is descriptive, not identifying.
+/// The key distinguishes band assignments at the same permit/site/coordinates;
+/// location name is excluded because it is descriptive, not identifying.
 pub fn network_site_business_key(site: &NetworkSiteDraft) -> String {
     let permit = normalize_optional_text(site.permit_number.as_deref());
     let site_ref = normalize_optional_text(site.site_ref.as_deref());
@@ -181,6 +182,8 @@ pub fn network_site_business_key(site: &NetworkSiteDraft) -> String {
         Some(site.source_type.to_string()),
         permit,
         Some(site.network_type.to_string()),
+        integer(site.band_min_hz),
+        integer(site.band_max_hz),
         site_ref,
         latitude(site.location),
         longitude(site.location),

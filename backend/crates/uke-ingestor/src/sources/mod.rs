@@ -70,6 +70,14 @@ impl Source {
         }
     }
 
+    /// Reports whether raw snapshots may be persisted to the object archive.
+    ///
+    /// Amateur source ZIPs contain personal data and are intentionally not
+    /// archived; their parsed, sanitized records and provenance are retained.
+    pub fn archives_raw(self) -> bool {
+        !matches!(self, Self::Amateur)
+    }
+
     /// Map a command-line source value to its domain source.
     pub fn from_arg(arg: SourceArg) -> Self {
         match arg {

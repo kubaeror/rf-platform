@@ -7,7 +7,7 @@
 //! pre-built snapshot list for acceptance tests.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use bytes::Bytes;
 use chrono::NaiveDate;
@@ -64,10 +64,11 @@ impl RunOptions {
 
     /// Reports whether this run may expire missing rows.
     ///
-    /// Dry runs never write, and a limited run only sees part of a snapshot, so
-    /// neither may expire rows.
+    /// Dry runs never write, limited runs only see part of a snapshot, and a
+    /// `--snapshot` run does not have a full discovery list, so none may expire
+    /// rows.
     pub fn should_expire(&self) -> bool {
-        !self.dry_run && self.limit.is_none()
+        !self.dry_run && self.limit.is_none() && self.snapshot.is_none()
     }
 }
 
@@ -527,7 +528,7 @@ async fn run_snapshot_body(
         ctx.writer()?.set_file_sha256(run_id, &sha256).await?;
     }
 
-    if !ctx.options.dry_run && ctx.options.fixture_dir.is_none() {
+    if !ctx.options.dry_run && ctx.options.fixture_dir.is_none() && source.archives_raw() {
         archive_snapshot(ctx, snapshot, &bytes, &sha256).await?;
     }
 
@@ -552,6 +553,19 @@ async fn fetch_snapshot(ctx: &IngestContext, snapshot: &Snapshot) -> Result<Byte
 }
 
 fn fixture_path(directory: &Path, snapshot: &Snapshot) -> Result<PathBuf> {
+    let filename = Path::new(&snapshot.filename);
+    if filename.as_os_str().is_empty()
+        || filename.is_absolute()
+        || filename
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(IngestError::Config(format!(
+            "fixture filename {:?} must be a relative path with normal components",
+            snapshot.filename
+        )));
+    }
+
     let candidates = [
         directory.join(&snapshot.filename),
         directory
@@ -618,8 +632,9 @@ fn content_type(format: &str) -> &'static str {
 ///
 /// This is the shared inner path used by both [`run_parsed`] and
 /// [`run_snapshot_body`]. Expiration is allowed only when `expire_candidate`
-/// is true, the run is not dry or limited, the prepared data is non-empty, and
-/// no parse or validation issue was recorded. On success the run is finished;
+/// is true, the run is not dry, limited, or `--snapshot`-filtered, the prepared
+/// data is non-empty, and no parse or validation issue was recorded. On
+/// success the run is finished;
 /// on error it is left running so the caller can record the failure with
 /// [`DbWriter::fail_run`].
 async fn run_parsed_in_run(
@@ -629,6 +644,15 @@ async fn run_parsed_in_run(
     parsed: ParseResult,
     expire_candidate: bool,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
+    if !ctx.options.skip_invalid
+        && let Some(issue) = parsed.issues.first()
+    {
+        return Err(IngestError::Parse(format!(
+            "{} row {}: {}; rerun with --skip-invalid to continue",
+            issue.file, issue.row, issue.message
+        )));
+    }
+
     let data_len = parsed.data.len();
     let rows_read = match ctx.options.limit {
         Some(limit) => parsed.rows_read.max(data_len).min(limit),
@@ -825,6 +849,13 @@ mod tests {
             }
             .should_expire()
         );
+        assert!(
+            !RunOptions {
+                snapshot: Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()),
+                ..RunOptions::default()
+            }
+            .should_expire()
+        );
     }
 
     #[test]
@@ -893,6 +924,75 @@ mod tests {
         let latest = latest_snapshot_dates(&[old.clone(), new, other.clone()]);
         assert!(!is_latest_snapshot(&latest, &old));
         assert!(is_latest_snapshot(&latest, &other));
+    }
+
+    #[test]
+    fn amateur_snapshots_are_not_archived() {
+        assert!(!Source::Amateur.archives_raw());
+        assert!(Source::Rrl.archives_raw());
+    }
+
+    #[test]
+    fn fixture_path_rejects_parent_traversal() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut snapshot = snapshot("1070", "2026-10-01");
+        snapshot.filename = "../escape.zip".to_string();
+
+        let error = fixture_path(directory.path(), &snapshot).unwrap_err();
+
+        assert!(
+            matches!(error, IngestError::Config(message) if message.contains("filename") && message.contains("../escape.zip"))
+        );
+    }
+
+    #[tokio::test]
+    async fn parser_issues_fail_strict_runs_and_are_returned_when_skipped() {
+        let snapshot = snapshot("1070", "2026-10-01");
+        let parsed = ParseResult {
+            data: ParsedData::Reference(vec![crate::drafts::ReferenceChannelRow::default()]),
+            rows_read: 1,
+            issues: vec![ParseIssue {
+                file: "rrl.xlsx".to_string(),
+                row: 7,
+                message: "invalid frequency".to_string(),
+            }],
+        };
+        let config = Config::from_lookup(|_| None).unwrap();
+        let strict = IngestContext::new(
+            config.clone(),
+            RunOptions {
+                dry_run: true,
+                ..RunOptions::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        let error = run_parsed_in_run(&strict, &snapshot, None, parsed.clone(), true)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, IngestError::Parse(message) if message.contains("rrl.xlsx") && message.contains("row 7") && message.contains("invalid frequency") && message.contains("--skip-invalid"))
+        );
+
+        let skip_invalid = IngestContext::new(
+            config,
+            RunOptions {
+                dry_run: true,
+                skip_invalid: true,
+                ..RunOptions::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        let (_, issues) = run_parsed_in_run(&skip_invalid, &snapshot, None, parsed, true)
+            .await
+            .expect("skip-invalid continues");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].file, "rrl.xlsx");
+        assert_eq!(issues[0].row, 7);
+        assert_eq!(issues[0].message, "invalid frequency");
     }
 
     fn snapshot(dataset_id: &str, snapshot_date: &str) -> Snapshot {

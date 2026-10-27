@@ -218,6 +218,30 @@ fn network_site_keys_are_deterministic() {
 }
 
 #[test]
+fn network_site_business_key_distinguishes_bands() {
+    let mut site = NetworkSiteDraft::new(SourceType::Gsm, NetworkType::Lte);
+    site.permit_number = Some("PERMIT-1".into());
+    site.site_ref = Some("WAW123".into());
+    site.location = Some(Coordinate::new(52.1, 21.1).unwrap());
+    site.band_min_hz = Some(1_710_000_000);
+    site.band_max_hz = Some(1_880_000_000);
+
+    let same_band = site.clone();
+    let mut other_band = site.clone();
+    other_band.band_min_hz = Some(2_500_000_000);
+    other_band.band_max_hz = Some(2_690_000_000);
+
+    assert_eq!(
+        network_site_business_key(&site),
+        network_site_business_key(&same_band)
+    );
+    assert_ne!(
+        network_site_business_key(&site),
+        network_site_business_key(&other_band)
+    );
+}
+
+#[test]
 fn non_finite_numeric_values_do_not_panic() {
     let mut s = station();
     s.coverage_radius_km = Some(f64::NAN);

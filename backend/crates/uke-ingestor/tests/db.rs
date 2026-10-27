@@ -23,6 +23,14 @@ use uke_ingestor::db::DbWriter;
 use uke_ingestor::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
 use uke_ingestor::sources::Source;
 
+type NetworkSiteProvenance = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<chrono::DateTime<Utc>>,
+);
+
 fn date(value: &str) -> NaiveDate {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("test date is valid")
 }
@@ -603,15 +611,39 @@ async fn network_sites_upsert_and_expire(pool: PgPool) {
     writer.finish_run(run, first).await.expect("run finishes");
 
     let run = writer.start_run(&snap).await.expect("run starts");
+    let mut unchanged_site = site.clone();
+    unchanged_site.source_dataset = Some("1075-rerun".to_string());
+    unchanged_site.source_file = Some("gsm-rerun.xlsx".to_string());
+    unchanged_site.source_url = Some("https://example.test/1075-rerun.zip".to_string());
+    unchanged_site.source_license = Some("CC BY 4.0 updated".to_string());
+    let refreshed_at = Utc::now() + chrono::Duration::seconds(10);
+    unchanged_site.retrieved_at = Some(refreshed_at);
     let second = writer
-        .write_network_sites(&snap, run, vec![site], true)
+        .write_network_sites(&snap, run, vec![unchanged_site], true)
         .await
         .expect("sites are written");
     writer.finish_run(run, second).await.expect("run finishes");
 
     assert_eq!(first.inserted, 1);
     assert_eq!(second.inserted, 0);
+    assert_eq!(second.updated, 0, "preserve same-row count behavior");
     assert_eq!(count(&pool, "network_sites").await, 1);
+
+    let (dataset, file, url, license, retrieved_at): NetworkSiteProvenance = sqlx::query_as(
+        "SELECT source_dataset, source_file, source_url, source_license, retrieved_at \
+         FROM network_sites",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("network site provenance is readable");
+    assert_eq!(dataset.as_deref(), Some("1075-rerun"));
+    assert_eq!(file.as_deref(), Some("gsm-rerun.xlsx"));
+    assert_eq!(url.as_deref(), Some("https://example.test/1075-rerun.zip"));
+    assert_eq!(license.as_deref(), Some("CC BY 4.0 updated"));
+    assert_eq!(
+        retrieved_at.map(|value| value.timestamp_micros()),
+        Some(refreshed_at.timestamp_micros())
+    );
 
     let (status, operator_id, lat): (String, Option<i32>, Option<f64>) = sqlx::query_as(
         "SELECT status::text, operator_id, ST_Y(location::geometry)::float8 \
@@ -823,6 +855,58 @@ async fn confirmed_dead_station_is_not_expired(pool: PgPool) {
             .await
             .expect("history rows are readable");
     assert_eq!(expired_history, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn confirmed_dead_station_and_channels_stay_terminal_on_source_update(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &first, vec![parsed_station("DeadUpdate")], false).await;
+
+    sqlx::query("UPDATE stations SET status = 'CONFIRMED_DEAD'")
+        .execute(&pool)
+        .await
+        .expect("station is marked confirmed dead");
+    sqlx::query("UPDATE station_channels SET status = 'CONFIRMED_DEAD'")
+        .execute(&pool)
+        .await
+        .expect("channels are marked confirmed dead");
+
+    let mut changed = parsed_station("DeadUpdate");
+    changed.station.network_type = Some("VHF updated".to_string());
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations(&pool, &second, vec![changed], false).await;
+    assert_eq!(counts.updated, 1);
+
+    let (station_status, channel_status): (String, String) = sqlx::query_as(
+        "SELECT s.status::text, c.status::text \
+         FROM stations s JOIN station_channels c ON c.station_id = s.id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("station and channel status are readable");
+    assert_eq!(station_status, "CONFIRMED_DEAD");
+    assert_eq!(channel_status, "CONFIRMED_DEAD");
+
+    let (action, after): (String, Value) =
+        sqlx::query_as("SELECT action::text, after FROM station_history WHERE action = 'MODIFIED'")
+            .fetch_one(&pool)
+            .await
+            .expect("technical source change writes modified history");
+    assert_eq!(action, "MODIFIED");
+    assert_eq!(after["network_type"], json!("VHF updated"));
+    assert_eq!(after["status"], json!("CONFIRMED_DEAD"));
+    assert_eq!(after["channels"][0]["status"], json!("CONFIRMED_DEAD"));
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -43,13 +43,12 @@ const INDIVIDUAL_HEADERS: [&str; 6] = [
 ];
 
 /// Club licence headers required by the parser.
-const CLUB_HEADERS: [&str; 9] = [
+const CLUB_HEADERS: [&str; 8] = [
     "number",
     "valid_to",
     "call_sign",
     "category",
     "transmitter_power",
-    "station_location",
     "station_city",
     "lat",
     "lng",
@@ -70,7 +69,7 @@ const DEVICE_HEADERS: [&str; 10] = [
 ];
 
 /// Club device headers required by the parser.
-const CLUB_DEVICE_HEADERS: [&str; 13] = [
+const CLUB_DEVICE_HEADERS: [&str; 12] = [
     "number",
     "valid_to",
     "call_sign",
@@ -80,17 +79,36 @@ const CLUB_DEVICE_HEADERS: [&str; 13] = [
     "emission",
     "input_frequency",
     "output_frequency",
-    "station_location",
     "station_city",
     "lat",
     "lng",
 ];
 
-/// Fields allowed in the source raw payload.
-///
-/// This is an allowlist, not a denylist: applicant/end-user names and
-/// addresses, street/house fields, and `station_number` are never read.
-const RAW_FIELDS: [&str; 13] = [
+/// Fields allowed in individual licence source payloads.
+const INDIVIDUAL_RAW_FIELDS: [&str; 6] = [
+    "number",
+    "valid_to",
+    "call_sign",
+    "category",
+    "transmitter_power",
+    "station_location",
+];
+
+/// Fields allowed in club licence source payloads. `station_location` is
+/// excluded because it may contain a personal address.
+const CLUB_RAW_FIELDS: [&str; 8] = [
+    "number",
+    "valid_to",
+    "call_sign",
+    "category",
+    "transmitter_power",
+    "station_city",
+    "lat",
+    "lng",
+];
+
+/// Fields allowed in individual device source payloads.
+const INDIVIDUAL_DEVICE_RAW_FIELDS: [&str; 10] = [
     "number",
     "valid_to",
     "call_sign",
@@ -101,6 +119,20 @@ const RAW_FIELDS: [&str; 13] = [
     "input_frequency",
     "output_frequency",
     "station_location",
+];
+
+/// Fields allowed in club-device source payloads. Device technical fields are
+/// retained, but `station_location` is excluded because it may be an address.
+const CLUB_DEVICE_RAW_FIELDS: [&str; 12] = [
+    "number",
+    "valid_to",
+    "call_sign",
+    "category",
+    "transmitter_power",
+    "name_type_station",
+    "emission",
+    "input_frequency",
+    "output_frequency",
     "station_city",
     "lat",
     "lng",
@@ -215,6 +247,16 @@ impl AmateurFileKind {
             Self::Clubs => &CLUB_HEADERS,
             Self::IndividualDevices => &DEVICE_HEADERS,
             Self::ClubDevices => &CLUB_DEVICE_HEADERS,
+        }
+    }
+
+    /// Fields allowed in this file kind's sanitized raw payload.
+    fn raw_fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Individuals => &INDIVIDUAL_RAW_FIELDS,
+            Self::Clubs => &CLUB_RAW_FIELDS,
+            Self::IndividualDevices => &INDIVIDUAL_DEVICE_RAW_FIELDS,
+            Self::ClubDevices => &CLUB_DEVICE_RAW_FIELDS,
         }
     }
 }
@@ -409,7 +451,7 @@ fn parse_row(
         call_sign.clone()
     };
     let location_name = if kind.is_club() {
-        text(row, indexes, "station_location").or_else(|| text(row, indexes, "station_city"))
+        text(row, indexes, "station_city")
     } else {
         text(row, indexes, "station_location")
     };
@@ -450,7 +492,7 @@ fn parse_row(
         Vec::new()
     };
 
-    let mut source = SourceDraft::new(SourceType::Amateur, raw_json(row, indexes));
+    let mut source = SourceDraft::new(SourceType::Amateur, raw_json(row, indexes, kind));
     source.source_record_id = number;
     source.source_dataset = Some(ctx.snapshot.dataset_id.clone());
     source.source_file = Some(file.to_string());
@@ -630,9 +672,13 @@ fn status_for(valid_to: Option<NaiveDate>, snapshot_date: NaiveDate) -> StationS
 }
 
 /// Builds the source payload from the technical allowlist only.
-fn raw_json(row: &[String], indexes: &HashMap<String, usize>) -> serde_json::Value {
+fn raw_json(
+    row: &[String],
+    indexes: &HashMap<String, usize>,
+    kind: AmateurFileKind,
+) -> serde_json::Value {
     let mut values = serde_json::Map::new();
-    for field in RAW_FIELDS {
+    for field in kind.raw_fields() {
         if let Some(value) = text(row, indexes, field) {
             values.insert(field.to_string(), serde_json::Value::String(value));
         }

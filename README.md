@@ -188,10 +188,11 @@ psql "$DATABASE_URL" -f scripts/check-schema.sql
 
 ## Data ingestion
 
-`uke-ingestor` downloads the published UKE and PLK datasets, archives each raw
-snapshot in S3, parses it, and writes stations, channels, provenance, and
-reference data to PostGIS. Every snapshot gets an `ingest_runs` row with its
-counts and status, so reruns skip snapshots that already succeeded.
+`uke-ingestor` downloads the published UKE and PLK datasets, archives raw
+snapshots in S3 except Amateur snapshots, parses them, and writes stations,
+channels, provenance, and reference data to PostGIS. Every snapshot gets an
+`ingest_runs` row with its counts and status, so reruns skip snapshots that
+already succeeded.
 
 | Source | Dataset | Format | Content |
 | --- | --- | --- | --- |
@@ -234,7 +235,7 @@ make ingest-test-db
 
 # End-to-end fixture run in a throwaway database. Needs `sqlx-cli` 0.9.0, a
 # running PostGIS container, and `poppler-utils` when the fixtures include
-# PDF sources.
+# PDF sources. `.env` must use a local, query-free DATABASE_URL.
 make ingest-smoke
 
 # Re-seed the bundled reference channels only.
@@ -248,16 +249,18 @@ without it, a failing source is reported and the remaining sources still run.
 
 Raw snapshots are uploaded to the `S3_BUCKET` archive with their SHA-256
 digest and a manifest before any derived rows are written, so the derived
-data can always be traced back to the exact bytes that produced it. A failed
-upload fails that snapshot and records the run failure without writing
-derived rows.
+data can be traced back to the exact bytes that produced it. **RODO exception:**
+Amateur raw ZIPs are not archived because they contain personal data. Only
+sanitized parsed records and their provenance are stored for Amateur. A failed
+upload of an archived source fails that snapshot without writing derived rows.
 
 The default cutoff is **2026-01-01** (`INGEST_CUTOFF`): older snapshots are
 ignored. `--dry-run` never connects to PostgreSQL or S3, and
 `--fixture-dir <DIR>` replaces discovery with a local `manifest.json` plus
 fixture files, which is how parser tests and `make ingest-smoke` run without
 network access. `--snapshot YYYY-MM-DD` selects one date and `--limit N`
-stops after `N` rows; limited runs never expire missing rows.
+stops after `N` rows; both snapshot-filtered and limited runs never expire
+missing rows. Expiration requires a full unfiltered discovery run.
 
 The committed fixture set lives in
 `backend/crates/uke-ingestor/tests/fixtures/`. Its `manifest.json` lists one
@@ -283,13 +286,24 @@ cargo run -p uke-ingestor -- run --source radiolink --snapshot 2026-09-30 --dry-
 cargo run -p uke-ingestor -- run --source gsm --snapshot 2026-09-30 --dry-run
 ```
 
+The live dry-run reports row counts, not channel counts; channel counts are
+verified by the acceptance database test.
+
 PDF sources (Airport and Registries) require `pdftotext` from
 `poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. Amateur
 data follows RODO minimisation: the parser reads only an allowlist of technical
 fields (callsign, city, frequencies, power, emission), and applicant/end-user
 names, street/house addresses, and station numbers are never parsed or kept in
-`station_sources.raw`. UKE datasets are **CC BY 4.0** and must be attributed to
-UKE with a link to the dataset; PKP/PLK rows keep their own attribution.
+`station_sources.raw`. Since the source ZIP contains personal data, it is the
+RODO exception to the general raw-archive rule and is never persisted to S3;
+only sanitized parsed records and provenance remain. UKE datasets are **CC BY
+4.0** and must be attributed to UKE with a link to the dataset; PKP/PLK rows
+keep their own attribution.
+
+For `make ingest-smoke`, `DATABASE_URL` must point to local Compose PostGIS
+(`localhost` or `127.0.0.1`, port `5432`, user `rf`) and must not contain a
+query string. The script rejects query parameters so they cannot override its
+validated throwaway database target.
 
 There is no scheduler inside the binary. Run it from an external scheduler —
 for example the monthly Coolify scheduled task described in
