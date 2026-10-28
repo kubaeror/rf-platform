@@ -55,7 +55,9 @@ describe('AppShell on desktop', () => {
       'Skaner',
       'LOS',
     ])
-    expect(screen.getByTestId('panel-content')).toHaveTextContent('Panel stacji')
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj stacji' }),
+    ).toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: 'Skaner' }))
 

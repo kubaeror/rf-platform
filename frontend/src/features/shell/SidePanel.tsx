@@ -7,6 +7,8 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/ui/tabs'
+import { flyToStation } from '@/features/map/mapHandle'
+import { StationPanel } from '@/features/stations/StationPanel'
 import { useUiStore, type PanelTab } from '@/stores/ui'
 
 const PANEL_TABS: PanelTab[] = ['stations', 'scanner', 'los']
@@ -69,10 +71,18 @@ export function SidePanel({ onClose }: SidePanelProps) {
       >
         {PANEL_TABS.map((tab) => (
           <TabsContent key={tab} value={tab}>
-            <h2 className="text-sm font-semibold">{PANEL_TITLES[tab]}</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {PANEL_PLACEHOLDERS[tab]}
-            </p>
+            {tab === 'stations' ? (
+              <StationPanel
+                onFlyTo={(point) => flyToStation(point, 14)}
+              />
+            ) : (
+              <>
+                <h2 className="text-sm font-semibold">{PANEL_TITLES[tab]}</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {PANEL_PLACEHOLDERS[tab]}
+                </p>
+              </>
+            )}
           </TabsContent>
         ))}
       </div>

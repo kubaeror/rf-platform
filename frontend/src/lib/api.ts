@@ -11,7 +11,7 @@ export type QueryParams = Record<
 
 export interface ApiFetchOptions {
   method?: string
-  query?: QueryParams
+  query?: object
   body?: unknown
   signal?: AbortSignal
 }
@@ -32,7 +32,7 @@ export class ApiError extends Error {
   }
 }
 
-function buildUrl(path: string, query?: QueryParams): string {
+function buildUrl(path: string, query?: object): string {
   if (!query) {
     return path
   }
@@ -168,7 +168,7 @@ export async function apiFetch<T>(
  */
 export async function apiDownload(
   path: string,
-  query?: QueryParams,
+  query?: object,
 ): Promise<{ blob: Blob; filename: string }> {
   const response = await fetch(buildUrl(path, query), {
     method: 'GET',

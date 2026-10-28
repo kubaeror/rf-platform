@@ -1,4 +1,8 @@
-import { MapView } from '@/features/map/MapView'
+import { useEffect, useRef } from 'react'
+
+import { registerMapHandle } from '@/features/map/mapHandle'
+import { MapView, type MapHandle } from '@/features/map/MapView'
+import { useStationDetail } from '@/features/stations/useStations'
 import { useUiStore } from '@/stores/ui'
 
 export function MapPage() {
@@ -7,12 +11,27 @@ export function MapPage() {
   const mapTool = useUiStore((state) => state.mapTool)
   const scanPoint = useUiStore((state) => state.scanPoint)
   const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
+  const selectedStationId = useUiStore((state) => state.selectedStationId)
   const setMapView = useUiStore((state) => state.setMapView)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
   )
   const setScanPoint = useUiStore((state) => state.setScanPoint)
   const setLosTarget = useUiStore((state) => state.setLosTarget)
+
+  const mapRef = useRef<MapHandle>(null)
+  const { data: selectedStation } = useStationDetail(
+    selectedStationId,
+    asOf,
+  )
+
+  useEffect(() => {
+    registerMapHandle(mapRef.current)
+
+    return () => {
+      registerMapHandle(null)
+    }
+  }, [])
 
   return (
     <section
@@ -21,9 +40,10 @@ export function MapPage() {
       className="relative h-full w-full"
     >
       <MapView
+        ref={mapRef}
         asOf={asOf}
         filters={filters}
-        selectedStation={null}
+        selectedStation={selectedStation ?? null}
         scanArea={
           scanPoint ? { ...scanPoint, radiusKm: scanRadiusKm } : null
         }
