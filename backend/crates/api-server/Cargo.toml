@@ -17,7 +17,7 @@ path = "src/main.rs"
 axum = "0.8.9"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal", "time", "net"] }
 tower-http = { version = "0.7.1", features = ["trace", "compression-gzip", "compression-br", "cors"] }
-sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls", "postgres"] }
+sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "json", "migrate", "macros"] }
 deadpool-redis = "0.23.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -25,6 +25,17 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 dotenvy = "0.15.7"
 anyhow = "1.0.104"
+argon2 = { version = "0.5.3", features = ["std"] }
+clap = { version = "4.6.7", features = ["derive"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+csv = "1.4.0"
+hex = "0.4.3"
+rand = "0.10.3"
+sha2 = "0.11.1"
+thiserror = "2.0.21"
+uuid = { version = "1.29.0", features = ["v4", "serde"] }
+core-models = { path = "../core-models" }
+rf-engine = { path = "../rf-engine" }
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }

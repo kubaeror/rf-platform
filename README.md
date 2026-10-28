@@ -43,7 +43,8 @@ rf-platform/
 │   ├── check-constraints.sql
 │   ├── check-docs.sh
 │   ├── ingest-smoke.sh     # ingestor fixture smoke test
-│   └── smoke.sh            # foundation smoke test
+│   ├── seed-admin.sh       # one-off admin bootstrap
+│   └── smoke.sh            # end-to-end foundation and API smoke test
 └── backend/
     ├── .dockerignore
     ├── Cargo.toml
@@ -60,7 +61,8 @@ rf-platform/
     │   ├── 0003_channels_sources.sql
     │   ├── 0004_reference.sql
     │   ├── 0005_auth_community.sql
-    │   └── 0006_indexes_triggers.sql
+    │   ├── 0006_indexes_triggers.sql
+    │   └── 0007_state_history.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types
@@ -99,10 +101,16 @@ make migrate
 # equivalent to:
 cd backend && sqlx migrate run
 
-# 5. Run the API.
+# 5. Build the API and create the first admin account. The generated password
+#    is written to .secrets/admin-initial.txt; move it to a password manager
+#    and change it after the first login.
+(cd backend && cargo build -p api-server)
+API_SERVER_BIN=backend/target/debug/api-server ./scripts/seed-admin.sh
+
+# 6. Run the API.
 (cd backend && cargo run -p api-server)
 
-# 6. Verify liveness.
+# 7. Verify liveness.
 curl http://localhost:8080/health
 ```
 
@@ -115,16 +123,38 @@ hosts. The API listens on 8080.
 
 ## Smoke test
 
-`make smoke` (equivalent to `./scripts/smoke.sh`) runs the foundation check
-end to end: it sources `.env`, starts the Compose stack, asserts that PostGIS,
-Redis, and SeaweedFS are healthy, verifies authenticated S3 access and that the
+`make smoke` (equivalent to `./scripts/smoke.sh`) runs the end-to-end check: it
+sources `.env`, starts the Compose stack, asserts that PostGIS, Redis, and
+SeaweedFS are healthy, verifies authenticated S3 access and that the
 `S3_BUCKET` bucket exists, applies migrations twice (idempotency), validates
 the schema and constraints, runs the Rust tests, and probes `/health` and
 `/ready` on a locally started API.
 
+It then builds `api-server`, seeds a throwaway `smoke-admin`, logs in with the
+credentials from `.secrets/admin-initial.txt`, and asserts that
+`/api/v1/auth/me` returns that admin, the station MVT tile
+(`/api/v1/map/tiles/stations/0/0/0.mvt`) returns a non-empty vector tile, and
+`/api/v1/scan` returns `200`. The scratch station/channel, the smoke admin, and
+the generated credentials file are removed on exit, including after a failure,
+so reruns are idempotent.
+
 It needs Docker Compose v2, `sqlx-cli` 0.9.0, `ss` (from `iproute2`), and a
 `curl` built with `--aws-sigv4` support (curl 7.75 or newer; confirm with
 `curl --version`). The script refuses to run if port 8080 is already in use.
+
+When PostGIS and Redis already run outside this Compose project, set
+`SMOKE_SKIP_COMPOSE=1`. That mode skips Compose startup, the container health
+assertions, and the S3 check, and runs the schema/constraint files through
+`psql "$DATABASE_URL"` (or, when `psql` is not installed, a throwaway
+`postgis/postgis:18-3.6` client container) instead of `docker compose exec`:
+
+```bash
+SMOKE_SKIP_COMPOSE=1 make smoke
+```
+
+The external database and Redis must already be reachable at the URLs in
+`.env`; the smoke script still applies migrations and validates the schema
+itself.
 
 ## Environment variables
 
@@ -143,6 +173,10 @@ throwaway local development values and must never be reused in production.
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
 | `SESSION_SECRET` | Signing secret for authenticated sessions. Generate a unique production value. |
+| `COOKIE_SECURE` | Marks auth cookies `Secure`; `false` locally, `true` behind HTTPS in production. |
+| `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
+| `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
+| `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
 | `MAP_STYLE_URL` | Map style URL for the frontend (OpenFreeMap dark style by default). |
 | `APRS_ENABLED` | Enables the APRS live feed once live workers exist; off by default. |
 
@@ -323,6 +357,12 @@ Ingestion-specific environment variables:
 
 ## API
 
+The API is private: **all routes require an authenticated session**, except
+`GET /health`, `GET /ready`, and `POST /api/v1/auth/login`. There is no public
+data endpoint.
+
+### Health and readiness
+
 - `GET /health` — liveness. Always returns `200` with `{"status":"ok"}` while
   the process is running; it does not touch dependencies.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`) and Redis (`PING`)
@@ -331,6 +371,144 @@ Ingestion-specific environment variables:
   `{"status":"not_ready"}` when a dependency is unavailable.
 
 Both endpoints are unauthenticated so Coolify and uptime checks can reach them.
+
+### Authentication
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/auth/login` | Exchange `{"username","password"}` for a session. Public. |
+| `POST` | `/api/v1/auth/logout` | Delete the current session and clear cookies. |
+| `GET` | `/api/v1/auth/me` | Return the current `{"user":{"id","username","role"}}`. |
+| `POST` | `/api/v1/auth/change-password` | Change `{"current_password","new_password"}` and revoke other sessions. |
+
+Login sets two `SameSite=Lax` cookies: `rf_session` (`HttpOnly`, the session
+token) and `rf_csrf` (readable by the frontend). Every authenticated
+state-changing request must echo the CSRF cookie in the `x-csrf-token` header;
+`GET`/`HEAD`/`OPTIONS` are exempt, and the public `POST /api/v1/auth/login` is
+the only state-changing exception. Send both cookies back on every request.
+`COOKIE_SECURE=true` adds the `Secure` flag and is required behind HTTPS.
+
+Sessions expire after `SESSION_TTL_DAYS`. Failed logins are rate-limited per
+username and client IP (the last `X-Forwarded-For` hop appended by the trusted
+proxy, else the socket address) to `LOGIN_MAX_ATTEMPTS` per
+`LOGIN_WINDOW_SECS`; a successful login resets the counter. The API uses Redis
+for this limiter, so Redis must be reachable for login to work.
+
+Example login and authenticated request:
+
+```bash
+curl -sS -c /tmp/rf-cookies.txt -H 'content-type: application/json' \
+  -d '{"username":"admin","password":"<password>"}' \
+  http://localhost:8080/api/v1/auth/login
+
+curl -sS -b /tmp/rf-cookies.txt http://localhost:8080/api/v1/auth/me
+```
+
+### Admin bootstrap and maintenance
+
+Create the first admin after migrations, before starting the API for the first
+time:
+
+```bash
+# Build once, then seed. The generated password is written to
+# .secrets/admin-initial.txt (gitignored, mode 0600).
+(cd backend && cargo build -p api-server)
+API_SERVER_BIN=backend/target/debug/api-server ADMIN_USERNAME=admin \
+  ./scripts/seed-admin.sh
+
+# Equivalent direct command; the password is read from stdin.
+printf '%s\n' '<password>' | \
+  api-server admin create --username admin --password-stdin
+```
+
+`scripts/seed-admin.sh` refuses a duplicate username, so it is a one-off
+bootstrap. Create additional accounts through the admin API. After deploying
+migration `0007_state_history.sql` to a database that already holds stations,
+rebuild the derived state-history tables once:
+
+```bash
+api-server admin backfill-state
+```
+
+The backfill only needs `DATABASE_URL`; it prints the number of station,
+channel, and network-site state rows written.
+
+### Admin user management
+
+All admin routes require the `admin` role. They never return `password_hash`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/admin/users` | List users. Query: `q`, `limit` (1–200), `offset`. |
+| `POST` | `/api/v1/admin/users` | Create `{"username","password","role"}`; role is `admin` or `user`. |
+| `PATCH` | `/api/v1/admin/users/{id}` | Update `role`, `is_active`, or `password`; password resets and deactivation revoke sessions. |
+| `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
+
+An admin cannot deactivate or demote their own account.
+
+### Stations and time travel
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/stations` | Paginated station list. Query: `q`, `kind`, `status`, `source_type`, `bbox=min_lon,min_lat,max_lon,max_lat`, `as_of`, `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/stations/{id}` | Station detail with channels and provenance metadata (never raw source records). |
+| `GET` | `/api/v1/stations/{id}/history` | Paginated `station_history` change log. Query: `limit`, `offset`. |
+
+`as_of=YYYY-MM-DD` (on or after `2026-01-01`) reads the latest
+`station_state_history` row at or before that date, giving exact historical
+state rather than the current row. Omit it for live data.
+
+### Map tiles
+
+`GET /api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt` returns Mapbox Vector Tiles
+with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
+`links`, and `network_sites`; `z` is 0–22 and `x`/`y` must fit the zoom. Add
+`as_of=YYYY-MM-DD` to render the historical layer at that snapshot date. Tiles
+require the same session cookie as every other data route.
+
+### Channel scanner
+
+`GET /api/v1/scan` returns channels near a receiver with a free-space link
+budget. Required: `lat`, `lon`. Optional: `radius_km` (default `50`, capped at
+`500`), `freq_min_hz`, `freq_max_hz`, `modulation`, `status`, `source_type`,
+`as_of`, `limit` (1–1000, default `100`), `offset`, and receiver parameters
+`sensitivity_dbm` (default `-100`), `gain_dbi` (default `0`), `loss_db`
+(default `0`). Each item includes the station, channel, distance, bearing,
+EIRP, path loss, received power, and `audibility`
+(`AUDIBLE`/`MARGINAL`/`OUT_OF_RANGE`). Channels with neither `eirp_dbm` nor
+`erp_dbw` are not scan candidates because there is no transmit power to budget.
+
+### Line of sight
+
+`GET /api/v1/los` computes station-to-point line of sight. Required:
+`station_id` (UUID), `channel_id` (the channel's database id), `lat`, `lon`,
+and `target_height_m`. Optional: `sensitivity_dbm`, `gain_dbi`, `loss_db`, and
+`as_of`. The response includes distance, bearing, EIRP, path loss, received
+power, audibility, Earth-curvature drop, Fresnel radius, and `los_clear`.
+
+### CHIRP export
+
+`GET /api/v1/export/chirp` returns a CHIRP-compatible CSV attachment named
+`rf-chirp-YYYYMMDD.csv`. Filters: `bbox`, `station_ids` (comma-separated
+UUIDs), `freq_min_hz`, `freq_max_hz`, `as_of`, and `limit` (1–5000, default
+`1000`).
+
+### API tests
+
+```bash
+# Unit tests for the API crate; no database required.
+make api-test
+
+# Ignored DB-backed tests. Needs a migrated PostGIS and Redis, selected by
+# DATABASE_URL and REDIS_URL.
+make api-test-db
+
+# Full end-to-end smoke, including login, MVT tile, and scanner checks.
+make smoke
+```
+
+The DB-backed tests create an isolated `#[sqlx::test]` database per test and
+use Redis for the login limiter.
 
 ## Data sources and licenses
 

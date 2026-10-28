@@ -22,6 +22,7 @@ use uke_ingestor::dane::Snapshot;
 use uke_ingestor::db::DbWriter;
 use uke_ingestor::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
 use uke_ingestor::sources::Source;
+use uuid::Uuid;
 
 type NetworkSiteProvenance = (
     Option<String>,
@@ -1061,4 +1062,164 @@ async fn failed_write_does_not_poison_operator_cache(pool: PgPool) {
     .await
     .expect("station operator is readable");
     assert_eq!(operator_name.as_deref(), Some("CACHE OPERATOR"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_and_channel_state_history_use_snapshot_date(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &snap, vec![parsed_station("Alpha")], false).await;
+
+    let live_id: Uuid = sqlx::query_scalar("SELECT id FROM stations")
+        .fetch_one(&pool)
+        .await
+        .expect("station row is readable");
+    let (station_id, snapshot_date, station_name, status): (
+        Uuid,
+        NaiveDate,
+        Option<String>,
+        String,
+    ) = sqlx::query_as(
+        "SELECT station_id, snapshot_date, station_name, status::text \
+             FROM station_state_history",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("station state history is readable");
+    assert_eq!(station_id, live_id);
+    assert_eq!(snapshot_date, date("2026-01-01"));
+    assert_eq!(station_name.as_deref(), Some("Alpha"));
+    assert_eq!(status, "ACTIVE");
+
+    let (channel_station_id, channel_date, freq_tx_hz): (Uuid, NaiveDate, i64) = sqlx::query_as(
+        "SELECT station_id, snapshot_date, freq_tx_hz FROM station_channel_state_history",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("channel state history is readable");
+    assert_eq!(channel_station_id, live_id);
+    assert_eq!(channel_date, date("2026-01-01"));
+    assert_eq!(freq_tx_hz, 448_687_500);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn state_history_records_each_ingested_snapshot(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &first, vec![parsed_station("Alpha")], false).await;
+
+    let mut changed = parsed_station("Alpha");
+    changed.station.data_quality = DataQuality::Medium;
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &second, vec![changed], false).await;
+
+    let station_dates: Vec<NaiveDate> =
+        sqlx::query_scalar("SELECT snapshot_date FROM station_state_history ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("station state history is readable");
+    assert_eq!(station_dates, vec![date("2026-01-01"), date("2026-01-02")]);
+
+    let qualities: Vec<String> =
+        sqlx::query_scalar("SELECT data_quality::text FROM station_state_history ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("station state quality is readable");
+    assert_eq!(qualities, vec!["HIGH".to_string(), "MEDIUM".to_string()]);
+
+    let channel_dates: Vec<NaiveDate> =
+        sqlx::query_scalar("SELECT snapshot_date FROM station_channel_state_history ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("channel state history is readable");
+    assert_eq!(channel_dates, vec![date("2026-01-01"), date("2026-01-02")]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_site_state_history_uses_snapshot_date(pool: PgPool) {
+    let snap = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+
+    let mut site = NetworkSiteDraft::new(SourceType::Gsm, NetworkType::Gsm);
+    site.source_record_id = Some("GSM/1".to_string());
+    site.operator_name = Some("MOBILE OPERATOR".to_string());
+    site.band_min_hz = Some(880_000_000);
+    site.band_max_hz = Some(915_000_000);
+    site.center_hz = Some(897_500_000);
+    site.site_ref = Some("SITE-1".to_string());
+    site.location = Some(Coordinate::new(52.1, 21.0).expect("coordinate is valid"));
+    site.location_name = Some("Warszawa".to_string());
+
+    let writer = DbWriter::new(pool.clone());
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let counts = writer
+        .write_network_sites(&snap, run, vec![site], true)
+        .await
+        .expect("sites are written");
+    writer.finish_run(run, counts).await.expect("run finishes");
+
+    let live_id: Uuid = sqlx::query_scalar("SELECT id FROM network_sites")
+        .fetch_one(&pool)
+        .await
+        .expect("network site is readable");
+    let (site_id, snapshot_date, center_hz, status): (Uuid, NaiveDate, Option<i64>, String) =
+        sqlx::query_as(
+            "SELECT site_id, snapshot_date, center_hz, status::text \
+             FROM network_site_state_history",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("network site state history is readable");
+    assert_eq!(site_id, live_id);
+    assert_eq!(snapshot_date, date("2026-01-01"));
+    assert_eq!(center_hz, Some(897_500_000));
+    assert_eq!(status, "ACTIVE");
+
+    let later = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-02-01",
+        "https://example.test/1075.zip",
+    );
+    let run = writer.start_run(&later).await.expect("run starts");
+    let counts = writer
+        .write_network_sites(&later, run, Vec::new(), true)
+        .await
+        .expect("sites are expired");
+    writer.finish_run(run, counts).await.expect("run finishes");
+
+    let dates: Vec<NaiveDate> =
+        sqlx::query_scalar("SELECT snapshot_date FROM network_site_state_history ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("site state dates are readable");
+    assert_eq!(dates, vec![date("2026-01-01"), date("2026-02-01")]);
+
+    let status: String = sqlx::query_scalar(
+        "SELECT status::text FROM network_site_state_history ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("latest site state is readable");
+    assert_eq!(status, "EXPIRED");
 }

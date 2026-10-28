@@ -1,50 +1,101 @@
+pub mod admin;
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod models;
+pub mod routes;
+
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::Json;
 use axum::routing::get;
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
+pub use auth::{
+    CSRF_COOKIE, SESSION_COOKIE, clear_cookie, cookie_value, csrf_cookie, hash_password,
+    hash_token, new_csrf_token, new_token, require_admin, require_auth, require_csrf,
+    session_cookie, validate_csrf, verify_password,
+};
+pub use config::ApiConfig;
+pub use error::ApiError;
+pub use models::{CurrentUser, Role};
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
     pub redis: deadpool_redis::Pool,
+    pub config: Arc<ApiConfig>,
 }
 
 impl AppState {
     pub fn for_test() -> Self {
-        Self {
-            db: sqlx::postgres::PgPoolOptions::new()
-                .acquire_timeout(Duration::from_millis(200))
-                .connect_lazy("postgres://rf:rf_dev_password@127.0.0.1:5432/rf_platform")
-                .expect("lazy postgres pool"),
-            redis: deadpool_redis::Config::from_url("redis://127.0.0.1:6379")
-                .create_pool(Some(deadpool_redis::Runtime::Tokio1))
-                .expect("redis pool"),
-        }
+        Self::from_config(Arc::new(ApiConfig::for_test()))
     }
 
     pub fn for_test_unreachable() -> Self {
+        let mut config = ApiConfig::for_test();
+        config.database_url = "postgres://rf:rf_dev_password@127.0.0.1:1/rf_platform".to_string();
+        config.redis_url = "redis://127.0.0.1:1".to_string();
+        Self::from_config(Arc::new(config))
+    }
+
+    /// Test state with an isolated `#[sqlx::test]` database.
+    ///
+    /// The Redis pool honors `REDIS_URL` and falls back to the local default
+    /// (`redis://127.0.0.1:6379`) when it is unset or blank.
+    pub fn for_test_with_db(db: sqlx::PgPool) -> Self {
+        let redis_url = std::env::var("REDIS_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| ApiConfig::for_test().redis_url);
+
+        let mut state = Self::from_config(Arc::new(ApiConfig::for_test_with_redis(redis_url)));
+        state.db = db;
+        state
+    }
+
+    fn from_config(config: Arc<ApiConfig>) -> Self {
         Self {
             db: sqlx::postgres::PgPoolOptions::new()
                 .acquire_timeout(Duration::from_millis(200))
-                .connect_lazy("postgres://rf:rf_dev_password@127.0.0.1:1/rf_platform")
+                .connect_lazy(&config.database_url)
                 .expect("lazy postgres pool"),
-            redis: deadpool_redis::Config::from_url("redis://127.0.0.1:1")
+            redis: deadpool_redis::Config::from_url(&config.redis_url)
                 .create_pool(Some(deadpool_redis::Runtime::Tokio1))
                 .expect("redis pool"),
+            config,
         }
     }
 }
 
 pub fn app(state: AppState) -> Router {
+    let admin = routes::admin::router()
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
+
+    let protected = Router::new()
+        .merge(routes::auth::protected_router())
+        .merge(routes::map::router())
+        .merge(routes::stations::router())
+        .merge(routes::scan::router())
+        .merge(routes::los::router())
+        .merge(routes::chirp::router())
+        .merge(admin)
+        .route_layer(middleware::from_fn(require_csrf))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
+        .merge(routes::auth::public_router())
+        .merge(protected)
         .with_state(state)
         .layer(TraceLayer::new_for_http())
         .layer(CompressionLayer::new())

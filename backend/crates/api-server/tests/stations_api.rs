@@ -1,0 +1,716 @@
+//! Station list, detail, and history endpoint tests.
+//!
+//! Run with a local PostGIS database and Redis:
+//! `DATABASE_URL=... REDIS_URL=redis://127.0.0.1:6379 \
+//!     cargo test -p api-server --test stations_api -- --ignored`
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use api_server::app;
+
+use common::{CookieJar, body_json, login_as_admin, request, send, state};
+
+const IP_UNAUTH: &str = "203.0.113.40";
+const IP_LIST: &str = "203.0.113.41";
+const IP_DETAIL: &str = "203.0.113.42";
+const IP_HISTORY: &str = "203.0.113.43";
+
+const ROW_HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ROW_HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const ROW_HASH_SOURCE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+struct Fixtures {
+    alpha: Uuid,
+    beta: Uuid,
+}
+
+async fn begin_snapshot<'a>(pool: &'a PgPool, snapshot_date: &'a str) -> Transaction<'a, Postgres> {
+    let mut transaction = pool.begin().await.expect("transaction starts");
+    sqlx::query("SELECT set_config('app.snapshot_date', $1, true)")
+        .bind(snapshot_date)
+        .execute(&mut *transaction)
+        .await
+        .expect("snapshot GUC is set");
+    transaction
+}
+
+async fn insert_alpha(tx: &mut Transaction<'_, Postgres>, operator_id: i32) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO stations (\
+             business_key, source_type, source_record_id, permit_number, permit_status, \
+             operator_id, station_name, station_kind, network_type, location, location_name, \
+             location_precision, teryt_code, coverage_radius_km, callsign, status, valid_from, \
+             valid_to, first_seen_snapshot, last_seen_snapshot, data_quality, occurrence_count, \
+             source_dataset, source_file, source_url, source_license, retrieved_at, row_hash\
+         ) VALUES (\
+             $1, 'RRL', 'RRL/1', 'RRL/1/2020', 'ACTIVE', $2, 'Alpha FM', 'FB', 'FM', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, 'Warszawa', \
+             'EXACT', '146501', 5.0, 'SP5ABC', 'ACTIVE', '2026-01-01', '2027-01-01', \
+             '2026-09-01', '2026-09-30', 'HIGH', 1, '1070', 'rrl.xlsx', \
+             'https://example.test/rrl.xlsx', 'CC BY 4.0', now(), $3\
+         ) RETURNING id",
+    )
+    .bind("a".repeat(64))
+    .bind(operator_id)
+    .bind(ROW_HASH_A)
+    .fetch_one(&mut **tx)
+    .await
+    .expect("alpha station is inserted")
+}
+
+async fn insert_beta(tx: &mut Transaction<'_, Postgres>) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO stations (\
+             business_key, source_type, source_record_id, permit_number, permit_status, \
+             station_name, station_kind, network_type, location, location_name, \
+             location_precision, teryt_code, callsign, status, valid_from, valid_to, \
+             first_seen_snapshot, last_seen_snapshot, data_quality, occurrence_count, \
+             source_dataset, source_file, source_url, source_license, retrieved_at, row_hash\
+         ) VALUES (\
+             $1, 'BROADCAST_TV', 'TV/2', 'TV/2/2020', 'ACTIVE', 'Beta TV', 'BROADCAST', \
+             'DVB-T', ST_SetSRID(ST_MakePoint(19.9445, 50.0647), 4326)::geography, 'Kraków', \
+             'EXACT', '126101', 'TVP1', 'ACTIVE', '2026-01-01', '2026-12-31', \
+             '2026-09-01', '2026-09-30', 'MEDIUM', 1, '1075', 'tv.xlsx', \
+             'https://example.test/tv.xlsx', 'CC BY 4.0', now(), $2\
+         ) RETURNING id",
+    )
+    .bind("b".repeat(64))
+    .bind(ROW_HASH_B)
+    .fetch_one(&mut **tx)
+    .await
+    .expect("beta station is inserted")
+}
+
+struct ChannelSeed<'a> {
+    channel_key: &'a str,
+    freq_tx_hz: i64,
+    modulation: &'a str,
+    status: &'a str,
+    last_seen_snapshot: &'a str,
+    row_hash: &'a str,
+}
+
+async fn insert_channel(
+    tx: &mut Transaction<'_, Postgres>,
+    station_id: Uuid,
+    seed: ChannelSeed<'_>,
+) {
+    sqlx::query(
+        "INSERT INTO station_channels (\
+             station_id, channel_key, freq_tx_hz, freq_rx_hz, bandwidth_hz, emission_code, \
+             modulation, is_digital, modulation_source, erp_dbw, erp_watts, antenna_height_agl, \
+             azimuth_deg, antenna_gain_db, polarization, channel_role, status, valid_from, \
+             valid_to, last_seen_snapshot, row_hash\
+         ) VALUES (\
+             $1, $2, $3, $3, 12500, '11K0F3E', $4, false, 'SOURCE', 10.0, 10.0, 30.0, \
+             90.0, 3.0, 'V', 'TX', $5::station_status, '2026-01-01', '2027-01-01', $6::date, $7\
+         )",
+    )
+    .bind(station_id)
+    .bind(seed.channel_key)
+    .bind(seed.freq_tx_hz)
+    .bind(seed.modulation)
+    .bind(seed.status)
+    .bind(seed.last_seen_snapshot)
+    .bind(seed.row_hash)
+    .execute(&mut **tx)
+    .await
+    .expect("channel is inserted");
+}
+
+async fn insert_source(tx: &mut Transaction<'_, Postgres>, station_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO station_sources (\
+             station_id, source_type, source_record_id, source_dataset, source_file, \
+             source_url, source_license, retrieved_at, raw, row_hash, occurrence_count\
+         ) VALUES (\
+             $1, 'RRL', 'RRL/1', '1070', 'rrl.xlsx', 'https://example.test/rrl.xlsx', \
+             'CC BY 4.0', now(), '{\"secret\": \"raw payload must not leak\"}'::jsonb, $2, 1\
+         )",
+    )
+    .bind(station_id)
+    .bind(ROW_HASH_SOURCE)
+    .execute(&mut **tx)
+    .await
+    .expect("station source is inserted");
+}
+
+async fn insert_history(
+    tx: &mut Transaction<'_, Postgres>,
+    station_id: Uuid,
+    snapshot_date: &str,
+    action: &str,
+    diff: Value,
+) {
+    sqlx::query(
+        "INSERT INTO station_history (station_id, snapshot_date, action, before, after, diff) \
+         VALUES ($1, $2::date, $3::change_action, NULL, '{}'::jsonb, $4)",
+    )
+    .bind(station_id)
+    .bind(snapshot_date)
+    .bind(action)
+    .bind(diff)
+    .execute(&mut **tx)
+    .await
+    .expect("station history is inserted");
+}
+
+/// Seeds two stations with channels and provenance, then moves station alpha
+/// to a newer snapshot so current and historical reads differ.
+async fn seed_fixtures(pool: &PgPool) -> Fixtures {
+    let operator_id: i32 = sqlx::query_scalar(
+        "INSERT INTO operators (name, normalized_name) VALUES ('Operator A', 'operator a') \
+         RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("operator is inserted");
+
+    let mut tx = begin_snapshot(pool, "2026-09-30").await;
+    let alpha = insert_alpha(&mut tx, operator_id).await;
+    let beta = insert_beta(&mut tx).await;
+    insert_channel(
+        &mut tx,
+        alpha,
+        ChannelSeed {
+            channel_key: "chan-a",
+            freq_tx_hz: 448_687_500,
+            modulation: "FM",
+            status: "ACTIVE",
+            last_seen_snapshot: "2026-09-30",
+            row_hash: ROW_HASH_A,
+        },
+    )
+    .await;
+    insert_channel(
+        &mut tx,
+        beta,
+        ChannelSeed {
+            channel_key: "chan-b",
+            freq_tx_hz: 650_000_000,
+            modulation: "OFDM",
+            status: "ACTIVE",
+            last_seen_snapshot: "2026-09-30",
+            row_hash: ROW_HASH_B,
+        },
+    )
+    .await;
+    insert_source(&mut tx, alpha).await;
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(pool, "2026-10-05").await;
+    sqlx::query(
+        "UPDATE stations \
+         SET station_name = 'Alpha FM Next', status = 'EXPIRED', last_seen_snapshot = '2026-10-05' \
+         WHERE id = $1",
+    )
+    .bind(alpha)
+    .execute(&mut *tx)
+    .await
+    .expect("alpha station is updated");
+    sqlx::query(
+        "UPDATE station_channels \
+         SET status = 'EXPIRED', last_seen_snapshot = '2026-10-05' \
+         WHERE station_id = $1 AND channel_key = 'chan-a'",
+    )
+    .bind(alpha)
+    .execute(&mut *tx)
+    .await
+    .expect("alpha channel is updated");
+    insert_channel(
+        &mut tx,
+        alpha,
+        ChannelSeed {
+            channel_key: "chan-c",
+            freq_tx_hz: 449_000_000,
+            modulation: "FM",
+            status: "ACTIVE",
+            last_seen_snapshot: "2026-10-05",
+            row_hash: ROW_HASH_A,
+        },
+    )
+    .await;
+    insert_history(
+        &mut tx,
+        alpha,
+        "2026-09-30",
+        "CREATED",
+        json!({"station_name": "Alpha FM"}),
+    )
+    .await;
+    insert_history(
+        &mut tx,
+        alpha,
+        "2026-10-05",
+        "MODIFIED",
+        json!({"status": "EXPIRED"}),
+    )
+    .await;
+    insert_history(
+        &mut tx,
+        alpha,
+        "2026-10-05",
+        "MODIFIED",
+        json!({"channel": "chan-c"}),
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    Fixtures { alpha, beta }
+}
+
+async fn get(app: &axum::Router, uri: &str, jar: &CookieJar, ip: &str) -> axum::response::Response {
+    send(app, request(Method::GET, uri, ip, jar, false, None)).await
+}
+
+fn items(body: &Value) -> &Vec<Value> {
+    body["items"].as_array().expect("items array")
+}
+
+fn item_names(body: &Value) -> Vec<String> {
+    items(body)
+        .iter()
+        .map(|item| {
+            item["station_name"]
+                .as_str()
+                .expect("station name")
+                .to_string()
+        })
+        .collect()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_routes_require_auth(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let jar = CookieJar::default();
+    let missing = Uuid::new_v4();
+
+    for uri in [
+        "/api/v1/stations".to_string(),
+        format!("/api/v1/stations/{missing}"),
+        format!("/api/v1/stations/{missing}/history"),
+    ] {
+        let response = get(&app, &uri, &jar, IP_UNAUTH).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{uri} must require authentication"
+        );
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "unauthorized", "{uri}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_list_supports_filters_bbox_and_pagination(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LIST,
+        "station-list-admin",
+        "station list password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    let response = get(&app, "/api/v1/stations", &jar, IP_LIST).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 2);
+    assert_eq!(body["limit"], 50);
+    assert_eq!(body["offset"], 0);
+    assert_eq!(item_names(&body), vec!["Alpha FM Next", "Beta TV"]);
+
+    let alpha = &items(&body)[0];
+    assert_eq!(alpha["id"], fixtures.alpha.to_string());
+    assert_eq!(alpha["callsign"], "SP5ABC");
+    assert_eq!(alpha["station_kind"], "FB");
+    assert_eq!(alpha["network_type"], "FM");
+    assert_eq!(alpha["source_type"], "RRL");
+    assert_eq!(alpha["status"], "EXPIRED");
+    assert_eq!(alpha["location_name"], "Warszawa");
+    assert_eq!(alpha["location_precision"], "EXACT");
+    assert_eq!(alpha["valid_to"], "2027-01-01");
+    assert_eq!(alpha["data_quality"], "HIGH");
+    let lat = alpha["location"]["lat"].as_f64().expect("latitude");
+    let lon = alpha["location"]["lon"].as_f64().expect("longitude");
+    assert!((lat - 52.2297).abs() < 1e-6, "lat={lat}");
+    assert!((lon - 21.0122).abs() < 1e-6, "lon={lon}");
+
+    // q matches station_name, callsign, and location_name case-insensitively.
+    for (query, expected) in [
+        ("q=alpha", vec!["Alpha FM Next"]),
+        ("q=sp5abc", vec!["Alpha FM Next"]),
+        ("q=Krak%C3%B3w", vec!["Beta TV"]),
+        ("q=%25", vec![]),
+    ] {
+        let response = get(&app, &format!("/api/v1/stations?{query}"), &jar, IP_LIST).await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let body = body_json(response).await;
+        assert_eq!(item_names(&body), expected, "{query}");
+        assert_eq!(body["total"], expected.len(), "{query}");
+    }
+
+    for (query, expected) in [
+        ("kind=FB", vec!["Alpha FM Next"]),
+        ("kind=BROADCAST", vec!["Beta TV"]),
+        ("status=EXPIRED", vec!["Alpha FM Next"]),
+        ("status=ACTIVE", vec!["Beta TV"]),
+        ("source_type=RRL", vec!["Alpha FM Next"]),
+        ("source_type=BROADCAST_TV", vec!["Beta TV"]),
+        ("bbox=20.9,52.1,21.2,52.4", vec!["Alpha FM Next"]),
+        ("bbox=0,0,1,1", vec![]),
+    ] {
+        let response = get(&app, &format!("/api/v1/stations?{query}"), &jar, IP_LIST).await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let body = body_json(response).await;
+        assert_eq!(item_names(&body), expected, "{query}");
+        assert_eq!(body["total"], expected.len(), "{query}");
+    }
+
+    let response = get(&app, "/api/v1/stations?limit=1&offset=1", &jar, IP_LIST).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 2);
+    assert_eq!(body["limit"], 1);
+    assert_eq!(body["offset"], 1);
+    assert_eq!(item_names(&body), vec!["Beta TV"]);
+
+    let response = get(&app, "/api/v1/stations?limit=500", &jar, IP_LIST).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["limit"], 200);
+
+    // as_of reads the latest state row at or before the date.
+    let response = get(&app, "/api/v1/stations?as_of=2026-09-30", &jar, IP_LIST).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 2);
+    assert_eq!(item_names(&body), vec!["Alpha FM", "Beta TV"]);
+    assert_eq!(items(&body)[0]["status"], "ACTIVE");
+    assert_eq!(items(&body)[0]["id"], fixtures.alpha.to_string());
+
+    let response = get(&app, "/api/v1/stations?as_of=2026-09-29", &jar, IP_LIST).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 0);
+    assert!(items(&body).is_empty());
+
+    for (query, status, code) in [
+        (
+            "as_of=2025-12-31",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+        ),
+        ("as_of=not-a-date", StatusCode::BAD_REQUEST, "bad_request"),
+        ("as_of=2026-13-01", StatusCode::BAD_REQUEST, "bad_request"),
+        ("bbox=1,2,3", StatusCode::BAD_REQUEST, "bad_request"),
+        ("bbox=20,52,19,53", StatusCode::BAD_REQUEST, "bad_request"),
+        ("bbox=0,100,1,101", StatusCode::BAD_REQUEST, "bad_request"),
+        ("bbox=-181,0,0,1", StatusCode::BAD_REQUEST, "bad_request"),
+        ("bbox=a,b,c,d", StatusCode::BAD_REQUEST, "bad_request"),
+    ] {
+        let response = get(&app, &format!("/api/v1/stations?{query}"), &jar, IP_LIST).await;
+        assert_eq!(response.status(), status, "{query}");
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], code, "{query}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_detail_returns_channels_and_source_metadata_without_raw(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DETAIL,
+        "station-detail-admin",
+        "station detail password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{}", fixtures.alpha),
+        &jar,
+        IP_DETAIL,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+
+    assert_eq!(body["id"], fixtures.alpha.to_string());
+    assert_eq!(body["station_name"], "Alpha FM Next");
+    assert_eq!(body["status"], "EXPIRED");
+    assert_eq!(body["permit_number"], "RRL/1/2020");
+    assert_eq!(body["permit_status"], "ACTIVE");
+    assert_eq!(body["operator_name"], "Operator A");
+    assert_eq!(body["teryt_code"], "146501");
+    assert_eq!(body["coverage_radius_km"], 5.0);
+    assert!(body["point_b_location"].is_null());
+    assert_eq!(body["first_seen_snapshot"], "2026-09-01");
+    assert_eq!(body["last_seen_snapshot"], "2026-10-05");
+    assert_eq!(body["location_name"], "Warszawa");
+
+    let channels = body["channels"].as_array().expect("channels array");
+    assert_eq!(channels.len(), 2, "current channels: {channels:?}");
+    assert_eq!(channels[0]["channel_key"], "chan-a");
+    assert_eq!(channels[0]["freq_tx_hz"], 448_687_500);
+    assert_eq!(channels[0]["freq_rx_hz"], 448_687_500);
+    assert_eq!(channels[0]["bandwidth_hz"], 12_500);
+    assert_eq!(channels[0]["emission_code"], "11K0F3E");
+    assert_eq!(channels[0]["modulation"], "FM");
+    assert_eq!(channels[0]["is_digital"], false);
+    assert_eq!(channels[0]["erp_dbw"], 10.0);
+    assert_eq!(channels[0]["erp_watts"], 10.0);
+    assert!(channels[0]["eirp_dbm"].is_null());
+    assert_eq!(channels[0]["antenna_height_agl"], 30.0);
+    assert_eq!(channels[0]["azimuth_deg"], 90.0);
+    assert!(channels[0]["elevation_deg"].is_null());
+    assert_eq!(channels[0]["antenna_gain_db"], 3.0);
+    assert_eq!(channels[0]["polarization"], "V");
+    assert_eq!(channels[0]["channel_role"], "TX");
+    assert_eq!(channels[0]["status"], "EXPIRED");
+    assert_eq!(channels[0]["valid_from"], "2026-01-01");
+    assert_eq!(channels[0]["valid_to"], "2027-01-01");
+    assert_eq!(channels[1]["channel_key"], "chan-c");
+    assert_eq!(channels[1]["status"], "ACTIVE");
+
+    let sources = body["sources"].as_array().expect("sources array");
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["source_type"], "RRL");
+    assert_eq!(sources[0]["source_record_id"], "RRL/1");
+    assert_eq!(sources[0]["source_dataset"], "1070");
+    assert_eq!(sources[0]["source_file"], "rrl.xlsx");
+    assert_eq!(sources[0]["source_url"], "https://example.test/rrl.xlsx");
+    assert_eq!(sources[0]["source_license"], "CC BY 4.0");
+    assert!(sources[0]["retrieved_at"].is_string());
+
+    let serialized = body.to_string();
+    assert!(
+        !serialized.contains("raw"),
+        "station detail must never expose provenance raw data: {serialized}"
+    );
+    assert!(
+        !serialized.contains("raw payload must not leak"),
+        "provenance raw contents leaked: {serialized}"
+    );
+
+    let missing = Uuid::new_v4();
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{missing}"),
+        &jar,
+        IP_DETAIL,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_reads_use_latest_state_not_after_as_of(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_HISTORY,
+        "station-history-admin",
+        "station history password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{}?as_of=2026-09-30", fixtures.alpha),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["id"], fixtures.alpha.to_string());
+    assert_eq!(body["station_name"], "Alpha FM");
+    assert_eq!(body["status"], "ACTIVE");
+    assert_eq!(body["last_seen_snapshot"], "2026-09-30");
+    assert_eq!(body["location_name"], "Warszawa");
+    let channels = body["channels"].as_array().expect("channels array");
+    assert_eq!(
+        channels.len(),
+        1,
+        "only the channel set as of the date is returned: {channels:?}"
+    );
+    assert_eq!(channels[0]["channel_key"], "chan-a");
+    assert_eq!(channels[0]["status"], "ACTIVE");
+    let sources = body["sources"].as_array().expect("sources array");
+    assert_eq!(
+        sources.len(),
+        1,
+        "source provenance is not versioned and stays current"
+    );
+
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{}?as_of=2026-10-05", fixtures.alpha),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["station_name"], "Alpha FM Next");
+    assert_eq!(body["status"], "EXPIRED");
+    assert_eq!(body["channels"].as_array().expect("channels").len(), 2);
+
+    // No state exists at or before this date, so the historical view is absent
+    // even though the live station exists.
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{}?as_of=2026-09-29", fixtures.alpha),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{}?as_of=2025-12-31", fixtures.beta),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "unprocessable");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_history_is_newest_first_and_paginated(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_HISTORY,
+        "station-changes-admin",
+        "station changes password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{}/history", fixtures.alpha),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 3);
+    assert_eq!(body["limit"], 50);
+    assert_eq!(body["offset"], 0);
+    let entries = items(&body);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry["snapshot_date"].as_str().expect("date"))
+            .collect::<Vec<_>>(),
+        vec!["2026-10-05", "2026-10-05", "2026-09-30"],
+        "history must be newest-first by (snapshot_date DESC, id DESC)"
+    );
+    assert_eq!(entries[0]["action"], "MODIFIED");
+    assert_eq!(entries[0]["diff"], json!({"channel": "chan-c"}));
+    assert_eq!(entries[1]["action"], "MODIFIED");
+    assert_eq!(entries[1]["diff"], json!({"status": "EXPIRED"}));
+    assert_eq!(entries[2]["action"], "CREATED");
+    assert_eq!(entries[2]["diff"], json!({"station_name": "Alpha FM"}));
+    let ids: Vec<i64> = entries
+        .iter()
+        .map(|entry| entry["id"].as_i64().expect("history id"))
+        .collect();
+    assert!(ids[0] > ids[1], "same-date rows use id DESC: {ids:?}");
+    assert!(ids[1] > ids[2], "same-date rows use id DESC: {ids:?}");
+    assert!(entries[0]["created_at"].is_string());
+
+    let response = get(
+        &app,
+        &format!(
+            "/api/v1/stations/{}/history?limit=2&offset=0",
+            fixtures.alpha
+        ),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 3);
+    assert_eq!(body["limit"], 2);
+    assert_eq!(items(&body).len(), 2);
+    assert_eq!(items(&body)[0]["diff"], json!({"channel": "chan-c"}));
+
+    let response = get(
+        &app,
+        &format!(
+            "/api/v1/stations/{}/history?limit=2&offset=2",
+            fixtures.alpha
+        ),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["offset"], 2);
+    let entries = items(&body);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["action"], "CREATED");
+
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{}/history", fixtures.beta),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 0);
+    assert!(items(&body).is_empty());
+
+    let missing = Uuid::new_v4();
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{missing}/history"),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "not_found");
+}

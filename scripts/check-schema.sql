@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0006_indexes_triggers.sql.
+-- 0007_state_history.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -24,7 +24,8 @@ DECLARE
     tbl text;
     expected text[] := ARRAY[
         'operators', 'admin_boundaries', 'ingest_runs', 'stations', 'station_history',
-        'station_channels', 'station_sources'
+        'station_channels', 'station_sources', 'station_state_history',
+        'station_channel_state_history', 'network_site_state_history'
     ];
 BEGIN
     FOREACH tbl IN ARRAY expected LOOP
@@ -158,6 +159,38 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'missing column station_sources.%', col;
         END IF;
+    END LOOP;
+END
+$$;
+
+-- State-history mirrors (0007). Each mirror keys on the live row id plus the
+-- snapshot date, and carries the state needed by historical reads.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'station_state_history:station_id,snapshot_date,business_key,location,point_b_location,status',
+        'station_channel_state_history:station_id,snapshot_date,channel_key,freq_tx_hz,status',
+        'network_site_state_history:site_id,snapshot_date,business_key,location,status'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
     END LOOP;
 END
 $$;
@@ -586,7 +619,17 @@ DECLARE
         'sessions_user_idx:sessions:btree',
         'sessions_expires_idx:sessions:btree',
         'watchdogs_center_gist:watchdogs:gist',
-        'watchdogs_active_idx:watchdogs:btree'
+        'watchdogs_active_idx:watchdogs:btree',
+        'station_state_history_station_date_idx:station_state_history:btree',
+        'station_state_history_date_idx:station_state_history:btree',
+        'station_state_history_location_gist:station_state_history:gist',
+        'station_state_history_point_b_gist:station_state_history:gist',
+        'station_channel_state_history_station_date_idx:station_channel_state_history:btree',
+        'station_channel_state_history_date_idx:station_channel_state_history:btree',
+        'station_channel_state_history_freq_idx:station_channel_state_history:btree',
+        'network_site_state_history_site_date_idx:network_site_state_history:btree',
+        'network_site_state_history_date_idx:network_site_state_history:btree',
+        'network_site_state_history_location_gist:network_site_state_history:gist'
     ];
     idx text;
     tbl text;
@@ -694,6 +737,53 @@ BEGIN
               AND (t.tgtype & 16) = 16 -- UPDATE
         ) THEN
             RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- State-history functions and triggers (0007).
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'stations:stations_record_state:record_station_state',
+        'station_channels:station_channels_record_state:record_station_channel_state',
+        'network_sites:network_sites_record_state:record_network_site_state'
+    ];
+    tbl text;
+    trg text;
+    fn text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        fn := split_part(spec, ':', 3);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public'
+              AND p.proname = fn
+              AND p.prorettype = 'trigger'::regtype
+        ) THEN
+            RAISE EXCEPTION 'missing function %()', fn;
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = format('public.%I()', fn)::regprocedure
+              AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+              AND (t.tgtype & 2) = 0   -- AFTER
+              AND (t.tgtype & 4) = 4   -- INSERT
+              AND (t.tgtype & 16) = 16 -- UPDATE
+        ) THEN
+            RAISE EXCEPTION 'missing AFTER INSERT OR UPDATE trigger % on public.%', trg, tbl;
         END IF;
     END LOOP;
 END

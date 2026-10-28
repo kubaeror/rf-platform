@@ -1,0 +1,95 @@
+use std::fmt::Display;
+use std::net::SocketAddr;
+use std::str::FromStr;
+
+use anyhow::{Context, Result};
+
+/// Runtime configuration for the API server, loaded from the environment.
+#[derive(Debug, Clone)]
+pub struct ApiConfig {
+    pub database_url: String,
+    pub redis_url: String,
+    pub bind: SocketAddr,
+    pub cookie_secure: bool,
+    pub session_ttl_days: i64,
+    pub login_max_attempts: u32,
+    pub login_window_secs: u64,
+}
+
+impl ApiConfig {
+    pub fn from_env() -> Result<Self> {
+        let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL must be set")?;
+        let redis_url = std::env::var("REDIS_URL").context("REDIS_URL must be set")?;
+
+        let bind_raw = env_string("API_BIND").unwrap_or_else(|| "0.0.0.0:8080".to_string());
+        let bind = bind_raw
+            .parse()
+            .with_context(|| format!("API_BIND must be a socket address, got {bind_raw:?}"))?;
+
+        Ok(Self {
+            database_url,
+            redis_url,
+            bind,
+            cookie_secure: env_bool("COOKIE_SECURE")?.unwrap_or(false),
+            session_ttl_days: env_parse("SESSION_TTL_DAYS")?.unwrap_or(30),
+            login_max_attempts: env_parse("LOGIN_MAX_ATTEMPTS")?.unwrap_or(5),
+            login_window_secs: env_parse("LOGIN_WINDOW_SECS")?.unwrap_or(900),
+        })
+    }
+
+    /// Configuration for tests: never reads process environment variables.
+    pub fn for_test() -> Self {
+        Self {
+            database_url: "postgres://rf:rf_dev_password@127.0.0.1:5432/rf_platform".to_string(),
+            redis_url: "redis://127.0.0.1:6379".to_string(),
+            bind: "0.0.0.0:8080".parse().expect("valid test bind address"),
+            cookie_secure: false,
+            session_ttl_days: 30,
+            login_max_attempts: 5,
+            login_window_secs: 900,
+        }
+    }
+
+    /// Test configuration with an explicit Redis URL.
+    ///
+    /// `for_test()` deliberately ignores the process environment; DB tests use
+    /// this constructor so they can honor `REDIS_URL`.
+    pub fn for_test_with_redis(redis_url: impl Into<String>) -> Self {
+        Self {
+            redis_url: redis_url.into(),
+            ..Self::for_test()
+        }
+    }
+}
+
+fn env_string(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+fn env_parse<T>(name: &str) -> Result<Option<T>>
+where
+    T: FromStr,
+    T::Err: Display,
+{
+    match env_string(name) {
+        Some(raw) => match raw.trim().parse() {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => Err(anyhow::anyhow!("{name} is invalid ({raw:?}): {error}")),
+        },
+        None => Ok(None),
+    }
+}
+
+fn env_bool(name: &str) -> Result<Option<bool>> {
+    match env_string(name) {
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(Some(true)),
+            "0" | "false" | "no" | "off" => Ok(Some(false)),
+            other => anyhow::bail!("{name} must be a boolean, got {other:?}"),
+        },
+        None => Ok(None),
+    }
+}

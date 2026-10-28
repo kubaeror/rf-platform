@@ -8,3 +8,8 @@ license.workspace = true
 [lib]
 name = "rf_engine"
 path = "src/lib.rs"
+
+[dependencies]
+core-models = { path = "../core-models" }
+csv = "1.4.0"
+thiserror = "2.0.21"

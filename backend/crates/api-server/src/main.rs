@@ -1,8 +1,43 @@
+use std::io::BufRead;
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
-use api_server::{AppState, app};
+use api_server::{ApiConfig, AppState, app, hash_password};
+use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(name = "api-server", version, about = "RF platform API server")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the HTTP API server (default).
+    Serve,
+    /// Administrative commands.
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AdminCommand {
+    /// Create an admin account, reading the password from stdin.
+    Create {
+        #[arg(long)]
+        username: String,
+        /// Read the password from stdin instead of an argument.
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Rebuild the derived state-history tables from station history.
+    BackfillState,
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -12,26 +47,122 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
 
-    let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL must be set")?;
-    let redis_url = std::env::var("REDIS_URL").context("REDIS_URL must be set")?;
-    let bind = std::env::var("API_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    match Cli::parse().command.unwrap_or(Command::Serve) {
+        Command::Serve => serve().await,
+        Command::Admin {
+            command:
+                AdminCommand::Create {
+                    username,
+                    password_stdin,
+                },
+        } => create_admin(&username, password_stdin).await,
+        Command::Admin {
+            command: AdminCommand::BackfillState,
+        } => backfill_state().await,
+    }
+}
+
+async fn serve() -> anyhow::Result<()> {
+    let config = Arc::new(ApiConfig::from_env()?);
+    let bind = config.bind;
 
     let state = AppState {
         db: sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(5))
-            .connect_lazy(&database_url)?,
-        redis: deadpool_redis::Config::from_url(&redis_url)
+            .connect_lazy(&config.database_url)?,
+        redis: deadpool_redis::Config::from_url(&config.redis_url)
             .create_pool(Some(deadpool_redis::Runtime::Tokio1))?,
+        config,
     };
 
-    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("api-server listening on {bind}");
 
-    axum::serve(listener, app(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     Ok(())
+}
+
+async fn create_admin(username: &str, password_stdin: bool) -> anyhow::Result<()> {
+    if !password_stdin {
+        anyhow::bail!("admin create requires --password-stdin");
+    }
+
+    let username = username.trim();
+    if username.is_empty() {
+        anyhow::bail!("username must not be empty");
+    }
+
+    let password = read_password_stdin()?;
+    if password.is_empty() {
+        anyhow::bail!("password must not be empty");
+    }
+
+    // Account creation only needs Postgres; do not require Redis or bind
+    // settings for a DB-only seed job.
+    let database_url =
+        std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL must be set"))?;
+    let password_hash = hash_password(&password).map_err(|error| anyhow::anyhow!("{error}"))?;
+
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&database_url)
+        .await?;
+
+    let result = sqlx::query(
+        "INSERT INTO users (username, password_hash, role)
+         VALUES ($1, $2, 'admin')",
+    )
+    .bind(username)
+    .bind(password_hash)
+    .execute(&pool)
+    .await;
+
+    match result {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error
+                .as_database_error()
+                .is_some_and(|database_error| database_error.is_unique_violation()) =>
+        {
+            anyhow::bail!("user {username:?} already exists")
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn backfill_state() -> anyhow::Result<()> {
+    // The backfill only needs Postgres; do not require Redis or bind settings
+    // for a DB-only maintenance job.
+    let database_url =
+        std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL must be set"))?;
+
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&database_url)
+        .await?;
+
+    let counts = api_server::admin::backfill::backfill_state_history(&pool)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+
+    println!(
+        "backfilled state history: {} station rows, {} channel rows, {} network-site rows",
+        counts.stations, counts.channels, counts.network_sites
+    );
+
+    Ok(())
+}
+
+fn read_password_stdin() -> anyhow::Result<String> {
+    let mut password = String::new();
+    std::io::stdin().lock().read_line(&mut password)?;
+    Ok(password.trim_end_matches(['\n', '\r']).to_string())
 }
 
 async fn shutdown_signal() {

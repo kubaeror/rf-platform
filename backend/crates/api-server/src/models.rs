@@ -1,0 +1,391 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// The role stored in `users.role`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Admin,
+    User,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::User => "user",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "admin" => Some(Self::Admin),
+            "user" => Some(Self::User),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// The authenticated principal inserted into request extensions by
+/// `require_auth`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentUser {
+    pub id: Uuid,
+    pub username: String,
+    pub role: Role,
+}
+
+/// A user as exposed by the admin API. Never contains `password_hash`.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserSummary {
+    pub id: Uuid,
+    pub username: String,
+    pub role: Role,
+    pub is_active: bool,
+    pub last_login_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Database row shape used to build a `UserSummary`. `role` is decoded as a
+/// string because the column is a varchar with a check constraint.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct UserRow {
+    pub id: Uuid,
+    pub username: String,
+    pub role: String,
+    pub is_active: bool,
+    pub last_login_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<UserRow> for UserSummary {
+    fn from(row: UserRow) -> Self {
+        Self {
+            id: row.id,
+            username: row.username,
+            // `users_role_chk` guarantees one of the two values.
+            role: Role::from_str(&row.role).unwrap_or(Role::User),
+            is_active: row.is_active,
+            last_login_at: row.last_login_at,
+            created_at: row.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub password: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateUserRequest {
+    pub role: Option<Role>,
+    pub is_active: Option<bool>,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListUsersQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LoginResponse {
+    pub user: LoginUser,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LoginUser {
+    pub username: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MeResponse {
+    pub user: MeUser,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MeUser {
+    pub id: Uuid,
+    pub username: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UserResponse {
+    pub user: UserSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsersResponse {
+    pub users: Vec<UserSummary>,
+    pub total: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListIngestRunsQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
+}
+
+/// One `ingest_runs` row as returned by the admin API.
+///
+/// Never contains `resource_url` or `file_sha256`.
+#[derive(Debug, Clone, Serialize)]
+pub struct IngestRunSummary {
+    pub id: i64,
+    pub source_type: String,
+    pub dataset_id: Option<String>,
+    pub snapshot_date: Option<NaiveDate>,
+    pub status: String,
+    pub rows_read: i64,
+    pub rows_inserted: i64,
+    pub rows_updated: i64,
+    pub rows_expired: i64,
+    pub error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// A WGS84 point in the API wire shape.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct GeoPoint {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// One station row as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationSummary {
+    pub id: Uuid,
+    pub station_name: Option<String>,
+    pub callsign: Option<String>,
+    pub station_kind: String,
+    pub network_type: Option<String>,
+    pub source_type: String,
+    pub status: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub location_precision: String,
+    pub valid_to: Option<NaiveDate>,
+    pub data_quality: String,
+}
+
+/// One frequency channel attached to a station.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelSummary {
+    pub channel_key: String,
+    pub freq_tx_hz: i64,
+    pub freq_rx_hz: Option<i64>,
+    pub bandwidth_hz: Option<i32>,
+    pub emission_code: Option<String>,
+    pub modulation: String,
+    pub is_digital: Option<bool>,
+    pub erp_dbw: Option<f64>,
+    pub erp_watts: Option<f64>,
+    pub eirp_dbm: Option<f64>,
+    pub antenna_height_agl: Option<f64>,
+    pub azimuth_deg: Option<f64>,
+    pub elevation_deg: Option<f64>,
+    pub antenna_gain_db: Option<f64>,
+    pub polarization: Option<String>,
+    pub channel_role: String,
+    pub status: String,
+    pub valid_from: Option<NaiveDate>,
+    pub valid_to: Option<NaiveDate>,
+}
+
+/// Provenance metadata for a station. Never includes `station_sources.raw`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceSummary {
+    pub source_type: String,
+    pub source_record_id: Option<String>,
+    pub source_dataset: Option<String>,
+    pub source_file: Option<String>,
+    pub source_url: Option<String>,
+    pub source_license: Option<String>,
+    pub retrieved_at: Option<DateTime<Utc>>,
+}
+
+/// A station plus its channels and provenance metadata.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationDetail {
+    pub id: Uuid,
+    pub station_name: Option<String>,
+    pub callsign: Option<String>,
+    pub station_kind: String,
+    pub network_type: Option<String>,
+    pub source_type: String,
+    pub status: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub location_precision: String,
+    pub valid_to: Option<NaiveDate>,
+    pub data_quality: String,
+    pub permit_number: Option<String>,
+    pub permit_status: Option<String>,
+    pub operator_name: Option<String>,
+    pub teryt_code: Option<String>,
+    pub coverage_radius_km: Option<f64>,
+    pub point_b_location: Option<GeoPoint>,
+    pub link_group_key: Option<String>,
+    pub link_length_km: Option<f64>,
+    pub link_bearing_deg: Option<f64>,
+    pub first_seen_snapshot: Option<NaiveDate>,
+    pub last_seen_snapshot: Option<NaiveDate>,
+    pub channels: Vec<ChannelSummary>,
+    pub sources: Vec<SourceSummary>,
+}
+
+/// One `station_history` row as returned by the history endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryItem {
+    pub id: i64,
+    pub snapshot_date: NaiveDate,
+    pub action: String,
+    pub diff: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A paginated list response.
+#[derive(Debug, Clone, Serialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// How well a scanned channel reaches the receiver.
+///
+/// This mirrors `rf_engine::propagation::Audibility` on the wire without
+/// adding serialization concerns to the pure RF crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Audibility {
+    Audible,
+    Marginal,
+    OutOfRange,
+}
+
+impl From<rf_engine::propagation::Audibility> for Audibility {
+    fn from(value: rf_engine::propagation::Audibility) -> Self {
+        match value {
+            rf_engine::propagation::Audibility::Audible => Self::Audible,
+            rf_engine::propagation::Audibility::Marginal => Self::Marginal,
+            rf_engine::propagation::Audibility::OutOfRange => Self::OutOfRange,
+        }
+    }
+}
+
+/// Query parameters for the channel scanner.
+#[derive(Debug, Deserialize)]
+pub struct ScanQuery {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub radius_km: Option<f64>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub modulation: Option<String>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
+    pub as_of: Option<String>,
+    pub sensitivity_dbm: Option<f64>,
+    pub gain_dbi: Option<f64>,
+    pub loss_db: Option<f64>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One channel that can reach the scan receiver, with its link budget.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanItem {
+    pub station: StationSummary,
+    pub channel: ChannelSummary,
+    pub distance_km: f64,
+    pub bearing_deg: f64,
+    pub eirp_dbm: f64,
+    pub path_loss_db: f64,
+    pub received_power_dbm: f64,
+    pub audibility: Audibility,
+}
+
+/// Query parameters for the station-to-point line-of-sight endpoint.
+#[derive(Debug, Deserialize)]
+pub struct LosQuery {
+    pub station_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub target_height_m: Option<f64>,
+    pub sensitivity_dbm: Option<f64>,
+    pub gain_dbi: Option<f64>,
+    pub loss_db: Option<f64>,
+    pub as_of: Option<String>,
+}
+
+/// One station-to-point line-of-sight result.
+#[derive(Debug, Clone, Serialize)]
+pub struct LosResponse {
+    pub station_id: Uuid,
+    pub channel_id: i64,
+    pub distance_km: f64,
+    pub bearing_deg: f64,
+    pub eirp_dbm: f64,
+    pub path_loss_db: f64,
+    pub received_power_dbm: f64,
+    pub audibility: Audibility,
+    pub curvature_drop_m: f64,
+    pub fresnel_radius_m: f64,
+    pub los_clear: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationListQuery {
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StationHistoryQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
