@@ -9,11 +9,79 @@ if [[ ! -f .env ]]; then
 fi
 
 set -a
+# shellcheck disable=SC1091
 source .env
 set +a
 
 API_LOG=/tmp/rf-api-smoke.log
 API_PID_FILE=/tmp/rf-api-smoke.pid
+COOKIE_JAR=/tmp/rf-cookies.txt
+LOGIN_BODY=/tmp/rf-login.json
+TILE_BODY=/tmp/rf-tile.mvt
+TILE_HEADERS=/tmp/rf-tile.headers
+SCAN_BODY=/tmp/rf-scan.json
+SECRETS_FILE=.secrets/admin-initial.txt
+SMOKE_ADMIN=smoke-admin
+
+# External-services mode. The default path starts and health-checks the Compose
+# stack; `SMOKE_SKIP_COMPOSE=1` expects PostGIS and Redis to be provided by the
+# caller and only uses the URLs from `.env`.
+skip_compose="${SMOKE_SKIP_COMPOSE:-0}"
+case "${skip_compose,,}" in
+  1 | true | yes | on) skip_compose=1 ;;
+  *) skip_compose=0 ;;
+esac
+
+API_PID=""
+db_ready=0
+
+# Run psql against the configured database, reading SQL from stdin.
+#
+# The Compose path execs psql inside the PostGIS container. In external mode the
+# database is not part of this worktree's Compose project, so use a local
+# `psql` when it is installed, or the pinned PostGIS image as a throwaway client
+# (joining the host network so a localhost DATABASE_URL keeps working).
+psql_run() {
+  if [[ "$skip_compose" == "1" ]]; then
+    if command -v psql >/dev/null 2>&1; then
+      psql "$DATABASE_URL"
+    else
+      docker run --rm -i --network host postgis/postgis:18-3.6 psql "$DATABASE_URL"
+    fi
+  else
+    docker compose exec -T postgis psql -U rf -d rf_platform
+  fi
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+
+  if [[ -n "$API_PID" ]]; then
+    kill "$API_PID" 2>/dev/null || true
+    wait "$API_PID" 2>/dev/null || true
+  fi
+
+  # Remove the scratch station (its channels cascade) and any derived state
+  # history, then the smoke admin (its sessions cascade). Best effort: the
+  # smoke result has already been decided.
+  if [[ "$db_ready" == "1" ]]; then
+    psql_run >/dev/null 2>&1 <<SQL || true
+DELETE FROM station_channel_state_history
+ WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('a', 64));
+DELETE FROM station_state_history
+ WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('a', 64));
+DELETE FROM stations WHERE business_key = repeat('a', 64);
+DELETE FROM users WHERE username = '$SMOKE_ADMIN';
+SQL
+  fi
+
+  rm -f "$API_PID_FILE" "$COOKIE_JAR" "$LOGIN_BODY" "$TILE_BODY" \
+    "$TILE_HEADERS" "$SCAN_BODY" "$SECRETS_FILE"
+
+  exit "$status"
+}
+trap cleanup EXIT
 
 # The health checks below target the local API. Refuse to run if another
 # process already owns port 8080, so a foreign server cannot produce a
@@ -24,54 +92,96 @@ if ss -ltnH 'sport = :8080' | grep -q .; then
   exit 1
 fi
 
-docker compose up -d --wait
-docker compose ps
+if [[ "$skip_compose" == "1" ]]; then
+  echo "SMOKE_SKIP_COMPOSE=1: using external PostGIS and Redis; skipping Compose and S3 checks"
+else
+  docker compose up -d --wait
+  docker compose ps
 
-# `up --wait` already gates on health, but assert it explicitly so the smoke
-# test fails loudly if any expected service is missing or not healthy.
-healthy=$(docker compose ps --all --format '{{.Service}} {{.Health}}' \
-  | grep -Ec '^(postgis|redis|seaweedfs) healthy$' || true)
-if [[ "$healthy" -ne 3 ]]; then
-  echo "compose services are not all healthy (expected 3, got $healthy)" >&2
-  docker compose ps >&2
-  exit 1
-fi
-
-# Verify authenticated S3 access and that the expected bucket exists. The
-# container healthcheck only proves the port is open; this proves the
-# credentials and bucket the ingestors depend on actually work. SeaweedFS
-# creates the bucket shortly after startup, so retry briefly.
-s3_ready=0
-for _ in $(seq 1 15); do
-  if s3_buckets=$(curl -fsS --connect-timeout 2 --max-time 5 \
-    --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
-    --user "${S3_ACCESS_KEY}:${S3_SECRET_KEY}" \
-    "${S3_ENDPOINT}/" 2>/dev/null) \
-    && grep -q "<Name>${S3_BUCKET}</Name>" <<<"$s3_buckets"; then
-    s3_ready=1
-    break
+  # `up --wait` already gates on health, but assert it explicitly so the smoke
+  # test fails loudly if any expected service is missing or not healthy.
+  healthy=$(docker compose ps --all --format '{{.Service}} {{.Health}}' \
+    | grep -Ec '^(postgis|redis|seaweedfs) healthy$' || true)
+  if [[ "$healthy" -ne 3 ]]; then
+    echo "compose services are not all healthy (expected 3, got $healthy)" >&2
+    docker compose ps >&2
+    exit 1
   fi
-  sleep 1
-done
-if [[ "$s3_ready" -ne 1 ]]; then
-  echo "S3 check failed: cannot list bucket ${S3_BUCKET} at ${S3_ENDPOINT}" >&2
-  exit 1
+
+  # Verify authenticated S3 access and that the expected bucket exists. The
+  # container healthcheck only proves the port is open; this proves the
+  # credentials and bucket the ingestors depend on actually work. SeaweedFS
+  # creates the bucket shortly after startup, so retry briefly.
+  s3_ready=0
+  for _ in $(seq 1 15); do
+    if s3_buckets=$(curl -fsS --connect-timeout 2 --max-time 5 \
+      --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+      --user "${S3_ACCESS_KEY}:${S3_SECRET_KEY}" \
+      "${S3_ENDPOINT}/" 2>/dev/null) \
+      && grep -q "<Name>${S3_BUCKET}</Name>" <<<"$s3_buckets"; then
+      s3_ready=1
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$s3_ready" -ne 1 ]]; then
+    echo "S3 check failed: cannot list bucket ${S3_BUCKET} at ${S3_ENDPOINT}" >&2
+    exit 1
+  fi
 fi
 
 (cd backend && sqlx migrate run)
 (cd backend && sqlx migrate run) # idempotency check
+db_ready=1
 
-docker compose exec -T postgis psql -U rf -d rf_platform < scripts/check-schema.sql
-docker compose exec -T postgis psql -U rf -d rf_platform < scripts/check-constraints.sql
+psql_run < scripts/check-schema.sql
+psql_run < scripts/check-constraints.sql
 ./scripts/check-docs.sh
 
 (cd backend && cargo test --workspace)
 
 (cd backend && cargo build -p api-server)
+
+# Recreate the smoke admin deterministically: `admin create` rejects duplicate
+# usernames, so remove any row left by an interrupted earlier run first.
+psql_run >/dev/null <<SQL
+DELETE FROM users WHERE username = '$SMOKE_ADMIN';
+SQL
+rm -f "$SECRETS_FILE"
+ADMIN_USERNAME="$SMOKE_ADMIN" API_SERVER_BIN=backend/target/debug/api-server \
+  ./scripts/seed-admin.sh >/dev/null
+
+smoke_username=$(sed -n 's/^ADMIN_USERNAME=//p' "$SECRETS_FILE")
+smoke_password=$(sed -n 's/^ADMIN_PASSWORD=//p' "$SECRETS_FILE")
+if [[ -z "$smoke_username" || -z "$smoke_password" ]]; then
+  echo "could not read the seeded admin credentials from $SECRETS_FILE" >&2
+  exit 1
+fi
+
+# Scratch station and channel used by the tile check. The station is inside the
+# scan radius too; delete first so reruns are idempotent.
+psql_run >/dev/null <<SQL
+DELETE FROM station_channel_state_history
+ WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('a', 64));
+DELETE FROM station_state_history
+ WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('a', 64));
+DELETE FROM stations WHERE business_key = repeat('a', 64);
+
+INSERT INTO stations (business_key, source_type, station_kind, station_name,
+                      location, location_precision, status, row_hash)
+VALUES (repeat('a', 64), 'RRL', 'FB', 'Smoke Station',
+        ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+        'EXACT', 'ACTIVE', repeat('b', 64));
+
+INSERT INTO station_channels (station_id, channel_key, freq_tx_hz, modulation,
+                              channel_role, status, row_hash)
+SELECT id, repeat('c', 64), 145500000, 'FM', 'TX', 'ACTIVE', repeat('d', 64)
+FROM stations WHERE business_key = repeat('a', 64);
+SQL
+
 ./backend/target/debug/api-server >"$API_LOG" 2>&1 &
 API_PID=$!
 echo "$API_PID" >"$API_PID_FILE"
-trap 'kill "$API_PID" 2>/dev/null || true; wait "$API_PID" 2>/dev/null || true; rm -f "$API_PID_FILE"' EXIT
 
 for _ in $(seq 1 30); do
   if curl -fsS --connect-timeout 2 --max-time 5 http://localhost:8080/health >/dev/null 2>&1; then
@@ -87,5 +197,51 @@ done
 
 curl -fsS --connect-timeout 2 --max-time 5 http://localhost:8080/health | grep -q '"status":"ok"'
 curl -fsS --connect-timeout 2 --max-time 5 http://localhost:8080/ready | grep -q '"status":"ready"'
+
+login_status=$(curl -sS --connect-timeout 2 --max-time 10 \
+  -o "$LOGIN_BODY" -w '%{http_code}' \
+  -c "$COOKIE_JAR" \
+  -H 'content-type: application/json' \
+  -d "{\"username\":\"$smoke_username\",\"password\":\"$smoke_password\"}" \
+  http://localhost:8080/api/v1/auth/login)
+if [[ "$login_status" != "200" ]]; then
+  echo "login failed (HTTP $login_status): $(cat "$LOGIN_BODY")" >&2
+  exit 1
+fi
+
+me_body=$(curl -fsS --connect-timeout 2 --max-time 5 \
+  -b "$COOKIE_JAR" http://localhost:8080/api/v1/auth/me)
+if ! grep -Fq "\"username\":\"$smoke_username\"" <<<"$me_body" \
+  || ! grep -Fq '"role":"admin"' <<<"$me_body"; then
+  echo "auth/me did not return the smoke admin: $me_body" >&2
+  exit 1
+fi
+
+tile_status=$(curl -sS --connect-timeout 2 --max-time 10 \
+  -o "$TILE_BODY" -D "$TILE_HEADERS" -w '%{http_code}' \
+  -b "$COOKIE_JAR" \
+  http://localhost:8080/api/v1/map/tiles/stations/0/0/0.mvt)
+if [[ "$tile_status" != "200" ]]; then
+  echo "station tile failed (HTTP $tile_status)" >&2
+  exit 1
+fi
+if [[ ! -s "$TILE_BODY" ]]; then
+  echo "station tile body is empty" >&2
+  exit 1
+fi
+if ! grep -Fqi 'content-type: application/vnd.mapbox-vector-tile' "$TILE_HEADERS"; then
+  echo "station tile has an unexpected content type" >&2
+  cat "$TILE_HEADERS" >&2
+  exit 1
+fi
+
+scan_status=$(curl -sS --connect-timeout 2 --max-time 10 \
+  -o "$SCAN_BODY" -w '%{http_code}' \
+  -b "$COOKIE_JAR" \
+  'http://localhost:8080/api/v1/scan?lat=52.2297&lon=21.0122&radius_km=10')
+if [[ "$scan_status" != "200" ]]; then
+  echo "scan failed (HTTP $scan_status): $(cat "$SCAN_BODY")" >&2
+  exit 1
+fi
 
 echo "smoke ok"

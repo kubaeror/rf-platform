@@ -155,6 +155,10 @@ contains no Rust toolchain.
 | `S3_SECRET_KEY` | SeaweedFS secret generated for production |
 | `S3_BUCKET` | `rf-raw` |
 | `SESSION_SECRET` | Long random value generated for production |
+| `COOKIE_SECURE` | `true` — auth cookies must be `Secure` behind the HTTPS proxy |
+| `SESSION_TTL_DAYS` | `30` |
+| `LOGIN_MAX_ATTEMPTS` | `5` |
+| `LOGIN_WINDOW_SECS` | `900` |
 | `MAP_STYLE_URL` | `https://tiles.openfreemap.org/styles/dark` |
 | `APRS_ENABLED` | `false` until live workers are deployed |
 
@@ -192,13 +196,37 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0006`). Run the migration job manually and confirm it exits
+(migrations `0001`–`0007`). Run the migration job manually and confirm it exits
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
 
 The API resource then runs with only its `rf_app` `DATABASE_URL` and has no
 path to the owner credentials. Do not merge the two resources or copy the
 migration job's environment into the API.
+
+### Admin bootstrap
+
+The API has no public sign-up, so create the first admin once after the
+migration job succeeds. Run this in the API container console (or a one-off
+command with the same `rf_app` `DATABASE_URL`):
+
+```bash
+# The password is read from stdin. Keep it in the secret manager and never put
+# it in a command argument, the repository, or Coolify's build logs.
+api-server admin create --username <admin-username> --password-stdin
+```
+
+`admin create` requires a unique username and exits non-zero if the account
+already exists. Create additional accounts through `/api/v1/admin/users`
+(admin role required). For a database that already held station data before
+migration `0007_state_history.sql`, rebuild the derived history once:
+
+```bash
+api-server admin backfill-state
+```
+
+The backfill only needs `DATABASE_URL`; it prints the number of station,
+channel, and network-site state rows written.
 
 ### Deployment settings
 
@@ -416,3 +444,33 @@ returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable from the container. A `503` means a dependency or its credentials
 are wrong; check the API logs in Coolify first, then the PostGIS and Redis
 resources.
+
+Then verify the authenticated API with an admin account created above. Export
+the credentials from the secret manager rather than typing them into shell
+history:
+
+```bash
+COOKIE_JAR=$(mktemp)
+trap 'rm -f "$COOKIE_JAR"' EXIT
+
+# 200 + rf_session/rf_csrf cookies.
+curl -fsS -c "$COOKIE_JAR" -H 'content-type: application/json' \
+  -d "{\"username\":\"$RF_API_USER\",\"password\":\"$RF_API_PASSWORD\"}" \
+  https://<api-host>/api/v1/auth/login
+
+# 200 with the same username.
+curl -fsS -b "$COOKIE_JAR" https://<api-host>/api/v1/auth/me
+
+# 200 and a non-empty vector tile.
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-tile.mvt -w '%{http_code}\n' \
+  https://<api-host>/api/v1/map/tiles/stations/0/0/0.mvt
+test -s /tmp/rf-tile.mvt
+
+# 200 with a paginated scan result.
+curl -fsS -b "$COOKIE_JAR" \
+  'https://<api-host>/api/v1/scan?lat=52.2297&lon=21.0122&radius_km=10'
+```
+
+A `401` means the login failed or the cookie jar is stale; a `403` on a
+state-changing request means the `x-csrf-token` header is missing or does not
+match the `rf_csrf` cookie.

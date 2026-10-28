@@ -59,8 +59,19 @@ jobs:
           --health-timeout 5s
           --health-retries 10
           --health-start-period 10s
+      redis:
+        image: redis:8.10.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 5s
     env:
       DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+      REDIS_URL: redis://localhost:6379
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -92,6 +103,12 @@ jobs:
 
       - name: Check constraints
         run: psql "$DATABASE_URL" -f scripts/check-constraints.sql
+
+      - name: API DB tests
+        run: (cd backend && cargo test -p api-server -- --ignored)
+        env:
+          DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+          REDIS_URL: redis://localhost:6379
 
       - name: Ingestor DB tests
         run: (cd backend && cargo test -p uke-ingestor -- --ignored)
