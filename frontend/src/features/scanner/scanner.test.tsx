@@ -594,6 +594,15 @@ describe('ScannerPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Skanuj' }))
     expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
 
+    // With Skaner active, the inactive Stations and LOS tabpanels must stay
+    // out of the accessibility tree (Radix renders empty hidden divs for them).
+    expect(
+      screen.queryByRole('tabpanel', { name: 'Stacje' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('tabpanel', { name: 'LOS' }),
+    ).not.toBeInTheDocument()
+
     await user.click(screen.getAllByTestId('scan-row')[0]!)
 
     expect(useUiStore.getState().selectedStationId).toBe('station-1')
@@ -630,6 +639,12 @@ describe('ScannerPanel', () => {
     expect(
       within(scannerPanel).getByLabelText('Częstotliwość od (MHz)'),
     ).toHaveValue(430)
+    expect(
+      screen.queryByRole('tabpanel', { name: 'Stacje' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('tabpanel', { name: 'LOS' }),
+    ).not.toBeInTheDocument()
     expect(scanRequests).toHaveLength(1)
   })
 

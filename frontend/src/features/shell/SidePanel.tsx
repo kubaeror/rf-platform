@@ -77,8 +77,12 @@ export function SidePanel({ onClose }: SidePanelProps) {
             forceMount={tab === 'scanner' ? true : undefined}
             // `forceMount` keeps the scanner state alive, but Radix treats a
             // force-mounted panel as present even when inactive, so hide it
-            // explicitly instead of leaving it visible on other tabs.
-            hidden={tab === 'scanner' ? panel !== 'scanner' : undefined}
+            // explicitly. Other tabs must omit `hidden` entirely: spreading
+            // `hidden={undefined}` would remove Radix's own inactive hidden
+            // attribute and leave empty, focusable tabpanels behind.
+            {...(tab === 'scanner'
+              ? { hidden: panel !== 'scanner' }
+              : {})}
           >
             {tab === 'stations' ? (
               <StationPanel
