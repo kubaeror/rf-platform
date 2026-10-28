@@ -216,6 +216,33 @@ describe('LoginPage', () => {
     await user.click(screen.getByRole('button', { name: 'Ukryj hasło' }))
     expect(password).toHaveAttribute('type', 'password')
   })
+
+  it.each([
+    ['/%5Cevil.com'],
+    ['/%5C%5Cevil.com'],
+    ['//evil.com'],
+    ['https%3A%2F%2Fevil.com'],
+  ])('falls back to /map for an unsafe returnTo=%s', async (returnTo) => {
+    server.use(meHandler('admin'))
+
+    renderApp(`/login?returnTo=${returnTo}`)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe('/map')
+    })
+  })
+
+  it('keeps a valid same-origin deep link in returnTo', async () => {
+    server.use(meHandler('admin'))
+
+    renderApp('/login?returnTo=/map?station=abc')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe(
+        '/map?station=abc',
+      )
+    })
+  })
 })
 
 describe('ChangePasswordDialog', () => {

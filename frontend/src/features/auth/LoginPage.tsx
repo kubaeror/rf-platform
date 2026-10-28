@@ -14,7 +14,26 @@ const RATE_LIMITED = 'Zbyt wiele prób logowania. Spróbuj ponownie później.'
 const GENERIC_ERROR = 'Nie udało się zalogować. Spróbuj ponownie.'
 
 function safeReturnTo(value: string | null): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//')) {
+  if (
+    !value ||
+    !value.startsWith('/') ||
+    value.startsWith('//') ||
+    value.includes('\\')
+  ) {
+    return '/map'
+  }
+
+  try {
+    const origin =
+      typeof window === 'undefined'
+        ? 'http://localhost'
+        : window.location.origin
+    const target = new URL(value, origin)
+
+    if (target.origin !== origin) {
+      return '/map'
+    }
+  } catch {
     return '/map'
   }
 
