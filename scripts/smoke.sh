@@ -21,6 +21,8 @@ TILE_BODY=/tmp/rf-tile.mvt
 TILE_HEADERS=/tmp/rf-tile.headers
 SCAN_BODY=/tmp/rf-scan.json
 SECRETS_FILE=.secrets/admin-initial.txt
+SECRETS_BACKUP=""
+secrets_touched=0
 SMOKE_ADMIN=smoke-admin
 
 # External-services mode. The default path starts and health-checks the Compose
@@ -44,12 +46,13 @@ db_ready=0
 psql_run() {
   if [[ "$skip_compose" == "1" ]]; then
     if command -v psql >/dev/null 2>&1; then
-      psql "$DATABASE_URL"
+      psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
     else
-      docker run --rm -i --network host postgis/postgis:18-3.6 psql "$DATABASE_URL"
+      docker run --rm -i --network host postgis/postgis:18-3.6 \
+        psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
     fi
   else
-    docker compose exec -T postgis psql -U rf -d rf_platform
+    docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U rf -d rf_platform
   fi
 }
 
@@ -76,8 +79,23 @@ DELETE FROM users WHERE username = '$SMOKE_ADMIN';
 SQL
   fi
 
+  # Restore a pre-existing bootstrap credential file that seed-admin.sh
+  # overwrote, or remove the file this run created. When the script fails before
+  # seeding (port in use, Compose, migrations), `secrets_touched` stays 0 and
+  # any real `.secrets/admin-initial.txt` is left untouched.
+  if [[ "$secrets_touched" == "1" ]]; then
+    rm -f "$SECRETS_FILE"
+    if [[ -n "$SECRETS_BACKUP" && -f "$SECRETS_BACKUP" ]]; then
+      mkdir -p "$(dirname "$SECRETS_FILE")"
+      cp -p "$SECRETS_BACKUP" "$SECRETS_FILE" || true
+    fi
+  fi
+
   rm -f "$API_PID_FILE" "$COOKIE_JAR" "$LOGIN_BODY" "$TILE_BODY" \
-    "$TILE_HEADERS" "$SCAN_BODY" "$SECRETS_FILE"
+    "$TILE_HEADERS" "$SCAN_BODY"
+  if [[ -n "$SECRETS_BACKUP" ]]; then
+    rm -f "$SECRETS_BACKUP"
+  fi
 
   exit "$status"
 }
@@ -143,11 +161,17 @@ psql_run < scripts/check-constraints.sql
 (cd backend && cargo build -p api-server)
 
 # Recreate the smoke admin deterministically: `admin create` rejects duplicate
-# usernames, so remove any row left by an interrupted earlier run first.
+# usernames, so remove any row left by an interrupted earlier run first. Back up
+# a pre-existing bootstrap credential file before seed-admin.sh overwrites it;
+# cleanup restores it, so a failed smoke never destroys a real password.
 psql_run >/dev/null <<SQL
 DELETE FROM users WHERE username = '$SMOKE_ADMIN';
 SQL
-rm -f "$SECRETS_FILE"
+if [[ -f "$SECRETS_FILE" ]]; then
+  SECRETS_BACKUP=$(mktemp)
+  cp -p "$SECRETS_FILE" "$SECRETS_BACKUP"
+fi
+secrets_touched=1
 ADMIN_USERNAME="$SMOKE_ADMIN" API_SERVER_BIN=backend/target/debug/api-server \
   ./scripts/seed-admin.sh >/dev/null
 
