@@ -601,12 +601,35 @@ describe('ScannerPanel', () => {
       await screen.findByRole('heading', { name: 'Alpha FM' }),
     ).toBeInTheDocument()
 
+    // The scanner stays mounted for state retention but must not be visible
+    // on the Stations or LOS tabs.
+    expect(
+      screen.queryByRole('tabpanel', { name: 'Skaner' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('tabpanel', { name: 'Stacje' }),
+    ).toBeVisible()
+
+    await user.click(screen.getByRole('tab', { name: 'LOS' }))
+    expect(
+      screen.queryByRole('tabpanel', { name: 'Skaner' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('tabpanel', { name: 'LOS' }),
+    ).toBeVisible()
+
     await user.click(screen.getByRole('tab', { name: 'Skaner' }))
 
-    expect(screen.getByText('Alpha FM')).toBeInTheDocument()
-    expect(screen.getByLabelText('Częstotliwość od (MHz)')).toHaveValue(
-      430,
-    )
+    const scannerPanel = screen.getByRole('tabpanel', {
+      name: 'Skaner',
+    })
+    expect(scannerPanel).toBeVisible()
+    expect(
+      within(scannerPanel).getByText('Alpha FM'),
+    ).toBeInTheDocument()
+    expect(
+      within(scannerPanel).getByLabelText('Częstotliwość od (MHz)'),
+    ).toHaveValue(430)
     expect(scanRequests).toHaveLength(1)
   })
 
