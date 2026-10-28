@@ -26,6 +26,7 @@ const IP_UNAUTH: &str = "203.0.113.70";
 const IP_LAYERS: &str = "203.0.113.71";
 const IP_HISTORY: &str = "203.0.113.72";
 const IP_INVALID: &str = "203.0.113.73";
+const IP_CROSSING: &str = "203.0.113.74";
 
 const ROW_HASH_STATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROW_HASH_LINK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -272,6 +273,46 @@ async fn tiles_render_station_link_and_network_site_layers(pool: PgPool) {
     let response = get(&app, "/api/v1/map/tiles/stations/0/0/0", &jar, IP_LAYERS).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_content_type(&response, "suffix-free station tile");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn link_crossing_a_tile_is_rendered_when_endpoints_are_outside(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_CROSSING,
+        "tile-crossing-admin",
+        "tile crossing password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    insert_link(
+        &mut tx,
+        "crossing-link",
+        "Crossing Link",
+        (-30.0, 10.0),
+        (60.0, 10.0),
+        ROW_HASH_LINK,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    // At z=3, tile (3, 3) covers lon 0..45 and lat 0..~21.9, so both link
+    // endpoints are outside the tile while the segment crosses it.
+    let response = get(&app, "/api/v1/map/tiles/links/3/3/3.mvt", &jar, IP_CROSSING).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_content_type(&response, "crossing link tile");
+    let bytes = body_bytes(response).await;
+    assert!(body_contains(&bytes, "links"));
+    assert!(
+        body_contains(&bytes, "Crossing Link"),
+        "a link crossing the tile must be rendered even when both endpoints are outside"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

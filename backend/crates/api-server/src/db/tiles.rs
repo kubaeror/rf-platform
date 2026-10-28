@@ -104,9 +104,32 @@ pub async fn tile(
     Ok(tile.unwrap_or_default())
 }
 
-const CURRENT_STATIONS_SQL: &str = "\
-    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
-    features AS ( \
+macro_rules! tile_sql {
+    ($features:literal) => {
+        concat!(
+            "WITH envelope AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
+             bounds AS ( \
+                 SELECT geom, \
+                        ST_Transform(geom, 4326) AS geom4326, \
+                        ST_Transform(ST_Centroid(geom), 4326)::geography AS center, \
+                        1.1 * 0.5 * sqrt( \
+                            power(ST_XMax(geom) - ST_XMin(geom), 2) \
+                            + power(ST_YMax(geom) - ST_YMin(geom), 2) \
+                        ) AS radius \
+                 FROM envelope \
+             ), ",
+            $features,
+        )
+    };
+}
+
+// The spatial prefilter runs `ST_DWithin` against a circle that circumscribes
+// the tile. The indexed side is the plain geography column, so the GiST index
+// on `location` is usable; the exact planar `ST_Intersects` on the 4326
+// envelope then removes false positives. Only matching rows are reprojected
+// for ST_AsMVTGeom.
+const CURRENT_STATIONS_SQL: &str = tile_sql!(
+    "features AS ( \
         SELECT s.id, s.station_name, s.callsign, s.station_kind, \
                s.status::text AS status, s.source_type, s.location_name, \
                ST_AsMVTGeom( \
@@ -114,13 +137,14 @@ const CURRENT_STATIONS_SQL: &str = "\
                ) AS geom \
         FROM stations s, bounds \
         WHERE s.location IS NOT NULL \
-          AND ST_Intersects(ST_Transform(s.location::geometry, 3857), bounds.geom) \
+          AND ST_DWithin(s.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.location::geometry, bounds.geom4326) \
     ) \
-    SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features";
+    SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
+);
 
-const HISTORICAL_STATIONS_SQL: &str = "\
-    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
-    features AS ( \
+const HISTORICAL_STATIONS_SQL: &str = tile_sql!(
+    "features AS ( \
         SELECT s.id, h.station_name, h.callsign, h.station_kind, \
                h.status::text AS status, h.source_type, h.location_name, \
                ST_AsMVTGeom( \
@@ -135,13 +159,17 @@ const HISTORICAL_STATIONS_SQL: &str = "\
         ) h \
         CROSS JOIN bounds \
         WHERE h.location IS NOT NULL \
-          AND ST_Intersects(ST_Transform(h.location::geometry, 3857), bounds.geom) \
+          AND ST_DWithin(h.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(h.location::geometry, bounds.geom4326) \
     ) \
-    SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features";
+    SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
+);
 
-const CURRENT_LINKS_SQL: &str = "\
-    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
-    features AS ( \
+// Links are derived segments, so there is no index on the line itself. The
+// predicate stays in 4326 (no per-row reprojection) and only matching links
+// are transformed for the tile geometry.
+const CURRENT_LINKS_SQL: &str = tile_sql!(
+    "features AS ( \
         SELECT s.id, s.station_name, s.callsign, s.station_kind, \
                s.status::text AS status, s.source_type, \
                ST_AsMVTGeom( \
@@ -153,16 +181,15 @@ const CURRENT_LINKS_SQL: &str = "\
         WHERE s.location IS NOT NULL \
           AND s.point_b_location IS NOT NULL \
           AND ST_Intersects( \
-              ST_Transform( \
-                  ST_MakeLine(s.location::geometry, s.point_b_location::geometry), 3857 \
-              ), bounds.geom \
+              ST_MakeLine(s.location::geometry, s.point_b_location::geometry), \
+              bounds.geom4326 \
           ) \
     ) \
-    SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features";
+    SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
+);
 
-const HISTORICAL_LINKS_SQL: &str = "\
-    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
-    features AS ( \
+const HISTORICAL_LINKS_SQL: &str = tile_sql!(
+    "features AS ( \
         SELECT s.id, h.station_name, h.callsign, h.station_kind, \
                h.status::text AS status, h.source_type, \
                ST_AsMVTGeom( \
@@ -181,29 +208,29 @@ const HISTORICAL_LINKS_SQL: &str = "\
         WHERE h.location IS NOT NULL \
           AND h.point_b_location IS NOT NULL \
           AND ST_Intersects( \
-              ST_Transform( \
-                  ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
-              ), bounds.geom \
+              ST_MakeLine(h.location::geometry, h.point_b_location::geometry), \
+              bounds.geom4326 \
           ) \
     ) \
-    SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features";
+    SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
+);
 
-const CURRENT_NETWORK_SITES_SQL: &str = "\
-    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
-    features AS ( \
+const CURRENT_NETWORK_SITES_SQL: &str = tile_sql!(
+    "features AS ( \
         SELECT s.id, s.network_type, s.site_ref, s.status::text AS status, s.location_name, \
                ST_AsMVTGeom( \
                    ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
                ) AS geom \
         FROM network_sites s, bounds \
         WHERE s.location IS NOT NULL \
-          AND ST_Intersects(ST_Transform(s.location::geometry, 3857), bounds.geom) \
+          AND ST_DWithin(s.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.location::geometry, bounds.geom4326) \
     ) \
-    SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features";
+    SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features"
+);
 
-const HISTORICAL_NETWORK_SITES_SQL: &str = "\
-    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
-    features AS ( \
+const HISTORICAL_NETWORK_SITES_SQL: &str = tile_sql!(
+    "features AS ( \
         SELECT s.id, h.network_type, h.site_ref, h.status::text AS status, h.location_name, \
                ST_AsMVTGeom( \
                    ST_Transform(h.location::geometry, 3857), bounds.geom, 4096, 64, true \
@@ -217,9 +244,11 @@ const HISTORICAL_NETWORK_SITES_SQL: &str = "\
         ) h \
         CROSS JOIN bounds \
         WHERE h.location IS NOT NULL \
-          AND ST_Intersects(ST_Transform(h.location::geometry, 3857), bounds.geom) \
+          AND ST_DWithin(h.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(h.location::geometry, bounds.geom4326) \
     ) \
-    SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features";
+    SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features"
+);
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {
     tracing::error!(%error, layer = %layer, "tile query failed");
