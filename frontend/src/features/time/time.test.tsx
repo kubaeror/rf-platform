@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TopBar } from '@/features/shell/TopBar'
 import { useUiStore } from '@/stores/ui'
 
-import { MIN_AS_OF, dateToAsOf } from './date'
+import { MIN_AS_OF, dateToAsOf, normalizeAsOf } from './date'
 import { TimeTravelControl } from './TimeTravelControl'
 import { useAsOfUrl } from './useAsOfUrl'
 
@@ -63,6 +63,14 @@ describe('date helpers', () => {
     expect(dateToAsOf(new Date(2026, 2, 15))).toBe('2026-03-15')
     expect(dateToAsOf(new Date(2025, 11, 1))).toBe(MIN_AS_OF)
     expect(dateToAsOf(new Date(2027, 0, 2))).toBe('2026-10-28')
+  })
+
+  it('normalizes as_of values and rejects invalid input', () => {
+    expect(normalizeAsOf('2026-09-30')).toBe('2026-09-30')
+    expect(normalizeAsOf(null)).toBeNull()
+    expect(normalizeAsOf('garbage')).toBeNull()
+    expect(normalizeAsOf('2025-12-01')).toBe(MIN_AS_OF)
+    expect(normalizeAsOf('2027-01-01')).toBe('2026-10-28')
   })
 })
 
@@ -186,7 +194,8 @@ describe('TimeTravelControl', () => {
 
 describe('useAsOfUrl', () => {
   beforeEach(() => {
-    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(TODAY)
     window.history.replaceState(null, '', '/map?as_of=2026-09-30')
   })
 
@@ -243,6 +252,80 @@ describe('useAsOfUrl', () => {
 
     await waitFor(() => {
       expect(window.location.search).toBe('')
+    })
+  })
+
+  it('drops an invalid as_of and stays live', async () => {
+    window.history.replaceState(null, '', '/map?as_of=garbage')
+
+    render(<AsOfProbe />)
+
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBeNull()
+      expect(window.location.search).toBe('')
+    })
+    expect(screen.getByTestId('hook-as-of')).toHaveTextContent('live')
+  })
+
+  it('clamps an as_of before MIN_AS_OF', async () => {
+    window.history.replaceState(null, '', '/map?as_of=2025-12-01')
+
+    render(<AsOfProbe />)
+
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBe(MIN_AS_OF)
+      expect(window.location.search).toBe(`?as_of=${MIN_AS_OF}`)
+    })
+  })
+
+  it('clamps an as_of in the future to today', async () => {
+    window.history.replaceState(null, '', '/map?as_of=2027-01-01')
+
+    render(<AsOfProbe />)
+
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBe('2026-10-28')
+      expect(window.location.search).toBe('?as_of=2026-10-28')
+    })
+  })
+
+  it('still writes after a popstate to the current live URL', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    render(<AsOfProbe />)
+
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBeNull()
+    })
+
+    act(() => {
+      window.history.replaceState(null, '', '/map')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'set-date' }))
+
+    await waitFor(() => {
+      expect(window.location.search).toBe('?as_of=2026-10-15')
+    })
+  })
+
+  it('still writes after a popstate to the same as_of', async () => {
+    render(<AsOfProbe />)
+
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBe('2026-09-30')
+    })
+
+    act(() => {
+      window.history.replaceState(null, '', '/map?as_of=2026-09-30')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'set-date' }))
+
+    await waitFor(() => {
+      expect(window.location.search).toBe('?as_of=2026-10-15')
     })
   })
 })

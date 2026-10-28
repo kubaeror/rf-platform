@@ -52,6 +52,16 @@ export function useAsOfUrl(): [string | null, (asOf: string | null) => void] {
   useEffect(() => {
     const syncFromUrl = () => {
       const next = readAsOfFromLocation()
+
+      // If the store already matches, no re-render will clear the pending
+      // value below, so clear it now. Otherwise the next store change would be
+      // mistaken for a stale value and never written to the URL.
+      if (useUiStore.getState().asOf === next) {
+        pendingUrlValue.current = undefined
+        writeAsOfToLocation(next)
+        return
+      }
+
       pendingUrlValue.current = next
       setAsOf(next)
     }
