@@ -382,17 +382,17 @@ Both endpoints are unauthenticated so Coolify and uptime checks can reach them.
 | `POST` | `/api/v1/auth/change-password` | Change `{"current_password","new_password"}` and revoke other sessions. |
 
 Login sets two `SameSite=Lax` cookies: `rf_session` (`HttpOnly`, the session
-token) and `rf_csrf` (readable by the frontend). Every state-changing request
-(`POST`, `PATCH`, `PUT`, `DELETE`) must echo the CSRF cookie in the
-`x-csrf-token` header; `GET`/`HEAD`/`OPTIONS` are exempt. Send both cookies back
-on every request. `COOKIE_SECURE=true` adds the `Secure` flag and is required
-behind HTTPS.
+token) and `rf_csrf` (readable by the frontend). Every authenticated
+state-changing request must echo the CSRF cookie in the `x-csrf-token` header;
+`GET`/`HEAD`/`OPTIONS` are exempt, and the public `POST /api/v1/auth/login` is
+the only state-changing exception. Send both cookies back on every request.
+`COOKIE_SECURE=true` adds the `Secure` flag and is required behind HTTPS.
 
 Sessions expire after `SESSION_TTL_DAYS`. Failed logins are rate-limited per
-username and client IP (the first `X-Forwarded-For` hop, else the socket
-address) to `LOGIN_MAX_ATTEMPTS` per `LOGIN_WINDOW_SECS`; a successful login
-resets the counter. The API uses Redis for this limiter, so Redis must be
-reachable for login to work.
+username and client IP (the last `X-Forwarded-For` hop appended by the trusted
+proxy, else the socket address) to `LOGIN_MAX_ATTEMPTS` per
+`LOGIN_WINDOW_SECS`; a successful login resets the counter. The API uses Redis
+for this limiter, so Redis must be reachable for login to work.
 
 Example login and authenticated request:
 

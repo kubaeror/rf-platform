@@ -4,6 +4,13 @@
 //! state-history row at or before `as_of`. Geometries are stored as WGS84
 //! geography, so they are transformed into the Web Mercator space used by
 //! `ST_TileEnvelope` before being clipped into tile coordinates.
+//!
+//! Historical station and network-site tiles deliberately anchor on the live
+//! rows. A row deleted from live therefore disappears from historical tiles
+//! even though its state-history rows survive, while the historical station
+//! list/detail (which reads state history alone) can still time-travel it.
+//! This asymmetry is plan-mandated; revisit it together with any live-row
+//! deletion policy instead of changing it silently.
 
 use chrono::NaiveDate;
 use sqlx::PgPool;
@@ -148,6 +155,9 @@ const CURRENT_STATIONS_SQL: &str = tile_sql!(
 // the latest state row per candidate and apply the exact predicate to it. The
 // candidate set is a superset of the stations whose latest state is in the
 // tile, so "latest state at or before as_of" semantics are preserved.
+//
+// The join to `stations` is the deliberate live-row anchor described in the
+// module docs: a station removed from live is not rendered historically.
 const HISTORICAL_STATIONS_SQL: &str = tile_sql!(
     "candidates AS ( \
         SELECT DISTINCT h.station_id \

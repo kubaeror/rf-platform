@@ -281,6 +281,11 @@ const CURRENT_SCAN_SQL: &str = "\
     ORDER BY s.id, c.channel_key \
     LIMIT 5000";
 
+// Historical scans anchor on the live `stations` table: a station deleted from
+// live no longer appears in a historical scan even though its state rows
+// remain, while the historical station list/detail (which reads state history
+// alone) can still return it. This asymmetry is plan-mandated; revisit it
+// together with any station deletion policy instead of changing it silently.
 const HISTORICAL_SCAN_SQL: &str = "\
     SELECT s.id, \
            st.station_name, st.callsign, st.station_kind, st.network_type, st.source_type, \

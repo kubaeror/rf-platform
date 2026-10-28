@@ -250,6 +250,25 @@ server address). Point the API resource at port `8080` and enable HTTPS.
 Replace the temporary hostname with the real domain when it is available; no
 code changes are needed.
 
+### Client IP and login rate limiting
+
+Coolify's Traefik proxy is the single trusted hop in front of the API. The
+login limiter keys on the **last** non-empty `X-Forwarded-For` hop, because
+that is the address Traefik appended (or overwrote) after receiving the
+request. Earlier hops are client-controlled and are ignored.
+
+This policy depends on the proxy assumption, so preserve it:
+
+- Keep exactly one trusted proxy in front of the API. Do not add another
+  proxy that passes a client-supplied `X-Forwarded-For` through unchanged
+  after Traefik.
+- Do not reconfigure Traefik to forward a client-supplied header without
+  appending or overwriting it. If a client can control the last hop, it can
+  rotate that value and bypass the per-IP login limiter.
+- Do not publish the API container port outside the Coolify network. Requests
+  without `X-Forwarded-For` fall back to the socket address, which is only
+  meaningful for direct connections.
+
 ## 5. Scheduled ingestion
 
 The ingestor is a batch job, not a service: it runs, processes every eligible

@@ -9,7 +9,10 @@ pub fn hash_password(password: &str) -> Result<String, ApiError> {
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
-        .map_err(|error| ApiError::internal(format!("failed to hash password: {error}")))
+        .map_err(|error| {
+            tracing::error!(%error, "password hashing failed");
+            ApiError::internal("failed to hash password")
+        })
 }
 
 pub fn verify_password(hash: &str, password: &str) -> bool {
