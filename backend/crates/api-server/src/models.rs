@@ -310,6 +310,36 @@ pub struct ScanItem {
     pub audibility: Audibility,
 }
 
+/// Query parameters for the station-to-point line-of-sight endpoint.
+#[derive(Debug, Deserialize)]
+pub struct LosQuery {
+    pub station_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub target_height_m: Option<f64>,
+    pub sensitivity_dbm: Option<f64>,
+    pub gain_dbi: Option<f64>,
+    pub loss_db: Option<f64>,
+    pub as_of: Option<String>,
+}
+
+/// One station-to-point line-of-sight result.
+#[derive(Debug, Clone, Serialize)]
+pub struct LosResponse {
+    pub station_id: Uuid,
+    pub channel_id: i64,
+    pub distance_km: f64,
+    pub bearing_deg: f64,
+    pub eirp_dbm: f64,
+    pub path_loss_db: f64,
+    pub received_power_dbm: f64,
+    pub audibility: Audibility,
+    pub curvature_drop_m: f64,
+    pub fresnel_radius_m: f64,
+    pub los_clear: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct StationListQuery {
     pub bbox: Option<String>,
