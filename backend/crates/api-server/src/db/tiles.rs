@@ -1,0 +1,227 @@
+//! Mapbox Vector Tile queries.
+//!
+//! Every layer is rendered from the live tables, or from the latest
+//! state-history row at or before `as_of`. Geometries are stored as WGS84
+//! geography, so they are transformed into the Web Mercator space used by
+//! `ST_TileEnvelope` before being clipped into tile coordinates.
+
+use chrono::NaiveDate;
+use sqlx::PgPool;
+
+use crate::error::ApiError;
+
+/// A supported vector-tile layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileLayer {
+    Stations,
+    Links,
+    NetworkSites,
+}
+
+impl TileLayer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stations => "stations",
+            Self::Links => "links",
+            Self::NetworkSites => "network_sites",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "stations" => Some(Self::Stations),
+            "links" => Some(Self::Links),
+            "network_sites" => Some(Self::NetworkSites),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for TileLayer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// A validated XYZ tile address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileCoords {
+    z: u32,
+    x: u32,
+    y: u32,
+}
+
+impl TileCoords {
+    /// Validate a tile address: `z` is at most 22 and `x`/`y` fit the zoom.
+    pub fn new(z: u32, x: u32, y: u32) -> Result<Self, ApiError> {
+        if z > 22 {
+            return Err(ApiError::bad_request("z must be between 0 and 22"));
+        }
+
+        let limit = 1_u32 << z;
+        if x >= limit {
+            return Err(ApiError::bad_request("x must be less than 2^z"));
+        }
+        if y >= limit {
+            return Err(ApiError::bad_request("y must be less than 2^z"));
+        }
+
+        Ok(Self { z, x, y })
+    }
+}
+
+/// Render one tile for `layer`, optionally as of an earlier snapshot date.
+pub async fn tile(
+    pool: &PgPool,
+    layer: TileLayer,
+    coords: TileCoords,
+    as_of: Option<NaiveDate>,
+) -> Result<Vec<u8>, ApiError> {
+    let sql = match (layer, as_of.is_some()) {
+        (TileLayer::Stations, false) => CURRENT_STATIONS_SQL,
+        (TileLayer::Stations, true) => HISTORICAL_STATIONS_SQL,
+        (TileLayer::Links, false) => CURRENT_LINKS_SQL,
+        (TileLayer::Links, true) => HISTORICAL_LINKS_SQL,
+        (TileLayer::NetworkSites, false) => CURRENT_NETWORK_SITES_SQL,
+        (TileLayer::NetworkSites, true) => HISTORICAL_NETWORK_SITES_SQL,
+    };
+
+    let mut query = sqlx::query_scalar::<_, Option<Vec<u8>>>(sql)
+        .bind(coords.z as i32)
+        .bind(coords.x as i32)
+        .bind(coords.y as i32);
+
+    if let Some(as_of) = as_of {
+        query = query.bind(as_of);
+    }
+
+    let tile = query
+        .fetch_one(pool)
+        .await
+        .map_err(|error| query_error(layer, error))?;
+
+    Ok(tile.unwrap_or_default())
+}
+
+const CURRENT_STATIONS_SQL: &str = "\
+    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
+    features AS ( \
+        SELECT s.id, s.station_name, s.callsign, s.station_kind, \
+               s.status::text AS status, s.source_type, s.location_name, \
+               ST_AsMVTGeom( \
+                   ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM stations s, bounds \
+        WHERE s.location IS NOT NULL \
+          AND ST_Intersects(ST_Transform(s.location::geometry, 3857), bounds.geom) \
+    ) \
+    SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features";
+
+const HISTORICAL_STATIONS_SQL: &str = "\
+    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
+    features AS ( \
+        SELECT s.id, h.station_name, h.callsign, h.station_kind, \
+               h.status::text AS status, h.source_type, h.location_name, \
+               ST_AsMVTGeom( \
+                   ST_Transform(h.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM stations s \
+        CROSS JOIN LATERAL ( \
+            SELECT * FROM station_state_history h \
+            WHERE h.station_id = s.id AND h.snapshot_date <= $4 \
+            ORDER BY h.snapshot_date DESC, h.id DESC \
+            LIMIT 1 \
+        ) h \
+        CROSS JOIN bounds \
+        WHERE h.location IS NOT NULL \
+          AND ST_Intersects(ST_Transform(h.location::geometry, 3857), bounds.geom) \
+    ) \
+    SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features";
+
+const CURRENT_LINKS_SQL: &str = "\
+    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
+    features AS ( \
+        SELECT s.id, s.station_name, s.callsign, s.station_kind, \
+               s.status::text AS status, s.source_type, \
+               ST_AsMVTGeom( \
+                   ST_Transform( \
+                       ST_MakeLine(s.location::geometry, s.point_b_location::geometry), 3857 \
+                   ), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM stations s, bounds \
+        WHERE s.location IS NOT NULL \
+          AND s.point_b_location IS NOT NULL \
+          AND ST_Intersects( \
+              ST_Transform( \
+                  ST_MakeLine(s.location::geometry, s.point_b_location::geometry), 3857 \
+              ), bounds.geom \
+          ) \
+    ) \
+    SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features";
+
+const HISTORICAL_LINKS_SQL: &str = "\
+    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
+    features AS ( \
+        SELECT s.id, h.station_name, h.callsign, h.station_kind, \
+               h.status::text AS status, h.source_type, \
+               ST_AsMVTGeom( \
+                   ST_Transform( \
+                       ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
+                   ), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM stations s \
+        CROSS JOIN LATERAL ( \
+            SELECT * FROM station_state_history h \
+            WHERE h.station_id = s.id AND h.snapshot_date <= $4 \
+            ORDER BY h.snapshot_date DESC, h.id DESC \
+            LIMIT 1 \
+        ) h \
+        CROSS JOIN bounds \
+        WHERE h.location IS NOT NULL \
+          AND h.point_b_location IS NOT NULL \
+          AND ST_Intersects( \
+              ST_Transform( \
+                  ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
+              ), bounds.geom \
+          ) \
+    ) \
+    SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features";
+
+const CURRENT_NETWORK_SITES_SQL: &str = "\
+    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
+    features AS ( \
+        SELECT s.id, s.network_type, s.site_ref, s.status::text AS status, s.location_name, \
+               ST_AsMVTGeom( \
+                   ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM network_sites s, bounds \
+        WHERE s.location IS NOT NULL \
+          AND ST_Intersects(ST_Transform(s.location::geometry, 3857), bounds.geom) \
+    ) \
+    SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features";
+
+const HISTORICAL_NETWORK_SITES_SQL: &str = "\
+    WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS geom), \
+    features AS ( \
+        SELECT s.id, h.network_type, h.site_ref, h.status::text AS status, h.location_name, \
+               ST_AsMVTGeom( \
+                   ST_Transform(h.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM network_sites s \
+        CROSS JOIN LATERAL ( \
+            SELECT * FROM network_site_state_history h \
+            WHERE h.site_id = s.id AND h.snapshot_date <= $4 \
+            ORDER BY h.snapshot_date DESC, h.id DESC \
+            LIMIT 1 \
+        ) h \
+        CROSS JOIN bounds \
+        WHERE h.location IS NOT NULL \
+          AND ST_Intersects(ST_Transform(h.location::geometry, 3857), bounds.geom) \
+    ) \
+    SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features";
+
+fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {
+    tracing::error!(%error, layer = %layer, "tile query failed");
+    ApiError::internal("map data unavailable")
+}
