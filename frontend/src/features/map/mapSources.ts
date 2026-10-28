@@ -1,7 +1,15 @@
 import type { Map as MapLibreMap, VectorTileSource } from 'maplibre-gl'
 
+import type { MapFilters } from '@/stores/ui'
+
 import { MAX_ZOOM, SOURCE_IDS, TILE_SIZE } from './mapConfig'
-import { addLayerForTileLayer, layersForTileLayer } from './mapLayers'
+import {
+  addLayerForTileLayer,
+  applyFilters,
+  applyVisibility,
+  layersForTileLayer,
+  restoreLayerOrder,
+} from './mapLayers'
 
 export { SOURCE_IDS }
 
@@ -52,12 +60,16 @@ export function addDataSources(map: MapLibreMap, asOf: string | null): void {
  *
  * MapLibre's `VectorTileSource.setTiles` keeps the source and its layers alive,
  * so the map does not flash. When a mock or an older MapLibre lacks it, remove
- * the source and its layers and re-add them in the same order.
+ * the source and its layers, re-add them, restore the global layer order, and
+ * reapply the current filters and visibility.
  */
 export function syncSourceTiles(
   map: MapLibreMap,
   asOf: string | null,
+  filters?: MapFilters,
 ): void {
+  let rebuilt = false
+
   for (const layer of TILE_LAYERS) {
     const sourceId = SOURCE_IDS[layer]
     const tiles = [buildTileUrl(layer, asOf)]
@@ -80,5 +92,17 @@ export function syncSourceTiles(
 
     map.addSource(sourceId, vectorSourceSpecification(layer, asOf))
     addLayerForTileLayer(map, layer)
+    rebuilt = true
+  }
+
+  if (!rebuilt) {
+    return
+  }
+
+  restoreLayerOrder(map)
+
+  if (filters) {
+    applyFilters(map, filters)
+    applyVisibility(map, filters)
   }
 }

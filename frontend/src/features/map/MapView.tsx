@@ -77,6 +77,12 @@ const STATION_LAYERS = new Set<string>([
 
 const HOVER_THROTTLE_MS = 50
 
+function reportMapFailure(message: string, error: unknown): void {
+  if (import.meta.env.DEV && import.meta.env.MODE !== 'test') {
+    console.error(message, error)
+  }
+}
+
 const HTML_ESCAPES: Record<string, string> = {
   '&': '&amp;',
   '<': '&lt;',
@@ -169,6 +175,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
     let cancelled = false
     let map: MapLibreMap | null = null
+    let styleReady = false
 
     void (async () => {
       try {
@@ -198,116 +205,152 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           'bottom-right',
         )
 
-        addDataSources(instance, asOfRef.current)
-        addLayers(instance)
-        applyFilters(instance, filtersRef.current)
-        applyVisibility(instance, filtersRef.current)
-        setGeoJsonSourceData(
-          instance,
-          OVERLAY_SOURCE_IDS.selectedStation,
-          selectedStationGeoJson(selectedStationRef.current),
-        )
-        setGeoJsonSourceData(
-          instance,
-          OVERLAY_SOURCE_IDS.scanArea,
-          scanAreaGeoJson(scanAreaRef.current),
-        )
-        setGeoJsonSourceData(
-          instance,
-          OVERLAY_SOURCE_IDS.losLine,
-          losLineGeoJson(losLineRef.current),
-        )
+        const handleError = (event: MapLibreErrorEvent) => {
+          const status = (event.error as { status?: number } | undefined)?.status
 
-        const handleClick = (event: MapMouseEvent) => {
-          const features = instance.queryRenderedFeatures(event.point, {
-            layers: CLICKABLE_LAYERS,
-          })
-
-          const networkSite = features.find(
-            (feature) =>
-              feature.layer?.id === LAYER_IDS.networkSiteCircles,
-          )
-
-          if (networkSite) {
-            popupRef.current?.remove()
-            const popup = new maplibregl.Popup({
-              closeButton: true,
-              offset: 12,
-            })
-              .setLngLat(event.lngLat)
-              .setHTML(networkSitePopupHtml(networkSite.properties ?? {}))
-              .addTo(instance)
-            popupRef.current = popup
-            return
-          }
-
-          const station = features.find((feature) =>
-            STATION_LAYERS.has(feature.layer?.id ?? ''),
-          )
-
-          if (station) {
-            const stationId = featureStationId(station)
-            if (stationId) {
-              callbacksRef.current.onSelectStation(stationId)
+          if (status === 401) {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
             }
             return
           }
 
-          if (toolRef.current !== 'none') {
-            callbacksRef.current.onMapPoint({
-              lat: event.lngLat.lat,
-              lon: event.lngLat.lng,
-            })
+          // A style URL that fails to load never fires `style.load`; surface it
+          // instead of leaving an empty base map behind.
+          if (!styleReady) {
+            reportMapFailure('Map style failed to load', event.error)
+            if (!cancelled) {
+              setFailed(true)
+            }
           }
         }
 
-        let lastHoverAt = 0
-        const handleMouseMove = (event: MapMouseEvent) => {
-          const now = Date.now()
-          if (now - lastHoverAt < HOVER_THROTTLE_MS) {
-            return
-          }
-          lastHoverAt = now
-
-          if (toolRef.current !== 'none') {
-            instance.getCanvas().style.cursor = 'crosshair'
-            return
-          }
-
-          const features = instance.queryRenderedFeatures(event.point, {
-            layers: CLICKABLE_LAYERS,
-          })
-          instance.getCanvas().style.cursor = features.length > 0 ? 'pointer' : ''
-        }
-
-        const handleMoveEnd = () => {
-          const center = instance.getCenter()
-          const [[west, south], [east, north]] = instance
-            .getBounds()
-            .toArray()
-
-          callbacksRef.current.onViewChange({
-            lat: center.lat,
-            lon: center.lng,
-            zoom: instance.getZoom(),
-            bbox: `${west},${south},${east},${north}`,
-          })
-        }
-
-        const handleError = (event: MapLibreErrorEvent) => {
-          const status = (event.error as { status?: number } | undefined)?.status
-          if (status === 401 && typeof window !== 'undefined') {
-            window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
-          }
-        }
-
-        instance.on('click', handleClick)
-        instance.on('mousemove', handleMouseMove)
-        instance.on('moveend', handleMoveEnd)
+        // Register before waiting for the style so a failed style fetch is not
+        // swallowed by the async load.
         instance.on('error', handleError)
 
-        setReady(true)
-      } catch {
+        const handleStyleLoad = () => {
+          if (cancelled) {
+            return
+          }
+
+          styleReady = true
+          setFailed(false)
+
+          try {
+            addDataSources(instance, asOfRef.current)
+            addLayers(instance)
+            applyFilters(instance, filtersRef.current)
+            applyVisibility(instance, filtersRef.current)
+            setGeoJsonSourceData(
+              instance,
+              OVERLAY_SOURCE_IDS.selectedStation,
+              selectedStationGeoJson(selectedStationRef.current),
+            )
+            setGeoJsonSourceData(
+              instance,
+              OVERLAY_SOURCE_IDS.scanArea,
+              scanAreaGeoJson(scanAreaRef.current),
+            )
+            setGeoJsonSourceData(
+              instance,
+              OVERLAY_SOURCE_IDS.losLine,
+              losLineGeoJson(losLineRef.current),
+            )
+
+            const handleClick = (event: MapMouseEvent) => {
+              const features = instance.queryRenderedFeatures(event.point, {
+                layers: CLICKABLE_LAYERS,
+              })
+
+              const networkSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.networkSiteCircles,
+              )
+
+              if (networkSite) {
+                popupRef.current?.remove()
+                const popup = new maplibregl.Popup({
+                  closeButton: true,
+                  offset: 12,
+                })
+                  .setLngLat(event.lngLat)
+                  .setHTML(networkSitePopupHtml(networkSite.properties ?? {}))
+                  .addTo(instance)
+                popupRef.current = popup
+                return
+              }
+
+              const station = features.find((feature) =>
+                STATION_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (station) {
+                const stationId = featureStationId(station)
+                if (stationId) {
+                  callbacksRef.current.onSelectStation(stationId)
+                }
+                return
+              }
+
+              if (toolRef.current !== 'none') {
+                callbacksRef.current.onMapPoint({
+                  lat: event.lngLat.lat,
+                  lon: event.lngLat.lng,
+                })
+              }
+            }
+
+            let lastHoverAt = 0
+            const handleMouseMove = (event: MapMouseEvent) => {
+              const now = Date.now()
+              if (now - lastHoverAt < HOVER_THROTTLE_MS) {
+                return
+              }
+              lastHoverAt = now
+
+              if (toolRef.current !== 'none') {
+                instance.getCanvas().style.cursor = 'crosshair'
+                return
+              }
+
+              const features = instance.queryRenderedFeatures(event.point, {
+                layers: CLICKABLE_LAYERS,
+              })
+              instance.getCanvas().style.cursor =
+                features.length > 0 ? 'pointer' : ''
+            }
+
+            const handleMoveEnd = () => {
+              const center = instance.getCenter()
+              const [[west, south], [east, north]] = instance
+                .getBounds()
+                .toArray()
+
+              callbacksRef.current.onViewChange({
+                lat: center.lat,
+                lon: center.lng,
+                zoom: instance.getZoom(),
+                bbox: `${west},${south},${east},${north}`,
+              })
+            }
+
+            instance.on('click', handleClick)
+            instance.on('mousemove', handleMouseMove)
+            instance.on('moveend', handleMoveEnd)
+
+            setReady(true)
+          } catch (error) {
+            reportMapFailure('Map layer setup failed', error)
+            if (!cancelled) {
+              setFailed(true)
+            }
+          }
+        }
+
+        instance.once('style.load', handleStyleLoad)
+      } catch (error) {
+        reportMapFailure('Map initialisation failed', error)
         if (!cancelled) {
           setFailed(true)
         }
@@ -329,7 +372,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
-    syncSourceTiles(map, asOf)
+    syncSourceTiles(map, asOf, filtersRef.current)
   }, [asOf, ready])
 
   useEffect(() => {

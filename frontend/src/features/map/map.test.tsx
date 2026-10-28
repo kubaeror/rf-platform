@@ -1,4 +1,4 @@
-import { render, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,23 +9,34 @@ import type { StationDetail } from '@/types/api'
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
 import {
   LAYER_IDS,
+  LAYER_ORDER,
   stationFilterExpression,
 } from './mapLayers'
-import { buildTileUrl, SOURCE_IDS } from './mapSources'
+import { buildTileUrl, SOURCE_IDS, syncSourceTiles } from './mapSources'
 
 const mocks = vi.hoisted(() => {
   const handlers: Record<string, (event: unknown) => void> = {}
+  const onceHandlers: Record<string, () => void> = {}
   const sources: Record<
     string,
     { setTiles: ReturnType<typeof vi.fn>; setData: ReturnType<typeof vi.fn> }
   > = {}
   const mapOptions: unknown[] = []
+  let styleLoaded = false
 
   const map = {
     addControl: vi.fn(),
-    addSource: vi.fn(),
+    addSource: vi.fn(() => {
+      if (!styleLoaded) {
+        throw new Error('Style is not done loading.')
+      }
+    }),
     getSource: vi.fn((id: string) => sources[id]),
-    addLayer: vi.fn(),
+    addLayer: vi.fn(() => {
+      if (!styleLoaded) {
+        throw new Error('Style is not done loading.')
+      }
+    }),
     getLayer: vi.fn(() => ({ id: 'layer' })),
     removeLayer: vi.fn(),
     removeSource: vi.fn(),
@@ -33,6 +44,9 @@ const mocks = vi.hoisted(() => {
     setLayoutProperty: vi.fn(),
     on: vi.fn((type: string, handler: (event: unknown) => void) => {
       handlers[type] = handler
+    }),
+    once: vi.fn((type: string, handler: () => void) => {
+      onceHandlers[type] = handler
     }),
     off: vi.fn(),
     remove: vi.fn(),
@@ -78,8 +92,21 @@ const mocks = vi.hoisted(() => {
     return map
   })
 
+  const emitStyleLoad = () => {
+    styleLoaded = true
+    onceHandlers['style.load']?.()
+  }
+
+  const resetLoadGate = () => {
+    styleLoaded = false
+    for (const key of Object.keys(onceHandlers)) {
+      delete onceHandlers[key]
+    }
+  }
+
   return {
     handlers,
+    onceHandlers,
     sources,
     mapOptions,
     map,
@@ -89,6 +116,8 @@ const mocks = vi.hoisted(() => {
     NavigationControl,
     ScaleControl,
     AttributionControl,
+    emitStyleLoad,
+    resetLoadGate,
   }
 })
 
@@ -127,12 +156,21 @@ function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
 
 async function waitForMap() {
   await waitFor(() => {
+    expect(mocks.onceHandlers['style.load']).toBeTypeOf('function')
+  })
+  expect(mocks.map.addSource).not.toHaveBeenCalled()
+  expect(mocks.map.addLayer).not.toHaveBeenCalled()
+
+  mocks.emitStyleLoad()
+
+  await waitFor(() => {
     expect(mocks.map.addSource).toHaveBeenCalled()
   })
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.resetLoadGate()
   for (const key of Object.keys(mocks.handlers)) {
     delete mocks.handlers[key]
   }
@@ -192,6 +230,44 @@ describe('stationFilterExpression', () => {
 })
 
 describe('MapView', () => {
+  it('waits for style.load before adding sources, layers, and handlers', async () => {
+    render(<MapView {...makeProps()} />)
+
+    await waitFor(() => {
+      expect(mocks.onceHandlers['style.load']).toBeTypeOf('function')
+    })
+
+    expect(mocks.map.addSource).not.toHaveBeenCalled()
+    expect(mocks.map.addLayer).not.toHaveBeenCalled()
+    expect(mocks.handlers.error).toBeTypeOf('function')
+    expect(mocks.handlers.click).toBeUndefined()
+
+    mocks.emitStyleLoad()
+
+    await waitFor(() => {
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(6)
+    })
+    expect(mocks.map.addLayer).toHaveBeenCalled()
+    expect(mocks.handlers.click).toBeTypeOf('function')
+    expect(mocks.handlers.mousemove).toBeTypeOf('function')
+    expect(mocks.handlers.moveend).toBeTypeOf('function')
+  })
+
+  it('surfaces a style-load failure instead of leaving an empty map', async () => {
+    render(<MapView {...makeProps()} />)
+
+    await waitFor(() => {
+      expect(mocks.handlers.error).toBeTypeOf('function')
+    })
+
+    mocks.handlers.error({ error: new Error('style failed') })
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Nie udało się załadować mapy',
+    )
+    expect(mocks.map.addSource).not.toHaveBeenCalled()
+  })
+
   it('adds the three MVT sources and their layers', async () => {
     render(<MapView {...makeProps()} />)
 
@@ -528,5 +604,62 @@ describe('MapView', () => {
       center: [21.0122, 52.2297],
       zoom: 11,
     })
+  })
+})
+
+describe('syncSourceTiles fallback', () => {
+  it('reapplies filters, visibility, and layer order after rebuilding', () => {
+    const fallbackMap = {
+      getSource: vi.fn(() => ({})),
+      getLayer: vi.fn(() => ({ id: 'layer' })),
+      removeLayer: vi.fn(),
+      removeSource: vi.fn(),
+      addSource: vi.fn(),
+      addLayer: vi.fn(),
+      moveLayer: vi.fn(),
+      setFilter: vi.fn(),
+      setLayoutProperty: vi.fn(),
+    }
+    const filters: MapFilters = {
+      ...EMPTY_FILTERS,
+      kinds: ['BASE'],
+      showStations: false,
+    }
+
+    syncSourceTiles(
+      fallbackMap as unknown as Parameters<typeof syncSourceTiles>[0],
+      '2026-09-30',
+      filters,
+    )
+
+    expect(fallbackMap.addSource).toHaveBeenCalledTimes(3)
+    expect(fallbackMap.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.stations,
+      expect.objectContaining({
+        tiles: [buildTileUrl('stations', '2026-09-30')],
+      }),
+    )
+    expect(fallbackMap.addLayer).toHaveBeenCalledTimes(5)
+    expect(fallbackMap.moveLayer.mock.calls.map(([id]) => id)).toEqual([
+      ...LAYER_ORDER,
+    ])
+    expect(fallbackMap.setFilter).toHaveBeenCalledWith(
+      LAYER_IDS.stationCircles,
+      stationFilterExpression(filters),
+    )
+    expect(fallbackMap.setFilter).toHaveBeenCalledWith(
+      LAYER_IDS.stationLabels,
+      stationFilterExpression(filters),
+    )
+    expect(fallbackMap.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.stationCircles,
+      'visibility',
+      'none',
+    )
+    expect(fallbackMap.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.networkSiteCircles,
+      'visibility',
+      'visible',
+    )
   })
 })

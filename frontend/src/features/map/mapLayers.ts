@@ -33,6 +33,18 @@ export const OVERLAY_SOURCE_IDS = {
   losLine: 'los-line',
 } as const
 
+/** The global render order shared by `addLayers` and the fallback rebuild. */
+export const LAYER_ORDER: readonly string[] = [
+  LAYER_IDS.selectedHalo,
+  LAYER_IDS.scanCircle,
+  LAYER_IDS.linkLines,
+  LAYER_IDS.expiredLinkLines,
+  LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.stationCircles,
+  LAYER_IDS.stationLabels,
+  LAYER_IDS.losLine,
+]
+
 export interface ScanArea {
   lat: number
   lon: number
@@ -364,6 +376,19 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'network_sites')
   addLayerForTileLayer(map, 'stations')
   map.addLayer(losLineLayer())
+}
+
+/**
+ * Re-establish `LAYER_ORDER` after a source fallback appended layers at the
+ * top of the style. Moving bottom-to-top leaves every layer in its original
+ * place relative to the overlays.
+ */
+export function restoreLayerOrder(map: MapLibreMap): void {
+  for (const layerId of LAYER_ORDER) {
+    if (map.getLayer(layerId)) {
+      map.moveLayer(layerId)
+    }
+  }
 }
 
 /** Build a station filter from the kind/status/source selections. */
