@@ -65,7 +65,7 @@ describe('AppShell on desktop', () => {
       'aria-selected',
       'true',
     )
-    expect(screen.getByTestId('panel-content')).toHaveTextContent('Panel skanera')
+    expect(screen.getByTestId('panel-content')).toHaveTextContent('Skaner kanałów')
   })
 })
 

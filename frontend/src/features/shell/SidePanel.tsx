@@ -8,6 +8,7 @@ import {
   TabsTrigger,
 } from '@/components/ui/tabs'
 import { flyToStation } from '@/features/map/mapHandle'
+import { ScannerPanel } from '@/features/scanner/ScannerPanel'
 import { StationPanel } from '@/features/stations/StationPanel'
 import { useUiStore, type PanelTab } from '@/stores/ui'
 
@@ -75,6 +76,8 @@ export function SidePanel({ onClose }: SidePanelProps) {
               <StationPanel
                 onFlyTo={(point) => flyToStation(point, 14)}
               />
+            ) : tab === 'scanner' ? (
+              <ScannerPanel />
             ) : (
               <>
                 <h2 className="text-sm font-semibold">{PANEL_TITLES[tab]}</h2>

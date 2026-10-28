@@ -1,0 +1,184 @@
+import { Download, MapPin, Radar } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { exportChirp } from '@/features/chirp/exportChirp'
+import { useUiStore } from '@/stores/ui'
+import type { ScanParams } from '@/types/api'
+
+import {
+  MAX_RADIUS_KM,
+  MIN_RADIUS_KM,
+  ScanFilters,
+  initialScanFormValues,
+  validateScanForm,
+  type ScanFormErrors,
+  type ScanFormValues,
+} from './ScanFilters'
+import { ScanResults } from './ScanResults'
+
+/**
+ * The scanner tab: receiver point, filters, results and CHIRP export.
+ *
+ * The point comes from a map click (`scanPoint`) or the current map centre
+ * until the user picks one. "Wskaż na mapie" arms the map scan tool; the
+ * resulting click writes `scanPoint` and resets the tool to `none`.
+ */
+export function ScannerPanel() {
+  const scanPoint = useUiStore((state) => state.scanPoint)
+  const mapView = useUiStore((state) => state.mapView)
+  const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
+  const asOf = useUiStore((state) => state.asOf)
+  const setMapTool = useUiStore((state) => state.setMapTool)
+  const setScanRadiusKm = useUiStore((state) => state.setScanRadiusKm)
+  const setSelectedStationId = useUiStore(
+    (state) => state.setSelectedStationId,
+  )
+  const setPanel = useUiStore((state) => state.setPanel)
+  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+
+  const [values, setValues] = useState<ScanFormValues>(() =>
+    initialScanFormValues(
+      scanPoint ?? { lat: mapView.lat, lon: mapView.lon },
+      scanRadiusKm,
+    ),
+  )
+  const [errors, setErrors] = useState<ScanFormErrors>({})
+  const [filters, setFilters] = useState<ScanParams | null>(null)
+  const [scanNonce, setScanNonce] = useState(0)
+
+  const scanLat = scanPoint?.lat
+  const scanLon = scanPoint?.lon
+
+  useEffect(() => {
+    if (scanLat === undefined || scanLon === undefined) {
+      return
+    }
+
+    setValues((previous) => {
+      const lat = String(scanLat)
+      const lon = String(scanLon)
+
+      if (previous.lat === lat && previous.lon === lon) {
+        return previous
+      }
+
+      return { ...previous, lat, lon }
+    })
+  }, [scanLat, scanLon])
+
+  function updateValues(next: Partial<ScanFormValues>) {
+    if (next.radiusKm !== undefined) {
+      const radius = Number(next.radiusKm.replace(',', '.'))
+
+      if (
+        Number.isFinite(radius) &&
+        radius >= MIN_RADIUS_KM &&
+        radius <= MAX_RADIUS_KM
+      ) {
+        // Keep the map circle in step with the form while the user types.
+        setScanRadiusKm(radius)
+      }
+    }
+
+    setValues((previous) => ({ ...previous, ...next }))
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+
+    const result = validateScanForm(values)
+    setErrors(result.errors)
+
+    if (!result.params) {
+      return
+    }
+
+    if (result.params.radius_km !== undefined) {
+      setScanRadiusKm(result.params.radius_km)
+    }
+
+    setFilters(
+      asOf ? { ...result.params, as_of: asOf } : result.params,
+    )
+    setScanNonce((nonce) => nonce + 1)
+  }
+
+  function handleSelectStation(stationId: string) {
+    setSelectedStationId(stationId)
+    setPanel('stations')
+    setPanelOpen(true)
+  }
+
+  function handleExport() {
+    if (!filters) {
+      return
+    }
+
+    void exportChirp(filters)
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+            <Radar aria-hidden="true" className="size-4" />
+            Skaner kanałów
+          </h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Punkt odbiornika i promień skanowania na mapie.
+          </p>
+        </div>
+      </div>
+
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={handleSubmit}
+        noValidate
+      >
+        <ScanFilters
+          value={values}
+          errors={errors}
+          onChange={updateValues}
+        />
+
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className="max-lg:min-h-11"
+            onClick={() => setMapTool('scan')}
+          >
+            <MapPin aria-hidden="true" />
+            Wskaż na mapie
+          </Button>
+          <Button
+            type="submit"
+            className="max-lg:min-h-11"
+          >
+            <Radar aria-hidden="true" />
+            Skanuj
+          </Button>
+        </div>
+      </form>
+
+      <ScanResults
+        key={`${JSON.stringify(filters)}:${scanNonce}`}
+        filters={filters}
+        onSelectStation={handleSelectStation}
+      />
+
+      <Button
+        type="button"
+        variant="outline"
+        className="max-lg:min-h-11"
+        disabled={filters === null}
+        onClick={handleExport}
+      >
+        <Download aria-hidden="true" />
+        Eksport CHIRP
+      </Button>
+    </div>
+  )
+}

@@ -66,6 +66,24 @@ export function formatDbm(value: number | null | undefined): string {
   return `${DECIMAL_FORMAT.format(value)} dBm`
 }
 
+/** Format a dB value with one Polish decimal place. */
+export function formatDb(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return EMPTY_VALUE
+  }
+
+  return `${DECIMAL_FORMAT.format(value)} dB`
+}
+
+/** Format a bearing in degrees with one Polish decimal place. */
+export function formatBearing(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return EMPTY_VALUE
+  }
+
+  return `${DECIMAL_FORMAT.format(value)}°`
+}
+
 /** Format a kilometre distance with one Polish decimal place. */
 export function formatKm(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {

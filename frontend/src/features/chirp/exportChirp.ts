@@ -14,7 +14,7 @@ export async function exportChirp(params: ChirpParams): Promise<void> {
   try {
     const { blob, filename } = await apiDownload(
       '/api/v1/export/chirp',
-      params,
+      { limit: 5000, ...params },
     )
 
     const url = URL.createObjectURL(blob)

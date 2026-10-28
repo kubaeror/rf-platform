@@ -18,6 +18,7 @@ export function MapPage() {
   )
   const setScanPoint = useUiStore((state) => state.setScanPoint)
   const setLosTarget = useUiStore((state) => state.setLosTarget)
+  const setMapTool = useUiStore((state) => state.setMapTool)
 
   const mapRef = useRef<MapHandle>(null)
   const { data: selectedStation } = useStationDetail(
@@ -53,6 +54,9 @@ export function MapPage() {
         onMapPoint={(point) => {
           if (mapTool === 'scan') {
             setScanPoint(point)
+            // A single map click picks the receiver point; disarm the tool so
+            // the next click selects stations again.
+            setMapTool('none')
           } else if (mapTool === 'los') {
             setLosTarget(point)
           }
