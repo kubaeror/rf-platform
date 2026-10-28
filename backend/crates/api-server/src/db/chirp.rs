@@ -26,6 +26,12 @@ pub struct ChirpFilters {
     pub freq_max_hz: Option<i64>,
     pub as_of: Option<NaiveDate>,
     pub limit: i64,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub radius_km: Option<f64>,
+    pub modulation: Option<String>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
 }
 
 /// One station/channel pair before the CHIRP row is built.
@@ -44,6 +50,7 @@ struct ChirpSourceRow {
 /// Render the filtered channel list as a CHIRP-compatible CSV document.
 pub async fn export_csv(pool: &PgPool, filters: &ChirpFilters) -> Result<String, ApiError> {
     let station_ids = filters.station_ids.clone();
+    let radius_m = filters.radius_km.map(|radius_km| radius_km * 1000.0);
     let (min_lon, min_lat, max_lon, max_lat) = match filters.bbox {
         Some(bbox) => (
             Some(bbox.min_lon),
@@ -66,6 +73,12 @@ pub async fn export_csv(pool: &PgPool, filters: &ChirpFilters) -> Result<String,
                 .bind(filters.freq_min_hz)
                 .bind(filters.freq_max_hz)
                 .bind(filters.limit)
+                .bind(filters.lat)
+                .bind(filters.lon)
+                .bind(radius_m)
+                .bind(filters.modulation.as_deref())
+                .bind(filters.status.as_deref())
+                .bind(filters.source_type.as_deref())
                 .fetch_all(pool)
                 .await
         }
@@ -79,6 +92,12 @@ pub async fn export_csv(pool: &PgPool, filters: &ChirpFilters) -> Result<String,
                 .bind(filters.freq_min_hz)
                 .bind(filters.freq_max_hz)
                 .bind(filters.limit)
+                .bind(filters.lat)
+                .bind(filters.lon)
+                .bind(radius_m)
+                .bind(filters.modulation.as_deref())
+                .bind(filters.status.as_deref())
+                .bind(filters.source_type.as_deref())
                 .fetch_all(pool)
                 .await
         }
@@ -169,6 +188,16 @@ const CURRENT_CHIRP_SQL: &str = "\
       )) \
       AND ($6::bigint IS NULL OR c.freq_tx_hz >= $6) \
       AND ($7::bigint IS NULL OR c.freq_tx_hz <= $7) \
+      AND ($9::float8 IS NULL OR ( \
+          s.location IS NOT NULL AND ST_DWithin( \
+              s.location, \
+              ST_SetSRID(ST_MakePoint($10, $9), 4326)::geography, \
+              $11 \
+          ) \
+      )) \
+      AND ($12::text IS NULL OR c.modulation = $12) \
+      AND ($13::text IS NULL OR c.status::text = $13) \
+      AND ($14::text IS NULL OR s.source_type = $14) \
     ORDER BY \
         COALESCE( \
             NULLIF(btrim(s.station_name), ''), \
@@ -190,7 +219,7 @@ const HISTORICAL_CHIRP_SQL: &str = "\
     ) s \
     JOIN LATERAL ( \
         SELECT DISTINCT ON (channel_key) \
-               channel_key, freq_tx_hz, freq_rx_hz, modulation, channel_role \
+               channel_key, freq_tx_hz, freq_rx_hz, modulation, status, channel_role \
         FROM station_channel_state_history c \
         WHERE c.station_id = s.station_id AND c.snapshot_date <= $1 \
         ORDER BY channel_key, snapshot_date DESC, id DESC \
@@ -205,6 +234,16 @@ const HISTORICAL_CHIRP_SQL: &str = "\
       )) \
       AND ($7::bigint IS NULL OR ch.freq_tx_hz >= $7) \
       AND ($8::bigint IS NULL OR ch.freq_tx_hz <= $8) \
+      AND ($10::float8 IS NULL OR ( \
+          s.location IS NOT NULL AND ST_DWithin( \
+              s.location, \
+              ST_SetSRID(ST_MakePoint($11, $10), 4326)::geography, \
+              $12 \
+          ) \
+      )) \
+      AND ($13::text IS NULL OR ch.modulation = $13) \
+      AND ($14::text IS NULL OR ch.status::text = $14) \
+      AND ($15::text IS NULL OR s.source_type = $15) \
     ORDER BY \
         COALESCE( \
             NULLIF(btrim(s.station_name), ''), \

@@ -11,6 +11,7 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use chrono::{NaiveDate, Utc};
+use core_models::coords::Coordinate;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -24,6 +25,7 @@ const MIN_AS_OF: (i32, u32, u32) = (2026, 1, 1);
 
 const DEFAULT_LIMIT: u32 = 1000;
 const MAX_LIMIT: u32 = 5000;
+const MAX_RADIUS_KM: f64 = 500.0;
 
 const CSV_CONTENT_TYPE: &str = "text/csv; charset=utf-8";
 
@@ -35,6 +37,12 @@ pub struct ChirpQuery {
     pub freq_max_hz: Option<i64>,
     pub as_of: Option<String>,
     pub limit: Option<u32>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub radius_km: Option<f64>,
+    pub modulation: Option<String>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -66,6 +74,7 @@ pub async fn export_chirp(
 
 fn parse_query(query: ChirpQuery) -> Result<ChirpFilters, ApiError> {
     let (freq_min_hz, freq_max_hz) = parse_frequencies(query.freq_min_hz, query.freq_max_hz)?;
+    let radius = parse_radius(query.lat, query.lon, query.radius_km)?;
 
     Ok(ChirpFilters {
         station_ids: parse_station_ids(query.station_ids.as_deref())?,
@@ -74,7 +83,58 @@ fn parse_query(query: ChirpQuery) -> Result<ChirpFilters, ApiError> {
         freq_max_hz,
         as_of: parse_as_of(query.as_of.as_deref())?,
         limit: parse_limit(query.limit)?,
+        lat: radius.map(|radius| radius.lat),
+        lon: radius.map(|radius| radius.lon),
+        radius_km: radius.map(|radius| radius.radius_km),
+        modulation: normalize(query.modulation),
+        status: normalize(query.status),
+        source_type: normalize(query.source_type),
     })
+}
+
+/// The scanner's radius filters are an all-or-none group: a partial group
+/// would silently export everything instead of the requested neighbourhood.
+#[derive(Debug, Clone, Copy)]
+struct RadiusFilter {
+    lat: f64,
+    lon: f64,
+    radius_km: f64,
+}
+
+fn parse_radius(
+    lat: Option<f64>,
+    lon: Option<f64>,
+    radius_km: Option<f64>,
+) -> Result<Option<RadiusFilter>, ApiError> {
+    match (lat, lon, radius_km) {
+        (None, None, None) => Ok(None),
+        (Some(lat), Some(lon), Some(radius_km)) => {
+            Coordinate::new(lat, lon).map_err(|_| {
+                ApiError::bad_request("lat and lon must be valid WGS84 coordinates")
+            })?;
+            if !radius_km.is_finite() || radius_km <= 0.0 {
+                return Err(ApiError::bad_request("radius_km must be a positive number"));
+            }
+            if radius_km > MAX_RADIUS_KM {
+                return Err(ApiError::bad_request("radius_km must not exceed 500"));
+            }
+
+            Ok(Some(RadiusFilter {
+                lat,
+                lon,
+                radius_km,
+            }))
+        }
+        _ => Err(ApiError::bad_request(
+            "lat, lon, and radius_km must be provided together",
+        )),
+    }
+}
+
+fn normalize(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn parse_station_ids(value: Option<&str>) -> Result<Option<Vec<Uuid>>, ApiError> {
