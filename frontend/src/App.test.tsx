@@ -5,11 +5,16 @@ import App from './App'
 import { renderWithProviders } from './test/render'
 
 describe('App shell', () => {
-  it('renders the dark RF Platform shell without errors', () => {
+  it('renders the dark RF Platform shell without errors', async () => {
     renderWithProviders(<App />, { route: '/map' })
 
-    expect(screen.getByTestId('app-shell')).toHaveAttribute('data-theme', 'dark')
+    expect(await screen.findByTestId('app-shell')).toHaveAttribute(
+      'data-theme',
+      'dark',
+    )
     expect(screen.getByRole('banner')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'RF Platform' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: 'RF Platform' }),
+    ).toBeInTheDocument()
   })
 })

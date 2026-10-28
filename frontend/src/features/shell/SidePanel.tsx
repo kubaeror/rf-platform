@@ -1,0 +1,76 @@
+import { X } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@/components/ui/tabs'
+import { useUiStore, type PanelTab } from '@/stores/ui'
+
+const PANEL_TABS: PanelTab[] = ['stations', 'scanner', 'los']
+
+const PANEL_TITLES: Record<PanelTab, string> = {
+  stations: 'Stacje',
+  scanner: 'Skaner',
+  los: 'LOS',
+}
+
+const PANEL_PLACEHOLDERS: Record<PanelTab, string> = {
+  stations: 'Panel stacji',
+  scanner: 'Panel skanera',
+  los: 'Panel LOS',
+}
+
+export interface SidePanelProps {
+  onClose?: () => void
+}
+
+export function SidePanel({ onClose }: SidePanelProps) {
+  const panel = useUiStore((state) => state.panel)
+  const setPanel = useUiStore((state) => state.setPanel)
+
+  return (
+    <Tabs
+      value={panel}
+      onValueChange={(value) => setPanel(value as PanelTab)}
+      className="flex h-full min-h-0 flex-col gap-0"
+    >
+      <div className="flex shrink-0 items-center gap-2 border-b border-border p-2">
+        <TabsList className="w-full">
+          {PANEL_TABS.map((tab) => (
+            <TabsTrigger key={tab} value={tab}>
+              {PANEL_TITLES[tab]}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {onClose ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Zamknij panel"
+            onClick={onClose}
+          >
+            <X />
+          </Button>
+        ) : null}
+      </div>
+
+      <div
+        data-testid="panel-content"
+        className="min-h-0 flex-1 overflow-y-auto p-4"
+      >
+        {PANEL_TABS.map((tab) => (
+          <TabsContent key={tab} value={tab}>
+            <h2 className="text-sm font-semibold">{PANEL_TITLES[tab]}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {PANEL_PLACEHOLDERS[tab]}
+            </p>
+          </TabsContent>
+        ))}
+      </div>
+    </Tabs>
+  )
+}
