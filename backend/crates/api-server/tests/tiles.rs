@@ -27,6 +27,8 @@ const IP_LAYERS: &str = "203.0.113.71";
 const IP_HISTORY: &str = "203.0.113.72";
 const IP_INVALID: &str = "203.0.113.73";
 const IP_CROSSING: &str = "203.0.113.74";
+const IP_DIAGONAL: &str = "203.0.113.75";
+const IP_MOVED: &str = "203.0.113.76";
 
 const ROW_HASH_STATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROW_HASH_LINK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -312,6 +314,152 @@ async fn link_crossing_a_tile_is_rendered_when_endpoints_are_outside(pool: PgPoo
     assert!(
         body_contains(&bytes, "Crossing Link"),
         "a link crossing the tile must be rendered even when both endpoints are outside"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn link_predicate_and_rendered_segment_share_the_same_space(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DIAGONAL,
+        "tile-diagonal-admin",
+        "tile diagonal password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    insert_link(
+        &mut tx,
+        "diagonal-link",
+        "Diagonal Link",
+        (0.0, 0.0),
+        (60.0, 60.0),
+        ROW_HASH_LINK,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    // The 4326 segment crosses z=7/x=73/y=54, so the rendered link must appear.
+    let inside = get(
+        &app,
+        "/api/v1/map/tiles/links/7/73/54.mvt",
+        &jar,
+        IP_DIAGONAL,
+    )
+    .await;
+    assert_eq!(inside.status(), StatusCode::OK);
+    assert_content_type(&inside, "diagonal link tile");
+    assert!(
+        body_contains(&body_bytes(inside).await, "Diagonal Link"),
+        "the rendered 4326 segment crosses this tile and must be emitted"
+    );
+
+    // Only the 3857 chord crosses z=7/x=74/y=51; the 4326 segment that is
+    // rendered does not, so the link must be absent (predicate and render must
+    // agree on the same segment).
+    let outside = get(
+        &app,
+        "/api/v1/map/tiles/links/7/74/51.mvt",
+        &jar,
+        IP_DIAGONAL,
+    )
+    .await;
+    assert_eq!(outside.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(outside).await, "Diagonal Link"),
+        "a tile crossed only by the 3857 chord must not emit the 4326-rendered link"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_tile_uses_latest_state_even_after_station_moves_out(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_MOVED,
+        "tile-moved-admin",
+        "tile moved password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    let station = insert_station(
+        &mut tx,
+        "moved-station",
+        "Moved Station",
+        "FB",
+        26.0,
+        26.0,
+        ROW_HASH_STATION,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(&state.db, "2026-10-05").await;
+    sqlx::query(
+        "UPDATE stations \
+         SET location = ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, \
+             last_seen_snapshot = '2026-10-05' \
+         WHERE id = $1",
+    )
+    .bind(station)
+    .bind(100.0)
+    .bind(10.0)
+    .execute(&mut *tx)
+    .await
+    .expect("station is moved");
+    tx.commit().await.expect("transaction commits");
+
+    // Before the move, the old in-tile state is the latest state.
+    let before = get(
+        &app,
+        "/api/v1/map/tiles/stations/7/73/54.mvt?as_of=2026-09-30",
+        &jar,
+        IP_MOVED,
+    )
+    .await;
+    assert_eq!(before.status(), StatusCode::OK);
+    assert!(
+        body_contains(&body_bytes(before).await, "Moved Station"),
+        "the latest state before the move is inside the tile"
+    );
+
+    // After the move, the latest state is outside this tile. The older in-tile
+    // state must not be resurrected by the candidates prefilter.
+    let after = get(
+        &app,
+        "/api/v1/map/tiles/stations/7/73/54.mvt?as_of=2026-10-05",
+        &jar,
+        IP_MOVED,
+    )
+    .await;
+    assert_eq!(after.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(after).await, "Moved Station"),
+        "a station that moved out of the tile must not use its older in-tile state"
+    );
+
+    // The moved location is rendered in its new tile.
+    let moved = get(
+        &app,
+        "/api/v1/map/tiles/stations/7/99/60.mvt?as_of=2026-10-05",
+        &jar,
+        IP_MOVED,
+    )
+    .await;
+    assert_eq!(moved.status(), StatusCode::OK);
+    assert!(
+        body_contains(&body_bytes(moved).await, "Moved Station"),
+        "the moved location must render in its new tile"
     );
 }
 

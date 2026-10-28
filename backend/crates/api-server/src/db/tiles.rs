@@ -143,39 +143,57 @@ const CURRENT_STATIONS_SQL: &str = tile_sql!(
     SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
 );
 
+// Historical layers first collect station ids that had a state row inside the
+// tile at or before `as_of` (indexable on the history location GiST), then pick
+// the latest state row per candidate and apply the exact predicate to it. The
+// candidate set is a superset of the stations whose latest state is in the
+// tile, so "latest state at or before as_of" semantics are preserved.
 const HISTORICAL_STATIONS_SQL: &str = tile_sql!(
-    "features AS ( \
-        SELECT s.id, h.station_name, h.callsign, h.station_kind, \
-               h.status::text AS status, h.source_type, h.location_name, \
-               ST_AsMVTGeom( \
-                   ST_Transform(h.location::geometry, 3857), bounds.geom, 4096, 64, true \
-               ) AS geom \
-        FROM stations s \
+    "candidates AS ( \
+        SELECT DISTINCT h.station_id \
+        FROM station_state_history h, bounds \
+        WHERE h.snapshot_date <= $4 \
+          AND h.location IS NOT NULL \
+          AND ST_DWithin(h.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(h.location::geometry, bounds.geom4326) \
+    ), \
+    latest AS ( \
+        SELECT s.id, h.station_name, h.callsign, h.station_kind, h.status, \
+               h.source_type, h.location, h.location_name \
+        FROM candidates c \
+        JOIN stations s ON s.id = c.station_id \
         CROSS JOIN LATERAL ( \
             SELECT * FROM station_state_history h \
-            WHERE h.station_id = s.id AND h.snapshot_date <= $4 \
+            WHERE h.station_id = c.station_id AND h.snapshot_date <= $4 \
             ORDER BY h.snapshot_date DESC, h.id DESC \
             LIMIT 1 \
         ) h \
-        CROSS JOIN bounds \
-        WHERE h.location IS NOT NULL \
-          AND ST_DWithin(h.location, bounds.center, bounds.radius) \
-          AND ST_Intersects(h.location::geometry, bounds.geom4326) \
+    ), \
+    features AS ( \
+        SELECT l.id, l.station_name, l.callsign, l.station_kind, \
+               l.status::text AS status, l.source_type, l.location_name, \
+               ST_AsMVTGeom( \
+                   ST_Transform(l.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM latest l, bounds \
+        WHERE l.location IS NOT NULL \
+          AND ST_DWithin(l.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(l.location::geometry, bounds.geom4326) \
     ) \
     SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
 );
 
 // Links are derived segments, so there is no index on the line itself. The
-// predicate stays in 4326 (no per-row reprojection) and only matching links
-// are transformed for the tile geometry.
+// predicate and the rendered geometry both use the 4326 segment and the 4326
+// tile envelope: testing the line in one space and clipping it in another
+// would drop links that cross the tile in the render space.
 const CURRENT_LINKS_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT s.id, s.station_name, s.callsign, s.station_kind, \
                s.status::text AS status, s.source_type, \
                ST_AsMVTGeom( \
-                   ST_Transform( \
-                       ST_MakeLine(s.location::geometry, s.point_b_location::geometry), 3857 \
-                   ), bounds.geom, 4096, 64, true \
+                   ST_MakeLine(s.location::geometry, s.point_b_location::geometry), \
+                   bounds.geom4326, 4096, 64, true \
                ) AS geom \
         FROM stations s, bounds \
         WHERE s.location IS NOT NULL \
@@ -193,9 +211,8 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
         SELECT s.id, h.station_name, h.callsign, h.station_kind, \
                h.status::text AS status, h.source_type, \
                ST_AsMVTGeom( \
-                   ST_Transform( \
-                       ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
-                   ), bounds.geom, 4096, 64, true \
+                   ST_MakeLine(h.location::geometry, h.point_b_location::geometry), \
+                   bounds.geom4326, 4096, 64, true \
                ) AS geom \
         FROM stations s \
         CROSS JOIN LATERAL ( \
@@ -230,22 +247,34 @@ const CURRENT_NETWORK_SITES_SQL: &str = tile_sql!(
 );
 
 const HISTORICAL_NETWORK_SITES_SQL: &str = tile_sql!(
-    "features AS ( \
-        SELECT s.id, h.network_type, h.site_ref, h.status::text AS status, h.location_name, \
-               ST_AsMVTGeom( \
-                   ST_Transform(h.location::geometry, 3857), bounds.geom, 4096, 64, true \
-               ) AS geom \
-        FROM network_sites s \
+    "candidates AS ( \
+        SELECT DISTINCT h.site_id \
+        FROM network_site_state_history h, bounds \
+        WHERE h.snapshot_date <= $4 \
+          AND h.location IS NOT NULL \
+          AND ST_DWithin(h.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(h.location::geometry, bounds.geom4326) \
+    ), \
+    latest AS ( \
+        SELECT s.id, h.network_type, h.site_ref, h.status, h.location, h.location_name \
+        FROM candidates c \
+        JOIN network_sites s ON s.id = c.site_id \
         CROSS JOIN LATERAL ( \
             SELECT * FROM network_site_state_history h \
-            WHERE h.site_id = s.id AND h.snapshot_date <= $4 \
+            WHERE h.site_id = c.site_id AND h.snapshot_date <= $4 \
             ORDER BY h.snapshot_date DESC, h.id DESC \
             LIMIT 1 \
         ) h \
-        CROSS JOIN bounds \
-        WHERE h.location IS NOT NULL \
-          AND ST_DWithin(h.location, bounds.center, bounds.radius) \
-          AND ST_Intersects(h.location::geometry, bounds.geom4326) \
+    ), \
+    features AS ( \
+        SELECT l.id, l.network_type, l.site_ref, l.status::text AS status, l.location_name, \
+               ST_AsMVTGeom( \
+                   ST_Transform(l.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM latest l, bounds \
+        WHERE l.location IS NOT NULL \
+          AND ST_DWithin(l.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(l.location::geometry, bounds.geom4326) \
     ) \
     SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features"
 );
