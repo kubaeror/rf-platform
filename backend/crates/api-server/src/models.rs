@@ -256,6 +256,60 @@ pub struct Page<T> {
     pub offset: i64,
 }
 
+/// How well a scanned channel reaches the receiver.
+///
+/// This mirrors `rf_engine::propagation::Audibility` on the wire without
+/// adding serialization concerns to the pure RF crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Audibility {
+    Audible,
+    Marginal,
+    OutOfRange,
+}
+
+impl From<rf_engine::propagation::Audibility> for Audibility {
+    fn from(value: rf_engine::propagation::Audibility) -> Self {
+        match value {
+            rf_engine::propagation::Audibility::Audible => Self::Audible,
+            rf_engine::propagation::Audibility::Marginal => Self::Marginal,
+            rf_engine::propagation::Audibility::OutOfRange => Self::OutOfRange,
+        }
+    }
+}
+
+/// Query parameters for the channel scanner.
+#[derive(Debug, Deserialize)]
+pub struct ScanQuery {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub radius_km: Option<f64>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub modulation: Option<String>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
+    pub as_of: Option<String>,
+    pub sensitivity_dbm: Option<f64>,
+    pub gain_dbi: Option<f64>,
+    pub loss_db: Option<f64>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One channel that can reach the scan receiver, with its link budget.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanItem {
+    pub station: StationSummary,
+    pub channel: ChannelSummary,
+    pub distance_km: f64,
+    pub bearing_deg: f64,
+    pub eirp_dbm: f64,
+    pub path_loss_db: f64,
+    pub received_power_dbm: f64,
+    pub audibility: Audibility,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct StationListQuery {
     pub bbox: Option<String>,
