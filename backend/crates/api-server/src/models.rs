@@ -342,6 +342,7 @@ pub struct ScanItem {
 pub struct LosQuery {
     pub station_id: Option<String>,
     pub channel_id: Option<String>,
+    pub channel_key: Option<String>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     pub target_height_m: Option<f64>,
