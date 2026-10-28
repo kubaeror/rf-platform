@@ -8,6 +8,7 @@ import {
   SheetDescription,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { useAsOfUrl } from '@/features/time/useAsOfUrl'
 import { useUiStore } from '@/stores/ui'
 import { SidePanel } from './SidePanel'
 import { TopBar } from './TopBar'
@@ -48,6 +49,8 @@ export function AppShell() {
   const isDesktop = useIsDesktop()
   const panelOpen = useUiStore((state) => state.panelOpen)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+
+  useAsOfUrl()
 
   useEffect(() => {
     if (isDesktop) {

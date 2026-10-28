@@ -1,6 +1,8 @@
-import { Clock, Layers, Menu, Search } from 'lucide-react'
+import { Layers, Menu, Search } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { TimeTravelControl } from '@/features/time/TimeTravelControl'
+import { useUiStore } from '@/stores/ui'
 import { UserMenu } from './UserMenu'
 
 export interface TopBarProps {
@@ -9,6 +11,9 @@ export interface TopBarProps {
 }
 
 export function TopBar({ isDesktop, onOpenPanel }: TopBarProps) {
+  const asOf = useUiStore((state) => state.asOf)
+  const setAsOf = useUiStore((state) => state.setAsOf)
+
   return (
     <header
       role="banner"
@@ -54,10 +59,9 @@ export function TopBar({ isDesktop, onOpenPanel }: TopBarProps) {
 
         <div
           data-testid="time-travel-slot"
-          className="hidden h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs text-muted-foreground sm:flex"
+          className="hidden items-center sm:flex"
         >
-          <Clock className="size-4" aria-hidden="true" />
-          <span>Czas: teraz</span>
+          <TimeTravelControl asOf={asOf} onChange={setAsOf} />
         </div>
 
         <Button
