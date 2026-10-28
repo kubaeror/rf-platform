@@ -47,7 +47,7 @@ export function UserMenu() {
             type="button"
             variant="ghost"
             size="sm"
-            className="h-9 max-w-56 gap-1.5"
+            className="h-9 max-w-56 gap-1.5 max-lg:min-h-11"
             aria-label={`Menu użytkownika: ${user.username}, ${roleLabel}`}
           >
             <UserRound />

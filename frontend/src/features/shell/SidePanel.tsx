@@ -38,9 +38,13 @@ export function SidePanel({ onClose }: SidePanelProps) {
       className="flex h-full min-h-0 flex-col gap-0"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border p-2">
-        <TabsList className="w-full">
+        <TabsList className="w-full max-lg:h-auto! max-lg:min-h-11">
           {PANEL_TABS.map((tab) => (
-            <TabsTrigger key={tab} value={tab}>
+            <TabsTrigger
+              key={tab}
+              value={tab}
+              className="max-lg:min-h-11"
+            >
               {PANEL_TITLES[tab]}
             </TabsTrigger>
           ))}
@@ -50,6 +54,7 @@ export function SidePanel({ onClose }: SidePanelProps) {
             type="button"
             variant="ghost"
             size="icon"
+            className="max-lg:min-h-11 max-lg:min-w-11"
             aria-label="Zamknij panel"
             onClick={onClose}
           >

@@ -93,6 +93,44 @@ describe('AppShell on tablet', () => {
   })
 })
 
+describe('AppShell touch targets on tablet', () => {
+  it('gives the primary tablet controls 44px minimum sizing', async () => {
+    mockViewport(false)
+    const user = userEvent.setup()
+
+    renderWithProviders(<App />, { route: '/map' })
+
+    const openPanel = await screen.findByRole('button', {
+      name: 'Otwórz panel',
+    })
+    expect(openPanel).toHaveClass('max-lg:min-h-11', 'max-lg:min-w-11')
+    expect(
+      screen.getByRole('button', { name: 'Szukaj stacji' }),
+    ).toHaveClass('max-lg:min-h-11')
+    expect(screen.getByRole('button', { name: 'Warstwy' })).toHaveClass(
+      'max-lg:min-h-11',
+      'max-lg:min-w-11',
+    )
+    expect(screen.getByRole('button', { name: /tester/ })).toHaveClass(
+      'max-lg:min-h-11',
+    )
+
+    await user.click(openPanel)
+
+    const sheet = await screen.findByRole('dialog')
+    expect(
+      within(sheet).getByRole('button', { name: 'Zamknij panel' }),
+    ).toHaveClass('max-lg:min-h-11', 'max-lg:min-w-11')
+    expect(within(sheet).getByRole('tablist')).toHaveClass(
+      'max-lg:min-h-11',
+    )
+
+    for (const tab of within(sheet).getAllByRole('tab')) {
+      expect(tab).toHaveClass('max-lg:min-h-11')
+    }
+  })
+})
+
 describe('UserMenu', () => {
   it('shows the username and role and opens the change-password dialog', async () => {
     mockViewport(true)

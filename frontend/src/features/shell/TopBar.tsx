@@ -19,6 +19,7 @@ export function TopBar({ isDesktop, onOpenPanel }: TopBarProps) {
           type="button"
           variant="ghost"
           size="icon"
+          className="max-lg:min-h-11 max-lg:min-w-11"
           aria-label="Otwórz panel"
           onClick={onOpenPanel}
         >
@@ -45,7 +46,7 @@ export function TopBar({ isDesktop, onOpenPanel }: TopBarProps) {
           variant="outline"
           size="sm"
           aria-label="Szukaj stacji"
-          className="h-9"
+          className="h-9 max-lg:min-h-11"
         >
           <Search />
           <span className="hidden md:inline">Szukaj</span>
@@ -64,7 +65,7 @@ export function TopBar({ isDesktop, onOpenPanel }: TopBarProps) {
           variant="outline"
           size="icon"
           aria-label="Warstwy"
-          className="size-9"
+          className="size-9 max-lg:min-h-11 max-lg:min-w-11"
         >
           <Layers />
         </Button>
