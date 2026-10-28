@@ -183,24 +183,27 @@ const HISTORICAL_STATIONS_SQL: &str = tile_sql!(
     SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
 );
 
-// Links are derived segments, so there is no index on the line itself. The
-// predicate and the rendered geometry both use the 4326 segment and the 4326
-// tile envelope: testing the line in one space and clipping it in another
-// would drop links that cross the tile in the render space.
+// Links are derived segments, so there is no index on the line itself. Both the
+// predicate and the rendered geometry use the 3857 segment and the 3857 tile
+// envelope, matching the Mercator tile space used for station and site
+// markers. Testing the line in one space and clipping it in another would drop
+// links that cross the tile in the render space.
 const CURRENT_LINKS_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT s.id, s.station_name, s.callsign, s.station_kind, \
                s.status::text AS status, s.source_type, \
                ST_AsMVTGeom( \
-                   ST_MakeLine(s.location::geometry, s.point_b_location::geometry), \
-                   bounds.geom4326, 4096, 64, true \
+                   ST_Transform( \
+                       ST_MakeLine(s.location::geometry, s.point_b_location::geometry), 3857 \
+                   ), bounds.geom, 4096, 64, true \
                ) AS geom \
         FROM stations s, bounds \
         WHERE s.location IS NOT NULL \
           AND s.point_b_location IS NOT NULL \
           AND ST_Intersects( \
-              ST_MakeLine(s.location::geometry, s.point_b_location::geometry), \
-              bounds.geom4326 \
+              ST_Transform( \
+                  ST_MakeLine(s.location::geometry, s.point_b_location::geometry), 3857 \
+              ), bounds.geom \
           ) \
     ) \
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
@@ -211,8 +214,9 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
         SELECT s.id, h.station_name, h.callsign, h.station_kind, \
                h.status::text AS status, h.source_type, \
                ST_AsMVTGeom( \
-                   ST_MakeLine(h.location::geometry, h.point_b_location::geometry), \
-                   bounds.geom4326, 4096, 64, true \
+                   ST_Transform( \
+                       ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
+                   ), bounds.geom, 4096, 64, true \
                ) AS geom \
         FROM stations s \
         CROSS JOIN LATERAL ( \
@@ -225,8 +229,9 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
         WHERE h.location IS NOT NULL \
           AND h.point_b_location IS NOT NULL \
           AND ST_Intersects( \
-              ST_MakeLine(h.location::geometry, h.point_b_location::geometry), \
-              bounds.geom4326 \
+              ST_Transform( \
+                  ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
+              ), bounds.geom \
           ) \
     ) \
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"

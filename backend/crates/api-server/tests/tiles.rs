@@ -319,7 +319,7 @@ async fn link_crossing_a_tile_is_rendered_when_endpoints_are_outside(pool: PgPoo
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn link_predicate_and_rendered_segment_share_the_same_space(pool: PgPool) {
+async fn link_tiles_use_web_mercator_tile_space(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
     let (jar, _) = login_as_admin(
@@ -344,35 +344,36 @@ async fn link_predicate_and_rendered_segment_share_the_same_space(pool: PgPool) 
     .await;
     tx.commit().await.expect("transaction commits");
 
-    // The 4326 segment crosses z=7/x=73/y=54, so the rendered link must appear.
-    let inside = get(
-        &app,
-        "/api/v1/map/tiles/links/7/73/54.mvt",
-        &jar,
-        IP_DIAGONAL,
-    )
-    .await;
-    assert_eq!(inside.status(), StatusCode::OK);
-    assert_content_type(&inside, "diagonal link tile");
-    assert!(
-        body_contains(&body_bytes(inside).await, "Diagonal Link"),
-        "the rendered 4326 segment crosses this tile and must be emitted"
-    );
-
-    // Only the 3857 chord crosses z=7/x=74/y=51; the 4326 segment that is
-    // rendered does not, so the link must be absent (predicate and render must
-    // agree on the same segment).
-    let outside = get(
+    // Tile z=7/x=74/y=51 is crossed by the 3857 (Mercator) chord of the link
+    // but not by its 4326 straight segment. The link must be emitted here: the
+    // tile space is Mercator, matching the station and network-site markers.
+    let mercator = get(
         &app,
         "/api/v1/map/tiles/links/7/74/51.mvt",
         &jar,
         IP_DIAGONAL,
     )
     .await;
-    assert_eq!(outside.status(), StatusCode::OK);
+    assert_eq!(mercator.status(), StatusCode::OK);
+    assert_content_type(&mercator, "mercator diagonal link tile");
     assert!(
-        !body_contains(&body_bytes(outside).await, "Diagonal Link"),
-        "a tile crossed only by the 3857 chord must not emit the 4326-rendered link"
+        body_contains(&body_bytes(mercator).await, "Diagonal Link"),
+        "a link crossing the tile in 3857 tile space must be emitted"
+    );
+
+    // Tile z=7/x=73/y=54 is crossed by the 4326 straight segment but not by the
+    // 3857 chord. Rendering or filtering in 4326 would wrongly emit it here.
+    let lonlat = get(
+        &app,
+        "/api/v1/map/tiles/links/7/73/54.mvt",
+        &jar,
+        IP_DIAGONAL,
+    )
+    .await;
+    assert_eq!(lonlat.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(lonlat).await, "Diagonal Link"),
+        "a tile crossed only by the 4326 segment must not emit a Mercator-rendered link"
     );
 }
 
