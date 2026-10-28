@@ -8,16 +8,18 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::password::hash_password;
+use crate::db::ingest;
 use crate::error::ApiError;
 use crate::models::{
-    CreateUserRequest, CurrentUser, ListUsersQuery, Role, UpdateUserRequest, UserResponse, UserRow,
-    UserSummary, UsersResponse,
+    CreateUserRequest, CurrentUser, IngestRunSummary, ListIngestRunsQuery, ListUsersQuery, Page,
+    Role, UpdateUserRequest, UserResponse, UserRow, UserSummary, UsersResponse,
 };
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/admin/users", get(list_users).post(create_user))
         .route("/api/v1/admin/users/{id}", patch(update_user))
+        .route("/api/v1/admin/ingest-runs", get(list_ingest_runs))
 }
 
 pub async fn list_users(
@@ -94,6 +96,35 @@ pub async fn list_users(
         users: rows.into_iter().map(UserSummary::from).collect(),
         total,
     }))
+}
+
+/// Statuses allowed by the `ingest_runs_status_chk` constraint.
+const INGEST_STATUSES: [&str; 3] = ["RUNNING", "SUCCEEDED", "FAILED"];
+
+pub async fn list_ingest_runs(
+    State(state): State<AppState>,
+    Query(query): Query<ListIngestRunsQuery>,
+) -> Result<Json<Page<IngestRunSummary>>, ApiError> {
+    let limit = i64::from(query.limit.unwrap_or(50).clamp(1, 200));
+    let offset = i64::from(query.offset.unwrap_or(0));
+    let status = normalize_filter(query.status);
+
+    if let Some(status) = status.as_deref()
+        && !INGEST_STATUSES.contains(&status)
+    {
+        return Err(ApiError::bad_request(
+            "status must be one of RUNNING, SUCCEEDED, FAILED",
+        ));
+    }
+
+    let filters = ingest::IngestRunFilters {
+        status,
+        source_type: normalize_filter(query.source_type),
+    };
+
+    Ok(Json(
+        ingest::list_ingest_runs(&state.db, &filters, limit, offset).await?,
+    ))
 }
 
 pub async fn create_user(
@@ -220,6 +251,12 @@ pub async fn update_user(
     })?;
 
     Ok(Json(UserResponse { user: row.into() }))
+}
+
+fn normalize_filter(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn validate_username(username: &str) -> Result<(), ApiError> {

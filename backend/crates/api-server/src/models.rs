@@ -147,6 +147,33 @@ pub struct UsersResponse {
     pub total: i64,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ListIngestRunsQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub status: Option<String>,
+    pub source_type: Option<String>,
+}
+
+/// One `ingest_runs` row as returned by the admin API.
+///
+/// Never contains `resource_url` or `file_sha256`.
+#[derive(Debug, Clone, Serialize)]
+pub struct IngestRunSummary {
+    pub id: i64,
+    pub source_type: String,
+    pub dataset_id: Option<String>,
+    pub snapshot_date: Option<NaiveDate>,
+    pub status: String,
+    pub rows_read: i64,
+    pub rows_inserted: i64,
+    pub rows_updated: i64,
+    pub rows_expired: i64,
+    pub error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
 /// A WGS84 point in the API wire shape.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct GeoPoint {
