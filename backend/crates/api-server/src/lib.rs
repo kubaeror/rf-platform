@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Request, State};
+use axum::http::HeaderValue;
 use axum::http::StatusCode;
-use axum::middleware;
-use axum::response::Json;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::middleware::{self, Next};
+use axum::response::{Json, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
@@ -99,6 +101,25 @@ pub fn app(state: AppState) -> Router {
         .with_state(state)
         .layer(TraceLayer::new_for_http())
         .layer(CompressionLayer::new())
+        .layer(middleware::from_fn(no_store_json))
+}
+
+/// Marks JSON responses as non-cacheable while leaving MVT tiles untouched.
+async fn no_store_json(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+
+    if is_json {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+
+    response
 }
 
 async fn health() -> Json<Value> {

@@ -2,11 +2,13 @@
 
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use chrono::NaiveDate;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::AppState;
 use crate::db::tiles::{self, TileCoords, TileLayer};
@@ -16,6 +18,12 @@ use crate::error::ApiError;
 const MIN_AS_OF: (i32, u32, u32) = (2026, 1, 1);
 
 const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
+
+/// Live tiles change with every ingest, so they are only briefly cacheable.
+const LIVE_CACHE_CONTROL: &str = "private, max-age=60";
+
+/// Historical tiles are immutable snapshots.
+const HISTORICAL_CACHE_CONTROL: &str = "private, max-age=86400, immutable";
 
 #[derive(Debug, Deserialize)]
 pub struct TileQuery {
@@ -32,6 +40,7 @@ pub async fn get_tile(
     State(state): State<AppState>,
     Path((layer, z, x, y)): Path<(String, String, String, String)>,
     Query(query): Query<TileQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let layer =
         TileLayer::from_str(&layer).ok_or_else(|| ApiError::bad_request("unknown tile layer"))?;
@@ -44,7 +53,43 @@ pub async fn get_tile(
 
     let tile = tiles::tile(&state.db, layer, coords, as_of).await?;
 
-    Ok(([(CONTENT_TYPE, MVT_CONTENT_TYPE)], tile).into_response())
+    let etag = format!("\"{}\"", hex::encode(Sha256::digest(&tile)));
+    let cache_control = if as_of.is_some() {
+        HISTORICAL_CACHE_CONTROL
+    } else {
+        LIVE_CACHE_CONTROL
+    };
+
+    if if_none_match_matches(&headers, &etag) {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [(ETAG, etag.as_str()), (CACHE_CONTROL, cache_control)],
+        )
+            .into_response());
+    }
+
+    Ok((
+        [
+            (CONTENT_TYPE, MVT_CONTENT_TYPE),
+            (ETAG, etag.as_str()),
+            (CACHE_CONTROL, cache_control),
+        ],
+        tile,
+    )
+        .into_response())
+}
+
+/// Returns true when an `If-None-Match` header lists the given ETag or `*`.
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .any(|candidate| candidate == etag || candidate == "*")
+        })
 }
 
 fn parse_coordinate(name: &str, value: &str) -> Result<u32, ApiError> {
