@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, delay } from 'msw'
+import { flushSync } from 'react-dom'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -212,6 +213,69 @@ function renderStationPanel(onFlyTo = vi.fn()) {
   }
 }
 
+/**
+ * Records DOM insertions of a specific text so tests can prove an empty
+ * state was never painted, even for a single frame.
+ */
+function watchForText(text: string) {
+  const matches: string[] = []
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (
+        record.type === 'characterData' &&
+        record.target.textContent?.includes(text)
+      ) {
+        matches.push(record.target.textContent)
+      }
+
+      for (const node of Array.from(record.addedNodes)) {
+        if (node.textContent?.includes(text)) {
+          matches.push(node.textContent)
+        }
+      }
+    }
+  })
+
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  })
+
+  return {
+    matches,
+    stop: () => observer.disconnect(),
+  }
+}
+
+/**
+ * Records every DOM mutation snapshot where both texts are present. Used to
+ * prove a station switch never commits a new header with the old timeline.
+ */
+function watchForCombination(required: string, forbidden: string) {
+  const matches: string[] = []
+
+  const check = () => {
+    const text = document.body.textContent ?? ''
+    if (text.includes(required) && text.includes(forbidden)) {
+      matches.push(text)
+    }
+  }
+
+  const observer = new MutationObserver(check)
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  })
+  check()
+
+  return {
+    matches,
+    stop: () => observer.disconnect(),
+  }
+}
+
 beforeEach(() => {
   useUiStore.setState(useUiStore.getInitialState(), true)
   virtualizer.items = null
@@ -360,6 +424,55 @@ describe('StationList', () => {
     expect(
       await screen.findByText(/Brak stacji do wyświetlenia/),
     ).toBeInTheDocument()
+  })
+
+  it('never flashes the empty state on the first successful list render', async () => {
+    server.use(stationListHandler(() => page([makeStation()])))
+
+    const watcher = watchForText('Brak stacji do wyświetlenia.')
+
+    try {
+      renderStationPanel()
+      expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+    } finally {
+      watcher.stop()
+    }
+
+    expect(watcher.matches).toHaveLength(0)
+  })
+
+  it('never flashes the empty state when returning to a cached list', async () => {
+    server.use(
+      stationListHandler(() => page([makeStation()])),
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await user.click(
+      await screen.findByRole('button', { name: /Alpha FM/ }),
+    )
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+
+    const watcher = watchForText('Brak stacji do wyświetlenia.')
+
+    try {
+      flushSync(() => {
+        useUiStore.getState().setSelectedStationId(null)
+      })
+      expect(
+        screen.getByRole('button', { name: /Alpha FM/ }),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText('Brak stacji do wyświetlenia.'),
+      ).not.toBeInTheDocument()
+    } finally {
+      watcher.stop()
+    }
+
+    expect(watcher.matches).toHaveLength(0)
   })
 
   it('loads the next page and appends its rows', async () => {
@@ -646,6 +759,106 @@ describe('StationHistory', () => {
     expect(within(history).getByText('chan-a')).toBeInTheDocument()
     expect(within(history).getByText('Zmienione kanały')).toBeInTheDocument()
     expect(within(history).getByText('chan-b')).toBeInTheDocument()
+  })
+
+  it('never flashes the empty history state on first load', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 1,
+            diff: { note: 'alpha-history' },
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    const watcher = watchForText('Brak historii zmian.')
+
+    try {
+      renderStationPanel()
+      expect(
+        await screen.findByText(/note: "alpha-history"/),
+      ).toBeInTheDocument()
+    } finally {
+      watcher.stop()
+    }
+
+    expect(watcher.matches).toHaveLength(0)
+  })
+
+  it('shows only the new station history when switching between cached stations', async () => {
+    server.use(
+      stationDetailHandler((url) =>
+        url.pathname.includes('station-b')
+          ? makeDetail({ id: 'station-b', station_name: 'Beta FM' })
+          : makeDetail({ id: 'station-a', station_name: 'Alpha FM' }),
+      ),
+      stationHistoryHandler((url) => {
+        const isBeta = url.pathname.includes('station-b')
+
+        return page([
+          makeHistory({
+            id: isBeta ? 2 : 1,
+            diff: { note: isBeta ? 'beta-history' : 'alpha-history' },
+          }),
+        ])
+      }),
+    )
+    useUiStore.setState({ selectedStationId: 'station-a' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(/note: "alpha-history"/),
+    ).toBeInTheDocument()
+
+    act(() => {
+      useUiStore.getState().setSelectedStationId('station-b')
+    })
+    expect(
+      await screen.findByRole('heading', { name: 'Beta FM' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(/note: "beta-history"/),
+    ).toBeInTheDocument()
+
+    // Both details and histories are now cached; switch back and forth and
+    // ensure the old station's timeline never commits under the new header.
+    act(() => {
+      useUiStore.getState().setSelectedStationId('station-a')
+    })
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+    await screen.findByText(/note: "alpha-history"/)
+
+    const watcher = watchForCombination('Beta FM', 'alpha-history')
+
+    try {
+      flushSync(() => {
+        useUiStore.getState().setSelectedStationId('station-b')
+      })
+      expect(
+        screen.getByRole('heading', { name: 'Beta FM' }),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText(/note: "alpha-history"/),
+      ).not.toBeInTheDocument()
+      expect(
+        await screen.findByText(/note: "beta-history"/),
+      ).toBeInTheDocument()
+    } finally {
+      watcher.stop()
+    }
+
+    expect(watcher.matches).toHaveLength(0)
+    expect(
+      screen.queryByText(/note: "alpha-history"/),
+    ).not.toBeInTheDocument()
   })
 
   it('loads older history pages', async () => {

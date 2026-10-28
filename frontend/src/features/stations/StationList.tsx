@@ -155,10 +155,18 @@ export function StationList({ asOf }: StationListProps) {
     })
   }, [data, filterKey, isPlaceholderData])
 
-  const items =
+  const accumulated =
     pagesState.key === filterKey
       ? pagesState.pages.flatMap((item) => item.items)
       : []
+  // Render the fetched page directly until the merge effect catches up, so a
+  // successful response never paints the empty state for one frame.
+  const items =
+    accumulated.length > 0
+      ? accumulated
+      : data && !isPlaceholderData
+        ? data.items
+        : []
 
   const total = data?.total ?? 0
   const hasMore = items.length < total

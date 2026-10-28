@@ -53,6 +53,5 @@ export function useStationHistory(
         signal,
       }),
     enabled: Boolean(id),
-    placeholderData: keepPreviousData,
   })
 }

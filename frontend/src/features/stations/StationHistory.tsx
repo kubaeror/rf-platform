@@ -106,39 +106,66 @@ export interface StationHistoryProps {
   stationId: string
 }
 
+interface HistoryState {
+  stationId: string
+  entries: HistoryItem[]
+}
+
 export function StationHistory({ stationId }: StationHistoryProps) {
   const [offset, setOffset] = useState(0)
-  const [entries, setEntries] = useState<HistoryItem[]>([])
-
-  const { data, isPending, isError, error, isFetching } = useStationHistory(
+  const [historyState, setHistoryState] = useState<HistoryState>(() => ({
     stationId,
-    { limit: HISTORY_PAGE_SIZE, offset },
-  )
+    entries: [],
+  }))
+
+  const {
+    data,
+    isPending,
+    isError,
+    error,
+    isFetching,
+    isPlaceholderData,
+  } = useStationHistory(stationId, { limit: HISTORY_PAGE_SIZE, offset })
 
   useEffect(() => {
-    setOffset(0)
-    setEntries([])
-  }, [stationId])
-
-  useEffect(() => {
-    if (!data) {
+    if (!data || isPlaceholderData) {
       return
     }
 
-    setEntries((previous) => {
-      const merged = new Map(previous.map((item) => [item.id, item]))
+    setHistoryState((previous) => {
+      // Never merge a payload into another station's timeline. The detail
+      // panel also keys this component by station, so this is a backstop.
+      const base =
+        previous.stationId === stationId ? previous.entries : []
+      const merged = new Map(base.map((item) => [item.id, item]))
 
       for (const item of data.items) {
         merged.set(item.id, item)
       }
 
-      return [...merged.values()].sort((left, right) => {
-        const byDate = right.snapshot_date.localeCompare(left.snapshot_date)
+      return {
+        stationId,
+        entries: [...merged.values()].sort((left, right) => {
+          const byDate = right.snapshot_date.localeCompare(
+            left.snapshot_date,
+          )
 
-        return byDate !== 0 ? byDate : right.id - left.id
-      })
+          return byDate !== 0 ? byDate : right.id - left.id
+        }),
+      }
     })
-  }, [data])
+  }, [data, isPlaceholderData, stationId])
+
+  const accumulated =
+    historyState.stationId === stationId ? historyState.entries : []
+  // Render the fetched page directly until the merge effect catches up, so a
+  // successful response never paints the empty state for one frame.
+  const entries =
+    accumulated.length > 0
+      ? accumulated
+      : data && !isPlaceholderData
+        ? data.items
+        : []
 
   const total = data?.total ?? 0
   const hasMore = entries.length < total

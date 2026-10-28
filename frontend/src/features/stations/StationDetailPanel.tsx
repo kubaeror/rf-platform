@@ -335,7 +335,7 @@ export function StationDetailPanel({
         )}
       </section>
 
-      <StationHistory stationId={stationId} />
+      <StationHistory key={stationId} stationId={stationId} />
     </div>
   )
 }
