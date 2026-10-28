@@ -1,0 +1,443 @@
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react'
+import type {
+  ErrorEvent as MapLibreErrorEvent,
+  Map as MapLibreMap,
+  MapGeoJSONFeature,
+  MapMouseEvent,
+  Popup,
+} from 'maplibre-gl'
+
+import 'maplibre-gl/dist/maplibre-gl.css'
+
+import { UNAUTHORIZED_EVENT } from '@/lib/api'
+import type { MapFilters } from '@/stores/ui'
+import type { GeoPoint, StationDetail } from '@/types/api'
+
+import { LayerToggles } from './LayerToggles'
+import { MapControls } from './MapControls'
+import { MAP_MAX_ZOOM, MAP_STYLE_URL, POLAND_BOUNDS } from './mapConfig'
+import {
+  addLayers,
+  applyFilters,
+  applyVisibility,
+  LAYER_IDS,
+  losLineGeoJson,
+  OVERLAY_SOURCE_IDS,
+  scanAreaGeoJson,
+  selectedStationGeoJson,
+  setGeoJsonSourceData,
+  type LosLine,
+  type ScanArea,
+} from './mapLayers'
+import { addDataSources, syncSourceTiles } from './mapSources'
+
+export interface MapViewState {
+  lat: number
+  lon: number
+  zoom: number
+  bbox: string
+}
+
+export interface MapViewProps {
+  asOf: string | null
+  filters: MapFilters
+  selectedStation: StationDetail | null
+  scanArea: ScanArea | null
+  losLine: LosLine | null
+  tool: 'none' | 'scan' | 'los'
+  onSelectStation: (id: string) => void
+  onMapPoint: (point: GeoPoint) => void
+  onViewChange: (view: MapViewState) => void
+}
+
+export interface MapHandle {
+  flyTo(point: GeoPoint, zoom?: number): void
+}
+
+const CLICKABLE_LAYERS = [
+  LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.stationCircles,
+  LAYER_IDS.stationLabels,
+  LAYER_IDS.linkLines,
+  LAYER_IDS.expiredLinkLines,
+]
+
+const STATION_LAYERS = new Set<string>([
+  LAYER_IDS.stationCircles,
+  LAYER_IDS.stationLabels,
+  LAYER_IDS.linkLines,
+  LAYER_IDS.expiredLinkLines,
+])
+
+const HOVER_THROTTLE_MS = 50
+
+const HTML_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+}
+
+function escapeHtml(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return '—'
+  }
+
+  return String(value).replace(/[&<>"']/g, (character) => {
+    return HTML_ESCAPES[character] ?? character
+  })
+}
+
+function networkSitePopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const rows: [string, unknown][] = [
+    ['Typ sieci', properties.network_type],
+    ['Identyfikator', properties.site_ref],
+    ['Status', properties.status],
+    ['Lokalizacja', properties.location_name],
+  ]
+
+  const body = rows
+    .map(([label, value]) => {
+      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
+    })
+    .join('')
+
+  return `<div class="rf-popup"><dl>${body}</dl></div>`
+}
+
+function featureStationId(feature: MapGeoJSONFeature): string | null {
+  const value = feature.properties?.id
+
+  if (typeof value === 'string' || typeof value === 'number') {
+    return String(value)
+  }
+
+  return null
+}
+
+export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
+  {
+    asOf,
+    filters,
+    selectedStation,
+    scanArea,
+    losLine,
+    tool,
+    onSelectStation,
+    onMapPoint,
+    onViewChange,
+  },
+  ref,
+) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const mapRef = useRef<MapLibreMap | null>(null)
+  const popupRef = useRef<Popup | null>(null)
+  const [ready, setReady] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  // The imperative map handlers read the latest props without re-binding.
+  const asOfRef = useRef(asOf)
+  const filtersRef = useRef(filters)
+  const selectedStationRef = useRef(selectedStation)
+  const scanAreaRef = useRef(scanArea)
+  const losLineRef = useRef(losLine)
+  const toolRef = useRef(tool)
+  const callbacksRef = useRef({ onSelectStation, onMapPoint, onViewChange })
+
+  asOfRef.current = asOf
+  filtersRef.current = filters
+  selectedStationRef.current = selectedStation
+  scanAreaRef.current = scanArea
+  losLineRef.current = losLine
+  toolRef.current = tool
+  callbacksRef.current = { onSelectStation, onMapPoint, onViewChange }
+
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) {
+      return
+    }
+
+    let cancelled = false
+    let map: MapLibreMap | null = null
+
+    void (async () => {
+      try {
+        const maplibregl = await import('maplibre-gl')
+        if (cancelled) {
+          return
+        }
+
+        const instance = new maplibregl.Map({
+          container,
+          style: MAP_STYLE_URL,
+          bounds: POLAND_BOUNDS,
+          fitBoundsOptions: { padding: 24 },
+          maxZoom: MAP_MAX_ZOOM,
+          attributionControl: false,
+        })
+        map = instance
+        mapRef.current = instance
+
+        instance.addControl(new maplibregl.NavigationControl(), 'top-right')
+        instance.addControl(
+          new maplibregl.ScaleControl({ unit: 'metric' }),
+          'bottom-left',
+        )
+        instance.addControl(
+          new maplibregl.AttributionControl({ compact: true }),
+          'bottom-right',
+        )
+
+        addDataSources(instance, asOfRef.current)
+        addLayers(instance)
+        applyFilters(instance, filtersRef.current)
+        applyVisibility(instance, filtersRef.current)
+        setGeoJsonSourceData(
+          instance,
+          OVERLAY_SOURCE_IDS.selectedStation,
+          selectedStationGeoJson(selectedStationRef.current),
+        )
+        setGeoJsonSourceData(
+          instance,
+          OVERLAY_SOURCE_IDS.scanArea,
+          scanAreaGeoJson(scanAreaRef.current),
+        )
+        setGeoJsonSourceData(
+          instance,
+          OVERLAY_SOURCE_IDS.losLine,
+          losLineGeoJson(losLineRef.current),
+        )
+
+        const handleClick = (event: MapMouseEvent) => {
+          const features = instance.queryRenderedFeatures(event.point, {
+            layers: CLICKABLE_LAYERS,
+          })
+
+          const networkSite = features.find(
+            (feature) =>
+              feature.layer?.id === LAYER_IDS.networkSiteCircles,
+          )
+
+          if (networkSite) {
+            popupRef.current?.remove()
+            const popup = new maplibregl.Popup({
+              closeButton: true,
+              offset: 12,
+            })
+              .setLngLat(event.lngLat)
+              .setHTML(networkSitePopupHtml(networkSite.properties ?? {}))
+              .addTo(instance)
+            popupRef.current = popup
+            return
+          }
+
+          const station = features.find((feature) =>
+            STATION_LAYERS.has(feature.layer?.id ?? ''),
+          )
+
+          if (station) {
+            const stationId = featureStationId(station)
+            if (stationId) {
+              callbacksRef.current.onSelectStation(stationId)
+            }
+            return
+          }
+
+          if (toolRef.current !== 'none') {
+            callbacksRef.current.onMapPoint({
+              lat: event.lngLat.lat,
+              lon: event.lngLat.lng,
+            })
+          }
+        }
+
+        let lastHoverAt = 0
+        const handleMouseMove = (event: MapMouseEvent) => {
+          const now = Date.now()
+          if (now - lastHoverAt < HOVER_THROTTLE_MS) {
+            return
+          }
+          lastHoverAt = now
+
+          if (toolRef.current !== 'none') {
+            instance.getCanvas().style.cursor = 'crosshair'
+            return
+          }
+
+          const features = instance.queryRenderedFeatures(event.point, {
+            layers: CLICKABLE_LAYERS,
+          })
+          instance.getCanvas().style.cursor = features.length > 0 ? 'pointer' : ''
+        }
+
+        const handleMoveEnd = () => {
+          const center = instance.getCenter()
+          const [[west, south], [east, north]] = instance
+            .getBounds()
+            .toArray()
+
+          callbacksRef.current.onViewChange({
+            lat: center.lat,
+            lon: center.lng,
+            zoom: instance.getZoom(),
+            bbox: `${west},${south},${east},${north}`,
+          })
+        }
+
+        const handleError = (event: MapLibreErrorEvent) => {
+          const status = (event.error as { status?: number } | undefined)?.status
+          if (status === 401 && typeof window !== 'undefined') {
+            window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+          }
+        }
+
+        instance.on('click', handleClick)
+        instance.on('mousemove', handleMouseMove)
+        instance.on('moveend', handleMoveEnd)
+        instance.on('error', handleError)
+
+        setReady(true)
+      } catch {
+        if (!cancelled) {
+          setFailed(true)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      popupRef.current?.remove()
+      popupRef.current = null
+      mapRef.current = null
+      map?.remove()
+    }
+  }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    syncSourceTiles(map, asOf)
+  }, [asOf, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    applyFilters(map, filters)
+    applyVisibility(map, filters)
+  }, [filters, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    setGeoJsonSourceData(
+      map,
+      OVERLAY_SOURCE_IDS.selectedStation,
+      selectedStationGeoJson(selectedStation),
+    )
+  }, [selectedStation, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    setGeoJsonSourceData(
+      map,
+      OVERLAY_SOURCE_IDS.scanArea,
+      scanAreaGeoJson(scanArea),
+    )
+  }, [scanArea, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    setGeoJsonSourceData(
+      map,
+      OVERLAY_SOURCE_IDS.losLine,
+      losLineGeoJson(losLine),
+    )
+  }, [losLine, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    map.getCanvas().style.cursor = tool === 'none' ? '' : 'crosshair'
+  }, [tool, ready])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      flyTo(point: GeoPoint, zoom?: number) {
+        const map = mapRef.current
+        if (!map) {
+          return
+        }
+
+        map.flyTo({
+          center: [point.lon, point.lat],
+          zoom: zoom ?? Math.max(map.getZoom(), 12),
+        })
+      },
+    }),
+    [],
+  )
+
+  return (
+    <div
+      data-testid="map-view"
+      className="relative h-full w-full overflow-hidden bg-slate-950"
+    >
+      <div
+        ref={containerRef}
+        data-testid="map-canvas"
+        role="application"
+        aria-label="Mapa stacji"
+        className="absolute inset-0"
+      />
+
+      <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
+        <div className="pointer-events-auto">
+          <MapControls />
+        </div>
+        <div className="pointer-events-auto">
+          <LayerToggles />
+        </div>
+      </div>
+
+      {failed ? (
+        <div
+          role="status"
+          className="absolute inset-x-4 bottom-4 z-10 mx-auto max-w-sm rounded-lg border border-border bg-card/95 px-4 py-3 text-sm text-muted-foreground"
+        >
+          Nie udało się załadować mapy. Odśwież stronę, aby spróbować ponownie.
+        </div>
+      ) : null}
+    </div>
+  )
+})

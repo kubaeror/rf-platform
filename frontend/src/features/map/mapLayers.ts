@@ -1,0 +1,453 @@
+import type { FeatureCollection, LineString, Polygon } from 'geojson'
+import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
+import type {
+  AddLayerObject,
+  FilterSpecification,
+  GeoJSONSource,
+  Map as MapLibreMap,
+} from 'maplibre-gl'
+
+import { circlePolygon } from '@/lib/geo'
+import type { MapFilters } from '@/stores/ui'
+import type { GeoPoint, StationDetail } from '@/types/api'
+
+import { SOURCE_IDS } from './mapConfig'
+import type { TileLayer } from './mapSources'
+
+/** Style layer identifiers used by the map and its tests. */
+export const LAYER_IDS = {
+  stationCircles: 'stations-circles',
+  stationLabels: 'stations-labels',
+  linkLines: 'links-lines',
+  expiredLinkLines: 'links-expired-lines',
+  networkSiteCircles: 'network-sites-circles',
+  selectedHalo: 'selected-halo',
+  scanCircle: 'scan-circle',
+  losLine: 'los-line',
+} as const
+
+/** GeoJSON source identifiers for the client-side overlays. */
+export const OVERLAY_SOURCE_IDS = {
+  selectedStation: 'selected-station',
+  scanArea: 'scan-area',
+  losLine: 'los-line',
+} as const
+
+export interface ScanArea {
+  lat: number
+  lon: number
+  radiusKm: number
+}
+
+export interface LosLine {
+  from: GeoPoint
+  to: GeoPoint
+  clear: boolean
+}
+
+const STATION_STATUS_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'status'],
+  'ACTIVE',
+  '#22c55e',
+  'EXPIRED',
+  '#f59e0b',
+  'CONFIRMED_DEAD',
+  '#9ca3af',
+  '#64748b',
+]
+
+const LINK_STATUS_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'status'],
+  'ACTIVE',
+  '#38bdf8',
+  'EXPIRED',
+  '#f59e0b',
+  'CONFIRMED_DEAD',
+  '#9ca3af',
+  '#64748b',
+]
+
+function emptyFeatureCollection(): FeatureCollection {
+  return { type: 'FeatureCollection', features: [] }
+}
+
+function polygonFeatureCollection(
+  lat: number,
+  lon: number,
+  radiusKm: number,
+  properties: Record<string, unknown>,
+): FeatureCollection<Polygon> {
+  const ring = circlePolygon(lat, lon, radiusKm)
+
+  if (ring.length === 0) {
+    return { type: 'FeatureCollection', features: [] }
+  }
+
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties,
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[...ring, ring[0]]],
+        },
+      },
+    ],
+  }
+}
+
+/** Build the selected-station halo from the detail payload, when it has a point. */
+export function selectedStationGeoJson(
+  detail: StationDetail | null,
+): FeatureCollection<Polygon> {
+  if (!detail?.location) {
+    return { type: 'FeatureCollection', features: [] }
+  }
+
+  const coverage = detail.coverage_radius_km
+  const radiusKm = coverage && coverage > 0 ? coverage : 0.5
+
+  return polygonFeatureCollection(
+    detail.location.lat,
+    detail.location.lon,
+    radiusKm,
+    {
+      id: detail.id,
+      station_name: detail.station_name,
+      callsign: detail.callsign,
+    },
+  )
+}
+
+/** Build the scanner radius circle. */
+export function scanAreaGeoJson(
+  area: ScanArea | null,
+): FeatureCollection<Polygon> {
+  if (!area) {
+    return { type: 'FeatureCollection', features: [] }
+  }
+
+  return polygonFeatureCollection(area.lat, area.lon, area.radiusKm, {
+    radius_km: area.radiusKm,
+  })
+}
+
+/** Build the station-to-target LOS line. */
+export function losLineGeoJson(line: LosLine | null): FeatureCollection<LineString> {
+  if (!line) {
+    return { type: 'FeatureCollection', features: [] }
+  }
+
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { clear: line.clear },
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [line.from.lon, line.from.lat],
+            [line.to.lon, line.to.lat],
+          ],
+        },
+      },
+    ],
+  }
+}
+
+/** Replace the data of an existing GeoJSON overlay source. */
+export function setGeoJsonSourceData(
+  map: MapLibreMap,
+  sourceId: string,
+  data: FeatureCollection,
+): void {
+  const source = map.getSource(sourceId) as GeoJSONSource | undefined
+  source?.setData(data)
+}
+
+function stationCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.stationCircles,
+    type: 'circle',
+    source: SOURCE_IDS.stations,
+    'source-layer': 'stations',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5, 12, 8],
+      'circle-color': STATION_STATUS_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.92,
+    },
+  }
+}
+
+function stationLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.stationLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.stations,
+    'source-layer': 'stations',
+    minzoom: 10,
+    layout: {
+      'text-field': [
+        'coalesce',
+        ['get', 'callsign'],
+        ['get', 'station_name'],
+        '',
+      ],
+      'text-size': 11,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#e2e8f0',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function linkLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.linkLines,
+    type: 'line',
+    source: SOURCE_IDS.links,
+    'source-layer': 'links',
+    filter: ['!=', ['get', 'status'], 'EXPIRED'],
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': LINK_STATUS_COLOR,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 10, 2.5],
+      'line-opacity': 0.8,
+    },
+  }
+}
+
+function expiredLinkLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.expiredLinkLines,
+    type: 'line',
+    source: SOURCE_IDS.links,
+    'source-layer': 'links',
+    filter: ['==', ['get', 'status'], 'EXPIRED'],
+    layout: {
+      'line-cap': 'butt',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': '#f59e0b',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 10, 2],
+      'line-dasharray': [2, 1.5],
+      'line-opacity': 0.8,
+    },
+  }
+}
+
+function networkSiteLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.network_sites,
+    'source-layer': 'network_sites',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
+      'circle-color': '#a855f7',
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#e9d5ff',
+      'circle-opacity': 0.9,
+    },
+  }
+}
+
+function selectedHaloLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.selectedHalo,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.selectedStation,
+    paint: {
+      'line-color': '#22d3ee',
+      'line-width': 2,
+      'line-opacity': 0.95,
+    },
+  }
+}
+
+function scanCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.scanCircle,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.scanArea,
+    paint: {
+      'line-color': '#fbbf24',
+      'line-width': 1.5,
+      'line-dasharray': [2, 1.5],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function losLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.losLine,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.losLine,
+    paint: {
+      'line-color': ['case', ['get', 'clear'], '#22c55e', '#ef4444'],
+      'line-width': 3,
+      'line-opacity': 0.95,
+    },
+  }
+}
+
+/** The layer ids that belong to one MVT source, in render order. */
+export function layersForTileLayer(layer: TileLayer): string[] {
+  switch (layer) {
+    case 'stations':
+      return [LAYER_IDS.stationCircles, LAYER_IDS.stationLabels]
+    case 'links':
+      return [LAYER_IDS.linkLines, LAYER_IDS.expiredLinkLines]
+    case 'network_sites':
+      return [LAYER_IDS.networkSiteCircles]
+  }
+}
+
+/** Add the layers for one MVT source. Used on first render and by the fallback. */
+export function addLayerForTileLayer(map: MapLibreMap, layer: TileLayer): void {
+  switch (layer) {
+    case 'stations':
+      map.addLayer(stationCircleLayer())
+      map.addLayer(stationLabelLayer())
+      return
+    case 'links':
+      map.addLayer(linkLineLayer())
+      map.addLayer(expiredLinkLineLayer())
+      return
+    case 'network_sites':
+      map.addLayer(networkSiteLayer())
+      return
+  }
+}
+
+function addOverlaySources(map: MapLibreMap): void {
+  map.addSource(OVERLAY_SOURCE_IDS.selectedStation, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
+  map.addSource(OVERLAY_SOURCE_IDS.scanArea, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
+  map.addSource(OVERLAY_SOURCE_IDS.losLine, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
+}
+
+/**
+ * Add every data and overlay layer. The order keeps the selected halo and the
+ * scan circle beneath the stations and the LOS line above them.
+ */
+export function addLayers(map: MapLibreMap): void {
+  addOverlaySources(map)
+  map.addLayer(selectedHaloLayer())
+  map.addLayer(scanCircleLayer())
+  addLayerForTileLayer(map, 'links')
+  addLayerForTileLayer(map, 'network_sites')
+  addLayerForTileLayer(map, 'stations')
+  map.addLayer(losLineLayer())
+}
+
+/** Build a station filter from the kind/status/source selections. */
+export function stationFilterExpression(
+  filters: MapFilters,
+): FilterSpecification | null {
+  const clauses: FilterSpecification[] = []
+
+  if (filters.kinds.length > 0) {
+    clauses.push(['in', ['get', 'station_kind'], ['literal', filters.kinds]])
+  }
+  if (filters.statuses.length > 0) {
+    clauses.push(['in', ['get', 'status'], ['literal', filters.statuses]])
+  }
+  if (filters.sourceTypes.length > 0) {
+    clauses.push(['in', ['get', 'source_type'], ['literal', filters.sourceTypes]])
+  }
+
+  if (clauses.length === 0) {
+    return null
+  }
+
+  return ['all', ...clauses] as FilterSpecification
+}
+
+function linkFilterExpression(
+  statuses: string[],
+  expired: boolean,
+): FilterSpecification {
+  const clauses: FilterSpecification[] = []
+
+  if (statuses.length > 0) {
+    clauses.push(['in', ['get', 'status'], ['literal', statuses]])
+  }
+  clauses.push([
+    expired ? '==' : '!=',
+    ['get', 'status'],
+    'EXPIRED',
+  ] as FilterSpecification)
+
+  return clauses.length === 1
+    ? clauses[0]
+    : (['all', ...clauses] as FilterSpecification)
+}
+
+/** Apply the station and link filters with `setFilter`, without a React render. */
+export function applyFilters(map: MapLibreMap, filters: MapFilters): void {
+  const stationExpression = stationFilterExpression(filters)
+  map.setFilter(LAYER_IDS.stationCircles, stationExpression)
+  map.setFilter(LAYER_IDS.stationLabels, stationExpression)
+  map.setFilter(
+    LAYER_IDS.linkLines,
+    linkFilterExpression(filters.statuses, false),
+  )
+  map.setFilter(
+    LAYER_IDS.expiredLinkLines,
+    linkFilterExpression(filters.statuses, true),
+  )
+}
+
+function setLayerVisibility(
+  map: MapLibreMap,
+  layerId: string,
+  visible: boolean,
+): void {
+  map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none')
+}
+
+/** Show or hide layers from the layer toggles. */
+export function applyVisibility(
+  map: MapLibreMap,
+  filters: MapFilters,
+): void {
+  setLayerVisibility(map, LAYER_IDS.stationCircles, filters.showStations)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.stationLabels,
+    filters.showStations && filters.showLabels,
+  )
+  setLayerVisibility(map, LAYER_IDS.linkLines, filters.showLinks)
+  setLayerVisibility(map, LAYER_IDS.expiredLinkLines, filters.showLinks)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkSiteCircles,
+    filters.showNetworkSites,
+  )
+}

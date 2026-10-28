@@ -1,0 +1,27 @@
+/** Map-wide configuration shared by the imperative MapLibre helpers. */
+
+export const MAP_STYLE_URL =
+  import.meta.env.VITE_MAP_STYLE_URL ?? 'https://tiles.openfreemap.org/styles/dark'
+
+/** MVT sources stop at this zoom; MapLibre overzooms beyond it. */
+export const MAX_ZOOM = 14
+
+/** The interactive map may zoom past the source maximum. */
+export const MAP_MAX_ZOOM = 18
+
+export const TILE_SIZE = 512
+
+/** Poland's bounding box as `[west, south, east, north]`. */
+export const POLAND_BOUNDS: [number, number, number, number] = [
+  14.1, 49.0, 24.2, 54.9,
+]
+
+/**
+ * MVT source identifiers. They match the backend layer names so a tile can be
+ * traced from the network request back to the style source.
+ */
+export const SOURCE_IDS = {
+  stations: 'stations',
+  links: 'links',
+  network_sites: 'network_sites',
+} as const
