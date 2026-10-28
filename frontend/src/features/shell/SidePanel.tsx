@@ -71,7 +71,11 @@ export function SidePanel({ onClose }: SidePanelProps) {
         className="min-h-0 flex-1 overflow-y-auto p-4"
       >
         {PANEL_TABS.map((tab) => (
-          <TabsContent key={tab} value={tab}>
+          <TabsContent
+            key={tab}
+            value={tab}
+            forceMount={tab === 'scanner' ? true : undefined}
+          >
             {tab === 'stations' ? (
               <StationPanel
                 onFlyTo={(point) => flyToStation(point, 14)}

@@ -20,9 +20,11 @@ import { ScanResults } from './ScanResults'
 /**
  * The scanner tab: receiver point, filters, results and CHIRP export.
  *
- * The point comes from a map click (`scanPoint`) or the current map centre
- * until the user picks one. "Wskaż na mapie" arms the map scan tool; the
- * resulting click writes `scanPoint` and resets the tool to `none`.
+ * The point comes from a map click (`scanPoint`) or the live map centre until
+ * the user pins a point by hand. "Wskaż na mapie" arms the map scan tool; the
+ * resulting click writes `scanPoint` and resets the tool to `none`. Submitting
+ * also writes the query point back to the store so the map marker and radius
+ * circle always match the scan.
  */
 export function ScannerPanel() {
   const scanPoint = useUiStore((state) => state.scanPoint)
@@ -30,6 +32,7 @@ export function ScannerPanel() {
   const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
   const asOf = useUiStore((state) => state.asOf)
   const setMapTool = useUiStore((state) => state.setMapTool)
+  const setScanPoint = useUiStore((state) => state.setScanPoint)
   const setScanRadiusKm = useUiStore((state) => state.setScanRadiusKm)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
@@ -43,13 +46,17 @@ export function ScannerPanel() {
       scanRadiusKm,
     ),
   )
+  const [pointEdited, setPointEdited] = useState(false)
   const [errors, setErrors] = useState<ScanFormErrors>({})
   const [filters, setFilters] = useState<ScanParams | null>(null)
   const [scanNonce, setScanNonce] = useState(0)
 
   const scanLat = scanPoint?.lat
   const scanLon = scanPoint?.lon
+  const mapLat = mapView.lat
+  const mapLon = mapView.lon
 
+  // Mirror a point picked on the map into the form.
   useEffect(() => {
     if (scanLat === undefined || scanLon === undefined) {
       return
@@ -67,7 +74,33 @@ export function ScannerPanel() {
     })
   }, [scanLat, scanLon])
 
+  // Until the user pins a point, follow the live map centre so a default-centre
+  // scan uses where the map is now rather than where it was at mount time.
+  useEffect(() => {
+    if (scanLat !== undefined && scanLon !== undefined) {
+      return
+    }
+    if (pointEdited) {
+      return
+    }
+
+    setValues((previous) => {
+      const lat = String(mapLat)
+      const lon = String(mapLon)
+
+      if (previous.lat === lat && previous.lon === lon) {
+        return previous
+      }
+
+      return { ...previous, lat, lon }
+    })
+  }, [mapLat, mapLon, pointEdited, scanLat, scanLon])
+
   function updateValues(next: Partial<ScanFormValues>) {
+    if (next.lat !== undefined || next.lon !== undefined) {
+      setPointEdited(true)
+    }
+
     if (next.radiusKm !== undefined) {
       const radius = Number(next.radiusKm.replace(',', '.'))
 
@@ -97,6 +130,13 @@ export function ScannerPanel() {
     if (result.params.radius_km !== undefined) {
       setScanRadiusKm(result.params.radius_km)
     }
+
+    // The map marker and radius circle derive from `scanPoint`, so a manual
+    // point edit or a default-centre scan must write the query point back.
+    setScanPoint({
+      lat: result.params.lat,
+      lon: result.params.lon,
+    })
 
     setFilters(
       asOf ? { ...result.params, as_of: asOf } : result.params,
@@ -153,10 +193,7 @@ export function ScannerPanel() {
             <MapPin aria-hidden="true" />
             Wskaż na mapie
           </Button>
-          <Button
-            type="submit"
-            className="max-lg:min-h-11"
-          >
+          <Button type="submit" className="max-lg:min-h-11">
             <Radar aria-hidden="true" />
             Skanuj
           </Button>

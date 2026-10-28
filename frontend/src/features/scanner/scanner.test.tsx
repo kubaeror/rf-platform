@@ -1,9 +1,16 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { SidePanel } from '@/features/shell/SidePanel'
 import { MapPage } from '@/routes/MapPage'
 import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
@@ -13,6 +20,7 @@ import type {
   GeoPoint,
   Page,
   ScanItem,
+  StationDetail,
   StationSummary,
 } from '@/types/api'
 
@@ -49,20 +57,30 @@ vi.mock('sonner', () => ({
   },
 }))
 
-vi.mock('@/features/map/MapView', () => ({
-  MapView: ({
-    onMapPoint,
-  }: {
+const mapProps = vi.hoisted(() => ({
+  current: null as null | {
+    scanArea: { lat: number; lon: number; radiusKm: number } | null
     onMapPoint: (point: GeoPoint) => void
-  }) => (
-    <button
-      type="button"
-      data-testid="mock-map-point"
-      onClick={() => onMapPoint({ lat: 51.5, lon: 20.5 })}
-    >
-      Mapa
-    </button>
-  ),
+  },
+}))
+
+vi.mock('@/features/map/MapView', () => ({
+  MapView: (props: {
+    scanArea: { lat: number; lon: number; radiusKm: number } | null
+    onMapPoint: (point: GeoPoint) => void
+  }) => {
+    mapProps.current = props
+
+    return (
+      <button
+        type="button"
+        data-testid="mock-map-point"
+        onClick={() => props.onMapPoint({ lat: 51.5, lon: 20.5 })}
+      >
+        Mapa
+      </button>
+    )
+  },
 }))
 
 function makeStation(
@@ -126,6 +144,28 @@ function makeScanItem(overrides: Partial<ScanItem> = {}): ScanItem {
   }
 }
 
+function makeDetail(
+  overrides: Partial<StationDetail> = {},
+): StationDetail {
+  return {
+    ...makeStation(),
+    permit_number: null,
+    permit_status: null,
+    operator_name: null,
+    teryt_code: null,
+    coverage_radius_km: null,
+    point_b_location: null,
+    link_group_key: null,
+    link_length_km: null,
+    link_bearing_deg: null,
+    first_seen_snapshot: null,
+    last_seen_snapshot: null,
+    channels: [makeChannel()],
+    sources: [],
+    ...overrides,
+  }
+}
+
 function page<T>(items: T[], overrides: Partial<Page<T>> = {}): Page<T> {
   return {
     items,
@@ -164,6 +204,7 @@ async function runScan() {
 beforeEach(() => {
   useUiStore.setState(useUiStore.getInitialState(), true)
   virtualizer.items = null
+  mapProps.current = null
   vi.mocked(toast.success).mockClear()
   vi.mocked(toast.error).mockClear()
   Object.defineProperty(URL, 'createObjectURL', {
@@ -440,6 +481,133 @@ describe('ScannerPanel', () => {
 
     setValue('Promień (km)', '120')
     expect(useUiStore.getState().scanRadiusKm).toBe(120)
+  })
+
+  it('exposes grid roles with associated column headers and cells', async () => {
+    server.use(scanHandler(() => page([makeScanItem()])))
+    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    renderScanner()
+    await runScan()
+
+    const grid = await screen.findByRole('grid', {
+      name: 'Wyniki skanowania',
+    })
+    expect(grid).toHaveAttribute('aria-colcount', '8')
+
+    const headers = within(grid).getAllByRole('columnheader')
+    expect(headers.map((header) => header.textContent)).toEqual([
+      'Słyszalność',
+      'Stacja',
+      'Częstotliwość',
+      'Dystans',
+      'Azymut',
+      'EIRP',
+      'Straty',
+      'Odbiór',
+    ])
+    headers.forEach((header, index) => {
+      expect(header).toHaveAttribute('id', `scan-col-${index + 1}`)
+      expect(header).toHaveAttribute(
+        'aria-colindex',
+        String(index + 1),
+      )
+    })
+
+    const rows = within(grid).getAllByRole('row')
+    expect(rows).toHaveLength(2)
+    expect(rows[1]).toHaveAttribute('aria-rowindex', '2')
+
+    const cells = within(rows[1]!).getAllByRole('gridcell')
+    expect(cells).toHaveLength(8)
+    cells.forEach((cell, index) => {
+      expect(cell).toHaveAttribute(
+        'aria-colindex',
+        String(index + 1),
+      )
+      expect(cell).toHaveAttribute(
+        'aria-describedby',
+        `scan-col-${index + 1}`,
+      )
+    })
+  })
+
+  it('draws the scan area for a default-centre scan and a manual point edit', async () => {
+    server.use(scanHandler(() => page([])))
+    useUiStore.setState({
+      mapView: { lat: 50.1, lon: 19.9, zoom: 6, bbox: '' },
+    })
+
+    const user = userEvent.setup()
+    renderWithProviders(
+      <>
+        <MapPage />
+        <ScannerPanel />
+      </>,
+    )
+
+    expect(mapProps.current?.scanArea).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    await waitFor(() => {
+      expect(mapProps.current?.scanArea).toEqual({
+        lat: 50.1,
+        lon: 19.9,
+        radiusKm: 50,
+      })
+    })
+
+    setValue('Szerokość geograficzna', '51.5')
+    setValue('Długość geograficzna', '20.5')
+    setValue('Promień (km)', '120')
+
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    await waitFor(() => {
+      expect(mapProps.current?.scanArea).toEqual({
+        lat: 51.5,
+        lon: 20.5,
+        radiusKm: 120,
+      })
+    })
+  })
+
+  it('keeps scanner filters and results after opening a station detail', async () => {
+    const scanRequests: URL[] = []
+    server.use(
+      scanHandler(() => page([makeScanItem()]), scanRequests),
+      http.get('/api/v1/stations/:id', () =>
+        HttpResponse.json(makeDetail()),
+      ),
+      http.get('/api/v1/stations/:id/history', () =>
+        HttpResponse.json(page([])),
+      ),
+    )
+    useUiStore.setState({
+      panel: 'scanner',
+      scanPoint: { lat: 52.2297, lon: 21.0122 },
+    })
+
+    const user = userEvent.setup()
+    renderWithProviders(<SidePanel />)
+
+    setValue('Częstotliwość od (MHz)', '430')
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+
+    await user.click(screen.getAllByTestId('scan-row')[0]!)
+
+    expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Skaner' }))
+
+    expect(screen.getByText('Alpha FM')).toBeInTheDocument()
+    expect(screen.getByLabelText('Częstotliwość od (MHz)')).toHaveValue(
+      430,
+    )
+    expect(scanRequests).toHaveLength(1)
   })
 
   it('exports the active scanner filters as CHIRP', async () => {

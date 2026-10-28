@@ -52,6 +52,10 @@ function stationName(item: ScanItem): string {
   )
 }
 
+function columnId(index: number): string {
+  return `scan-col-${index + 1}`
+}
+
 export interface ScanResultsProps {
   /** Validated scanner filters, or null before the first scan. */
   filters: ScanParams | null
@@ -61,6 +65,10 @@ export interface ScanResultsProps {
 /**
  * Virtualized, paginated scan results. The parent remounts this component
  * when the filters change, so the page offset always starts at zero.
+ *
+ * The grid uses ARIA table semantics: column headers carry stable ids and
+ * every cell's `aria-colindex` matches its header, so screen readers can
+ * associate each link-budget value with its column.
  */
 export function ScanResults({
   filters,
@@ -183,12 +191,27 @@ export function ScanResults({
       {items.length > 0 ? (
         <div className="overflow-hidden rounded-lg border border-border">
           <div className="overflow-x-auto">
-            <div className="min-w-[46rem]">
+            <div
+              role="grid"
+              aria-label="Wyniki skanowania"
+              aria-colcount={COLUMNS.length}
+              aria-rowcount={items.length + 1}
+              className="min-w-[46rem]"
+            >
               <div
+                role="row"
+                aria-rowindex={1}
                 className={`${GRID_CLASS} border-b border-border bg-muted/40 px-2 py-1 text-[0.7rem] tracking-wide text-muted-foreground uppercase`}
               >
-                {COLUMNS.map((column) => (
-                  <span key={column}>{column}</span>
+                {COLUMNS.map((column, index) => (
+                  <span
+                    key={column}
+                    id={columnId(index)}
+                    role="columnheader"
+                    aria-colindex={index + 1}
+                  >
+                    {column}
+                  </span>
                 ))}
               </div>
 
@@ -211,19 +234,32 @@ export function ScanResults({
                     return (
                       <div
                         key={`${item.station.id}-${item.channel.channel_key}`}
-                        className="absolute top-0 left-0 w-full px-1 py-0.5"
+                        role="row"
+                        aria-rowindex={virtualRow.index + 2}
+                        tabIndex={0}
+                        data-testid="scan-row"
+                        onClick={() =>
+                          onSelectStation(item.station.id)
+                        }
+                        onKeyDown={(event) => {
+                          if (
+                            event.key === 'Enter' ||
+                            event.key === ' '
+                          ) {
+                            event.preventDefault()
+                            onSelectStation(item.station.id)
+                          }
+                        }}
+                        className={`${GRID_CLASS} absolute top-0 left-0 w-full cursor-pointer rounded-md border border-transparent px-2 text-left transition-colors hover:bg-muted/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:min-h-11`}
                         style={{
                           height: virtualRow.size,
                           transform: `translateY(${virtualRow.start}px)`,
                         }}
                       >
-                        <button
-                          type="button"
-                          data-testid="scan-row"
-                          onClick={() =>
-                            onSelectStation(item.station.id)
-                          }
-                          className={`${GRID_CLASS} h-full w-full rounded-md border border-transparent px-2 text-left transition-colors hover:bg-muted/60 max-lg:min-h-11`}
+                        <span
+                          role="gridcell"
+                          aria-colindex={1}
+                          aria-describedby={columnId(0)}
                         >
                           <Badge
                             variant="outline"
@@ -231,35 +267,68 @@ export function ScanResults({
                           >
                             {item.audibility}
                           </Badge>
-                          <span className="flex min-w-0 flex-col">
-                            <span className="truncate text-sm font-medium">
-                              {stationName(item)}
-                            </span>
-                            <span className="truncate text-xs text-muted-foreground">
-                              {item.channel.channel_key}
-                            </span>
+                        </span>
+                        <span
+                          role="gridcell"
+                          aria-colindex={2}
+                          aria-describedby={columnId(1)}
+                          className="flex min-w-0 flex-col"
+                        >
+                          <span className="truncate text-sm font-medium">
+                            {stationName(item)}
                           </span>
-                          <span className="text-xs">
-                            {formatFrequencyHz(
-                              item.channel.freq_tx_hz,
-                            )}
+                          <span className="truncate text-xs text-muted-foreground">
+                            {item.channel.channel_key}
                           </span>
-                          <span className="text-xs">
-                            {formatKm(item.distance_km)}
-                          </span>
-                          <span className="text-xs">
-                            {formatBearing(item.bearing_deg)}
-                          </span>
-                          <span className="text-xs">
-                            {formatDbm(item.eirp_dbm)}
-                          </span>
-                          <span className="text-xs">
-                            {formatDb(item.path_loss_db)}
-                          </span>
-                          <span className="text-xs">
-                            {formatDbm(item.received_power_dbm)}
-                          </span>
-                        </button>
+                        </span>
+                        <span
+                          role="gridcell"
+                          aria-colindex={3}
+                          aria-describedby={columnId(2)}
+                          className="text-xs"
+                        >
+                          {formatFrequencyHz(item.channel.freq_tx_hz)}
+                        </span>
+                        <span
+                          role="gridcell"
+                          aria-colindex={4}
+                          aria-describedby={columnId(3)}
+                          className="text-xs"
+                        >
+                          {formatKm(item.distance_km)}
+                        </span>
+                        <span
+                          role="gridcell"
+                          aria-colindex={5}
+                          aria-describedby={columnId(4)}
+                          className="text-xs"
+                        >
+                          {formatBearing(item.bearing_deg)}
+                        </span>
+                        <span
+                          role="gridcell"
+                          aria-colindex={6}
+                          aria-describedby={columnId(5)}
+                          className="text-xs"
+                        >
+                          {formatDbm(item.eirp_dbm)}
+                        </span>
+                        <span
+                          role="gridcell"
+                          aria-colindex={7}
+                          aria-describedby={columnId(6)}
+                          className="text-xs"
+                        >
+                          {formatDb(item.path_loss_db)}
+                        </span>
+                        <span
+                          role="gridcell"
+                          aria-colindex={8}
+                          aria-describedby={columnId(7)}
+                          className="text-xs"
+                        >
+                          {formatDbm(item.received_power_dbm)}
+                        </span>
                       </div>
                     )
                   })}
