@@ -8,11 +8,39 @@ import { UserMenu } from './UserMenu'
 export interface TopBarProps {
   isDesktop: boolean
   onOpenPanel: () => void
+  /** Layer controls only exist on the map route. */
+  showLayers?: boolean
 }
 
-export function TopBar({ isDesktop, onOpenPanel }: TopBarProps) {
+export function TopBar({
+  isDesktop,
+  onOpenPanel,
+  showLayers = true,
+}: TopBarProps) {
   const asOf = useUiStore((state) => state.asOf)
   const setAsOf = useUiStore((state) => state.setAsOf)
+  const setPanel = useUiStore((state) => state.setPanel)
+  const setSelectedStationId = useUiStore(
+    (state) => state.setSelectedStationId,
+  )
+  const requestSearchFocus = useUiStore(
+    (state) => state.requestSearchFocus,
+  )
+  const layersOpen = useUiStore((state) => state.layersOpen)
+  const toggleLayers = useUiStore((state) => state.toggleLayers)
+
+  function handleSearch() {
+    // Bring the stations tab forward and focus its search field. On tablet the
+    // panel is a sheet, so it has to be opened first.
+    setPanel('stations')
+    setSelectedStationId(null)
+
+    if (!isDesktop) {
+      onOpenPanel()
+    }
+
+    requestSearchFocus()
+  }
 
   return (
     <header
@@ -52,6 +80,7 @@ export function TopBar({ isDesktop, onOpenPanel }: TopBarProps) {
           size="sm"
           aria-label="Szukaj stacji"
           className="h-9 max-lg:min-h-11"
+          onClick={handleSearch}
         >
           <Search />
           <span className="hidden md:inline">Szukaj</span>
@@ -64,15 +93,20 @@ export function TopBar({ isDesktop, onOpenPanel }: TopBarProps) {
           <TimeTravelControl asOf={asOf} onChange={setAsOf} />
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          aria-label="Warstwy"
-          className="size-9 max-lg:min-h-11 max-lg:min-w-11"
-        >
-          <Layers />
-        </Button>
+        {showLayers ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label="Warstwy"
+            aria-expanded={layersOpen}
+            aria-controls="map-layer-toggles"
+            className="size-9 max-lg:min-h-11 max-lg:min-w-11"
+            onClick={toggleLayers}
+          >
+            <Layers />
+          </Button>
+        ) : null}
 
         <UserMenu />
       </div>

@@ -69,6 +69,70 @@ describe('AppShell on desktop', () => {
   })
 })
 
+describe('AppShell top-bar actions', () => {
+  it('focuses the station search field from the top bar', async () => {
+    mockViewport(true)
+    const user = userEvent.setup()
+
+    renderWithProviders(<App />, { route: '/map' })
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Szukaj stacji',
+    })
+    await user.click(trigger)
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('searchbox', { name: 'Szukaj stacji' }),
+      ).toHaveFocus()
+    })
+  })
+
+  it('opens and closes the map layer toggles from the top bar', async () => {
+    mockViewport(true)
+    const user = userEvent.setup()
+
+    renderWithProviders(<App />, { route: '/map' })
+
+    const trigger = await screen.findByRole('button', { name: 'Warstwy' })
+    const toggles = () =>
+      screen.getByRole('checkbox', { name: 'Etykiety', hidden: true })
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(toggles()).toBeVisible()
+
+    await user.click(trigger)
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(toggles()).not.toBeVisible()
+
+    await user.click(trigger)
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(toggles()).toBeVisible()
+  })
+
+  it('opens the tablet panel and focuses search from the top bar', async () => {
+    mockViewport(false)
+    const user = userEvent.setup()
+
+    renderWithProviders(<App />, { route: '/map' })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Szukaj stacji' }),
+    )
+
+    const sheet = await screen.findByRole('dialog')
+    const search = within(sheet).getByRole('searchbox', {
+      name: 'Szukaj stacji',
+    })
+
+    await waitFor(() => {
+      expect(search).toHaveFocus()
+    })
+  })
+})
+
 describe('AppShell on tablet', () => {
   it('hides the persistent panel and opens it as a sheet', async () => {
     mockViewport(false)

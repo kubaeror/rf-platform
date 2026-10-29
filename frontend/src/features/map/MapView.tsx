@@ -17,7 +17,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import type { MapFilters } from '@/stores/ui'
+import { useUiStore, type MapFilters } from '@/stores/ui'
 import type { GeoPoint, StationDetail } from '@/types/api'
 
 import { LayerToggles } from './LayerToggles'
@@ -148,6 +148,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const popupRef = useRef<Popup | null>(null)
+  const layersOpen = useUiStore((state) => state.layersOpen)
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
 
@@ -476,7 +477,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         <div className="pointer-events-auto">
           <MapControls />
         </div>
-        <div className="pointer-events-auto">
+        <div className="pointer-events-auto" hidden={!layersOpen}>
           <LayerToggles />
         </div>
       </div>

@@ -705,6 +705,72 @@ describe('ScannerPanel', () => {
     expect(params.get('limit')).toBe('5000')
     expect(toast.success).toHaveBeenCalled()
   })
+
+  it('re-runs the scan and export for the current as-of after time travel', async () => {
+    const scanRequests: URL[] = []
+    let exportRequest: URL | null = null
+
+    server.use(
+      scanHandler((url) => {
+        const scanAsOf = url.searchParams.get('as_of')
+
+        return page([
+          makeScanItem({
+            station: makeStation({
+              id: `station-${scanAsOf}`,
+              station_name:
+                scanAsOf === '2026-08-31' ? 'Beta FM' : 'Alpha FM',
+            }),
+          }),
+        ])
+      }, scanRequests),
+      http.get('/api/v1/export/chirp', ({ request }) => {
+        exportRequest = new URL(request.url)
+        return new HttpResponse('csv', {
+          headers: {
+            'content-type': 'text/csv',
+            'content-disposition':
+              'attachment; filename="rf-chirp-20260831.csv"',
+          },
+        })
+      }),
+    )
+    useUiStore.setState({
+      scanPoint: { lat: 52.2297, lon: 21.0122 },
+      asOf: '2026-09-30',
+    })
+
+    renderScanner()
+    const user = await runScan()
+
+    expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+    expect(scanRequests[0]?.searchParams.get('as_of')).toBe('2026-09-30')
+
+    act(() => {
+      useUiStore.getState().setAsOf('2026-08-31')
+    })
+
+    await waitFor(() => {
+      expect(scanRequests).toHaveLength(2)
+    })
+    expect(scanRequests[1]!.searchParams.get('as_of')).toBe('2026-08-31')
+
+    expect(await screen.findByText('Beta FM')).toBeInTheDocument()
+    expect(screen.queryByText('Alpha FM')).not.toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Eksport CHIRP' }),
+    )
+
+    await waitFor(() => {
+      expect(exportRequest).not.toBeNull()
+    })
+
+    const exportParams = exportRequest!.searchParams
+    expect(exportParams.get('as_of')).toBe('2026-08-31')
+    expect(exportParams.get('lat')).toBe('52.2297')
+    expect(exportParams.get('radius_km')).toBe('50')
+  })
 })
 
 describe('MapPage scan tool', () => {

@@ -52,6 +52,7 @@ export function StationList({ asOf }: StationListProps) {
     (state) => state.setSelectedStationId,
   )
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+  const searchFocusNonce = useUiStore((state) => state.searchFocusNonce)
 
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -63,6 +64,16 @@ export function StationList({ asOf }: StationListProps) {
   })
 
   const scrollRef = useRef<HTMLDivElement>(null)
+
+  // The top-bar search trigger bumps the nonce; focus after this list mounts
+  // (for example when switching from another panel or opening the sheet).
+  useEffect(() => {
+    if (searchFocusNonce === 0) {
+      return
+    }
+
+    document.getElementById('station-search')?.focus()
+  }, [searchFocusNonce])
 
   useEffect(() => {
     if (search === debouncedSearch) {
@@ -196,6 +207,7 @@ export function StationList({ asOf }: StationListProps) {
           className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground"
         />
         <Input
+          id="station-search"
           type="search"
           aria-label="Szukaj stacji"
           placeholder="Szukaj po nazwie, sygnale lub id"

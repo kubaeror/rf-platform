@@ -83,12 +83,21 @@ export function ScanResults({
 
   const scrollRef = useRef<HTMLDivElement>(null)
 
+  // A new filter snapshot (including a new as-of date) starts at page zero.
+  // Derive the offset for the first render after the change so the old page
+  // offset never leaks into the new query while the reset effect catches up.
+  const effectiveOffset = pagesState.key === filterKey ? offset : 0
+
+  useEffect(() => {
+    setOffset(0)
+  }, [filterKey])
+
   const params = useMemo<ScanParams | null>(
     () =>
       filters
-        ? { ...filters, limit: SCAN_PAGE_SIZE, offset }
+        ? { ...filters, limit: SCAN_PAGE_SIZE, offset: effectiveOffset }
         : null,
-    [filters, offset],
+    [effectiveOffset, filters],
   )
 
   const {
@@ -126,13 +135,10 @@ export function ScanResults({
       ? pagesState.pages.flatMap((page) => page.items)
       : []
   // Paint the fetched page directly until the merge effect catches up so a
-  // successful response never flashes the empty state for one frame.
+  // successful response never flashes the empty state for one frame. Placeholder
+  // data is the previous date's page, kept on screen while the new scan loads.
   const items =
-    accumulated.length > 0
-      ? accumulated
-      : data && !isPlaceholderData
-        ? data.items
-        : []
+    accumulated.length > 0 ? accumulated : (data?.items ?? [])
 
   const total = data?.total ?? 0
   const hasMore = items.length < total

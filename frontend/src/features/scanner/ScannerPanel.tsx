@@ -1,5 +1,5 @@
 import { Download, MapPin, Radar } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
@@ -48,8 +48,15 @@ export function ScannerPanel() {
   )
   const [pointEdited, setPointEdited] = useState(false)
   const [errors, setErrors] = useState<ScanFormErrors>({})
-  const [filters, setFilters] = useState<ScanParams | null>(null)
+  // The submitted form values without a date. The query date always comes from
+  // the store so results and the CHIRP export follow the time-travel control.
+  const [submitted, setSubmitted] = useState<ScanParams | null>(null)
   const [scanNonce, setScanNonce] = useState(0)
+
+  const queryParams = useMemo<ScanParams | null>(
+    () => (submitted ? { ...submitted, as_of: asOf ?? undefined } : null),
+    [asOf, submitted],
+  )
 
   const scanLat = scanPoint?.lat
   const scanLon = scanPoint?.lon
@@ -138,9 +145,7 @@ export function ScannerPanel() {
       lon: result.params.lon,
     })
 
-    setFilters(
-      asOf ? { ...result.params, as_of: asOf } : result.params,
-    )
+    setSubmitted(result.params)
     setScanNonce((nonce) => nonce + 1)
   }
 
@@ -151,11 +156,11 @@ export function ScannerPanel() {
   }
 
   function handleExport() {
-    if (!filters) {
+    if (!queryParams) {
       return
     }
 
-    void exportChirp(filters)
+    void exportChirp(queryParams)
   }
 
   return (
@@ -201,8 +206,8 @@ export function ScannerPanel() {
       </form>
 
       <ScanResults
-        key={`${JSON.stringify(filters)}:${scanNonce}`}
-        filters={filters}
+        key={`${JSON.stringify(submitted)}:${scanNonce}`}
+        filters={queryParams}
         onSelectStation={handleSelectStation}
       />
 
@@ -210,7 +215,7 @@ export function ScannerPanel() {
         type="button"
         variant="outline"
         className="max-lg:min-h-11"
-        disabled={filters === null}
+        disabled={queryParams === null}
         onClick={handleExport}
       >
         <Download aria-hidden="true" />

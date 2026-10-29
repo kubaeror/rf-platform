@@ -25,9 +25,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retry: false,
   })
 
+  /**
+   * Drop every cached payload from the previous session while keeping the
+   * `me` query itself so the auth state can settle to "logged out" without a
+   * refetch. Without this, a new login could briefly paint the old user's
+   * stations, scans, or admin rows.
+   */
+  const resetSessionCache = useCallback(() => {
+    void queryClient.cancelQueries()
+    queryClient.removeQueries({
+      predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
+    })
+    queryClient.setQueryData(ME_QUERY_KEY, null)
+  }, [queryClient])
+
   useEffect(() => {
     const handleUnauthorized = () => {
-      queryClient.setQueryData(ME_QUERY_KEY, null)
+      resetSessionCache()
     }
 
     window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized)
@@ -35,7 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized)
     }
-  }, [queryClient])
+  }, [resetSessionCache])
 
   const login = useCallback(
     async (username: string, password: string) => {
@@ -54,9 +68,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // An expired session still logs the user out locally.
     } finally {
-      queryClient.setQueryData(ME_QUERY_KEY, null)
+      resetSessionCache()
     }
-  }, [queryClient])
+  }, [resetSessionCache])
 
   const value = useMemo<AuthContextValue>(
     () => ({

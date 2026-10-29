@@ -43,6 +43,10 @@ export interface UiState {
   losChannelKey: string | null
   losLine: LosLine | null
   mapTool: MapTool
+  /** Bumped by the top-bar search trigger so the station list can focus. */
+  searchFocusNonce: number
+  /** Whether the map's layer toggles are expanded. */
+  layersOpen: boolean
   setAsOf: (asOf: string | null) => void
   setPanel: (panel: PanelTab) => void
   setPanelOpen: (open: boolean) => void
@@ -56,6 +60,8 @@ export interface UiState {
   setLosChannelKey: (channelKey: string | null) => void
   setLosLine: (line: LosLine | null) => void
   setMapTool: (tool: MapTool) => void
+  requestSearchFocus: () => void
+  toggleLayers: () => void
 }
 
 const initialUiState = {
@@ -80,6 +86,8 @@ const initialUiState = {
   losChannelKey: null,
   losLine: null,
   mapTool: 'none',
+  searchFocusNonce: 0,
+  layersOpen: true,
 } satisfies Omit<
   UiState,
   | 'setAsOf'
@@ -95,6 +103,8 @@ const initialUiState = {
   | 'setLosChannelKey'
   | 'setLosLine'
   | 'setMapTool'
+  | 'requestSearchFocus'
+  | 'toggleLayers'
 >
 
 export const useUiStore = create<UiState>()((set) => ({
@@ -115,4 +125,7 @@ export const useUiStore = create<UiState>()((set) => ({
   setLosChannelKey: (losChannelKey) => set({ losChannelKey }),
   setLosLine: (losLine) => set({ losLine }),
   setMapTool: (mapTool) => set({ mapTool }),
+  requestSearchFocus: () =>
+    set((state) => ({ searchFocusNonce: state.searchFocusNonce + 1 })),
+  toggleLayers: () => set((state) => ({ layersOpen: !state.layersOpen })),
 }))

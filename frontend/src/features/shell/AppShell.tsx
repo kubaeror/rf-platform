@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Outlet } from 'react-router-dom'
+import { Outlet, useLocation } from 'react-router-dom'
 import { Toaster } from 'sonner'
 
 import {
@@ -47,6 +47,7 @@ function useIsDesktop(): boolean {
 
 export function AppShell() {
   const isDesktop = useIsDesktop()
+  const location = useLocation()
   const panelOpen = useUiStore((state) => state.panelOpen)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
 
@@ -64,7 +65,11 @@ export function AppShell() {
       data-theme="dark"
       className="flex h-dvh min-h-dvh flex-col overflow-hidden bg-background text-foreground"
     >
-      <TopBar isDesktop={isDesktop} onOpenPanel={() => setPanelOpen(true)} />
+      <TopBar
+        isDesktop={isDesktop}
+        onOpenPanel={() => setPanelOpen(true)}
+        showLayers={location.pathname.startsWith('/map')}
+      />
 
       <div className="relative flex min-h-0 flex-1">
         {isDesktop ? (

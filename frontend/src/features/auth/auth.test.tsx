@@ -1,20 +1,36 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { server } from '../../test/msw'
 import { renderWithProviders } from '../../test/render'
+import { ME_QUERY_KEY } from './AuthProvider'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { LoginPage } from './LoginPage'
 import { ProtectedRoute } from './ProtectedRoute'
+import { useAuth } from './useAuth'
 
 function LocationDisplay() {
   const location = useLocation()
 
   return (
     <div data-testid="location">{location.pathname + location.search}</div>
+  )
+}
+
+function AuthProbe() {
+  const { user, logout } = useAuth()
+
+  return (
+    <div>
+      <span>{user?.username ?? 'anonymous'}</span>
+      <button type="button" onClick={() => void logout()}>
+        Test logout
+      </button>
+    </div>
   )
 }
 
@@ -307,5 +323,58 @@ describe('ChangePasswordDialog', () => {
       'Nowe hasła nie są takie same',
     )
     expect(requestCount).toBe(0)
+  })
+})
+
+describe('AuthProvider session cache', () => {
+  const CACHED_KEYS = [
+    ['stations', { q: 'alpha' }],
+    ['scan', { lat: 52.2, lon: 21 }],
+    ['admin', 'users'],
+  ] as const
+
+  function seedSessionCache(
+    queryClient: ReturnType<typeof renderWithProviders>['queryClient'],
+  ) {
+    for (const key of CACHED_KEYS) {
+      queryClient.setQueryData([...key], { items: ['old-session'] })
+    }
+  }
+
+  function assertSessionCacheCleared(
+    queryClient: ReturnType<typeof renderWithProviders>['queryClient'],
+  ) {
+    for (const key of CACHED_KEYS) {
+      expect(queryClient.getQueryData([...key])).toBeUndefined()
+    }
+  }
+
+  it('clears cached app data on logout while keeping the auth state', async () => {
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCache(queryClient)
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
+    assertSessionCacheCleared(queryClient)
+  })
+
+  it('clears cached app data when the API reports a 401', async () => {
+    const { queryClient } = renderWithProviders(<AuthProbe />)
+
+    expect(await screen.findByText('tester')).toBeInTheDocument()
+    seedSessionCache(queryClient)
+
+    act(() => {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    })
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument()
+    expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
+    assertSessionCacheCleared(queryClient)
   })
 })
