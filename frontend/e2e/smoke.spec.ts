@@ -1,0 +1,75 @@
+import { expect, test } from '@playwright/test'
+
+import { readAdminCredentials } from './credentials'
+
+const SMOKE_STATION_NAME = 'Smoke Station'
+const SMOKE_STATION_LOCATION = 'Warszawa'
+const SMOKE_STATION_LAT = 52.2297
+const SMOKE_STATION_LON = 21.0122
+
+test('admin can log in, inspect the map, scan, and export CHIRP', async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+
+  const credentials = readAdminCredentials()
+
+  // Register the listener before login: the map starts requesting station
+  // tiles as soon as the authenticated /map route mounts.
+  const tileResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      response.url().includes('/api/v1/map/tiles/stations/'),
+    { timeout: 60_000 },
+  )
+
+  await page.goto('/login')
+  await expect(page.getByTestId('login-page')).toBeVisible()
+  await page.getByLabel('Nazwa użytkownika').fill(credentials.username)
+  await page.getByLabel('Hasło', { exact: true }).fill(credentials.password)
+  await page.getByRole('button', { name: 'Zaloguj się' }).click()
+
+  await expect(page).toHaveURL(/\/map$/)
+  await expect(page.getByTestId('map-canvas')).toBeVisible()
+  await expect(page.getByTestId('map-canvas').locator('canvas')).toBeVisible()
+
+  expect((await tileResponse).status()).toBe(200)
+
+  // Search the seeded station by its Warsaw location name, then open it.
+  await page
+    .getByRole('searchbox', { name: 'Szukaj stacji' })
+    .fill(SMOKE_STATION_LOCATION)
+
+  const stationRow = page
+    .getByTestId('station-row')
+    .filter({ hasText: SMOKE_STATION_NAME })
+  await expect(stationRow).toBeVisible({ timeout: 15_000 })
+  await stationRow.click()
+
+  await expect(
+    page.getByRole('heading', { name: SMOKE_STATION_NAME, exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('145,500 MHz')).toBeVisible()
+
+  // Scan from the station itself so the seeded channel is inside the radius.
+  await page.getByRole('tab', { name: 'Skaner' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Skaner kanałów' }),
+  ).toBeVisible()
+
+  await page.locator('#scan-lat').fill(String(SMOKE_STATION_LAT))
+  await page.locator('#scan-lon').fill(String(SMOKE_STATION_LON))
+  await page.locator('#scan-radius').fill('10')
+  await page.getByRole('button', { name: 'Skanuj' }).click()
+
+  const scanRow = page
+    .getByTestId('scan-row')
+    .filter({ hasText: SMOKE_STATION_NAME })
+  await expect(scanRow).toBeVisible({ timeout: 15_000 })
+
+  const downloadPromise = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Eksport CHIRP' }).click()
+  const download = await downloadPromise
+
+  expect(download.suggestedFilename()).toMatch(/^rf-chirp-\d{8}\.csv$/)
+})

@@ -199,6 +199,7 @@ still renders but API requests return `502`.
 | `make frontend-build` | Type-check and build `frontend/dist/`. |
 | `make frontend-test` | Vitest once in jsdom. |
 | `make frontend-size` | Enforce gzip bundle budgets from the Vite manifest. |
+| `make frontend-e2e` | Playwright smoke test against the real API and a preview build. |
 | `cd frontend && npm run lint` | ESLint. |
 | `cd frontend && npm run typecheck` | `tsc --noEmit`. |
 | `cd frontend && npm run lighthouse` | Lighthouse CI against the built login page. |
@@ -207,6 +208,49 @@ still renders but API requests return `502`.
 `frontend/dist/.vite/manifest.json`. `npm run lighthouse` needs a
 Chrome/Chromium binary; if none is found, install Playwright's Chromium
 (`npx playwright install chromium`) and point `CHROME_PATH` at it.
+
+### End-to-end smoke test
+
+`make frontend-e2e` runs `frontend/e2e/smoke.spec.ts` with Playwright against
+the real API and a production preview build. The target:
+
+1. applies migrations and builds `api-server`, then starts it on
+   `127.0.0.1:8080` (or reuses a healthy API already listening there);
+2. seeds a throwaway `frontend-e2e-admin` and a Warsaw `Smoke Station` with a
+   145.500 MHz TX channel at 20 dBW ERP;
+3. writes the admin credentials to `.secrets/admin-initial.txt` (gitignored,
+   restored or removed on exit);
+4. builds the frontend and starts `vite preview` on port 4173;
+5. logs in, waits for a station MVT tile to return `200`, searches for and
+   opens the station, runs a scan from its location, and downloads the CHIRP
+   CSV;
+6. removes the scratch station and admin, and stops any API it started.
+
+Prerequisites:
+
+- a `.env` with reachable `DATABASE_URL` and `REDIS_URL` values (see
+  [Quickstart](#quickstart)); `make up` starts the local stack;
+- Node.js 24 with npm;
+- outbound HTTPS access to `tiles.openfreemap.org` for the MapLibre style and
+  basemap;
+- Playwright's Chromium: `cd frontend && npx playwright install chromium`
+  (CI runners with apt access can use `npx playwright install --with-deps
+  chromium`);
+- `sqlx-cli` 0.9.0, `ss` from `iproute2`, and either `psql` or Docker for the
+  seed SQL;
+- ports 8080 and 4173 available. A healthy API on 8080 is reused, but any
+  other process on that port fails the target with an explicit message.
+
+```bash
+cd frontend && npx playwright install chromium
+cd .. && make frontend-e2e
+```
+
+`make frontend-e2e` always seeds and uses its throwaway admin. When running
+Playwright directly, `ADMIN_USERNAME` and `ADMIN_PASSWORD` in the environment
+override the generated credentials. The test fails, rather than skips, when
+credentials, the API, or the seed data are missing. `.secrets/` is ignored by
+Git and must never be committed.
 
 ### Architecture
 

@@ -14,6 +14,7 @@ import type {
 } from 'maplibre-gl'
 
 import 'maplibre-gl/dist/maplibre-gl.css'
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import type { MapFilters } from '@/stores/ui'
@@ -183,6 +184,11 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         if (cancelled) {
           return
         }
+
+        // MapLibre derives its worker URL from its own module URL. Vite emits
+        // the app chunk under a hashed name, so the default sibling worker
+        // would 404. Point MapLibre at the worker asset Vite actually emits.
+        maplibregl.setWorkerUrl(maplibreWorkerUrl)
 
         const instance = new maplibregl.Map({
           container,
@@ -463,7 +469,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         data-testid="map-canvas"
         role="application"
         aria-label="Mapa stacji"
-        className="absolute inset-0"
+        className="absolute! inset-0"
       />
 
       <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">

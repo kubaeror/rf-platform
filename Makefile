@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: up down ps logs migrate test lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-smoke frontend-dev frontend-test frontend-build frontend-size
+.PHONY: up down ps logs migrate test lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-smoke frontend-dev frontend-test frontend-build frontend-size frontend-e2e
 
 up:
 	docker compose up -d --wait
@@ -66,3 +66,6 @@ frontend-build:
 
 frontend-size:
 	cd frontend && npm run size
+
+frontend-e2e:
+	./scripts/frontend-e2e.sh

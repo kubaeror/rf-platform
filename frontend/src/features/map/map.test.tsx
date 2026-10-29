@@ -127,6 +127,7 @@ vi.mock('maplibre-gl', () => ({
   NavigationControl: mocks.NavigationControl,
   ScaleControl: mocks.ScaleControl,
   AttributionControl: mocks.AttributionControl,
+  setWorkerUrl: vi.fn(),
 }))
 
 const EMPTY_FILTERS: MapFilters = {
