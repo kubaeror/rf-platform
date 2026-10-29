@@ -3,7 +3,6 @@ import { expect, test } from '@playwright/test'
 import { readAdminCredentials } from './credentials'
 
 const SMOKE_STATION_NAME = 'Smoke Station'
-const SMOKE_STATION_LOCATION = 'Warszawa'
 const SMOKE_STATION_LAT = 52.2297
 const SMOKE_STATION_LON = 21.0122
 
@@ -35,16 +34,34 @@ test('admin can log in, inspect the map, scan, and export CHIRP', async ({
 
   expect((await tileResponse).status()).toBe(200)
 
-  // Search the seeded station by its Warsaw location name, then open it.
+  // Search by the unique station name, then prove the search request and its
+  // single result replaced the initial map-bounds list before opening it.
+  const searchResponsePromise = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+
+    return (
+      url.pathname === '/api/v1/stations' &&
+      url.searchParams.get('q') === SMOKE_STATION_NAME
+    )
+  })
   await page
     .getByRole('searchbox', { name: 'Szukaj stacji' })
-    .fill(SMOKE_STATION_LOCATION)
+    .fill(SMOKE_STATION_NAME)
 
-  const stationRow = page
-    .getByTestId('station-row')
-    .filter({ hasText: SMOKE_STATION_NAME })
-  await expect(stationRow).toBeVisible({ timeout: 15_000 })
-  await stationRow.click()
+  await expect(page.getByText('Wyniki wyszukiwania')).toBeVisible()
+
+  const searchResponse = await searchResponsePromise
+  expect(searchResponse.status()).toBe(200)
+  const searchPayload = (await searchResponse.json()) as { total: number }
+  expect(searchPayload.total).toBe(1)
+
+  await expect(
+    page.getByText('Znaleziono: 1', { exact: true }),
+  ).toBeVisible()
+  const stationRows = page.getByTestId('station-row')
+  await expect(stationRows).toHaveCount(1)
+  await expect(stationRows.first()).toContainText(SMOKE_STATION_NAME)
+  await stationRows.first().click()
 
   await expect(
     page.getByRole('heading', { name: SMOKE_STATION_NAME, exact: true }),
