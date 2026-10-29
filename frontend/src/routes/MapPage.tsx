@@ -11,6 +11,7 @@ export function MapPage() {
   const mapTool = useUiStore((state) => state.mapTool)
   const scanPoint = useUiStore((state) => state.scanPoint)
   const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
+  const losLine = useUiStore((state) => state.losLine)
   const selectedStationId = useUiStore((state) => state.selectedStationId)
   const setMapView = useUiStore((state) => state.setMapView)
   const setSelectedStationId = useUiStore(
@@ -48,7 +49,7 @@ export function MapPage() {
         scanArea={
           scanPoint ? { ...scanPoint, radiusKm: scanRadiusKm } : null
         }
-        losLine={null}
+        losLine={losLine}
         tool={mapTool}
         onSelectStation={setSelectedStationId}
         onMapPoint={(point) => {
@@ -59,6 +60,8 @@ export function MapPage() {
             setMapTool('none')
           } else if (mapTool === 'los') {
             setLosTarget(point)
+            // The LOS target is a single point too; re-arm to pick another.
+            setMapTool('none')
           }
         }}
         onViewChange={setMapView}

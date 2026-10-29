@@ -259,6 +259,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             )
 
             const handleClick = (event: MapMouseEvent) => {
+              // An armed tool owns the next click: it must not be swallowed by
+              // a station or link under the cursor.
+              if (toolRef.current !== 'none') {
+                callbacksRef.current.onMapPoint({
+                  lat: event.lngLat.lat,
+                  lon: event.lngLat.lng,
+                })
+                return
+              }
+
               const features = instance.queryRenderedFeatures(event.point, {
                 layers: CLICKABLE_LAYERS,
               })
@@ -290,14 +300,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 if (stationId) {
                   callbacksRef.current.onSelectStation(stationId)
                 }
-                return
-              }
-
-              if (toolRef.current !== 'none') {
-                callbacksRef.current.onMapPoint({
-                  lat: event.lngLat.lat,
-                  lon: event.lngLat.lng,
-                })
               }
             }
 

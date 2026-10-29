@@ -93,6 +93,15 @@ export function formatKm(value: number | null | undefined): string {
   return `${DECIMAL_FORMAT.format(value)} km`
 }
 
+/** Format a metre value with one Polish decimal place. */
+export function formatMeters(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return EMPTY_VALUE
+  }
+
+  return `${DECIMAL_FORMAT.format(value)} m`
+}
+
 /** Map a `station_status` value to its Polish label. */
 export function statusLabel(status: string | null | undefined): string {
   if (!status) {

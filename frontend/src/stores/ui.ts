@@ -5,6 +5,13 @@ import type { GeoPoint } from '@/types/api'
 export type PanelTab = 'stations' | 'scanner' | 'los'
 export type MapTool = 'none' | 'scan' | 'los'
 
+/** The station-to-target overlay line drawn after a LOS calculation. */
+export interface LosLine {
+  from: GeoPoint
+  to: GeoPoint
+  clear: boolean
+}
+
 export interface MapFilters {
   kinds: string[]
   statuses: string[]
@@ -34,6 +41,7 @@ export interface UiState {
   losTarget: GeoPoint | null
   losStationId: string | null
   losChannelKey: string | null
+  losLine: LosLine | null
   mapTool: MapTool
   setAsOf: (asOf: string | null) => void
   setPanel: (panel: PanelTab) => void
@@ -46,6 +54,7 @@ export interface UiState {
   setLosTarget: (target: GeoPoint | null) => void
   setLosStationId: (stationId: string | null) => void
   setLosChannelKey: (channelKey: string | null) => void
+  setLosLine: (line: LosLine | null) => void
   setMapTool: (tool: MapTool) => void
 }
 
@@ -69,6 +78,7 @@ const initialUiState = {
   losTarget: null,
   losStationId: null,
   losChannelKey: null,
+  losLine: null,
   mapTool: 'none',
 } satisfies Omit<
   UiState,
@@ -83,6 +93,7 @@ const initialUiState = {
   | 'setLosTarget'
   | 'setLosStationId'
   | 'setLosChannelKey'
+  | 'setLosLine'
   | 'setMapTool'
 >
 
@@ -102,5 +113,6 @@ export const useUiStore = create<UiState>()((set) => ({
   setLosTarget: (losTarget) => set({ losTarget }),
   setLosStationId: (losStationId) => set({ losStationId }),
   setLosChannelKey: (losChannelKey) => set({ losChannelKey }),
+  setLosLine: (losLine) => set({ losLine }),
   setMapTool: (mapTool) => set({ mapTool }),
 }))

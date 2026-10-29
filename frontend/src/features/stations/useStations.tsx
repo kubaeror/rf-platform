@@ -15,7 +15,10 @@ export interface HistoryPageParams {
 }
 
 /** Paginated station list; keeps the previous page visible while loading. */
-export function useStationList(params: StationListParams) {
+export function useStationList(
+  params: StationListParams,
+  options: { enabled?: boolean } = {},
+) {
   return useQuery({
     queryKey: ['stations', params],
     queryFn: ({ signal }) =>
@@ -23,6 +26,7 @@ export function useStationList(params: StationListParams) {
         query: params,
         signal,
       }),
+    enabled: options.enabled ?? true,
     placeholderData: keepPreviousData,
   })
 }

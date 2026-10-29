@@ -565,7 +565,7 @@ describe('MapView', () => {
     })
     await waitFor(() => {
       const last = mocks.sources['los-line']?.setData.mock.calls.at(-1)?.[0]
-      expect(last?.features).toHaveLength(1)
+      expect(last?.features).toHaveLength(2)
     })
 
     const selected =
@@ -590,6 +590,10 @@ describe('MapView', () => {
       [21.1, 52.1],
       [21.4, 52.3],
     ])
+    expect(los.features[1].geometry).toEqual({
+      type: 'Point',
+      coordinates: [21.4, 52.3],
+    })
   })
 
   it('flies to a point through the imperative handle', async () => {

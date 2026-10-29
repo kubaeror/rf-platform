@@ -1,4 +1,9 @@
-import type { FeatureCollection, LineString, Polygon } from 'geojson'
+import type {
+  FeatureCollection,
+  LineString,
+  Point,
+  Polygon,
+} from 'geojson'
 import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 import type {
   AddLayerObject,
@@ -8,8 +13,8 @@ import type {
 } from 'maplibre-gl'
 
 import { circlePolygon } from '@/lib/geo'
-import type { MapFilters } from '@/stores/ui'
-import type { GeoPoint, StationDetail } from '@/types/api'
+import type { LosLine, MapFilters } from '@/stores/ui'
+import type { StationDetail } from '@/types/api'
 
 import { SOURCE_IDS } from './mapConfig'
 import type { TileLayer } from './mapSources'
@@ -24,6 +29,7 @@ export const LAYER_IDS = {
   selectedHalo: 'selected-halo',
   scanCircle: 'scan-circle',
   losLine: 'los-line',
+  losTarget: 'los-target',
 } as const
 
 /** GeoJSON source identifiers for the client-side overlays. */
@@ -43,6 +49,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.losLine,
+  LAYER_IDS.losTarget,
 ]
 
 export interface ScanArea {
@@ -51,11 +58,11 @@ export interface ScanArea {
   radiusKm: number
 }
 
-export interface LosLine {
-  from: GeoPoint
-  to: GeoPoint
-  clear: boolean
-}
+export type { LosLine }
+
+/** The LOS line colours shared by the line and target layers. */
+export const LOS_CLEAR_COLOR = '#22c55e'
+export const LOS_BLOCKED_COLOR = '#ef4444'
 
 const STATION_STATUS_COLOR: ExpressionSpecification = [
   'match',
@@ -148,8 +155,15 @@ export function scanAreaGeoJson(
   })
 }
 
-/** Build the station-to-target LOS line. */
-export function losLineGeoJson(line: LosLine | null): FeatureCollection<LineString> {
+/**
+ * Build the station-to-target LOS line and its target marker.
+ *
+ * Both features share one source; the line layer ignores points and the
+ * target layer filters to them.
+ */
+export function losLineGeoJson(
+  line: LosLine | null,
+): FeatureCollection<LineString | Point> {
   if (!line) {
     return { type: 'FeatureCollection', features: [] }
   }
@@ -166,6 +180,14 @@ export function losLineGeoJson(line: LosLine | null): FeatureCollection<LineStri
             [line.from.lon, line.from.lat],
             [line.to.lon, line.to.lat],
           ],
+        },
+      },
+      {
+        type: 'Feature',
+        properties: { kind: 'target' },
+        geometry: {
+          type: 'Point',
+          coordinates: [line.to.lon, line.to.lat],
         },
       },
     ],
@@ -307,15 +329,35 @@ function scanCircleLayer(): AddLayerObject {
   }
 }
 
-function losLineLayer(): AddLayerObject {
+export function losLineLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.losLine,
     type: 'line',
     source: OVERLAY_SOURCE_IDS.losLine,
     paint: {
-      'line-color': ['case', ['get', 'clear'], '#22c55e', '#ef4444'],
+      'line-color': [
+        'case',
+        ['get', 'clear'],
+        LOS_CLEAR_COLOR,
+        LOS_BLOCKED_COLOR,
+      ],
       'line-width': 3,
       'line-opacity': 0.95,
+    },
+  }
+}
+
+function losTargetLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.losTarget,
+    type: 'circle',
+    source: OVERLAY_SOURCE_IDS.losLine,
+    filter: ['==', ['geometry-type'], 'Point'],
+    paint: {
+      'circle-radius': 5,
+      'circle-color': '#f8fafc',
+      'circle-stroke-width': 2,
+      'circle-stroke-color': '#0f172a',
     },
   }
 }
@@ -376,6 +418,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'network_sites')
   addLayerForTileLayer(map, 'stations')
   map.addLayer(losLineLayer())
+  map.addLayer(losTargetLayer())
 }
 
 /**
