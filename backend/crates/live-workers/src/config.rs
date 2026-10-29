@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 
 /// Default `LIVE_USER_AGENT`.
-pub const DEFAULT_USER_AGENT: &str = "rf-platform-live-workers/0.1";
+pub const DEFAULT_USER_AGENT: &str = "rf-platform-live-workers/0.1 (+https://<host>)";
 /// Default `LIVE_HTTP_TIMEOUT_SECS`.
 pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 30;
 /// Default `LIVE_BRANDMEISTER_INTERVAL_SECS` (the source asks for 15 minutes).
@@ -351,6 +351,15 @@ mod tests {
         );
         assert_eq!(config.sondehub_max_reconnect, Duration::from_secs(60));
         assert_eq!(config.sondehub_once, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn default_user_agent_is_contactable() {
+        let config = Config::from_lookup(|_| None).expect("defaults");
+        assert_eq!(
+            config.user_agent,
+            "rf-platform-live-workers/0.1 (+https://<host>)"
+        );
     }
 
     #[test]
