@@ -8,12 +8,14 @@
 pub mod cli;
 pub mod config;
 pub mod context;
+pub mod db;
 pub mod heartbeat;
 pub mod sources;
 
 pub use cli::{Cli, Command, RunArgs, SeedWebsdrArgs, SourceSelection};
 pub use config::{Bbox, Config};
 pub use context::WorkerContext;
+pub use db::{GeoPoint, RepeaterDraft, repeater_row_hash, upsert_repeaters};
 pub use heartbeat::{HeartbeatStatus, run_locked, run_maintenance, upsert_heartbeat};
 pub use sources::{SourceKind, run_source};
 

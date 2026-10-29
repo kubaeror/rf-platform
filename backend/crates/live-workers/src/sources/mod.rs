@@ -1,6 +1,6 @@
-//! Live source identifiers, dispatch, and per-source stubs.
+//! Live source identifiers, dispatch, and per-source modules.
 //!
-//! Tasks 3–6 replace each inline `run_once` stub with a real module.
+//! Tasks 4–6 replace the remaining inline `run_once` stubs with real modules.
 
 use std::time::Duration;
 
@@ -9,6 +9,8 @@ use anyhow::bail;
 use crate::RunStats;
 use crate::config::Config;
 use crate::context::WorkerContext;
+
+pub mod brandmeister;
 
 /// A live feed owned by one worker task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,16 +97,6 @@ pub async fn run_source(kind: SourceKind, ctx: &WorkerContext) -> anyhow::Result
         SourceKind::FmPoland => fm_poland::run_once(ctx).await,
         SourceKind::SondeHub => sondehub::run_once(ctx).await,
         SourceKind::WebSdr => web_sdr::run_once(ctx).await,
-    }
-}
-
-/// Placeholder until the BrandMeister source lands.
-pub mod brandmeister {
-    use crate::RunStats;
-    use crate::context::WorkerContext;
-
-    pub async fn run_once(_ctx: &WorkerContext) -> anyhow::Result<RunStats> {
-        Ok(RunStats::default())
     }
 }
 

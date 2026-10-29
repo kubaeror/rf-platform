@@ -1,0 +1,464 @@
+//! BrandMeister repeater source.
+//!
+//! `GET /v2/device?repeater=true` returns a JSON array of DMR devices seen in
+//! the last 30 days. The parser keeps Polish devices (callsign prefix or
+//! bounding box), normalizes MHz strings to integer Hz, derives status from
+//! `last_seen`, and hands the drafts to [`crate::db::upsert_repeaters`].
+//!
+//! A successful response always reconciles absent devices to `OFFLINE`. An
+//! empty or malformed response is an error and never reaches the writer, so a
+//! broken upstream cannot mark the whole source offline.
+
+use std::collections::HashSet;
+
+use anyhow::{Context, bail};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use serde_json::Value;
+
+use crate::RunStats;
+use crate::context::WorkerContext;
+use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash, upsert_repeaters};
+
+/// BrandMeister public device endpoint for repeaters.
+pub const DEVICE_URL: &str = "https://api.brandmeister.network/v2/device?repeater=true";
+
+/// `source_type` used in `live_repeaters`.
+pub const SOURCE_TYPE: &str = "BRANDMEISTER";
+
+/// Devices not seen for this long are `OFFLINE`.
+const ONLINE_WINDOW_SECS: i64 = 24 * 60 * 60;
+
+/// Poland bounding box with a small margin: `min_lon, min_lat, max_lon, max_lat`.
+const POLAND_BBOX: (f64, f64, f64, f64) = (14.0, 48.9, 24.3, 55.0);
+
+/// Callsign prefixes that identify a Polish amateur radio device.
+const POLISH_PREFIXES: [&str; 6] = ["SP", "SQ", "SO", "SN", "HF", "3Z"];
+
+/// Fetch the device list, parse it, and upsert it.
+pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
+    let body = fetch_devices(ctx).await?;
+    let drafts = parse_devices(&body)?;
+    upsert_repeaters(&ctx.pool, SOURCE_TYPE, &drafts, true).await
+}
+
+async fn fetch_devices(ctx: &WorkerContext) -> anyhow::Result<String> {
+    let response = ctx
+        .http
+        .get(DEVICE_URL)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .with_context(|| format!("fetching {DEVICE_URL}"))?
+        .error_for_status()
+        .with_context(|| format!("fetching {DEVICE_URL}"))?;
+
+    response
+        .text()
+        .await
+        .with_context(|| format!("reading {DEVICE_URL}"))
+}
+
+/// Parse a BrandMeister device array into Polish repeater drafts.
+///
+/// Devices are deduplicated by `id`; the first matching occurrence wins.
+/// Devices without an `id` cannot be keyed and are skipped.
+pub fn parse_devices(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
+    let devices: Vec<Value> =
+        serde_json::from_str(body).context("parsing the BrandMeister device array")?;
+
+    if devices.is_empty() {
+        bail!("the BrandMeister device array is empty; refusing to reconcile");
+    }
+
+    let mut seen = HashSet::new();
+    let mut drafts = Vec::new();
+
+    for device in &devices {
+        let Some(source_id) = text_field(device, "id") else {
+            continue;
+        };
+        let callsign = text_field(device, "callsign").map(|value| value.to_ascii_uppercase());
+        let location = location(device);
+
+        if !is_polish(callsign.as_deref(), location) {
+            continue;
+        }
+        if !seen.insert(source_id.clone()) {
+            continue;
+        }
+
+        drafts.push(draft(source_id, callsign, location, device));
+    }
+
+    Ok(drafts)
+}
+
+fn draft(
+    source_id: String,
+    callsign: Option<String>,
+    location: Option<GeoPoint>,
+    device: &Value,
+) -> RepeaterDraft {
+    let last_seen_at = last_seen(device);
+    let name = text_field(device, "city").or_else(|| text_field(device, "priorityDescription"));
+
+    let mut draft = RepeaterDraft {
+        source_type: SOURCE_TYPE,
+        source_id,
+        callsign,
+        name,
+        // The endpoint is queried with `repeater=true`; the payload has no
+        // separate kind field, so every row is a repeater.
+        repeater_kind: "REPEATER",
+        location,
+        // BrandMeister has no separate location label; `city` feeds `name`.
+        location_name: None,
+        freq_tx_hz: frequency_hz(device, "tx"),
+        freq_rx_hz: frequency_hz(device, "rx"),
+        color_code: color_code(device),
+        ctcss_tenths_hz: None,
+        mode: Some("DMR".to_string()),
+        status: status_for(last_seen_at),
+        description: text_field(device, "description"),
+        website: text_field(device, "website"),
+        last_seen_at,
+        raw: device.clone(),
+        row_hash: String::new(),
+    };
+    draft.row_hash = repeater_row_hash(&draft);
+    draft
+}
+
+fn is_polish(callsign: Option<&str>, location: Option<GeoPoint>) -> bool {
+    if callsign.is_some_and(|callsign| {
+        POLISH_PREFIXES
+            .iter()
+            .any(|prefix| callsign.starts_with(prefix))
+    }) {
+        return true;
+    }
+
+    location.is_some_and(|point| {
+        let (min_lon, min_lat, max_lon, max_lat) = POLAND_BBOX;
+        point.lon >= min_lon && point.lon <= max_lon && point.lat >= min_lat && point.lat <= max_lat
+    })
+}
+
+/// Read a string field, accepting JSON numbers for ids and codes.
+fn text_field(device: &Value, key: &str) -> Option<String> {
+    let text = match device.get(key)? {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => return None,
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn location(device: &Value) -> Option<GeoPoint> {
+    let lat = number_field(device, "lat")?;
+    let lon = number_field(device, "lng")?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    Some(GeoPoint { lat, lon })
+}
+
+fn number_field(device: &Value, key: &str) -> Option<f64> {
+    let value = match device.get(key)? {
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        Value::Number(number) => number.as_f64()?,
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
+fn frequency_hz(device: &Value, key: &str) -> Option<i64> {
+    mhz_to_hz(number_field(device, key)?)
+}
+
+/// Convert an MHz value to rounded integer Hz, rejecting unusable values.
+fn mhz_to_hz(mhz: f64) -> Option<i64> {
+    if !mhz.is_finite() || mhz <= 0.0 {
+        return None;
+    }
+    let hz = (mhz * 1_000_000.0).round();
+    if !hz.is_finite() || hz <= 0.0 || hz > i64::MAX as f64 {
+        return None;
+    }
+    Some(hz as i64)
+}
+
+fn color_code(device: &Value) -> Option<i16> {
+    let value = match device.get("colorcode")? {
+        Value::String(text) => text.trim().parse::<i16>().ok()?,
+        Value::Number(number) => i16::try_from(number.as_i64()?).ok()?,
+        _ => return None,
+    };
+    // DMR color codes are 0–15.
+    (0..=15).contains(&value).then_some(value)
+}
+
+fn last_seen(device: &Value) -> Option<DateTime<Utc>> {
+    parse_last_seen(&text_field(device, "last_seen")?)
+}
+
+/// Parse a BrandMeister timestamp.
+///
+/// The API returns `YYYY-MM-DD HH:MM:SS` in UTC without a zone suffix; RFC 3339
+/// is accepted as well so fixtures and future API changes keep working.
+fn parse_last_seen(raw: &str) -> Option<DateTime<Utc>> {
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(raw) {
+        return Some(parsed.with_timezone(&Utc));
+    }
+
+    const FORMATS: [&str; 3] = [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+    ];
+    for format in FORMATS {
+        if let Ok(parsed) = NaiveDateTime::parse_from_str(raw, format) {
+            return Some(parsed.and_utc());
+        }
+    }
+
+    None
+}
+
+fn status_for(last_seen_at: Option<DateTime<Utc>>) -> &'static str {
+    match last_seen_at {
+        None => "UNKNOWN",
+        Some(seen)
+            if Utc::now().signed_duration_since(seen).num_seconds() <= ONLINE_WINDOW_SECS =>
+        {
+            "ONLINE"
+        }
+        Some(_) => "OFFLINE",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Duration, Utc};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const FIXTURE: &str = include_str!("fixtures/brandmeister.json");
+
+    /// Load the fixture and replace the first device's `last_seen` so the
+    /// status assertions do not depend on the wall clock at fixture-writing
+    /// time. `None` removes the field entirely.
+    fn fixture_with_last_seen(last_seen: Option<String>) -> String {
+        let mut devices: Value = serde_json::from_str(FIXTURE).expect("fixture is valid JSON");
+        let first = devices
+            .as_array_mut()
+            .expect("fixture is an array")
+            .first_mut()
+            .expect("fixture has at least one device");
+        let object = first.as_object_mut().expect("device is an object");
+        match last_seen {
+            Some(value) => {
+                object.insert("last_seen".to_string(), Value::String(value));
+            }
+            None => {
+                object.remove("last_seen");
+            }
+        }
+        devices.to_string()
+    }
+
+    fn recent_last_seen() -> String {
+        Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    }
+
+    #[test]
+    fn parse_devices_maps_polish_brandmeister_repeater() {
+        let drafts =
+            parse_devices(&fixture_with_last_seen(Some(recent_last_seen()))).expect("parse");
+
+        assert_eq!(drafts[0].freq_tx_hz, Some(439_375_000));
+        assert_eq!(drafts[0].freq_rx_hz, Some(431_775_000));
+        assert_eq!(drafts[0].callsign.as_deref(), Some("SP5ABC"));
+        assert_eq!(drafts[0].status, "ONLINE");
+        assert!(drafts.iter().all(|d| d.source_id != "gb7hh"));
+
+        assert_eq!(drafts[0].source_type, "BRANDMEISTER");
+        assert_eq!(drafts[0].source_id, "110123");
+        assert_eq!(drafts[0].name.as_deref(), Some("Warszawa"));
+        assert_eq!(drafts[0].repeater_kind, "REPEATER");
+        assert_eq!(
+            drafts[0].location,
+            Some(GeoPoint {
+                lat: 52.2297,
+                lon: 21.0122,
+            })
+        );
+        assert_eq!(drafts[0].color_code, Some(1));
+        assert_eq!(drafts[0].mode.as_deref(), Some("DMR"));
+        assert_eq!(drafts[0].description.as_deref(), Some("SR5WA Warszawa"));
+        assert_eq!(drafts[0].website.as_deref(), Some("https://sp5abc.example"));
+        assert!(drafts[0].last_seen_at.is_some());
+        assert_eq!(drafts[0].raw["id"], "110123");
+        assert_eq!(drafts[0].row_hash.len(), 64);
+    }
+
+    #[test]
+    fn parse_devices_marks_offline_by_last_seen() {
+        let stale = (Utc::now() - Duration::hours(25))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let drafts = parse_devices(&fixture_with_last_seen(Some(stale))).expect("parse");
+
+        assert_eq!(drafts[0].status, "OFFLINE");
+        assert!(drafts[0].last_seen_at.is_some());
+    }
+
+    #[test]
+    fn parse_devices_marks_unknown_without_last_seen() {
+        let drafts = parse_devices(&fixture_with_last_seen(None)).expect("parse");
+
+        assert_eq!(drafts[0].status, "UNKNOWN");
+        assert!(drafts[0].last_seen_at.is_none());
+
+        let missing = drafts
+            .iter()
+            .find(|draft| draft.source_id == "260101")
+            .expect("fixture keeps the device without last_seen");
+        assert_eq!(missing.status, "UNKNOWN");
+        assert!(missing.last_seen_at.is_none());
+    }
+
+    #[test]
+    fn parse_devices_keeps_bbox_matches_without_callsign() {
+        let drafts =
+            parse_devices(&fixture_with_last_seen(Some(recent_last_seen()))).expect("parse");
+
+        let hotspot = drafts
+            .iter()
+            .find(|draft| draft.source_id == "260102")
+            .expect("device inside the Poland bbox is kept");
+        assert_eq!(hotspot.callsign, None);
+        assert_eq!(hotspot.name.as_deref(), Some("Border hotspot"));
+        // Empty and zero MHz values are rejected, not stored as zero.
+        assert_eq!(hotspot.freq_tx_hz, None);
+        assert_eq!(hotspot.freq_rx_hz, None);
+        // Out-of-range DMR color codes are rejected.
+        assert_eq!(hotspot.color_code, None);
+    }
+
+    #[test]
+    fn parse_devices_accepts_every_polish_prefix_outside_the_bbox() {
+        let callsigns = ["SP1AA", "SQ1AA", "SO1AA", "SN1AA", "HF1AA", "3Z1AA"];
+        let devices: Vec<Value> = callsigns
+            .iter()
+            .enumerate()
+            .map(|(index, callsign)| {
+                json!({
+                    "id": format!("prefix-{index}"),
+                    "callsign": callsign,
+                    "tx": "145.2500",
+                    "rx": "145.2500",
+                    "lat": "40.0",
+                    "lng": "10.0",
+                    "last_seen": "2026-10-29 12:00:00"
+                })
+            })
+            .collect();
+
+        let drafts = parse_devices(&Value::Array(devices).to_string()).expect("parse");
+        assert_eq!(drafts.len(), callsigns.len());
+    }
+
+    #[test]
+    fn parse_devices_dedupes_by_device_id() {
+        let body = json!([
+            {
+                "id": "duplicate",
+                "callsign": "SP1AA",
+                "tx": "145.2500",
+                "rx": "145.2500",
+                "lat": "52.0",
+                "lng": "21.0"
+            },
+            {
+                "id": "duplicate",
+                "callsign": "SP2BB",
+                "tx": "145.5000",
+                "rx": "145.5000",
+                "lat": "52.1",
+                "lng": "21.1"
+            }
+        ])
+        .to_string();
+
+        let drafts = parse_devices(&body).expect("parse");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].callsign.as_deref(), Some("SP1AA"));
+    }
+
+    #[test]
+    fn parse_devices_rejects_empty_and_malformed_bodies() {
+        let error = parse_devices("[]").expect_err("an empty payload must not reconcile");
+        assert!(error.to_string().contains("empty"));
+
+        let error = parse_devices("not json").expect_err("malformed payload");
+        assert!(error.to_string().contains("parsing"));
+
+        let error = parse_devices("{}").expect_err("an object is not a device array");
+        assert!(error.to_string().contains("parsing"));
+    }
+
+    #[test]
+    fn parse_devices_rounds_mhz_to_integer_hz() {
+        let body = json!([
+            {
+                "id": "precision",
+                "callsign": "SP1AA",
+                "tx": "145.2375",
+                "rx": "145.23755",
+                "lat": "52.0",
+                "lng": "21.0"
+            },
+            {
+                "id": "bad",
+                "callsign": "SP2BB",
+                "tx": "NaN",
+                "rx": "-145.0",
+                "lat": "52.0",
+                "lng": "21.0"
+            }
+        ])
+        .to_string();
+
+        let drafts = parse_devices(&body).expect("parse");
+        assert_eq!(drafts[0].freq_tx_hz, Some(145_237_500));
+        assert_eq!(drafts[0].freq_rx_hz, Some(145_237_550));
+        assert_eq!(drafts[1].freq_tx_hz, None);
+        assert_eq!(drafts[1].freq_rx_hz, None);
+    }
+
+    #[test]
+    fn row_hash_tracks_typed_fields_but_not_last_seen_or_status() {
+        let recent =
+            parse_devices(&fixture_with_last_seen(Some(recent_last_seen()))).expect("recent parse");
+        let stale = parse_devices(&fixture_with_last_seen(Some(
+            (Utc::now() - Duration::hours(25))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+        )))
+        .expect("stale parse");
+
+        assert_eq!(recent[0].row_hash, stale[0].row_hash);
+        assert_ne!(recent[0].status, stale[0].status);
+
+        let mut changed = recent[0].clone();
+        changed.freq_tx_hz = Some(439_400_000);
+        assert_ne!(recent[0].row_hash, repeater_row_hash(&changed));
+    }
+}
