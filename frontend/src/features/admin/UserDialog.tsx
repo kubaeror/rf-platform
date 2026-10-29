@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Copy } from 'lucide-react'
 import { toast } from 'sonner'
@@ -76,6 +76,13 @@ export function UserDialog({
   const [generatedPassword, setGeneratedPassword] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const cancelDeactivateRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (confirming) {
+      cancelDeactivateRef.current?.focus()
+    }
+  }, [confirming])
 
   useEffect(() => {
     setError(null)
@@ -198,7 +205,9 @@ export function UserDialog({
               ? 'Utwórz konto i przypisz mu rolę.'
               : mode === 'edit' && user
                 ? `Konto ${user.username}.`
-                : 'Wygeneruj nowe hasło i przekaż je użytkownikowi.'}
+                : mode === 'reset' && user
+                  ? `Konto ${user.username}. Wygeneruj nowe hasło i przekaż je użytkownikowi.`
+                  : 'Wygeneruj nowe hasło i przekaż je użytkownikowi.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -275,15 +284,27 @@ export function UserDialog({
           confirming ? (
             <div
               role="alertdialog"
-              aria-label="Potwierdź dezaktywację"
+              aria-modal="true"
+              aria-labelledby="deactivate-confirm-title"
+              aria-describedby="deactivate-confirm-description"
               className="flex flex-col gap-3"
             >
-              <p className="text-sm">
+              <h3
+                id="deactivate-confirm-title"
+                className="text-sm font-medium"
+              >
+                Potwierdź dezaktywację
+              </h3>
+              <p
+                id="deactivate-confirm-description"
+                className="text-sm"
+              >
                 Czy na pewno zdezaktywować konto {user.username}? Użytkownik
                 natychmiast straci dostęp.
               </p>
               <DialogFooter>
                 <Button
+                  ref={cancelDeactivateRef}
                   type="button"
                   variant="outline"
                   onClick={() => setConfirming(false)}
