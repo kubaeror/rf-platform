@@ -274,6 +274,30 @@ describe('LosPanel', () => {
     expect(requests).toHaveLength(0)
   })
 
+  it('shows no false loading messages initially or after an invalid submit', async () => {
+    renderPanel()
+
+    expect(
+      screen.getByText('Wybierz stację, kanał i punkt docelowy.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('Szukanie stacji…'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Obliczanie LOS…'),
+    ).not.toBeInTheDocument()
+
+    await submitLos()
+
+    expect(await screen.findByText('Wybierz stację.')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Szukanie stacji…'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Obliczanie LOS…'),
+    ).not.toBeInTheDocument()
+  })
+
   it('searches stations and loads the chosen station channels', async () => {
     const requests: URL[] = []
     server.use(

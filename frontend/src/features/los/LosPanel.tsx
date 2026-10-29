@@ -298,9 +298,11 @@ export function LosPanel() {
     isError: stationError,
   } = useStationDetail(losStationId, asOf)
 
+  // `isLoading` (pending AND fetching) stays false while the search is
+  // disabled; `isPending` alone would show a false "searching" state.
   const {
     data: searchResults,
-    isPending: searchPending,
+    isLoading: searchLoading,
   } = useStationList(
     { q: trimmedQuery || undefined, limit: SEARCH_LIMIT },
     { enabled: !losStationId && trimmedQuery.length > 0 },
@@ -319,7 +321,9 @@ export function LosPanel() {
     [asOf, params],
   )
 
-  const { data, isPending, isError, error, refetch } =
+  // Disabled queries report `isPending` but are not fetching; only show the
+  // loading state for a real in-flight request.
+  const { data, isLoading, isError, error, refetch } =
     useLos(queryParams)
 
   // Mirror externally selected station/channel values into the form.
@@ -512,7 +516,7 @@ export function LosPanel() {
               />
             </Field>
 
-            {searchPending ? (
+            {searchLoading && trimmedQuery.length > 0 ? (
               <p role="status" className="text-sm text-muted-foreground">
                 Szukanie stacji…
               </p>
@@ -541,7 +545,7 @@ export function LosPanel() {
             ) : null}
 
             {trimmedQuery &&
-            !searchPending &&
+            !searchLoading &&
             searchResults?.items.length === 0 ? (
               <p role="status" className="text-sm text-muted-foreground">
                 Brak stacji.
@@ -663,7 +667,7 @@ export function LosPanel() {
         </p>
       ) : null}
 
-      {isPending ? (
+      {isLoading ? (
         <p role="status" className="text-sm text-muted-foreground">
           Obliczanie LOS…
         </p>
