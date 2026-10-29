@@ -1,16 +1,18 @@
+import { Route, Routes } from 'react-router-dom'
+
+import { IngestRunsPage } from '@/features/admin/IngestRunsPage'
+import { ProtectedRoute } from '@/features/auth/ProtectedRoute'
+
+/**
+ * Ingest-run history is guarded here as well as in `App` so the page can
+ * never render its data for a non-admin, even when mounted directly.
+ */
 export function AdminIngestRunsPage() {
   return (
-    <section
-      data-testid="admin-ingest-runs-page"
-      aria-labelledby="admin-ingest-runs-title"
-      className="flex h-full flex-col gap-2 overflow-y-auto p-6"
-    >
-      <h2 id="admin-ingest-runs-title" className="text-lg font-semibold">
-        Historia importów
-      </h2>
-      <p className="text-sm text-muted-foreground">
-        Status importów pojawi się w kolejnym kroku.
-      </p>
-    </section>
+    <Routes>
+      <Route element={<ProtectedRoute adminOnly />}>
+        <Route path="*" element={<IngestRunsPage />} />
+      </Route>
+    </Routes>
   )
 }

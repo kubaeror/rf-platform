@@ -1,0 +1,369 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse, type JsonBodyType } from 'msw'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { AdminIngestRunsPage } from '@/routes/AdminIngestRunsPage'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type { IngestRunSummary, Role } from '@/types/api'
+
+const INGEST_RUNS_PAGE_SIZE = 20
+
+const requests: URL[] = []
+
+beforeAll(() => {
+  // Radix Select uses pointer-capture and scroll APIs that jsdom does not
+  // implement.
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  requests.length = 0
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+function makeRun(overrides: Partial<IngestRunSummary> = {}): IngestRunSummary {
+  return {
+    id: 1,
+    source_type: 'wykaz',
+    dataset_id: 'wykaz-2026-03-01',
+    snapshot_date: '2026-03-01',
+    status: 'SUCCEEDED',
+    rows_read: 100,
+    rows_inserted: 10,
+    rows_updated: 5,
+    rows_expired: 2,
+    error: null,
+    started_at: '2026-03-01T10:00:00Z',
+    finished_at: '2026-03-01T10:05:00Z',
+    ...overrides,
+  }
+}
+
+function pagePayload(
+  items: IngestRunSummary[],
+  total = items.length,
+  limit = INGEST_RUNS_PAGE_SIZE,
+  offset = 0,
+) {
+  return { items, total, limit, offset }
+}
+
+function meHandler(role: Role) {
+  return http.get('/api/v1/auth/me', () =>
+    HttpResponse.json({
+      user: { id: 'admin-1', username: 'admin', role },
+    }),
+  )
+}
+
+function ingestHandler(payload: () => JsonBodyType) {
+  return http.get('/api/v1/admin/ingest-runs', ({ request }) => {
+    requests.push(new URL(request.url))
+
+    return HttpResponse.json(payload())
+  })
+}
+
+function renderPage() {
+  return renderWithProviders(<AdminIngestRunsPage />, {
+    route: '/admin/ingest-runs',
+  })
+}
+
+async function chooseStatus(
+  user: ReturnType<typeof userEvent.setup>,
+  status: string,
+) {
+  await user.click(screen.getByRole('combobox', { name: 'Status' }))
+  await user.click(await screen.findByRole('option', { name: status }))
+}
+
+describe('AdminIngestRunsPage', () => {
+  it('shows ingest runs to an admin', async () => {
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({
+            id: 3,
+            source_type: 'osm',
+            dataset_id: 'osm-poland',
+            snapshot_date: '2026-03-03',
+            status: 'SUCCEEDED',
+            rows_read: 42,
+            rows_inserted: 1,
+            rows_updated: 2,
+            rows_expired: 3,
+            started_at: '2026-03-03T10:00:00Z',
+            finished_at: '2026-03-03T10:05:00Z',
+          }),
+          makeRun({
+            id: 2,
+            dataset_id: 'wykaz-2026-03-02',
+            snapshot_date: '2026-03-02',
+            status: 'FAILED',
+            rows_read: 7,
+            error: 'download failed',
+            started_at: '2026-03-02T10:00:00Z',
+            finished_at: '2026-03-02T10:00:30Z',
+          }),
+          makeRun({
+            id: 1,
+            dataset_id: 'wykaz-2026-03-01',
+            status: 'RUNNING',
+            finished_at: null,
+            started_at: '2026-03-01T10:00:00Z',
+          }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    expect(await screen.findByText('osm-poland')).toBeInTheDocument()
+    expect(
+      screen.getByText('Historia importów jest tylko do odczytu.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: 'Rozpoczęto' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: 'Zakończono' }),
+    ).toBeInTheDocument()
+
+    const rows = screen.getAllByTestId('ingest-run-row')
+    expect(rows).toHaveLength(3)
+
+    const succeeded = rows[0]
+    expect(within(succeeded).getByText('Zakończony')).toBeInTheDocument()
+    expect(within(succeeded).getByText('osm')).toBeInTheDocument()
+    expect(within(succeeded).getByText('osm-poland')).toBeInTheDocument()
+    expect(within(succeeded).getByText('03.03.2026')).toBeInTheDocument()
+    expect(within(succeeded).getByText('42')).toBeInTheDocument()
+    expect(within(succeeded).getByText('1')).toBeInTheDocument()
+    expect(within(succeeded).getByText('2')).toBeInTheDocument()
+    expect(within(succeeded).getByText('3')).toBeInTheDocument()
+
+    const failed = rows[1]
+    expect(within(failed).getByText('Nieudany')).toBeInTheDocument()
+
+    const running = rows[2]
+    expect(within(running).getByText('W toku')).toBeInTheDocument()
+    expect(within(running).getAllByText('—').length).toBeGreaterThan(0)
+  })
+
+  it('shows access denied to a normal user', async () => {
+    server.use(
+      meHandler('user'),
+      ingestHandler(() => pagePayload([makeRun()])),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('access-denied')).toHaveTextContent(
+      'Brak dostępu',
+    )
+    expect(screen.queryByTestId('ingest-runs-table')).not.toBeInTheDocument()
+    expect(requests).toHaveLength(0)
+  })
+
+  it('sends status and source filters and pagination to the ingest-runs endpoint', async () => {
+    const runs = Array.from({ length: INGEST_RUNS_PAGE_SIZE }, (_, index) =>
+      makeRun({ id: index + 1, dataset_id: `dataset-${index}` }),
+    )
+    server.use(ingestHandler(() => pagePayload(runs, 25)))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByText('dataset-0')
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('limit')).toBe(
+        String(INGEST_RUNS_PAGE_SIZE),
+      )
+      expect(last?.searchParams.get('offset')).toBe('0')
+      expect(last?.searchParams.get('status')).toBeNull()
+      expect(last?.searchParams.get('source_type')).toBeNull()
+    })
+
+    await chooseStatus(user, 'Nieudany')
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await screen.findByText('dataset-0')
+    await user.type(
+      screen.getByRole('searchbox', { name: 'Źródło danych' }),
+      'osm',
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('source_type')).toBe('osm')
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await screen.findByText('dataset-0')
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Następna strona' }),
+      ).toBeEnabled(),
+    )
+    await user.click(screen.getByRole('button', { name: 'Następna strona' }))
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('offset')).toBe(
+        String(INGEST_RUNS_PAGE_SIZE),
+      )
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('source_type')).toBe('osm')
+      expect(last?.searchParams.get('limit')).toBe(
+        String(INGEST_RUNS_PAGE_SIZE),
+      )
+    })
+  })
+
+  it('refetches every 15 seconds while a run is RUNNING and stops once it finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+
+    let payload = pagePayload([
+      makeRun({ id: 1, status: 'RUNNING', finished_at: null }),
+    ])
+    server.use(ingestHandler(() => payload))
+
+    renderPage()
+
+    expect(await screen.findByText('W toku')).toBeInTheDocument()
+    const initial = requests.length
+
+    vi.advanceTimersByTime(15_000)
+    await waitFor(() => expect(requests.length).toBe(initial + 1))
+
+    payload = pagePayload([makeRun({ id: 1, status: 'SUCCEEDED' })])
+    vi.advanceTimersByTime(15_000)
+    expect(await screen.findByText('Zakończony')).toBeInTheDocument()
+    await waitFor(() => expect(requests.length).toBe(initial + 2))
+
+    const settled = requests.length
+    vi.advanceTimersByTime(60_000)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(requests.length).toBe(settled)
+  })
+
+  it.each(['SUCCEEDED', 'FAILED'])(
+    'does not poll when the newest run is %s',
+    async (status) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      server.use(
+        ingestHandler(() =>
+          pagePayload([makeRun({ status, error: status === 'FAILED' ? 'boom' : null })]),
+        ),
+      )
+
+      renderPage()
+
+      await screen.findByTestId('ingest-runs-table')
+      const initial = requests.length
+
+      vi.advanceTimersByTime(60_000)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(requests.length).toBe(initial)
+    },
+  )
+
+  it('shows an alert when the ingest-runs request fails', async () => {
+    server.use(
+      http.get('/api/v1/admin/ingest-runs', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'baza danych niedostępna' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderPage()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nie udało się pobrać historii importów.',
+    )
+    expect(
+      screen.getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows a clear empty state', async () => {
+    server.use(ingestHandler(() => pagePayload([])))
+
+    renderPage()
+
+    expect(await screen.findByText('Brak importów do wyświetlenia.')).toBeInTheDocument()
+    expect(screen.queryByTestId('ingest-runs-table')).not.toBeInTheDocument()
+  })
+
+  it('expands a run error on demand', async () => {
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({ id: 2, status: 'FAILED', error: 'download failed' }),
+        ]),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByText('Nieudany')
+    expect(screen.queryByText('download failed')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Pokaż błąd' }))
+
+    expect(await screen.findByText('download failed')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Ukryj błąd' }))
+
+    await waitFor(() =>
+      expect(screen.queryByText('download failed')).not.toBeInTheDocument(),
+    )
+  })
+
+  it('never renders resource_url or file_sha256', async () => {
+    server.use(
+      ingestHandler(() => ({
+        ...pagePayload([makeRun()]),
+        items: [
+          {
+            ...makeRun(),
+            resource_url: 'https://example.test/secret.csv',
+            file_sha256: 'a'.repeat(64),
+          },
+        ],
+      })),
+    )
+
+    renderPage()
+
+    expect(await screen.findByText('wykaz-2026-03-01')).toBeInTheDocument()
+    expect(
+      screen.queryByText('https://example.test/secret.csv'),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('a'.repeat(64))).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('columnheader', { name: /resource|sha/i }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText(/resource_url|file_sha256/)).not.toBeInTheDocument()
+  })
+})
