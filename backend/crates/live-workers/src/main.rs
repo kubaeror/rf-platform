@@ -1,1 +1,340 @@
-fn main() {}
+//! Binary entry point for the live feed workers.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::bail;
+use clap::Parser;
+use live_workers::cli::{Cli, Command, RunArgs, SeedWebsdrArgs};
+use live_workers::config::Config;
+use live_workers::context::WorkerContext;
+use live_workers::heartbeat::{HeartbeatStatus, run_locked, run_maintenance, upsert_heartbeat};
+use live_workers::{RunStats, SourceKind, run_source};
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use tokio::task::JoinSet;
+use tracing_subscriber::EnvFilter;
+
+const POOL_MAX_CONNECTIONS: u32 = 10;
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const MIN_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_ERROR_CHARS: usize = 500;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    init_tracing();
+
+    match Cli::parse().command {
+        Command::Run(args) => {
+            let config = Config::from_env()?;
+            run(args, config).await
+        }
+        Command::SeedWebsdr(args) => seed_websdr(args).await,
+    }
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
+    let kinds = selected_sources(&args, &config)?;
+    let config = Arc::new(config);
+    let pool = PgPoolOptions::new()
+        .max_connections(POOL_MAX_CONNECTIONS)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&config.database_url)
+        .await?;
+    let ctx = WorkerContext::new(pool, Arc::clone(&config))?;
+
+    if args.once {
+        return run_once(&kinds, &ctx).await;
+    }
+
+    tracing::info!(?kinds, "starting live workers");
+
+    let mut tasks = JoinSet::new();
+    for kind in kinds {
+        let ctx = ctx.clone();
+        tasks.spawn(async move { source_loop(kind, ctx).await });
+    }
+    tasks.spawn(async move { maintenance_loop(ctx.pool.clone()).await });
+
+    let outcome = tokio::select! {
+        _ = shutdown_signal() => None,
+        result = tasks.join_next() => Some(result),
+    };
+
+    match outcome {
+        None => {
+            tracing::info!("shutting down live workers");
+            tasks.abort_all();
+            while tasks.join_next().await.is_some() {}
+            Ok(())
+        }
+        Some(Some(Ok(Ok(())))) => bail!("a live worker task exited unexpectedly"),
+        Some(Some(Ok(Err(error)))) => Err(error),
+        Some(Some(Err(error))) => Err(error.into()),
+        Some(None) => bail!("no live worker tasks were started"),
+    }
+}
+
+fn selected_sources(args: &RunArgs, config: &Config) -> anyhow::Result<Vec<SourceKind>> {
+    let mut kinds = args.source.kinds();
+    if !config.sondehub_enabled {
+        kinds.retain(|kind| *kind != SourceKind::SondeHub);
+    }
+    if kinds.is_empty() {
+        bail!("no live sources are enabled; set SONDEHUB_ENABLED=true or select another source");
+    }
+    Ok(kinds)
+}
+
+async fn run_once(kinds: &[SourceKind], ctx: &WorkerContext) -> anyhow::Result<()> {
+    let mut failed = false;
+
+    for &kind in kinds {
+        match run_locked_source(kind, ctx).await {
+            Ok(Some(stats)) => println!(
+                "{:<12} seen {:>6} changed {:>6}",
+                kind.as_str(),
+                stats.seen,
+                stats.changed
+            ),
+            Ok(None) => println!(
+                "{:<12} skipped (another replica holds the lock)",
+                kind.as_str()
+            ),
+            Err(error) => {
+                eprintln!("{:<12} FAILED  {error:#}", kind.as_str());
+                failed = true;
+            }
+        }
+    }
+
+    if failed {
+        bail!("one or more live sources failed");
+    }
+
+    Ok(())
+}
+
+/// Take the source lock, record `RUNNING`, run the source, then record
+/// `OK` or `FAILED` while still holding the lock.
+async fn run_locked_source(
+    kind: SourceKind,
+    ctx: &WorkerContext,
+) -> anyhow::Result<Option<RunStats>> {
+    let name = kind.as_str();
+    let expected_interval = kind.expected_interval(&ctx.config);
+
+    run_locked(&ctx.pool, name, async {
+        upsert_heartbeat(
+            &ctx.pool,
+            name,
+            HeartbeatStatus::Running,
+            expected_interval,
+            RunStats::default(),
+            None,
+        )
+        .await?;
+
+        match run_source(kind, ctx).await {
+            Ok(stats) => {
+                upsert_heartbeat(
+                    &ctx.pool,
+                    name,
+                    HeartbeatStatus::Ok,
+                    expected_interval,
+                    stats,
+                    None,
+                )
+                .await?;
+                Ok(stats)
+            }
+            Err(error) => {
+                let message = short_error(&error);
+                if let Err(heartbeat_error) = upsert_heartbeat(
+                    &ctx.pool,
+                    name,
+                    HeartbeatStatus::Failed,
+                    expected_interval,
+                    RunStats::default(),
+                    Some(&message),
+                )
+                .await
+                {
+                    tracing::warn!(
+                        source = name,
+                        %heartbeat_error,
+                        "could not record failed heartbeat"
+                    );
+                }
+                Err(error)
+            }
+        }
+    })
+    .await
+}
+
+async fn source_loop(kind: SourceKind, ctx: WorkerContext) -> anyhow::Result<()> {
+    let interval = kind.interval(&ctx.config);
+    let backoff_base = MIN_BACKOFF.min(interval);
+    let backoff_cap = kind.backoff_cap(&ctx.config);
+    let mut failures = 0_u32;
+
+    loop {
+        match run_locked_source(kind, &ctx).await {
+            Ok(Some(stats)) => {
+                failures = 0;
+                tracing::info!(
+                    source = kind.as_str(),
+                    seen = stats.seen,
+                    changed = stats.changed,
+                    "source run complete"
+                );
+                tokio::time::sleep(interval).await;
+            }
+            Ok(None) => {
+                tracing::debug!(
+                    source = kind.as_str(),
+                    "another replica holds the advisory lock"
+                );
+                tokio::time::sleep(interval).await;
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                let delay = backoff_delay(backoff_base, failures, backoff_cap);
+                tracing::warn!(
+                    source = kind.as_str(),
+                    %error,
+                    ?delay,
+                    "source run failed; backing off"
+                );
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+}
+
+async fn maintenance_loop(pool: PgPool) -> anyhow::Result<()> {
+    loop {
+        if let Err(error) = run_maintenance(&pool).await {
+            tracing::warn!(%error, "live retention failed");
+        }
+        tokio::time::sleep(MAINTENANCE_INTERVAL).await;
+    }
+}
+
+fn backoff_delay(base: Duration, failures: u32, cap: Duration) -> Duration {
+    let exponent = failures.saturating_sub(1).min(16);
+    let factor = 1_u32 << exponent;
+    base.saturating_mul(factor).min(cap)
+}
+
+fn short_error(error: &anyhow::Error) -> String {
+    let message = format!("{error:#}");
+    if message.chars().count() <= MAX_ERROR_CHARS {
+        return message;
+    }
+
+    let truncated: String = message.chars().take(MAX_ERROR_CHARS).collect();
+    format!("{truncated}…")
+}
+
+async fn seed_websdr(args: SeedWebsdrArgs) -> anyhow::Result<()> {
+    bail!(
+        "seed-websdr is not implemented yet (file: {})",
+        args.file.display()
+    )
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        let base = Duration::from_secs(60);
+        let cap = Duration::from_secs(900);
+
+        assert_eq!(backoff_delay(base, 1, cap), Duration::from_secs(60));
+        assert_eq!(backoff_delay(base, 2, cap), Duration::from_secs(120));
+        assert_eq!(backoff_delay(base, 3, cap), Duration::from_secs(240));
+        assert_eq!(backoff_delay(base, 5, cap), Duration::from_secs(900));
+        assert_eq!(backoff_delay(base, 100, cap), Duration::from_secs(900));
+    }
+
+    #[test]
+    fn backoff_respects_a_smaller_cap() {
+        let delay = backoff_delay(Duration::from_secs(60), 4, Duration::from_secs(60));
+        assert_eq!(delay, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn sondehub_is_skipped_when_disabled() {
+        let config =
+            Config::from_lookup(|key| (key == "SONDEHUB_ENABLED").then(|| "false".to_string()))
+                .expect("config");
+        let args = RunArgs {
+            source: live_workers::cli::SourceSelection::All,
+            once: false,
+        };
+
+        let kinds = selected_sources(&args, &config).expect("sources");
+        assert_eq!(kinds.len(), 3);
+        assert!(!kinds.contains(&SourceKind::SondeHub));
+    }
+
+    #[test]
+    fn selecting_only_a_disabled_sondehub_is_an_error() {
+        let config =
+            Config::from_lookup(|key| (key == "SONDEHUB_ENABLED").then(|| "false".to_string()))
+                .expect("config");
+        let args = RunArgs {
+            source: live_workers::cli::SourceSelection::SondeHub,
+            once: false,
+        };
+
+        let error = selected_sources(&args, &config).expect_err("no enabled source");
+        assert!(error.to_string().contains("no live sources are enabled"));
+    }
+
+    #[test]
+    fn short_error_truncates_on_character_boundaries() {
+        let long = "ż".repeat(MAX_ERROR_CHARS + 10);
+        let error = anyhow::anyhow!("{long}");
+        let message = short_error(&error);
+        assert_eq!(message.chars().count(), MAX_ERROR_CHARS + 1);
+        assert!(message.ends_with('…'));
+
+        let error = anyhow::anyhow!("short");
+        assert_eq!(short_error(&error), "short");
+    }
+}
