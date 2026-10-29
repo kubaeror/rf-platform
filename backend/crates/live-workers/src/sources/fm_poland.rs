@@ -1,0 +1,581 @@
+//! FM Poland node source.
+//!
+//! `GET http://reflector.fm-poland.pl/api/` returns a `nodes` object keyed by
+//! node name. The parser keeps nodes with finite coordinates (the network is
+//! global), normalizes MHz strings to integer Hz, maps the source `Type` code to
+//! a repeater kind, and hands the drafts to [`crate::db::upsert_repeaters`].
+//!
+//! A successful response always reconciles absent nodes to `OFFLINE`, including
+//! an empty `nodes` object: the source genuinely lists no node. An HTTP error or
+//! a malformed body returns `Err` before the writer is called, so a broken
+//! upstream cannot mark the whole source offline.
+
+use anyhow::{Context, bail};
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+
+use crate::RunStats;
+use crate::context::WorkerContext;
+use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash, upsert_repeaters};
+
+/// FM Poland public node endpoint.
+pub const API_URL: &str = "http://reflector.fm-poland.pl/api/";
+
+/// `source_type` used in `live_repeaters`.
+pub const SOURCE_TYPE: &str = "FM_POLAND";
+
+/// `live_repeaters.callsign` is `varchar(30)`.
+const MAX_CALLSIGN_CHARS: usize = 30;
+
+/// Fetch the node list, parse it, and upsert it.
+pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
+    let body = fetch_nodes(ctx).await?;
+    let drafts = parse_nodes(&body)?;
+    upsert_repeaters(&ctx.pool, SOURCE_TYPE, &drafts, true).await
+}
+
+async fn fetch_nodes(ctx: &WorkerContext) -> anyhow::Result<String> {
+    let response = ctx
+        .http
+        .get(API_URL)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .with_context(|| format!("fetching {API_URL}"))?
+        .error_for_status()
+        .with_context(|| format!("fetching {API_URL}"))?;
+
+    response
+        .text()
+        .await
+        .with_context(|| format!("reading {API_URL}"))
+}
+
+/// Parse an FM Poland `nodes` response into repeater drafts.
+///
+/// Nodes without finite, in-range `LAT`/`LONG` are skipped: they cannot be
+/// mapped. Nodes outside Poland are kept because the network is global.
+///
+/// A body without a `nodes` object is an error. A non-empty `nodes` object
+/// whose values are not objects is also an error: it cannot be distinguished
+/// from an upstream shape change, and returning an empty draft list would let
+/// reconciliation mark every stored FM Poland row `OFFLINE`. A valid object of
+/// nodes that all lack coordinates is different: it contains recognizable nodes
+/// and legitimately yields `Ok(vec![])`. An empty `nodes` object always
+/// yields `Ok(vec![])` so reconciliation still runs.
+pub fn parse_nodes(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
+    let root: Value = serde_json::from_str(body).context("parsing the FM Poland response")?;
+    let nodes = root
+        .get("nodes")
+        .and_then(Value::as_object)
+        .context("the FM Poland response has no `nodes` object; refusing to reconcile")?;
+
+    if !nodes.is_empty()
+        && !nodes
+            .iter()
+            .any(|(key, value)| !key.trim().is_empty() && is_node_object(value))
+    {
+        bail!(
+            "the FM Poland `nodes` object contains no recognizable node objects; \
+             refusing to reconcile"
+        );
+    }
+
+    let observed_at = Utc::now();
+    let mut drafts = Vec::with_capacity(nodes.len());
+
+    for (key, value) in nodes {
+        let source_id = key.trim();
+        if source_id.is_empty() {
+            continue;
+        }
+        let Some(node) = value.as_object() else {
+            continue;
+        };
+        let Some(location) = location(node) else {
+            continue;
+        };
+
+        drafts.push(draft(source_id, node, location, observed_at));
+    }
+
+    Ok(drafts)
+}
+
+fn draft(
+    source_id: &str,
+    node: &Map<String, Value>,
+    location: GeoPoint,
+    observed_at: DateTime<Utc>,
+) -> RepeaterDraft {
+    let location_name = text_field(node, "Location");
+
+    let mut draft = RepeaterDraft {
+        source_type: SOURCE_TYPE,
+        source_id: source_id.to_string(),
+        // The node key may be a callsign or a network name; it is the only
+        // stable identifier the source exposes.
+        callsign: callsign(source_id),
+        // `name` is the city/description column; FM Poland exposes `Location`.
+        name: location_name.clone(),
+        repeater_kind: repeater_kind(text_field(node, "Type").as_deref()),
+        location: Some(location),
+        location_name: location_name.clone(),
+        freq_tx_hz: frequency_hz(node, "TXFREQ"),
+        freq_rx_hz: frequency_hz(node, "RXFREQ"),
+        // FM Poland is an FM/SvxLink network; DMR color codes do not apply.
+        color_code: None,
+        ctcss_tenths_hz: ctcss_tenths_hz(node),
+        mode: text_field(node, "Mode"),
+        // Every node present in a successful response is online. Absent nodes
+        // are reconciled to `OFFLINE` by the writer.
+        status: "ONLINE",
+        // The design maps `Location` to `description` as well as
+        // `location_name`; the source has no separate notes field.
+        description: location_name,
+        website: text_field(node, "Website"),
+        last_seen_at: Some(observed_at),
+        raw: Value::Object(node.clone()),
+        row_hash: String::new(),
+    };
+    draft.row_hash = repeater_row_hash(&draft);
+    draft
+}
+
+/// Whether a `nodes` value looks like an FM Poland node object.
+///
+/// A node without coordinates is still recognizable and is skipped later; the
+/// guard only rejects an upstream shape change where every value is junk.
+fn is_node_object(value: &Value) -> bool {
+    const NODE_FIELDS: [&str; 10] = [
+        "LAT", "LONG", "TXFREQ", "RXFREQ", "CTCSS", "Mode", "Type", "Location", "Website", "Sysop",
+    ];
+
+    value
+        .as_object()
+        .is_some_and(|node| NODE_FIELDS.iter().any(|key| node.contains_key(*key)))
+}
+
+fn callsign(source_id: &str) -> Option<String> {
+    if source_id.chars().count() <= MAX_CALLSIGN_CHARS {
+        Some(source_id.to_string())
+    } else {
+        // Keep the full key in `source_id`; the narrower callsign column must
+        // not fail the whole poll.
+        None
+    }
+}
+
+/// Map the FM Poland `Type` code to a repeater kind.
+fn repeater_kind(raw: Option<&str>) -> &'static str {
+    match raw {
+        Some("1" | "2") => "HOTSPOT",
+        Some("3") => "REPEATER",
+        Some("4") => "NODE",
+        Some("5") => "VOIP",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Read a string field, accepting JSON numbers for ids and codes.
+fn text_field(node: &Map<String, Value>, key: &str) -> Option<String> {
+    let text = match node.get(key)? {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => return None,
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn location(node: &Map<String, Value>) -> Option<GeoPoint> {
+    let lat = number_field(node, "LAT")?;
+    let lon = number_field(node, "LONG")?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    Some(GeoPoint { lat, lon })
+}
+
+fn number_field(node: &Map<String, Value>, key: &str) -> Option<f64> {
+    let value = match node.get(key)? {
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        Value::Number(number) => number.as_f64()?,
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
+fn frequency_hz(node: &Map<String, Value>, key: &str) -> Option<i64> {
+    mhz_to_hz(number_field(node, key)?)
+}
+
+/// Convert an MHz value to rounded integer Hz, rejecting unusable values.
+fn mhz_to_hz(mhz: f64) -> Option<i64> {
+    if !mhz.is_finite() || mhz <= 0.0 {
+        return None;
+    }
+    let hz = (mhz * 1_000_000.0).round();
+    if !hz.is_finite() || hz <= 0.0 || hz > i64::MAX as f64 {
+        return None;
+    }
+    Some(hz as i64)
+}
+
+/// Convert a CTCSS tone in Hz to tenths of a hertz (`100.0` → `1000`).
+fn ctcss_tenths_hz(node: &Map<String, Value>) -> Option<i32> {
+    let hz = number_field(node, "CTCSS")?;
+    if !hz.is_finite() || hz <= 0.0 {
+        return None;
+    }
+    let tenths = (hz * 10.0).round();
+    if !tenths.is_finite() || tenths <= 0.0 || tenths > i32::MAX as f64 {
+        return None;
+    }
+    Some(tenths as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use sqlx::PgPool;
+
+    use super::*;
+
+    const FIXTURE: &str = include_str!("fixtures/fm_poland.json");
+
+    fn draft_for<'a>(drafts: &'a [RepeaterDraft], source_id: &str) -> &'a RepeaterDraft {
+        drafts
+            .iter()
+            .find(|draft| draft.source_id == source_id)
+            .unwrap_or_else(|| panic!("missing draft for {source_id}"))
+    }
+
+    #[test]
+    fn parse_nodes_maps_coordinated_node() {
+        let drafts = parse_nodes(FIXTURE).expect("parse");
+
+        assert_eq!(drafts.len(), 1);
+        let draft = draft_for(&drafts, "HF2K");
+        assert_eq!(draft.source_type, "FM_POLAND");
+        assert_eq!(draft.freq_tx_hz, Some(145_250_000));
+        assert_eq!(draft.freq_rx_hz, Some(145_250_000));
+        assert_eq!(draft.ctcss_tenths_hz, Some(1000));
+        assert_eq!(draft.repeater_kind, "REPEATER");
+        assert_eq!(draft.status, "ONLINE");
+        assert!(draft.last_seen_at.is_some());
+        assert!(
+            drafts.iter().all(|draft| draft.source_id != "NOCOORD"),
+            "nodes without coordinates must be skipped"
+        );
+    }
+
+    #[test]
+    fn parse_nodes_maps_metadata_and_source_identity() {
+        let drafts = parse_nodes(FIXTURE).expect("parse");
+        let draft = draft_for(&drafts, "HF2K");
+
+        assert_eq!(draft.callsign.as_deref(), Some("HF2K"));
+        assert_eq!(draft.name.as_deref(), Some("Elbląg"));
+        assert_eq!(draft.location_name.as_deref(), Some("Elbląg"));
+        assert_eq!(draft.description.as_deref(), Some("Elbląg"));
+        assert_eq!(draft.mode.as_deref(), Some("WIDE FM"));
+        assert_eq!(draft.website.as_deref(), Some("http://www.fm-poland.pl"));
+        assert_eq!(draft.color_code, None);
+        assert_eq!(
+            draft.location,
+            Some(GeoPoint {
+                lat: 54.1604817,
+                lon: 19.4107178,
+            })
+        );
+        assert_eq!(draft.raw["Type"], "3");
+        assert_eq!(draft.raw["Location"], "Elbląg");
+        assert_eq!(draft.row_hash.len(), 64);
+    }
+
+    #[test]
+    fn parse_nodes_keeps_nodes_outside_poland() {
+        let body = json!({
+            "nodes": {
+                "AI4NJ": {
+                    "LAT": "26.0076716",
+                    "LONG": "-80.1575505",
+                    "TXFREQ": "445.0",
+                    "RXFREQ": "445.0",
+                    "Mode": "WIDE FM",
+                    "Type": "3",
+                    "Location": "Hollywood FL"
+                }
+            }
+        })
+        .to_string();
+
+        let drafts = parse_nodes(&body).expect("parse");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(
+            drafts[0].location,
+            Some(GeoPoint {
+                lat: 26.0076716,
+                lon: -80.1575505,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_nodes_skips_nodes_without_finite_coordinates() {
+        let body = json!({
+            "nodes": {
+                "MISSING": {"TXFREQ": "145.25"},
+                "EMPTY": {"LAT": "", "LONG": ""},
+                "NAN": {"LAT": "NaN", "LONG": "21.0"},
+                "INF": {"LAT": "52.0", "LONG": "inf"},
+                "LAT_RANGE": {"LAT": "91.0", "LONG": "21.0"},
+                "LON_RANGE": {"LAT": "52.0", "LONG": "-181.0"},
+                "OK": {"LAT": "52.0", "LONG": "21.0"}
+            }
+        })
+        .to_string();
+
+        let drafts = parse_nodes(&body).expect("parse");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].source_id, "OK");
+    }
+
+    #[test]
+    fn parse_nodes_maps_every_type_code() {
+        let node = |kind: Value| json!({"LAT": "52.0", "LONG": "21.0", "Type": kind});
+        let body = json!({
+            "nodes": {
+                "ONE": node(json!("1")),
+                "TWO": node(json!("2")),
+                "THREE": node(json!("3")),
+                "FOUR": node(json!("4")),
+                "FIVE": node(json!("5")),
+                "SIX": node(json!("6")),
+                "EMPTY": node(json!("")),
+                "NUMERIC": json!({"LAT": "52.0", "LONG": "21.0", "Type": 4}),
+                "MISSING": json!({"LAT": "52.0", "LONG": "21.0"})
+            }
+        })
+        .to_string();
+
+        let drafts = parse_nodes(&body).expect("parse");
+        assert_eq!(draft_for(&drafts, "ONE").repeater_kind, "HOTSPOT");
+        assert_eq!(draft_for(&drafts, "TWO").repeater_kind, "HOTSPOT");
+        assert_eq!(draft_for(&drafts, "THREE").repeater_kind, "REPEATER");
+        assert_eq!(draft_for(&drafts, "FOUR").repeater_kind, "NODE");
+        assert_eq!(draft_for(&drafts, "FIVE").repeater_kind, "VOIP");
+        assert_eq!(draft_for(&drafts, "SIX").repeater_kind, "UNKNOWN");
+        assert_eq!(draft_for(&drafts, "EMPTY").repeater_kind, "UNKNOWN");
+        assert_eq!(draft_for(&drafts, "NUMERIC").repeater_kind, "NODE");
+        assert_eq!(draft_for(&drafts, "MISSING").repeater_kind, "UNKNOWN");
+    }
+
+    #[test]
+    fn parse_nodes_rounds_mhz_and_rejects_unusable_frequencies_and_ctcss() {
+        let body = json!({
+            "nodes": {
+                "PRECISE": {
+                    "LAT": "52.0",
+                    "LONG": "21.0",
+                    "TXFREQ": "145.2375",
+                    "RXFREQ": "145.23755",
+                    "CTCSS": "88.5"
+                },
+                "BAD": {
+                    "LAT": "52.0",
+                    "LONG": "21.0",
+                    "TXFREQ": "0",
+                    "RXFREQ": "-145.0",
+                    "CTCSS": "0"
+                },
+                "NAN": {
+                    "LAT": "52.0",
+                    "LONG": "21.0",
+                    "TXFREQ": "NaN",
+                    "RXFREQ": "inf",
+                    "CTCSS": "NaN"
+                },
+                "EMPTY": {
+                    "LAT": "52.0",
+                    "LONG": "21.0",
+                    "TXFREQ": "",
+                    "RXFREQ": "",
+                    "CTCSS": ""
+                },
+                "NUMERIC": {
+                    "LAT": 52.0,
+                    "LONG": 21.0,
+                    "TXFREQ": 145.25,
+                    "RXFREQ": 145.25,
+                    "CTCSS": 100.0
+                }
+            }
+        })
+        .to_string();
+
+        let drafts = parse_nodes(&body).expect("parse");
+
+        let precise = draft_for(&drafts, "PRECISE");
+        assert_eq!(precise.freq_tx_hz, Some(145_237_500));
+        assert_eq!(precise.freq_rx_hz, Some(145_237_550));
+        assert_eq!(precise.ctcss_tenths_hz, Some(885));
+
+        for source_id in ["BAD", "NAN", "EMPTY"] {
+            let draft = draft_for(&drafts, source_id);
+            assert_eq!(draft.freq_tx_hz, None, "{source_id} tx");
+            assert_eq!(draft.freq_rx_hz, None, "{source_id} rx");
+            assert_eq!(draft.ctcss_tenths_hz, None, "{source_id} ctcss");
+        }
+
+        let numeric = draft_for(&drafts, "NUMERIC");
+        assert_eq!(numeric.freq_tx_hz, Some(145_250_000));
+        assert_eq!(numeric.freq_rx_hz, Some(145_250_000));
+        assert_eq!(numeric.ctcss_tenths_hz, Some(1000));
+    }
+
+    #[test]
+    fn parse_nodes_accepts_an_empty_nodes_object() {
+        let drafts = parse_nodes(r#"{"nodes":{}}"#).expect("empty nodes object");
+        assert!(
+            drafts.is_empty(),
+            "an empty nodes object must parse to Ok(vec![]) so reconciliation runs"
+        );
+    }
+
+    #[test]
+    fn parse_nodes_rejects_malformed_bodies() {
+        for body in [
+            "not json",
+            "[]",
+            "null",
+            "{}",
+            r#"{"nodes":[]}"#,
+            r#"{"nodes":null}"#,
+            r#"{"nodes":"x"}"#,
+        ] {
+            let error = parse_nodes(body).expect_err("malformed body must not reconcile");
+            assert!(
+                error.to_string().contains("FM Poland"),
+                "{body:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_nodes_rejects_a_nodes_object_without_node_objects() {
+        // A non-empty object of junk would otherwise parse to an empty draft
+        // list, and `run_once` would reconcile every stored node offline.
+        for body in [
+            r#"{"nodes":{"A":null,"B":"x","C":[]}}"#,
+            r#"{"nodes":{"A":{},"B":{}}}"#,
+        ] {
+            let error = parse_nodes(body).expect_err("no node objects must not reconcile");
+            assert!(
+                error.to_string().contains("no recognizable node objects"),
+                "{body} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_nodes_keeps_long_node_keys_but_drops_the_callsign() {
+        let long_key = "N".repeat(MAX_CALLSIGN_CHARS + 1);
+        let body = format!(r#"{{"nodes":{{"{long_key}":{{"LAT":"52.0","LONG":"21.0"}}}}}}"#);
+
+        let drafts = parse_nodes(&body).expect("parse");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].source_id, long_key);
+        assert_eq!(
+            drafts[0].callsign, None,
+            "the narrower callsign column must not fail the poll"
+        );
+    }
+
+    #[test]
+    fn parse_nodes_keeps_real_nodes_alongside_junk_values() {
+        let body = json!({
+            "nodes": {
+                "JUNK": null,
+                "REAL": {"LAT": "52.0", "LONG": "21.0"}
+            }
+        })
+        .to_string();
+
+        let drafts = parse_nodes(&body).expect("parse");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].source_id, "REAL");
+    }
+
+    #[test]
+    fn row_hash_tracks_typed_fields_but_not_last_seen() {
+        let first = parse_nodes(FIXTURE).expect("first parse");
+        let second = parse_nodes(FIXTURE).expect("second parse");
+        assert_eq!(
+            first[0].row_hash, second[0].row_hash,
+            "last_seen_at must not affect the row hash"
+        );
+
+        let mut changed = first[0].clone();
+        changed.freq_tx_hz = Some(145_300_000);
+        assert_ne!(first[0].row_hash, repeater_row_hash(&changed));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn empty_nodes_object_reconciles_fm_poland_rows_offline(pool: PgPool) {
+        let drafts = parse_nodes(FIXTURE).expect("parse");
+        let stats = upsert_repeaters(&pool, SOURCE_TYPE, &drafts, true)
+            .await
+            .expect("insert");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        // A successful poll with no nodes must mark the absent node OFFLINE.
+        let empty = parse_nodes(r#"{"nodes":{}}"#).expect("empty nodes object");
+        let stats = upsert_repeaters(&pool, SOURCE_TYPE, &empty, true)
+            .await
+            .expect("reconcile");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 0,
+                changed: 1
+            }
+        );
+
+        let (status,): (String,) = sqlx::query_as(
+            "SELECT status FROM live_repeaters \
+             WHERE source_type = 'FM_POLAND' AND source_id = 'HF2K'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("reconciled row");
+        assert_eq!(status, "OFFLINE");
+
+        let history: Vec<(String, String)> = sqlx::query_as(
+            "SELECT change_kind, status FROM live_repeater_history \
+             WHERE source_type = 'FM_POLAND' AND source_id = 'HF2K' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("history rows");
+        assert_eq!(
+            history,
+            vec![
+                ("NEW".to_string(), "ONLINE".to_string()),
+                ("OFFLINE".to_string(), "OFFLINE".to_string()),
+            ]
+        );
+    }
+}
