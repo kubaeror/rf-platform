@@ -38,12 +38,8 @@ fn parse_query(query: LosQuery) -> Result<LosRequest, ApiError> {
     let station_id = Uuid::parse_str(station_id)
         .map_err(|_| ApiError::bad_request("station_id must be a UUID"))?;
 
-    let channel_id = required(query.channel_id.as_deref(), "channel_id")?;
-    let channel_id = channel_id
-        .parse::<i64>()
-        .ok()
-        .filter(|value| *value > 0)
-        .ok_or_else(|| ApiError::bad_request("channel_id must be a positive integer"))?;
+    let (channel_id, channel_key) =
+        parse_channel(query.channel_id.as_deref(), query.channel_key.as_deref())?;
 
     let lat = query
         .lat
@@ -70,6 +66,7 @@ fn parse_query(query: LosQuery) -> Result<LosRequest, ApiError> {
     Ok(LosRequest {
         station_id,
         channel_id,
+        channel_key,
         target,
         target_height_m,
         receiver: Receiver {
@@ -86,6 +83,31 @@ fn required<'a>(value: Option<&'a str>, name: &str) -> Result<&'a str, ApiError>
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| ApiError::bad_request(format!("{name} is required")))
+}
+
+/// Resolve exactly one channel identifier. An empty value counts as absent,
+/// matching the other query parameters.
+fn parse_channel(
+    channel_id: Option<&str>,
+    channel_key: Option<&str>,
+) -> Result<(Option<i64>, Option<String>), ApiError> {
+    let channel_id = channel_id.map(str::trim).filter(|value| !value.is_empty());
+    let channel_key = channel_key.map(str::trim).filter(|value| !value.is_empty());
+
+    match (channel_id, channel_key) {
+        (Some(_), Some(_)) | (None, None) => Err(ApiError::bad_request(
+            "exactly one of channel_id or channel_key is required",
+        )),
+        (Some(raw), None) => {
+            let id = raw
+                .parse::<i64>()
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| ApiError::bad_request("channel_id must be a positive integer"))?;
+            Ok((Some(id), None))
+        }
+        (None, Some(key)) => Ok((None, Some(key.to_string()))),
+    }
 }
 
 fn finite(value: Option<f64>, default: f64, name: &str) -> Result<f64, ApiError> {

@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+if [[ ! -f .env ]]; then
+  echo "missing .env; run: cp .env.example .env" >&2
+  exit 1
+fi
+
+set -a
+# shellcheck disable=SC1091
+source .env
+set +a
+
+export PGCONNECT_TIMEOUT=5
+
+API_LOG=/tmp/rf-frontend-e2e-api.log
+API_PID=""
+STARTED_API=0
+DB_READY=0
+SECRETS_FILE=.secrets/admin-initial.txt
+SECRETS_BACKUP=""
+SECRETS_TOUCHED=0
+E2E_ADMIN=frontend-e2e-admin
+LOGIN_BODY=/tmp/rf-frontend-e2e-login.json
+COOKIE_JAR=/tmp/rf-frontend-e2e-cookies.txt
+
+# Run psql against the configured database. A local client is preferred; the
+# pinned PostGIS image is a throwaway client when psql is not installed, and
+# host networking keeps a localhost DATABASE_URL working.
+psql_run() {
+  if command -v psql >/dev/null 2>&1; then
+    psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
+  else
+    docker run --rm -i --network host -e PGCONNECT_TIMEOUT=5 \
+      postgis/postgis:18-3.6 psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
+  fi
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+
+  if [[ "$STARTED_API" == "1" && -n "$API_PID" ]]; then
+    kill "$API_PID" 2>/dev/null || true
+    wait "$API_PID" 2>/dev/null || true
+  fi
+
+  # Remove the scratch station (channels cascade) and its derived history, then
+  # the smoke admin (sessions cascade). Best effort: the test result is already
+  # decided.
+  if [[ "$DB_READY" == "1" ]]; then
+    psql_run >/dev/null 2>&1 <<SQL || true
+DELETE FROM station_channel_state_history
+ WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('e', 64));
+DELETE FROM station_state_history
+ WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('e', 64));
+DELETE FROM stations WHERE business_key = repeat('e', 64);
+DELETE FROM users WHERE username = '$E2E_ADMIN';
+SQL
+  fi
+
+  # Restore a pre-existing bootstrap credential file, or remove the file this
+  # run created. A failure before seeding leaves a real file untouched.
+  if [[ "$SECRETS_TOUCHED" == "1" ]]; then
+    rm -f "$SECRETS_FILE"
+    if [[ -n "$SECRETS_BACKUP" && -f "$SECRETS_BACKUP" ]]; then
+      mkdir -p "$(dirname "$SECRETS_FILE")"
+      cp -p "$SECRETS_BACKUP" "$SECRETS_FILE" || true
+    fi
+  fi
+
+  rm -f "$SECRETS_BACKUP" "$LOGIN_BODY" "$COOKIE_JAR"
+  exit "$status"
+}
+trap cleanup EXIT
+
+if ! command -v ss >/dev/null 2>&1; then
+  echo "ss is required to check port 8080 (install iproute2)" >&2
+  exit 1
+fi
+if ! command -v sqlx >/dev/null 2>&1; then
+  echo "sqlx-cli 0.9.0 is required to apply migrations" >&2
+  exit 1
+fi
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "openssl is required to generate the E2E admin password" >&2
+  exit 1
+fi
+if ! command -v psql >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
+  echo "install psql or Docker; one is required to seed the smoke station" >&2
+  exit 1
+fi
+
+api_healthy() {
+  curl -fsS --connect-timeout 2 --max-time 5 \
+    http://127.0.0.1:8080/health >/dev/null 2>&1
+}
+
+api_ready() {
+  curl -fsS --connect-timeout 2 --max-time 5 \
+    http://127.0.0.1:8080/ready 2>/dev/null | grep -q '"status":"ready"'
+}
+
+echo "applying migrations"
+(cd backend && sqlx migrate run)
+DB_READY=1
+
+echo "building api-server"
+(cd backend && cargo build -p api-server)
+
+if ss -ltnH 'sport = :8080' | grep -q .; then
+  if ! api_healthy || ! api_ready; then
+    echo "port 8080 is already in use, but it is not a healthy api-server" >&2
+    ss -ltnp 'sport = :8080' >&2 || true
+    exit 1
+  fi
+  echo "reusing the running api-server on 127.0.0.1:8080"
+else
+  echo "starting api-server on 127.0.0.1:8080"
+  ./backend/target/debug/api-server >"$API_LOG" 2>&1 &
+  API_PID=$!
+  STARTED_API=1
+
+  for _ in $(seq 1 30); do
+    if api_healthy && api_ready; then
+      break
+    fi
+    if ! kill -0 "$API_PID" 2>/dev/null; then
+      echo "api-server exited before becoming healthy; log follows:" >&2
+      cat "$API_LOG" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+
+  if ! api_healthy || ! api_ready; then
+    echo "api-server did not become ready on 127.0.0.1:8080; log follows:" >&2
+    cat "$API_LOG" >&2
+    exit 1
+  fi
+fi
+
+echo "seeding the smoke station and admin"
+psql_run >/dev/null <<SQL
+DELETE FROM station_channel_state_history
+ WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('e', 64));
+DELETE FROM station_state_history
+ WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('e', 64));
+DELETE FROM stations WHERE business_key = repeat('e', 64);
+DELETE FROM users WHERE username = '$E2E_ADMIN';
+
+INSERT INTO stations (business_key, source_type, station_kind, station_name,
+                      location, location_name, location_precision, status, row_hash)
+VALUES (repeat('e', 64), 'RRL', 'FB', 'Smoke Station',
+        ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+        'Warszawa', 'EXACT', 'ACTIVE', repeat('a', 64));
+
+INSERT INTO station_channels (station_id, channel_key, freq_tx_hz, modulation,
+                              channel_role, status, erp_dbw, row_hash)
+SELECT id, repeat('f', 64), 145500000, 'FM', 'TX', 'ACTIVE', 20, repeat('b', 64)
+FROM stations WHERE business_key = repeat('e', 64);
+SQL
+
+if [[ -f "$SECRETS_FILE" ]]; then
+  SECRETS_BACKUP=$(mktemp)
+  cp -p "$SECRETS_FILE" "$SECRETS_BACKUP"
+fi
+SECRETS_TOUCHED=1
+mkdir -p "$(dirname "$SECRETS_FILE")"
+
+password="$(openssl rand -hex 24)"
+if ! printf '%s\n' "$password" \
+  | ./backend/target/debug/api-server admin create \
+      --username "$E2E_ADMIN" --password-stdin >/dev/null; then
+  echo "failed to seed the E2E admin; is DATABASE_URL reachable?" >&2
+  exit 1
+fi
+printf 'ADMIN_USERNAME=%s\nADMIN_PASSWORD=%s\n' "$E2E_ADMIN" "$password" \
+  >"$SECRETS_FILE"
+
+# Fail before launching a browser if the seeded admin cannot authenticate
+# against the API actually listening on 8080.
+login_status=$(curl -sS --connect-timeout 2 --max-time 10 \
+  -o "$LOGIN_BODY" -w '%{http_code}' \
+  -c "$COOKIE_JAR" \
+  -H 'content-type: application/json' \
+  -d "{\"username\":\"$E2E_ADMIN\",\"password\":\"$password\"}" \
+  http://127.0.0.1:8080/api/v1/auth/login)
+if [[ "$login_status" != "200" ]]; then
+  echo "seeded admin cannot log in (HTTP $login_status): $(cat "$LOGIN_BODY")" >&2
+  echo "check that the API on 8080 uses the DATABASE_URL from .env" >&2
+  exit 1
+fi
+
+echo "running the Playwright smoke test"
+if ! (
+  cd frontend
+  ADMIN_USERNAME="$E2E_ADMIN" ADMIN_PASSWORD="$password" npx playwright test
+); then
+  if [[ "$STARTED_API" == "1" ]]; then
+    echo "frontend e2e failed; api-server log follows:" >&2
+    cat "$API_LOG" >&2
+  fi
+  exit 1
+fi
+
+echo "frontend e2e ok"

@@ -1,0 +1,791 @@
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { toast } from 'sonner'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { SidePanel } from '@/features/shell/SidePanel'
+import { MapPage } from '@/routes/MapPage'
+import { useUiStore } from '@/stores/ui'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type {
+  ChannelSummary,
+  GeoPoint,
+  Page,
+  ScanItem,
+  StationDetail,
+  StationSummary,
+} from '@/types/api'
+
+import { ScannerPanel } from './ScannerPanel'
+
+const virtualizer = vi.hoisted(() => ({
+  items: null as null | Array<{
+    index: number
+    start: number
+    size: number
+    key: number
+  }>,
+}))
+
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: (options: { count: number }) => ({
+    getTotalSize: () => options.count * 64,
+    getVirtualItems: () =>
+      virtualizer.items ??
+      Array.from({ length: options.count }, (_, index) => ({
+        index,
+        start: index * 64,
+        size: 64,
+        key: index,
+      })),
+    measureElement: () => {},
+  }),
+}))
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}))
+
+const mapProps = vi.hoisted(() => ({
+  current: null as null | {
+    scanArea: { lat: number; lon: number; radiusKm: number } | null
+    onMapPoint: (point: GeoPoint) => void
+  },
+}))
+
+vi.mock('@/features/map/MapView', () => ({
+  MapView: (props: {
+    scanArea: { lat: number; lon: number; radiusKm: number } | null
+    onMapPoint: (point: GeoPoint) => void
+  }) => {
+    mapProps.current = props
+
+    return (
+      <button
+        type="button"
+        data-testid="mock-map-point"
+        onClick={() => props.onMapPoint({ lat: 51.5, lon: 20.5 })}
+      >
+        Mapa
+      </button>
+    )
+  },
+}))
+
+function makeStation(
+  overrides: Partial<StationSummary> = {},
+): StationSummary {
+  return {
+    id: 'station-1',
+    station_name: 'Alpha FM',
+    callsign: 'SP5ABC',
+    station_kind: 'FB',
+    network_type: 'FM',
+    source_type: 'RRL',
+    status: 'ACTIVE',
+    location: { lat: 52.2297, lon: 21.0122 },
+    location_name: 'Warszawa',
+    location_precision: 'EXACT',
+    valid_to: '2027-01-01',
+    data_quality: 'HIGH',
+    ...overrides,
+  }
+}
+
+function makeChannel(
+  overrides: Partial<ChannelSummary> = {},
+): ChannelSummary {
+  return {
+    channel_key: 'chan-a',
+    freq_tx_hz: 448_687_500,
+    freq_rx_hz: 448_687_500,
+    bandwidth_hz: 12_500,
+    emission_code: '11K0F3E',
+    modulation: 'FM',
+    is_digital: false,
+    erp_dbw: 10,
+    erp_watts: 10,
+    eirp_dbm: 20,
+    antenna_height_agl: 30,
+    azimuth_deg: 90,
+    elevation_deg: 0,
+    antenna_gain_db: 3,
+    polarization: 'V',
+    channel_role: 'TX',
+    status: 'ACTIVE',
+    valid_from: '2026-01-01',
+    valid_to: '2027-01-01',
+    ...overrides,
+  }
+}
+
+function makeScanItem(overrides: Partial<ScanItem> = {}): ScanItem {
+  return {
+    station: makeStation(),
+    channel: makeChannel(),
+    distance_km: 12.34,
+    bearing_deg: 45,
+    eirp_dbm: 20,
+    path_loss_db: 110,
+    received_power_dbm: -60,
+    audibility: 'AUDIBLE',
+    ...overrides,
+  }
+}
+
+function makeDetail(
+  overrides: Partial<StationDetail> = {},
+): StationDetail {
+  return {
+    ...makeStation(),
+    permit_number: null,
+    permit_status: null,
+    operator_name: null,
+    teryt_code: null,
+    coverage_radius_km: null,
+    point_b_location: null,
+    link_group_key: null,
+    link_length_km: null,
+    link_bearing_deg: null,
+    first_seen_snapshot: null,
+    last_seen_snapshot: null,
+    channels: [makeChannel()],
+    sources: [],
+    ...overrides,
+  }
+}
+
+function page<T>(items: T[], overrides: Partial<Page<T>> = {}): Page<T> {
+  return {
+    items,
+    total: items.length,
+    limit: 100,
+    offset: 0,
+    ...overrides,
+  }
+}
+
+function scanHandler(
+  build: (url: URL) => Page<ScanItem>,
+  requests?: URL[],
+) {
+  return http.get('/api/v1/scan', ({ request }) => {
+    const url = new URL(request.url)
+    requests?.push(url)
+    return HttpResponse.json(build(url))
+  })
+}
+
+function setValue(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+}
+
+function renderScanner() {
+  return renderWithProviders(<ScannerPanel />)
+}
+
+async function runScan() {
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+  return user
+}
+
+beforeEach(() => {
+  useUiStore.setState(useUiStore.getInitialState(), true)
+  virtualizer.items = null
+  mapProps.current = null
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(() => 'blob:chirp'),
+  })
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  })
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+    () => {},
+  )
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('ScanFilters validation', () => {
+  it('rejects a radius outside 1-500 km and an inverted frequency range', async () => {
+    const requests: URL[] = []
+    server.use(scanHandler(() => page([]), requests))
+    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    const user = userEvent.setup()
+    renderScanner()
+
+    setValue('Promień (km)', '0')
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    expect(
+      screen.getByText('Promień musi być liczbą od 1 do 500 km.'),
+    ).toBeInTheDocument()
+
+    setValue('Promień (km)', '501')
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    expect(
+      screen.getByText('Promień musi być liczbą od 1 do 500 km.'),
+    ).toBeInTheDocument()
+
+    setValue('Promień (km)', '50')
+    setValue('Częstotliwość od (MHz)', '500')
+    setValue('Częstotliwość do (MHz)', '100')
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    expect(
+      screen.getByText(
+        'Częstotliwość minimalna nie może przekraczać maksymalnej.',
+      ),
+    ).toBeInTheDocument()
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+
+    expect(requests).toHaveLength(0)
+  })
+})
+
+describe('ScannerPanel', () => {
+  it('sends the receiver point, radius, frequency range, filters and link budget', async () => {
+    const requests: URL[] = []
+    server.use(scanHandler(() => page([]), requests))
+    useUiStore.setState({
+      scanPoint: { lat: 52.2297, lon: 21.0122 },
+      asOf: '2026-09-30',
+    })
+
+    renderScanner()
+
+    setValue('Częstotliwość od (MHz)', '430')
+    setValue('Częstotliwość do (MHz)', '440')
+    setValue('Modulacja', 'FM')
+    fireEvent.change(screen.getByLabelText('Status kanału'), {
+      target: { value: 'ACTIVE' },
+    })
+    fireEvent.change(screen.getByLabelText('Źródło'), {
+      target: { value: 'RRL' },
+    })
+    setValue('Czułość (dBm)', '-95')
+    setValue('Zysk (dBi)', '2.5')
+    setValue('Straty (dB)', '1.5')
+
+    await runScan()
+
+    await waitFor(() => {
+      expect(requests).toHaveLength(1)
+    })
+
+    const url = requests[0]!
+    expect(url.searchParams.get('lat')).toBe('52.2297')
+    expect(url.searchParams.get('lon')).toBe('21.0122')
+    expect(url.searchParams.get('radius_km')).toBe('50')
+    expect(url.searchParams.get('freq_min_hz')).toBe('430000000')
+    expect(url.searchParams.get('freq_max_hz')).toBe('440000000')
+    expect(url.searchParams.get('modulation')).toBe('FM')
+    expect(url.searchParams.get('status')).toBe('ACTIVE')
+    expect(url.searchParams.get('source_type')).toBe('RRL')
+    expect(url.searchParams.get('as_of')).toBe('2026-09-30')
+    expect(url.searchParams.get('sensitivity_dbm')).toBe('-95')
+    expect(url.searchParams.get('gain_dbi')).toBe('2.5')
+    expect(url.searchParams.get('loss_db')).toBe('1.5')
+    expect(url.searchParams.get('limit')).toBe('100')
+    expect(url.searchParams.get('offset')).toBe('0')
+  })
+
+  it('renders audibility badges and link-budget values, and selects a station', async () => {
+    server.use(
+      scanHandler(() =>
+        page([
+          makeScanItem({
+            station: makeStation({
+              id: 'station-1',
+              station_name: 'Alpha FM',
+            }),
+            channel: makeChannel({ freq_tx_hz: 145_500_000 }),
+          }),
+          makeScanItem({
+            audibility: 'MARGINAL',
+            station: makeStation({
+              id: 'station-2',
+              station_name: 'Beta FM',
+            }),
+            channel: makeChannel({ freq_tx_hz: 433_000_000 }),
+            distance_km: 20,
+            bearing_deg: 90,
+            eirp_dbm: 10,
+            path_loss_db: 120,
+            received_power_dbm: -105,
+          }),
+          makeScanItem({
+            audibility: 'OUT_OF_RANGE',
+            station: makeStation({
+              id: 'station-3',
+              station_name: 'Gamma FM',
+            }),
+            channel: makeChannel({ freq_tx_hz: 868_000_000 }),
+            distance_km: 40,
+            bearing_deg: 180,
+            eirp_dbm: 5,
+            path_loss_db: 130,
+            received_power_dbm: -125,
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    const user = userEvent.setup()
+    renderScanner()
+
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+
+    expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+    expect(screen.getByText('Beta FM')).toBeInTheDocument()
+    expect(screen.getByText('Gamma FM')).toBeInTheDocument()
+
+    expect(screen.getByText('AUDIBLE')).toBeInTheDocument()
+    expect(screen.getByText('MARGINAL')).toBeInTheDocument()
+    expect(screen.getByText('OUT_OF_RANGE')).toBeInTheDocument()
+
+    expect(screen.getByText('145,500 MHz')).toBeInTheDocument()
+    expect(screen.getByText('12,3 km')).toBeInTheDocument()
+    expect(screen.getByText('45,0°')).toBeInTheDocument()
+    expect(screen.getByText('20,0 dBm')).toBeInTheDocument()
+    expect(screen.getByText('110,0 dB')).toBeInTheDocument()
+    expect(screen.getByText('-60,0 dBm')).toBeInTheDocument()
+
+    const rows = screen.getAllByTestId('scan-row')
+    expect(rows).toHaveLength(3)
+
+    await user.click(rows[0]!)
+
+    expect(useUiStore.getState()).toMatchObject({
+      selectedStationId: 'station-1',
+      panelOpen: true,
+      panel: 'stations',
+    })
+  })
+
+  it('shows the empty state when nothing is audible', async () => {
+    server.use(scanHandler(() => page([])))
+    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    renderScanner()
+    await runScan()
+
+    expect(
+      await screen.findByText('Brak kanałów w tym obszarze'),
+    ).toBeInTheDocument()
+  })
+
+  it('loads the next page of results', async () => {
+    const requests: URL[] = []
+    server.use(
+      scanHandler((url) => {
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+
+        return offset === 0
+          ? page(
+              [
+                makeScanItem({
+                  station: makeStation({
+                    id: 'station-1',
+                    station_name: 'Alpha FM',
+                  }),
+                }),
+              ],
+              { total: 101 },
+            )
+          : page(
+              [
+                makeScanItem({
+                  station: makeStation({
+                    id: 'station-101',
+                    station_name: 'Ostatni kanał',
+                  }),
+                }),
+              ],
+              { total: 101, offset: 100 },
+            )
+      }, requests),
+    )
+    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    const user = userEvent.setup()
+    renderScanner()
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+
+    expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wczytaj więcej' }),
+    )
+
+    expect(await screen.findByText('Ostatni kanał')).toBeInTheDocument()
+    expect(screen.getAllByTestId('scan-row')).toHaveLength(2)
+    expect(
+      requests.some((url) => url.searchParams.get('offset') === '100'),
+    ).toBe(true)
+  })
+
+  it('uses the map center by default and arms the scan tool', async () => {
+    useUiStore.setState({
+      mapView: { lat: 50.1, lon: 19.9, zoom: 6, bbox: '' },
+    })
+
+    const user = userEvent.setup()
+    renderScanner()
+
+    expect(
+      screen.getByLabelText('Szerokość geograficzna'),
+    ).toHaveValue(50.1)
+    expect(screen.getByLabelText('Długość geograficzna')).toHaveValue(
+      19.9,
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wskaż na mapie' }),
+    )
+    expect(useUiStore.getState().mapTool).toBe('scan')
+
+    act(() => {
+      useUiStore.getState().setScanPoint({ lat: 51.25, lon: 20.75 })
+    })
+
+    expect(
+      screen.getByLabelText('Szerokość geograficzna'),
+    ).toHaveValue(51.25)
+    expect(screen.getByLabelText('Długość geograficzna')).toHaveValue(
+      20.75,
+    )
+
+    setValue('Promień (km)', '120')
+    expect(useUiStore.getState().scanRadiusKm).toBe(120)
+  })
+
+  it('exposes grid roles with associated column headers and cells', async () => {
+    server.use(scanHandler(() => page([makeScanItem()])))
+    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+
+    renderScanner()
+    await runScan()
+
+    const grid = await screen.findByRole('grid', {
+      name: 'Wyniki skanowania',
+    })
+    expect(grid).toHaveAttribute('aria-colcount', '8')
+
+    const headers = within(grid).getAllByRole('columnheader')
+    expect(headers.map((header) => header.textContent)).toEqual([
+      'Słyszalność',
+      'Stacja',
+      'Częstotliwość',
+      'Dystans',
+      'Azymut',
+      'EIRP',
+      'Straty',
+      'Odbiór',
+    ])
+    headers.forEach((header, index) => {
+      expect(header).toHaveAttribute('id', `scan-col-${index + 1}`)
+      expect(header).toHaveAttribute(
+        'aria-colindex',
+        String(index + 1),
+      )
+    })
+
+    const rows = within(grid).getAllByRole('row')
+    expect(rows).toHaveLength(2)
+    expect(rows[1]).toHaveAttribute('aria-rowindex', '2')
+
+    const cells = within(rows[1]!).getAllByRole('gridcell')
+    expect(cells).toHaveLength(8)
+    cells.forEach((cell, index) => {
+      expect(cell).toHaveAttribute(
+        'aria-colindex',
+        String(index + 1),
+      )
+      expect(cell).toHaveAttribute(
+        'aria-describedby',
+        `scan-col-${index + 1}`,
+      )
+    })
+  })
+
+  it('draws the scan area for a default-centre scan and a manual point edit', async () => {
+    server.use(scanHandler(() => page([])))
+    useUiStore.setState({
+      mapView: { lat: 50.1, lon: 19.9, zoom: 6, bbox: '' },
+    })
+
+    const user = userEvent.setup()
+    renderWithProviders(
+      <>
+        <MapPage />
+        <ScannerPanel />
+      </>,
+    )
+
+    expect(mapProps.current?.scanArea).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    await waitFor(() => {
+      expect(mapProps.current?.scanArea).toEqual({
+        lat: 50.1,
+        lon: 19.9,
+        radiusKm: 50,
+      })
+    })
+
+    setValue('Szerokość geograficzna', '51.5')
+    setValue('Długość geograficzna', '20.5')
+    setValue('Promień (km)', '120')
+
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    await waitFor(() => {
+      expect(mapProps.current?.scanArea).toEqual({
+        lat: 51.5,
+        lon: 20.5,
+        radiusKm: 120,
+      })
+    })
+  })
+
+  it('keeps scanner filters and results after opening a station detail', async () => {
+    const scanRequests: URL[] = []
+    server.use(
+      scanHandler(() => page([makeScanItem()]), scanRequests),
+      http.get('/api/v1/stations/:id', () =>
+        HttpResponse.json(makeDetail()),
+      ),
+      http.get('/api/v1/stations/:id/history', () =>
+        HttpResponse.json(page([])),
+      ),
+    )
+    useUiStore.setState({
+      panel: 'scanner',
+      scanPoint: { lat: 52.2297, lon: 21.0122 },
+    })
+
+    const user = userEvent.setup()
+    renderWithProviders(<SidePanel />)
+
+    setValue('Częstotliwość od (MHz)', '430')
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+
+    // With Skaner active, the inactive Stations and LOS tabpanels must stay
+    // out of the accessibility tree (Radix renders empty hidden divs for them).
+    expect(
+      screen.queryByRole('tabpanel', { name: 'Stacje' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('tabpanel', { name: 'LOS' }),
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getAllByTestId('scan-row')[0]!)
+
+    expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+
+    // The scanner stays mounted for state retention but must not be visible
+    // on the Stations or LOS tabs.
+    expect(
+      screen.queryByRole('tabpanel', { name: 'Skaner' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('tabpanel', { name: 'Stacje' }),
+    ).toBeVisible()
+
+    await user.click(screen.getByRole('tab', { name: 'LOS' }))
+    expect(
+      screen.queryByRole('tabpanel', { name: 'Skaner' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('tabpanel', { name: 'LOS' }),
+    ).toBeVisible()
+
+    await user.click(screen.getByRole('tab', { name: 'Skaner' }))
+
+    const scannerPanel = screen.getByRole('tabpanel', {
+      name: 'Skaner',
+    })
+    expect(scannerPanel).toBeVisible()
+    expect(
+      within(scannerPanel).getByText('Alpha FM'),
+    ).toBeInTheDocument()
+    expect(
+      within(scannerPanel).getByLabelText('Częstotliwość od (MHz)'),
+    ).toHaveValue(430)
+    expect(
+      screen.queryByRole('tabpanel', { name: 'Stacje' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('tabpanel', { name: 'LOS' }),
+    ).not.toBeInTheDocument()
+    expect(scanRequests).toHaveLength(1)
+  })
+
+  it('exports the active scanner filters as CHIRP', async () => {
+    let exportRequest: URL | null = null
+    server.use(
+      scanHandler(() => page([makeScanItem()])),
+      http.get('/api/v1/export/chirp', ({ request }) => {
+        exportRequest = new URL(request.url)
+        return new HttpResponse('csv', {
+          headers: {
+            'content-type': 'text/csv',
+            'content-disposition':
+              'attachment; filename="rf-chirp-20260930.csv"',
+          },
+        })
+      }),
+    )
+    useUiStore.setState({
+      scanPoint: { lat: 52.2297, lon: 21.0122 },
+      asOf: '2026-09-30',
+    })
+
+    const user = userEvent.setup()
+    renderScanner()
+
+    setValue('Częstotliwość od (MHz)', '430')
+    setValue('Częstotliwość do (MHz)', '440')
+    setValue('Modulacja', 'FM')
+    fireEvent.change(screen.getByLabelText('Status kanału'), {
+      target: { value: 'ACTIVE' },
+    })
+    fireEvent.change(screen.getByLabelText('Źródło'), {
+      target: { value: 'RRL' },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Skanuj' }))
+    await screen.findByText('Alpha FM')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Eksport CHIRP' }),
+    )
+
+    await waitFor(() => {
+      expect(exportRequest).not.toBeNull()
+    })
+
+    const params = exportRequest!.searchParams
+    expect(params.get('lat')).toBe('52.2297')
+    expect(params.get('lon')).toBe('21.0122')
+    expect(params.get('radius_km')).toBe('50')
+    expect(params.get('freq_min_hz')).toBe('430000000')
+    expect(params.get('freq_max_hz')).toBe('440000000')
+    expect(params.get('modulation')).toBe('FM')
+    expect(params.get('status')).toBe('ACTIVE')
+    expect(params.get('source_type')).toBe('RRL')
+    expect(params.get('as_of')).toBe('2026-09-30')
+    expect(params.get('limit')).toBe('5000')
+    expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('re-runs the scan and export for the current as-of after time travel', async () => {
+    const scanRequests: URL[] = []
+    let exportRequest: URL | null = null
+
+    server.use(
+      scanHandler((url) => {
+        const scanAsOf = url.searchParams.get('as_of')
+
+        return page([
+          makeScanItem({
+            station: makeStation({
+              id: `station-${scanAsOf}`,
+              station_name:
+                scanAsOf === '2026-08-31' ? 'Beta FM' : 'Alpha FM',
+            }),
+          }),
+        ])
+      }, scanRequests),
+      http.get('/api/v1/export/chirp', ({ request }) => {
+        exportRequest = new URL(request.url)
+        return new HttpResponse('csv', {
+          headers: {
+            'content-type': 'text/csv',
+            'content-disposition':
+              'attachment; filename="rf-chirp-20260831.csv"',
+          },
+        })
+      }),
+    )
+    useUiStore.setState({
+      scanPoint: { lat: 52.2297, lon: 21.0122 },
+      asOf: '2026-09-30',
+    })
+
+    renderScanner()
+    const user = await runScan()
+
+    expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+    expect(scanRequests[0]?.searchParams.get('as_of')).toBe('2026-09-30')
+
+    act(() => {
+      useUiStore.getState().setAsOf('2026-08-31')
+    })
+
+    await waitFor(() => {
+      expect(scanRequests).toHaveLength(2)
+    })
+    expect(scanRequests[1]!.searchParams.get('as_of')).toBe('2026-08-31')
+
+    expect(await screen.findByText('Beta FM')).toBeInTheDocument()
+    expect(screen.queryByText('Alpha FM')).not.toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Eksport CHIRP' }),
+    )
+
+    await waitFor(() => {
+      expect(exportRequest).not.toBeNull()
+    })
+
+    const exportParams = exportRequest!.searchParams
+    expect(exportParams.get('as_of')).toBe('2026-08-31')
+    expect(exportParams.get('lat')).toBe('52.2297')
+    expect(exportParams.get('radius_km')).toBe('50')
+  })
+})
+
+describe('MapPage scan tool', () => {
+  it('sets the scan point and resets the tool after a map click', async () => {
+    useUiStore.setState({ mapTool: 'scan' })
+
+    const user = userEvent.setup()
+    renderWithProviders(<MapPage />)
+
+    await user.click(screen.getByTestId('mock-map-point'))
+
+    expect(useUiStore.getState().scanPoint).toEqual({
+      lat: 51.5,
+      lon: 20.5,
+    })
+    expect(useUiStore.getState().mapTool).toBe('none')
+  })
+})

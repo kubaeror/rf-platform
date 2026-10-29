@@ -27,6 +27,11 @@ const IP_MISSING: &str = "203.0.113.93";
 const IP_INVALID: &str = "203.0.113.94";
 const IP_HISTORY: &str = "203.0.113.95";
 const IP_VALIDATION: &str = "203.0.113.96";
+const IP_KEY_CURRENT: &str = "203.0.113.97";
+const IP_KEY_HISTORY: &str = "203.0.113.98";
+const IP_KEY_BOTH: &str = "203.0.113.99";
+const IP_KEY_NEITHER: &str = "203.0.113.100";
+const IP_KEY_UNKNOWN: &str = "203.0.113.101";
 
 const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -179,6 +184,13 @@ async fn get(app: &axum::Router, uri: &str, jar: &CookieJar, ip: &str) -> axum::
 fn los_uri(station: Uuid, channel: i64, target: (f64, f64), height_m: f64) -> String {
     format!(
         "/api/v1/los?station_id={station}&channel_id={channel}&lat={}&lon={}&target_height_m={height_m}",
+        target.0, target.1
+    )
+}
+
+fn los_uri_by_key(station: Uuid, channel_key: &str, target: (f64, f64), height_m: f64) -> String {
+    format!(
+        "/api/v1/los?station_id={station}&channel_key={channel_key}&lat={}&lon={}&target_height_m={height_m}",
         target.0, target.1
     )
 }
@@ -822,4 +834,235 @@ async fn los_validates_parameters(pool: PgPool) {
         let body = body_json(response).await;
         assert_eq!(body["error"]["code"], code, "{label}: {body}");
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn los_accepts_channel_key_for_current_state(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_KEY_CURRENT,
+        "los-key-current-admin",
+        "los key current password",
+    )
+    .await;
+    let (station, channel) = seed_link_fixture(&state.db).await;
+
+    let response = get(
+        &app,
+        &los_uri_by_key(station, "chan-los", TARGET, 100.0),
+        &jar,
+        IP_KEY_CURRENT,
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        body_json(response).await
+    );
+    let body = body_json(response).await;
+
+    assert_eq!(body["station_id"], station.to_string());
+    assert_eq!(
+        body["channel_id"], channel,
+        "the response must carry the live channel id: {body}"
+    );
+    assert_eq!(body["los_clear"], true);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn los_accepts_channel_key_for_historical_state(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_KEY_HISTORY,
+        "los-key-history-admin",
+        "los key history password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    let station = insert_station(
+        &mut tx,
+        StationSeed {
+            business_key: "los-key-history",
+            station_name: "LOS Key History",
+            source_type: "RRL",
+            lat: Some(WARSAW.0),
+            lon: Some(WARSAW.1),
+            status: "ACTIVE",
+            last_seen: "2026-09-30",
+            row_hash: HASH_A,
+        },
+    )
+    .await;
+    let channel = insert_channel(
+        &mut tx,
+        station,
+        ChannelSeed {
+            channel_key: "chan-key-history",
+            freq_tx_hz: FREQ_HZ,
+            modulation: "FM",
+            status: "ACTIVE",
+            erp_dbw: Some(20.0),
+            erp_watts: Some(100.0),
+            eirp_dbm: None,
+            antenna_height_agl: Some(ANTENNA_HEIGHT_M),
+            last_seen: "2026-09-30",
+            row_hash: HASH_A,
+        },
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(&state.db, "2026-10-05").await;
+    sqlx::query(
+        "UPDATE station_channels \
+         SET freq_tx_hz = 145700000, erp_dbw = 10.0, erp_watts = 10.0, \
+             last_seen_snapshot = '2026-10-05' \
+         WHERE id = $1",
+    )
+    .bind(channel)
+    .execute(&mut *tx)
+    .await
+    .expect("channel is updated");
+    tx.commit().await.expect("transaction commits");
+
+    let response = get(
+        &app,
+        &format!(
+            "{}&as_of=2026-09-30",
+            los_uri_by_key(station, "chan-key-history", TARGET, 100.0)
+        ),
+        &jar,
+        IP_KEY_HISTORY,
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        body_json(response).await
+    );
+    let body = body_json(response).await;
+
+    assert_eq!(
+        body["channel_id"], channel,
+        "the response must carry the live channel id: {body}"
+    );
+    approx(
+        body["eirp_dbm"].as_f64().expect("eirp_dbm"),
+        erp_dbw_to_eirp_dbm(20.0),
+        1e-9,
+        "historical eirp_dbm",
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn los_rejects_both_channel_identifiers(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_KEY_BOTH,
+        "los-key-both-admin",
+        "los key both password",
+    )
+    .await;
+
+    let response = get(
+        &app,
+        &format!(
+            "/api/v1/los?station_id={}&channel_id=1&channel_key=chan-los&lat={}&lon={}&target_height_m=10",
+            Uuid::new_v4(),
+            TARGET.0,
+            TARGET.1
+        ),
+        &jar,
+        IP_KEY_BOTH,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "bad_request");
+    assert_eq!(
+        body["error"]["message"],
+        "exactly one of channel_id or channel_key is required"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn los_rejects_neither_channel_identifier(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_KEY_NEITHER,
+        "los-key-neither-admin",
+        "los key neither password",
+    )
+    .await;
+
+    let response = get(
+        &app,
+        &format!(
+            "/api/v1/los?station_id={}&lat={}&lon={}&target_height_m=10",
+            Uuid::new_v4(),
+            TARGET.0,
+            TARGET.1
+        ),
+        &jar,
+        IP_KEY_NEITHER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "bad_request");
+    assert_eq!(
+        body["error"]["message"],
+        "exactly one of channel_id or channel_key is required"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn los_rejects_unknown_channel_key(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_KEY_UNKNOWN,
+        "los-key-unknown-admin",
+        "los key unknown password",
+    )
+    .await;
+    let (station, _) = seed_link_fixture(&state.db).await;
+
+    let response = get(
+        &app,
+        &los_uri_by_key(station, "chan-does-not-exist", TARGET, 100.0),
+        &jar,
+        IP_KEY_UNKNOWN,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "not_found");
 }

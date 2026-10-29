@@ -1,0 +1,78 @@
+import { lazy, Suspense, type ReactNode } from 'react'
+import { Navigate, Route, Routes } from 'react-router-dom'
+
+import { Skeleton } from '@/components/ui/skeleton'
+import { ProtectedRoute } from '@/features/auth/ProtectedRoute'
+import { LoginPage } from '@/features/auth/LoginPage'
+import { NotFound } from '@/routes/NotFound'
+
+// Route-level code splitting keeps MapLibre, the analysis panels, and the admin
+// screens out of the login bundle.
+const AppShell = lazy(() =>
+  import('@/features/shell/AppShell').then((module) => ({
+    default: module.AppShell,
+  })),
+)
+const MapPage = lazy(() =>
+  import('@/routes/MapPage').then((module) => ({ default: module.MapPage })),
+)
+const AdminUsersPage = lazy(() =>
+  import('@/routes/AdminUsersPage').then((module) => ({
+    default: module.AdminUsersPage,
+  })),
+)
+const AdminIngestRunsPage = lazy(() =>
+  import('@/routes/AdminIngestRunsPage').then((module) => ({
+    default: module.AdminIngestRunsPage,
+  })),
+)
+
+function RouteFallback() {
+  return (
+    <div
+      data-testid="route-loading"
+      role="status"
+      aria-label="Ładowanie widoku"
+      className="flex flex-1 flex-col gap-3 p-6"
+    >
+      <Skeleton className="h-8 w-56" />
+      <Skeleton className="h-4 w-80" />
+      <Skeleton className="h-64 w-full" />
+    </div>
+  )
+}
+
+/**
+ * A boundary per lazy route keeps the shell mounted while a child route chunk
+ * loads; only the route area shows the skeleton.
+ */
+function lazyRoute(element: ReactNode) {
+  return <Suspense fallback={<RouteFallback />}>{element}</Suspense>
+}
+
+function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+
+      <Route element={<ProtectedRoute />}>
+        <Route element={lazyRoute(<AppShell />)}>
+          <Route index element={<Navigate to="/map" replace />} />
+          <Route path="/map" element={lazyRoute(<MapPage />)} />
+
+          <Route element={<ProtectedRoute adminOnly />}>
+            <Route path="/admin/users" element={lazyRoute(<AdminUsersPage />)} />
+            <Route
+              path="/admin/ingest-runs"
+              element={lazyRoute(<AdminIngestRunsPage />)}
+            />
+          </Route>
+
+          <Route path="*" element={<NotFound />} />
+        </Route>
+      </Route>
+    </Routes>
+  )
+}
+
+export default App

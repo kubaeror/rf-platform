@@ -1,0 +1,1006 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse, delay } from 'msw'
+import { flushSync } from 'react-dom'
+import { toast } from 'sonner'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  formatDate,
+  formatDateTime,
+  formatDbm,
+  formatFrequencyHz,
+  formatKm,
+  kindLabel,
+  statusLabel,
+} from '@/lib/format'
+import { useUiStore } from '@/stores/ui'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type {
+  ChannelSummary,
+  HistoryItem,
+  Page,
+  SourceSummary,
+  StationDetail,
+  StationSummary,
+} from '@/types/api'
+
+import { exportChirp } from '../chirp/exportChirp'
+import { StationPanel } from './StationPanel'
+
+const virtualizer = vi.hoisted(() => ({
+  items: null as null | Array<{
+    index: number
+    start: number
+    size: number
+    key: number
+  }>,
+}))
+
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: (options: { count: number }) => ({
+    getTotalSize: () => options.count * 64,
+    getVirtualItems: () =>
+      virtualizer.items ??
+      Array.from({ length: options.count }, (_, index) => ({
+        index,
+        start: index * 64,
+        size: 64,
+        key: index,
+      })),
+    measureElement: () => {},
+  }),
+}))
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}))
+
+function makeStation(overrides: Partial<StationSummary> = {}): StationSummary {
+  return {
+    id: 'station-1',
+    station_name: 'Alpha FM',
+    callsign: 'SP5ABC',
+    station_kind: 'FB',
+    network_type: 'FM',
+    source_type: 'RRL',
+    status: 'ACTIVE',
+    location: { lat: 52.2297, lon: 21.0122 },
+    location_name: 'Warszawa',
+    location_precision: 'EXACT',
+    valid_to: '2027-01-01',
+    data_quality: 'HIGH',
+    ...overrides,
+  }
+}
+
+function makeChannel(
+  overrides: Partial<ChannelSummary> = {},
+): ChannelSummary {
+  return {
+    channel_key: 'chan-a',
+    freq_tx_hz: 448_687_500,
+    freq_rx_hz: 448_687_500,
+    bandwidth_hz: 12_500,
+    emission_code: '11K0F3E',
+    modulation: 'FM',
+    is_digital: false,
+    erp_dbw: 10,
+    erp_watts: 10,
+    eirp_dbm: 20,
+    antenna_height_agl: 30,
+    azimuth_deg: 90,
+    elevation_deg: 0,
+    antenna_gain_db: 3,
+    polarization: 'V',
+    channel_role: 'TX',
+    status: 'ACTIVE',
+    valid_from: '2026-01-01',
+    valid_to: '2027-01-01',
+    ...overrides,
+  }
+}
+
+function makeSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
+  return {
+    source_type: 'RRL',
+    source_record_id: 'RRL/1',
+    source_dataset: '1070',
+    source_file: 'rrl.xlsx',
+    source_url: 'https://example.test/rrl.xlsx',
+    source_license: 'CC BY 4.0',
+    retrieved_at: '2026-09-30T10:00:00Z',
+    ...overrides,
+  }
+}
+
+function makeDetail(overrides: Partial<StationDetail> = {}): StationDetail {
+  return {
+    ...makeStation(),
+    permit_number: 'RRL/1',
+    permit_status: 'Ważne',
+    operator_name: 'Operator A',
+    teryt_code: '146501',
+    coverage_radius_km: 5,
+    point_b_location: null,
+    link_group_key: null,
+    link_length_km: null,
+    link_bearing_deg: null,
+    first_seen_snapshot: '2026-01-01',
+    last_seen_snapshot: '2026-09-30',
+    channels: [makeChannel()],
+    sources: [makeSource()],
+    ...overrides,
+  }
+}
+
+function makeHistory(overrides: Partial<HistoryItem> = {}): HistoryItem {
+  return {
+    id: 1,
+    snapshot_date: '2026-10-05',
+    action: 'MODIFIED',
+    diff: {},
+    created_at: '2026-10-05T08:30:00Z',
+    ...overrides,
+  }
+}
+
+function page<T>(items: T[], overrides: Partial<Page<T>> = {}): Page<T> {
+  return {
+    items,
+    total: items.length,
+    limit: 100,
+    offset: 0,
+    ...overrides,
+  }
+}
+
+function stationListHandler(
+  build: (url: URL) => Page<StationSummary>,
+  requests?: URL[],
+) {
+  return http.get('/api/v1/stations', ({ request }) => {
+    const url = new URL(request.url)
+    requests?.push(url)
+    return HttpResponse.json(build(url))
+  })
+}
+
+type StationDetailResult =
+  | StationDetail
+  | Response
+  | Promise<StationDetail | Response>
+
+function stationDetailHandler(
+  build: (url: URL) => StationDetailResult,
+  requests?: URL[],
+) {
+  return http.get('/api/v1/stations/:id', async ({ request }) => {
+    const url = new URL(request.url)
+    requests?.push(url)
+    const result = await build(url)
+    return result instanceof Response ? result : HttpResponse.json(result)
+  })
+}
+
+function stationHistoryHandler(
+  build: (url: URL) => Page<HistoryItem> | Response,
+  requests?: URL[],
+) {
+  return http.get('/api/v1/stations/:id/history', ({ request }) => {
+    const url = new URL(request.url)
+    requests?.push(url)
+    const result = build(url)
+    return result instanceof Response ? result : HttpResponse.json(result)
+  })
+}
+
+function notFound() {
+  return HttpResponse.json(
+    { error: { code: 'not_found', message: 'station not found' } },
+    { status: 404 },
+  )
+}
+
+function renderStationPanel(onFlyTo = vi.fn()) {
+  return {
+    onFlyTo,
+    ...renderWithProviders(<StationPanel onFlyTo={onFlyTo} />),
+  }
+}
+
+/**
+ * Records DOM insertions of a specific text so tests can prove an empty
+ * state was never painted, even for a single frame.
+ */
+function watchForText(text: string) {
+  const matches: string[] = []
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (
+        record.type === 'characterData' &&
+        record.target.textContent?.includes(text)
+      ) {
+        matches.push(record.target.textContent)
+      }
+
+      for (const node of Array.from(record.addedNodes)) {
+        if (node.textContent?.includes(text)) {
+          matches.push(node.textContent)
+        }
+      }
+    }
+  })
+
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  })
+
+  return {
+    matches,
+    stop: () => observer.disconnect(),
+  }
+}
+
+/**
+ * Records every DOM mutation snapshot where both texts are present. Used to
+ * prove a station switch never commits a new header with the old timeline.
+ */
+function watchForCombination(required: string, forbidden: string) {
+  const matches: string[] = []
+
+  const check = () => {
+    const text = document.body.textContent ?? ''
+    if (text.includes(required) && text.includes(forbidden)) {
+      matches.push(text)
+    }
+  }
+
+  const observer = new MutationObserver(check)
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  })
+  check()
+
+  return {
+    matches,
+    stop: () => observer.disconnect(),
+  }
+}
+
+beforeEach(() => {
+  useUiStore.setState(useUiStore.getInitialState(), true)
+  virtualizer.items = null
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(() => 'blob:chirp'),
+  })
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  })
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+    () => {},
+  )
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('format helpers', () => {
+  it('formats Polish frequencies, dates, power, distance and labels', () => {
+    expect(formatFrequencyHz(145_850_000)).toBe('145,850 MHz')
+    expect(formatFrequencyHz(448_687_500)).toBe('448,6875 MHz')
+    expect(formatFrequencyHz(null)).toBe('—')
+    expect(formatDate('2026-09-30')).toBe('30.09.2026')
+    expect(formatDate(null)).toBe('—')
+    expect(formatDateTime('2026-09-30T12:34:56')).toBe(
+      '30.09.2026 12:34',
+    )
+    expect(formatDbm(20)).toBe('20,0 dBm')
+    expect(formatDbm(null)).toBe('—')
+    expect(formatKm(12.34)).toBe('12,3 km')
+    expect(formatKm(null)).toBe('—')
+    expect(statusLabel('ACTIVE')).toBe('Aktywna')
+    expect(statusLabel('EXPIRED')).toBe('Wygasła')
+    expect(statusLabel('CONFIRMED_DEAD')).toBe('Potwierdzona likwidacja')
+    expect(kindLabel('FB')).toBe('FB')
+    expect(kindLabel(null)).toBe('—')
+  })
+})
+
+describe('StationList', () => {
+  it('renders station rows and applies search, kind, status, source, bbox and as_of', async () => {
+    const requests: URL[] = []
+    server.use(
+      stationListHandler(
+        () =>
+          page([
+            makeStation(),
+            makeStation({
+              id: 'station-2',
+              station_name: 'Beta Repeater',
+              station_kind: 'REPEATER',
+              status: 'EXPIRED',
+              source_type: 'AMATEUR',
+              location: null,
+            }),
+          ]),
+        requests,
+      ),
+    )
+
+    useUiStore.setState({
+      asOf: '2026-09-30',
+      mapView: {
+        lat: 52,
+        lon: 19,
+        zoom: 6,
+        bbox: '14,49,24.2,54.9',
+      },
+    })
+
+    renderStationPanel()
+
+    expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+    expect(screen.getByText('Beta Repeater')).toBeInTheDocument()
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('as_of')).toBe('2026-09-30')
+      expect(last?.searchParams.get('bbox')).toBe('14,49,24.2,54.9')
+      expect(last?.searchParams.get('limit')).toBe('100')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    fireEvent.change(screen.getByLabelText('Rodzaj stacji'), {
+      target: { value: 'FB' },
+    })
+    fireEvent.change(screen.getByLabelText('Status'), {
+      target: { value: 'ACTIVE' },
+    })
+    fireEvent.change(screen.getByLabelText('Źródło'), {
+      target: { value: 'RRL' },
+    })
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('kind')).toBe('FB')
+      expect(last?.searchParams.get('status')).toBe('ACTIVE')
+      expect(last?.searchParams.get('source_type')).toBe('RRL')
+    })
+  })
+
+  it('debounces search by 250ms and drops the bbox while searching', async () => {
+    const requests: URL[] = []
+    server.use(
+      stationListHandler(() => page([makeStation()]), requests),
+    )
+
+    useUiStore.setState({
+      mapView: { lat: 52, lon: 19, zoom: 6, bbox: '14,49,24.2,54.9' },
+    })
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByText('Alpha FM')
+    requests.length = 0
+
+    await user.type(screen.getByLabelText('Szukaj stacji'), 'Alpha')
+
+    expect(
+      requests.some((url) => url.searchParams.get('q') === 'Alpha'),
+    ).toBe(false)
+
+    await waitFor(
+      () => {
+        const last = requests.at(-1)
+        expect(last?.searchParams.get('q')).toBe('Alpha')
+        expect(last?.searchParams.get('bbox')).toBeNull()
+      },
+      { timeout: 1500 },
+    )
+  })
+
+  it('shows an empty state', async () => {
+    server.use(stationListHandler(() => page([])))
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByText(/Brak stacji do wyświetlenia/),
+    ).toBeInTheDocument()
+  })
+
+  it('never flashes the empty state on the first successful list render', async () => {
+    server.use(stationListHandler(() => page([makeStation()])))
+
+    const watcher = watchForText('Brak stacji do wyświetlenia.')
+
+    try {
+      renderStationPanel()
+      expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+    } finally {
+      watcher.stop()
+    }
+
+    expect(watcher.matches).toHaveLength(0)
+  })
+
+  it('never flashes the empty state when returning to a cached list', async () => {
+    server.use(
+      stationListHandler(() => page([makeStation()])),
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await user.click(
+      await screen.findByRole('button', { name: /Alpha FM/ }),
+    )
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+
+    const watcher = watchForText('Brak stacji do wyświetlenia.')
+
+    try {
+      flushSync(() => {
+        useUiStore.getState().setSelectedStationId(null)
+      })
+      expect(
+        screen.getByRole('button', { name: /Alpha FM/ }),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText('Brak stacji do wyświetlenia.'),
+      ).not.toBeInTheDocument()
+    } finally {
+      watcher.stop()
+    }
+
+    expect(watcher.matches).toHaveLength(0)
+  })
+
+  it('loads the next page and appends its rows', async () => {
+    const requests: URL[] = []
+    const firstPage = Array.from({ length: 100 }, (_, index) =>
+      makeStation({
+        id: `station-${index + 1}`,
+        station_name: `Stacja ${index + 1}`,
+      }),
+    )
+
+    server.use(
+      stationListHandler((url) => {
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        return offset === 0
+          ? page(firstPage, { total: 101 })
+          : page(
+              [
+                makeStation({
+                  id: 'station-101',
+                  station_name: 'Ostatnia stacja',
+                }),
+              ],
+              { total: 101, offset: 100 },
+            )
+      }, requests),
+    )
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByText('Stacja 1')
+    expect(screen.getAllByTestId('station-row')).toHaveLength(100)
+
+    await user.click(
+      screen.getByRole('button', { name: 'Wczytaj więcej' }),
+    )
+
+    expect(await screen.findByText('Ostatnia stacja')).toBeInTheDocument()
+    expect(screen.getAllByTestId('station-row')).toHaveLength(101)
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (url) => url.searchParams.get('offset') === '100',
+        ),
+      ).toBe(true)
+    })
+  })
+
+  it('renders only the virtual items for a 100-item page', async () => {
+    virtualizer.items = [
+      { index: 0, start: 0, size: 64, key: 0 },
+      { index: 1, start: 64, size: 64, key: 1 },
+    ]
+    server.use(
+      stationListHandler(() =>
+        page(
+          Array.from({ length: 100 }, (_, index) =>
+            makeStation({
+              id: `station-${index + 1}`,
+              station_name: `Stacja ${index + 1}`,
+            }),
+          ),
+        ),
+      ),
+    )
+
+    renderStationPanel()
+
+    expect(await screen.findByText('Stacja 1')).toBeInTheDocument()
+    expect(screen.getByText('Stacja 2')).toBeInTheDocument()
+    expect(screen.queryByText('Stacja 3')).not.toBeInTheDocument()
+    expect(screen.getAllByTestId('station-row')).toHaveLength(2)
+  })
+
+  it('selects a station and opens its detail when a row is clicked', async () => {
+    server.use(
+      stationListHandler(() => page([makeStation()])),
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await user.click(
+      await screen.findByRole('button', { name: /Alpha FM/ }),
+    )
+
+    expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('StationDetailPanel', () => {
+  it('renders channels and sources, hides raw data, and shows Brak lokalizacji', async () => {
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({
+          location: null,
+          location_name: null,
+          sources: [
+            {
+              ...makeSource(),
+              raw: { secret: 'raw-secret-value' },
+            } as unknown as SourceSummary,
+          ],
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Brak lokalizacji')).toBeInTheDocument()
+    expect(screen.getByText('chan-a')).toBeInTheDocument()
+    expect(screen.getByText('448,6875 MHz')).toBeInTheDocument()
+    expect(screen.getByText('11K0F3E')).toBeInTheDocument()
+    expect(screen.getAllByText(/rrl\.xlsx/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/CC BY 4\.0/)).toBeInTheDocument()
+    expect(screen.queryByText(/raw-secret-value/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/raw/)).not.toBeInTheDocument()
+  })
+
+  it('emits fly, LOS and CHIRP actions', async () => {
+    let exportRequest: URL | null = null
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+      http.get('/api/v1/export/chirp', ({ request }) => {
+        exportRequest = new URL(request.url)
+        return new HttpResponse('csv', {
+          headers: {
+            'content-type': 'text/csv',
+            'content-disposition': 'attachment; filename="stations.chirp.csv"',
+          },
+        })
+      }),
+    )
+    useUiStore.setState({
+      selectedStationId: 'station-1',
+      asOf: '2026-09-30',
+    })
+
+    const user = userEvent.setup()
+    const { onFlyTo } = renderStationPanel()
+
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Pokaż na mapie' }),
+    )
+    expect(onFlyTo).toHaveBeenCalledWith({ lat: 52.2297, lon: 21.0122 })
+
+    await user.click(
+      screen.getByRole('button', { name: 'LOS dla chan-a' }),
+    )
+    expect(useUiStore.getState()).toMatchObject({
+      losStationId: 'station-1',
+      losChannelKey: 'chan-a',
+      panel: 'los',
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Eksport CHIRP' }),
+    )
+
+    await waitFor(() => {
+      expect(exportRequest?.searchParams.get('station_ids')).toBe(
+        'station-1',
+      )
+      expect(exportRequest?.searchParams.get('as_of')).toBe('2026-09-30')
+    })
+    expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('shows a not-found state when the detail returns 404', async () => {
+    server.use(
+      stationDetailHandler(() => notFound()),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'missing' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByText('Stacja nie znaleziona'),
+    ).toBeInTheDocument()
+  })
+
+  it('uses a new query key for asOf and ignores a stale old response', async () => {
+    const detailRequests: URL[] = []
+    server.use(
+      stationDetailHandler(async (url) => {
+        const asOf = url.searchParams.get('as_of')
+        if (asOf === '2026-09-30') {
+          await delay(200)
+          return makeDetail({ station_name: 'Old Snapshot' })
+        }
+        return makeDetail({ station_name: 'New Snapshot' })
+      }, detailRequests),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({
+      selectedStationId: 'station-1',
+      asOf: '2026-09-30',
+    })
+
+    renderStationPanel()
+
+    await waitFor(() => {
+      expect(
+        detailRequests.some(
+          (url) => url.searchParams.get('as_of') === '2026-09-30',
+        ),
+      ).toBe(true)
+    })
+
+    act(() => {
+      useUiStore.getState().setAsOf('2026-10-05')
+    })
+
+    expect(
+      await screen.findByRole('heading', { name: 'New Snapshot' }),
+    ).toBeInTheDocument()
+    expect(
+      detailRequests.some(
+        (url) => url.searchParams.get('as_of') === '2026-10-05',
+      ),
+    ).toBe(true)
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    })
+
+    expect(screen.queryByText('Old Snapshot')).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: 'New Snapshot' }),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('StationHistory', () => {
+  it('renders changed fields and channel added, removed and changed lists', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 1,
+            diff: {
+              status: 'EXPIRED',
+              station_name: 'Alpha FM',
+              channels: {
+                added: ['chan-c'],
+                removed: ['chan-a'],
+                changed: ['chan-b'],
+              },
+            },
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    expect(
+      await within(history).findByText(/status: "EXPIRED"/),
+    ).toBeInTheDocument()
+    expect(
+      within(history).getByText(/station_name: "Alpha FM"/),
+    ).toBeInTheDocument()
+    expect(within(history).getByText('Dodane kanały')).toBeInTheDocument()
+    expect(within(history).getByText('chan-c')).toBeInTheDocument()
+    expect(within(history).getByText('Usunięte kanały')).toBeInTheDocument()
+    expect(within(history).getByText('chan-a')).toBeInTheDocument()
+    expect(within(history).getByText('Zmienione kanały')).toBeInTheDocument()
+    expect(within(history).getByText('chan-b')).toBeInTheDocument()
+  })
+
+  it('never flashes the empty history state on first load', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 1,
+            diff: { note: 'alpha-history' },
+          }),
+        ]),
+      ),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    const watcher = watchForText('Brak historii zmian.')
+
+    try {
+      renderStationPanel()
+      expect(
+        await screen.findByText(/note: "alpha-history"/),
+      ).toBeInTheDocument()
+    } finally {
+      watcher.stop()
+    }
+
+    expect(watcher.matches).toHaveLength(0)
+  })
+
+  it('shows only the new station history when switching between cached stations', async () => {
+    server.use(
+      stationDetailHandler((url) =>
+        url.pathname.includes('station-b')
+          ? makeDetail({ id: 'station-b', station_name: 'Beta FM' })
+          : makeDetail({ id: 'station-a', station_name: 'Alpha FM' }),
+      ),
+      stationHistoryHandler((url) => {
+        const isBeta = url.pathname.includes('station-b')
+
+        return page([
+          makeHistory({
+            id: isBeta ? 2 : 1,
+            diff: { note: isBeta ? 'beta-history' : 'alpha-history' },
+          }),
+        ])
+      }),
+    )
+    useUiStore.setState({ selectedStationId: 'station-a' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(/note: "alpha-history"/),
+    ).toBeInTheDocument()
+
+    act(() => {
+      useUiStore.getState().setSelectedStationId('station-b')
+    })
+    expect(
+      await screen.findByRole('heading', { name: 'Beta FM' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(/note: "beta-history"/),
+    ).toBeInTheDocument()
+
+    // Both details and histories are now cached; switch back and forth and
+    // ensure the old station's timeline never commits under the new header.
+    act(() => {
+      useUiStore.getState().setSelectedStationId('station-a')
+    })
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+    await screen.findByText(/note: "alpha-history"/)
+
+    const watcher = watchForCombination('Beta FM', 'alpha-history')
+
+    try {
+      flushSync(() => {
+        useUiStore.getState().setSelectedStationId('station-b')
+      })
+      expect(
+        screen.getByRole('heading', { name: 'Beta FM' }),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText(/note: "alpha-history"/),
+      ).not.toBeInTheDocument()
+      expect(
+        await screen.findByText(/note: "beta-history"/),
+      ).toBeInTheDocument()
+    } finally {
+      watcher.stop()
+    }
+
+    expect(watcher.matches).toHaveLength(0)
+    expect(
+      screen.queryByText(/note: "alpha-history"/),
+    ).not.toBeInTheDocument()
+  })
+
+  it('loads older history pages', async () => {
+    const requests: URL[] = []
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler((url) => {
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        if (offset === 0) {
+          return page(
+            [
+              makeHistory({
+                id: 2,
+                snapshot_date: '2026-10-05',
+                diff: { status: 'EXPIRED' },
+              }),
+            ],
+            { total: 2, limit: 20, offset: 0 },
+          )
+        }
+        return page(
+          [
+            makeHistory({
+              id: 1,
+              snapshot_date: '2026-09-30',
+              action: 'CREATED',
+              diff: { station_name: 'Alpha FM' },
+            }),
+          ],
+          { total: 2, limit: 20, offset: 20 },
+        )
+      }, requests),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    expect(
+      await within(history).findByText(/status: "EXPIRED"/),
+    ).toBeInTheDocument()
+
+    await user.click(
+      within(history).getByRole('button', {
+        name: 'Wczytaj starsze zmiany',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(
+        within(history).getByText(/station_name: "Alpha FM"/),
+      ).toBeInTheDocument()
+    })
+    expect(
+      requests.some((url) => url.searchParams.get('offset') === '20'),
+    ).toBe(true)
+  })
+
+  it('shows a not-found state when the history returns 404', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => notFound()),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    expect(
+      await within(history).findByText('Stacja nie znaleziona'),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('exportChirp', () => {
+  it('downloads the blob with the Content-Disposition filename and toasts', async () => {
+    server.use(
+      http.get('/api/v1/export/chirp', () =>
+        new HttpResponse('csv', {
+          headers: {
+            'content-type': 'text/csv',
+            'content-disposition': 'attachment; filename="stations.chirp.csv"',
+          },
+        }),
+      ),
+    )
+
+    const anchors: HTMLAnchorElement[] = []
+    const originalCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(
+      ((tagName: string, options?: ElementCreationOptions) => {
+        const element = originalCreateElement(tagName, options)
+        if (tagName === 'a') {
+          anchors.push(element as HTMLAnchorElement)
+        }
+        return element
+      }) as typeof document.createElement,
+    )
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      () => {},
+    )
+
+    await exportChirp({ station_ids: 'station-1' })
+
+    expect(URL.createObjectURL).toHaveBeenCalled()
+    expect(anchors[0]?.download).toBe('stations.chirp.csv')
+    expect(anchors[0]?.href).toBe('blob:chirp')
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:chirp')
+    expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('surfaces an ApiError as an error toast', async () => {
+    server.use(
+      http.get('/api/v1/export/chirp', () => notFound()),
+    )
+
+    await exportChirp({ station_ids: 'missing' })
+
+    expect(toast.error).toHaveBeenCalledWith('station not found')
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })
+})
+
+describe('tablet layout', () => {
+  it('keeps the station panel usable at 820x1180', async () => {
+    window.innerWidth = 820
+    window.innerHeight = 1180
+
+    server.use(stationListHandler(() => page([makeStation()])))
+
+    renderStationPanel()
+
+    const search = await screen.findByLabelText('Szukaj stacji')
+    expect(search).toHaveClass('max-lg:min-h-11')
+    expect(screen.getByLabelText('Rodzaj stacji')).toHaveClass(
+      'max-lg:min-h-11',
+    )
+    expect(screen.getByLabelText('Status')).toHaveClass('max-lg:min-h-11')
+    expect(screen.getByLabelText('Źródło')).toHaveClass('max-lg:min-h-11')
+
+    const row = await screen.findByTestId('station-row')
+    expect(row).toHaveClass('max-lg:min-h-11')
+  })
+})

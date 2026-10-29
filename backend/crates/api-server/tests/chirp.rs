@@ -23,6 +23,9 @@ const IP_FILTERS: &str = "203.0.113.102";
 const IP_HISTORY: &str = "203.0.113.103";
 const IP_VALIDATION: &str = "203.0.113.104";
 const IP_NAMES: &str = "203.0.113.105";
+const IP_RADIUS: &str = "203.0.113.106";
+const IP_CHANNEL_FILTERS: &str = "203.0.113.107";
+const IP_RADIUS_VALIDATION: &str = "203.0.113.108";
 
 const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -852,6 +855,249 @@ async fn chirp_export_validates_parameters(pool: PgPool) {
         &format!("/api/v1/export/chirp?limit=1&station_ids={alpha}"),
         &jar,
         IP_VALIDATION,
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        body_text(response).await
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn chirp_export_filters_by_radius(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_RADIUS,
+        "chirp-radius-admin",
+        "chirp radius password",
+    )
+    .await;
+    seed_export_fixture(&state.db).await;
+
+    // A 10 km radius around Warsaw keeps Alpha; Krakow is ~250 km away.
+    let response = get(
+        &app,
+        &format!(
+            "/api/v1/export/chirp?lat={}&lon={}&radius_km=10",
+            WARSAW.0, WARSAW.1
+        ),
+        &jar,
+        IP_RADIUS,
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        body_text(response).await
+    );
+    let body = body_text(response).await;
+    let entries = rows(&body);
+    assert_eq!(entries.len(), 1, "{body:?}");
+    assert_eq!(entries[0][1], "Alpha, Repeater");
+    assert_eq!(entries[0][2], "145.500000");
+    assert!(
+        !body.contains("Bravo"),
+        "the far station must be excluded: {body:?}"
+    );
+
+    // The maximum radius reaches Krakow and exports Bravo's two TX channels.
+    let response = get(
+        &app,
+        &format!(
+            "/api/v1/export/chirp?lat={}&lon={}&radius_km=500",
+            WARSAW.0, WARSAW.1
+        ),
+        &jar,
+        IP_RADIUS,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_text(response).await;
+    let entries = rows(&body);
+    let frequencies: Vec<&str> = entries.iter().map(|row| row[2].as_str()).collect();
+    assert_eq!(
+        frequencies,
+        vec!["145.500000", "145.900000", "146.100000"],
+        "{body:?}"
+    );
+
+    // Historical exports apply the same radius filter.
+    let response = get(
+        &app,
+        &format!(
+            "/api/v1/export/chirp?lat={}&lon={}&radius_km=10&as_of=2026-09-30",
+            WARSAW.0, WARSAW.1
+        ),
+        &jar,
+        IP_RADIUS,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_text(response).await;
+    let entries = rows(&body);
+    assert_eq!(entries.len(), 1, "{body:?}");
+    assert_eq!(entries[0][1], "Alpha, Repeater");
+    assert!(
+        !body.contains("Bravo"),
+        "the far station must be excluded: {body:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn chirp_export_filters_by_channel_and_station_fields(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_CHANNEL_FILTERS,
+        "chirp-channel-filter-admin",
+        "chirp channel filter password",
+    )
+    .await;
+    seed_export_fixture(&state.db).await;
+
+    // Expire Bravo's broadcast channel in a later snapshot so the current and
+    // historical reads disagree about its status.
+    let mut tx = begin_snapshot(&state.db, "2026-10-01").await;
+    sqlx::query(
+        "UPDATE station_channels \
+         SET status = 'EXPIRED', last_seen_snapshot = '2026-10-01' \
+         WHERE channel_key = 'chan-bravo-broadcast'",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("channel status is updated");
+    tx.commit().await.expect("transaction commits");
+
+    for (query, expected) in [
+        ("modulation=FM", vec!["145.500000"]),
+        ("modulation=am", vec!["146.100000"]),
+        ("modulation=ssb", vec!["145.900000"]),
+        ("status=ACTIVE", vec!["145.500000", "145.900000"]),
+        ("status=EXPIRED", vec!["146.100000"]),
+        ("source_type=BROADCAST_TV", vec!["145.900000", "146.100000"]),
+        ("source_type=RRL", vec!["145.500000"]),
+        ("modulation=FM&source_type=RRL", vec!["145.500000"]),
+        ("modulation=NFM", vec![]),
+    ] {
+        let response = get(
+            &app,
+            &format!("/api/v1/export/chirp?{query}"),
+            &jar,
+            IP_CHANNEL_FILTERS,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{query}: {}",
+            body_text(response).await
+        );
+        let body = body_text(response).await;
+        let entries = rows(&body);
+        let frequencies: Vec<&str> = entries.iter().map(|row| row[2].as_str()).collect();
+        assert_eq!(frequencies, expected, "{query}: {body:?}");
+    }
+
+    // Historical reads filter on the historical channel state.
+    for (query, expected) in [
+        ("as_of=2026-09-30&modulation=FM", vec!["145.500000"]),
+        (
+            "as_of=2026-09-30&source_type=BROADCAST_TV",
+            vec!["145.900000", "146.100000"],
+        ),
+        (
+            "as_of=2026-09-30&status=ACTIVE",
+            vec!["145.500000", "145.900000", "146.100000"],
+        ),
+        ("as_of=2026-09-30&status=EXPIRED", vec![]),
+        ("as_of=2026-10-01&status=EXPIRED", vec!["146.100000"]),
+    ] {
+        let response = get(
+            &app,
+            &format!("/api/v1/export/chirp?{query}"),
+            &jar,
+            IP_CHANNEL_FILTERS,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{query}: {}",
+            body_text(response).await
+        );
+        let body = body_text(response).await;
+        let entries = rows(&body);
+        let frequencies: Vec<&str> = entries.iter().map(|row| row[2].as_str()).collect();
+        assert_eq!(frequencies, expected, "{query}: {body:?}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn chirp_export_rejects_partial_radius(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_RADIUS_VALIDATION,
+        "chirp-radius-validation-admin",
+        "chirp radius validation password",
+    )
+    .await;
+
+    for (label, query) in [
+        ("lat only", "lat=52.2297"),
+        ("lon only", "lon=21.0122"),
+        ("radius only", "radius_km=10"),
+        ("lat and lon", "lat=52.2297&lon=21.0122"),
+        ("lat and radius", "lat=52.2297&radius_km=10"),
+        ("lon and radius", "lon=21.0122&radius_km=10"),
+        ("zero radius", "lat=52.2297&lon=21.0122&radius_km=0"),
+        ("negative radius", "lat=52.2297&lon=21.0122&radius_km=-5"),
+        (
+            "radius above the maximum",
+            "lat=52.2297&lon=21.0122&radius_km=501",
+        ),
+        ("non-finite radius", "lat=52.2297&lon=21.0122&radius_km=NaN"),
+        ("latitude out of range", "lat=91&lon=21.0122&radius_km=10"),
+        ("longitude out of range", "lat=52.2297&lon=181&radius_km=10"),
+    ] {
+        let response = get(
+            &app,
+            &format!("/api/v1/export/chirp?{query}"),
+            &jar,
+            IP_RADIUS_VALIDATION,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "{label}: {query}"
+        );
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "bad_request", "{label}: {body}");
+    }
+
+    // The complete group at the maximum radius is accepted.
+    let response = get(
+        &app,
+        "/api/v1/export/chirp?lat=52.2297&lon=21.0122&radius_km=500",
+        &jar,
+        IP_RADIUS_VALIDATION,
     )
     .await;
     assert_eq!(

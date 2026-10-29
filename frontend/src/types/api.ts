@@ -1,0 +1,223 @@
+/**
+ * Wire models returned by the Step 4 Rust API.
+ *
+ * Field names deliberately mirror the snake_case JSON payloads; do not rename
+ * them to camelCase without changing the backend contract.
+ */
+
+export type Role = 'admin' | 'user'
+
+export type Audibility = 'AUDIBLE' | 'MARGINAL' | 'OUT_OF_RANGE'
+
+export interface AuthUser {
+  id: string
+  username: string
+  role: Role
+}
+
+export interface MeResponse {
+  user: AuthUser
+}
+
+export interface LoginResponse {
+  user: {
+    username: string
+    role: Role
+  }
+}
+
+export interface UserSummary {
+  id: string
+  username: string
+  role: Role
+  is_active: boolean
+  last_login_at: string | null
+  created_at: string
+}
+
+export interface UserResponse {
+  user: UserSummary
+}
+
+export interface UsersResponse {
+  users: UserSummary[]
+  total: number
+}
+
+export interface GeoPoint {
+  lat: number
+  lon: number
+}
+
+export interface StationSummary {
+  id: string
+  station_name: string | null
+  callsign: string | null
+  station_kind: string
+  network_type: string | null
+  source_type: string
+  status: string
+  location: GeoPoint | null
+  location_name: string | null
+  location_precision: string
+  valid_to: string | null
+  data_quality: string
+}
+
+export interface ChannelSummary {
+  channel_key: string
+  freq_tx_hz: number
+  freq_rx_hz: number | null
+  bandwidth_hz: number | null
+  emission_code: string | null
+  modulation: string
+  is_digital: boolean | null
+  erp_dbw: number | null
+  erp_watts: number | null
+  eirp_dbm: number | null
+  antenna_height_agl: number | null
+  azimuth_deg: number | null
+  elevation_deg: number | null
+  antenna_gain_db: number | null
+  polarization: string | null
+  channel_role: string
+  status: string
+  valid_from: string | null
+  valid_to: string | null
+}
+
+export interface SourceSummary {
+  source_type: string
+  source_record_id: string | null
+  source_dataset: string | null
+  source_file: string | null
+  source_url: string | null
+  source_license: string | null
+  retrieved_at: string | null
+}
+
+export interface StationDetail extends StationSummary {
+  permit_number: string | null
+  permit_status: string | null
+  operator_name: string | null
+  teryt_code: string | null
+  coverage_radius_km: number | null
+  point_b_location: GeoPoint | null
+  link_group_key: string | null
+  link_length_km: number | null
+  link_bearing_deg: number | null
+  first_seen_snapshot: string | null
+  last_seen_snapshot: string | null
+  channels: ChannelSummary[]
+  sources: SourceSummary[]
+}
+
+export interface HistoryItem {
+  id: number
+  snapshot_date: string
+  action: string
+  diff: Record<string, unknown>
+  created_at: string
+}
+
+export interface Page<T> {
+  items: T[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface ScanItem {
+  station: StationSummary
+  channel: ChannelSummary
+  distance_km: number
+  bearing_deg: number
+  eirp_dbm: number
+  path_loss_db: number
+  received_power_dbm: number
+  audibility: Audibility
+}
+
+export interface LosResponse {
+  station_id: string
+  channel_id: number
+  distance_km: number
+  bearing_deg: number
+  eirp_dbm: number
+  path_loss_db: number
+  received_power_dbm: number
+  audibility: Audibility
+  curvature_drop_m: number
+  fresnel_radius_m: number
+  los_clear: boolean
+}
+
+export interface IngestRunSummary {
+  id: number
+  source_type: string
+  dataset_id: string | null
+  snapshot_date: string | null
+  status: string
+  rows_read: number
+  rows_inserted: number
+  rows_updated: number
+  rows_expired: number
+  error: string | null
+  started_at: string
+  finished_at: string | null
+}
+
+export interface StationListParams {
+  bbox?: string
+  q?: string
+  kind?: string
+  status?: string
+  source_type?: string
+  as_of?: string
+  limit?: number
+  offset?: number
+}
+
+export interface ScanParams {
+  lat: number
+  lon: number
+  radius_km?: number
+  freq_min_hz?: number
+  freq_max_hz?: number
+  modulation?: string
+  status?: string
+  source_type?: string
+  as_of?: string
+  sensitivity_dbm?: number
+  gain_dbi?: number
+  loss_db?: number
+  limit?: number
+  offset?: number
+}
+
+export interface ChirpParams {
+  bbox?: string
+  station_ids?: string
+  freq_min_hz?: number
+  freq_max_hz?: number
+  as_of?: string
+  limit?: number
+  lat?: number
+  lon?: number
+  radius_km?: number
+  modulation?: string
+  status?: string
+  source_type?: string
+}
+
+export interface LosParams {
+  station_id: string
+  channel_key: string
+  lat: number
+  lon: number
+  target_height_m: number
+  sensitivity_dbm?: number
+  gain_dbi?: number
+  loss_db?: number
+  as_of?: string
+}

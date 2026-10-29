@@ -33,7 +33,8 @@ const MIN_LINK_DISTANCE_KM: f64 = 0.001;
 #[derive(Debug, Clone)]
 pub struct LosRequest {
     pub station_id: Uuid,
-    pub channel_id: i64,
+    pub channel_id: Option<i64>,
+    pub channel_key: Option<String>,
     pub target: Coordinate,
     pub target_height_m: f64,
     pub receiver: Receiver,
@@ -43,6 +44,7 @@ pub struct LosRequest {
 /// The station/channel fields the computation needs.
 #[derive(Debug, sqlx::FromRow)]
 struct LosSourceRow {
+    channel_id: i64,
     lat: Option<f64>,
     lon: Option<f64>,
     freq_tx_hz: Option<i64>,
@@ -93,7 +95,7 @@ pub async fn los(pool: &PgPool, request: &LosRequest) -> Result<LosResponse, Api
 
     Ok(LosResponse {
         station_id: request.station_id,
-        channel_id: request.channel_id,
+        channel_id: row.channel_id,
         distance_km,
         bearing_deg,
         eirp_dbm,
@@ -112,6 +114,7 @@ async fn fetch(pool: &PgPool, request: &LosRequest) -> Result<Option<LosSourceRo
             sqlx::query_as::<_, LosSourceRow>(HISTORICAL_LOS_SQL)
                 .bind(request.station_id)
                 .bind(request.channel_id)
+                .bind(request.channel_key.as_deref())
                 .bind(as_of)
                 .fetch_optional(pool)
                 .await
@@ -120,6 +123,7 @@ async fn fetch(pool: &PgPool, request: &LosRequest) -> Result<Option<LosSourceRo
             sqlx::query_as::<_, LosSourceRow>(CURRENT_LOS_SQL)
                 .bind(request.station_id)
                 .bind(request.channel_id)
+                .bind(request.channel_key.as_deref())
                 .fetch_optional(pool)
                 .await
         }
@@ -132,7 +136,8 @@ async fn fetch(pool: &PgPool, request: &LosRequest) -> Result<Option<LosSourceRo
 }
 
 const CURRENT_LOS_SQL: &str = "\
-    SELECT ST_Y(s.location::geometry)::float8 AS lat, \
+    SELECT c.id AS channel_id, \
+           ST_Y(s.location::geometry)::float8 AS lat, \
            ST_X(s.location::geometry)::float8 AS lon, \
            c.freq_tx_hz, \
            c.eirp_dbm::float8 AS eirp_dbm, \
@@ -140,16 +145,20 @@ const CURRENT_LOS_SQL: &str = "\
            c.antenna_height_agl::float8 AS antenna_height_agl \
     FROM stations s \
     JOIN station_channels c ON c.station_id = s.id \
-    WHERE s.id = $1 AND c.id = $2";
+    WHERE s.id = $1 \
+      AND (($2::bigint IS NOT NULL AND c.id = $2) \
+           OR ($3::text IS NOT NULL AND c.channel_key = $3))";
 
 const HISTORICAL_LOS_SQL: &str = "\
     WITH live_channel AS ( \
-        SELECT channel_key FROM station_channels \
-        WHERE id = $2 AND station_id = $1 \
+        SELECT id, channel_key FROM station_channels \
+        WHERE station_id = $1 \
+          AND (($2::bigint IS NOT NULL AND id = $2) \
+               OR ($3::text IS NOT NULL AND channel_key = $3)) \
     ), \
     station_state AS ( \
         SELECT location FROM station_state_history \
-        WHERE station_id = $1 AND snapshot_date <= $3 \
+        WHERE station_id = $1 AND snapshot_date <= $4 \
         ORDER BY snapshot_date DESC, id DESC \
         LIMIT 1 \
     ), \
@@ -157,15 +166,17 @@ const HISTORICAL_LOS_SQL: &str = "\
         SELECT h.freq_tx_hz, h.eirp_dbm, h.erp_dbw, h.antenna_height_agl \
         FROM station_channel_state_history h \
         JOIN live_channel lc ON lc.channel_key = h.channel_key \
-        WHERE h.station_id = $1 AND h.snapshot_date <= $3 \
+        WHERE h.station_id = $1 AND h.snapshot_date <= $4 \
         ORDER BY h.snapshot_date DESC, h.id DESC \
         LIMIT 1 \
     ) \
-    SELECT ST_Y(st.location::geometry)::float8 AS lat, \
+    SELECT lc.id AS channel_id, \
+           ST_Y(st.location::geometry)::float8 AS lat, \
            ST_X(st.location::geometry)::float8 AS lon, \
            ch.freq_tx_hz, \
            ch.eirp_dbm::float8 AS eirp_dbm, \
            ch.erp_dbw::float8 AS erp_dbw, \
            ch.antenna_height_agl::float8 AS antenna_height_agl \
-    FROM station_state st \
+    FROM live_channel lc \
+    CROSS JOIN station_state st \
     CROSS JOIN channel_state ch";

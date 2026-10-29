@@ -1,0 +1,193 @@
+import { getCsrfToken } from './csrf'
+
+export const UNAUTHORIZED_EVENT = 'rf:unauthorized'
+
+const UNSAFE_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE'])
+
+export type QueryParams = Record<
+  string,
+  string | number | boolean | null | undefined
+>
+
+export interface ApiFetchOptions {
+  method?: string
+  query?: object
+  body?: unknown
+  signal?: AbortSignal
+}
+
+/**
+ * A failed API request, carrying the HTTP status and the API error code from
+ * the `{"error":{"code":"...","message":"..."}}` envelope.
+ */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string, message?: string) {
+    super(message ?? code)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+function buildUrl(path: string, query?: object): string {
+  if (!query) {
+    return path
+  }
+
+  const params = new URLSearchParams()
+
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null) {
+      continue
+    }
+    params.set(key, String(value))
+  }
+
+  const search = params.toString()
+
+  return search ? `${path}?${search}` : path
+}
+
+function notifyUnauthorized(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+  }
+}
+
+async function errorFromResponse(response: Response): Promise<ApiError> {
+  let code = 'http_error'
+  let message = response.statusText || `HTTP ${response.status}`
+
+  try {
+    const payload = (await response.json()) as {
+      error?: { code?: unknown; message?: unknown }
+    }
+
+    if (payload?.error) {
+      if (typeof payload.error.code === 'string') {
+        code = payload.error.code
+      }
+      if (typeof payload.error.message === 'string') {
+        message = payload.error.message
+      }
+    }
+  } catch {
+    // A non-JSON error body keeps the generic status-based message.
+  }
+
+  return new ApiError(response.status, code, message)
+}
+
+function filenameFromDisposition(disposition: string | null): string {
+  if (!disposition) {
+    return 'download'
+  }
+
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)
+  if (encoded?.[1]) {
+    const value = encoded[1].trim()
+    try {
+      return decodeURIComponent(value)
+    } catch {
+      return value
+    }
+  }
+
+  const quoted = /filename="([^"]+)"/i.exec(disposition)
+  if (quoted?.[1]) {
+    return quoted[1]
+  }
+
+  const bare = /filename=([^;]+)/i.exec(disposition)
+  if (bare?.[1]) {
+    return bare[1].trim()
+  }
+
+  return 'download'
+}
+
+/**
+ * Fetch JSON from the API with the session cookie, CSRF header, and the shared
+ * error envelope. A 401 dispatches `rf:unauthorized` so the auth layer can
+ * clear the session.
+ */
+export async function apiFetch<T>(
+  path: string,
+  options: ApiFetchOptions = {},
+): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase()
+  const headers = new Headers({ Accept: 'application/json' })
+
+  if (UNSAFE_METHODS.has(method)) {
+    const csrfToken = getCsrfToken()
+    if (csrfToken) {
+      headers.set('X-CSRF-Token', csrfToken)
+    }
+  }
+
+  let body: string | undefined
+  if (options.body !== undefined) {
+    headers.set('Content-Type', 'application/json')
+    body = JSON.stringify(options.body)
+  }
+
+  const response = await fetch(buildUrl(path, options.query), {
+    method,
+    headers,
+    body,
+    credentials: 'same-origin',
+    signal: options.signal,
+  })
+
+  if (response.status === 401) {
+    notifyUnauthorized()
+  }
+
+  if (!response.ok) {
+    throw await errorFromResponse(response)
+  }
+
+  if (response.status === 204 || response.status === 205) {
+    return undefined as T
+  }
+
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return undefined as T
+  }
+
+  return (await response.json()) as T
+}
+
+/**
+ * Download a file from the API and read its filename from
+ * `Content-Disposition`.
+ */
+export async function apiDownload(
+  path: string,
+  query?: object,
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetch(buildUrl(path, query), {
+    method: 'GET',
+    headers: { Accept: 'text/csv, application/octet-stream' },
+    credentials: 'same-origin',
+  })
+
+  if (response.status === 401) {
+    notifyUnauthorized()
+  }
+
+  if (!response.ok) {
+    throw await errorFromResponse(response)
+  }
+
+  return {
+    blob: await response.blob(),
+    filename: filenameFromDisposition(
+      response.headers.get('content-disposition'),
+    ),
+  }
+}
