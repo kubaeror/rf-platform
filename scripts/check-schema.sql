@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0007_state_history.sql.
+-- 0008_live.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -784,6 +784,233 @@ BEGIN
               AND (t.tgtype & 16) = 16 -- UPDATE
         ) THEN
             RAISE EXCEPTION 'missing AFTER INSERT OR UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- Live feed tables (0008).
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'live_repeaters', 'live_repeater_history', 'live_sondes',
+        'sonde_positions', 'web_sdr_receivers', 'web_sdr_checks',
+        'worker_heartbeats'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters:source_type,location',
+        'live_sondes:serial',
+        'sonde_positions:observed_at',
+        'web_sdr_receivers:url',
+        'worker_heartbeats:worker'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters:location',
+        'live_sondes:latest_position',
+        'sonde_positions:location',
+        'web_sdr_receivers:location'
+    ];
+    tbl text;
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM geography_columns
+            WHERE f_table_schema = 'public'
+              AND f_table_name = tbl
+              AND f_geography_column = col
+              AND srid = 4326
+              AND type = 'Point'
+        ) THEN
+            RAISE EXCEPTION 'missing geography(Point,4326) column public.%.%', tbl, col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters:live_repeaters_source_type_chk',
+        'live_repeaters:live_repeaters_kind_chk',
+        'live_repeaters:live_repeaters_status_chk',
+        'live_repeaters:live_repeaters_source_uq',
+        'live_repeaters:live_repeaters_freq_chk',
+        'live_sondes:live_sondes_status_chk',
+        'sonde_positions:sonde_positions_serial_time_uq',
+        'web_sdr_receivers:web_sdr_receivers_status_chk',
+        'web_sdr_receivers:web_sdr_receivers_source_chk',
+        'web_sdr_receivers:web_sdr_receivers_url_uq',
+        'web_sdr_receivers:web_sdr_receivers_url_chk',
+        'worker_heartbeats:worker_heartbeats_status_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'live_repeaters_source_uq'
+          AND conrelid = to_regclass('public.live_repeaters')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint live_repeaters_source_uq is not a unique constraint';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'sonde_positions_serial_time_uq'
+          AND conrelid = to_regclass('public.sonde_positions')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint sonde_positions_serial_time_uq is not a unique constraint';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'web_sdr_receivers_url_uq'
+          AND conrelid = to_regclass('public.web_sdr_receivers')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint web_sdr_receivers_url_uq is not a unique constraint';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters_location_gist:live_repeaters:gist',
+        'live_repeaters_source_type_idx:live_repeaters:btree',
+        'live_repeaters_status_idx:live_repeaters:btree',
+        'live_repeaters_freq_tx_idx:live_repeaters:btree',
+        'live_repeaters_last_seen_idx:live_repeaters:btree',
+        'live_repeater_history_repeater_date_idx:live_repeater_history:btree',
+        'live_repeater_history_observed_idx:live_repeater_history:btree',
+        'live_sondes_latest_position_gist:live_sondes:gist',
+        'live_sondes_last_seen_idx:live_sondes:btree',
+        'live_sondes_frequency_idx:live_sondes:btree',
+        'live_sondes_status_idx:live_sondes:btree',
+        'sonde_positions_serial_date_idx:sonde_positions:btree',
+        'sonde_positions_location_gist:sonde_positions:gist',
+        'sonde_positions_observed_idx:sonde_positions:btree',
+        'web_sdr_receivers_location_gist:web_sdr_receivers:gist',
+        'web_sdr_receivers_status_idx:web_sdr_receivers:btree',
+        'web_sdr_receivers_active_idx:web_sdr_receivers:btree',
+        'web_sdr_checks_receiver_date_idx:web_sdr_checks:btree',
+        'web_sdr_checks_checked_idx:web_sdr_checks:btree'
+    ];
+    idx text;
+    tbl text;
+    method text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using %', idx, tbl, method;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters:live_repeaters_set_updated_at',
+        'live_sondes:live_sondes_set_updated_at',
+        'web_sdr_receivers:web_sdr_receivers_set_updated_at',
+        'worker_heartbeats:worker_heartbeats_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+              AND (t.tgtype & 2) = 2   -- BEFORE
+              AND (t.tgtype & 16) = 16 -- UPDATE
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
         END IF;
     END LOOP;
 END
