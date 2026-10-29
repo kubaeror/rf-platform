@@ -62,6 +62,12 @@ async fn fetch_devices(ctx: &WorkerContext) -> anyhow::Result<String> {
 ///
 /// Devices are deduplicated by `id`; the first matching occurrence wins.
 /// Devices without an `id` cannot be keyed and are skipped.
+///
+/// A non-empty array that contains no recognizable device object with an `id`
+/// is an error: it cannot be distinguished from an upstream shape change, and
+/// returning an empty draft list would let reconciliation mark every stored
+/// BrandMeister row `OFFLINE`. A valid array of foreign devices is different:
+/// it contains recognizable devices and legitimately yields `Ok(vec![])`.
 pub fn parse_devices(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
     let devices: Vec<Value> =
         serde_json::from_str(body).context("parsing the BrandMeister device array")?;
@@ -70,6 +76,7 @@ pub fn parse_devices(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
         bail!("the BrandMeister device array is empty; refusing to reconcile");
     }
 
+    let mut recognized = 0_usize;
     let mut seen = HashSet::new();
     let mut drafts = Vec::new();
 
@@ -77,6 +84,8 @@ pub fn parse_devices(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
         let Some(source_id) = text_field(device, "id") else {
             continue;
         };
+        recognized += 1;
+
         let callsign = text_field(device, "callsign").map(|value| value.to_ascii_uppercase());
         let location = location(device);
 
@@ -88,6 +97,13 @@ pub fn parse_devices(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
         }
 
         drafts.push(draft(source_id, callsign, location, device));
+    }
+
+    if recognized == 0 {
+        bail!(
+            "the BrandMeister response contains no recognizable device objects \
+             with an id; refusing to reconcile"
+        );
     }
 
     Ok(drafts)
@@ -412,6 +428,75 @@ mod tests {
 
         let error = parse_devices("{}").expect_err("an object is not a device array");
         assert!(error.to_string().contains("parsing"));
+    }
+
+    #[test]
+    fn parse_devices_rejects_arrays_without_recognizable_devices() {
+        // A non-empty array of junk would otherwise produce an empty draft
+        // list, which `run_once` reconciles as "every stored row is absent".
+        for body in [
+            "[{}]",
+            "[null]",
+            "[\"x\"]",
+            "[{\"foo\":\"bar\"}]",
+            "[{\"id\":\"\"}]",
+            "[{}, null, \"x\"]",
+        ] {
+            let error = parse_devices(body)
+                .expect_err("an array without recognizable devices must not reconcile");
+            assert!(
+                error.to_string().contains("recognizable device objects"),
+                "{body} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_devices_returns_empty_for_foreign_only_responses() {
+        // A valid response with real devices but no Polish match must still
+        // reconcile, because the source genuinely does not list any Polish
+        // repeater.
+        let body = json!([
+            {
+                "id": "gb7hh",
+                "callsign": "GB7HH",
+                "city": "London",
+                "tx": "430.9000",
+                "rx": "438.5000",
+                "lat": "51.5074",
+                "lng": "-0.1278",
+                "last_seen": "2026-10-29 11:00:00"
+            }
+        ])
+        .to_string();
+
+        let drafts = parse_devices(&body).expect("valid foreign-only response");
+        assert!(
+            drafts.is_empty(),
+            "a valid foreign-only response must return Ok(vec![]) so reconciliation runs"
+        );
+    }
+
+    #[test]
+    fn parse_devices_keeps_recognizable_devices_alongside_junk() {
+        let body = json!([
+            null,
+            "x",
+            {},
+            {
+                "id": "sp1aa",
+                "callsign": "SP1AA",
+                "tx": "145.2500",
+                "rx": "145.2500",
+                "lat": "52.0",
+                "lng": "21.0"
+            }
+        ])
+        .to_string();
+
+        let drafts = parse_devices(&body).expect("parse");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].source_id, "sp1aa");
     }
 
     #[test]
