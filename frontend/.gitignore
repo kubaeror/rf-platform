@@ -11,6 +11,11 @@ node_modules
 dist
 dist-ssr
 *.local
+lighthouse-report
+.lighthouseci
+# chrome-launcher creates Windows-style temp profile dirs in the cwd when
+# Lighthouse runs under WSL with a Linux Chrome binary.
+C:*
 
 # Editor directories and files
 .vscode/*

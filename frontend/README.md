@@ -15,10 +15,17 @@ npm install
 npm run dev        # Vite dev server on http://localhost:5173
 npm run build      # type-check and produce static assets in dist/
 npm run preview    # serve the production build
+npm run size       # enforce gzip bundle budgets from the Vite manifest
+npm run lighthouse # Lighthouse CI against the built /login page
 npm run lint       # ESLint
 npm run typecheck  # tsc --noEmit
 npm test -- --run  # Vitest once
 ```
+
+`npm run size` requires a fresh `npm run build` (it reads
+`dist/.vite/manifest.json`). `npm run lighthouse` needs a Chrome/Chromium
+binary; if Lighthouse cannot find one, install Playwright's Chromium
+(`npx playwright install chromium`) and point `CHROME_PATH` at the binary.
 
 The dev and preview servers proxy `/api`, `/health`, and `/ready` to the Rust
 API at `http://127.0.0.1:8080`.

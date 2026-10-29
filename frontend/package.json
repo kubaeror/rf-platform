@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "size": "node scripts/check-frontend-size.mjs",
+    "lighthouse": "lhci autorun",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest"
@@ -32,6 +34,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@lhci/cli": "0.15.1",
     "@playwright/test": "1.64.1",
     "@tailwindcss/vite": "4.3.3",
     "@testing-library/jest-dom": "7.0.1",
