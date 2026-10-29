@@ -29,14 +29,15 @@ server {
     server_tokens off;
 
     # The frontend runs behind Coolify's Traefik proxy on a private Docker
-    # network. Trust that hop so $remote_addr is the real client address and
-    # the API's login limiter keeps keying on the last X-Forwarded-For hop.
-    # Never publish this container's port directly.
+    # network. Trust that hop and take the last X-Forwarded-For entry, which is
+    # the client address Traefik appended. Do not recurse: a private or VPN
+    # client address must not be skipped in favour of a client-supplied earlier
+    # hop. Never publish this container's port directly.
     set_real_ip_from 10.0.0.0/8;
     set_real_ip_from 172.16.0.0/12;
     set_real_ip_from 192.168.0.0/16;
     real_ip_header X-Forwarded-For;
-    real_ip_recursive on;
+    real_ip_recursive off;
 
     # Docker's embedded DNS resolves the API service name at request time, so
     # the container starts (and `nginx -t` passes) before the API is up.
