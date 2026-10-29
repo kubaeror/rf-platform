@@ -1,9 +1,9 @@
 # Coolify deployment guide
 
 Production runs on a single Coolify instance with manually triggered
-deployments. This guide covers the foundation stack: PostGIS, Redis, SeaweedFS,
-the migration job, the API, and the scheduled ingestor. Frontend, workers, and
-the watchdog are added in later steps.
+deployments. This guide covers the foundation stack and the map frontend:
+PostGIS, Redis, SeaweedFS, the migration job, the API, the scheduled ingestor,
+and the frontend. Workers and the watchdog are added in later steps.
 
 ## Resources
 
@@ -15,7 +15,7 @@ the watchdog are added in later steps.
 | Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role. |
 | API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
 | Ingestor | Git application (scheduled) | `backend/Dockerfile.ingestor` | Scheduled UKE/PLK ingestion; no public port. |
-| Frontend | Git application (later) | TBD | Map UI with attribution. |
+| Frontend | Git application | `frontend/Dockerfile` | Nginx-served SPA; proxies `/api` to the API. |
 | Workers | Git application (later) | TBD | Ingest and live workers. |
 | Watchdog | Git application (later) | TBD | Health notifications. |
 
@@ -252,16 +252,19 @@ code changes are needed.
 
 ### Client IP and login rate limiting
 
-Coolify's Traefik proxy is the single trusted hop in front of the API. The
-login limiter keys on the **last** non-empty `X-Forwarded-For` hop, because
-that is the address Traefik appended (or overwrote) after receiving the
-request. Earlier hops are client-controlled and are ignored.
+Coolify's Traefik proxy and the frontend Nginx are the trusted hops in front
+of the API. The frontend derives the client address from Traefik's
+`X-Forwarded-For` and forwards it as a single hop. The login limiter keys on
+the **last** non-empty `X-Forwarded-For` hop, so that is the real client
+address. Earlier hops are client-controlled and are ignored.
 
 This policy depends on the proxy assumption, so preserve it:
 
-- Keep exactly one trusted proxy in front of the API. Do not add another
-  proxy that passes a client-supplied `X-Forwarded-For` through unchanged
-  after Traefik.
+- Keep the trusted-proxy chain limited to Traefik and the frontend Nginx. The
+  frontend trusts only private network peers, overwrites `X-Forwarded-For` with
+  the client address it derived, and must not be reachable directly. Do not add
+  another proxy that passes a client-supplied `X-Forwarded-For` through
+  unchanged after Traefik.
 - Do not reconfigure Traefik to forward a client-supplied header without
   appending or overwriting it. If a client can control the last hop, it can
   rotate that value and bypass the per-IP login limiter.
@@ -269,7 +272,93 @@ This policy depends on the proxy assumption, so preserve it:
   without `X-Forwarded-For` fall back to the socket address, which is only
   meaningful for direct connections.
 
-## 5. Scheduled ingestion
+## 5. Frontend
+
+- **Type:** Git application pointing at this repository.
+- **Base directory:** `frontend`
+- **Dockerfile:** `Dockerfile`
+- **Port:** `80`
+- **Healthcheck path:** `/` (static shell; use `/health` for an end-to-end API check)
+- **Restart policy:** unless stopped.
+
+The Dockerfile builds the static bundle with Node 24 (`npm ci` and
+`npm run build`) and copies `dist/` into `nginx:alpine`. Do not add a separate
+build command when using the Dockerfile; the image build already runs it.
+
+If you prefer Coolify's static-site build instead of the Dockerfile, set the
+build command to `npm ci && npm run build` and publish `dist`. You then lose
+the bundled Nginx proxy and must route `/api`, `/health`, and `/ready` to the
+API in Coolify/Traefik yourself. The Dockerfile is recommended because it keeps
+the SPA and API on one origin.
+
+### Environment variables
+
+| Key | Value |
+| --- | --- |
+| `API_UPSTREAM` | `http://<api-service>:8080` |
+
+At container start, `docker-entrypoint.sh` renders `nginx.conf.template` with
+`envsubst` and starts Nginx. The default is `http://api:8080`; set it to the
+API resource's internal service name and port. Use the internal Docker name,
+not the public API domain.
+
+The template resolves the upstream through Docker's embedded DNS
+(`127.0.0.11`), so the container must run on a user-defined Coolify network
+(the default for Coolify applications). Keep `API_UPSTREAM` as an `http://`
+URL; TLS terminates at Coolify's Traefik proxy.
+
+### One-origin routing
+
+Attach the public domain to the frontend resource, not the API:
+
+- `https://<host>/` serves the SPA with history fallback.
+- `https://<host>/api/...` proxies to `API_UPSTREAM`.
+- `https://<host>/health` and `https://<host>/ready` proxy to the API.
+
+Because the browser only talks to the frontend origin, the `SameSite=Lax`
+session cookie and the CSRF cookie work without CORS. The API resource does not
+need a public domain; keep it internal so the only path to it is through the
+frontend (and Coolify's Traefik).
+
+The frontend Nginx trusts the private Docker network in front of it and
+forwards the real client IP in `X-Forwarded-For`. Do not publish the frontend
+container port directly and do not put another untrusted proxy in front of it:
+the API's login limiter keys on the last `X-Forwarded-For` hop.
+
+### Deployment settings
+
+In **Advanced > Deployment > Auto deploy**, select **Manual deployments only**:
+
+- No auto-deploy on push.
+- No Git webhooks.
+- No preview deployments (leave Preview Deployments disabled).
+- Deploy only by pressing **Deploy** in Coolify after reviewing the commit.
+
+The frontend build is static; rebuild and redeploy manually when frontend code
+or the API contract changes.
+
+### Post-deploy checks
+
+```bash
+# The SPA shell is served.
+curl -fsS https://<host>/ | grep -F '<div id="root">'
+
+# The API is reachable through the frontend origin.
+curl -fsS https://<host>/health
+curl -fsS https://<host>/ready
+
+# Hashed assets are immutable; the shell is not cached.
+asset=$(curl -fsS https://<host>/ | grep -o '/assets/[^"]*\.js' | head -n1)
+curl -sSI "https://<host>${asset}" | grep -i 'cache-control: public, max-age=31536000, immutable'
+curl -sSI https://<host>/index.html | grep -i 'cache-control: no-cache'
+```
+
+Then open `https://<host>/login`, log in with an admin account, and confirm the
+map loads OpenFreeMap tiles and station tiles. Check the browser console for CSP
+violations: the policy allows MapLibre blob workers (`worker-src 'self' blob:`)
+and OpenFreeMap in `connect-src`, `img-src`, and `style-src`.
+
+## 6. Scheduled ingestion
 
 The ingestor is a batch job, not a service: it runs, processes every eligible
 snapshot for each source, and exits. Coolify starts it from a scheduled task
@@ -446,7 +535,9 @@ scheduled backups actually run by checking object timestamps.
 1. Review the commit and any new migration locally.
 2. Run the migration job and confirm it exits `0`.
 3. Deploy the API in Coolify (manual only) and watch the `/health` healthcheck.
-4. If the API fails readiness, roll back to the previous image in Coolify.
+4. Deploy the frontend (manual only) and check the SPA, login, and map.
+5. If the API or frontend fails readiness, roll back to the previous image in
+   Coolify.
 
 Migrations are forward-only. Take a PostGIS backup before deploying a commit
 that adds a migration, because rollback restores code, not schema.

@@ -15,6 +15,8 @@ set +a
 
 API_LOG=/tmp/rf-api-smoke.log
 API_PID_FILE=/tmp/rf-api-smoke.pid
+FRONTEND_LOG=/tmp/rf-frontend-smoke.log
+FRONTEND_INDEX=/tmp/rf-frontend-index.html
 COOKIE_JAR=/tmp/rf-cookies.txt
 LOGIN_BODY=/tmp/rf-login.json
 TILE_BODY=/tmp/rf-tile.mvt
@@ -35,6 +37,7 @@ case "${skip_compose,,}" in
 esac
 
 API_PID=""
+FRONTEND_PID=""
 db_ready=0
 
 # Run psql against the configured database, reading SQL from stdin.
@@ -65,6 +68,11 @@ cleanup() {
     wait "$API_PID" 2>/dev/null || true
   fi
 
+  if [[ -n "$FRONTEND_PID" ]]; then
+    kill "$FRONTEND_PID" 2>/dev/null || true
+    wait "$FRONTEND_PID" 2>/dev/null || true
+  fi
+
   # Remove the scratch station (its channels cascade) and any derived state
   # history, then the smoke admin (its sessions cascade). Best effort: the
   # smoke result has already been decided.
@@ -92,7 +100,7 @@ SQL
   fi
 
   rm -f "$API_PID_FILE" "$COOKIE_JAR" "$LOGIN_BODY" "$TILE_BODY" \
-    "$TILE_HEADERS" "$SCAN_BODY"
+    "$TILE_HEADERS" "$SCAN_BODY" "$FRONTEND_INDEX"
   if [[ -n "$SECRETS_BACKUP" ]]; then
     rm -f "$SECRETS_BACKUP"
   fi
@@ -267,5 +275,44 @@ if [[ "$scan_status" != "200" ]]; then
   echo "scan failed (HTTP $scan_status): $(cat "$SCAN_BODY")" >&2
   exit 1
 fi
+
+# Frontend: build the production bundle and serve it with Vite's preview
+# server, then assert the SPA shell is served. This catches a broken build or a
+# missing index entry point without needing a browser.
+echo "building frontend"
+(cd frontend && npm ci)
+(cd frontend && npm run build)
+
+(cd frontend && exec node_modules/.bin/vite preview --port 4173 --strictPort) \
+  >"$FRONTEND_LOG" 2>&1 &
+FRONTEND_PID=$!
+
+frontend_ready=0
+for _ in $(seq 1 30); do
+  if curl -fsS --connect-timeout 2 --max-time 5 \
+    http://127.0.0.1:4173/ >"$FRONTEND_INDEX" 2>/dev/null; then
+    frontend_ready=1
+    break
+  fi
+  if ! kill -0 "$FRONTEND_PID" 2>/dev/null; then
+    echo "vite preview exited before becoming ready; log follows:" >&2
+    cat "$FRONTEND_LOG" >&2
+    exit 1
+  fi
+  sleep 1
+done
+if [[ "$frontend_ready" -ne 1 ]]; then
+  echo "vite preview did not become ready on port 4173; log follows:" >&2
+  cat "$FRONTEND_LOG" >&2
+  exit 1
+fi
+if ! grep -Fq '<div id="root">' "$FRONTEND_INDEX"; then
+  echo "frontend index does not contain the SPA root element" >&2
+  exit 1
+fi
+
+kill "$FRONTEND_PID" 2>/dev/null || true
+wait "$FRONTEND_PID" 2>/dev/null || true
+FRONTEND_PID=""
 
 echo "smoke ok"

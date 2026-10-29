@@ -20,6 +20,9 @@ data dump, and no third-party analytics.
   loses data.
 - **S3-compatible storage** — raw source snapshots (SeaweedFS locally, any
   S3-compatible provider in production) in the `rf-raw` bucket.
+- **Frontend** (`frontend/`) — Vite + React SPA served as static files by
+  Nginx. MapLibre GL renders the map, and the SPA reaches the API on the same
+  origin through `/api`.
 
 Local infrastructure runs through Docker Compose. Production runs on Coolify;
 see [`deploy/coolify.md`](deploy/coolify.md).
@@ -38,6 +41,13 @@ rf-platform/
 ├── docker-compose.yml
 ├── deploy/
 │   └── coolify.md
+├── frontend/
+│   ├── Dockerfile          # Node 24 build -> Nginx runtime
+│   ├── nginx.conf.template # SPA fallback, API proxy, cache, CSP
+│   ├── docker-entrypoint.sh
+│   ├── scripts/
+│   │   └── check-frontend-size.mjs
+│   └── src/
 ├── scripts/
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
@@ -81,6 +91,7 @@ Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 - Rust 1.99.1 (pinned by `backend/rust-toolchain.toml`)
 - `sqlx-cli` 0.9.0 with the `postgres` and `rustls` features
 - `psql` (PostgreSQL 18 client) for manual database inspection
+- Node.js 24.20.0 and npm 11.19.0 for the frontend
 
 ## Quickstart
 
@@ -138,9 +149,14 @@ credentials from `.secrets/admin-initial.txt`, and asserts that
 the generated credentials file are removed on exit, including after a failure,
 so reruns are idempotent.
 
-It needs Docker Compose v2, `sqlx-cli` 0.9.0, `ss` (from `iproute2`), and a
-`curl` built with `--aws-sigv4` support (curl 7.75 or newer; confirm with
-`curl --version`). The script refuses to run if port 8080 is already in use.
+After the API checks, the script runs `npm ci` and `npm run build` in
+`frontend/`, starts `vite preview` on port 4173 with `--strictPort`, and asserts
+that `/` serves the SPA shell (`<div id="root">`) before stopping the preview.
+
+It needs Docker Compose v2, `sqlx-cli` 0.9.0, `ss` (from `iproute2`), Node.js 24
+with npm, and a `curl` built with `--aws-sigv4` support (curl 7.75 or newer;
+confirm with `curl --version`). The script refuses to run if port 8080 is
+already in use, and the frontend check fails if port 4173 is occupied.
 
 When PostGIS and Redis already run outside this Compose project, set
 `SMOKE_SKIP_COMPOSE=1`. That mode skips Compose startup, the container health
@@ -156,10 +172,108 @@ The external database and Redis must already be reachable at the URLs in
 `.env`; the smoke script still applies migrations and validates the schema
 itself.
 
+## Frontend
+
+The frontend is a private, map-first SPA built with Vite 8, React 19,
+TypeScript, Tailwind CSS 4, shadcn/ui, TanStack Query, Zustand, and MapLibre
+GL. It builds to static files in `frontend/dist/`; Nginx serves the bundle and
+proxies the API paths, so the browser only talks to one origin.
+
+### Development
+
+```bash
+cd frontend
+npm ci
+npm run dev        # http://localhost:5173, proxying /api to 127.0.0.1:8080
+```
+
+The dev server and `vite preview` proxy `/api`, `/health`, and `/ready` to the
+Rust API at `http://127.0.0.1:8080`. Start the API first, or the login page
+still renders but API requests return `502`.
+
+### Build and test
+
+| Command | Purpose |
+| --- | --- |
+| `make frontend-dev` | Vite dev server with API proxy. |
+| `make frontend-build` | Type-check and build `frontend/dist/`. |
+| `make frontend-test` | Vitest once in jsdom. |
+| `make frontend-size` | Enforce gzip bundle budgets from the Vite manifest. |
+| `cd frontend && npm run lint` | ESLint. |
+| `cd frontend && npm run typecheck` | `tsc --noEmit`. |
+| `cd frontend && npm run lighthouse` | Lighthouse CI against the built login page. |
+
+`make frontend-size` needs a fresh `make frontend-build` because it reads
+`frontend/dist/.vite/manifest.json`. `npm run lighthouse` needs a
+Chrome/Chromium binary; if none is found, install Playwright's Chromium
+(`npx playwright install chromium`) and point `CHROME_PATH` at it.
+
+### Architecture
+
+- `src/App.tsx` defines the routes and lazy-loads the map and admin pages.
+- `src/features/` holds the map, station, scanner, line-of-sight, and export
+  views. `src/components/ui/` contains the shadcn/ui primitives.
+- The map is MapLibre GL with the OpenFreeMap dark style from
+  `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
+  `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
+- Auth uses the API's `rf_session` and `rf_csrf` cookies. State-changing
+  requests echo the CSRF cookie in the `x-csrf-token` header.
+- `vite.config.ts` splits MapLibre and the React vendor code into separate
+  chunks and enables the build manifest used by the size check.
+
+### Performance budgets
+
+`make frontend-size` fails the build when a gzip budget is exceeded:
+
+| Chunk | Budget |
+| --- | --- |
+| Entry JS (static imports) | 180 KB |
+| Map chunk JS (MapLibre) | 500 KB |
+| CSS | 60 KB |
+| Total JS | 700 KB |
+
+Lighthouse CI enforces a performance and accessibility score of at least
+`0.95` on `/login`.
+
+### Deployment
+
+`frontend/Dockerfile` is a two-stage build: Node 24 runs `npm ci` and
+`npm run build`, then the static bundle is copied into `nginx:alpine`. At
+container start, `docker-entrypoint.sh` renders `nginx.conf.template` with
+`envsubst`, substituting `API_UPSTREAM` (default `http://api:8080`), and starts
+Nginx.
+
+The runtime image:
+
+- serves the SPA with history fallback and marks `index.html` no-cache;
+- caches hashed `/assets/*` files for one year as immutable;
+- gzips text responses and sets a CSP that allows MapLibre blob workers and
+  OpenFreeMap tiles, with `frame-ancestors 'none'`;
+- proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
+
+If you point `VITE_MAP_STYLE_URL` at a different map host, add that host to the
+`connect-src`, `img-src`, and `style-src` directives in
+`frontend/nginx.conf.template`; otherwise the browser blocks the style and
+tiles.
+
+Build and syntax-check the image locally:
+
+```bash
+docker build -t rf-frontend frontend
+docker run --rm -e API_UPSTREAM=http://api:8080 rf-frontend nginx -t
+```
+
+Production runs the same image in Coolify with `API_UPSTREAM` pointing at the
+API service. Attach the public domain to the frontend and keep the API
+internal so cookies and CSRF stay on one origin; see
+[`deploy/coolify.md`](deploy/coolify.md).
+
 ## Environment variables
 
 Copy `.env.example` to `.env` and adjust values. Secrets in `.env.example` are
 throwaway local development values and must never be reused in production.
+The frontend reads `frontend/.env` (see `frontend/.env.example`) for
+`VITE_MAP_STYLE_URL` at build time.
 
 | Key | Purpose |
 | --- | --- |
@@ -177,7 +291,9 @@ throwaway local development values and must never be reused in production.
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
 | `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
 | `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
-| `MAP_STYLE_URL` | Map style URL for the frontend (OpenFreeMap dark style by default). |
+| `MAP_STYLE_URL` | Map style URL returned by the API (OpenFreeMap dark style by default). |
+| `VITE_MAP_STYLE_URL` | Build-time map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
+| `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
 | `APRS_ENABLED` | Enables the APRS live feed once live workers exist; off by default. |
 
 Production values belong in Coolify environment variables, not in the

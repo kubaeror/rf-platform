@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: up down ps logs migrate test lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-smoke
+.PHONY: up down ps logs migrate test lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-smoke frontend-dev frontend-test frontend-build frontend-size
 
 up:
 	docker compose up -d --wait
@@ -54,3 +54,15 @@ ingest-test-db:
 
 ingest-smoke:
 	./scripts/ingest-smoke.sh
+
+frontend-dev:
+	cd frontend && npm run dev
+
+frontend-test:
+	cd frontend && npm test -- --run
+
+frontend-build:
+	cd frontend && npm run build
+
+frontend-size:
+	cd frontend && npm run size
