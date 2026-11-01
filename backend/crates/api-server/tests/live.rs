@@ -35,6 +35,7 @@ const IP_WEBSDR_USER: &str = "203.0.113.71";
 const IP_WEBSDR_UNAUTH: &str = "203.0.113.72";
 const IP_WEBSDR_PRIVATE: &str = "203.0.113.73";
 const IP_WEBSDR_FIELDS: &str = "203.0.113.74";
+const IP_WEBSDR_NORMALIZE: &str = "203.0.113.75";
 
 const RAW_SECRET: &str = "raw payload must not leak";
 const ROW_HASH: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
@@ -1184,4 +1185,82 @@ async fn admin_web_sdr_responses_omit_internal_fields(pool: PgPool) {
     let keys = receiver_keys(&updated);
     assert!(!keys.iter().any(|key| key == "source"), "{keys:?}");
     assert!(!keys.iter().any(|key| key == "created_by"), "{keys:?}");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_web_sdr_normalizes_urls(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEBSDR_NORMALIZE,
+        "websdr-normalize-admin",
+        "websdr normalize password",
+    )
+    .await;
+
+    let mut created_ids = Vec::new();
+    for (index, (raw, expected)) in [
+        ("HTTP://example.com/", "http://example.com/"),
+        ("http:/example.org", "http://example.org/"),
+        ("http:example.net", "http://example.net/"),
+        (r"http:\\example.edu", "http://example.edu/"),
+        ("HTTPS://Example.COM/sdr", "https://example.com/sdr"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/admin/web-sdrs",
+            &jar,
+            IP_WEBSDR_NORMALIZE,
+            json!({"name": format!("Odbiornik {index}"), "url": raw}),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::CREATED,
+            "{raw} must be accepted and normalized"
+        );
+
+        let created = body_json(response).await;
+        assert_eq!(created["url"], expected, "{raw} response URL");
+        let id = created["id"].as_str().expect("created id").to_string();
+        let stored: String = sqlx::query_scalar("SELECT url FROM web_sdr_receivers WHERE id = $1")
+            .bind(Uuid::parse_str(&id).expect("uuid"))
+            .fetch_one(&state.db)
+            .await
+            .expect("stored receiver URL");
+        assert_eq!(stored, expected, "{raw} stored URL");
+        created_ids.push(id);
+    }
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{}", created_ids[0]),
+        &jar,
+        IP_WEBSDR_NORMALIZE,
+        json!({"url": "HTTPS://Example.COM/nowy"}),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "PATCH must normalize the URL instead of failing the database CHECK"
+    );
+    let updated = body_json(response).await;
+    assert_eq!(updated["url"], "https://example.com/nowy");
+
+    let stored: String = sqlx::query_scalar("SELECT url FROM web_sdr_receivers WHERE id = $1")
+        .bind(Uuid::parse_str(&created_ids[0]).expect("uuid"))
+        .fetch_one(&state.db)
+        .await
+        .expect("stored receiver URL");
+    assert_eq!(stored, "https://example.com/nowy");
 }

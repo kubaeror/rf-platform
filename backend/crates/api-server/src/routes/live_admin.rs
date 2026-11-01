@@ -260,7 +260,10 @@ fn validate_receiver_url(raw: &str, allow_private: bool) -> Result<String, ApiEr
         }
     }
 
-    Ok(trimmed.to_string())
+    // Store the parsed form: it lowercases the scheme, normalizes short-slash
+    // inputs to `scheme://`, and therefore satisfies the `web_sdr_receivers_url_chk`
+    // CHECK constraint.
+    Ok(url.to_string())
 }
 
 fn ensure_allowed_ip(address: IpAddr) -> Result<(), ApiError> {
@@ -358,6 +361,23 @@ mod tests {
             assert!(
                 validate_receiver_url(raw, false).is_ok(),
                 "{raw} must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn receiver_url_guard_returns_a_database_safe_normalized_url() {
+        for (raw, expected) in [
+            ("HTTP://example.com/", "http://example.com/"),
+            ("HTTPS://Example.COM/sdr", "https://example.com/sdr"),
+            ("http:/example.com", "http://example.com/"),
+            ("http:example.com", "http://example.com/"),
+            (r"http:\\example.com", "http://example.com/"),
+        ] {
+            assert_eq!(
+                validate_receiver_url(raw, false).expect(raw),
+                expected,
+                "{raw} must be stored in a normalized form"
             );
         }
     }
