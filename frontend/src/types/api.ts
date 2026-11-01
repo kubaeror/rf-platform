@@ -221,3 +221,113 @@ export interface LosParams {
   loss_db?: number
   as_of?: string
 }
+
+/** Current state of a BrandMeister or FM Poland repeater/hotspot. */
+export interface LiveRepeaterSummary {
+  id: string
+  source_type: string
+  source_id: string
+  callsign: string | null
+  name: string | null
+  repeater_kind: string
+  location: GeoPoint | null
+  location_name: string | null
+  freq_tx_hz: number | null
+  freq_rx_hz: number | null
+  color_code: number | null
+  ctcss_tenths_hz: number | null
+  mode: string | null
+  status: string
+  last_seen_at: string | null
+  updated_at: string
+}
+
+/** A live repeater plus its descriptive fields. */
+export interface LiveRepeaterDetail extends LiveRepeaterSummary {
+  description: string | null
+  website: string | null
+  first_seen_at: string
+  last_changed_at: string | null
+}
+
+/** Current state of one live radiosonde. */
+export interface LiveSondeSummary {
+  serial: string
+  sonde_type: string | null
+  manufacturer: string | null
+  frequency_hz: number | null
+  status: string
+  latest_position: GeoPoint | null
+  latest_alt_m: number | null
+  latest_vel_v_mps: number | null
+  latest_vel_h_mps: number | null
+  latest_heading_deg: number | null
+  last_seen_at: string | null
+}
+
+/** One `sonde_positions` track point. */
+export interface SondePosition {
+  observed_at: string
+  location: GeoPoint | null
+  alt_m: number | null
+  vel_v_mps: number | null
+  vel_h_mps: number | null
+  heading_deg: number | null
+  temperature_c: number | null
+  humidity_pct: number | null
+  pressure_hpa: number | null
+  snr_db: number | null
+}
+
+/** A live radiosonde plus its recent track. */
+export interface LiveSondeDetail extends LiveSondeSummary {
+  positions: SondePosition[]
+}
+
+/** One curated WebSDR receiver. */
+export interface WebSdrSummary {
+  id: string
+  name: string
+  url: string
+  location: GeoPoint | null
+  location_name: string | null
+  bands: string | null
+  status: string
+  users: number | null
+  last_checked_at: string | null
+  last_online_at: string | null
+}
+
+/** Counts and freshness timestamps for the live feeds. */
+export interface LiveSummary {
+  repeaters: number
+  sondes: number
+  web_sdrs: number
+  last_repeater_update: string | null
+  last_sonde_update: string | null
+  last_web_sdr_check: string | null
+}
+
+export interface LiveRepeaterParams {
+  bbox?: string
+  q?: string
+  source_type?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface LiveSondeParams {
+  bbox?: string
+  q?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface WebSdrParams {
+  bbox?: string
+  status?: string
+  limit?: number
+  offset?: number
+}

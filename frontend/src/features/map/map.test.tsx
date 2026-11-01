@@ -8,11 +8,18 @@ import type { StationDetail } from '@/types/api'
 
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
 import {
+  applyVisibility,
   LAYER_IDS,
   LAYER_ORDER,
   stationFilterExpression,
 } from './mapLayers'
-import { buildTileUrl, SOURCE_IDS, syncSourceTiles } from './mapSources'
+import {
+  buildLiveTileUrl,
+  buildTileUrl,
+  SOURCE_IDS,
+  syncLiveSourceTiles,
+  syncSourceTiles,
+} from './mapSources'
 
 const mocks = vi.hoisted(() => {
   const handlers: Record<string, (event: unknown) => void> = {}
@@ -137,13 +144,27 @@ const EMPTY_FILTERS: MapFilters = {
   showStations: true,
   showLinks: true,
   showNetworkSites: true,
+  showLiveRepeaters: true,
+  showSondes: true,
+  showWebSdrs: true,
   showLabels: true,
 }
+
+const LIVE_LAYER_IDS = [
+  LAYER_IDS.liveRepeaterCircles,
+  LAYER_IDS.liveRepeaterLabels,
+  LAYER_IDS.liveSondeCircles,
+  LAYER_IDS.liveSondeLabels,
+  LAYER_IDS.webSdrCircles,
+  LAYER_IDS.webSdrLabels,
+  LAYER_IDS.sondeTrackLine,
+]
 
 function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
   return {
     asOf: null,
     filters: EMPTY_FILTERS,
+    liveTileVersion: 0,
     selectedStation: null,
     scanArea: null,
     losLine: null,
@@ -182,6 +203,7 @@ beforeEach(() => {
   mocks.sources['selected-station'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.sources['scan-area'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.sources['los-line'] = { setTiles: vi.fn(), setData: vi.fn() }
+  mocks.sources['sonde-track'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.map.queryRenderedFeatures.mockReturnValue([])
   mocks.popup.setHTML.mockClear()
   mocks.popup.addTo.mockClear()
@@ -204,6 +226,17 @@ describe('buildTileUrl', () => {
   it('appends the snapshot date when travelling in time', () => {
     expect(buildTileUrl('stations', '2026-09-30')).toBe(
       '/api/v1/map/tiles/stations/{z}/{x}/{y}.mvt?as_of=2026-09-30',
+    )
+  })
+})
+
+describe('buildLiveTileUrl', () => {
+  it('builds the live MVT template with a cache-busting version', () => {
+    expect(buildLiveTileUrl('live_sondes', 42)).toBe(
+      '/api/v1/map/tiles/live_sondes/{z}/{x}/{y}.mvt?v=42',
+    )
+    expect(buildLiveTileUrl('live_repeaters', 7)).toContain(
+      '/api/v1/map/tiles/live_repeaters/{z}/{x}/{y}.mvt?v=7',
     )
   })
 })
@@ -246,7 +279,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(6)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(10)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -269,7 +302,7 @@ describe('MapView', () => {
     expect(mocks.map.addSource).not.toHaveBeenCalled()
   })
 
-  it('adds the three MVT sources and their layers', async () => {
+  it('adds the MVT, live, and overlay sources and their layers', async () => {
     render(<MapView {...makeProps()} />)
 
     await waitForMap()
@@ -290,6 +323,27 @@ describe('MapView', () => {
     expect(mocks.map.addSource).toHaveBeenCalledWith(
       SOURCE_IDS.network_sites,
       expect.objectContaining({ type: 'vector' }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.liveRepeaters,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildLiveTileUrl('live_repeaters', 0)],
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.liveSondes,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildLiveTileUrl('live_sondes', 0)],
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.webSdrs,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildLiveTileUrl('web_sdrs', 0)],
+      }),
     )
 
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -319,6 +373,57 @@ describe('MapView', () => {
         id: LAYER_IDS.networkSiteCircles,
         type: 'circle',
         source: SOURCE_IDS.network_sites,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.liveRepeaterCircles,
+        type: 'circle',
+        source: SOURCE_IDS.liveRepeaters,
+        'source-layer': 'live_repeaters',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.liveRepeaterLabels,
+        type: 'symbol',
+        source: SOURCE_IDS.liveRepeaters,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.liveSondeCircles,
+        type: 'circle',
+        source: SOURCE_IDS.liveSondes,
+        'source-layer': 'live_sondes',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.liveSondeLabels,
+        type: 'symbol',
+        source: SOURCE_IDS.liveSondes,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.webSdrCircles,
+        type: 'circle',
+        source: SOURCE_IDS.webSdrs,
+        'source-layer': 'web_sdrs',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.webSdrLabels,
+        type: 'symbol',
+        source: SOURCE_IDS.webSdrs,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.sondeTrackLine,
+        type: 'line',
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -459,6 +564,30 @@ describe('MapView', () => {
     )
   })
 
+  it('refreshes the live tile templates when the live version changes', async () => {
+    const props = makeProps()
+    const { rerender } = render(<MapView {...props} />)
+    await waitForMap()
+
+    mocks.sources[SOURCE_IDS.liveRepeaters]?.setTiles.mockClear()
+    mocks.sources[SOURCE_IDS.liveSondes]?.setTiles.mockClear()
+    mocks.sources[SOURCE_IDS.webSdrs]?.setTiles.mockClear()
+
+    rerender(<MapView {...props} liveTileVersion={42} />)
+
+    await waitFor(() => {
+      expect(
+        mocks.sources[SOURCE_IDS.liveSondes]?.setTiles,
+      ).toHaveBeenCalledWith([buildLiveTileUrl('live_sondes', 42)])
+    })
+    expect(mocks.sources[SOURCE_IDS.liveRepeaters]?.setTiles).toHaveBeenCalledWith(
+      [buildLiveTileUrl('live_repeaters', 42)],
+    )
+    expect(mocks.sources[SOURCE_IDS.webSdrs]?.setTiles).toHaveBeenCalledWith([
+      buildLiveTileUrl('web_sdrs', 42),
+    ])
+  })
+
   it('dispatches rf:unauthorized when the map reports a 401', async () => {
     const listener = vi.fn()
     window.addEventListener(UNAUTHORIZED_EVENT, listener)
@@ -511,6 +640,30 @@ describe('MapView', () => {
       'visibility',
       'none',
     )
+  })
+
+  it('hides live layers when their toggles are off', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showLiveRepeaters: false,
+            showSondes: false,
+            showWebSdrs: false,
+          },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    for (const layerId of LIVE_LAYER_IDS) {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
   })
 
   it('reports the view after the map moves', async () => {
@@ -666,5 +819,73 @@ describe('syncSourceTiles fallback', () => {
       'visibility',
       'visible',
     )
+  })
+})
+
+describe('syncLiveSourceTiles', () => {
+  it('updates only the live tile templates', () => {
+    const sources: Record<string, { setTiles: ReturnType<typeof vi.fn> }> = {
+      [SOURCE_IDS.liveRepeaters]: { setTiles: vi.fn() },
+      [SOURCE_IDS.liveSondes]: { setTiles: vi.fn() },
+      [SOURCE_IDS.webSdrs]: { setTiles: vi.fn() },
+      [SOURCE_IDS.stations]: { setTiles: vi.fn() },
+    }
+    const map = {
+      getSource: vi.fn((id: string) => sources[id]),
+    }
+
+    syncLiveSourceTiles(
+      map as unknown as Parameters<typeof syncLiveSourceTiles>[0],
+      42,
+    )
+
+    expect(sources[SOURCE_IDS.liveRepeaters]?.setTiles).toHaveBeenCalledWith([
+      buildLiveTileUrl('live_repeaters', 42),
+    ])
+    expect(sources[SOURCE_IDS.liveSondes]?.setTiles).toHaveBeenCalledWith([
+      buildLiveTileUrl('live_sondes', 42),
+    ])
+    expect(sources[SOURCE_IDS.webSdrs]?.setTiles).toHaveBeenCalledWith([
+      buildLiveTileUrl('web_sdrs', 42),
+    ])
+    expect(sources[SOURCE_IDS.stations]?.setTiles).not.toHaveBeenCalled()
+  })
+})
+
+describe('applyVisibility live layers', () => {
+  it('live_layers_are_hidden_in_historical_mode', () => {
+    const map = { setLayoutProperty: vi.fn() }
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      EMPTY_FILTERS,
+      '2026-09-30',
+    )
+
+    for (const layerId of LIVE_LAYER_IDS) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
+  it('shows live layers while viewing the present', () => {
+    const map = { setLayoutProperty: vi.fn() }
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      EMPTY_FILTERS,
+      null,
+    )
+
+    for (const layerId of LIVE_LAYER_IDS) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'visible',
+      )
+    }
   })
 })

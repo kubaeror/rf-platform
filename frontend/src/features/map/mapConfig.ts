@@ -24,4 +24,7 @@ export const SOURCE_IDS = {
   stations: 'stations',
   links: 'links',
   network_sites: 'network_sites',
+  liveRepeaters: 'live_repeaters',
+  liveSondes: 'live_sondes',
+  webSdrs: 'web_sdrs',
 } as const

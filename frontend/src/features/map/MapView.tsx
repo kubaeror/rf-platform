@@ -36,7 +36,11 @@ import {
   type LosLine,
   type ScanArea,
 } from './mapLayers'
-import { addDataSources, syncSourceTiles } from './mapSources'
+import {
+  addDataSources,
+  syncLiveSourceTiles,
+  syncSourceTiles,
+} from './mapSources'
 
 export interface MapViewState {
   lat: number
@@ -48,6 +52,7 @@ export interface MapViewState {
 export interface MapViewProps {
   asOf: string | null
   filters: MapFilters
+  liveTileVersion: number
   selectedStation: StationDetail | null
   scanArea: ScanArea | null
   losLine: LosLine | null
@@ -135,6 +140,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   {
     asOf,
     filters,
+    liveTileVersion,
     selectedStation,
     scanArea,
     losLine,
@@ -155,6 +161,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
   const filtersRef = useRef(filters)
+  const liveTileVersionRef = useRef(liveTileVersion)
   const selectedStationRef = useRef(selectedStation)
   const scanAreaRef = useRef(scanArea)
   const losLineRef = useRef(losLine)
@@ -163,6 +170,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
   asOfRef.current = asOf
   filtersRef.current = filters
+  liveTileVersionRef.current = liveTileVersion
   selectedStationRef.current = selectedStation
   scanAreaRef.current = scanArea
   losLineRef.current = losLine
@@ -245,10 +253,14 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           setFailed(false)
 
           try {
-            addDataSources(instance, asOfRef.current)
+            addDataSources(
+              instance,
+              asOfRef.current,
+              liveTileVersionRef.current,
+            )
             addLayers(instance)
             applyFilters(instance, filtersRef.current)
-            applyVisibility(instance, filtersRef.current)
+            applyVisibility(instance, filtersRef.current, asOfRef.current)
             setGeoJsonSourceData(
               instance,
               OVERLAY_SOURCE_IDS.selectedStation,
@@ -390,9 +402,21 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
+    syncLiveSourceTiles(map, liveTileVersion)
+    // The fallback rebuild appends visible layers; restore the toggles and
+    // historical-mode hiding after every live refresh.
+    applyVisibility(map, filtersRef.current, asOfRef.current)
+  }, [liveTileVersion, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
     applyFilters(map, filters)
-    applyVisibility(map, filters)
-  }, [filters, ready])
+    applyVisibility(map, filters, asOf)
+  }, [filters, asOf, ready])
 
   useEffect(() => {
     const map = mapRef.current

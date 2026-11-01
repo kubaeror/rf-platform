@@ -19,6 +19,9 @@ export interface MapFilters {
   showStations: boolean
   showLinks: boolean
   showNetworkSites: boolean
+  showLiveRepeaters: boolean
+  showSondes: boolean
+  showWebSdrs: boolean
   showLabels: boolean
 }
 
@@ -76,6 +79,9 @@ const initialUiState = {
     showStations: true,
     showLinks: true,
     showNetworkSites: true,
+    showLiveRepeaters: true,
+    showSondes: true,
+    showWebSdrs: true,
     showLabels: true,
   },
   mapView: { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' },

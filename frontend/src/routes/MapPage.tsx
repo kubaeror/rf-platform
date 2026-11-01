@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 
+import { useLiveTileVersion } from '@/features/live/useLive'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import { MapView, type MapHandle } from '@/features/map/MapView'
 import { useStationDetail } from '@/features/stations/useStations'
@@ -22,6 +23,7 @@ export function MapPage() {
   const setMapTool = useUiStore((state) => state.setMapTool)
 
   const mapRef = useRef<MapHandle>(null)
+  const liveTileVersion = useLiveTileVersion()
   const { data: selectedStation } = useStationDetail(
     selectedStationId,
     asOf,
@@ -45,6 +47,7 @@ export function MapPage() {
         ref={mapRef}
         asOf={asOf}
         filters={filters}
+        liveTileVersion={liveTileVersion}
         selectedStation={selectedStation ?? null}
         scanArea={
           scanPoint ? { ...scanPoint, radiusKm: scanRadiusKm } : null
