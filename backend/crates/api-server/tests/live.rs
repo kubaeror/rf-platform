@@ -11,7 +11,8 @@ use axum::Router;
 use axum::http::header::CACHE_CONTROL;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use serde_json::Value;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -29,6 +30,11 @@ const IP_SONDE: &str = "203.0.113.66";
 const IP_WORKERS_ADMIN: &str = "203.0.113.67";
 const IP_WORKERS_USER: &str = "203.0.113.68";
 const IP_WORKERS_UNAUTH: &str = "203.0.113.69";
+const IP_WEBSDR_ADMIN: &str = "203.0.113.70";
+const IP_WEBSDR_USER: &str = "203.0.113.71";
+const IP_WEBSDR_UNAUTH: &str = "203.0.113.72";
+const IP_WEBSDR_PRIVATE: &str = "203.0.113.73";
+const IP_WEBSDR_FIELDS: &str = "203.0.113.74";
 
 const RAW_SECRET: &str = "raw payload must not leak";
 const ROW_HASH: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
@@ -130,6 +136,23 @@ async fn seed_fixtures(pool: &PgPool) -> Fixtures {
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
     send(app, request(Method::GET, uri, ip, jar, false, None)).await
+}
+
+async fn send_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    jar: &CookieJar,
+    ip: &str,
+    body: Value,
+) -> Response {
+    send(app, request(method, uri, ip, jar, true, Some(body))).await
+}
+
+fn receiver_keys(body: &Value) -> Vec<String> {
+    body.as_object()
+        .map(|object| object.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 fn items(body: &Value) -> &Vec<Value> {
@@ -751,4 +774,414 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
         stale["healthy"], false,
         "an OK worker older than the freshness window is unhealthy"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_web_sdr_crud_is_admin_only(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEBSDR_ADMIN,
+        "websdr-admin",
+        "websdr admin password",
+    )
+    .await;
+
+    seed_user(
+        &state.db,
+        "websdr-viewer",
+        "websdr viewer password",
+        Role::User,
+        true,
+    )
+    .await;
+    let mut user_jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut user_jar,
+        IP_WEBSDR_USER,
+        "websdr-viewer",
+        "websdr viewer password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // A normal user cannot read or mutate the receiver list.
+    let response = get(&app, "/api/v1/admin/web-sdrs", &user_jar, IP_WEBSDR_USER).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/web-sdrs",
+        &user_jar,
+        IP_WEBSDR_USER,
+        json!({"name": "Nope", "url": "https://sdr.example.test/"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // Anonymous callers are rejected before the admin layer.
+    let response = get(
+        &app,
+        "/api/v1/admin/web-sdrs",
+        &CookieJar::default(),
+        IP_WEBSDR_UNAUTH,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // An inactive receiver is still visible to admins.
+    let inactive_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO web_sdr_receivers (\
+             name, url, location_name, bands, source, is_active, created_by\
+         ) VALUES (\
+             'Stary WebSDR', 'https://old.example.test/', 'Kraków', '40m', \
+             'KIWISDR', false, $1\
+         ) RETURNING id",
+    )
+    .bind(admin_id)
+    .fetch_one(&state.db)
+    .await
+    .expect("inactive receiver is inserted");
+
+    let response = get(&app, "/api/v1/admin/web-sdrs", &jar, IP_WEBSDR_ADMIN).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let body = body_json(response).await;
+    let receivers = body["receivers"].as_array().expect("receivers array");
+    assert_eq!(receivers.len(), 1);
+    assert_eq!(receivers[0]["id"], inactive_id.to_string());
+    assert_eq!(receivers[0]["is_active"], false);
+
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/web-sdrs",
+        &jar,
+        IP_WEBSDR_ADMIN,
+        json!({
+            "name": "Nowy WebSDR",
+            "url": "https://sdr.example.test:8073/",
+            "lat": 52.2297,
+            "lon": 21.0122,
+            "location_name": "Warszawa",
+            "bands": "80m,40m",
+            "notes": "Operator SP5ABC"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = body_json(response).await;
+    assert_eq!(created["name"], "Nowy WebSDR");
+    assert_eq!(created["url"], "https://sdr.example.test:8073/");
+    assert_eq!(created["location_name"], "Warszawa");
+    assert_eq!(created["bands"], "80m,40m");
+    assert_eq!(created["notes"], "Operator SP5ABC");
+    assert_eq!(created["status"], "UNKNOWN");
+    assert_eq!(created["is_active"], true);
+    assert_eq!(created["users"], Value::Null);
+    assert!(created["last_checked_at"].is_null());
+    assert!(created["last_online_at"].is_null());
+    assert!((created["location"]["lat"].as_f64().expect("lat") - 52.2297).abs() < 1e-6);
+    assert!((created["location"]["lon"].as_f64().expect("lon") - 21.0122).abs() < 1e-6);
+    let created_id = created["id"].as_str().expect("created id").to_string();
+
+    let stored: (Option<Uuid>, String) =
+        sqlx::query_as("SELECT created_by, source FROM web_sdr_receivers WHERE id = $1")
+            .bind(Uuid::parse_str(&created_id).expect("uuid"))
+            .fetch_one(&state.db)
+            .await
+            .expect("created receiver row");
+    assert_eq!(stored.0, Some(admin_id), "created_by must be the admin");
+    assert_eq!(stored.1, "MANUAL");
+
+    let response = get(&app, "/api/v1/admin/web-sdrs", &jar, IP_WEBSDR_ADMIN).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let receivers = body["receivers"].as_array().expect("receivers array");
+    assert_eq!(receivers.len(), 2, "inactive receivers are included");
+    let names: Vec<&str> = receivers
+        .iter()
+        .map(|receiver| receiver["name"].as_str().expect("receiver name"))
+        .collect();
+    assert_eq!(names, vec!["Nowy WebSDR", "Stary WebSDR"]);
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{created_id}"),
+        &jar,
+        IP_WEBSDR_ADMIN,
+        json!({
+            "name": "Zmieniony WebSDR",
+            "bands": "20m",
+            "location_name": "",
+            "notes": null,
+            "is_active": false
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated = body_json(response).await;
+    assert_eq!(updated["id"], created_id);
+    assert_eq!(updated["name"], "Zmieniony WebSDR");
+    assert_eq!(updated["bands"], "20m");
+    assert_eq!(
+        updated["location_name"],
+        Value::Null,
+        "empty text clears the field"
+    );
+    assert_eq!(updated["notes"], Value::Null, "null clears the field");
+    assert_eq!(updated["is_active"], false);
+    assert_eq!(updated["url"], "https://sdr.example.test:8073/");
+    assert!(
+        updated["location"]["lat"].is_number(),
+        "an omitted location is unchanged"
+    );
+
+    let response = get(&app, "/api/v1/admin/web-sdrs", &jar, IP_WEBSDR_ADMIN).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(
+        body["receivers"].as_array().expect("receivers array").len(),
+        2,
+        "deactivated receivers remain visible to admins"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/admin/web-sdrs/{created_id}"),
+            IP_WEBSDR_ADMIN,
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .len(),
+        0
+    );
+
+    let response = get(&app, "/api/v1/admin/web-sdrs", &jar, IP_WEBSDR_ADMIN).await;
+    let body = body_json(response).await;
+    let receivers = body["receivers"].as_array().expect("receivers array");
+    assert_eq!(receivers.len(), 1);
+    assert_eq!(receivers[0]["id"], inactive_id.to_string());
+
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/admin/web-sdrs/{created_id}"),
+            IP_WEBSDR_ADMIN,
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{}", Uuid::new_v4()),
+        &jar,
+        IP_WEBSDR_ADMIN,
+        json!({"name": "Brak"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_web_sdr_rejects_private_url(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEBSDR_PRIVATE,
+        "websdr-private-admin",
+        "websdr private password",
+    )
+    .await;
+
+    for url in [
+        "http://127.0.0.1:8073/",
+        "http://localhost:8073/",
+        "http://sdr.localhost/",
+        "http://10.0.0.1/",
+        "http://192.168.1.20/",
+        "http://172.16.0.1/",
+        "http://169.254.169.254/",
+        "http://224.0.0.1/",
+        "http://0.0.0.0/",
+        "http://[::1]/",
+        "http://[fc00::1]/",
+        "http://[fe80::1]/",
+        "file:///etc/passwd",
+        "ftp://example.test/receiver",
+    ] {
+        let response = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/admin/web-sdrs",
+            &jar,
+            IP_WEBSDR_PRIVATE,
+            json!({"name": format!("Odrzut {url}"), "url": url}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{url}");
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "bad_request", "{url}: {body}");
+    }
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sdr_receivers")
+        .fetch_one(&state.db)
+        .await
+        .expect("receiver count");
+    assert_eq!(count, 0, "rejected URLs must not be stored");
+
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/web-sdrs",
+        &jar,
+        IP_WEBSDR_PRIVATE,
+        json!({"name": "Publiczny", "url": "https://sdr.example.test/"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = body_json(response).await;
+    let id = created["id"].as_str().expect("created id");
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{id}"),
+        &jar,
+        IP_WEBSDR_PRIVATE,
+        json!({"url": "http://127.0.0.1:8073/"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let stored: String = sqlx::query_scalar("SELECT url FROM web_sdr_receivers WHERE id = $1")
+        .bind(Uuid::parse_str(id).expect("uuid"))
+        .fetch_one(&state.db)
+        .await
+        .expect("stored url");
+    assert_eq!(stored, "https://sdr.example.test/");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_web_sdr_responses_omit_internal_fields(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEBSDR_FIELDS,
+        "websdr-fields-admin",
+        "websdr fields password",
+    )
+    .await;
+
+    let receiver_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO web_sdr_receivers (\
+             name, url, location, location_name, bands, status, users, notes, \
+             source, is_active, created_by, last_checked_at\
+         ) VALUES (\
+             'Polski WebSDR', 'https://sdr.example.test/', \
+             ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography, \
+             'Warszawa', '80m', 'ONLINE', 7, 'Notatka operatora', \
+             'KIWISDR', true, $1, now()\
+         ) RETURNING id",
+    )
+    .bind(admin_id)
+    .fetch_one(&state.db)
+    .await
+    .expect("receiver is inserted");
+
+    let response = get(&app, "/api/v1/admin/web-sdrs", &jar, IP_WEBSDR_FIELDS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let receiver = &body["receivers"].as_array().expect("receivers array")[0];
+    assert_eq!(receiver["id"], receiver_id.to_string());
+    assert_eq!(receiver["name"], "Polski WebSDR");
+    assert_eq!(receiver["notes"], "Notatka operatora");
+    assert_eq!(receiver["is_active"], true);
+
+    let keys = receiver_keys(receiver);
+    for internal in [
+        "source",
+        "created_by",
+        "raw",
+        "password_hash",
+        "created_at",
+        "updated_at",
+    ] {
+        assert!(
+            !keys.iter().any(|key| key == internal),
+            "receiver response must not expose {internal}: {keys:?}"
+        );
+    }
+
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/web-sdrs",
+        &jar,
+        IP_WEBSDR_FIELDS,
+        json!({"name": "Drugi", "url": "https://drugi.example.test/", "notes": "opis"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = body_json(response).await;
+    let keys = receiver_keys(&created);
+    assert!(!keys.iter().any(|key| key == "source"), "{keys:?}");
+    assert!(!keys.iter().any(|key| key == "created_by"), "{keys:?}");
+    let created_id = created["id"].as_str().expect("created id");
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{created_id}"),
+        &jar,
+        IP_WEBSDR_FIELDS,
+        json!({"is_active": false}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated = body_json(response).await;
+    let keys = receiver_keys(&updated);
+    assert!(!keys.iter().any(|key| key == "source"), "{keys:?}");
+    assert!(!keys.iter().any(|key| key == "created_by"), "{keys:?}");
 }

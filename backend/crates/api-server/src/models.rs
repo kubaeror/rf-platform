@@ -521,6 +521,71 @@ pub struct WebSdrSummary {
     pub last_online_at: Option<DateTime<Utc>>,
 }
 
+/// One receiver in the admin list, including inactive receivers.
+///
+/// `source`, `created_by`, and timestamps stay internal; the admin UI only
+/// needs the curated fields and the health/activity state.
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminWebSdrSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub status: String,
+    pub users: Option<i32>,
+    pub notes: Option<String>,
+    pub is_active: bool,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub last_online_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WebSdrsResponse {
+    pub receivers: Vec<AdminWebSdrSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebSdrCreateRequest {
+    pub name: String,
+    pub url: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// A partial receiver update.
+///
+/// Nullable fields use a double option so a JSON `null` can clear a value while
+/// an omitted key leaves it unchanged.
+#[derive(Debug, Deserialize)]
+pub struct WebSdrUpdateRequest {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub lat: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub lon: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub location_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub bands: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub notes: Option<Option<String>>,
+    pub is_active: Option<bool>,
+}
+
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Counts and freshness timestamps for the live feeds.
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveSummary {

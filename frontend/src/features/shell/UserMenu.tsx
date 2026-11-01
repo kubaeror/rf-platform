@@ -6,6 +6,7 @@ import {
   Database,
   KeyRound,
   LogOut,
+  Radio,
   UserRound,
   Users,
 } from 'lucide-react'
@@ -83,6 +84,12 @@ export function UserMenu() {
                 <Link to="/admin/workers">
                   <Activity />
                   Workery
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/web-sdrs">
+                  <Radio />
+                  WebSDR
                 </Link>
               </DropdownMenuItem>
             </>

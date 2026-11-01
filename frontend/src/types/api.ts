@@ -317,6 +317,47 @@ export interface WebSdrSummary {
   last_online_at: string | null
 }
 
+/** One receiver in the admin list, including inactive receivers. */
+export interface AdminWebSdrSummary {
+  id: string
+  name: string
+  url: string
+  location: GeoPoint | null
+  location_name: string | null
+  bands: string | null
+  status: string
+  users: number | null
+  notes: string | null
+  is_active: boolean
+  last_checked_at: string | null
+  last_online_at: string | null
+}
+
+export interface WebSdrsResponse {
+  receivers: AdminWebSdrSummary[]
+}
+
+export interface WebSdrCreateInput {
+  name: string
+  url: string
+  lat?: number
+  lon?: number
+  location_name?: string
+  bands?: string
+  notes?: string
+}
+
+export interface WebSdrUpdateInput {
+  name?: string
+  url?: string
+  lat?: number | null
+  lon?: number | null
+  location_name?: string | null
+  bands?: string | null
+  notes?: string | null
+  is_active?: boolean
+}
+
 /** Counts and freshness timestamps for the live feeds. */
 export interface LiveSummary {
   repeaters: number

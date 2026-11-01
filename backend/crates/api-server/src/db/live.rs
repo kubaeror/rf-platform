@@ -11,8 +11,9 @@ use uuid::Uuid;
 use crate::db::stations::{Bbox, Pagination, like_pattern};
 use crate::error::ApiError;
 use crate::models::{
-    GeoPoint, LiveRepeaterDetail, LiveRepeaterSummary, LiveSondeDetail, LiveSondeSummary,
-    LiveSummary, Page, SondePosition, WebSdrSummary, WorkerStatus, WorkersResponse,
+    AdminWebSdrSummary, GeoPoint, LiveRepeaterDetail, LiveRepeaterSummary, LiveSondeDetail,
+    LiveSondeSummary, LiveSummary, Page, SondePosition, WebSdrSummary, WorkerStatus,
+    WorkersResponse,
 };
 
 /// Filters for the live repeater list.
@@ -66,6 +67,15 @@ const WEBSDR_COLUMNS: &str = "\
     ST_Y(w.location::geometry)::float8 AS lat, \
     ST_X(w.location::geometry)::float8 AS lon, \
     w.location_name, w.bands, w.status, w.users, w.last_checked_at, w.last_online_at";
+
+/// Columns returned by the admin receiver endpoints. `source`, `created_by`,
+/// and the row timestamps are internal and deliberately not selected.
+const ADMIN_WEBSDR_COLUMNS: &str = "\
+    id, name, url, \
+    ST_Y(location::geometry)::float8 AS lat, \
+    ST_X(location::geometry)::float8 AS lon, \
+    location_name, bands, status, users, notes, is_active, \
+    last_checked_at, last_online_at";
 
 /// The newest track points in the requested window, returned oldest first.
 const SONDE_POSITIONS_SQL: &str = "\
@@ -317,6 +327,78 @@ impl From<WebSdrRow> for WebSdrSummary {
 }
 
 #[derive(Debug, sqlx::FromRow)]
+struct AdminWebSdrRow {
+    id: Uuid,
+    name: String,
+    url: String,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    location_name: Option<String>,
+    bands: Option<String>,
+    status: String,
+    users: Option<i32>,
+    notes: Option<String>,
+    is_active: bool,
+    last_checked_at: Option<DateTime<Utc>>,
+    last_online_at: Option<DateTime<Utc>>,
+}
+
+impl From<AdminWebSdrRow> for AdminWebSdrSummary {
+    fn from(row: AdminWebSdrRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            url: row.url,
+            location: geo_point(row.lat, row.lon),
+            location_name: row.location_name,
+            bands: row.bands,
+            status: row.status,
+            users: row.users,
+            notes: row.notes,
+            is_active: row.is_active,
+            last_checked_at: row.last_checked_at,
+            last_online_at: row.last_online_at,
+        }
+    }
+}
+
+/// A new admin-curated receiver.
+pub struct NewWebSdr {
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub notes: Option<String>,
+    pub created_by: Uuid,
+}
+
+/// A partial receiver update. `None` leaves a field unchanged; a nested `None`
+/// clears a nullable field.
+#[derive(Default)]
+pub struct WebSdrChanges {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub location: Option<Option<GeoPoint>>,
+    pub location_name: Option<Option<String>>,
+    pub bands: Option<Option<String>>,
+    pub notes: Option<Option<String>>,
+    pub is_active: Option<bool>,
+}
+
+impl WebSdrChanges {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.url.is_none()
+            && self.location.is_none()
+            && self.location_name.is_none()
+            && self.bands.is_none()
+            && self.notes.is_none()
+            && self.is_active.is_none()
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
 struct SummaryRow {
     repeaters: i64,
     sondes: i64,
@@ -500,6 +582,191 @@ pub async fn list_web_sdrs(
     })
 }
 
+/// List every receiver for the admin view, including inactive ones.
+pub async fn list_admin_web_sdrs(pool: &PgPool) -> Result<Vec<AdminWebSdrSummary>, ApiError> {
+    let rows = sqlx::query_as::<_, AdminWebSdrRow>(
+        "SELECT \
+             id, name, url, \
+             ST_Y(location::geometry)::float8 AS lat, \
+             ST_X(location::geometry)::float8 AS lon, \
+             location_name, bands, status, users, notes, is_active, \
+             last_checked_at, last_online_at \
+         FROM web_sdr_receivers \
+         ORDER BY name ASC, id ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| query_error("admin web sdr list", error))?;
+
+    Ok(rows.into_iter().map(AdminWebSdrSummary::from).collect())
+}
+
+/// Insert one admin-curated receiver. The source is always `MANUAL` and the
+/// receiver starts active; the worker owns the health columns.
+pub async fn create_web_sdr(
+    pool: &PgPool,
+    receiver: &NewWebSdr,
+) -> Result<AdminWebSdrSummary, ApiError> {
+    let row = sqlx::query_as::<_, AdminWebSdrRow>(
+        "INSERT INTO web_sdr_receivers (\
+             name, url, location, location_name, bands, notes, source, is_active, created_by\
+         ) VALUES (\
+             $1, $2, \
+             CASE WHEN $3::double precision IS NULL OR $4::double precision IS NULL \
+                  THEN NULL \
+                  ELSE ST_SetSRID(ST_MakePoint($4::double precision, $3::double precision), 4326)::geography \
+             END, \
+             $5, $6, $7, 'MANUAL', true, $8\
+         ) RETURNING \
+             id, name, url, \
+             ST_Y(location::geometry)::float8 AS lat, \
+             ST_X(location::geometry)::float8 AS lon, \
+             location_name, bands, status, users, notes, is_active, \
+             last_checked_at, last_online_at",
+    )
+        .bind(&receiver.name)
+        .bind(&receiver.url)
+        .bind(receiver.location.map(|point| point.lat))
+        .bind(receiver.location.map(|point| point.lon))
+        .bind(receiver.location_name.as_deref())
+        .bind(receiver.bands.as_deref())
+        .bind(receiver.notes.as_deref())
+        .bind(receiver.created_by)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| web_sdr_write_error("admin web sdr create", error))?;
+
+    Ok(AdminWebSdrSummary::from(row))
+}
+
+/// Apply a partial update and return the refreshed receiver.
+pub async fn update_web_sdr(
+    pool: &PgPool,
+    id: Uuid,
+    changes: &WebSdrChanges,
+) -> Result<Option<AdminWebSdrSummary>, ApiError> {
+    let mut query = QueryBuilder::<Postgres>::new("UPDATE web_sdr_receivers SET ");
+    let mut comma = false;
+
+    if let Some(name) = changes.name.as_deref() {
+        if comma {
+            query.push(", ");
+        }
+        query.push("name = ");
+        query.push_bind(name);
+        comma = true;
+    }
+
+    if let Some(url) = changes.url.as_deref() {
+        if comma {
+            query.push(", ");
+        }
+        query.push("url = ");
+        query.push_bind(url);
+        comma = true;
+    }
+
+    if let Some(location) = changes.location {
+        if comma {
+            query.push(", ");
+        }
+        match location {
+            Some(point) => {
+                query.push("location = ST_SetSRID(ST_MakePoint(");
+                query.push_bind(point.lon);
+                query.push(", ");
+                query.push_bind(point.lat);
+                query.push("), 4326)::geography");
+            }
+            None => {
+                query.push("location = NULL");
+            }
+        }
+        comma = true;
+    }
+
+    if let Some(location_name) = changes.location_name.as_ref().map(Option::as_deref) {
+        if comma {
+            query.push(", ");
+        }
+        query.push("location_name = ");
+        match location_name {
+            Some(value) => {
+                query.push_bind(value);
+            }
+            None => {
+                query.push("NULL");
+            }
+        }
+        comma = true;
+    }
+
+    if let Some(bands) = changes.bands.as_ref().map(Option::as_deref) {
+        if comma {
+            query.push(", ");
+        }
+        query.push("bands = ");
+        match bands {
+            Some(value) => {
+                query.push_bind(value);
+            }
+            None => {
+                query.push("NULL");
+            }
+        }
+        comma = true;
+    }
+
+    if let Some(notes) = changes.notes.as_ref().map(Option::as_deref) {
+        if comma {
+            query.push(", ");
+        }
+        query.push("notes = ");
+        match notes {
+            Some(value) => {
+                query.push_bind(value);
+            }
+            None => {
+                query.push("NULL");
+            }
+        }
+        comma = true;
+    }
+
+    if let Some(is_active) = changes.is_active {
+        if comma {
+            query.push(", ");
+        }
+        query.push("is_active = ");
+        query.push_bind(is_active);
+    }
+
+    query.push(" WHERE id = ");
+    query.push_bind(id);
+    query.push(" RETURNING ");
+    query.push(ADMIN_WEBSDR_COLUMNS);
+
+    let row = query
+        .build_query_as::<AdminWebSdrRow>()
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| web_sdr_write_error("admin web sdr update", error))?;
+
+    Ok(row.map(AdminWebSdrSummary::from))
+}
+
+/// Delete one receiver. Returns `false` when it does not exist.
+pub async fn delete_web_sdr(pool: &PgPool, id: Uuid) -> Result<bool, ApiError> {
+    let deleted = sqlx::query("DELETE FROM web_sdr_receivers WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|error| query_error("admin web sdr delete", error))?
+        .rows_affected();
+
+    Ok(deleted > 0)
+}
+
 /// Counts and freshness timestamps for all live feeds.
 pub async fn summary(pool: &PgPool) -> Result<LiveSummary, ApiError> {
     let row = sqlx::query_as::<_, SummaryRow>(
@@ -674,4 +941,16 @@ fn geo_point(lat: Option<f64>, lon: Option<f64>) -> Option<GeoPoint> {
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
     tracing::error!(%error, context = context, "live query failed");
     ApiError::internal("live data unavailable")
+}
+
+fn web_sdr_write_error(context: &'static str, error: sqlx::Error) -> ApiError {
+    if error
+        .as_database_error()
+        .is_some_and(|database_error| database_error.is_unique_violation())
+    {
+        return ApiError::conflict("a receiver with this URL already exists");
+    }
+
+    tracing::error!(%error, context = context, "web sdr write failed");
+    ApiError::internal("web sdr update unavailable")
 }
