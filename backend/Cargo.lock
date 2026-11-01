@@ -3789,6 +3789,7 @@ dependencies = [
  "core-models",
  "dotenvy",
  "hex",
+ "reqwest",
  "serde_json",
  "sha2 0.11.1",
  "sqlx",

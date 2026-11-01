@@ -20,7 +20,7 @@ pub enum Command {
 /// Arguments for `run`.
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// Run one matcher pass and exit.
+    /// Run one matcher and dispatcher pass, then exit.
     #[arg(long)]
     pub once: bool,
 }
