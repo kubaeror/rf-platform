@@ -22,6 +22,9 @@ const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
 /// Live tiles change with every ingest, so they are only briefly cacheable.
 const LIVE_CACHE_CONTROL: &str = "private, max-age=60";
 
+/// Live-feed tiles change on a shorter polling cadence.
+const LIVE_LAYER_CACHE_CONTROL: &str = "private, max-age=30";
+
 /// Historical tiles are immutable snapshots.
 const HISTORICAL_CACHE_CONTROL: &str = "private, max-age=86400, immutable";
 
@@ -49,12 +52,19 @@ pub async fn get_tile(
         parse_coordinate("x", &x)?,
         parse_coordinate("y", y.strip_suffix(".mvt").unwrap_or(&y))?,
     )?;
+    if layer.is_live() && query.as_of.is_some() {
+        return Err(ApiError::bad_request(
+            "as_of is not supported for live data",
+        ));
+    }
     let as_of = parse_as_of(query.as_of.as_deref())?;
 
     let tile = tiles::tile(&state.db, layer, coords, as_of).await?;
 
     let etag = format!("\"{}\"", hex::encode(Sha256::digest(&tile)));
-    let cache_control = if as_of.is_some() {
+    let cache_control = if layer.is_live() {
+        LIVE_LAYER_CACHE_CONTROL
+    } else if as_of.is_some() {
         HISTORICAL_CACHE_CONTROL
     } else {
         LIVE_CACHE_CONTROL
