@@ -1,0 +1,20 @@
+{
+  "serial": "G3143820",
+  "datetime": "2026-10-29T15:36:00.000Z",
+  "lat": 52.2,
+  "lon": 21.0,
+  "alt": 1234.5,
+  "frequency": 404.9998125,
+  "type": "RS41-SGP",
+  "manufacturer": "Vaisala",
+  "vel_v": 4.2,
+  "vel_h": 11.5,
+  "heading": 87.5,
+  "temp": -12.3,
+  "humidity": 45.6,
+  "pressure": 875.2,
+  "snr": 21.4,
+  "frame": 1234,
+  "subtype": "RS41",
+  "time_received": "2026-10-29T15:36:02.000Z"
+}

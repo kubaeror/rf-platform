@@ -47,7 +47,8 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         .acquire_timeout(Duration::from_secs(5))
         .connect(&config.database_url)
         .await?;
-    let ctx = WorkerContext::new(pool, Arc::clone(&config))?;
+    let mut ctx = WorkerContext::new(pool, Arc::clone(&config))?;
+    ctx.once = args.once;
 
     if args.once {
         return run_once(&kinds, &ctx).await;

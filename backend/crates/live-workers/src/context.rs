@@ -12,6 +12,9 @@ pub struct WorkerContext {
     pub pool: PgPool,
     pub config: Arc<Config>,
     pub http: reqwest::Client,
+    /// True when the binary runs with `--once`; long-lived stream sources stop
+    /// after their configured once window instead of reconnecting forever.
+    pub once: bool,
 }
 
 impl WorkerContext {
@@ -23,6 +26,11 @@ impl WorkerContext {
             .timeout(config.http_timeout)
             .build()?;
 
-        Ok(Self { pool, config, http })
+        Ok(Self {
+            pool,
+            config,
+            http,
+            once: false,
+        })
     }
 }

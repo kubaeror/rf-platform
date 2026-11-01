@@ -1,4 +1,4 @@
-//! Shared writes for live repeaters.
+//! Shared writes for live repeaters and radiosondes.
 //!
 //! BrandMeister and FM Poland both normalize their payloads into
 //! [`RepeaterDraft`] values and hand them to [`upsert_repeaters`]. The writer
@@ -10,6 +10,10 @@
 //! malformed or empty source response must be rejected by the parser before
 //! this function is called, because `reconcile=true` marks every row of the
 //! source that is absent from `drafts` as `OFFLINE`.
+//!
+//! SondeHub positions use [`upsert_sonde_position`], which keeps one current
+//! `live_sondes` row and appends deduplicated `sonde_positions` history, and
+//! [`sweep_landed`], which ages out quiet sondes.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -363,6 +367,111 @@ async fn reconcile_absent(
     Ok(i64::try_from(offline.len()).unwrap_or(i64::MAX))
 }
 
+const UPSERT_SONDE_SQL: &str = r"
+INSERT INTO live_sondes
+    (serial, sonde_type, manufacturer, frequency_hz, status, last_seen_at,
+     latest_position, latest_alt_m, latest_vel_v_mps, latest_vel_h_mps,
+     latest_heading_deg, raw)
+VALUES
+    ($1, $2, $3, $4, 'ACTIVE', $5,
+     ST_SetSRID(ST_MakePoint($6::double precision, $7::double precision), 4326)::geography,
+     $8, $9, $10, $11, $12)
+ON CONFLICT (serial) DO UPDATE SET
+    sonde_type = COALESCE(EXCLUDED.sonde_type, live_sondes.sonde_type),
+    manufacturer = COALESCE(EXCLUDED.manufacturer, live_sondes.manufacturer),
+    frequency_hz = COALESCE(EXCLUDED.frequency_hz, live_sondes.frequency_hz),
+    status = 'ACTIVE',
+    last_seen_at = EXCLUDED.last_seen_at,
+    latest_position = EXCLUDED.latest_position,
+    latest_alt_m = EXCLUDED.latest_alt_m,
+    latest_vel_v_mps = EXCLUDED.latest_vel_v_mps,
+    latest_vel_h_mps = EXCLUDED.latest_vel_h_mps,
+    latest_heading_deg = EXCLUDED.latest_heading_deg,
+    raw = EXCLUDED.raw
+WHERE live_sondes.last_seen_at IS NULL
+   OR EXCLUDED.last_seen_at >= live_sondes.last_seen_at
+";
+
+const INSERT_SONDE_POSITION_SQL: &str = r"
+INSERT INTO sonde_positions
+    (serial, observed_at, location, alt_m, vel_v_mps, vel_h_mps, heading_deg,
+     temperature_c, humidity_pct, pressure_hpa, snr_db, raw)
+VALUES
+    ($1, $2,
+     ST_SetSRID(ST_MakePoint($3::double precision, $4::double precision), 4326)::geography,
+     $5, $6, $7, $8, $9, $10, $11, $12, $13)
+ON CONFLICT (serial, observed_at) DO NOTHING
+";
+
+const SWEEP_LANDED_SQL: &str = r"
+UPDATE live_sondes
+SET status = 'LANDED'
+WHERE status = 'ACTIVE'
+  AND last_seen_at < now() - interval '30 minutes'
+";
+
+/// Upsert one sonde position and its current state.
+///
+/// `live_sondes` keeps the latest position and is marked `ACTIVE`. An
+/// out-of-order message never regresses that current state. `sonde_positions`
+/// appends history and deduplicates on `(serial, observed_at)`, so an MQTT
+/// redelivery is harmless.
+///
+/// Returns `true` when the position row was newly inserted.
+pub async fn upsert_sonde_position(
+    pool: &PgPool,
+    update: &crate::sources::sondehub::SondeUpdate,
+) -> anyhow::Result<bool> {
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(UPSERT_SONDE_SQL)
+        .bind(&update.serial)
+        .bind(update.sonde_type.as_deref())
+        .bind(update.manufacturer.as_deref())
+        .bind(update.frequency_hz)
+        .bind(update.observed_at)
+        .bind(update.location.lon)
+        .bind(update.location.lat)
+        .bind(update.alt_m)
+        .bind(update.vel_v_mps)
+        .bind(update.vel_h_mps)
+        .bind(update.heading_deg)
+        .bind(&update.raw)
+        .execute(&mut *tx)
+        .await?;
+
+    let inserted = sqlx::query(INSERT_SONDE_POSITION_SQL)
+        .bind(&update.serial)
+        .bind(update.observed_at)
+        .bind(update.location.lon)
+        .bind(update.location.lat)
+        .bind(update.alt_m)
+        .bind(update.vel_v_mps)
+        .bind(update.vel_h_mps)
+        .bind(update.heading_deg)
+        .bind(update.temperature_c)
+        .bind(update.humidity_pct)
+        .bind(update.pressure_hpa)
+        .bind(update.snr_db)
+        .bind(&update.raw)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        > 0;
+
+    tx.commit().await?;
+
+    Ok(inserted)
+}
+
+/// Mark active sondes whose last position is older than 30 minutes `LANDED`.
+///
+/// Returns the number of rows that changed status.
+pub async fn sweep_landed(pool: &PgPool) -> anyhow::Result<u64> {
+    let result = sqlx::query(SWEEP_LANDED_SQL).execute(pool).await?;
+    Ok(result.rows_affected())
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Duration;
@@ -581,5 +690,139 @@ mod tests {
         assert_eq!(stats.changed, 0);
         assert_eq!(history(&pool, "sp2bb").await.len(), 2);
         assert_eq!(history(&pool, "sp1aa").await.len(), 1);
+    }
+
+    fn sonde_update(
+        observed_at: DateTime<Utc>,
+        lat: f64,
+        lon: f64,
+        alt_m: f64,
+    ) -> crate::sources::sondehub::SondeUpdate {
+        crate::sources::sondehub::SondeUpdate {
+            serial: "G3143820".to_string(),
+            sonde_type: Some("RS41-SGP".to_string()),
+            manufacturer: Some("Vaisala".to_string()),
+            frequency_hz: Some(404_999_813),
+            observed_at,
+            location: GeoPoint { lat, lon },
+            alt_m: Some(alt_m),
+            vel_v_mps: Some(4.2),
+            vel_h_mps: Some(11.5),
+            heading_deg: Some(87.5),
+            temperature_c: Some(-12.3),
+            humidity_pct: Some(45.6),
+            pressure_hpa: Some(875.2),
+            snr_db: Some(21.4),
+            raw: json!({ "serial": "G3143820" }),
+        }
+    }
+
+    type SondeStateRow = (String, f64, f64, Option<f64>, Option<i64>);
+
+    async fn sonde_state(pool: &PgPool, serial: &str) -> SondeStateRow {
+        sqlx::query_as(
+            "SELECT status, ST_Y(latest_position::geometry), ST_X(latest_position::geometry), \
+                    latest_alt_m, frequency_hz \
+             FROM live_sondes WHERE serial = $1",
+        )
+        .bind(serial)
+        .fetch_one(pool)
+        .await
+        .expect("live sonde row")
+    }
+
+    async fn sonde_position_count(pool: &PgPool, serial: &str) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM sonde_positions WHERE serial = $1")
+            .bind(serial)
+            .fetch_one(pool)
+            .await
+            .expect("position count")
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn sonde_position_insert_is_idempotent(pool: PgPool) {
+        let observed_at = Utc::now() - Duration::minutes(5);
+        let update = sonde_update(observed_at, 52.2, 21.0, 1234.5);
+
+        assert!(
+            upsert_sonde_position(&pool, &update)
+                .await
+                .expect("first insert"),
+            "the first position must be inserted"
+        );
+        assert!(
+            !upsert_sonde_position(&pool, &update)
+                .await
+                .expect("duplicate insert"),
+            "a redelivered position must not be inserted twice"
+        );
+        assert_eq!(sonde_position_count(&pool, "G3143820").await, 1);
+
+        let (status, lat, lon, alt, frequency) = sonde_state(&pool, "G3143820").await;
+        assert_eq!(status, "ACTIVE");
+        assert_eq!(lat, 52.2);
+        assert_eq!(lon, 21.0);
+        assert_eq!(alt, Some(1234.5));
+        assert_eq!(frequency, Some(404_999_813));
+
+        // A newer position appends history and becomes the current state.
+        let newer = sonde_update(observed_at + Duration::minutes(1), 52.3, 21.1, 1300.0);
+        assert!(
+            upsert_sonde_position(&pool, &newer)
+                .await
+                .expect("newer position")
+        );
+        assert_eq!(sonde_position_count(&pool, "G3143820").await, 2);
+        let (_, lat, lon, alt, _) = sonde_state(&pool, "G3143820").await;
+        assert_eq!((lat, lon, alt), (52.3, 21.1, Some(1300.0)));
+
+        // An out-of-order position is stored in history but must not regress
+        // the current `live_sondes` row.
+        let older = sonde_update(observed_at - Duration::minutes(1), 50.0, 20.0, 1000.0);
+        assert!(
+            upsert_sonde_position(&pool, &older)
+                .await
+                .expect("older position")
+        );
+        assert_eq!(sonde_position_count(&pool, "G3143820").await, 3);
+        let (_, lat, lon, alt, _) = sonde_state(&pool, "G3143820").await;
+        assert_eq!((lat, lon, alt), (52.3, 21.1, Some(1300.0)));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn sweep_landed_marks_stale_sondes(pool: PgPool) {
+        sqlx::query(
+            "INSERT INTO live_sondes (serial, status, last_seen_at, latest_position) VALUES
+                ('STALE', 'ACTIVE', now() - interval '31 minutes',
+                 ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326)::geography),
+                ('FRESH', 'ACTIVE', now(),
+                 ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326)::geography),
+                ('ALREADY', 'LANDED', now() - interval '31 minutes',
+                 ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326)::geography),
+                ('UNKNOWN', 'UNKNOWN', now() - interval '31 minutes', NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("sonde rows");
+
+        let swept = sweep_landed(&pool).await.expect("sweep");
+        assert_eq!(swept, 1, "only the stale ACTIVE sonde changes");
+
+        let statuses: Vec<(String, String)> =
+            sqlx::query_as("SELECT serial, status FROM live_sondes ORDER BY serial")
+                .fetch_all(&pool)
+                .await
+                .expect("statuses");
+        assert_eq!(
+            statuses,
+            vec![
+                ("ALREADY".to_string(), "LANDED".to_string()),
+                ("FRESH".to_string(), "ACTIVE".to_string()),
+                ("STALE".to_string(), "LANDED".to_string()),
+                ("UNKNOWN".to_string(), "UNKNOWN".to_string()),
+            ]
+        );
     }
 }
