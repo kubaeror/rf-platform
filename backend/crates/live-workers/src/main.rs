@@ -30,7 +30,10 @@ async fn main() -> anyhow::Result<()> {
             let config = Config::from_env()?;
             run(args, config).await
         }
-        Command::SeedWebsdr(args) => seed_websdr(args).await,
+        Command::SeedWebsdr(args) => {
+            let config = Config::from_env()?;
+            seed_websdr(args, config).await
+        }
     }
 }
 
@@ -245,11 +248,25 @@ fn short_error(error: &anyhow::Error) -> String {
     format!("{truncated}…")
 }
 
-async fn seed_websdr(args: SeedWebsdrArgs) -> anyhow::Result<()> {
-    bail!(
-        "seed-websdr is not implemented yet (file: {})",
-        args.file.display()
+async fn seed_websdr(args: SeedWebsdrArgs, config: Config) -> anyhow::Result<()> {
+    let pool = PgPoolOptions::new()
+        .max_connections(POOL_MAX_CONNECTIONS)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&config.database_url)
+        .await?;
+
+    let stats = live_workers::sources::web_sdr::seed_websdr_with_options(
+        &pool,
+        &args.file,
+        config.websdr_allow_private,
     )
+    .await?;
+
+    println!(
+        "{:<12} seen {:>6} changed {:>6}",
+        "web-sdr", stats.seen, stats.changed
+    );
+    Ok(())
 }
 
 async fn shutdown_signal() {

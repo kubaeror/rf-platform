@@ -11,6 +11,7 @@ pub mod context;
 pub mod db;
 pub mod heartbeat;
 pub mod sources;
+pub mod url_guard;
 
 pub use cli::{Cli, Command, RunArgs, SeedWebsdrArgs, SourceSelection};
 pub use config::{Bbox, Config};

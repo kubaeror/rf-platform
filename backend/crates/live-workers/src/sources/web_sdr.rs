@@ -1,0 +1,1257 @@
+//! WebSDR receiver health checks and the curated receiver seed.
+//!
+//! The receiver list is admin-curated; this module never scrapes `websdr.org`
+//! or a KiwiSDR directory. Every request is sent through the SSRF guard in
+//! [`crate::url_guard`], including each redirect hop and each DNS resolution.
+//!
+//! A check follows at most [`MAX_REDIRECTS`] redirects manually, reads at most
+//! [`MAX_BODY_BYTES`] of the response, and reports `ONLINE` only when a 2xx
+//! response contains one of the known receiver markers. Every failure is
+//! `OFFLINE` with a short error string; response bodies are never stored.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use reqwest::header::LOCATION;
+use tokio::task::JoinSet;
+use url::Url;
+
+use crate::RunStats;
+use crate::context::WorkerContext;
+use crate::db::{self, GeoPoint, WebSdrReceiverDraft};
+use crate::url_guard::{
+    resolve_receiver_host, validate_receiver_url, validate_receiver_url_resolved,
+    validate_redirect_target,
+};
+
+/// Maximum number of redirects followed for one check.
+pub const MAX_REDIRECTS: usize = 3;
+/// Maximum response body read for marker detection (512 KB).
+pub const MAX_BODY_BYTES: usize = 512 * 1024;
+/// Maximum number of receiver checks in flight at once.
+pub const MAX_CONCURRENT_CHECKS: usize = 4;
+
+const MAX_ERROR_CHARS: usize = 200;
+const MARKERS: [&str; 4] = ["WebSDR", "KiwiSDR", "OpenWebRX", "PhantomSDR"];
+
+/// Outcome of one receiver health check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiverCheck {
+    /// `ONLINE` or `OFFLINE`.
+    pub status: &'static str,
+    pub http_status: Option<i32>,
+    pub latency_ms: Option<i32>,
+    /// Best-effort user count parsed from the page, if any.
+    pub users: Option<i32>,
+    /// Short diagnostic; never the response body.
+    pub error: Option<String>,
+}
+
+impl ReceiverCheck {
+    fn online(http_status: i32, latency_ms: i32, users: Option<i32>) -> Self {
+        Self {
+            status: "ONLINE",
+            http_status: Some(http_status),
+            latency_ms: Some(latency_ms),
+            users,
+            error: None,
+        }
+    }
+
+    fn offline(
+        http_status: Option<i32>,
+        latency_ms: Option<i32>,
+        users: Option<i32>,
+        error: impl Into<String>,
+    ) -> Self {
+        Self {
+            status: "OFFLINE",
+            http_status,
+            latency_ms,
+            users,
+            error: Some(short_error(error)),
+        }
+    }
+}
+
+/// Build an HTTP client that never follows redirects automatically.
+///
+/// Redirects must be followed by [`check_receiver`] so every hop can be
+/// re-validated against the SSRF guard.
+pub fn build_client(user_agent: &str) -> anyhow::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(user_agent)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("building the WebSDR HTTP client")
+}
+
+/// Check one receiver.
+///
+/// `timeout` bounds the whole check: every redirect hop, DNS resolution, and
+/// body read. The client must have automatic redirects disabled; use
+/// [`build_client`].
+pub async fn check_receiver(
+    client: &reqwest::Client,
+    url: &Url,
+    timeout: Duration,
+    allow_private: bool,
+) -> ReceiverCheck {
+    let started = Instant::now();
+    match tokio::time::timeout(timeout, check_receiver_inner(client, url, allow_private)).await {
+        Ok(check) => check,
+        Err(_) => ReceiverCheck::offline(
+            None,
+            Some(elapsed_ms(started)),
+            None,
+            format!("timed out after {}", display_duration(timeout)),
+        ),
+    }
+}
+
+async fn check_receiver_inner(
+    client: &reqwest::Client,
+    url: &Url,
+    allow_private: bool,
+) -> ReceiverCheck {
+    let mut current = match validate_receiver_url(url.as_str(), allow_private) {
+        Ok(url) => url,
+        Err(error) => {
+            return ReceiverCheck::offline(
+                None,
+                None,
+                None,
+                format!("invalid receiver URL: {error:#}"),
+            );
+        }
+    };
+
+    if let Err(error) = resolve_receiver_host(&current, allow_private).await {
+        return ReceiverCheck::offline(
+            None,
+            None,
+            None,
+            format!("blocked receiver URL: {error:#}"),
+        );
+    }
+
+    let started = Instant::now();
+    let mut redirects = 0_usize;
+
+    loop {
+        let response = match client.get(current.clone()).send().await {
+            Ok(response) => response,
+            Err(error) => {
+                return ReceiverCheck::offline(
+                    None,
+                    Some(elapsed_ms(started)),
+                    None,
+                    format!("request failed: {error}"),
+                );
+            }
+        };
+        let status = response.status();
+
+        if status.is_redirection() {
+            let redirect_status = Some(i32::from(status.as_u16()));
+
+            if redirects >= MAX_REDIRECTS {
+                return ReceiverCheck::offline(
+                    redirect_status,
+                    Some(elapsed_ms(started)),
+                    None,
+                    format!("too many redirects (max {MAX_REDIRECTS})"),
+                );
+            }
+
+            let Some(location) = response.headers().get(LOCATION) else {
+                return ReceiverCheck::offline(
+                    redirect_status,
+                    Some(elapsed_ms(started)),
+                    None,
+                    format!(
+                        "HTTP {} redirect without a Location header",
+                        status.as_u16()
+                    ),
+                );
+            };
+            let location = match location.to_str() {
+                Ok(location) => location,
+                Err(_) => {
+                    return ReceiverCheck::offline(
+                        redirect_status,
+                        Some(elapsed_ms(started)),
+                        None,
+                        "redirect Location is not valid UTF-8",
+                    );
+                }
+            };
+
+            let next = match current.join(location) {
+                Ok(next) => next,
+                Err(error) => {
+                    return ReceiverCheck::offline(
+                        redirect_status,
+                        Some(elapsed_ms(started)),
+                        None,
+                        format!("invalid redirect target: {error}"),
+                    );
+                }
+            };
+
+            let next = match validate_redirect_target(next.as_str(), allow_private) {
+                Ok(next) => next,
+                Err(error) => {
+                    return ReceiverCheck::offline(
+                        redirect_status,
+                        Some(elapsed_ms(started)),
+                        None,
+                        format!("{error:#}"),
+                    );
+                }
+            };
+
+            if let Err(error) = resolve_receiver_host(&next, allow_private).await {
+                return ReceiverCheck::offline(
+                    redirect_status,
+                    Some(elapsed_ms(started)),
+                    None,
+                    format!("blocked redirect target: {error:#}"),
+                );
+            }
+
+            current = next;
+            redirects += 1;
+            continue;
+        }
+
+        let latency_ms = elapsed_ms(started);
+        let http_status = Some(i32::from(status.as_u16()));
+
+        if !status.is_success() {
+            return ReceiverCheck::offline(
+                http_status,
+                Some(latency_ms),
+                None,
+                format!("HTTP {}", status.as_u16()),
+            );
+        }
+
+        let body = match read_capped(response).await {
+            Ok(body) => body,
+            Err(error) => {
+                return ReceiverCheck::offline(
+                    http_status,
+                    Some(latency_ms),
+                    None,
+                    format!("reading response body failed: {error}"),
+                );
+            }
+        };
+        let body = String::from_utf8_lossy(&body);
+        let users = parse_users(&body);
+
+        if has_marker(&body) {
+            return ReceiverCheck::online(i32::from(status.as_u16()), latency_ms, users);
+        }
+
+        return ReceiverCheck::offline(
+            http_status,
+            Some(latency_ms),
+            users,
+            "receiver marker not found",
+        );
+    }
+}
+
+async fn read_capped(mut response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
+    let mut body = Vec::new();
+
+    while let Some(chunk) = response.chunk().await? {
+        let remaining = MAX_BODY_BYTES.saturating_sub(body.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        body.extend_from_slice(&chunk[..take]);
+        if body.len() >= MAX_BODY_BYTES {
+            break;
+        }
+    }
+
+    Ok(body)
+}
+
+fn has_marker(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    MARKERS
+        .iter()
+        .any(|marker| lower.contains(&marker.to_ascii_lowercase()))
+}
+
+/// Extract a best-effort user count from a receiver page.
+///
+/// Common formats are supported: `Users: 3`, `users=3`, `"users": 3`,
+/// `users online: 3`, and `3 users`. Anything ambiguous is ignored rather than
+/// guessed.
+pub fn parse_users(body: &str) -> Option<i32> {
+    let lower = body.to_ascii_lowercase();
+
+    for needle in ["users:", "users =", "users=", "\"users\":", "'users':"] {
+        if let Some(position) = lower.find(needle)
+            && let Some(count) = count_after(&lower[position + needle.len()..])
+        {
+            return Some(count);
+        }
+    }
+
+    let mut start = 0;
+    while let Some(relative) = lower[start..].find("users") {
+        let position = start + relative;
+        let after = &lower[position + "users".len()..];
+        if let Some(count) = count_after(after) {
+            return Some(count);
+        }
+        if let Some(count) = count_before(&lower[..position]) {
+            return Some(count);
+        }
+        start = position + "users".len();
+    }
+
+    None
+}
+
+fn count_after(text: &str) -> Option<i32> {
+    let mut index = 0;
+
+    while index < text.len() {
+        let rest = &text[index..];
+        let character = rest.chars().next()?;
+
+        if character.is_ascii_digit() {
+            return leading_integer(rest);
+        }
+        if character.is_whitespace()
+            || matches!(
+                character,
+                ':' | '=' | '"' | '\'' | '>' | '<' | '(' | ')' | '[' | ']' | ',' | '-' | '#'
+            )
+        {
+            index += character.len_utf8();
+            continue;
+        }
+
+        let mut matched_word = false;
+        for word in ["online", "connected", "current", "active", "now"] {
+            if rest.len() >= word.len() && rest[..word.len()].eq_ignore_ascii_case(word) {
+                index += word.len();
+                matched_word = true;
+                break;
+            }
+        }
+        if !matched_word {
+            return None;
+        }
+    }
+
+    None
+}
+
+fn count_before(text: &str) -> Option<i32> {
+    let trimmed = text.trim_end();
+    let mut start = trimmed.len();
+    while start > 0 && trimmed.as_bytes()[start - 1].is_ascii_digit() {
+        start -= 1;
+    }
+
+    if start == trimmed.len() {
+        return None;
+    }
+
+    leading_integer(&trimmed[start..])
+}
+
+fn leading_integer(text: &str) -> Option<i32> {
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn elapsed_ms(started: Instant) -> i32 {
+    i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX)
+}
+
+fn display_duration(duration: Duration) -> String {
+    if duration.as_secs() >= 1 {
+        format!("{}s", duration.as_secs())
+    } else {
+        format!("{}ms", duration.as_millis())
+    }
+}
+
+fn short_error(message: impl Into<String>) -> String {
+    let message = message.into().replace(['\r', '\n'], " ");
+    if message.chars().count() <= MAX_ERROR_CHARS {
+        return message;
+    }
+
+    let mut truncated: String = message.chars().take(MAX_ERROR_CHARS).collect();
+    truncated.push('…');
+    truncated
+}
+
+/// Check every active receiver and record the results.
+///
+/// At most [`MAX_CONCURRENT_CHECKS`] checks run in parallel. The database update
+/// and the `web_sdr_checks` history row for each receiver are written in one
+/// transaction by [`crate::db::record_web_sdr_check`].
+pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
+    let targets = db::active_web_sdr_targets(&ctx.pool).await?;
+    if targets.is_empty() {
+        return Ok(RunStats::default());
+    }
+
+    let client = build_client(&ctx.config.user_agent)?;
+    let timeout = ctx.config.web_sdr_timeout;
+    let allow_private = ctx.config.websdr_allow_private;
+
+    let mut targets = targets.into_iter();
+    let mut checks = JoinSet::new();
+    for _ in 0..MAX_CONCURRENT_CHECKS {
+        let Some(target) = targets.next() else {
+            break;
+        };
+        spawn_check(&mut checks, target, client.clone(), timeout, allow_private);
+    }
+
+    let mut seen = 0_i64;
+    let mut changed = 0_i64;
+
+    while let Some(joined) = checks.join_next().await {
+        let (target, check) = joined.context("a WebSDR check task panicked")?;
+
+        if db::record_web_sdr_check(&ctx.pool, target.id, &check)
+            .await
+            .with_context(|| format!("recording the WebSDR check for {:?}", target.name))?
+        {
+            seen += 1;
+            if target.status != check.status {
+                changed += 1;
+            }
+        }
+
+        if let Some(target) = targets.next() {
+            spawn_check(&mut checks, target, client.clone(), timeout, allow_private);
+        }
+    }
+
+    Ok(RunStats { seen, changed })
+}
+
+fn spawn_check(
+    checks: &mut JoinSet<(db::WebSdrTarget, ReceiverCheck)>,
+    target: db::WebSdrTarget,
+    client: reqwest::Client,
+    timeout: Duration,
+    allow_private: bool,
+) {
+    checks.spawn(async move {
+        let check = match validate_receiver_url(&target.url, allow_private) {
+            Ok(url) => check_receiver(&client, &url, timeout, allow_private).await,
+            Err(error) => {
+                ReceiverCheck::offline(None, None, None, format!("invalid receiver URL: {error:#}"))
+            }
+        };
+        (target, check)
+    });
+}
+
+/// One receiver row parsed from the seed CSV.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeedReceiver {
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+}
+
+/// Parse a `name,url,lat,lon,location_name,bands` CSV.
+///
+/// Only `name` and `url` are required; `lat`/`lon` must be supplied together
+/// and must be finite and in range. URLs are validated later, before any write.
+pub fn parse_seed_csv(content: &str) -> anyhow::Result<Vec<SeedReceiver>> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut reader = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .flexible(true)
+        .from_reader(content.as_bytes());
+
+    let headers = reader
+        .headers()
+        .context("reading the WebSDR CSV header")?
+        .clone();
+
+    let column = |name: &str| {
+        headers
+            .iter()
+            .position(|header| header.eq_ignore_ascii_case(name))
+    };
+    let name_column = column("name").context("the WebSDR CSV is missing the `name` column")?;
+    let url_column = column("url").context("the WebSDR CSV is missing the `url` column")?;
+    let lat_column = column("lat");
+    let lon_column = column("lon");
+    let location_name_column = column("location_name");
+    let bands_column = column("bands");
+
+    let mut rows = Vec::new();
+
+    for record in reader.records() {
+        let record = record.context("reading a WebSDR CSV row")?;
+        let line = record.position().map_or(0, csv::Position::line);
+
+        let field = |column: Option<usize>| {
+            column
+                .and_then(|column| record.get(column))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+
+        let name = field(Some(name_column))
+            .with_context(|| format!("line {line}: the `name` field is required"))?;
+        let url = field(Some(url_column))
+            .with_context(|| format!("line {line}: the `url` field is required"))?;
+        let location = parse_coordinates(field(lat_column), field(lon_column), line)?;
+
+        rows.push(SeedReceiver {
+            name: name.to_string(),
+            url: url.to_string(),
+            location,
+            location_name: field(location_name_column).map(str::to_string),
+            bands: field(bands_column).map(str::to_string),
+        });
+    }
+
+    Ok(rows)
+}
+
+fn parse_coordinates(
+    latitude: Option<&str>,
+    longitude: Option<&str>,
+    line: u64,
+) -> anyhow::Result<Option<GeoPoint>> {
+    match (latitude, longitude) {
+        (None, None) => Ok(None),
+        (Some(latitude), Some(longitude)) => {
+            let latitude: f64 = latitude
+                .parse()
+                .with_context(|| format!("line {line}: invalid latitude {latitude:?}"))?;
+            let longitude: f64 = longitude
+                .parse()
+                .with_context(|| format!("line {line}: invalid longitude {longitude:?}"))?;
+
+            if !latitude.is_finite() || !(-90.0..=90.0).contains(&latitude) {
+                bail!("line {line}: latitude {latitude} is out of range");
+            }
+            if !longitude.is_finite() || !(-180.0..=180.0).contains(&longitude) {
+                bail!("line {line}: longitude {longitude} is out of range");
+            }
+
+            Ok(Some(GeoPoint {
+                lat: latitude,
+                lon: longitude,
+            }))
+        }
+        _ => bail!("line {line}: `lat` and `lon` must be supplied together"),
+    }
+}
+
+/// Seed receivers from a CSV, rejecting private/loopback URLs.
+pub async fn seed_websdr(pool: &sqlx::PgPool, csv_path: &Path) -> anyhow::Result<RunStats> {
+    seed_websdr_with_options(pool, csv_path, false).await
+}
+
+/// Seed receivers, optionally allowing private/loopback URLs for development.
+///
+/// The seed is idempotent by normalized URL. Existing rows keep their status,
+/// user count, and `is_active` flag; only the curated fields are refreshed.
+pub async fn seed_websdr_with_options(
+    pool: &sqlx::PgPool,
+    csv_path: &Path,
+    allow_private: bool,
+) -> anyhow::Result<RunStats> {
+    let content = std::fs::read_to_string(csv_path)
+        .with_context(|| format!("reading the WebSDR CSV {}", csv_path.display()))?;
+    let rows = parse_seed_csv(&content)?;
+
+    // Validate every URL before writing anything so a bad row cannot leave a
+    // half-seeded list behind.
+    let mut validated = Vec::with_capacity(rows.len());
+    for row in rows {
+        let url = validate_receiver_url_resolved(&row.url, allow_private)
+            .await
+            .with_context(|| format!("validating the receiver URL {:?}", row.url))?;
+        validated.push((row, url));
+    }
+
+    let mut changed = 0_i64;
+    for (row, url) in &validated {
+        let draft = WebSdrReceiverDraft {
+            name: row.name.clone(),
+            url: url.to_string(),
+            location: row.location,
+            location_name: row.location_name.clone(),
+            bands: row.bands.clone(),
+        };
+        if db::upsert_web_sdr_receiver(pool, &draft).await? {
+            changed += 1;
+        }
+    }
+
+    Ok(RunStats {
+        seen: i64::try_from(validated.len()).unwrap_or(i64::MAX),
+        changed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    use crate::config::Config;
+
+    use super::*;
+
+    struct MockResponse {
+        status: &'static str,
+        headers: Vec<(&'static str, String)>,
+        body: Vec<u8>,
+        delay: Duration,
+    }
+
+    impl MockResponse {
+        fn new(status: &'static str, body: impl Into<Vec<u8>>) -> Self {
+            Self {
+                status,
+                headers: Vec::new(),
+                body: body.into(),
+                delay: Duration::ZERO,
+            }
+        }
+
+        fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+            self.headers.push((name, value.into()));
+            self
+        }
+
+        fn delay(mut self, delay: Duration) -> Self {
+            self.delay = delay;
+            self
+        }
+    }
+
+    /// Serve `max_requests` HTTP/1.1 requests on a loopback port.
+    fn spawn_server(routes: Vec<(&'static str, MockResponse)>, max_requests: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let address = listener.local_addr().expect("mock server address");
+        let routes: HashMap<&'static str, MockResponse> = routes.into_iter().collect();
+
+        thread::spawn(move || {
+            for _ in 0..max_requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+
+                let mut request = [0_u8; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+
+                let Some(response) = routes.get(path) else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\
+                          Connection: close\r\n\r\n",
+                    );
+                    continue;
+                };
+
+                if !response.delay.is_zero() {
+                    thread::sleep(response.delay);
+                }
+
+                let mut head = format!(
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    response.status,
+                    response.body.len()
+                );
+                for (name, value) in &response.headers {
+                    head.push_str(&format!("{name}: {value}\r\n"));
+                }
+                head.push_str("\r\n");
+
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&response.body);
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        });
+
+        format!("http://{address}")
+    }
+
+    /// Serve up to `max_requests` requests concurrently and report the peak
+    /// number of requests being handled at once.
+    fn spawn_concurrent_server(
+        routes: Vec<(&'static str, MockResponse)>,
+        max_requests: usize,
+    ) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let address = listener.local_addr().expect("mock server address");
+        let routes: Arc<HashMap<&'static str, MockResponse>> =
+            Arc::new(routes.into_iter().collect());
+        let current = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let peak_result = Arc::clone(&peak);
+
+        thread::spawn(move || {
+            for _ in 0..max_requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let routes = Arc::clone(&routes);
+                let current = Arc::clone(&current);
+                let peak = Arc::clone(&peak);
+
+                thread::spawn(move || {
+                    let active = current.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(active, Ordering::SeqCst);
+
+                    let mut request = [0_u8; 4096];
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]);
+                    let path = request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+
+                    if let Some(response) = routes.get(path) {
+                        if !response.delay.is_zero() {
+                            thread::sleep(response.delay);
+                        }
+
+                        let mut head = format!(
+                            "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                            response.status,
+                            response.body.len()
+                        );
+                        for (name, value) in &response.headers {
+                            head.push_str(&format!("{name}: {value}\r\n"));
+                        }
+                        head.push_str("\r\n");
+
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&response.body);
+                        let _ = stream.flush();
+                    }
+
+                    let _ = stream.shutdown(Shutdown::Both);
+                    current.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        (format!("http://{address}"), peak_result)
+    }
+
+    fn test_client() -> reqwest::Client {
+        build_client("live-workers-test/0.1").expect("test client")
+    }
+
+    async fn check_raw(
+        client: &reqwest::Client,
+        raw: &str,
+        allow_private: bool,
+        timeout: Duration,
+    ) -> ReceiverCheck {
+        let url = validate_receiver_url(raw, allow_private).expect("test URL");
+        check_receiver(client, &url, timeout, allow_private).await
+    }
+
+    #[tokio::test]
+    async fn websdr_checker_detects_markers_and_offline() {
+        let base = spawn_server(
+            vec![
+                (
+                    "/websdr",
+                    MockResponse::new("200 OK", "<title>WebSDR</title><span>Users: 4</span>"),
+                ),
+                ("/kiwisdr", MockResponse::new("200 OK", "KiwiSDR")),
+                ("/openwebrx", MockResponse::new("200 OK", "OpenWebRX")),
+                ("/phantomsdr", MockResponse::new("200 OK", "PhantomSDR")),
+                (
+                    "/plain",
+                    MockResponse::new("200 OK", "<html>nothing here</html>"),
+                ),
+                (
+                    "/error",
+                    MockResponse::new("503 Service Unavailable", "down"),
+                ),
+            ],
+            7,
+        );
+        let client = test_client();
+
+        for path in ["/websdr", "/kiwisdr", "/openwebrx", "/phantomsdr"] {
+            let check = check_raw(
+                &client,
+                &format!("{base}{path}"),
+                true,
+                Duration::from_secs(2),
+            )
+            .await;
+            assert_eq!(check.status, "ONLINE", "{path}: {check:?}");
+            assert_eq!(check.http_status, Some(200), "{path}");
+            assert!(check.latency_ms.is_some(), "{path}");
+            assert!(check.error.is_none(), "{path}: {check:?}");
+        }
+
+        let websdr = check_raw(
+            &client,
+            &format!("{base}/websdr"),
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(websdr.users, Some(4));
+
+        let plain = check_raw(
+            &client,
+            &format!("{base}/plain"),
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(plain.status, "OFFLINE");
+        assert_eq!(plain.http_status, Some(200));
+        assert!(
+            plain
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("marker"),
+            "{plain:?}"
+        );
+
+        let error = check_raw(
+            &client,
+            &format!("{base}/error"),
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(error.status, "OFFLINE");
+        assert_eq!(error.http_status, Some(503));
+        assert!(
+            error.error.as_deref().unwrap_or_default().contains("503"),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn websdr_checker_times_out() {
+        let base = spawn_server(
+            vec![(
+                "/slow",
+                MockResponse::new("200 OK", "WebSDR").delay(Duration::from_secs(2)),
+            )],
+            1,
+        );
+
+        let check = check_raw(
+            &test_client(),
+            &format!("{base}/slow"),
+            true,
+            Duration::from_millis(100),
+        )
+        .await;
+
+        assert_eq!(check.status, "OFFLINE");
+        assert_eq!(check.http_status, None);
+        assert!(
+            check
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("timed out"),
+            "{check:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn websdr_checker_follows_redirects_and_revalidates_every_hop() {
+        let base = spawn_server(
+            vec![
+                (
+                    "/start",
+                    MockResponse::new("302 Found", "").header("Location", "/sdr"),
+                ),
+                ("/sdr", MockResponse::new("200 OK", "OpenWebRX")),
+                (
+                    "/bad-scheme",
+                    MockResponse::new("302 Found", "").header("Location", "file:///etc/passwd"),
+                ),
+                (
+                    "/loop",
+                    MockResponse::new("302 Found", "").header("Location", "/loop"),
+                ),
+            ],
+            2 + 1 + 4,
+        );
+        let client = test_client();
+
+        let followed = check_raw(
+            &client,
+            &format!("{base}/start"),
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(followed.status, "ONLINE", "{followed:?}");
+        assert_eq!(followed.http_status, Some(200));
+
+        let blocked = check_raw(
+            &client,
+            &format!("{base}/bad-scheme"),
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(blocked.status, "OFFLINE");
+        assert_eq!(blocked.http_status, Some(302));
+        assert!(
+            blocked
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("redirect target"),
+            "{blocked:?}"
+        );
+
+        let looped = check_raw(
+            &client,
+            &format!("{base}/loop"),
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(looped.status, "OFFLINE");
+        assert_eq!(looped.http_status, Some(302));
+        assert!(
+            looped
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("too many redirects"),
+            "{looped:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn websdr_checker_caps_the_body() {
+        let mut body = vec![b'x'; MAX_BODY_BYTES];
+        body.extend_from_slice(b"WebSDR");
+        let base = spawn_server(vec![("/huge", MockResponse::new("200 OK", body))], 1);
+
+        let check = check_raw(
+            &test_client(),
+            &format!("{base}/huge"),
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+
+        assert_eq!(check.status, "OFFLINE", "{check:?}");
+        assert!(
+            check
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("marker"),
+            "{check:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn websdr_checker_reports_blocked_urls_without_requesting_them() {
+        let url = Url::parse("http://127.0.0.1:9/").expect("URL");
+        let check = check_receiver(&test_client(), &url, Duration::from_secs(1), false).await;
+
+        assert_eq!(check.status, "OFFLINE");
+        assert_eq!(check.http_status, None);
+        assert!(
+            check
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("not allowed"),
+            "{check:?}"
+        );
+    }
+
+    #[test]
+    fn parse_users_handles_common_receiver_pages() {
+        assert_eq!(parse_users("Users: 5"), Some(5));
+        assert_eq!(parse_users("3 users online"), Some(3));
+        assert_eq!(parse_users("users online: 7"), Some(7));
+        assert_eq!(parse_users(r#""users": 12"#), Some(12));
+        assert_eq!(parse_users("users = 0"), Some(0));
+        assert_eq!(parse_users("no users here"), None);
+        assert_eq!(parse_users("Users online since 2010"), None);
+        assert_eq!(parse_users(""), None);
+    }
+
+    #[test]
+    fn parse_seed_csv_reads_documented_columns() {
+        let content = "\
+name,url,lat,lon,location_name,bands
+Local SDR,http://127.0.0.1:8073/,52.2297,21.0122,Warsaw,80m/40m
+No location,https://example.com/sdr,,,,
+";
+        let rows = parse_seed_csv(content).expect("parse seed CSV");
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            SeedReceiver {
+                name: "Local SDR".to_string(),
+                url: "http://127.0.0.1:8073/".to_string(),
+                location: Some(GeoPoint {
+                    lat: 52.2297,
+                    lon: 21.0122,
+                }),
+                location_name: Some("Warsaw".to_string()),
+                bands: Some("80m/40m".to_string()),
+            }
+        );
+        assert_eq!(rows[1].location, None);
+        assert_eq!(rows[1].location_name, None);
+        assert_eq!(rows[1].bands, None);
+    }
+
+    #[test]
+    fn parse_seed_csv_accepts_any_column_order() {
+        let rows = parse_seed_csv("\u{feff}url,bands,name\nhttps://example.com/sdr,40m,Test\n")
+            .expect("parse seed CSV");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Test");
+        assert_eq!(rows[0].bands.as_deref(), Some("40m"));
+    }
+
+    #[test]
+    fn parse_seed_csv_rejects_invalid_rows() {
+        for (content, expected) in [
+            ("url,lat\nhttps://example.com/sdr,52.0\n", "`name`"),
+            ("name,lat\nTest,52.0\n", "`url`"),
+            ("name,url\n,https://example.com/sdr\n", "`name` field"),
+            (
+                "name,url,lat,lon\nTest,https://example.com/sdr,91,21\n",
+                "latitude",
+            ),
+            (
+                "name,url,lat,lon\nTest,https://example.com/sdr,52,181\n",
+                "longitude",
+            ),
+            (
+                "name,url,lat,lon\nTest,https://example.com/sdr,52\n",
+                "together",
+            ),
+            (
+                "name,url,lat,lon\nTest,https://example.com/sdr,abc,21\n",
+                "latitude",
+            ),
+        ] {
+            let error = parse_seed_csv(content).expect_err("invalid row must be rejected");
+            assert!(
+                error.to_string().contains(expected),
+                "{content:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn seed_websdr_upserts_by_url_idempotently(pool: PgPool) {
+        let path = std::env::temp_dir().join(format!("websdr-seed-{}.csv", Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            "name,url,lat,lon,location_name,bands\n\
+             Local SDR,http://127.0.0.1:8073/,52.2297,21.0122,Warsaw,80m/40m\n",
+        )
+        .expect("write seed CSV");
+
+        let stats = seed_websdr_with_options(&pool, &path, true)
+            .await
+            .expect("first seed");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        let stats = seed_websdr_with_options(&pool, &path, true)
+            .await
+            .expect("idempotent seed");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 0
+            }
+        );
+
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sdr_receivers")
+            .fetch_one(&pool)
+            .await
+            .expect("receiver count");
+        assert_eq!(count, 1, "the seed must upsert by URL");
+
+        // Changing a curated field updates the existing row, not a new one.
+        std::fs::write(
+            &path,
+            "name,url,lat,lon,location_name,bands\n\
+             Renamed SDR,http://127.0.0.1:8073/,52.2297,21.0122,Warsaw,40m\n",
+        )
+        .expect("rewrite seed CSV");
+
+        let stats = seed_websdr_with_options(&pool, &path, true)
+            .await
+            .expect("updated seed");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        let row: (String, Option<String>) = sqlx::query_as(
+            "SELECT name, bands FROM web_sdr_receivers \
+             WHERE url = 'http://127.0.0.1:8073/'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seeded receiver");
+        assert_eq!(row, ("Renamed SDR".to_string(), Some("40m".to_string())));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn run_once_checks_active_receivers_with_bounded_concurrency(pool: PgPool) {
+        let paths = [
+            "/receiver-0",
+            "/receiver-1",
+            "/receiver-2",
+            "/receiver-3",
+            "/receiver-4",
+        ];
+        let routes = paths
+            .iter()
+            .map(|path| {
+                (
+                    *path,
+                    MockResponse::new("200 OK", "WebSDR").delay(Duration::from_millis(300)),
+                )
+            })
+            .collect();
+        let (base, peak) = spawn_concurrent_server(routes, paths.len());
+
+        for (index, path) in paths.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO web_sdr_receivers (name, url, status, is_active)
+                 VALUES ($1, $2, 'UNKNOWN', true)",
+            )
+            .bind(format!("Receiver {index}"))
+            .bind(format!("{base}{path}"))
+            .execute(&pool)
+            .await
+            .expect("active receiver");
+        }
+
+        // An inactive receiver must never be requested.
+        sqlx::query(
+            "INSERT INTO web_sdr_receivers (name, url, status, is_active)
+             VALUES ('Inactive', $1, 'UNKNOWN', false)",
+        )
+        .bind(format!("{base}/inactive"))
+        .execute(&pool)
+        .await
+        .expect("inactive receiver");
+
+        let config = Arc::new(
+            Config::from_lookup(|key| match key {
+                "LIVE_WEBSDR_TIMEOUT_SECS" => Some("2".to_string()),
+                "WEBSDR_ALLOW_PRIVATE" => Some("true".to_string()),
+                _ => None,
+            })
+            .expect("config"),
+        );
+        let ctx = WorkerContext::new(pool.clone(), config).expect("context");
+
+        let stats = run_once(&ctx).await.expect("WebSDR run");
+
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 5,
+                changed: 5
+            }
+        );
+        let peak = peak.load(Ordering::SeqCst);
+        assert!(
+            (2..=MAX_CONCURRENT_CHECKS).contains(&peak),
+            "expected parallel checks capped at {MAX_CONCURRENT_CHECKS}, saw {peak}"
+        );
+
+        let online: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM web_sdr_receivers \
+             WHERE is_active AND status = 'ONLINE'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("online receivers");
+        assert_eq!(online, 5);
+
+        let inactive_status: String =
+            sqlx::query_scalar("SELECT status FROM web_sdr_receivers WHERE name = 'Inactive'")
+                .fetch_one(&pool)
+                .await
+                .expect("inactive receiver status");
+        assert_eq!(inactive_status, "UNKNOWN");
+
+        let checks: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sdr_checks")
+            .fetch_one(&pool)
+            .await
+            .expect("check count");
+        assert_eq!(checks, 5, "only active receivers get history rows");
+    }
+}

@@ -14,6 +14,10 @@
 //! SondeHub positions use [`upsert_sonde_position`], which keeps one current
 //! `live_sondes` row and appends deduplicated `sonde_positions` history, and
 //! [`sweep_landed`], which ages out quiet sondes.
+//!
+//! WebSDR receivers are seeded with [`upsert_web_sdr_receiver`] and checked by
+//! [`record_web_sdr_check`], which updates the current receiver row and appends
+//! one `web_sdr_checks` row in a single transaction.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -22,6 +26,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::RunStats;
+use crate::sources::web_sdr::ReceiverCheck;
 
 /// A WGS84 point.
 ///
@@ -472,6 +477,153 @@ pub async fn sweep_landed(pool: &PgPool) -> anyhow::Result<u64> {
     Ok(result.rows_affected())
 }
 
+/// One active receiver selected for a WebSDR health check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSdrTarget {
+    pub id: Uuid,
+    pub name: String,
+    pub url: String,
+    /// Status before this run, used to count transitions.
+    pub status: String,
+}
+
+/// A curated WebSDR receiver ready to upsert.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebSdrReceiverDraft {
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+}
+
+const SELECT_ACTIVE_WEBSDR_SQL: &str = r"
+SELECT id, name, url, status
+FROM web_sdr_receivers
+WHERE is_active
+ORDER BY id
+";
+
+const UPSERT_WEBSDR_SQL: &str = r"
+INSERT INTO web_sdr_receivers
+    (name, url, location, location_name, bands, source, is_active)
+VALUES
+    ($1, $2,
+     CASE WHEN $3::double precision IS NULL OR $4::double precision IS NULL
+          THEN NULL
+          ELSE ST_SetSRID(ST_MakePoint($4::double precision, $3::double precision), 4326)::geography
+     END,
+     $5, $6, 'MANUAL', true)
+ON CONFLICT (url) DO UPDATE SET
+    name = EXCLUDED.name,
+    location = EXCLUDED.location,
+    location_name = EXCLUDED.location_name,
+    bands = EXCLUDED.bands
+WHERE web_sdr_receivers.name IS DISTINCT FROM EXCLUDED.name
+   OR ST_AsEWKT(web_sdr_receivers.location::geometry)
+      IS DISTINCT FROM ST_AsEWKT(EXCLUDED.location::geometry)
+   OR web_sdr_receivers.location_name IS DISTINCT FROM EXCLUDED.location_name
+   OR web_sdr_receivers.bands IS DISTINCT FROM EXCLUDED.bands
+RETURNING id
+";
+
+const UPDATE_WEBSDR_CHECK_SQL: &str = r"
+UPDATE web_sdr_receivers
+SET status = $2,
+    users = $3,
+    last_checked_at = $4,
+    last_online_at = CASE WHEN $2 = 'ONLINE' THEN $4 ELSE last_online_at END
+WHERE id = $1
+";
+
+const INSERT_WEBSDR_CHECK_SQL: &str = r"
+INSERT INTO web_sdr_checks
+    (receiver_id, checked_at, status, http_status, latency_ms, users, error)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+";
+
+/// Load every active receiver for a health-check run.
+pub async fn active_web_sdr_targets(pool: &PgPool) -> anyhow::Result<Vec<WebSdrTarget>> {
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(SELECT_ACTIVE_WEBSDR_SQL)
+        .fetch_all(pool)
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, url, status)| WebSdrTarget {
+            id,
+            name,
+            url,
+            status,
+        })
+        .collect())
+}
+
+/// Insert a curated receiver or refresh it by URL.
+///
+/// Returns `true` when a row was inserted or a curated field changed. Existing
+/// rows keep their status, users, and `is_active` flag so re-running the seed
+/// does not undo admin actions.
+pub async fn upsert_web_sdr_receiver(
+    pool: &PgPool,
+    draft: &WebSdrReceiverDraft,
+) -> anyhow::Result<bool> {
+    let id: Option<Uuid> = sqlx::query_scalar(UPSERT_WEBSDR_SQL)
+        .bind(&draft.name)
+        .bind(&draft.url)
+        .bind(draft.location.map(|point| point.lat))
+        .bind(draft.location.map(|point| point.lon))
+        .bind(draft.location_name.as_deref())
+        .bind(draft.bands.as_deref())
+        .fetch_optional(pool)
+        .await?;
+
+    Ok(id.is_some())
+}
+
+/// Update one receiver and append its check to `web_sdr_checks`.
+///
+/// The update and the history insert share a transaction. Returns `false` when
+/// the receiver was deleted while the check was running; no history row is
+/// written in that case.
+pub async fn record_web_sdr_check(
+    pool: &PgPool,
+    receiver_id: Uuid,
+    check: &ReceiverCheck,
+) -> anyhow::Result<bool> {
+    let checked_at = Utc::now();
+    let mut tx = pool.begin().await?;
+
+    let updated = sqlx::query(UPDATE_WEBSDR_CHECK_SQL)
+        .bind(receiver_id)
+        .bind(check.status)
+        .bind(check.users)
+        .bind(checked_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+    if updated == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+
+    sqlx::query(INSERT_WEBSDR_CHECK_SQL)
+        .bind(receiver_id)
+        .bind(checked_at)
+        .bind(check.status)
+        .bind(check.http_status)
+        .bind(check.latency_ms)
+        .bind(check.users)
+        .bind(check.error.as_deref())
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Duration;
@@ -823,6 +975,131 @@ mod tests {
                 ("STALE".to_string(), "LANDED".to_string()),
                 ("UNKNOWN".to_string(), "UNKNOWN".to_string()),
             ]
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn websdr_check_updates_status_and_writes_history(pool: PgPool) {
+        type ReceiverStateRow = (
+            String,
+            Option<i32>,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+        );
+        type CheckRow = (
+            String,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>,
+            Option<String>,
+        );
+
+        let receiver_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO web_sdr_receivers (name, url, status)
+             VALUES ('Test receiver', 'https://example.com/sdr', 'UNKNOWN')
+             RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("receiver row");
+
+        let online = ReceiverCheck {
+            status: "ONLINE",
+            http_status: Some(200),
+            latency_ms: Some(42),
+            users: Some(3),
+            error: None,
+        };
+        assert!(
+            record_web_sdr_check(&pool, receiver_id, &online)
+                .await
+                .expect("record online"),
+            "an existing receiver must be updated"
+        );
+
+        let (status, users, last_checked_at, last_online_at): ReceiverStateRow = sqlx::query_as(
+            "SELECT status, users, last_checked_at, last_online_at
+             FROM web_sdr_receivers WHERE id = $1",
+        )
+        .bind(receiver_id)
+        .fetch_one(&pool)
+        .await
+        .expect("updated receiver");
+        assert_eq!(status, "ONLINE");
+        assert_eq!(users, Some(3));
+        assert!(last_checked_at.is_some());
+        assert!(last_online_at.is_some());
+        let first_online_at = last_online_at;
+
+        let checks: Vec<CheckRow> = sqlx::query_as(
+            "SELECT status, http_status, latency_ms, users, error
+                 FROM web_sdr_checks WHERE receiver_id = $1 ORDER BY id",
+        )
+        .bind(receiver_id)
+        .fetch_all(&pool)
+        .await
+        .expect("check history");
+        assert_eq!(
+            checks,
+            vec![("ONLINE".to_string(), Some(200), Some(42), Some(3), None)]
+        );
+
+        // A later failure appends history, clears users, and keeps the last
+        // online timestamp.
+        let offline = ReceiverCheck {
+            status: "OFFLINE",
+            http_status: Some(503),
+            latency_ms: Some(10),
+            users: None,
+            error: Some("HTTP 503".to_string()),
+        };
+        assert!(
+            record_web_sdr_check(&pool, receiver_id, &offline)
+                .await
+                .expect("record offline")
+        );
+
+        let (status, users, last_online_at): (String, Option<i32>, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                "SELECT status, users, last_online_at
+                 FROM web_sdr_receivers WHERE id = $1",
+            )
+            .bind(receiver_id)
+            .fetch_one(&pool)
+            .await
+            .expect("offline receiver");
+        assert_eq!(status, "OFFLINE");
+        assert_eq!(users, None);
+        assert_eq!(last_online_at, first_online_at);
+
+        let checks: Vec<(String, Option<i32>, Option<String>)> = sqlx::query_as(
+            "SELECT status, http_status, error
+             FROM web_sdr_checks WHERE receiver_id = $1 ORDER BY id",
+        )
+        .bind(receiver_id)
+        .fetch_all(&pool)
+        .await
+        .expect("check history after failure");
+        assert_eq!(
+            checks,
+            vec![
+                ("ONLINE".to_string(), Some(200), None),
+                (
+                    "OFFLINE".to_string(),
+                    Some(503),
+                    Some("HTTP 503".to_string())
+                ),
+            ]
+        );
+
+        // A receiver deleted while its check was in flight is not an error and
+        // must not leave an orphan history row.
+        assert!(
+            !record_web_sdr_check(&pool, Uuid::new_v4(), &online)
+                .await
+                .expect("missing receiver"),
+            "a deleted receiver must not be recorded"
         );
     }
 }

@@ -1783,6 +1783,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "csv",
  "dotenvy",
  "hex",
  "reqwest",
@@ -1795,6 +1796,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
