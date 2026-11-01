@@ -3,7 +3,7 @@
 Production runs on a single Coolify instance with manually triggered
 deployments. This guide covers the foundation stack and the map frontend:
 PostGIS, Redis, SeaweedFS, the migration job, the API, the scheduled ingestor,
-and the frontend. Workers and the watchdog are added in later steps.
+the live workers, and the frontend. The watchdog is added in Step 6b.
 
 ## Resources
 
@@ -15,8 +15,8 @@ and the frontend. Workers and the watchdog are added in later steps.
 | Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role. |
 | API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
 | Ingestor | Git application (scheduled) | `backend/Dockerfile.ingestor` | Scheduled UKE/PLK ingestion; no public port. |
+| Live workers | Git application | `backend/Dockerfile.live-workers` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
 | Frontend | Git application | `frontend/Dockerfile` | Nginx-served SPA; proxies `/api` to the API. |
-| Workers | Git application (later) | TBD | Ingest and live workers. |
 | Watchdog | Git application (later) | TBD | Health notifications. |
 
 Create the resources in that order so the API can reach its dependencies on
@@ -196,7 +196,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0007`). Run the migration job manually and confirm it exits
+(migrations `0001`–`0008`). Run the migration job manually and confirm it exits
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
 
@@ -485,6 +485,99 @@ the new image manually, then let the next scheduled task use it.
   rows, and the issues are recorded in the run report/logs for review instead
   of failing the entire strict run.
 
+## 7. Live workers
+
+`live-workers` is a long-running service that polls BrandMeister and FM Poland,
+streams SondeHub over MQTT/WebSocket, checks the curated WebSDR receivers, and
+runs daily retention. It writes the live tables and `worker_heartbeats`; it
+never touches the regulatory `stations`/`station_channels` rows.
+
+- **Type:** Git application pointing at this repository.
+- **Base directory:** `backend`
+- **Dockerfile:** `Dockerfile.live-workers`
+- **Ports/domains:** none. This resource has **no public port** and no domain;
+  it only makes outbound HTTPS/WSS connections.
+- **Restart policy:** always.
+- **Deployment:** manual deployments only.
+- **Replicas:** one. Each source takes a Postgres advisory lock, so a second
+  replica skips a source instead of double-ingesting; one replica also keeps
+  heartbeats and retention simple.
+
+The image builds `live-workers` in release mode. The runtime is
+`debian:trixie-slim` with `ca-certificates` and runs as the unprivileged `rf`
+user (uid 10001). The entrypoint is `/app/live-workers` and the default command
+is `run`, which starts every enabled source and the maintenance loop.
+
+### Environment variables
+
+| Key | Value |
+| --- | --- |
+| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `LIVE_USER_AGENT` | Contactable value, for example `rf-platform-live-workers/0.1 (+https://<host>)` |
+| `LIVE_HTTP_TIMEOUT_SECS` | `30` |
+| `LIVE_BRANDMEISTER_INTERVAL_SECS` | `900`; do not poll faster than 15 minutes |
+| `LIVE_FM_POLAND_INTERVAL_SECS` | `600` |
+| `LIVE_WEBSDR_INTERVAL_SECS` | `300` |
+| `LIVE_WEBSDR_TIMEOUT_SECS` | `10` |
+| `WEBSDR_ALLOW_PRIVATE` | `false`; never enable in production |
+| `SONDEHUB_ENABLED` | `true`; set `false` only to disable the stream |
+| `SONDEHUB_BBOX` | `10,45,28,58` |
+| `SONDEHUB_TOPIC` | `sondes/#` |
+| `SONDEHUB_MAX_RECONNECT_SECS` | `60` |
+| `RUST_LOG` | `info` |
+
+Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
+live workers need DML access to the live tables and `worker_heartbeats`, but no
+schema ownership. None of these variables is a secret; the WebSDR receiver list
+is curated in the admin UI, not through environment variables.
+
+`WEBSDR_ALLOW_PRIVATE` must stay `false`. The worker validates receiver URLs and
+every redirect/DNS hop against loopback, private, link-local, and multicast
+addresses; enabling it would let a compromised admin entry reach the internal
+network. DNS rebinding remains a documented residual risk.
+
+### Deployment and first run
+
+1. Run the migration job and confirm it exits `0`.
+2. Deploy the live workers resource manually and watch the container logs.
+3. Confirm `worker_heartbeats` rows appear and the source tasks log their first
+   successful poll. The SondeHub stream may take a few minutes to receive its
+   first in-bbox sonde; that is normal.
+4. Optionally seed the curated WebSDR list once from a CSV in the container
+   console:
+
+   ```bash
+   /app/live-workers seed-websdr --file /app/receivers.csv
+   ```
+
+   The CSV columns are `name,url,lat,lon,location_name,bands`; seeding is
+   idempotent by URL. Manage later changes through `/admin/web-sdrs`.
+
+There is no in-binary scheduler for the live sources: `run` is the service and
+loops on its configured intervals. Deploy a new image manually after reviewing
+the commit; do not enable auto-deploy or preview deployments.
+
+### Live worker post-deploy checks
+
+```bash
+# Heartbeats exist for every configured source.
+psql "$DATABASE_URL" -c \
+  "SELECT worker, status, expected_interval_secs, last_success_at, items_seen, items_changed FROM worker_heartbeats ORDER BY worker;"
+
+# Live rows arrive (counts depend on the sources and time of day).
+psql "$DATABASE_URL" -c \
+  "SELECT source_type, status, count(*) FROM live_repeaters GROUP BY 1, 2 ORDER BY 1, 2;"
+psql "$DATABASE_URL" -c \
+  "SELECT status, count(*) FROM live_sondes GROUP BY 1;"
+psql "$DATABASE_URL" -c \
+  "SELECT status, count(*) FROM web_sdr_receivers WHERE is_active GROUP BY 1;"
+```
+
+In the UI, open `/admin/workers` and confirm every worker shows a recent
+success, then open `/map` → **Live** and check the repeater, sonde, and WebSDR
+sections. A stale worker shows its last error on `/admin/workers`; check the
+container logs and the source's availability before restarting it.
+
 ## Backups
 
 Three different durability rules apply:
@@ -549,9 +642,11 @@ scheduled backups actually run by checking object timestamps.
 1. Review the commit and any new migration locally.
 2. Run the migration job and confirm it exits `0`.
 3. Deploy the API in Coolify (manual only) and watch the `/health` healthcheck.
-4. Deploy the frontend (manual only) and check the SPA, login, and map.
-5. If the API or frontend fails readiness, roll back to the previous image in
-   Coolify.
+4. Deploy the live workers (manual only) when the commit changes them or the
+   live schema, then check `/admin/workers` and the container logs.
+5. Deploy the frontend (manual only) and check the SPA, login, map, and Live tab.
+6. If the API, live workers, or frontend fails readiness, roll back to the
+   previous image in Coolify.
 
 Migrations are forward-only. Take a PostGIS backup before deploying a commit
 that adds a migration, because rollback restores code, not schema.
@@ -597,8 +692,17 @@ test -s /tmp/rf-tile.mvt
 # 200 with a paginated scan result.
 curl -fsS -b "$COOKIE_JAR" \
   'https://<host>/api/v1/scan?lat=52.2297&lon=21.0122&radius_km=10'
+
+# 200 with live counts by source/status.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/live/summary
+
+# 200 for a live vector tile (may be an empty tile before ingestion).
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-live-tile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/live_repeaters/0/0/0.mvt
 ```
 
-A `401` means the login failed or the cookie jar is stale; a `403` on a
-state-changing request means the `x-csrf-token` header is missing or does not
-match the `rf_csrf` cookie.
+Finally open `/admin/workers` and confirm the live worker heartbeats are
+recent, then `/map` → **Live** and confirm the three sections render. A `401`
+means the login failed or the cookie jar is stale; a `403` on a state-changing
+request means the `x-csrf-token` header is missing or does not match the
+`rf_csrf` cookie.

@@ -4,8 +4,9 @@
 
 RF Platform is a self-hosted, private platform for Polish RF and spectrum
 intelligence. It collects licensed station data, radio-link records, reference
-geometry, and (later) community observations into one queryable PostGIS
-database, then serves them through a Rust API and map frontend.
+geometry, live repeater/radiosonde/WebSDR feeds, and (later) community
+observations into one queryable PostGIS database, then serves them through a
+Rust API and map frontend.
 
 The platform is operated privately: there is no public sign-up, no public
 data dump, and no third-party analytics.
@@ -52,6 +53,7 @@ rf-platform/
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
 │   ├── check-docs.sh
+│   ├── frontend-e2e.sh     # Playwright harness (API + preview build)
 │   ├── ingest-smoke.sh     # ingestor fixture smoke test
 │   ├── seed-admin.sh       # one-off admin bootstrap
 │   └── smoke.sh            # end-to-end foundation and API smoke test
@@ -61,6 +63,7 @@ rf-platform/
     ├── Cargo.lock
     ├── Dockerfile
     ├── Dockerfile.ingestor  # scheduled UKE/PLK ingestion job
+    ├── Dockerfile.live-workers # live feed workers
     ├── rust-toolchain.toml
     ├── data/
     │   └── reference/
@@ -72,7 +75,8 @@ rf-platform/
     │   ├── 0004_reference.sql
     │   ├── 0005_auth_community.sql
     │   ├── 0006_indexes_triggers.sql
-    │   └── 0007_state_history.sql
+    │   ├── 0007_state_history.sql
+    │   └── 0008_live.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types
@@ -211,20 +215,25 @@ Chrome/Chromium binary; if none is found, install Playwright's Chromium
 
 ### End-to-end smoke test
 
-`make frontend-e2e` runs `frontend/e2e/smoke.spec.ts` with Playwright against
-the real API and a production preview build. The target:
+`make frontend-e2e` runs `frontend/e2e/smoke.spec.ts` and
+`frontend/e2e/live.spec.ts` with Playwright against the real API and a
+production preview build. The target:
 
 1. applies migrations and builds `api-server`, then starts it on
    `127.0.0.1:8080` (or reuses a healthy API already listening there);
-2. seeds a throwaway `frontend-e2e-admin` and a Warsaw `Smoke Station` with a
-   145.500 MHz TX channel at 20 dBW ERP;
+2. seeds a throwaway `frontend-e2e-admin`, a Warsaw `Smoke Station` with a
+   145.500 MHz TX channel at 20 dBW ERP, plus one live BrandMeister repeater
+   (`SP5E2E`), one active sonde with a position, and one WebSDR receiver;
 3. writes the admin credentials to `.secrets/admin-initial.txt` (gitignored,
    restored or removed on exit);
 4. builds the frontend and starts `vite preview` on port 4173;
 5. logs in, waits for a station MVT tile to return `200`, searches for and
    opens the station, runs a scan from its location, and downloads the CHIRP
-   CSV;
-6. removes the scratch station and admin, and stops any API it started.
+   CSV; then opens the Live tab, asserts the seeded repeater/sonde/WebSDR rows,
+   waits for a live repeater MVT tile to return `200`, and toggles a live map
+   layer;
+6. removes the scratch station, live rows, and admin, and stops any API it
+   started.
 
 Prerequisites:
 
@@ -339,6 +348,18 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `VITE_MAP_STYLE_URL` | Build-time map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
 | `APRS_ENABLED` | Enables the APRS live feed once live workers exist; off by default. |
+| `LIVE_USER_AGENT` | Contactable User-Agent for BrandMeister, FM Poland, and WebSDR requests. |
+| `LIVE_HTTP_TIMEOUT_SECS` | HTTP timeout for live source requests, default `30`. |
+| `LIVE_BRANDMEISTER_INTERVAL_SECS` | BrandMeister poll interval, default `900`. |
+| `LIVE_FM_POLAND_INTERVAL_SECS` | FM Poland poll interval, default `600`. |
+| `LIVE_WEBSDR_INTERVAL_SECS` | WebSDR health-check interval, default `300`. |
+| `LIVE_WEBSDR_TIMEOUT_SECS` | Per-receiver WebSDR timeout, default `10`. |
+| `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback WebSDR URLs; development only, `false` by default. |
+| `SONDEHUB_ENABLED` | Enable the SondeHub stream, default `true`. |
+| `SONDEHUB_BBOX` | `min_lon,min_lat,max_lon,max_lat` acceptance box for new sondes, default `10,45,28,58`. |
+| `SONDEHUB_TOPIC` | MQTT topic, default `sondes/#`. |
+| `SONDEHUB_MAX_RECONNECT_SECS` | SondeHub reconnect backoff cap, default `60`. |
+| `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
 
 Production values belong in Coolify environment variables, not in the
 repository. See [`deploy/coolify.md`](deploy/coolify.md).
@@ -515,6 +536,91 @@ Ingestion-specific environment variables:
 | `INGEST_HTTP_TIMEOUT_SECS` | Per-request HTTP timeout, default `60`. |
 | `INGEST_MAX_RETRIES` | Retries for transient HTTP failures, default `3`. |
 
+## Live feeds
+
+Step 6a adds four live sources next to the regulatory data. They live in their
+own tables (`live_repeaters`, `live_sondes` + `sonde_positions`,
+`web_sdr_receivers` + `web_sdr_checks`, and `worker_heartbeats`). Live rows
+never rewrite `stations`/`station_channels` and never appear in `as_of` time
+travel. While a historical date is selected, the map hides every live layer and
+the Live tab shows **Dane live są dostępne tylko dla teraz.**
+
+| Source | Content | Cadence | Attribution |
+| --- | --- | --- | --- |
+| BrandMeister | DMR repeaters and hotspots (callsign, TX/RX, colour code, mode, status, location). | 15 min (`LIVE_BRANDMEISTER_INTERVAL_SECS=900`); never poll faster. | BrandMeister public API; link to [brandmeister.network](https://brandmeister.network). |
+| FM Poland | FM/DMR nodes from the FM Poland reflector map. | 10 min (`LIVE_FM_POLAND_INTERVAL_SECS=600`). | FM Poland; link to [fm-poland.pl](https://fm-poland.pl). |
+| SondeHub | Radiosonde telemetry streamed over MQTT/WebSocket, with a 2 h track per selected sonde. | Continuous stream; reconnect backoff capped at 60 s. | **Dane: SondeHub (CC BY-SA 2.0)**; link to [sondehub.org](https://sondehub.org). |
+| WebSDR | Admin-curated receiver list with online/offline health and user counts. | Health check every 5 min (`LIVE_WEBSDR_INTERVAL_SECS=300`). | The receiver operator and its own URL; the platform never scrapes websdr.org. |
+
+The Live tab has three sections: **Przemienniki** (search, source and status
+filters), **Sondy** (active/landed filter and track), and **WebSDR** (name,
+bands, status, users, external link). Repeater, sonde, and WebSDR clicks fly the
+map to the item and open its detail popover.
+
+Live data is current-state only. `as_of` is rejected on live JSON and MVT
+endpoints with `400`. The worker writes history only for meaningful repeater
+changes and enforces retention daily: `sonde_positions` and `web_sdr_checks`
+for 7 days, `live_repeater_history` for 90 days, and `live_sondes` 7 days after
+`last_seen_at`.
+
+### Local live commands
+
+```bash
+# Unit tests for the crate; no database or network access.
+make live-test
+
+# Ignored DB tests; needs a migrated PostGIS selected by DATABASE_URL.
+make live-db-test
+
+# Run every selected source once and exit. This uses the live source APIs.
+make live-once
+
+# Run a single source once.
+(cd backend && cargo run -p live-workers -- run --source brandmeister --once)
+(cd backend && cargo run -p live-workers -- run --source fm-poland --once)
+(cd backend && cargo run -p live-workers -- run --source sondehub --once)
+(cd backend && cargo run -p live-workers -- run --source web-sdr --once)
+
+# Bootstrap the curated WebSDR list from a CSV.
+(cd backend && cargo run -p live-workers -- seed-websdr --file receivers.csv)
+```
+
+`make live-once` is a manual smoke/backfill helper, not part of `make smoke`:
+the test suite uses fixtures and local mocks, never the external APIs. The
+WebSDR CSV has the columns `name,url,lat,lon,location_name,bands` and is
+idempotent by URL. The worker holds a Postgres advisory lock per source, so a
+second replica skips a source instead of double-ingesting it.
+
+Live worker environment variables:
+
+| Key | Purpose |
+| --- | --- |
+| `LIVE_USER_AGENT` | Contactable User-Agent for source APIs; set a production value with a real contact URL. |
+| `LIVE_HTTP_TIMEOUT_SECS` | Per-request HTTP timeout, default `30`. |
+| `LIVE_BRANDMEISTER_INTERVAL_SECS` | BrandMeister poll interval, default `900`; do not poll faster than 15 minutes. |
+| `LIVE_FM_POLAND_INTERVAL_SECS` | FM Poland poll interval, default `600`. |
+| `LIVE_WEBSDR_INTERVAL_SECS` | WebSDR health-check interval, default `300`. |
+| `LIVE_WEBSDR_TIMEOUT_SECS` | Per-receiver WebSDR timeout, default `10`. |
+| `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback receiver URLs; development only, keep `false` in production. |
+| `SONDEHUB_ENABLED` | Enable the SondeHub stream, default `true`. |
+| `SONDEHUB_BBOX` | `min_lon,min_lat,max_lon,max_lat` for accepting new sondes, default `10,45,28,58`. |
+| `SONDEHUB_TOPIC` | MQTT subscription topic, default `sondes/#`. |
+| `SONDEHUB_MAX_RECONNECT_SECS` | Reconnect backoff cap, default `60`. |
+| `SONDEHUB_ONCE_SECS` | How long `--once` streams SondeHub before exiting, default `30`. |
+
+### Live admin pages
+
+Both pages require the `admin` role and are linked from the user menu:
+
+- `/admin/workers` — read-only worker cards/table with status, last success,
+  expected interval, items seen/changed, and last error; refreshed every 15 s.
+- `/admin/web-sdrs` — create, edit, deactivate, and delete WebSDR receivers,
+  including URL validation and the active toggle.
+
+A worker is stale when `last_success_at` is older than
+`expected_interval_secs * 2 + 60`; the 6b watchdog health loop uses the same
+rule to notify the admin channel.
+
 ## API
 
 The API is private: **all routes require an authenticated session**, except
@@ -603,6 +709,11 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `POST` | `/api/v1/admin/users` | Create `{"username","password","role"}`; role is `admin` or `user`. |
 | `PATCH` | `/api/v1/admin/users/{id}` | Update `role`, `is_active`, or `password`; password resets and deactivation revoke sessions. |
 | `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
+| `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
+| `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
+| `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |
+| `PATCH` | `/api/v1/admin/web-sdrs/{id}` | Update name, URL, location, bands, notes, or active state. |
+| `DELETE` | `/api/v1/admin/web-sdrs/{id}` | Delete a receiver and its checks. |
 
 An admin cannot deactivate or demote their own account.
 
@@ -622,9 +733,27 @@ state rather than the current row. Omit it for live data.
 
 `GET /api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt` returns Mapbox Vector Tiles
 with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
-`links`, and `network_sites`; `z` is 0–22 and `x`/`y` must fit the zoom. Add
-`as_of=YYYY-MM-DD` to render the historical layer at that snapshot date. Tiles
-require the same session cookie as every other data route.
+`links`, `network_sites`, `live_repeaters`, `live_sondes`, and `web_sdrs`; `z`
+is 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
+regulatory layer at that snapshot date. Tiles require the same session cookie
+as every other data route. Live tiles use `private, max-age=30` with ETag/304
+and reject `as_of` with `400`.
+
+### Live data
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/live/repeaters` | Live repeaters. Query: `bbox`, `q`, `source_type`, `status`, `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/live/repeaters/{id}` | Repeater detail; never returns `raw`. |
+| `GET` | `/api/v1/live/sondes` | Live sondes. Query: `bbox`, `q`, `status`, `limit`, `offset`. |
+| `GET` | `/api/v1/live/sondes/{serial}` | Sonde detail plus its recent track. Query: `hours` (1–6, default 2; at most 720 points). |
+| `GET` | `/api/v1/live/web-sdrs` | Curated WebSDR receivers. Query: `bbox`, `status`, `limit`, `offset`. |
+| `GET` | `/api/v1/live/summary` | Counts by source/status and the last update timestamps. |
+
+All live routes require a session, return `Cache-Control: no-store` JSON, and
+reject `as_of` with `400`. The Live panel polls repeaters and WebSDR every 60 s,
+sondes every 15 s, and live MVT tiles every 30 s; polling stops when the tab is
+hidden.
 
 ### Channel scanner
 
@@ -681,6 +810,10 @@ output must preserve attribution.
 | GUGiK | Administrative boundaries and TERYT codes | GUGiK open data; attribute GUGiK and link the source. |
 | OpenFreeMap / OpenStreetMap | Map tiles and basemap | © OpenStreetMap contributors, ODbL; attribution required on every map. |
 | OpenAIP | Airspace and aerodrome reference (later step) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP. |
+| BrandMeister | Live DMR repeaters and hotspots | Public API; attribute BrandMeister and link to brandmeister.network. |
+| FM Poland | Live FM/DMR nodes | Attribute FM Poland and link to fm-poland.pl. |
+| SondeHub | Live radiosonde telemetry | **CC BY-SA 2.0** — attribute SondeHub and link to sondehub.org. |
+| WebSDR operators | Admin-curated live receivers | Attribute the receiver operator and link to the receiver's own URL. |
 | Community sources | Amateur and listener observations | Cached locally with attribution and a link to the origin; respect each source's terms. |
 
 Do not strip attribution from cached raw records or from the map. If a source
@@ -705,7 +838,8 @@ The platform follows RODO (GDPR) data minimisation:
 - **Step 3 — ingestor:** UKE dataset ingest with snapshot provenance.
 - **Step 4 — API/RF:** station search, map queries, and RF calculations.
 - **Step 5 — frontend:** map UI with license attribution.
-- **Step 6 — live/watchdog:** live feeds, alerting, and health notifications.
+- **Step 6 — live/watchdog:** live feeds (6a), then watchdogs and health
+  notifications (6b).
 
 ## Troubleshooting
 
