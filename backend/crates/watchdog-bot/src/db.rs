@@ -97,7 +97,6 @@ SELECT h.id,
        r.callsign,
        r.name,
        r.location_name,
-       r.status AS current_status,
        r.freq_tx_hz AS current_freq_tx_hz,
        ST_Y(r.location::geometry) AS current_lat,
        ST_X(r.location::geometry) AS current_lon
@@ -204,7 +203,6 @@ struct RepeaterHistoryRow {
     callsign: Option<String>,
     name: Option<String>,
     location_name: Option<String>,
-    current_status: Option<String>,
     current_freq_tx_hz: Option<i64>,
     current_lat: Option<f64>,
     current_lon: Option<f64>,
@@ -552,8 +550,8 @@ fn repeater_candidate(row: &RepeaterHistoryRow, config: &Config) -> Option<Alert
                 .map(str::to_string)
         })
         .unwrap_or_else(|| row.source_id.clone());
-    let status = row.current_status.as_deref().unwrap_or(&row.status);
-    let frequency = row.current_freq_tx_hz.or(row.freq_tx_hz);
+    let status = row.status.as_str();
+    let frequency = row.freq_tx_hz.or(row.current_freq_tx_hz);
     let frequencies: Vec<i64> = frequency.into_iter().collect();
     let location = match (row.current_lat, row.current_lon) {
         (Some(lat), Some(lon)) => Some(GeoPoint { lat, lon }),
@@ -579,7 +577,11 @@ fn repeater_candidate(row: &RepeaterHistoryRow, config: &Config) -> Option<Alert
         ),
         _ => return None,
     };
-    let body = join_body(&[summary, repeater_details(row, frequency), link.clone()]);
+    let body = join_body(&[
+        summary,
+        repeater_details(row, status, frequency),
+        link.clone(),
+    ]);
 
     Some(AlertCandidate {
         event_kind,
@@ -735,12 +737,12 @@ fn channel_details(row: &ChannelHistoryRow) -> String {
     parts.join(" ")
 }
 
-fn repeater_details(row: &RepeaterHistoryRow, frequency: Option<i64>) -> String {
+fn repeater_details(row: &RepeaterHistoryRow, status: &str, frequency: Option<i64>) -> String {
     let mut parts = vec![format!("Źródło: {}.", source_label(&row.source_type))];
     if let Some(frequency) = frequency {
         parts.push(format!("Częstotliwość: {}.", format_frequency(frequency)));
     }
-    parts.push(format!("Status: {}.", status_label(&row.status)));
+    parts.push(format!("Status: {}.", status_label(status)));
     if let Some(mode) = row.mode.as_deref().filter(|value| !value.is_empty()) {
         parts.push(format!("Tryb: {mode}."));
     }
@@ -1271,6 +1273,76 @@ mod tests {
                 "REPEATER_STATUS"
             ]
         );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn repeater_event_uses_history_values_not_current_live_state(pool: PgPool) {
+        let user = create_user(&pool, "repeater-history").await;
+        let (repeater, source_id) = create_repeater(&pool, "SP5XYZ", warsaw(), 439_500_000).await;
+
+        // The live row has moved on since the event was recorded. The alert
+        // must describe the history row, not this newer state.
+        sqlx::query("UPDATE live_repeaters SET status = 'OFFLINE', freq_tx_hz = $2 WHERE id = $1")
+            .bind(repeater)
+            .bind(439_500_000_i64)
+            .execute(&pool)
+            .await
+            .expect("live repeater is updated");
+
+        create_watchdog(
+            &pool,
+            user,
+            &["REPEATER_NEW"],
+            None,
+            None,
+            None,
+            Some(438_900_000),
+            Some(439_100_000),
+        )
+        .await;
+
+        insert_repeater_history(
+            &pool,
+            repeater,
+            &source_id,
+            "NEW",
+            "ONLINE",
+            Some(439_000_000),
+        )
+        .await;
+
+        let inserted = run_matcher(&pool, &test_config()).await.expect("matcher");
+        assert_eq!(
+            inserted, 1,
+            "the frequency filter must match the history event value"
+        );
+
+        let (body, payload): (String, Value) = sqlx::query_as(
+            "SELECT body, payload FROM alert_events WHERE event_type = 'REPEATER_NEW'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("alert is loaded");
+
+        assert!(
+            body.contains("439.000 MHz"),
+            "body must use the history frequency: {body}"
+        );
+        assert!(
+            !body.contains("439.500 MHz"),
+            "body must not use the current live frequency: {body}"
+        );
+        assert!(
+            body.contains("Status: Online."),
+            "body must use the history status: {body}"
+        );
+        assert!(
+            !body.contains("Status: Offline."),
+            "body must not use the current live status: {body}"
+        );
+        assert_eq!(payload["status"], json!("ONLINE"));
+        assert_eq!(payload["freq_tx_hz"], json!(439_000_000));
     }
 
     #[sqlx::test(migrations = "../../migrations")]
