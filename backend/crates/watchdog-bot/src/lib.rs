@@ -18,5 +18,5 @@ pub use cli::{Cli, Command, RunArgs};
 pub use config::Config;
 pub use db::run_matcher;
 pub use delivery::{AlertEventRow, DeliveryOutcome, DeliveryTarget, deliver, target_from_watchdog};
-pub use dispatcher::run_dispatcher;
+pub use dispatcher::{run_dispatcher, run_dispatcher_with_shutdown};
 pub use matcher::{AlertCandidate, EventKind, GeoPoint, WatchdogRow, matches};

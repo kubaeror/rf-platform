@@ -1,10 +1,11 @@
 //! Alert outbox dispatcher.
 //!
 //! One pass claims up to [`BATCH_SIZE`] due `PENDING` rows with
-//! `FOR UPDATE SKIP LOCKED`, delivers each one, and records the result in the
-//! same transaction. Holding the row locks while delivering guarantees that
-//! two dispatcher replicas cannot send the same alert. Rows whose watchdog is
-//! inactive or deleted are marked `SKIPPED` instead of being retried forever.
+//! `FOR UPDATE SKIP LOCKED`. Each row is claimed, delivered, and committed in
+//! its own transaction, so a database error can only roll back the row that
+//! caused it and a row lock is never held across more than one HTTP request.
+//! Rows whose watchdog is inactive or deleted are marked `SKIPPED` instead of
+//! being retried forever.
 
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use anyhow::Context;
 use chrono::Utc;
 use reqwest::redirect::Policy;
 use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::config::Config;
@@ -38,7 +40,7 @@ pub fn retry_delay(attempts: i32) -> Duration {
     RETRY_SCHEDULE[index.min(RETRY_SCHEDULE.len() - 1)]
 }
 
-const DISPATCH_BATCH_SQL: &str = r"
+const DISPATCH_ROW_SQL: &str = r"
 SELECT e.id, e.watchdog_id, e.user_id, e.event_type, e.entity_type,
        e.entity_id, e.title, e.body, e.payload, e.status, e.attempts,
        e.next_attempt_at, e.sent_at, e.error, e.created_at,
@@ -48,7 +50,7 @@ LEFT JOIN watchdogs w ON w.id = e.watchdog_id
 WHERE e.status = 'PENDING'
   AND e.next_attempt_at <= now()
 ORDER BY e.next_attempt_at, e.created_at
-LIMIT $1
+LIMIT 1
 FOR UPDATE OF e SKIP LOCKED
 ";
 
@@ -63,6 +65,22 @@ struct QueuedAlertRow {
 
 /// Run one dispatcher pass and return the number of claimed events.
 pub async fn run_dispatcher(pool: &PgPool, config: &Config) -> anyhow::Result<usize> {
+    // The standalone pass has no supervisor; keep a sender alive so the
+    // cancellation check in `run_dispatcher_with_shutdown` stays pending.
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    run_dispatcher_with_shutdown(pool, config, &shutdown_rx).await
+}
+
+/// Run one dispatcher pass that stops claiming new rows when `shutdown`
+/// becomes `true`.
+///
+/// Each row is handled in its own transaction. A failed update rolls back only
+/// that row, and the row lock is released before the next provider request.
+pub async fn run_dispatcher_with_shutdown(
+    pool: &PgPool,
+    config: &Config,
+    shutdown: &watch::Receiver<bool>,
+) -> anyhow::Result<usize> {
     let client = reqwest::Client::builder()
         .timeout(DELIVERY_TIMEOUT)
         .redirect(Policy::none())
@@ -70,24 +88,36 @@ pub async fn run_dispatcher(pool: &PgPool, config: &Config) -> anyhow::Result<us
         .build()
         .context("building delivery HTTP client")?;
 
-    let mut tx = pool
-        .begin()
-        .await
-        .context("starting dispatcher transaction")?;
-    let rows: Vec<QueuedAlertRow> = sqlx::query_as(DISPATCH_BATCH_SQL)
-        .bind(BATCH_SIZE)
-        .fetch_all(&mut *tx)
-        .await
-        .context("claiming pending alert events")?;
+    let max_rows = usize::try_from(BATCH_SIZE).unwrap_or(usize::MAX);
+    let mut processed = 0;
 
-    let processed = rows.len();
-    for row in rows {
+    for _ in 0..max_rows {
+        if *shutdown.borrow() {
+            break;
+        }
+
+        let mut tx = pool
+            .begin()
+            .await
+            .context("starting dispatcher transaction")?;
+        let row: Option<QueuedAlertRow> = sqlx::query_as(DISPATCH_ROW_SQL)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("claiming a pending alert event")?;
+        let Some(row) = row else {
+            tx.commit()
+                .await
+                .context("committing empty dispatcher transaction")?;
+            break;
+        };
+
         process_row(&mut tx, &client, config, row).await?;
+        tx.commit()
+            .await
+            .context("committing dispatcher transaction")?;
+        processed += 1;
     }
 
-    tx.commit()
-        .await
-        .context("committing dispatcher transaction")?;
     Ok(processed)
 }
 
@@ -226,6 +256,7 @@ mod tests {
     use chrono::DateTime;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::sync::watch;
 
     use super::*;
 
@@ -373,6 +404,27 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("alert event is inserted")
+    }
+
+    async fn insert_event_due(
+        pool: &PgPool,
+        watchdog_id: Uuid,
+        user_id: Uuid,
+        dedupe_key: &str,
+        offset_secs: f64,
+    ) -> Uuid {
+        let id = insert_event(pool, watchdog_id, user_id, dedupe_key).await;
+        sqlx::query(
+            "UPDATE alert_events \
+             SET next_attempt_at = now() + make_interval(secs => $2) \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(offset_secs)
+        .execute(pool)
+        .await
+        .expect("alert event is scheduled");
+        id
     }
 
     async fn event_state(
@@ -543,5 +595,84 @@ mod tests {
             next_attempt_at <= Utc::now() + chrono::Duration::seconds(100),
             "the provider retry_after must not be extended, got {next_attempt_at}"
         );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_isolates_rows_in_one_pass(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-isolation").await;
+        let (base, server) = spawn_server(vec![
+            MockReply {
+                status: "204 No Content",
+                body: "",
+            },
+            MockReply {
+                status: "404 Not Found",
+                body: r#"{"message": "Unknown Webhook"}"#,
+            },
+        ])
+        .await;
+        let watchdog = create_watchdog(&pool, user, &format!("{base}/webhook")).await;
+
+        // Explicit due times make the processing order deterministic.
+        let sent = insert_event_due(&pool, watchdog, user, &"e".repeat(64), -2.0).await;
+        let failed = insert_event_due(&pool, watchdog, user, &"f".repeat(64), -1.0).await;
+
+        let processed = run_dispatcher(&pool, &test_config())
+            .await
+            .expect("dispatcher pass");
+        assert_eq!(processed, 2, "both due rows are handled in one pass");
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+
+        let (status, attempts, sent_at, _, error) = event_state(&pool, sent).await;
+        assert_eq!(status, "SENT");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_some());
+        assert!(error.is_none());
+
+        let (status, attempts, sent_at, _, error) = event_state(&pool, failed).await;
+        assert_eq!(status, "FAILED", "a 4xx is permanent for that row only");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_none());
+        assert!(
+            error.unwrap_or_default().contains("404"),
+            "the permanent failure reason is stored"
+        );
+
+        let processed = run_dispatcher(&pool, &test_config())
+            .await
+            .expect("second dispatcher pass");
+        assert_eq!(processed, 0, "terminal rows are not claimed again");
+        assert_eq!(
+            server.requests.load(Ordering::SeqCst),
+            2,
+            "neither row is delivered twice"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_stops_when_shutdown_is_signalled(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-shutdown").await;
+        let (base, server) = spawn_server(Vec::new()).await;
+        let watchdog = create_watchdog(&pool, user, &format!("{base}/webhook")).await;
+        let event = insert_event(&pool, watchdog, user, &"a".repeat(64)).await;
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        shutdown_tx.send(true).expect("shutdown is signalled");
+
+        let processed = run_dispatcher_with_shutdown(&pool, &test_config(), &shutdown_rx)
+            .await
+            .expect("cancelled dispatcher pass");
+        assert_eq!(processed, 0, "a cancelled pass claims no rows");
+        assert_eq!(
+            server.requests.load(Ordering::SeqCst),
+            0,
+            "a cancelled pass makes no HTTP request"
+        );
+
+        let (status, attempts, _, _, _) = event_state(&pool, event).await;
+        assert_eq!(status, "PENDING");
+        assert_eq!(attempts, 0);
     }
 }

@@ -4,14 +4,20 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use tracing_subscriber::EnvFilter;
 use watchdog_bot::cli::{Cli, Command, RunArgs};
 use watchdog_bot::config::Config;
-use watchdog_bot::{run_dispatcher, run_matcher};
+use watchdog_bot::{run_dispatcher, run_dispatcher_with_shutdown, run_matcher};
 
 const POOL_MAX_CONNECTIONS: u32 = 5;
+/// Maximum time to wait for the loops to observe shutdown before aborting them.
+/// One dispatcher request can take up to `DELIVERY_TIMEOUT`; the extra margin
+/// lets the current row commit before the fallback abort.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -53,21 +59,61 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         "starting watchdog matcher and dispatcher"
     );
 
-    let shutdown = shutdown_signal();
-    tokio::pin!(shutdown);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(matcher_loop(
+        pool.clone(),
+        config.clone(),
+        shutdown_rx.clone(),
+    ));
+    tasks.spawn(dispatcher_loop(pool, config, shutdown_rx));
 
-    let mut matcher_tick = tokio::time::interval(config.poll_interval);
-    matcher_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut dispatch_tick = tokio::time::interval(config.dispatch_interval);
-    dispatch_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    tokio::select! {
+        _ = shutdown_signal() => {
+            tracing::info!("shutting down watchdog bot");
+        }
+        result = tasks.join_next() => {
+            match result {
+                Some(Ok(())) => tracing::error!("a watchdog loop stopped unexpectedly"),
+                Some(Err(error)) => tracing::error!(%error, "a watchdog loop panicked"),
+                None => {}
+            }
+        }
+    }
+
+    let _ = shutdown_tx.send(true);
+
+    let grace = tokio::time::sleep(SHUTDOWN_GRACE);
+    tokio::pin!(grace);
+    loop {
+        tokio::select! {
+            _ = &mut grace => {
+                tracing::warn!("watchdog loops did not stop in time; aborting");
+                tasks.abort_all();
+                break;
+            }
+            result = tasks.join_next() => {
+                match result {
+                    Some(Ok(())) => {}
+                    Some(Err(error)) => tracing::warn!(%error, "watchdog loop join error"),
+                    None => break,
+                }
+            }
+        }
+    }
+    while tasks.join_next().await.is_some() {}
+
+    Ok(())
+}
+
+async fn matcher_loop(pool: PgPool, config: Config, mut shutdown: watch::Receiver<bool>) {
+    let mut tick = tokio::time::interval(config.poll_interval);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
-            _ = &mut shutdown => {
-                tracing::info!("shutting down watchdog bot");
-                return Ok(());
-            }
-            _ = matcher_tick.tick() => {
+            _ = shutdown.changed() => return,
+            _ = tick.tick() => {
                 match run_matcher(&pool, &config).await {
                     Ok(inserted) => {
                         tracing::info!(inserted, "matcher pass complete");
@@ -77,8 +123,20 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
                     }
                 }
             }
-            _ = dispatch_tick.tick() => {
-                match run_dispatcher(&pool, &config).await {
+        }
+    }
+}
+
+async fn dispatcher_loop(pool: PgPool, config: Config, mut shutdown: watch::Receiver<bool>) {
+    let mut tick = tokio::time::interval(config.dispatch_interval);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let pass_shutdown = shutdown.clone();
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            _ = tick.tick() => {
+                match run_dispatcher_with_shutdown(&pool, &config, &pass_shutdown).await {
                     Ok(processed) => {
                         tracing::info!(processed, "dispatcher pass complete");
                     }
