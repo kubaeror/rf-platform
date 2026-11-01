@@ -4,11 +4,10 @@
 //! leaves this platform (receiver checks, future Discord webhooks) must pass the
 //! same scheme and address checks.
 //!
-//! [`validate_receiver_url`] performs the synchronous, deterministic part of the
-//! check (scheme, host, literal IP addresses, `localhost`). Hostnames need DNS,
-//! so the caller must additionally await [`resolve_receiver_host`] (or use
-//! [`validate_receiver_url_resolved`]). The checker does this for the initial
-//! URL and for every redirect hop.
+//! [`validate_receiver_url`] is the security entry point: it checks the scheme
+//! and host, then resolves the hostname and rejects every blocked address. The
+//! synchronous structural helper is crate-private because it is not a complete
+//! SSRF check on its own.
 //!
 //! DNS rebinding remains a documented residual risk: the guard resolves a name
 //! and the HTTP client resolves it again when connecting. The admin-curated
@@ -28,13 +27,12 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// Only `http` and `https` are accepted. When `allow_private` is false, literal
 /// loopback/private/link-local/multicast/unspecified addresses and `localhost`
-/// hostnames are rejected. Other hostnames still need [`resolve_receiver_host`]
-/// so a name that resolves to a blocked address is caught.
+/// hostnames are rejected. Other hostnames are **not** resolved here; this is
+/// only the deterministic, I/O-free part of the guard.
 ///
-/// This function is synchronous and never performs I/O, which keeps creation
-/// paths and unit tests free of DNS. Use [`validate_receiver_url_resolved`] when
-/// the full check is required.
-pub fn validate_receiver_url(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
+/// This is crate-private because it is not a complete SSRF check on its own.
+/// Use [`validate_receiver_url`] for the full check.
+pub(crate) fn validate_receiver_url_syntax(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
     let url = Url::parse(raw.trim()).with_context(|| format!("invalid receiver URL {raw:?}"))?;
 
     match url.scheme() {
@@ -61,18 +59,20 @@ pub fn validate_receiver_url(raw: &str, allow_private: bool) -> anyhow::Result<U
 
 /// Validate a redirect target with the same rules as the initial receiver URL.
 ///
-/// Callers must still await [`resolve_receiver_host`] for hostnames: a redirect
-/// to `https://internal.example` is only blocked once its DNS answer is known.
-pub fn validate_redirect_target(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
-    validate_receiver_url(raw, allow_private).context("redirect target is not allowed")
+/// The hostname is resolved and every answer is checked, so a redirect to a
+/// name that points at a private address is rejected before the next request.
+pub async fn validate_redirect_target(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
+    validate_receiver_url(raw, allow_private)
+        .await
+        .context("redirect target is not allowed")
 }
 
 /// Validate a URL and resolve its hostname, rejecting any blocked address.
 ///
 /// This is the full check used before a receiver is stored and before every
 /// request hop.
-pub async fn validate_receiver_url_resolved(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
-    let url = validate_receiver_url(raw, allow_private)?;
+pub async fn validate_receiver_url(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
+    let url = validate_receiver_url_syntax(raw, allow_private)?;
     resolve_receiver_host(&url, allow_private).await?;
     Ok(url)
 }
@@ -83,7 +83,7 @@ pub async fn validate_receiver_url_resolved(raw: &str, allow_private: bool) -> a
 /// any resolved address is loopback/private/link-local/multicast/unspecified.
 /// Literal IP hosts are checked without DNS. When `allow_private` is true the
 /// check is a no-op, which is intended for local development only.
-pub async fn resolve_receiver_host(url: &Url, allow_private: bool) -> anyhow::Result<()> {
+async fn resolve_receiver_host(url: &Url, allow_private: bool) -> anyhow::Result<()> {
     if allow_private {
         return Ok(());
     }
@@ -106,19 +106,26 @@ pub async fn resolve_receiver_host(url: &Url, allow_private: bool) -> anyhow::Re
                 .with_context(|| format!("resolving {domain:?} timed out"))?
                 .with_context(|| format!("resolving {domain:?}"))?;
 
-            let mut resolved = false;
-            for address in addresses {
-                resolved = true;
-                ensure_allowed(address.ip()).with_context(|| {
-                    format!("{domain:?} resolved to a blocked address {}", address.ip())
-                })?;
-            }
-            if !resolved {
-                bail!("{domain:?} did not resolve to any address");
-            }
-            Ok(())
+            ensure_resolved_addresses_allowed(domain, addresses)
         }
     }
+}
+
+fn ensure_resolved_addresses_allowed(
+    domain: &str,
+    addresses: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> anyhow::Result<()> {
+    let mut resolved = false;
+    for address in addresses {
+        resolved = true;
+        ensure_allowed(address.ip()).with_context(|| {
+            format!("{domain:?} resolved to a blocked address {}", address.ip())
+        })?;
+    }
+    if !resolved {
+        bail!("{domain:?} did not resolve to any address");
+    }
+    Ok(())
 }
 
 /// Whether an address is in one of the categories the SSRF guard blocks.
@@ -174,8 +181,8 @@ fn ensure_not_localhost(domain: &str) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn websdr_guard_rejects_private_and_loopback_targets() {
+    #[tokio::test]
+    async fn websdr_guard_rejects_private_and_loopback_targets() {
         for raw in [
             "http://127.0.0.1:8073/",
             "http://10.0.0.1/",
@@ -183,21 +190,33 @@ mod tests {
             "file:///etc/passwd",
         ] {
             assert!(
-                validate_receiver_url(raw, false).is_err(),
+                validate_receiver_url(raw, false).await.is_err(),
                 "{raw} must be rejected"
             );
         }
-        assert!(validate_receiver_url("https://example.com/sdr", false).is_ok());
+        assert!(
+            validate_receiver_url("https://8.8.8.8/sdr", false)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn websdr_guard_rechecks_redirect_hops() {
+        assert!(
+            validate_redirect_target("http://127.0.0.1/", false)
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_redirect_target("https://8.8.8.8/", false)
+                .await
+                .is_ok()
+        );
     }
 
     #[test]
-    fn websdr_guard_rechecks_redirect_hops() {
-        assert!(validate_redirect_target("http://127.0.0.1/", false).is_err());
-        assert!(validate_redirect_target("https://example.com/", false).is_ok());
-    }
-
-    #[test]
-    fn guard_rejects_every_blocked_address_category() {
+    fn syntax_guard_rejects_every_blocked_address_category() {
         for raw in [
             "http://127.1.2.3/",
             "http://192.168.1.1/",
@@ -223,14 +242,14 @@ mod tests {
             "http://sdr.localhost/",
         ] {
             assert!(
-                validate_receiver_url(raw, false).is_err(),
+                validate_receiver_url_syntax(raw, false).is_err(),
                 "{raw} must be rejected"
             );
         }
     }
 
     #[test]
-    fn guard_rejects_non_http_schemes_and_missing_hosts() {
+    fn syntax_guard_rejects_non_http_schemes_and_missing_hosts() {
         for raw in [
             "file:///etc/passwd",
             "ftp://example.com/receiver",
@@ -240,14 +259,14 @@ mod tests {
             "not a url",
         ] {
             assert!(
-                validate_receiver_url(raw, false).is_err(),
+                validate_receiver_url_syntax(raw, false).is_err(),
                 "{raw} must be rejected"
             );
         }
     }
 
     #[test]
-    fn guard_accepts_public_addresses_and_hostnames() {
+    fn syntax_guard_accepts_public_addresses_and_hostnames() {
         for raw in [
             "https://example.com/sdr",
             "http://example.com:8073/",
@@ -256,14 +275,14 @@ mod tests {
             "HTTPS://Example.COM/sdr",
         ] {
             assert!(
-                validate_receiver_url(raw, false).is_ok(),
+                validate_receiver_url_syntax(raw, false).is_ok(),
                 "{raw} must be accepted"
             );
         }
     }
 
-    #[test]
-    fn guard_allows_private_targets_only_with_the_dev_flag() {
+    #[tokio::test]
+    async fn guard_allows_private_targets_only_with_the_dev_flag() {
         for raw in [
             "http://127.0.0.1:8073/",
             "http://localhost:8073/",
@@ -271,27 +290,53 @@ mod tests {
             "http://[::1]/",
         ] {
             assert!(
-                validate_receiver_url(raw, true).is_ok(),
+                validate_receiver_url(raw, true).await.is_ok(),
                 "{raw} must be allowed with WEBSDR_ALLOW_PRIVATE"
+            );
+            assert!(
+                validate_receiver_url(raw, false).await.is_err(),
+                "{raw} must be rejected without WEBSDR_ALLOW_PRIVATE"
             );
         }
 
         // The dev flag must never relax the scheme check.
-        assert!(validate_receiver_url("file:///etc/passwd", true).is_err());
+        assert!(
+            validate_receiver_url("file:///etc/passwd", true)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
-    async fn resolved_guard_rejects_literal_blocked_addresses_without_dns() {
+    async fn public_guard_rejects_literal_blocked_addresses_without_dns() {
         assert!(
-            validate_receiver_url_resolved("http://127.0.0.1:8073/", false)
+            validate_receiver_url("http://127.0.0.1:8073/", false)
                 .await
                 .is_err()
         );
         assert!(
-            validate_receiver_url_resolved("http://127.0.0.1:8073/", true)
+            validate_receiver_url("http://127.0.0.1:8073/", true)
                 .await
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn resolved_addresses_reject_any_private_answer() {
+        use std::net::SocketAddr;
+
+        let public = [SocketAddr::from(([8, 8, 8, 8], 80))];
+        assert!(ensure_resolved_addresses_allowed("receiver.example", public).is_ok());
+
+        // A single blocked answer rejects the hostname even when another
+        // answer is public.
+        let mixed = [
+            SocketAddr::from(([8, 8, 8, 8], 80)),
+            SocketAddr::from(([10, 0, 0, 1], 80)),
+        ];
+        assert!(ensure_resolved_addresses_allowed("receiver.example", mixed).is_err());
+
+        assert!(ensure_resolved_addresses_allowed("empty.example", []).is_err());
     }
 
     #[tokio::test]

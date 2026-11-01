@@ -9,20 +9,21 @@
 //! response contains one of the known receiver markers. Every failure is
 //! `OFFLINE` with a short error string; response bodies are never stored.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use reqwest::header::LOCATION;
-use tokio::task::JoinSet;
+use sqlx::PgPool;
+use tokio::task::{Id, JoinSet};
 use url::Url;
 
 use crate::RunStats;
 use crate::context::WorkerContext;
 use crate::db::{self, GeoPoint, WebSdrReceiverDraft};
 use crate::url_guard::{
-    resolve_receiver_host, validate_receiver_url, validate_receiver_url_resolved,
-    validate_redirect_target,
+    validate_receiver_url, validate_receiver_url_syntax, validate_redirect_target,
 };
 
 /// Maximum number of redirects followed for one check.
@@ -75,25 +76,36 @@ impl ReceiverCheck {
     }
 }
 
-/// Build an HTTP client that never follows redirects automatically.
+/// An HTTP client that is guaranteed to have automatic redirects disabled.
 ///
-/// Redirects must be followed by [`check_receiver`] so every hop can be
-/// re-validated against the SSRF guard.
-pub fn build_client(user_agent: &str) -> anyhow::Result<reqwest::Client> {
-    reqwest::Client::builder()
+/// The inner client is private, so [`check_receiver`] cannot be handed a
+/// default `reqwest::Client` that silently follows redirects before the SSRF
+/// guard sees the hop.
+#[derive(Clone)]
+pub struct CheckedClient {
+    inner: reqwest::Client,
+}
+
+/// Build a checked HTTP client with automatic redirects disabled.
+///
+/// Redirects are followed by [`check_receiver`] so every hop can be re-validated
+/// against the SSRF guard.
+pub fn build_client(user_agent: &str) -> anyhow::Result<CheckedClient> {
+    let inner = reqwest::Client::builder()
         .user_agent(user_agent)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .context("building the WebSDR HTTP client")
+        .context("building the WebSDR HTTP client")?;
+
+    Ok(CheckedClient { inner })
 }
 
 /// Check one receiver.
 ///
 /// `timeout` bounds the whole check: every redirect hop, DNS resolution, and
-/// body read. The client must have automatic redirects disabled; use
-/// [`build_client`].
+/// body read.
 pub async fn check_receiver(
-    client: &reqwest::Client,
+    client: &CheckedClient,
     url: &Url,
     timeout: Duration,
     allow_private: bool,
@@ -111,11 +123,11 @@ pub async fn check_receiver(
 }
 
 async fn check_receiver_inner(
-    client: &reqwest::Client,
+    client: &CheckedClient,
     url: &Url,
     allow_private: bool,
 ) -> ReceiverCheck {
-    let mut current = match validate_receiver_url(url.as_str(), allow_private) {
+    let mut current = match validate_receiver_url(url.as_str(), allow_private).await {
         Ok(url) => url,
         Err(error) => {
             return ReceiverCheck::offline(
@@ -127,20 +139,11 @@ async fn check_receiver_inner(
         }
     };
 
-    if let Err(error) = resolve_receiver_host(&current, allow_private).await {
-        return ReceiverCheck::offline(
-            None,
-            None,
-            None,
-            format!("blocked receiver URL: {error:#}"),
-        );
-    }
-
     let started = Instant::now();
     let mut redirects = 0_usize;
 
     loop {
-        let response = match client.get(current.clone()).send().await {
+        let response = match client.inner.get(current.clone()).send().await {
             Ok(response) => response,
             Err(error) => {
                 return ReceiverCheck::offline(
@@ -200,7 +203,7 @@ async fn check_receiver_inner(
                 }
             };
 
-            let next = match validate_redirect_target(next.as_str(), allow_private) {
+            let next = match validate_redirect_target(next.as_str(), allow_private).await {
                 Ok(next) => next,
                 Err(error) => {
                     return ReceiverCheck::offline(
@@ -211,15 +214,6 @@ async fn check_receiver_inner(
                     );
                 }
             };
-
-            if let Err(error) = resolve_receiver_host(&next, allow_private).await {
-                return ReceiverCheck::offline(
-                    redirect_status,
-                    Some(elapsed_ms(started)),
-                    None,
-                    format!("blocked redirect target: {error:#}"),
-                );
-            }
 
             current = next;
             redirects += 1;
@@ -344,7 +338,10 @@ fn count_after(text: &str) -> Option<i32> {
 
         let mut matched_word = false;
         for word in ["online", "connected", "current", "active", "now"] {
-            if rest.len() >= word.len() && rest[..word.len()].eq_ignore_ascii_case(word) {
+            if rest
+                .get(..word.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(word))
+            {
                 index += word.len();
                 matched_word = true;
                 break;
@@ -420,53 +417,113 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
 
     let mut targets = targets.into_iter();
     let mut checks = JoinSet::new();
+    let mut in_flight: HashMap<Id, db::WebSdrTarget> = HashMap::new();
     for _ in 0..MAX_CONCURRENT_CHECKS {
         let Some(target) = targets.next() else {
             break;
         };
-        spawn_check(&mut checks, target, client.clone(), timeout, allow_private);
+        spawn_check(
+            &mut checks,
+            &mut in_flight,
+            target,
+            client.clone(),
+            timeout,
+            allow_private,
+        );
     }
 
     let mut seen = 0_i64;
     let mut changed = 0_i64;
 
-    while let Some(joined) = checks.join_next().await {
-        let (target, check) = joined.context("a WebSDR check task panicked")?;
+    while let Some(joined) = checks.join_next_with_id().await {
+        match joined {
+            Ok((id, check)) => {
+                if let Some(target) = in_flight.remove(&id) {
+                    record_check(&ctx.pool, &target, &check, &mut seen, &mut changed).await;
+                } else {
+                    tracing::warn!("a WebSDR check completed without receiver metadata");
+                }
+            }
+            Err(error) => {
+                if let Some(target) = in_flight.remove(&error.id()) {
+                    tracing::warn!(receiver = %target.name, %error, "WebSDR check task failed");
 
-        if db::record_web_sdr_check(&ctx.pool, target.id, &check)
-            .await
-            .with_context(|| format!("recording the WebSDR check for {:?}", target.name))?
-        {
-            seen += 1;
-            if target.status != check.status {
-                changed += 1;
+                    let check = ReceiverCheck::offline(
+                        None,
+                        None,
+                        None,
+                        format!("check task failed: {error}"),
+                    );
+                    record_check(&ctx.pool, &target, &check, &mut seen, &mut changed).await;
+                } else {
+                    tracing::warn!(%error, "a WebSDR check task failed without receiver metadata");
+                }
             }
         }
 
         if let Some(target) = targets.next() {
-            spawn_check(&mut checks, target, client.clone(), timeout, allow_private);
+            spawn_check(
+                &mut checks,
+                &mut in_flight,
+                target,
+                client.clone(),
+                timeout,
+                allow_private,
+            );
         }
     }
 
     Ok(RunStats { seen, changed })
 }
 
+async fn record_check(
+    pool: &PgPool,
+    target: &db::WebSdrTarget,
+    check: &ReceiverCheck,
+    seen: &mut i64,
+    changed: &mut i64,
+) {
+    match db::record_web_sdr_check(pool, target.id, check).await {
+        Ok(true) => {
+            *seen += 1;
+            if target.status != check.status {
+                *changed += 1;
+            }
+        }
+        Ok(false) => {
+            tracing::debug!(
+                receiver = %target.name,
+                "the WebSDR receiver disappeared before its check was recorded"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                receiver = %target.name,
+                %error,
+                "could not record the WebSDR check; continuing"
+            );
+        }
+    }
+}
+
 fn spawn_check(
-    checks: &mut JoinSet<(db::WebSdrTarget, ReceiverCheck)>,
+    checks: &mut JoinSet<ReceiverCheck>,
+    in_flight: &mut HashMap<Id, db::WebSdrTarget>,
     target: db::WebSdrTarget,
-    client: reqwest::Client,
+    client: CheckedClient,
     timeout: Duration,
     allow_private: bool,
 ) {
-    checks.spawn(async move {
-        let check = match validate_receiver_url(&target.url, allow_private) {
+    let url = target.url.clone();
+    let handle = checks.spawn(async move {
+        match validate_receiver_url_syntax(&url, allow_private) {
             Ok(url) => check_receiver(&client, &url, timeout, allow_private).await,
             Err(error) => {
                 ReceiverCheck::offline(None, None, None, format!("invalid receiver URL: {error:#}"))
             }
-        };
-        (target, check)
+        }
     });
+    in_flight.insert(handle.id(), target);
 }
 
 /// One receiver row parsed from the seed CSV.
@@ -591,7 +648,7 @@ pub async fn seed_websdr_with_options(
     // half-seeded list behind.
     let mut validated = Vec::with_capacity(rows.len());
     for row in rows {
-        let url = validate_receiver_url_resolved(&row.url, allow_private)
+        let url = validate_receiver_url(&row.url, allow_private)
             .await
             .with_context(|| format!("validating the receiver URL {:?}", row.url))?;
         validated.push((row, url));
@@ -779,17 +836,29 @@ mod tests {
         (format!("http://{address}"), peak_result)
     }
 
-    fn test_client() -> reqwest::Client {
+    fn test_client() -> CheckedClient {
         build_client("live-workers-test/0.1").expect("test client")
     }
 
+    fn test_context(pool: &PgPool, timeout: Duration) -> WorkerContext {
+        let config = Arc::new(
+            Config::from_lookup(|key| match key {
+                "LIVE_WEBSDR_TIMEOUT_SECS" => Some(timeout.as_secs().max(1).to_string()),
+                "WEBSDR_ALLOW_PRIVATE" => Some("true".to_string()),
+                _ => None,
+            })
+            .expect("config"),
+        );
+        WorkerContext::new(pool.clone(), config).expect("context")
+    }
+
     async fn check_raw(
-        client: &reqwest::Client,
+        client: &CheckedClient,
         raw: &str,
         allow_private: bool,
         timeout: Duration,
     ) -> ReceiverCheck {
-        let url = validate_receiver_url(raw, allow_private).expect("test URL");
+        let url = validate_receiver_url_syntax(raw, allow_private).expect("test URL");
         check_receiver(client, &url, timeout, allow_private).await
     }
 
@@ -809,11 +878,15 @@ mod tests {
                     MockResponse::new("200 OK", "<html>nothing here</html>"),
                 ),
                 (
+                    "/non-ascii",
+                    MockResponse::new("200 OK", "WebSDR users éééé \u{fffd}\u{fffd}"),
+                ),
+                (
                     "/error",
                     MockResponse::new("503 Service Unavailable", "down"),
                 ),
             ],
-            7,
+            8,
         );
         let client = test_client();
 
@@ -839,6 +912,17 @@ mod tests {
         )
         .await;
         assert_eq!(websdr.users, Some(4));
+
+        let non_ascii = check_raw(
+            &client,
+            &format!("{base}/non-ascii"),
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(non_ascii.status, "ONLINE", "{non_ascii:?}");
+        assert_eq!(non_ascii.users, None, "{non_ascii:?}");
+        assert!(non_ascii.error.is_none(), "{non_ascii:?}");
 
         let plain = check_raw(
             &client,
@@ -1023,6 +1107,8 @@ mod tests {
         assert_eq!(parse_users("users = 0"), Some(0));
         assert_eq!(parse_users("no users here"), None);
         assert_eq!(parse_users("Users online since 2010"), None);
+        assert_eq!(parse_users("users éééé"), None);
+        assert_eq!(parse_users("users \u{fffd}\u{fffd}\u{fffd}\u{fffd}"), None);
         assert_eq!(parse_users(""), None);
     }
 
@@ -1253,5 +1339,155 @@ No location,https://example.com/sdr,,,,
             .await
             .expect("check count");
         assert_eq!(checks, 5, "only active receivers get history rows");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn run_once_keeps_checking_after_a_receiver_fails(pool: PgPool) {
+        let base = spawn_server(vec![("/working", MockResponse::new("200 OK", "WebSDR"))], 1);
+
+        for (name, url) in [
+            ("Failing", "http://127.0.0.1:1/".to_string()),
+            ("Working", format!("{base}/working")),
+        ] {
+            sqlx::query(
+                "INSERT INTO web_sdr_receivers (name, url, status, is_active)
+                 VALUES ($1, $2, 'UNKNOWN', true)",
+            )
+            .bind(name)
+            .bind(url)
+            .execute(&pool)
+            .await
+            .expect("receiver");
+        }
+
+        let ctx = test_context(&pool, Duration::from_secs(1));
+        let stats = run_once(&ctx).await.expect("WebSDR run");
+
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 2,
+                changed: 2
+            }
+        );
+
+        let statuses: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, status FROM web_sdr_receivers ORDER BY name")
+                .fetch_all(&pool)
+                .await
+                .expect("receiver statuses");
+        assert_eq!(
+            statuses,
+            vec![
+                ("Failing".to_string(), "OFFLINE".to_string()),
+                ("Working".to_string(), "ONLINE".to_string()),
+            ]
+        );
+
+        let checks: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT r.name, c.error
+             FROM web_sdr_checks c
+             JOIN web_sdr_receivers r ON r.id = c.receiver_id
+             ORDER BY r.name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("check history");
+        assert_eq!(checks.len(), 2, "{checks:?}");
+        assert!(
+            checks[0]
+                .1
+                .as_deref()
+                .unwrap_or_default()
+                .contains("request failed"),
+            "{checks:?}"
+        );
+        assert_eq!(checks[1].1, None, "{checks:?}");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn run_once_logs_and_continues_after_a_per_receiver_db_error(pool: PgPool) {
+        sqlx::query(
+            r#"
+            CREATE FUNCTION fail_websdr_update() RETURNS trigger AS $$
+            BEGIN
+                IF NEW.name = 'DB Error' THEN
+                    RAISE EXCEPTION 'simulated WebSDR update failure';
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("trigger function");
+
+        sqlx::query(
+            "CREATE TRIGGER fail_websdr_update_trigger
+             BEFORE UPDATE ON web_sdr_receivers
+             FOR EACH ROW EXECUTE FUNCTION fail_websdr_update()",
+        )
+        .execute(&pool)
+        .await
+        .expect("trigger");
+
+        let base = spawn_server(
+            vec![
+                ("/db-error", MockResponse::new("200 OK", "WebSDR")),
+                ("/working", MockResponse::new("200 OK", "WebSDR")),
+            ],
+            2,
+        );
+
+        for (name, path) in [("DB Error", "/db-error"), ("Working", "/working")] {
+            sqlx::query(
+                "INSERT INTO web_sdr_receivers (name, url, status, is_active)
+                 VALUES ($1, $2, 'UNKNOWN', true)",
+            )
+            .bind(name)
+            .bind(format!("{base}{path}"))
+            .execute(&pool)
+            .await
+            .expect("receiver");
+        }
+
+        let ctx = test_context(&pool, Duration::from_secs(2));
+        let stats = run_once(&ctx).await.expect("WebSDR run");
+
+        // The failing receiver is not recorded, but the healthy one still is
+        // and the run itself returns Ok.
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        let statuses: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, status FROM web_sdr_receivers ORDER BY name")
+                .fetch_all(&pool)
+                .await
+                .expect("receiver statuses");
+        assert_eq!(
+            statuses,
+            vec![
+                ("DB Error".to_string(), "UNKNOWN".to_string()),
+                ("Working".to_string(), "ONLINE".to_string()),
+            ]
+        );
+
+        let checked: Vec<String> = sqlx::query_scalar(
+            "SELECT r.name
+             FROM web_sdr_checks c
+             JOIN web_sdr_receivers r ON r.id = c.receiver_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("check history");
+        assert_eq!(checked, vec!["Working".to_string()]);
     }
 }
