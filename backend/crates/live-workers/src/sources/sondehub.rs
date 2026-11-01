@@ -21,9 +21,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, TimeDelta, Utc};
-use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, Transport};
+use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, Transport};
 use serde_json::{Map, Value};
 use tokio::time::{Instant, interval_at};
 use uuid::Uuid;
@@ -185,6 +185,8 @@ impl SondeFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamHealth {
     connected: bool,
+    /// Whether the current session reached `ConnAck`.
+    reached_connack: bool,
     status: HeartbeatStatus,
     stats: RunStats,
 }
@@ -193,15 +195,35 @@ impl StreamHealth {
     pub fn new() -> Self {
         Self {
             connected: false,
+            reached_connack: false,
             status: HeartbeatStatus::Unknown,
             stats: RunStats::default(),
         }
     }
 
+    /// Start a new connection attempt without forgetting the last heartbeat
+    /// status or the cumulative counters.
+    pub fn begin_session(&mut self) {
+        self.connected = false;
+        self.reached_connack = false;
+    }
+
     /// Record a successful MQTT connection.
     pub fn connected(&mut self) {
         self.connected = true;
+        self.reached_connack = true;
         self.status = HeartbeatStatus::Ok;
+    }
+
+    /// Whether the current session reached `ConnAck`.
+    pub fn reached_connack(&self) -> bool {
+        self.reached_connack
+    }
+
+    /// A SUBACK rejected the subscription. The TCP/TLS session came up, but it
+    /// is not usable, so it must not reset the reconnect backoff.
+    pub fn subscription_failed(&mut self) {
+        self.reached_connack = false;
     }
 
     /// Keepalive tick; `OK` only while the connection is alive.
@@ -253,25 +275,57 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
 
     if ctx.once {
         let deadline = Instant::now() + ctx.config.sondehub_once;
+        health.begin_session();
         stream_session(ctx, &mut filter, &mut health, Some(deadline)).await?;
         return Ok(health.stats());
     }
 
-    let mut failures = 0_u32;
+    let mut backoff = ReconnectBackoff::new(ctx.config.sondehub_max_reconnect);
     loop {
+        health.begin_session();
         match stream_session(ctx, &mut filter, &mut health, None).await {
-            Ok(()) => failures = 0,
+            Ok(()) => backoff.connected(),
             Err(error) => {
-                failures = failures.saturating_add(1);
-                let delay = reconnect_delay(failures, ctx.config.sondehub_max_reconnect);
+                // A session that reached `ConnAck` proves the endpoint and
+                // credentials work, so the next disconnect starts from 1 s
+                // instead of staying at the cap for the rest of the process.
+                if health.reached_connack() {
+                    backoff.connected();
+                }
+                let delay = backoff.failed();
+                let message = short_error(&error);
                 tracing::warn!(
-                    %error,
+                    error = %message,
                     ?delay,
                     "sondehub stream disconnected; reconnecting"
                 );
                 tokio::time::sleep(delay).await;
             }
         }
+    }
+}
+
+/// Failure streak for continuous-mode reconnects.
+#[derive(Debug, Clone, Copy)]
+struct ReconnectBackoff {
+    failures: u32,
+    cap: Duration,
+}
+
+impl ReconnectBackoff {
+    fn new(cap: Duration) -> Self {
+        Self { failures: 0, cap }
+    }
+
+    /// A session reached `ConnAck`; the next failure starts at 1 s again.
+    fn connected(&mut self) {
+        self.failures = 0;
+    }
+
+    /// Record a failed session and return the delay before the next attempt.
+    fn failed(&mut self) -> Duration {
+        self.failures = self.failures.saturating_add(1);
+        reconnect_delay(self.failures, self.cap)
     }
 }
 
@@ -318,6 +372,15 @@ async fn stream_connected(
                     {
                         return Err(anyhow::Error::new(error)
                             .context("subscribing to the SondeHub stream"));
+                    }
+                }
+                Ok(Event::Incoming(Packet::SubAck(suback))) => {
+                    if subscription_rejected(&suback.return_codes) {
+                        health.subscription_failed();
+                        return Err(anyhow!(
+                            "SondeHub rejected the subscription to {:?}",
+                            ctx.config.sondehub_topic
+                        ));
                     }
                 }
                 Ok(Event::Incoming(Packet::Publish(publish))) => {
@@ -412,7 +475,7 @@ fn validate_stream_url(body: &str) -> anyhow::Result<String> {
     }
 
     let parsed = reqwest::Url::parse(url)
-        .with_context(|| format!("parsing the SondeHub stream URL {url:?}"))?;
+        .with_context(|| format!("parsing the SondeHub stream URL {}", redacted_url(url)))?;
     if parsed.scheme() != "wss" {
         bail!(
             "the SondeHub stream URL must use wss://, got {:?}",
@@ -431,7 +494,7 @@ fn mqtt_options(url: &str) -> anyhow::Result<MqttOptions> {
     install_crypto_provider();
 
     let parsed = reqwest::Url::parse(url)
-        .with_context(|| format!("parsing the SondeHub stream URL {url:?}"))?;
+        .with_context(|| format!("parsing the SondeHub stream URL {}", redacted_url(url)))?;
     if parsed.scheme() != "wss" {
         bail!(
             "the SondeHub stream URL must use wss://, got {:?}",
@@ -486,8 +549,55 @@ fn reconnect_delay(failures: u32, cap: Duration) -> Duration {
     RECONNECT_BASE.saturating_mul(factor).min(cap)
 }
 
+/// Whether a SUBACK rejected any requested subscription.
+fn subscription_rejected(return_codes: &[SubscribeReasonCode]) -> bool {
+    return_codes
+        .iter()
+        .any(|code| matches!(code, SubscribeReasonCode::Failure))
+}
+
+/// Scheme, host, port, and path of a presigned URL, without credentials,
+/// query, or fragment.
+fn redacted_url(raw: &str) -> String {
+    redact_one_url(raw).unwrap_or_else(|| "<unparseable SondeHub URL>".to_string())
+}
+
+/// Remove credentials, query strings, and fragments from every URL in `text`.
+fn redact_urls(text: &str) -> String {
+    const SCHEMES: [&str; 4] = ["wss://", "ws://", "https://", "http://"];
+
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = SCHEMES.iter().filter_map(|scheme| rest.find(scheme)).min() {
+        let (before, candidate) = rest.split_at(index);
+        output.push_str(before);
+
+        let end = candidate
+            .find(char::is_whitespace)
+            .unwrap_or(candidate.len());
+        let (url, tail) = candidate.split_at(end);
+        output.push_str(&redact_one_url(url).unwrap_or_else(|| {
+            // Keep the host part of an unparseable URL but never its token.
+            let cut = url.find(['?', '#']).unwrap_or(url.len());
+            url[..cut].to_string()
+        }));
+        rest = tail;
+    }
+    output.push_str(rest);
+    output
+}
+
+fn redact_one_url(url: &str) -> Option<String> {
+    let mut parsed = reqwest::Url::parse(url).ok()?;
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed.to_string())
+}
+
 fn short_error(error: &anyhow::Error) -> String {
-    let message = format!("{error:#}");
+    let message = redact_urls(&format!("{error:#}"));
     if message.chars().count() <= MAX_ERROR_CHARS {
         return message;
     }
@@ -804,5 +914,85 @@ mod tests {
         assert_eq!(reconnect_delay(6, cap), Duration::from_secs(32));
         assert_eq!(reconnect_delay(7, cap), cap);
         assert_eq!(reconnect_delay(100, cap), cap);
+    }
+
+    #[test]
+    fn reconnect_backoff_resets_after_a_successful_connection() {
+        let mut backoff = ReconnectBackoff::new(Duration::from_secs(60));
+        for _ in 0..8 {
+            backoff.failed();
+        }
+        assert_eq!(backoff.failed(), Duration::from_secs(60));
+
+        // A session that reached ConnAck proves the endpoint works, so the
+        // next disconnect must start from 1 s again.
+        backoff.connected();
+        assert_eq!(backoff.failed(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn stream_health_tracks_whether_a_session_reached_connack() {
+        let mut health = StreamHealth::new();
+
+        health.begin_session();
+        assert!(!health.reached_connack());
+
+        health.connected();
+        assert!(health.reached_connack());
+
+        health.subscription_failed();
+        assert!(
+            !health.reached_connack(),
+            "a rejected subscription must not reset the reconnect backoff"
+        );
+
+        health.connected();
+        assert!(health.reached_connack());
+
+        health.disconnected();
+        assert!(
+            health.reached_connack(),
+            "a dropped session that connected still counts"
+        );
+
+        health.begin_session();
+        assert!(!health.reached_connack());
+    }
+
+    #[test]
+    fn heartbeat_errors_redact_presigned_query_tokens() {
+        let error = anyhow::anyhow!(
+            "connecting to wss://ws-reader.v2.sondehub.org/?token=super-secret failed"
+        );
+        let text = short_error(&error);
+        assert!(!text.contains("super-secret"), "{text}");
+        assert!(text.contains("wss://ws-reader.v2.sondehub.org/"), "{text}");
+
+        assert_eq!(
+            redacted_url("wss://ws-reader.v2.sondehub.org/mqtt?token=super-secret#frag"),
+            "wss://ws-reader.v2.sondehub.org/mqtt"
+        );
+        assert_eq!(
+            redacted_url("not a url?token=super-secret"),
+            "<unparseable SondeHub URL>"
+        );
+
+        let error = mqtt_options("not a url?token=super-secret").expect_err("invalid stream URL");
+        let text = format!("{error:#}");
+        assert!(!text.contains("super-secret"), "{text}");
+        assert!(text.contains("<unparseable SondeHub URL>"), "{text}");
+    }
+
+    #[test]
+    fn sondehub_subscription_failures_are_errors() {
+        assert!(!subscription_rejected(&[]));
+        assert!(!subscription_rejected(&[SubscribeReasonCode::Success(
+            QoS::AtLeastOnce
+        )]));
+        assert!(subscription_rejected(&[SubscribeReasonCode::Failure]));
+        assert!(subscription_rejected(&[
+            SubscribeReasonCode::Success(QoS::AtMostOnce),
+            SubscribeReasonCode::Failure,
+        ]));
     }
 }
