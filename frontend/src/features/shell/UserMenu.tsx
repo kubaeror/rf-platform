@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
+  Activity,
   ChevronDown,
   Database,
   KeyRound,
@@ -76,6 +77,12 @@ export function UserMenu() {
                 <Link to="/admin/ingest-runs">
                   <Database />
                   Historia importów
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/workers">
+                  <Activity />
+                  Workery
                 </Link>
               </DropdownMenuItem>
             </>

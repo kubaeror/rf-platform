@@ -44,6 +44,25 @@ export interface UsersResponse {
   total: number
 }
 
+/** One worker heartbeat with derived freshness and health. */
+export interface WorkerStatus {
+  worker: string
+  status: string
+  expected_interval_secs: number
+  last_started_at: string | null
+  last_finished_at: string | null
+  last_success_at: string | null
+  last_error: string | null
+  items_seen: number
+  items_changed: number
+  age_seconds: number | null
+  healthy: boolean
+}
+
+export interface WorkersResponse {
+  workers: WorkerStatus[]
+}
+
 export interface GeoPoint {
   lat: number
   lon: number

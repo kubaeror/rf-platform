@@ -12,7 +12,7 @@ use crate::db::stations::{Bbox, Pagination, like_pattern};
 use crate::error::ApiError;
 use crate::models::{
     GeoPoint, LiveRepeaterDetail, LiveRepeaterSummary, LiveSondeDetail, LiveSondeSummary,
-    LiveSummary, Page, SondePosition, WebSdrSummary,
+    LiveSummary, Page, SondePosition, WebSdrSummary, WorkerStatus, WorkersResponse,
 };
 
 /// Filters for the live repeater list.
@@ -84,6 +84,24 @@ const SONDE_POSITIONS_SQL: &str = "\
         LIMIT 720 \
     ) p \
     ORDER BY p.observed_at ASC";
+
+/// Worker heartbeats with the same freshness rule as the 6b health loop.
+///
+/// `age_seconds` and `healthy` are derived by the database so every reader sees
+/// the same clock. A worker without a successful run yet is never healthy.
+const WORKER_HEARTBEATS_SQL: &str = "\
+    SELECT worker, status, \
+           COALESCE(expected_interval_secs, 0) AS expected_interval_secs, \
+           last_started_at, last_finished_at, last_success_at, last_error, \
+           items_seen, items_changed, \
+           CASE WHEN last_success_at IS NULL THEN NULL \
+                ELSE floor(extract(epoch FROM now() - last_success_at))::bigint \
+           END AS age_seconds, \
+           (status IN ('OK', 'RUNNING') AND last_success_at IS NOT NULL \
+            AND floor(extract(epoch FROM now() - last_success_at)) \
+                <= COALESCE(expected_interval_secs, 0) * 2 + 60) AS healthy \
+    FROM worker_heartbeats \
+    ORDER BY worker ASC";
 
 #[derive(Debug, sqlx::FromRow)]
 struct RepeaterSummaryRow {
@@ -308,6 +326,39 @@ struct SummaryRow {
     last_web_sdr_check: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct WorkerHeartbeatRow {
+    worker: String,
+    status: String,
+    expected_interval_secs: i32,
+    last_started_at: Option<DateTime<Utc>>,
+    last_finished_at: Option<DateTime<Utc>>,
+    last_success_at: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+    items_seen: i64,
+    items_changed: i64,
+    age_seconds: Option<i64>,
+    healthy: bool,
+}
+
+impl From<WorkerHeartbeatRow> for WorkerStatus {
+    fn from(row: WorkerHeartbeatRow) -> Self {
+        Self {
+            worker: row.worker,
+            status: row.status,
+            expected_interval_secs: row.expected_interval_secs,
+            last_started_at: row.last_started_at,
+            last_finished_at: row.last_finished_at,
+            last_success_at: row.last_success_at,
+            last_error: row.last_error,
+            items_seen: row.items_seen,
+            items_changed: row.items_changed,
+            age_seconds: row.age_seconds,
+            healthy: row.healthy,
+        }
+    }
+}
+
 /// List live repeaters, newest first by display name.
 pub async fn list_repeaters(
     pool: &PgPool,
@@ -472,6 +523,18 @@ pub async fn summary(pool: &PgPool) -> Result<LiveSummary, ApiError> {
         last_repeater_update: row.last_repeater_update,
         last_sonde_update: row.last_sonde_update,
         last_web_sdr_check: row.last_web_sdr_check,
+    })
+}
+
+/// List every worker heartbeat, ordered by worker name.
+pub async fn list_workers(pool: &PgPool) -> Result<WorkersResponse, ApiError> {
+    let rows = sqlx::query_as::<_, WorkerHeartbeatRow>(WORKER_HEARTBEATS_SQL)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| query_error("worker heartbeat list", error))?;
+
+    Ok(WorkersResponse {
+        workers: rows.into_iter().map(WorkerStatus::from).collect(),
     })
 }
 

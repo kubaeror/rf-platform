@@ -261,6 +261,9 @@ describe('admin navigation', () => {
     expect(
       screen.getByRole('menuitem', { name: 'Historia importów' }),
     ).toHaveAttribute('href', '/admin/ingest-runs')
+    expect(
+      screen.getByRole('menuitem', { name: 'Workery' }),
+    ).toHaveAttribute('href', '/admin/workers')
   })
 
   it('hides admin links for a normal user', async () => {
@@ -279,6 +282,9 @@ describe('admin navigation', () => {
     ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('menuitem', { name: 'Historia importów' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('menuitem', { name: 'Workery' }),
     ).not.toBeInTheDocument()
   })
 })

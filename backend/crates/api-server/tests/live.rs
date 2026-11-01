@@ -8,15 +8,16 @@
 mod common;
 
 use axum::Router;
+use axum::http::header::CACHE_CONTROL;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use api_server::app;
+use api_server::{Role, app};
 
-use common::{CookieJar, body_json, login_as_admin, request, send, state};
+use common::{CookieJar, body_json, login_as_admin, login_ok, request, seed_user, send, state};
 
 const IP_UNAUTH: &str = "203.0.113.60";
 const IP_FILTERS: &str = "203.0.113.61";
@@ -25,6 +26,9 @@ const IP_DETAIL: &str = "203.0.113.63";
 const IP_SUMMARY: &str = "203.0.113.64";
 const IP_AS_OF: &str = "203.0.113.65";
 const IP_SONDE: &str = "203.0.113.66";
+const IP_WORKERS_ADMIN: &str = "203.0.113.67";
+const IP_WORKERS_USER: &str = "203.0.113.68";
+const IP_WORKERS_UNAUTH: &str = "203.0.113.69";
 
 const RAW_SECRET: &str = "raw payload must not leak";
 const ROW_HASH: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
@@ -617,4 +621,134 @@ async fn sonde_detail_returns_positions(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let body = body_json(response).await;
     assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_workers_requires_admin(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+
+    seed_user(
+        &state.db,
+        "worker-viewer",
+        "worker viewer password",
+        Role::User,
+        true,
+    )
+    .await;
+    let mut user_jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut user_jar,
+        IP_WORKERS_USER,
+        "worker-viewer",
+        "worker viewer password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = get(&app, "/api/v1/admin/workers", &user_jar, IP_WORKERS_USER).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = get(
+        &app,
+        "/api/v1/admin/workers",
+        &CookieJar::default(),
+        IP_WORKERS_UNAUTH,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_workers_returns_derived_health(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WORKERS_ADMIN,
+        "workers-admin",
+        "workers admin password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO worker_heartbeats (\
+             worker, status, expected_interval_secs, last_started_at, \
+             last_finished_at, last_success_at, last_error, items_seen, items_changed\
+         ) VALUES \
+             ('brandmeister', 'OK', 60, now() - interval '1 minute', \
+              now() - interval '30 seconds', now() - interval '30 seconds', NULL, 120, 4), \
+             ('sondehub', 'FAILED', 60, now() - interval '10 minutes', \
+              now() - interval '9 minutes', now() - interval '10 minutes', \
+              'connection refused', 7, 0), \
+             ('unknown-worker', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, 0, 0), \
+             ('web-sdr', 'OK', 60, now() - interval '30 minutes', \
+              now() - interval '29 minutes', now() - interval '20 minutes', NULL, 10, 1)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("worker heartbeats are inserted");
+
+    let response = get(&app, "/api/v1/admin/workers", &jar, IP_WORKERS_ADMIN).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+
+    let body = body_json(response).await;
+    let workers = body["workers"].as_array().expect("workers array");
+    let names: Vec<&str> = workers
+        .iter()
+        .map(|worker| worker["worker"].as_str().expect("worker name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["brandmeister", "sondehub", "unknown-worker", "web-sdr"],
+        "workers must be ordered by worker name"
+    );
+
+    let healthy = &workers[0];
+    assert_eq!(healthy["status"], "OK");
+    assert_eq!(healthy["expected_interval_secs"], 60);
+    assert!(healthy["last_started_at"].is_string());
+    assert!(healthy["last_finished_at"].is_string());
+    assert!(healthy["last_success_at"].is_string());
+    assert!(healthy["last_error"].is_null());
+    assert_eq!(healthy["items_seen"], 120);
+    assert_eq!(healthy["items_changed"], 4);
+    let age = healthy["age_seconds"].as_i64().expect("age_seconds");
+    assert!((20..=120).contains(&age), "unexpected age_seconds: {age}");
+    assert_eq!(healthy["healthy"], true);
+
+    let failed = &workers[1];
+    assert_eq!(failed["status"], "FAILED");
+    assert_eq!(failed["last_error"], "connection refused");
+    assert!(failed["age_seconds"].as_i64().is_some());
+    assert_eq!(failed["healthy"], false);
+
+    let unknown = &workers[2];
+    assert_eq!(unknown["status"], "UNKNOWN");
+    assert_eq!(unknown["expected_interval_secs"], 0);
+    assert!(unknown["last_success_at"].is_null());
+    assert!(unknown["age_seconds"].is_null());
+    assert_eq!(unknown["healthy"], false);
+
+    let stale = &workers[3];
+    assert_eq!(stale["status"], "OK");
+    let age = stale["age_seconds"].as_i64().expect("stale age_seconds");
+    assert!(age >= 600, "unexpected stale age_seconds: {age}");
+    assert_eq!(
+        stale["healthy"], false,
+        "an OK worker older than the freshness window is unhealthy"
+    );
 }

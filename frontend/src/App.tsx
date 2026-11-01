@@ -26,6 +26,11 @@ const AdminIngestRunsPage = lazy(() =>
     default: module.AdminIngestRunsPage,
   })),
 )
+const AdminWorkersPage = lazy(() =>
+  import('@/routes/AdminWorkersPage').then((module) => ({
+    default: module.AdminWorkersPage,
+  })),
+)
 
 function RouteFallback() {
   return (
@@ -65,6 +70,10 @@ function App() {
             <Route
               path="/admin/ingest-runs"
               element={lazyRoute(<AdminIngestRunsPage />)}
+            />
+            <Route
+              path="/admin/workers"
+              element={lazyRoute(<AdminWorkersPage />)}
             />
           </Route>
 

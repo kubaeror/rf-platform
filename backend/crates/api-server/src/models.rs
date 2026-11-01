@@ -174,6 +174,27 @@ pub struct IngestRunSummary {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
+/// One `worker_heartbeats` row plus derived freshness and health.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerStatus {
+    pub worker: String,
+    pub status: String,
+    pub expected_interval_secs: i32,
+    pub last_started_at: Option<DateTime<Utc>>,
+    pub last_finished_at: Option<DateTime<Utc>>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub items_seen: i64,
+    pub items_changed: i64,
+    pub age_seconds: Option<i64>,
+    pub healthy: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkersResponse {
+    pub workers: Vec<WorkerStatus>,
+}
+
 /// A WGS84 point in the API wire shape.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct GeoPoint {
