@@ -2,8 +2,14 @@ import { create } from 'zustand'
 
 import type { GeoPoint } from '@/types/api'
 
-export type PanelTab = 'stations' | 'scanner' | 'los'
+export type PanelTab = 'stations' | 'live' | 'scanner' | 'los'
 export type MapTool = 'none' | 'scan' | 'los'
+
+/** The live feature shown in the detail popover and highlighted on the map. */
+export type LiveSelection =
+  | { kind: 'repeater'; id: string }
+  | { kind: 'sonde'; serial: string }
+  | { kind: 'websdr'; id: string }
 
 /** The station-to-target overlay line drawn after a LOS calculation. */
 export interface LosLine {
@@ -37,6 +43,7 @@ export interface UiState {
   panel: PanelTab
   panelOpen: boolean
   selectedStationId: string | null
+  liveSelection: LiveSelection | null
   filters: MapFilters
   mapView: MapView
   scanPoint: GeoPoint | null
@@ -54,6 +61,7 @@ export interface UiState {
   setPanel: (panel: PanelTab) => void
   setPanelOpen: (open: boolean) => void
   setSelectedStationId: (stationId: string | null) => void
+  setLiveSelection: (selection: LiveSelection | null) => void
   setFilters: (filters: Partial<MapFilters>) => void
   setMapView: (mapView: MapView) => void
   setScanPoint: (point: GeoPoint | null) => void
@@ -72,6 +80,7 @@ const initialUiState = {
   panel: 'stations',
   panelOpen: false,
   selectedStationId: null,
+  liveSelection: null,
   filters: {
     kinds: [],
     statuses: [],
@@ -100,6 +109,7 @@ const initialUiState = {
   | 'setPanel'
   | 'setPanelOpen'
   | 'setSelectedStationId'
+  | 'setLiveSelection'
   | 'setFilters'
   | 'setMapView'
   | 'setScanPoint'
@@ -117,10 +127,17 @@ export const useUiStore = create<UiState>()((set) => ({
   ...initialUiState,
   filters: { ...initialUiState.filters },
   mapView: { ...initialUiState.mapView },
-  setAsOf: (asOf) => set({ asOf }),
+  // Live data has no historical view, so travelling in time drops the live
+  // selection (and with it the detail popover and sonde track).
+  setAsOf: (asOf) =>
+    set((state) => ({
+      asOf,
+      liveSelection: asOf === null ? state.liveSelection : null,
+    })),
   setPanel: (panel) => set({ panel }),
   setPanelOpen: (panelOpen) => set({ panelOpen }),
   setSelectedStationId: (selectedStationId) => set({ selectedStationId }),
+  setLiveSelection: (liveSelection) => set({ liveSelection }),
   setFilters: (filters) =>
     set((state) => ({ filters: { ...state.filters, ...filters } })),
   setMapView: (mapView) => set({ mapView }),

@@ -88,7 +88,7 @@ export function AppShell() {
             >
               <SheetTitle className="sr-only">Panel analizy</SheetTitle>
               <SheetDescription className="sr-only">
-                Stacje, skaner i LOS
+                Stacje, live, skaner i LOS
               </SheetDescription>
               <SidePanel onClose={() => setPanelOpen(false)} />
             </SheetContent>

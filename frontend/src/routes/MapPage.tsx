@@ -1,10 +1,11 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 
-import { useLiveTileVersion } from '@/features/live/useLive'
+import { LiveDetailPopover } from '@/features/live/LiveDetailPopover'
+import { useLiveTileVersion, useSondeDetail } from '@/features/live/useLive'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import { MapView, type MapHandle } from '@/features/map/MapView'
 import { useStationDetail } from '@/features/stations/useStations'
-import { useUiStore } from '@/stores/ui'
+import { useUiStore, type LiveSelection } from '@/stores/ui'
 
 export function MapPage() {
   const asOf = useUiStore((state) => state.asOf)
@@ -14,10 +15,12 @@ export function MapPage() {
   const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
   const losLine = useUiStore((state) => state.losLine)
   const selectedStationId = useUiStore((state) => state.selectedStationId)
+  const liveSelection = useUiStore((state) => state.liveSelection)
   const setMapView = useUiStore((state) => state.setMapView)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
   )
+  const setLiveSelection = useUiStore((state) => state.setLiveSelection)
   const setScanPoint = useUiStore((state) => state.setScanPoint)
   const setLosTarget = useUiStore((state) => state.setLosTarget)
   const setMapTool = useUiStore((state) => state.setMapTool)
@@ -28,6 +31,29 @@ export function MapPage() {
     selectedStationId,
     asOf,
   )
+
+  const selectedSondeSerial =
+    asOf === null && liveSelection?.kind === 'sonde'
+      ? liveSelection.serial
+      : null
+  const { data: selectedSonde } = useSondeDetail(selectedSondeSerial)
+  const sondeTrack = useMemo(
+    () =>
+      selectedSonde
+        ? { serial: selectedSonde.serial, positions: selectedSonde.positions }
+        : null,
+    [selectedSonde],
+  )
+
+  function handleSelectStation(stationId: string) {
+    setLiveSelection(null)
+    setSelectedStationId(stationId)
+  }
+
+  function handleSelectLive(selection: LiveSelection) {
+    setSelectedStationId(null)
+    setLiveSelection(selection)
+  }
 
   useEffect(() => {
     registerMapHandle(mapRef.current)
@@ -48,13 +74,16 @@ export function MapPage() {
         asOf={asOf}
         filters={filters}
         liveTileVersion={liveTileVersion}
+        liveSelection={liveSelection}
         selectedStation={selectedStation ?? null}
+        sondeTrack={sondeTrack}
         scanArea={
           scanPoint ? { ...scanPoint, radiusKm: scanRadiusKm } : null
         }
         losLine={losLine}
         tool={mapTool}
-        onSelectStation={setSelectedStationId}
+        onSelectStation={handleSelectStation}
+        onSelectLive={handleSelectLive}
         onMapPoint={(point) => {
           if (mapTool === 'scan') {
             setScanPoint(point)
@@ -69,6 +98,13 @@ export function MapPage() {
         }}
         onViewChange={setMapView}
       />
+
+      {asOf === null && liveSelection ? (
+        <LiveDetailPopover
+          selection={liveSelection}
+          onClose={() => setLiveSelection(null)}
+        />
+      ) : null}
     </section>
   )
 }

@@ -52,6 +52,7 @@ describe('AppShell on desktop', () => {
     const tabs = screen.getAllByRole('tab')
     expect(tabs.map((tab) => tab.textContent)).toEqual([
       'Stacje',
+      'Live',
       'Skaner',
       'LOS',
     ])

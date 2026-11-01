@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import type { MapFilters } from '@/stores/ui'
-import type { StationDetail } from '@/types/api'
+import type { SondePosition, StationDetail } from '@/types/api'
 
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
 import {
@@ -158,6 +158,7 @@ const LIVE_LAYER_IDS = [
   LAYER_IDS.webSdrCircles,
   LAYER_IDS.webSdrLabels,
   LAYER_IDS.sondeTrackLine,
+  LAYER_IDS.sondeHalo,
 ]
 
 function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
@@ -165,11 +166,14 @@ function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
     asOf: null,
     filters: EMPTY_FILTERS,
     liveTileVersion: 0,
+    liveSelection: null,
     selectedStation: null,
+    sondeTrack: null,
     scanArea: null,
     losLine: null,
     tool: 'none',
     onSelectStation: vi.fn(),
+    onSelectLive: vi.fn(),
     onMapPoint: vi.fn(),
     onViewChange: vi.fn(),
     ...overrides,
@@ -427,6 +431,12 @@ describe('MapView', () => {
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.sondeHalo,
+        type: 'circle',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
       expect.objectContaining({ id: LAYER_IDS.selectedHalo }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -477,6 +487,207 @@ describe('MapView', () => {
     })
 
     expect(onSelectStation).toHaveBeenCalledWith('link-1')
+  })
+
+  it('selects a live repeater when its feature is clicked', async () => {
+    const onSelectLive = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'repeater-1' },
+        layer: { id: LAYER_IDS.liveRepeaterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectLive })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(onSelectLive).toHaveBeenCalledWith({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+  })
+
+  it('selects a live sonde when its label is clicked', async () => {
+    const onSelectLive = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { serial: 'S1234567' },
+        layer: { id: LAYER_IDS.liveSondeLabels },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectLive })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(onSelectLive).toHaveBeenCalledWith({
+      kind: 'sonde',
+      serial: 'S1234567',
+    })
+  })
+
+  it('selects a WebSDR when its feature is clicked', async () => {
+    const onSelectLive = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'web-sdr-1' },
+        layer: { id: LAYER_IDS.webSdrCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectLive })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(onSelectLive).toHaveBeenCalledWith({
+      kind: 'websdr',
+      id: 'web-sdr-1',
+    })
+  })
+
+  it('keeps the armed tool ahead of live feature selection', async () => {
+    const onSelectLive = vi.fn()
+    const onMapPoint = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { id: 'repeater-1' },
+        layer: { id: LAYER_IDS.liveRepeaterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ tool: 'scan', onSelectLive, onMapPoint })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.1, lng: 21.3 },
+    })
+
+    expect(onMapPoint).toHaveBeenCalledWith({ lat: 52.1, lon: 21.3 })
+    expect(onSelectLive).not.toHaveBeenCalled()
+  })
+
+  it('renders the selected sonde track and clears it when the selection changes', async () => {
+    const positions: SondePosition[] = [
+      {
+        observed_at: '2026-11-01T12:00:00Z',
+        location: { lat: 52.1, lon: 20.9 },
+        alt_m: 12_500,
+        vel_v_mps: 4.8,
+        vel_h_mps: 12.3,
+        heading_deg: 270,
+        temperature_c: -45.2,
+        humidity_pct: 12,
+        pressure_hpa: 180,
+        snr_db: 8.5,
+      },
+      {
+        observed_at: '2026-11-01T12:05:00Z',
+        location: { lat: 52.12, lon: 20.92 },
+        alt_m: 12_800,
+        vel_v_mps: 4.9,
+        vel_h_mps: 12.4,
+        heading_deg: 271,
+        temperature_c: -45.5,
+        humidity_pct: 11,
+        pressure_hpa: 178,
+        snr_db: 8.2,
+      },
+    ]
+    const props = makeProps({
+      liveSelection: { kind: 'sonde', serial: 'S1234567' },
+      sondeTrack: { serial: 'S1234567', positions },
+    })
+    const { rerender } = render(<MapView {...props} />)
+    await waitForMap()
+
+    await waitFor(() => {
+      const last =
+        mocks.sources['sonde-track']?.setData.mock.calls.at(-1)?.[0]
+      expect(last?.features).toHaveLength(2)
+    })
+
+    const track =
+      mocks.sources['sonde-track']?.setData.mock.calls.at(-1)?.[0]
+    expect(track.features[0].geometry).toEqual({
+      type: 'LineString',
+      coordinates: [
+        [20.9, 52.1],
+        [20.92, 52.12],
+      ],
+    })
+
+    rerender(
+      <MapView
+        {...props}
+        liveSelection={{ kind: 'repeater', id: 'repeater-1' }}
+        sondeTrack={null}
+      />,
+    )
+
+    await waitFor(() => {
+      const last =
+        mocks.sources['sonde-track']?.setData.mock.calls.at(-1)?.[0]
+      expect(last?.features).toHaveLength(0)
+    })
+  })
+
+  it('clears the sonde track in historical mode', async () => {
+    const props = makeProps({
+      liveSelection: { kind: 'sonde', serial: 'S1234567' },
+      sondeTrack: {
+        serial: 'S1234567',
+        positions: [
+          {
+            observed_at: '2026-11-01T12:00:00Z',
+            location: { lat: 52.1, lon: 20.9 },
+            alt_m: 12_500,
+            vel_v_mps: 4.8,
+            vel_h_mps: 12.3,
+            heading_deg: 270,
+            temperature_c: -45.2,
+            humidity_pct: 12,
+            pressure_hpa: 180,
+            snr_db: 8.5,
+          },
+          {
+            observed_at: '2026-11-01T12:05:00Z',
+            location: { lat: 52.12, lon: 20.92 },
+            alt_m: 12_800,
+            vel_v_mps: 4.9,
+            vel_h_mps: 12.4,
+            heading_deg: 271,
+            temperature_c: -45.5,
+            humidity_pct: 11,
+            pressure_hpa: 178,
+            snr_db: 8.2,
+          },
+        ],
+      },
+    })
+    const { rerender } = render(<MapView {...props} />)
+    await waitForMap()
+
+    rerender(<MapView {...props} asOf="2026-09-30" />)
+
+    await waitFor(() => {
+      const last =
+        mocks.sources['sonde-track']?.setData.mock.calls.at(-1)?.[0]
+      expect(last?.features).toHaveLength(0)
+    })
   })
 
   it('reports a map point when a drawing tool is active', async () => {

@@ -14,7 +14,7 @@ import type {
 
 import { circlePolygon } from '@/lib/geo'
 import type { LosLine, MapFilters } from '@/stores/ui'
-import type { StationDetail } from '@/types/api'
+import type { SondePosition, StationDetail } from '@/types/api'
 
 import { SOURCE_IDS } from './mapConfig'
 import type { LiveTileLayer, TileLayer } from './mapSources'
@@ -33,6 +33,7 @@ export const LAYER_IDS = {
   webSdrCircles: 'web-sdrs-circles',
   webSdrLabels: 'web-sdrs-labels',
   sondeTrackLine: 'sonde-track-line',
+  sondeHalo: 'sonde-halo',
   selectedHalo: 'selected-halo',
   scanCircle: 'scan-circle',
   losLine: 'los-line',
@@ -59,6 +60,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.liveRepeaterCircles,
   LAYER_IDS.liveRepeaterLabels,
   LAYER_IDS.sondeTrackLine,
+  LAYER_IDS.sondeHalo,
   LAYER_IDS.liveSondeCircles,
   LAYER_IDS.liveSondeLabels,
   LAYER_IDS.webSdrCircles,
@@ -71,6 +73,12 @@ export interface ScanArea {
   lat: number
   lon: number
   radiusKm: number
+}
+
+/** The selected sonde track; the serial guards against stale detail data. */
+export interface SondeTrack {
+  serial: string
+  positions: SondePosition[]
 }
 
 export type { LosLine }
@@ -232,6 +240,46 @@ export function losLineGeoJson(
       },
     ],
   }
+}
+
+/**
+ * Build the selected sonde track. The line needs at least two positions; the
+ * latest point drives the selection halo and is harmless when absent.
+ */
+export function sondeTrackGeoJson(
+  positions: SondePosition[] | null | undefined,
+  serial: string | null | undefined,
+): FeatureCollection<LineString | Point> {
+  const coordinates: [number, number][] = []
+
+  for (const position of positions ?? []) {
+    if (position.location) {
+      coordinates.push([position.location.lon, position.location.lat])
+    }
+  }
+
+  if (coordinates.length === 0) {
+    return { type: 'FeatureCollection', features: [] }
+  }
+
+  const features: FeatureCollection<LineString | Point>['features'] = []
+
+  if (coordinates.length >= 2) {
+    features.push({
+      type: 'Feature',
+      properties: { serial: serial ?? '' },
+      geometry: { type: 'LineString', coordinates },
+    })
+  }
+
+  const latest = coordinates[coordinates.length - 1]
+  features.push({
+    type: 'Feature',
+    properties: { serial: serial ?? '' },
+    geometry: { type: 'Point', coordinates: latest },
+  })
+
+  return { type: 'FeatureCollection', features }
 }
 
 /** Replace the data of an existing GeoJSON overlay source. */
@@ -479,6 +527,23 @@ function sondeTrackLayer(): AddLayerObject {
   }
 }
 
+function sondeHaloLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.sondeHalo,
+    type: 'circle',
+    source: OVERLAY_SOURCE_IDS.sondeTrack,
+    filter: ['==', ['geometry-type'], 'Point'],
+    paint: {
+      'circle-radius': 11,
+      'circle-color': '#fbbf24',
+      'circle-opacity': 0.16,
+      'circle-stroke-width': 2,
+      'circle-stroke-color': '#fbbf24',
+      'circle-stroke-opacity': 0.9,
+    },
+  }
+}
+
 function selectedHaloLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.selectedHalo,
@@ -623,6 +688,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   map.addLayer(sondeTrackLayer())
+  map.addLayer(sondeHaloLayer())
   addLayerForTileLayer(map, 'live_sondes')
   addLayerForTileLayer(map, 'web_sdrs')
   map.addLayer(losLineLayer())
@@ -749,6 +815,7 @@ export function applyVisibility(
     sondesVisible && filters.showLabels,
   )
   setLayerVisibility(map, LAYER_IDS.sondeTrackLine, sondesVisible)
+  setLayerVisibility(map, LAYER_IDS.sondeHalo, sondesVisible)
   setLayerVisibility(map, LAYER_IDS.webSdrCircles, webSdrsVisible)
   setLayerVisibility(
     map,

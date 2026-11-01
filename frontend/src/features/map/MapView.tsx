@@ -17,7 +17,11 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import { useUiStore, type MapFilters } from '@/stores/ui'
+import {
+  useUiStore,
+  type LiveSelection,
+  type MapFilters,
+} from '@/stores/ui'
 import type { GeoPoint, StationDetail } from '@/types/api'
 
 import { LayerToggles } from './LayerToggles'
@@ -33,8 +37,10 @@ import {
   scanAreaGeoJson,
   selectedStationGeoJson,
   setGeoJsonSourceData,
+  sondeTrackGeoJson,
   type LosLine,
   type ScanArea,
+  type SondeTrack,
 } from './mapLayers'
 import {
   addDataSources,
@@ -53,11 +59,14 @@ export interface MapViewProps {
   asOf: string | null
   filters: MapFilters
   liveTileVersion: number
+  liveSelection: LiveSelection | null
   selectedStation: StationDetail | null
+  sondeTrack: SondeTrack | null
   scanArea: ScanArea | null
   losLine: LosLine | null
   tool: 'none' | 'scan' | 'los'
   onSelectStation: (id: string) => void
+  onSelectLive: (selection: LiveSelection) => void
   onMapPoint: (point: GeoPoint) => void
   onViewChange: (view: MapViewState) => void
 }
@@ -72,6 +81,12 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
+  LAYER_IDS.liveRepeaterCircles,
+  LAYER_IDS.liveRepeaterLabels,
+  LAYER_IDS.liveSondeCircles,
+  LAYER_IDS.liveSondeLabels,
+  LAYER_IDS.webSdrCircles,
+  LAYER_IDS.webSdrLabels,
 ]
 
 const STATION_LAYERS = new Set<string>([
@@ -79,6 +94,21 @@ const STATION_LAYERS = new Set<string>([
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
+])
+
+const LIVE_REPEATER_LAYERS = new Set<string>([
+  LAYER_IDS.liveRepeaterCircles,
+  LAYER_IDS.liveRepeaterLabels,
+])
+
+const LIVE_SONDE_LAYERS = new Set<string>([
+  LAYER_IDS.liveSondeCircles,
+  LAYER_IDS.liveSondeLabels,
+])
+
+const LIVE_WEBSDR_LAYERS = new Set<string>([
+  LAYER_IDS.webSdrCircles,
+  LAYER_IDS.webSdrLabels,
 ])
 
 const HOVER_THROTTLE_MS = 50
@@ -126,11 +156,44 @@ function networkSitePopupHtml(
   return `<div class="rf-popup"><dl>${body}</dl></div>`
 }
 
-function featureStationId(feature: MapGeoJSONFeature): string | null {
-  const value = feature.properties?.id
+function featureProperty(
+  feature: MapGeoJSONFeature,
+  key: string,
+): string | null {
+  const value = feature.properties?.[key]
 
   if (typeof value === 'string' || typeof value === 'number') {
     return String(value)
+  }
+
+  return null
+}
+
+function featureStationId(feature: MapGeoJSONFeature): string | null {
+  return featureProperty(feature, 'id')
+}
+
+function liveSelectionFromFeature(
+  feature: MapGeoJSONFeature,
+): LiveSelection | null {
+  const layerId = feature.layer?.id ?? ''
+
+  if (LIVE_REPEATER_LAYERS.has(layerId)) {
+    const id = featureProperty(feature, 'id')
+
+    return id ? { kind: 'repeater', id } : null
+  }
+
+  if (LIVE_SONDE_LAYERS.has(layerId)) {
+    const serial = featureProperty(feature, 'serial')
+
+    return serial ? { kind: 'sonde', serial } : null
+  }
+
+  if (LIVE_WEBSDR_LAYERS.has(layerId)) {
+    const id = featureProperty(feature, 'id')
+
+    return id ? { kind: 'websdr', id } : null
   }
 
   return null
@@ -141,11 +204,14 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     asOf,
     filters,
     liveTileVersion,
+    liveSelection,
     selectedStation,
+    sondeTrack,
     scanArea,
     losLine,
     tool,
     onSelectStation,
+    onSelectLive,
     onMapPoint,
     onViewChange,
   },
@@ -166,7 +232,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const scanAreaRef = useRef(scanArea)
   const losLineRef = useRef(losLine)
   const toolRef = useRef(tool)
-  const callbacksRef = useRef({ onSelectStation, onMapPoint, onViewChange })
+  const callbacksRef = useRef({
+    onSelectStation,
+    onSelectLive,
+    onMapPoint,
+    onViewChange,
+  })
 
   asOfRef.current = asOf
   filtersRef.current = filters
@@ -175,7 +246,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   scanAreaRef.current = scanArea
   losLineRef.current = losLine
   toolRef.current = tool
-  callbacksRef.current = { onSelectStation, onMapPoint, onViewChange }
+  callbacksRef.current = {
+    onSelectStation,
+    onSelectLive,
+    onMapPoint,
+    onViewChange,
+  }
 
   useEffect(() => {
     const container = containerRef.current
@@ -319,6 +395,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 if (stationId) {
                   callbacksRef.current.onSelectStation(stationId)
                 }
+                return
+              }
+
+              for (const feature of features) {
+                const selection = liveSelectionFromFeature(feature)
+
+                if (selection) {
+                  callbacksRef.current.onSelectLive(selection)
+                  return
+                }
               }
             }
 
@@ -456,6 +542,30 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       losLineGeoJson(losLine),
     )
   }, [losLine, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    // Live data has no historical view. The serial check also prevents a
+    // cached track from the previous selection painting for one frame.
+    const selectedSonde =
+      asOf === null && liveSelection?.kind === 'sonde'
+        ? liveSelection.serial
+        : null
+    const positions =
+      selectedSonde && sondeTrack?.serial === selectedSonde
+        ? sondeTrack.positions
+        : null
+
+    setGeoJsonSourceData(
+      map,
+      OVERLAY_SOURCE_IDS.sondeTrack,
+      sondeTrackGeoJson(positions, selectedSonde),
+    )
+  }, [asOf, liveSelection, ready, sondeTrack])
 
   useEffect(() => {
     const map = mapRef.current

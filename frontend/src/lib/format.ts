@@ -24,6 +24,14 @@ const STATUS_LABELS: Record<string, string> = {
   CONFIRMED_DEAD: 'Potwierdzona likwidacja',
 }
 
+const LIVE_STATUS_LABELS: Record<string, string> = {
+  ONLINE: 'Online',
+  OFFLINE: 'Offline',
+  UNKNOWN: 'Nieznany',
+  ACTIVE: 'Aktywna',
+  LANDED: 'Wylądowana',
+}
+
 /** Format a frequency in hertz as megahertz with Polish decimal separators. */
 export function formatFrequencyHz(hz: number | null | undefined): string {
   if (hz === null || hz === undefined || !Number.isFinite(hz)) {
@@ -31,6 +39,24 @@ export function formatFrequencyHz(hz: number | null | undefined): string {
   }
 
   return `${FREQUENCY_FORMAT.format(hz / 1_000_000)} MHz`
+}
+
+/** Format a raw hertz value, used for narrowband values such as CTCSS. */
+export function formatHz(hz: number | null | undefined): string {
+  if (hz === null || hz === undefined || !Number.isFinite(hz)) {
+    return EMPTY_VALUE
+  }
+
+  return `${NUMBER_FORMAT.format(hz)} Hz`
+}
+
+/** Format a speed in metres per second with one Polish decimal place. */
+export function formatSpeedMps(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return EMPTY_VALUE
+  }
+
+  return `${DECIMAL_FORMAT.format(value)} m/s`
 }
 
 function parseDateValue(value: string | null | undefined): Date | null {
@@ -109,6 +135,37 @@ export function statusLabel(status: string | null | undefined): string {
   }
 
   return STATUS_LABELS[status] ?? status
+}
+
+/** Map a live source status to its Polish label. */
+export function liveStatusLabel(status: string | null | undefined): string {
+  if (!status) {
+    return EMPTY_VALUE
+  }
+
+  return LIVE_STATUS_LABELS[status] ?? status
+}
+
+/**
+ * Return an absolute http/https URL, or null for anything else. Source and
+ * operator URLs are only rendered as links after this check.
+ */
+export function safeExternalUrl(
+  value: string | null | undefined,
+): string | null {
+  if (!value) {
+    return null
+  }
+
+  try {
+    const url = new URL(value)
+
+    return url.protocol === 'http:' || url.protocol === 'https:'
+      ? value.trim()
+      : null
+  } catch {
+    return null
+  }
 }
 
 /**
