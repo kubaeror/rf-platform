@@ -10,6 +10,7 @@ pub mod config;
 pub mod context;
 pub mod db;
 pub mod heartbeat;
+pub mod redact;
 pub mod sources;
 pub mod url_guard;
 

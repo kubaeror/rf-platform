@@ -799,6 +799,26 @@ describe('MapView', () => {
     ])
   })
 
+  it('does not refresh live tile templates in historical mode', async () => {
+    const props = makeProps({ asOf: '2026-09-30' })
+    const { rerender } = render(<MapView {...props} />)
+    await waitForMap()
+
+    mocks.sources[SOURCE_IDS.liveRepeaters]?.setTiles.mockClear()
+    mocks.sources[SOURCE_IDS.liveSondes]?.setTiles.mockClear()
+    mocks.sources[SOURCE_IDS.webSdrs]?.setTiles.mockClear()
+
+    rerender(<MapView {...props} liveTileVersion={42} />)
+
+    expect(
+      mocks.sources[SOURCE_IDS.liveRepeaters]?.setTiles,
+    ).not.toHaveBeenCalled()
+    expect(
+      mocks.sources[SOURCE_IDS.liveSondes]?.setTiles,
+    ).not.toHaveBeenCalled()
+    expect(mocks.sources[SOURCE_IDS.webSdrs]?.setTiles).not.toHaveBeenCalled()
+  })
+
   it('dispatches rf:unauthorized when the map reports a 401', async () => {
     const listener = vi.fn()
     window.addEventListener(UNAUTHORIZED_EVENT, listener)

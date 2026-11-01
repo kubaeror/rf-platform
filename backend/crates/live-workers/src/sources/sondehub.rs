@@ -33,6 +33,7 @@ use crate::config::Bbox;
 use crate::context::WorkerContext;
 use crate::db::{GeoPoint, sweep_landed, upsert_sonde_position};
 use crate::heartbeat::{HeartbeatStatus, upsert_heartbeat};
+use crate::redact::{redacted_url, short_error};
 use crate::sources::SourceKind;
 
 /// Presigned MQTT-over-WebSocket endpoint.
@@ -56,8 +57,6 @@ const TRACK_WINDOW_SECS: i64 = 6 * 60 * 60;
 const REQUEST_CAPACITY: usize = 16;
 /// `live_sondes.serial` is `varchar(50)`.
 const MAX_SERIAL_CHARS: usize = 50;
-/// `worker_heartbeats.last_error` is free text, but keep it readable.
-const MAX_ERROR_CHARS: usize = 500;
 
 /// One Universal Sonde Telemetry position.
 #[derive(Debug, Clone, PartialEq)]
@@ -554,56 +553,6 @@ fn subscription_rejected(return_codes: &[SubscribeReasonCode]) -> bool {
     return_codes
         .iter()
         .any(|code| matches!(code, SubscribeReasonCode::Failure))
-}
-
-/// Scheme, host, port, and path of a presigned URL, without credentials,
-/// query, or fragment.
-fn redacted_url(raw: &str) -> String {
-    redact_one_url(raw).unwrap_or_else(|| "<unparseable SondeHub URL>".to_string())
-}
-
-/// Remove credentials, query strings, and fragments from every URL in `text`.
-fn redact_urls(text: &str) -> String {
-    const SCHEMES: [&str; 4] = ["wss://", "ws://", "https://", "http://"];
-
-    let mut output = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = SCHEMES.iter().filter_map(|scheme| rest.find(scheme)).min() {
-        let (before, candidate) = rest.split_at(index);
-        output.push_str(before);
-
-        let end = candidate
-            .find(char::is_whitespace)
-            .unwrap_or(candidate.len());
-        let (url, tail) = candidate.split_at(end);
-        output.push_str(&redact_one_url(url).unwrap_or_else(|| {
-            // Keep the host part of an unparseable URL but never its token.
-            let cut = url.find(['?', '#']).unwrap_or(url.len());
-            url[..cut].to_string()
-        }));
-        rest = tail;
-    }
-    output.push_str(rest);
-    output
-}
-
-fn redact_one_url(url: &str) -> Option<String> {
-    let mut parsed = reqwest::Url::parse(url).ok()?;
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    Some(parsed.to_string())
-}
-
-fn short_error(error: &anyhow::Error) -> String {
-    let message = redact_urls(&format!("{error:#}"));
-    if message.chars().count() <= MAX_ERROR_CHARS {
-        return message;
-    }
-
-    let truncated: String = message.chars().take(MAX_ERROR_CHARS).collect();
-    format!("{truncated}…")
 }
 
 /// Read a finite number, accepting numeric strings.

@@ -9,6 +9,7 @@ use live_workers::cli::{Cli, Command, RunArgs, SeedWebsdrArgs};
 use live_workers::config::Config;
 use live_workers::context::WorkerContext;
 use live_workers::heartbeat::{HeartbeatStatus, run_locked, run_maintenance, upsert_heartbeat};
+use live_workers::redact::short_error;
 use live_workers::{RunStats, SourceKind, run_source};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -18,7 +19,6 @@ use tracing_subscriber::EnvFilter;
 const POOL_MAX_CONNECTIONS: u32 = 10;
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const MIN_BACKOFF: Duration = Duration::from_secs(60);
-const MAX_ERROR_CHARS: usize = 500;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -112,7 +112,7 @@ async fn run_once(kinds: &[SourceKind], ctx: &WorkerContext) -> anyhow::Result<(
                 kind.as_str()
             ),
             Err(error) => {
-                eprintln!("{:<12} FAILED  {error:#}", kind.as_str());
+                eprintln!("{}", failure_message(kind, &error));
                 failed = true;
             }
         }
@@ -238,14 +238,9 @@ fn backoff_delay(base: Duration, failures: u32, cap: Duration) -> Duration {
     base.saturating_mul(factor).min(cap)
 }
 
-fn short_error(error: &anyhow::Error) -> String {
-    let message = format!("{error:#}");
-    if message.chars().count() <= MAX_ERROR_CHARS {
-        return message;
-    }
-
-    let truncated: String = message.chars().take(MAX_ERROR_CHARS).collect();
-    format!("{truncated}…")
+/// The redacted stderr line printed for a failed source in `--once` mode.
+fn failure_message(kind: SourceKind, error: &anyhow::Error) -> String {
+    format!("{:<12} FAILED  {}", kind.as_str(), short_error(error))
 }
 
 async fn seed_websdr(args: SeedWebsdrArgs, config: Config) -> anyhow::Result<()> {
@@ -345,14 +340,29 @@ mod tests {
     }
 
     #[test]
-    fn short_error_truncates_on_character_boundaries() {
-        let long = "ż".repeat(MAX_ERROR_CHARS + 10);
-        let error = anyhow::anyhow!("{long}");
-        let message = short_error(&error);
-        assert_eq!(message.chars().count(), MAX_ERROR_CHARS + 1);
-        assert!(message.ends_with('…'));
+    fn presigned_urls_are_redacted_in_heartbeat_and_cli_errors() {
+        let error = anyhow::anyhow!("websocket closed").context(
+            "polling the SondeHub stream \
+             wss://ws-reader.v2.sondehub.org/mqtt?token=super-secret",
+        );
 
-        let error = anyhow::anyhow!("short");
-        assert_eq!(short_error(&error), "short");
+        // This is the exact string `run_locked_source` persists in
+        // `worker_heartbeats.last_error`.
+        let heartbeat = short_error(&error);
+        assert!(!heartbeat.contains("super-secret"), "{heartbeat}");
+        assert!(
+            heartbeat.contains("wss://ws-reader.v2.sondehub.org/mqtt"),
+            "{heartbeat}"
+        );
+
+        // This is the exact line `run_once` prints to stderr.
+        let cli = failure_message(SourceKind::SondeHub, &error);
+        assert!(!cli.contains("super-secret"), "{cli}");
+        assert!(cli.contains("sondehub"), "{cli}");
+        assert!(cli.contains("FAILED"), "{cli}");
+        assert!(
+            cli.contains("wss://ws-reader.v2.sondehub.org/mqtt"),
+            "{cli}"
+        );
     }
 }

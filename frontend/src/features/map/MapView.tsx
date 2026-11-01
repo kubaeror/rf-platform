@@ -484,15 +484,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || !ready) {
+    if (!map || !ready || asOf !== null) {
       return
     }
 
     syncLiveSourceTiles(map, liveTileVersion)
     // The fallback rebuild appends visible layers; restore the toggles and
     // historical-mode hiding after every live refresh.
-    applyVisibility(map, filtersRef.current, asOfRef.current)
-  }, [liveTileVersion, ready])
+    applyVisibility(map, filtersRef.current, asOf)
+  }, [asOf, liveTileVersion, ready])
 
   useEffect(() => {
     const map = mapRef.current
