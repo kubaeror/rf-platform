@@ -196,7 +196,7 @@ pub struct WorkersResponse {
 }
 
 /// A WGS84 point in the API wire shape.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GeoPoint {
     pub lat: f64,
     pub lon: f64,
@@ -636,4 +636,111 @@ pub struct LiveDetailQuery {
 pub struct LiveSondeDetailQuery {
     pub as_of: Option<String>,
     pub hours: Option<u32>,
+}
+
+/// One watchdog as returned by the API.
+///
+/// `target_endpoint` is sensitive: it is populated only when the caller owns
+/// the watchdog. Other admins receive `None` and `target_masked: true`.
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchdogSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub channel_type: String,
+    pub target_endpoint: Option<String>,
+    pub target_masked: bool,
+    pub center: Option<GeoPoint>,
+    pub radius_meters: Option<i32>,
+    pub teryt_code: Option<String>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub event_types: Vec<String>,
+    pub is_active: bool,
+    pub last_fired_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WatchdogCreateRequest {
+    pub name: String,
+    pub channel_type: String,
+    pub target_endpoint: String,
+    pub center: Option<GeoPoint>,
+    pub radius_meters: Option<i32>,
+    pub teryt_code: Option<String>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub event_types: Vec<String>,
+    pub is_active: Option<bool>,
+}
+
+/// A partial watchdog update.
+///
+/// Nullable fields use a double option so a JSON `null` can clear a value while
+/// an omitted key leaves it unchanged.
+#[derive(Debug, Deserialize)]
+pub struct WatchdogUpdateRequest {
+    pub name: Option<String>,
+    pub channel_type: Option<String>,
+    pub target_endpoint: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub center: Option<Option<GeoPoint>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub radius_meters: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub teryt_code: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub freq_min_hz: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub freq_max_hz: Option<Option<i64>>,
+    pub event_types: Option<Vec<String>>,
+    pub is_active: Option<bool>,
+}
+
+impl WatchdogUpdateRequest {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.channel_type.is_none()
+            && self.target_endpoint.is_none()
+            && self.center.is_none()
+            && self.radius_meters.is_none()
+            && self.teryt_code.is_none()
+            && self.freq_min_hz.is_none()
+            && self.freq_max_hz.is_none()
+            && self.event_types.is_none()
+            && self.is_active.is_none()
+    }
+}
+
+/// One alert outbox row as exposed to the owner or an admin.
+///
+/// `payload` and `dedupe_key` are internal and never selected.
+#[derive(Debug, Clone, Serialize)]
+pub struct AlertEventSummary {
+    pub id: Uuid,
+    pub watchdog_id: Uuid,
+    pub event_type: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub title: String,
+    pub body: String,
+    pub status: String,
+    pub attempts: i32,
+    pub sent_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WatchdogQuery {
+    pub all: Option<bool>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AlertEventQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }

@@ -7,3 +7,4 @@ pub mod los;
 pub mod map;
 pub mod scan;
 pub mod stations;
+pub mod watchdogs;

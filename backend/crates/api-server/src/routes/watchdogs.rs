@@ -1,0 +1,592 @@
+//! Watchdog CRUD, test alerts, and alert-event reads.
+//!
+//! Every route is mounted under the protected router, so authentication and
+//! CSRF are enforced by the shared middleware. The `target_endpoint` value is
+//! returned only to its owner and is never logged.
+
+use axum::Extension;
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, patch, post};
+use serde_json::{Value, json};
+use url::Url;
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::db::stations::Pagination;
+use crate::db::watchdogs::{self, WatchdogRow, WatchdogValues};
+use crate::error::ApiError;
+use crate::models::{
+    AlertEventQuery, AlertEventSummary, CurrentUser, GeoPoint, Page, Role, WatchdogCreateRequest,
+    WatchdogQuery, WatchdogSummary, WatchdogUpdateRequest,
+};
+
+const KNOWN_EVENT_TYPES: [&str; 9] = [
+    "STATION_NEW",
+    "STATION_CHANGED",
+    "STATION_EXPIRED",
+    "CHANNEL_NEW",
+    "CHANNEL_CHANGED",
+    "CHANNEL_EXPIRED",
+    "REPEATER_NEW",
+    "REPEATER_CHANGED",
+    "REPEATER_STATUS",
+];
+
+const MAX_NAME_CHARS: usize = 100;
+const MIN_RADIUS_METERS: i32 = 100;
+const MAX_RADIUS_METERS: i32 = 500_000;
+const DEFAULT_LIMIT: u32 = 50;
+const MAX_LIMIT: u32 = 200;
+const TEST_ALERT_WINDOW_SECS: u64 = 60;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/watchdogs",
+            get(list_watchdogs).post(create_watchdog),
+        )
+        .route("/api/v1/watchdogs/events", get(list_own_events))
+        .route(
+            "/api/v1/watchdogs/{id}",
+            patch(update_watchdog).delete(delete_watchdog),
+        )
+        .route("/api/v1/watchdogs/{id}/test", post(queue_test_alert))
+        .route("/api/v1/watchdogs/{id}/events", get(list_watchdog_events))
+}
+
+pub async fn list_watchdogs(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(query): Query<WatchdogQuery>,
+) -> Result<Json<Page<WatchdogSummary>>, ApiError> {
+    let page = pagination(query.limit, query.offset);
+    let all = query.all.unwrap_or(false) && user.role == Role::Admin;
+
+    let (rows, total) =
+        watchdogs::list_watchdogs(&state.db, (!all).then_some(user.id), page).await?;
+
+    Ok(Json(Page {
+        items: rows
+            .iter()
+            .map(|row| row.to_summary(row.user_id == Some(user.id)))
+            .collect(),
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    }))
+}
+
+pub async fn create_watchdog(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<WatchdogCreateRequest>,
+) -> Result<(StatusCode, Json<WatchdogSummary>), ApiError> {
+    let values = validate_create(payload)?;
+    let row = watchdogs::create_watchdog(&state.db, user.id, &values)
+        .await?
+        .ok_or_else(|| {
+            ApiError::conflict(format!(
+                "watchdog limit of {} reached",
+                watchdogs::MAX_WATCHDOGS_PER_USER
+            ))
+        })?;
+
+    Ok((StatusCode::CREATED, Json(row.to_summary(true))))
+}
+
+pub async fn update_watchdog(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<WatchdogUpdateRequest>,
+) -> Result<Json<WatchdogSummary>, ApiError> {
+    if payload.is_empty() {
+        return Err(ApiError::bad_request(
+            "at least one watchdog field must be provided",
+        ));
+    }
+
+    let existing = load_manageable(&state.db, id, &user).await?;
+    let values = validate_values(apply_update(&existing, payload))?;
+    let row = watchdogs::update_watchdog(&state.db, id, &values)
+        .await?
+        .ok_or_else(|| ApiError::not_found("watchdog not found"))?;
+
+    Ok(Json(row.to_summary(row.user_id == Some(user.id))))
+}
+
+pub async fn delete_watchdog(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<StatusCode, ApiError> {
+    load_manageable(&state.db, id, &user).await?;
+
+    if watchdogs::delete_watchdog(&state.db, id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("watchdog not found"))
+    }
+}
+
+pub async fn queue_test_alert(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let watchdog = load_manageable(&state.db, id, &user).await?;
+    let owner_id = watchdog
+        .user_id
+        .ok_or_else(|| ApiError::conflict("watchdog has no owner"))?;
+
+    enforce_test_rate_limit(&state, watchdog.id).await?;
+    watchdogs::insert_test_alert(&state.db, watchdog.id, owner_id, &watchdog.name).await?;
+
+    Ok((StatusCode::ACCEPTED, Json(json!({"queued": true}))))
+}
+
+pub async fn list_watchdog_events(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Extension(user): Extension<CurrentUser>,
+    Query(query): Query<AlertEventQuery>,
+) -> Result<Json<Page<AlertEventSummary>>, ApiError> {
+    let watchdog = load_manageable(&state.db, id, &user).await?;
+    let page = pagination(query.limit, query.offset);
+
+    let Some(owner_id) = watchdog.user_id else {
+        return Ok(Json(Page {
+            items: Vec::new(),
+            total: 0,
+            limit: page.limit,
+            offset: page.offset,
+        }));
+    };
+
+    Ok(Json(
+        watchdogs::list_alert_events(&state.db, owner_id, Some(watchdog.id), page).await?,
+    ))
+}
+
+pub async fn list_own_events(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(query): Query<AlertEventQuery>,
+) -> Result<Json<Page<AlertEventSummary>>, ApiError> {
+    let page = pagination(query.limit, query.offset);
+
+    Ok(Json(
+        watchdogs::list_alert_events(&state.db, user.id, None, page).await?,
+    ))
+}
+
+/// Load a watchdog and enforce owner-or-admin access. Non-owners receive 404
+/// so the endpoint does not disclose whether someone else's watchdog exists.
+async fn load_manageable(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    user: &CurrentUser,
+) -> Result<WatchdogRow, ApiError> {
+    let row = watchdogs::get_watchdog(pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("watchdog not found"))?;
+
+    if user.role == Role::Admin || row.user_id == Some(user.id) {
+        Ok(row)
+    } else {
+        Err(ApiError::not_found("watchdog not found"))
+    }
+}
+
+async fn enforce_test_rate_limit(state: &AppState, watchdog_id: Uuid) -> Result<(), ApiError> {
+    let mut connection = state.redis.get().await.map_err(rate_limiter_unavailable)?;
+    let key = format!("watchdog:test:{watchdog_id}");
+
+    let acquired: Option<String> = deadpool_redis::redis::cmd("SET")
+        .arg(&key)
+        .arg("1")
+        .arg("NX")
+        .arg("EX")
+        .arg(TEST_ALERT_WINDOW_SECS)
+        .query_async(&mut connection)
+        .await
+        .map_err(rate_limiter_unavailable)?;
+
+    if acquired.is_none() {
+        return Err(ApiError::too_many_requests(
+            "a test alert was already queued; try again in a minute",
+        ));
+    }
+
+    Ok(())
+}
+
+fn rate_limiter_unavailable(error: impl std::fmt::Display) -> ApiError {
+    tracing::error!(%error, "watchdog test rate limiter unavailable");
+    ApiError::internal("rate limiter unavailable")
+}
+
+fn pagination(limit: Option<u32>, offset: Option<u32>) -> Pagination {
+    Pagination {
+        limit: i64::from(limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)),
+        offset: i64::from(offset.unwrap_or(0)),
+    }
+}
+
+fn validate_create(payload: WatchdogCreateRequest) -> Result<WatchdogValues, ApiError> {
+    validate_values(WatchdogValues {
+        name: payload.name,
+        channel_type: payload.channel_type,
+        target_endpoint: payload.target_endpoint,
+        center: payload.center,
+        radius_meters: payload.radius_meters,
+        teryt_code: payload.teryt_code,
+        freq_min_hz: payload.freq_min_hz,
+        freq_max_hz: payload.freq_max_hz,
+        event_types: payload.event_types,
+        is_active: payload.is_active.unwrap_or(true),
+    })
+}
+
+fn apply_update(existing: &WatchdogRow, payload: WatchdogUpdateRequest) -> WatchdogValues {
+    WatchdogValues {
+        name: payload.name.unwrap_or_else(|| existing.name.clone()),
+        channel_type: payload
+            .channel_type
+            .unwrap_or_else(|| existing.channel_type.clone()),
+        target_endpoint: payload
+            .target_endpoint
+            .unwrap_or_else(|| existing.target_endpoint.clone()),
+        center: payload.center.unwrap_or_else(|| existing.center()),
+        radius_meters: payload.radius_meters.unwrap_or(existing.radius_meters),
+        teryt_code: payload
+            .teryt_code
+            .unwrap_or_else(|| existing.teryt_code.clone()),
+        freq_min_hz: payload.freq_min_hz.unwrap_or(existing.freq_min_hz),
+        freq_max_hz: payload.freq_max_hz.unwrap_or(existing.freq_max_hz),
+        event_types: payload
+            .event_types
+            .unwrap_or_else(|| existing.event_types.clone()),
+        is_active: payload.is_active.unwrap_or(existing.is_active),
+    }
+}
+
+fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
+    let name = values.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("name must not be empty"));
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(ApiError::bad_request("name must be at most 100 characters"));
+    }
+
+    let channel_type = values.channel_type.trim().to_ascii_uppercase();
+    match channel_type.as_str() {
+        "DISCORD_WEBHOOK" | "TELEGRAM" => {}
+        "WEBPUSH" => {
+            return Err(ApiError::unprocessable(
+                "webpush watchdogs are not supported; use DISCORD_WEBHOOK or TELEGRAM",
+            ));
+        }
+        _ => {
+            return Err(ApiError::unprocessable(
+                "channel_type must be DISCORD_WEBHOOK or TELEGRAM",
+            ));
+        }
+    }
+
+    let target_endpoint = values.target_endpoint.trim();
+    if target_endpoint.is_empty() {
+        return Err(ApiError::bad_request("target_endpoint must not be empty"));
+    }
+    match channel_type.as_str() {
+        "DISCORD_WEBHOOK" => validate_discord_webhook(target_endpoint)?,
+        "TELEGRAM" => validate_telegram_target(target_endpoint)?,
+        _ => unreachable!("channel type was validated above"),
+    }
+
+    let center = match values.center {
+        Some(point) => Some(validate_point(point)?),
+        None => None,
+    };
+
+    if let Some(radius) = values.radius_meters
+        && !(MIN_RADIUS_METERS..=MAX_RADIUS_METERS).contains(&radius)
+    {
+        return Err(ApiError::bad_request(
+            "radius_meters must be between 100 and 500000",
+        ));
+    }
+
+    let teryt_code = normalize_teryt(values.teryt_code)?;
+
+    for (field, value) in [
+        ("freq_min_hz", values.freq_min_hz),
+        ("freq_max_hz", values.freq_max_hz),
+    ] {
+        if value.is_some_and(|value| value <= 0) {
+            return Err(ApiError::bad_request(format!(
+                "{field} must be a positive frequency"
+            )));
+        }
+    }
+    if let (Some(min), Some(max)) = (values.freq_min_hz, values.freq_max_hz)
+        && min > max
+    {
+        return Err(ApiError::bad_request(
+            "freq_min_hz must not exceed freq_max_hz",
+        ));
+    }
+
+    let mut event_types = Vec::with_capacity(values.event_types.len());
+    for raw in values.event_types {
+        let event_type = raw.trim().to_ascii_uppercase();
+        if !KNOWN_EVENT_TYPES.contains(&event_type.as_str()) {
+            return Err(ApiError::bad_request(format!(
+                "unknown event type: {event_type}"
+            )));
+        }
+        if !event_types.contains(&event_type) {
+            event_types.push(event_type);
+        }
+    }
+
+    if center.is_none() && teryt_code.is_none() && values.freq_min_hz.is_none() {
+        return Err(ApiError::bad_request(
+            "at least one of center, teryt_code, or freq_min_hz is required",
+        ));
+    }
+
+    Ok(WatchdogValues {
+        name: name.to_string(),
+        channel_type,
+        target_endpoint: target_endpoint.to_string(),
+        center,
+        radius_meters: values.radius_meters,
+        teryt_code,
+        freq_min_hz: values.freq_min_hz,
+        freq_max_hz: values.freq_max_hz,
+        event_types,
+        is_active: values.is_active,
+    })
+}
+
+fn validate_point(point: GeoPoint) -> Result<GeoPoint, ApiError> {
+    if !point.lat.is_finite() || !(-90.0..=90.0).contains(&point.lat) {
+        return Err(ApiError::bad_request(
+            "center.lat must be a finite number between -90 and 90",
+        ));
+    }
+    if !point.lon.is_finite() || !(-180.0..=180.0).contains(&point.lon) {
+        return Err(ApiError::bad_request(
+            "center.lon must be a finite number between -180 and 180",
+        ));
+    }
+
+    Ok(point)
+}
+
+fn normalize_teryt(raw: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let teryt = raw.trim();
+    if teryt.is_empty() {
+        return Ok(None);
+    }
+    if !(2..=7).contains(&teryt.len()) || !teryt.chars().all(|character| character.is_ascii_digit())
+    {
+        return Err(ApiError::bad_request("teryt_code must be 2 to 7 digits"));
+    }
+
+    Ok(Some(teryt.to_string()))
+}
+
+fn validate_discord_webhook(raw: &str) -> Result<(), ApiError> {
+    let invalid = || {
+        ApiError::bad_request(
+            "target_endpoint must be a Discord webhook URL under \
+             https://discord.com/api/webhooks/ or https://discordapp.com/api/webhooks/",
+        )
+    };
+
+    let url = Url::parse(raw).map_err(|_| invalid())?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return Err(invalid());
+    }
+
+    let host = url.host_str().unwrap_or_default();
+    if host != "discord.com" && host != "discordapp.com" {
+        return Err(invalid());
+    }
+
+    let segments: Vec<&str> = url
+        .path_segments()
+        .map(|segments| segments.collect())
+        .unwrap_or_default();
+    if segments.len() != 4 || segments[0] != "api" || segments[1] != "webhooks" {
+        return Err(invalid());
+    }
+    if segments[2].is_empty()
+        || !segments[2]
+            .chars()
+            .all(|character| character.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    if segments[3].is_empty()
+        || !segments[3].chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return Err(invalid());
+    }
+
+    Ok(())
+}
+
+fn validate_telegram_target(raw: &str) -> Result<(), ApiError> {
+    let valid = if let Some(channel) = raw.strip_prefix('@') {
+        !channel.is_empty()
+            && channel
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    } else {
+        let digits = raw.strip_prefix('-').unwrap_or(raw);
+        !digits.is_empty() && digits.chars().all(|character| character.is_ascii_digit())
+    };
+
+    if valid {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "target_endpoint must be a numeric chat id or @channel for Telegram",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values(target: &str, channel_type: &str) -> WatchdogValues {
+        WatchdogValues {
+            name: "Watchdog".to_string(),
+            channel_type: channel_type.to_string(),
+            target_endpoint: target.to_string(),
+            center: Some(GeoPoint {
+                lat: 52.2297,
+                lon: 21.0122,
+            }),
+            radius_meters: Some(50_000),
+            teryt_code: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+        }
+    }
+
+    #[test]
+    fn discord_webhook_guard_accepts_only_official_https_urls() {
+        for target in [
+            "https://discord.com/api/webhooks/123456789012345678/token_ABC-123.xyz",
+            "https://discordapp.com/api/webhooks/123456789012345678/token",
+            "https://discord.com/api/webhooks/1/a?wait=true",
+        ] {
+            assert!(
+                validate_discord_webhook(target).is_ok(),
+                "{target} must be accepted"
+            );
+        }
+
+        for target in [
+            "https://example.com/api/webhooks/123/token",
+            "http://discord.com/api/webhooks/123/token",
+            "https://discord.com.evil.test/api/webhooks/123/token",
+            "https://discord.com/channels/123/token",
+            "https://discord.com/api/webhooks/not-numeric/token",
+            "https://discord.com/api/webhooks/123/",
+            "https://discord.com/api/webhooks/123/token/extra",
+            "https://discord.com:8443/api/webhooks/123/token",
+        ] {
+            assert!(
+                validate_discord_webhook(target).is_err(),
+                "{target} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn telegram_target_guard_accepts_numeric_ids_and_channels() {
+        for target in ["-1001234567890", "123456789", "@channel_name", "@Channel1"] {
+            assert!(
+                validate_telegram_target(target).is_ok(),
+                "{target} must be accepted"
+            );
+        }
+
+        for target in ["", "channel", "@bad-name", "@", "-", "12a", "+123"] {
+            assert!(
+                validate_telegram_target(target).is_err(),
+                "{target} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn webpush_is_unprocessable_and_unknown_channels_are_rejected() {
+        assert!(validate_values(values("https://example.test/push", "WEBPUSH")).is_err());
+        assert!(validate_values(values("123", "EMAIL")).is_err());
+    }
+
+    #[test]
+    fn merged_validation_requires_a_target_filter() {
+        let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
+        merged.center = None;
+        assert!(validate_values(merged.clone()).is_err());
+
+        merged.teryt_code = Some("1465".to_string());
+        assert!(validate_values(merged.clone()).is_ok());
+
+        merged.teryt_code = None;
+        merged.freq_min_hz = Some(145_000_000);
+        assert!(validate_values(merged).is_ok());
+    }
+
+    #[test]
+    fn radius_teryt_and_frequency_bounds_are_enforced() {
+        let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
+
+        merged.radius_meters = Some(99);
+        assert!(validate_values(merged.clone()).is_err());
+        merged.radius_meters = Some(500_001);
+        assert!(validate_values(merged.clone()).is_err());
+        merged.radius_meters = Some(100);
+        assert!(validate_values(merged.clone()).is_ok());
+
+        merged.teryt_code = Some("1".to_string());
+        assert!(validate_values(merged.clone()).is_err());
+        merged.teryt_code = Some("12345678".to_string());
+        assert!(validate_values(merged.clone()).is_err());
+        merged.teryt_code = Some("146501".to_string());
+        assert!(validate_values(merged.clone()).is_ok());
+
+        merged.freq_min_hz = Some(146_000_000);
+        merged.freq_max_hz = Some(145_000_000);
+        assert!(validate_values(merged.clone()).is_err());
+        merged.freq_min_hz = Some(0);
+        merged.freq_max_hz = None;
+        assert!(validate_values(merged).is_err());
+    }
+
+    const DISCORD_WEBHOOK_FOR_TESTS: &str =
+        "https://discord.com/api/webhooks/123456789012345678/token";
+}
