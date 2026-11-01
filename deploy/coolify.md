@@ -528,7 +528,8 @@ is `run`, which starts every enabled source and the maintenance loop.
 
 Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
 live workers need DML access to the live tables and `worker_heartbeats`, but no
-schema ownership. None of these variables is a secret; the WebSDR receiver list
+schema ownership. Apart from `DATABASE_URL`, none of these variables is a
+secret; keep `DATABASE_URL` in Coolify's secret store. The WebSDR receiver list
 is curated in the admin UI, not through environment variables.
 
 `WEBSDR_ALLOW_PRIVATE` must stay `false`. The worker validates receiver URLs and

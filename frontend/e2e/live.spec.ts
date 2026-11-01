@@ -34,29 +34,39 @@ test('admin can inspect live feeds and toggle a live layer', async ({
 
   expect((await liveTileResponse).status()).toBe(200)
 
-  // The seeded repeater list is fetched when the Live tab mounts.
+  await page.getByRole('tab', { name: 'Live' }).click()
+  await expect(page.getByTestId('live-panel')).toBeVisible()
+
+  // Filter to the seeded callsign. The unfiltered first page is ordered by
+  // name, so on a populated database the seeded row may not be in the first
+  // 50 results. The search proves both the row and the search feature.
   const repeatersResponse = page.waitForResponse((response) => {
     const url = new URL(response.url())
 
     return (
       response.request().method() === 'GET' &&
-      url.pathname === '/api/v1/live/repeaters'
+      url.pathname === '/api/v1/live/repeaters' &&
+      url.searchParams.get('q') === LIVE_REPEATER_CALLSIGN
     )
   })
-  await page.getByRole('tab', { name: 'Live' }).click()
-  await expect(page.getByTestId('live-panel')).toBeVisible()
+  await page
+    .getByRole('searchbox', { name: 'Szukaj przemienników' })
+    .fill(LIVE_REPEATER_CALLSIGN)
 
   const repeaters = await repeatersResponse
   expect(repeaters.status()).toBe(200)
   const repeaterPayload = (await repeaters.json()) as {
     items: { callsign: string | null }[]
+    total: number
   }
+  expect(repeaterPayload.total).toBe(1)
   expect(
     repeaterPayload.items.some(
       (item) => item.callsign === LIVE_REPEATER_CALLSIGN,
     ),
   ).toBe(true)
 
+  await expect(page.getByText('Znaleziono: 1', { exact: true })).toBeVisible()
   await expect(
     page
       .getByRole('list', { name: 'Przemienniki live' })
