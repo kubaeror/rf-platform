@@ -1,0 +1,620 @@
+//! Live JSON API tests.
+//!
+//! Run with a local PostGIS database and Redis:
+//! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5433/rf_platform \
+//!     REDIS_URL=redis://127.0.0.1:6379 \
+//!     cargo test -p api-server --test live -- --ignored`
+
+mod common;
+
+use axum::Router;
+use axum::http::{Method, StatusCode};
+use axum::response::Response;
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use api_server::app;
+
+use common::{CookieJar, body_json, login_as_admin, request, send, state};
+
+const IP_UNAUTH: &str = "203.0.113.60";
+const IP_FILTERS: &str = "203.0.113.61";
+const IP_RAW: &str = "203.0.113.62";
+const IP_DETAIL: &str = "203.0.113.63";
+const IP_SUMMARY: &str = "203.0.113.64";
+const IP_AS_OF: &str = "203.0.113.65";
+const IP_SONDE: &str = "203.0.113.66";
+
+const RAW_SECRET: &str = "raw payload must not leak";
+const ROW_HASH: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const SERIAL: &str = "S1234567";
+
+struct Fixtures {
+    repeater_id: Uuid,
+    web_sdr_id: Uuid,
+}
+
+/// Seeds one BrandMeister repeater in Warsaw, one active sonde with four
+/// positions, and one online WebSDR receiver.
+async fn seed_fixtures(pool: &PgPool) -> Fixtures {
+    let repeater_id = sqlx::query_scalar(
+        "INSERT INTO live_repeaters (\
+             source_type, source_id, callsign, name, repeater_kind, location, \
+             location_name, freq_tx_hz, freq_rx_hz, color_code, ctcss_tenths_hz, \
+             mode, status, description, website, last_seen_at, last_changed_at, \
+             raw, row_hash\
+         ) VALUES (\
+             'BRANDMEISTER', 'BM-1', 'SP5ABC', 'Warsaw DMR', 'REPEATER', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, \
+             'Warszawa', 439000000, 431000000, 1, 885, 'DMR', 'ONLINE', \
+             'BrandMeister repeater', 'https://example.test/repeater', \
+             now() - interval '5 minutes', now() - interval '1 hour', \
+             jsonb_build_object('secret', 'raw payload must not leak'), $1\
+         ) RETURNING id",
+    )
+    .bind(ROW_HASH)
+    .fetch_one(pool)
+    .await
+    .expect("live repeater is inserted");
+
+    sqlx::query(
+        "INSERT INTO live_sondes (\
+             serial, sonde_type, manufacturer, frequency_hz, status, last_seen_at, \
+             latest_position, latest_alt_m, latest_vel_v_mps, latest_vel_h_mps, \
+             latest_heading_deg, raw\
+         ) VALUES (\
+             $1, 'RS41', 'Vaisala', 404500000, 'ACTIVE', now() - interval '10 minutes', \
+             ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography, \
+             12000.0, -3.5, 12.0, 90.0, \
+             jsonb_build_object('secret', 'sonde raw payload must not leak')\
+         )",
+    )
+    .bind(SERIAL)
+    .execute(pool)
+    .await
+    .expect("live sonde is inserted");
+
+    for (offset, lat, lon, alt, temp) in [
+        ("30 minutes", 52.1900, 20.9900, 11_500.0, -8.5),
+        ("10 minutes", 52.2000, 21.0000, 12_000.0, -10.5),
+        ("90 minutes", 52.1800, 20.9800, 11_000.0, -6.5),
+        ("3 hours", 52.1700, 20.9700, 10_500.0, -4.5),
+    ] {
+        sqlx::query(
+            "INSERT INTO sonde_positions (\
+                 serial, observed_at, location, alt_m, vel_v_mps, vel_h_mps, \
+                 heading_deg, temperature_c, humidity_pct, pressure_hpa, snr_db, raw\
+             ) VALUES (\
+                 $1, now() - $2::interval, \
+                 ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, \
+                 $5, -3.5, 12.0, 90.0, $6, 30.0, 200.0, 12.5, \
+                 jsonb_build_object('secret', 'position raw payload must not leak')\
+             )",
+        )
+        .bind(SERIAL)
+        .bind(offset)
+        .bind(lon)
+        .bind(lat)
+        .bind(alt)
+        .bind(temp)
+        .execute(pool)
+        .await
+        .expect("sonde position is inserted");
+    }
+
+    let web_sdr_id = sqlx::query_scalar(
+        "INSERT INTO web_sdr_receivers (\
+             name, url, location, location_name, bands, status, users, \
+             last_checked_at, last_online_at, source, is_active\
+         ) VALUES (\
+             'Warsaw WebSDR', 'https://sdr.example.test/', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, \
+             'Warszawa', '80m,40m', 'ONLINE', 5, \
+             now() - interval '1 minute', now() - interval '1 hour', 'MANUAL', true\
+         ) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("web sdr receiver is inserted");
+
+    Fixtures {
+        repeater_id,
+        web_sdr_id,
+    }
+}
+
+async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
+    send(app, request(Method::GET, uri, ip, jar, false, None)).await
+}
+
+fn items(body: &Value) -> &Vec<Value> {
+    body["items"].as_array().expect("items array")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn live_endpoints_require_auth(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state);
+    let jar = CookieJar::default();
+    let missing = Uuid::new_v4();
+
+    for uri in [
+        "/api/v1/live/repeaters".to_string(),
+        format!("/api/v1/live/repeaters/{missing}"),
+        "/api/v1/live/sondes".to_string(),
+        format!("/api/v1/live/sondes/{SERIAL}"),
+        "/api/v1/live/web-sdrs".to_string(),
+        "/api/v1/live/summary".to_string(),
+    ] {
+        let response = get(&app, &uri, &jar, IP_UNAUTH).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{uri} must require authentication"
+        );
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "unauthorized", "{uri}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn list_repeaters_filters_bbox_status_and_source(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_FILTERS,
+        "live-filters-admin",
+        "live filters password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    let response = get(&app, "/api/v1/live/repeaters", &jar, IP_FILTERS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["limit"], 50);
+    assert_eq!(body["offset"], 0);
+
+    let repeater = &items(&body)[0];
+    assert_eq!(repeater["id"], fixtures.repeater_id.to_string());
+    assert_eq!(repeater["source_type"], "BRANDMEISTER");
+    assert_eq!(repeater["source_id"], "BM-1");
+    assert_eq!(repeater["callsign"], "SP5ABC");
+    assert_eq!(repeater["name"], "Warsaw DMR");
+    assert_eq!(repeater["repeater_kind"], "REPEATER");
+    assert_eq!(repeater["location_name"], "Warszawa");
+    assert_eq!(repeater["freq_tx_hz"], 439_000_000);
+    assert_eq!(repeater["freq_rx_hz"], 431_000_000);
+    assert_eq!(repeater["color_code"], 1);
+    assert_eq!(repeater["ctcss_tenths_hz"], 885);
+    assert_eq!(repeater["mode"], "DMR");
+    assert_eq!(repeater["status"], "ONLINE");
+    let lat = repeater["location"]["lat"].as_f64().expect("latitude");
+    let lon = repeater["location"]["lon"].as_f64().expect("longitude");
+    assert!((lat - 52.2297).abs() < 1e-6, "lat={lat}");
+    assert!((lon - 21.0122).abs() < 1e-6, "lon={lon}");
+    assert!(repeater["last_seen_at"].is_string());
+    assert!(repeater["updated_at"].is_string());
+
+    for (query, expected) in [
+        ("q=warsaw", vec!["Warsaw DMR"]),
+        ("q=sp5abc", vec!["Warsaw DMR"]),
+        ("q=Warszawa", vec!["Warsaw DMR"]),
+        ("q=nomatch", vec![]),
+        ("q=%25", vec![]),
+        ("status=ONLINE", vec!["Warsaw DMR"]),
+        ("status=OFFLINE", vec![]),
+        ("source_type=BRANDMEISTER", vec!["Warsaw DMR"]),
+        ("source_type=FM_POLAND", vec![]),
+        ("bbox=20.9,52.1,21.2,52.4", vec!["Warsaw DMR"]),
+        ("bbox=0,0,1,1", vec![]),
+    ] {
+        let response = get(
+            &app,
+            &format!("/api/v1/live/repeaters?{query}"),
+            &jar,
+            IP_FILTERS,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let body = body_json(response).await;
+        let names: Vec<&str> = items(&body)
+            .iter()
+            .map(|item| item["name"].as_str().expect("repeater name"))
+            .collect();
+        assert_eq!(names, expected, "{query}");
+        assert_eq!(body["total"], expected.len(), "{query}");
+    }
+
+    let response = get(
+        &app,
+        "/api/v1/live/repeaters?limit=1&offset=1",
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["limit"], 1);
+    assert_eq!(body["offset"], 1);
+    assert!(items(&body).is_empty());
+
+    let response = get(&app, "/api/v1/live/repeaters?limit=500", &jar, IP_FILTERS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["limit"], 200);
+
+    for query in [
+        "bbox=1,2,3",
+        "bbox=20,52,19,53",
+        "bbox=0,100,1,101",
+        "bbox=-181,0,0,1",
+        "bbox=a,b,c,d",
+    ] {
+        let response = get(
+            &app,
+            &format!("/api/v1/live/repeaters?{query}"),
+            &jar,
+            IP_FILTERS,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "bad_request", "{query}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn live_responses_omit_raw_payloads(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_RAW,
+        "live-raw-admin",
+        "live raw password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    for uri in [
+        "/api/v1/live/repeaters".to_string(),
+        format!("/api/v1/live/repeaters/{}", fixtures.repeater_id),
+        "/api/v1/live/sondes".to_string(),
+        format!("/api/v1/live/sondes/{SERIAL}"),
+        "/api/v1/live/web-sdrs".to_string(),
+    ] {
+        let response = get(&app, &uri, &jar, IP_RAW).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let body = body_json(response).await;
+        let raw = body.to_string();
+        assert!(
+            !raw.contains(RAW_SECRET),
+            "{uri} must not expose raw payloads: {raw}"
+        );
+        assert!(
+            !raw.contains("sonde raw payload must not leak"),
+            "{uri} must not expose sonde raw payloads: {raw}"
+        );
+        assert!(
+            !raw.contains("position raw payload must not leak"),
+            "{uri} must not expose position raw payloads: {raw}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn repeater_detail_omits_raw(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DETAIL,
+        "live-detail-admin",
+        "live detail password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    let response = get(
+        &app,
+        &format!("/api/v1/live/repeaters/{}", fixtures.repeater_id),
+        &jar,
+        IP_DETAIL,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["id"], fixtures.repeater_id.to_string());
+    assert_eq!(body["callsign"], "SP5ABC");
+    assert_eq!(body["description"], "BrandMeister repeater");
+    assert_eq!(body["website"], "https://example.test/repeater");
+    assert!(body["first_seen_at"].is_string());
+    assert!(body["last_changed_at"].is_string());
+    assert!(body.get("raw").is_none(), "detail must not include raw");
+    assert!(
+        !body.to_string().contains(RAW_SECRET),
+        "detail must not expose the raw payload"
+    );
+
+    let response = get(
+        &app,
+        &format!("/api/v1/live/repeaters/{}", Uuid::new_v4()),
+        &jar,
+        IP_DETAIL,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn live_summary_returns_counts(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SUMMARY,
+        "live-summary-admin",
+        "live summary password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    let response = get(&app, "/api/v1/live/summary", &jar, IP_SUMMARY).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["repeaters"], 1);
+    assert_eq!(body["sondes"], 1);
+    assert_eq!(body["web_sdrs"], 1);
+    assert!(body["last_repeater_update"].is_string());
+    assert!(body["last_sonde_update"].is_string());
+    assert!(body["last_web_sdr_check"].is_string());
+
+    let response = get(&app, "/api/v1/live/web-sdrs", &jar, IP_SUMMARY).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 1);
+    let receiver = &items(&body)[0];
+    assert_eq!(receiver["id"], fixtures.web_sdr_id.to_string());
+    assert_eq!(receiver["name"], "Warsaw WebSDR");
+    assert_eq!(receiver["url"], "https://sdr.example.test/");
+    assert_eq!(receiver["location_name"], "Warszawa");
+    assert_eq!(receiver["bands"], "80m,40m");
+    assert_eq!(receiver["status"], "ONLINE");
+    assert_eq!(receiver["users"], 5);
+    assert!(receiver["last_checked_at"].is_string());
+    assert!(receiver["last_online_at"].is_string());
+    let lat = receiver["location"]["lat"].as_f64().expect("latitude");
+    let lon = receiver["location"]["lon"].as_f64().expect("longitude");
+    assert!((lat - 52.2297).abs() < 1e-6, "lat={lat}");
+    assert!((lon - 21.0122).abs() < 1e-6, "lon={lon}");
+
+    for (query, expected) in [
+        ("status=ONLINE", 1),
+        ("status=OFFLINE", 0),
+        ("bbox=20.9,52.1,21.2,52.4", 1),
+        ("bbox=0,0,1,1", 0),
+    ] {
+        let response = get(
+            &app,
+            &format!("/api/v1/live/web-sdrs?{query}"),
+            &jar,
+            IP_SUMMARY,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        assert_eq!(body_json(response).await["total"], expected, "{query}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn live_endpoints_reject_as_of(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_AS_OF,
+        "live-as-of-admin",
+        "live as of password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    for uri in [
+        "/api/v1/live/repeaters?as_of=2026-09-30".to_string(),
+        format!(
+            "/api/v1/live/repeaters/{}?as_of=2026-09-30",
+            fixtures.repeater_id
+        ),
+        "/api/v1/live/sondes?as_of=2026-09-30".to_string(),
+        format!("/api/v1/live/sondes/{SERIAL}?as_of=2026-09-30"),
+        "/api/v1/live/web-sdrs?as_of=2026-09-30".to_string(),
+        "/api/v1/live/summary?as_of=2026-09-30".to_string(),
+    ] {
+        let response = get(&app, &uri, &jar, IP_AS_OF).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "bad_request", "{uri}: {body}");
+        assert_eq!(
+            body["error"]["message"], "as_of is not supported for live data",
+            "{uri}"
+        );
+    }
+
+    // An explicitly empty as_of is still a live-endpoint rejection.
+    let response = get(&app, "/api/v1/live/summary?as_of=", &jar, IP_AS_OF).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn sonde_detail_returns_positions(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SONDE,
+        "live-sonde-admin",
+        "live sonde password",
+    )
+    .await;
+    seed_fixtures(&state.db).await;
+
+    let response = get(&app, "/api/v1/live/sondes", &jar, IP_SONDE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 1);
+    let sonde = &items(&body)[0];
+    assert_eq!(sonde["serial"], SERIAL);
+    assert_eq!(sonde["sonde_type"], "RS41");
+    assert_eq!(sonde["manufacturer"], "Vaisala");
+    assert_eq!(sonde["frequency_hz"], 404_500_000);
+    assert_eq!(sonde["status"], "ACTIVE");
+    assert_eq!(sonde["latest_alt_m"], 12_000.0);
+    assert_eq!(sonde["latest_vel_v_mps"], -3.5);
+    assert_eq!(sonde["latest_vel_h_mps"], 12.0);
+    assert_eq!(sonde["latest_heading_deg"], 90.0);
+    assert!(sonde["last_seen_at"].is_string());
+    let lat = sonde["latest_position"]["lat"].as_f64().expect("latitude");
+    let lon = sonde["latest_position"]["lon"].as_f64().expect("longitude");
+    assert!((lat - 52.2).abs() < 1e-6, "lat={lat}");
+    assert!((lon - 21.0).abs() < 1e-6, "lon={lon}");
+
+    for (query, expected) in [
+        ("q=rs41", vec![SERIAL]),
+        ("q=vaisala", vec![SERIAL]),
+        ("q=nomatch", vec![]),
+        ("status=ACTIVE", vec![SERIAL]),
+        ("status=LANDED", vec![]),
+        ("bbox=20.9,52.1,21.1,52.3", vec![SERIAL]),
+        ("bbox=0,0,1,1", vec![]),
+    ] {
+        let response = get(
+            &app,
+            &format!("/api/v1/live/sondes?{query}"),
+            &jar,
+            IP_SONDE,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let body = body_json(response).await;
+        let serials: Vec<&str> = items(&body)
+            .iter()
+            .map(|item| item["serial"].as_str().expect("sonde serial"))
+            .collect();
+        assert_eq!(serials, expected, "{query}");
+    }
+
+    let response = get(
+        &app,
+        &format!("/api/v1/live/sondes/{SERIAL}"),
+        &jar,
+        IP_SONDE,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["serial"], SERIAL);
+    let positions = body["positions"].as_array().expect("positions array");
+    assert_eq!(positions.len(), 3, "default window is the last 2 hours");
+    let observed: Vec<&str> = positions
+        .iter()
+        .map(|position| position["observed_at"].as_str().expect("observed_at"))
+        .collect();
+    let mut sorted = observed.clone();
+    sorted.sort_unstable();
+    assert_eq!(observed, sorted, "positions are ordered ascending");
+    assert_eq!(positions[2]["alt_m"], 12_000.0);
+    assert_eq!(positions[2]["vel_v_mps"], -3.5);
+    assert_eq!(positions[2]["vel_h_mps"], 12.0);
+    assert_eq!(positions[2]["heading_deg"], 90.0);
+    assert_eq!(positions[2]["temperature_c"], -10.5);
+    assert_eq!(positions[2]["humidity_pct"], 30.0);
+    assert_eq!(positions[2]["pressure_hpa"], 200.0);
+    assert_eq!(positions[2]["snr_db"], 12.5);
+    let lat = positions[2]["location"]["lat"].as_f64().expect("latitude");
+    let lon = positions[2]["location"]["lon"].as_f64().expect("longitude");
+    assert!((lat - 52.2).abs() < 1e-6, "lat={lat}");
+    assert!((lon - 21.0).abs() < 1e-6, "lon={lon}");
+
+    for (query, expected) in [
+        ("?hours=1", 2),
+        ("?hours=6", 4),
+        ("?hours=0", 2),
+        ("?hours=99", 4),
+    ] {
+        let response = get(
+            &app,
+            &format!("/api/v1/live/sondes/{SERIAL}{query}"),
+            &jar,
+            IP_SONDE,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let body = body_json(response).await;
+        assert_eq!(
+            body["positions"].as_array().expect("positions array").len(),
+            expected,
+            "{query}"
+        );
+    }
+
+    // The track is capped at the newest 720 points.
+    sqlx::query(
+        "INSERT INTO sonde_positions (serial, observed_at, location, alt_m) \
+         SELECT $1, now() - (n || ' seconds')::interval, \
+                ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography, 12000.0 \
+         FROM generate_series(1, 721) AS n",
+    )
+    .bind(SERIAL)
+    .execute(&state.db)
+    .await
+    .expect("dense sonde track is inserted");
+
+    let response = get(
+        &app,
+        &format!("/api/v1/live/sondes/{SERIAL}"),
+        &jar,
+        IP_SONDE,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let positions = body["positions"].as_array().expect("positions array");
+    assert_eq!(positions.len(), 720, "track points are capped at 720");
+    let observed: Vec<&str> = positions
+        .iter()
+        .map(|position| position["observed_at"].as_str().expect("observed_at"))
+        .collect();
+    let mut sorted = observed.clone();
+    sorted.sort_unstable();
+    assert_eq!(observed, sorted, "capped positions are ordered ascending");
+
+    let response = get(&app, "/api/v1/live/sondes/UNKNOWN", &jar, IP_SONDE).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "not_found");
+}

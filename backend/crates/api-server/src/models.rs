@@ -390,3 +390,164 @@ pub struct StationHistoryQuery {
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
+
+/// One live repeater row as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveRepeaterSummary {
+    pub id: Uuid,
+    pub source_type: String,
+    pub source_id: String,
+    pub callsign: Option<String>,
+    pub name: Option<String>,
+    pub repeater_kind: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub freq_tx_hz: Option<i64>,
+    pub freq_rx_hz: Option<i64>,
+    pub color_code: Option<i32>,
+    pub ctcss_tenths_hz: Option<i32>,
+    pub mode: Option<String>,
+    pub status: String,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A live repeater plus its descriptive fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveRepeaterDetail {
+    pub id: Uuid,
+    pub source_type: String,
+    pub source_id: String,
+    pub callsign: Option<String>,
+    pub name: Option<String>,
+    pub repeater_kind: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub freq_tx_hz: Option<i64>,
+    pub freq_rx_hz: Option<i64>,
+    pub color_code: Option<i32>,
+    pub ctcss_tenths_hz: Option<i32>,
+    pub mode: Option<String>,
+    pub status: String,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+    pub description: Option<String>,
+    pub website: Option<String>,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_changed_at: Option<DateTime<Utc>>,
+}
+
+/// One live radiosonde row as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveSondeSummary {
+    pub serial: String,
+    pub sonde_type: Option<String>,
+    pub manufacturer: Option<String>,
+    pub frequency_hz: Option<i64>,
+    pub status: String,
+    pub latest_position: Option<GeoPoint>,
+    pub latest_alt_m: Option<f64>,
+    pub latest_vel_v_mps: Option<f64>,
+    pub latest_vel_h_mps: Option<f64>,
+    pub latest_heading_deg: Option<f64>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+}
+
+/// A live radiosonde plus its recent track.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveSondeDetail {
+    pub serial: String,
+    pub sonde_type: Option<String>,
+    pub manufacturer: Option<String>,
+    pub frequency_hz: Option<i64>,
+    pub status: String,
+    pub latest_position: Option<GeoPoint>,
+    pub latest_alt_m: Option<f64>,
+    pub latest_vel_v_mps: Option<f64>,
+    pub latest_vel_h_mps: Option<f64>,
+    pub latest_heading_deg: Option<f64>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub positions: Vec<SondePosition>,
+}
+
+/// One `sonde_positions` track point.
+#[derive(Debug, Clone, Serialize)]
+pub struct SondePosition {
+    pub observed_at: DateTime<Utc>,
+    pub location: Option<GeoPoint>,
+    pub alt_m: Option<f64>,
+    pub vel_v_mps: Option<f64>,
+    pub vel_h_mps: Option<f64>,
+    pub heading_deg: Option<f64>,
+    pub temperature_c: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub pressure_hpa: Option<f64>,
+    pub snr_db: Option<f64>,
+}
+
+/// One curated WebSDR receiver as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct WebSdrSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub status: String,
+    pub users: Option<i32>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub last_online_at: Option<DateTime<Utc>>,
+}
+
+/// Counts and freshness timestamps for the live feeds.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveSummary {
+    pub repeaters: i64,
+    pub sondes: i64,
+    pub web_sdrs: i64,
+    pub last_repeater_update: Option<DateTime<Utc>>,
+    pub last_sonde_update: Option<DateTime<Utc>>,
+    pub last_web_sdr_check: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveRepeaterQuery {
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub source_type: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveSondeQuery {
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebSdrQuery {
+    pub bbox: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveSondeDetailQuery {
+    pub as_of: Option<String>,
+    pub hours: Option<u32>,
+}
