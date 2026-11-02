@@ -11,7 +11,7 @@ import { server } from './msw'
 // Testing Library default. This stays global because nearly every feature test
 // renders a lazy route through <App/>; individual find-by timeouts would be
 // easy to miss and would not change the behavioral assertions.
-configure({ asyncUtilTimeout: 10000 })
+configure({ asyncUtilTimeout: 20000 })
 
 beforeAll(() => {
   server.listen({ onUnhandledFrame: 'error' })

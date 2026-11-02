@@ -96,11 +96,13 @@ describe('AppShell top-bar actions', () => {
     renderWithProviders(<App />, { route: '/map' })
 
     const trigger = await screen.findByRole('button', { name: 'Warstwy' })
+    const findToggles = () =>
+      screen.findByRole('checkbox', { name: 'Etykiety', hidden: true })
     const toggles = () =>
       screen.getByRole('checkbox', { name: 'Etykiety', hidden: true })
 
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    expect(toggles()).toBeVisible()
+    expect(await findToggles()).toBeVisible()
 
     await user.click(trigger)
 

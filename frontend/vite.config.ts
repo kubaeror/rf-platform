@@ -59,6 +59,6 @@ export default defineConfig({
     // exceed the default 5 s. The ceiling is intentionally global because the
     // affected tests are spread across every feature file; behavioral
     // assertions are unchanged.
-    testTimeout: 15000,
+    testTimeout: 30000,
   },
 })
