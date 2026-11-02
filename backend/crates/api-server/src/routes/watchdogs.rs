@@ -41,6 +41,9 @@ const MAX_RADIUS_METERS: i32 = 500_000;
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
 const TEST_ALERT_WINDOW_SECS: u64 = 60;
+/// Per-user create limit from the design's security section.
+const CREATE_WINDOW_SECS: u64 = 60 * 60;
+const MAX_CREATES_PER_WINDOW: i64 = 10;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -85,6 +88,8 @@ pub async fn create_watchdog(
     Json(payload): Json<WatchdogCreateRequest>,
 ) -> Result<(StatusCode, Json<WatchdogSummary>), ApiError> {
     let values = validate_create(payload)?;
+    enforce_create_rate_limit(&state, user.id).await?;
+
     let row = watchdogs::create_watchdog(&state.db, user.id, &values)
         .await?
         .ok_or_else(|| {
@@ -199,6 +204,34 @@ async fn load_manageable(
     } else {
         Err(ApiError::not_found("watchdog not found"))
     }
+}
+
+async fn enforce_create_rate_limit(state: &AppState, user_id: Uuid) -> Result<(), ApiError> {
+    let mut connection = state.redis.get().await.map_err(rate_limiter_unavailable)?;
+    let key = format!("watchdog:create:{user_id}");
+
+    let count: i64 = deadpool_redis::redis::cmd("INCR")
+        .arg(&key)
+        .query_async(&mut connection)
+        .await
+        .map_err(rate_limiter_unavailable)?;
+
+    if count == 1 {
+        deadpool_redis::redis::cmd("EXPIRE")
+            .arg(&key)
+            .arg(CREATE_WINDOW_SECS)
+            .query_async::<i64>(&mut connection)
+            .await
+            .map_err(rate_limiter_unavailable)?;
+    }
+
+    if count > MAX_CREATES_PER_WINDOW {
+        return Err(ApiError::too_many_requests(
+            "Osiągnięto limit tworzenia watchdogów: maksymalnie 10 na godzinę.",
+        ));
+    }
+
+    Ok(())
 }
 
 async fn enforce_test_rate_limit(state: &AppState, watchdog_id: Uuid) -> Result<(), ApiError> {

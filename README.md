@@ -667,12 +667,13 @@ channel it logs a warning and continues.
 
 ### Ownership and limits
 
-Every authenticated user sees and manages only their own watchdogs; admins can
-list all with `?all=true`, but `target_endpoint` is masked unless the admin owns
-the row. A user can have at most 20 watchdogs, create at most 10 per hour, and
-queue a test alert at most once per minute per watchdog. Webhook URLs and bot
-tokens are never logged. Telegram targets are numeric chat ids or `@channel`
-names; Discord targets must start with
+Owners manage their own watchdogs. Admins may list all watchdogs with
+`?all=true` and may also update, delete, test, and read events for any
+watchdog; `target_endpoint` is returned only to the owner and is masked for
+non-owners, including admins. A user can have at most 20 watchdogs, create at
+most 10 per hour, and queue a test alert at most once per minute per watchdog.
+Webhook URLs and bot tokens are never logged. Telegram targets are numeric chat
+ids or `@channel` names; Discord targets must start with
 `https://discord.com/api/webhooks/` or
 `https://discordapp.com/api/webhooks/`.
 

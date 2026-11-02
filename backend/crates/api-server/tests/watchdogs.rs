@@ -32,6 +32,7 @@ const IP_LIMIT: &str = "203.0.113.100";
 const IP_SCALARS: &str = "203.0.113.101";
 const IP_ADMIN_ALERTS: &str = "203.0.113.102";
 const IP_ADMIN_ALERTS_USER: &str = "203.0.113.103";
+const IP_CREATE_LIMIT: &str = "203.0.113.104";
 
 const DISCORD_WEBHOOK: &str =
     "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456";
@@ -71,6 +72,18 @@ async fn login_as_user(
     );
 
     (jar, id)
+}
+
+/// Remove the per-user create limiter so a test can exercise the separate
+/// 20-watchdog total limit without waiting an hour.
+async fn clear_watchdog_create_rate_limit(state: &AppState, user_id: Uuid) {
+    let mut connection = state.redis.get().await.expect("redis connection");
+    let key = format!("watchdog:create:{user_id}");
+    deadpool_redis::redis::cmd("DEL")
+        .arg(key)
+        .query_async::<i64>(&mut connection)
+        .await
+        .expect("delete watchdog create rate-limit key");
 }
 
 async fn create_watchdog(app: &Router, jar: &CookieJar, ip: &str, body: Value) -> Response {
@@ -997,7 +1010,7 @@ async fn test_alert_is_rate_limited(pool: PgPool) {
 async fn watchdog_limit_is_twenty(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
-    let (jar, _) = login_as_user(
+    let (jar, user_id) = login_as_user(
         &state.db,
         &state,
         &app,
@@ -1016,7 +1029,7 @@ async fn watchdog_limit_is_twenty(pool: PgPool) {
     )
     .await;
 
-    for index in 0..20 {
+    for index in 0..10 {
         create_ok(
             &app,
             &jar,
@@ -1026,6 +1039,20 @@ async fn watchdog_limit_is_twenty(pool: PgPool) {
         .await;
     }
 
+    // The per-user create limiter is 10/hour; clear it to reach the separate
+    // 20-watchdog total limit.
+    clear_watchdog_create_rate_limit(&state, user_id).await;
+    for index in 10..20 {
+        create_ok(
+            &app,
+            &jar,
+            IP_LIMIT,
+            watchdog_body(&format!("watchdog {index}")),
+        )
+        .await;
+    }
+
+    clear_watchdog_create_rate_limit(&state, user_id).await;
     let response = create_watchdog(&app, &jar, IP_LIMIT, watchdog_body("too many")).await;
     let status = response.status();
     let body = body_json(response).await;
@@ -1052,7 +1079,80 @@ async fn watchdog_limit_is_twenty(pool: PgPool) {
     .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
+    clear_watchdog_create_rate_limit(&state, user_id).await;
     create_ok(&app, &jar, IP_LIMIT, watchdog_body("after delete")).await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_create_is_rate_limited(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, user_id) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_CREATE_LIMIT,
+        "watchdog-create-limit",
+        "watchdog create limit password",
+    )
+    .await;
+    clear_watchdog_create_rate_limit(&state, user_id).await;
+
+    for index in 0..10 {
+        create_ok(
+            &app,
+            &jar,
+            IP_CREATE_LIMIT,
+            watchdog_body(&format!("create limit {index}")),
+        )
+        .await;
+    }
+
+    let response = create_watchdog(
+        &app,
+        &jar,
+        IP_CREATE_LIMIT,
+        watchdog_body("create limit eleven"),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"]["code"], "too_many_requests");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("10"),
+        "the rate-limit message should name the limit: {body}"
+    );
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM watchdogs WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("watchdog count");
+    assert_eq!(count, 10, "the rejected create must not insert a watchdog");
+
+    // The limit is per user, not global.
+    let (other_jar, other_id) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_CREATE_LIMIT,
+        "watchdog-create-limit-other",
+        "watchdog create limit other password",
+    )
+    .await;
+    clear_watchdog_create_rate_limit(&state, other_id).await;
+    create_ok(
+        &app,
+        &other_jar,
+        IP_CREATE_LIMIT,
+        watchdog_body("other user create"),
+    )
+    .await;
 }
 
 const ALERT_ENDPOINT: &str =
