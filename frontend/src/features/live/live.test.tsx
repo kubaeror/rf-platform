@@ -2,13 +2,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import type { ReactNode } from 'react'
+import type { ForwardedRef, ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import App from '@/App'
 import { LayerToggles } from '@/features/map/LayerToggles'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import { sondeTrackGeoJson } from '@/features/map/mapLayers'
 import { SidePanel } from '@/features/shell/SidePanel'
+import { parseLiveParam, useDeepLink } from '@/features/time/useDeepLink'
+import { MapPage } from '@/routes/MapPage'
 import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -30,6 +33,29 @@ import {
   useLiveWebSdrs,
   useSondeDetail,
 } from './useLive'
+
+const mapFlyTo = vi.hoisted(() => vi.fn())
+
+vi.mock('@/features/map/MapView', async () => {
+  const React = await import('react')
+
+  return {
+    MapView: React.forwardRef(function MockMapView(
+      _props: Record<string, unknown>,
+      ref: ForwardedRef<{ flyTo: typeof mapFlyTo }>,
+    ) {
+      React.useImperativeHandle(ref, () => ({ flyTo: mapFlyTo }), [])
+
+      return React.createElement('div', { 'data-testid': 'map-view' })
+    }),
+  }
+})
+
+function DeepLinkProbe() {
+  useDeepLink()
+
+  return <div data-testid="deep-link-probe" />
+}
 
 const requests: URL[] = []
 
@@ -181,6 +207,7 @@ beforeEach(() => {
   requests.length = 0
   useUiStore.setState(useUiStore.getInitialState(), true)
   registerMapHandle(null)
+  mapFlyTo.mockClear()
 })
 
 describe('live list hooks', () => {
@@ -314,6 +341,21 @@ describe('LivePanel', () => {
       screen.getByRole('button', { name: 'Przemienniki' }),
     ).toHaveAttribute('aria-pressed', 'true')
     expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
+  })
+
+  it('switches to the section that owns the current selection', async () => {
+    installLiveHandlers()
+    useUiStore.setState({
+      liveSelection: { kind: 'sonde', serial: 'S1234567' },
+    })
+
+    renderWithProviders(<LivePanel />)
+
+    expect(screen.getByRole('button', { name: 'Sondy' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(await screen.findByText('S1234567')).toBeInTheDocument()
   })
 
   it('queries the current map bbox with a 50 item page', async () => {
@@ -552,6 +594,168 @@ describe('sondeTrackGeoJson', () => {
       coordinates: [20.9, 52.1],
     })
     expect(sondeTrackGeoJson(null, null).features).toEqual([])
+  })
+})
+
+describe('parseLiveParam', () => {
+  it('parses each supported live kind', () => {
+    expect(parseLiveParam('repeater:rep-1')).toEqual({
+      kind: 'repeater',
+      id: 'rep-1',
+    })
+    expect(parseLiveParam('sonde:S1234567')).toEqual({
+      kind: 'sonde',
+      serial: 'S1234567',
+    })
+    expect(parseLiveParam('websdr:web-sdr-1')).toEqual({
+      kind: 'websdr',
+      id: 'web-sdr-1',
+    })
+  })
+
+  it('ignores missing, malformed, and unknown values', () => {
+    expect(parseLiveParam(null)).toBeNull()
+    expect(parseLiveParam('')).toBeNull()
+    expect(parseLiveParam('repeater')).toBeNull()
+    expect(parseLiveParam('repeater:')).toBeNull()
+    expect(parseLiveParam('unknown:value')).toBeNull()
+  })
+})
+
+describe('live deep links', () => {
+  beforeEach(() => {
+    installLiveHandlers()
+  })
+
+  it('opens the live panel and selects a repeater from ?live=', async () => {
+    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
+
+    renderWithProviders(<App />, { route: '/map?live=repeater:repeater-1' })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().panel).toBe('live')
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+    expect(
+      await screen.findByRole('button', { name: 'Przemienniki' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => {
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2297, lon: 21.0122 }, 12)
+    })
+  })
+
+  it('selects a sonde from ?live=sonde:', async () => {
+    window.history.replaceState(null, '', '/map?live=sonde:S1234567')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=sonde:S1234567',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().panel).toBe('live')
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'sonde',
+        serial: 'S1234567',
+      })
+      expect(useUiStore.getState().deepLinkLiveFocus).toEqual({
+        kind: 'sonde',
+        serial: 'S1234567',
+      })
+    })
+  })
+
+  it('selects a WebSDR receiver from ?live=websdr:', async () => {
+    window.history.replaceState(null, '', '/map?live=websdr:web-sdr-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=websdr:web-sdr-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().panel).toBe('live')
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'websdr',
+        id: 'web-sdr-1',
+      })
+      expect(useUiStore.getState().deepLinkLiveFocus).toEqual({
+        kind: 'websdr',
+        id: 'web-sdr-1',
+      })
+    })
+  })
+
+  it('flies to a deep-linked sonde once its track loads', async () => {
+    useUiStore.setState({
+      panel: 'live',
+      liveSelection: { kind: 'sonde', serial: 'S1234567' },
+      deepLinkLiveFocus: { kind: 'sonde', serial: 'S1234567' },
+    })
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+
+    await waitFor(() => {
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.1, lon: 20.9 }, 11)
+    })
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+  })
+
+  it('flies to a deep-linked WebSDR receiver once it loads', async () => {
+    useUiStore.setState({
+      panel: 'live',
+      liveSelection: { kind: 'websdr', id: 'web-sdr-1' },
+      deepLinkLiveFocus: { kind: 'websdr', id: 'web-sdr-1' },
+    })
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+
+    await waitFor(() => {
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2, lon: 21.0 }, 11)
+    })
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+  })
+
+  it('ignores an invalid ?live= value and removes the param', async () => {
+    window.history.replaceState(null, '', '/map?live=unknown:value')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=unknown:value',
+    })
+
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).has('live')).toBe(
+        false,
+      )
+    })
+    expect(useUiStore.getState().liveSelection).toBeNull()
+    expect(useUiStore.getState().panel).toBe('stations')
+  })
+
+  it('removes ?live= when the selection clears', async () => {
+    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=repeater:repeater-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+
+    act(() => {
+      useUiStore.getState().setLiveSelection(null)
+    })
+
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).has('live')).toBe(
+        false,
+      )
+    })
   })
 })
 

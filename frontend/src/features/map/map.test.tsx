@@ -994,6 +994,27 @@ describe('MapView', () => {
       zoom: 11,
     })
   })
+
+  it('queues a fly-to until the map instance is ready', async () => {
+    const ref = createRef<MapHandle>()
+
+    render(<MapView {...makeProps()} ref={ref} />)
+
+    // The MapLibre module is loaded asynchronously, so the handle exists
+    // before the map instance does.
+    ref.current?.flyTo({ lat: 52.2297, lon: 21.0122 }, 11)
+
+    expect(mocks.map.flyTo).not.toHaveBeenCalled()
+
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(mocks.map.flyTo).toHaveBeenCalledWith({
+        center: [21.0122, 52.2297],
+        zoom: 11,
+      })
+    })
+  })
 })
 
 describe('syncSourceTiles fallback', () => {

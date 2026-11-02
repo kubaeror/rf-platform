@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { useUiStore } from '@/stores/ui'
+import { useUiStore, type LiveSelection } from '@/stores/ui'
 
 import { LiveRepeaterList } from './LiveRepeaterList'
 import { LiveSondeList } from './LiveSondeList'
@@ -15,6 +15,21 @@ const LIVE_SECTIONS: { key: LiveSection; label: string }[] = [
   { key: 'websdrs', label: 'WebSDR' },
 ]
 
+function sectionForSelection(
+  selection: LiveSelection | null,
+): LiveSection | null {
+  switch (selection?.kind) {
+    case 'repeater':
+      return 'repeaters'
+    case 'sonde':
+      return 'sondes'
+    case 'websdr':
+      return 'websdrs'
+    default:
+      return null
+  }
+}
+
 /**
  * The Live tab: a segmented switcher over the three live sources. Live data is
  * current-state only, so historical mode replaces the whole panel.
@@ -22,7 +37,20 @@ const LIVE_SECTIONS: { key: LiveSection; label: string }[] = [
 export function LivePanel() {
   const asOf = useUiStore((state) => state.asOf)
   const setAsOf = useUiStore((state) => state.setAsOf)
-  const [section, setSection] = useState<LiveSection>('repeaters')
+  const liveSelection = useUiStore((state) => state.liveSelection)
+  const [section, setSection] = useState<LiveSection>(
+    () => sectionForSelection(liveSelection) ?? 'repeaters',
+  )
+
+  // A deep link or map click selects an item outside this component; switch
+  // to the section that owns it. Manual tab switches are unaffected because
+  // this only runs when the selection itself changes.
+  useEffect(() => {
+    const next = sectionForSelection(liveSelection)
+    if (next) {
+      setSection(next)
+    }
+  }, [liveSelection])
 
   if (asOf !== null) {
     return (

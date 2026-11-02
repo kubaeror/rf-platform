@@ -9,6 +9,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { useAsOfUrl } from '@/features/time/useAsOfUrl'
+import { useDeepLink } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
 import { SidePanel } from './SidePanel'
 import { TopBar } from './TopBar'
@@ -52,6 +53,7 @@ export function AppShell() {
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
 
   useAsOfUrl()
+  useDeepLink()
 
   useEffect(() => {
     if (isDesktop) {

@@ -220,6 +220,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const popupRef = useRef<Popup | null>(null)
+  // A deep link can request a fly-to before MapLibre finishes loading.
+  const pendingFlyRef = useRef<{ point: GeoPoint; zoom?: number } | null>(null)
   const layersOpen = useUiStore((state) => state.layersOpen)
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -576,12 +578,35 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     map.getCanvas().style.cursor = tool === 'none' ? '' : 'crosshair'
   }, [tool, ready])
 
+  useEffect(() => {
+    if (!ready) {
+      return
+    }
+
+    const pending = pendingFlyRef.current
+    if (!pending) {
+      return
+    }
+
+    pendingFlyRef.current = null
+    const map = mapRef.current
+    if (!map) {
+      return
+    }
+
+    map.flyTo({
+      center: [pending.point.lon, pending.point.lat],
+      zoom: pending.zoom ?? Math.max(map.getZoom(), 12),
+    })
+  }, [ready])
+
   useImperativeHandle(
     ref,
     () => ({
       flyTo(point: GeoPoint, zoom?: number) {
         const map = mapRef.current
         if (!map) {
+          pendingFlyRef.current = { point, zoom }
           return
         }
 

@@ -6,18 +6,33 @@ import {
   waitFor,
 } from '@testing-library/react'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
+import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import App from '@/App'
 import { TopBar } from '@/features/shell/TopBar'
 import { useUiStore } from '@/stores/ui'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
 
 import { MIN_AS_OF, dateToAsOf, normalizeAsOf } from './date'
 import { TimeTravelControl } from './TimeTravelControl'
 import { useAsOfUrl } from './useAsOfUrl'
+import { useDeepLink } from './useDeepLink'
 
 vi.mock('@/features/shell/UserMenu', () => ({
   UserMenu: () => <span data-testid="user-menu-mock" />,
 }))
+
+vi.mock('@/features/map/MapView', async () => {
+  const React = await import('react')
+
+  return {
+    MapView: React.forwardRef(function MockMapView() {
+      return React.createElement('div', { 'data-testid': 'map-view' })
+    }),
+  }
+})
 
 const TODAY = new Date(2026, 9, 28, 12, 0, 0)
 
@@ -40,6 +55,12 @@ function AsOfProbe() {
       </button>
     </div>
   )
+}
+
+function DeepLinkProbe() {
+  useDeepLink()
+
+  return <div data-testid="deep-link-probe" />
 }
 
 beforeEach(() => {
@@ -326,6 +347,81 @@ describe('useAsOfUrl', () => {
 
     await waitFor(() => {
       expect(window.location.search).toBe('?as_of=2026-10-15')
+    })
+  })
+})
+
+describe('useDeepLink station param', () => {
+  beforeEach(() => {
+    resetStore()
+    window.history.replaceState(null, '', '/')
+    server.use(
+      http.get('/api/v1/stations/:id', () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'station not found' } },
+          { status: 404 },
+        ),
+      ),
+    )
+  })
+
+  it('selects a station from ?station= and opens the stations tab', async () => {
+    useUiStore.setState({ panel: 'los' })
+    window.history.replaceState(null, '', '/map?station=station-1')
+
+    renderWithProviders(<App />, { route: '/map?station=station-1' })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+      expect(useUiStore.getState().panel).toBe('stations')
+    })
+    expect(new URLSearchParams(window.location.search).get('station')).toBe(
+      'station-1',
+    )
+  })
+
+  it('removes ?station= when the selection clears without pushing history', async () => {
+    window.history.replaceState(null, '', '/map?station=station-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?station=station-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    const pushSpy = vi.spyOn(window.history, 'pushState')
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
+
+    act(() => {
+      useUiStore.getState().setSelectedStationId(null)
+    })
+
+    await waitFor(() => {
+      expect(
+        new URLSearchParams(window.location.search).has('station'),
+      ).toBe(false)
+    })
+    expect(pushSpy).not.toHaveBeenCalled()
+    expect(replaceSpy).toHaveBeenCalled()
+  })
+
+  it('applies a station deep link on popstate', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+    expect(useUiStore.getState().selectedStationId).toBeNull()
+
+    act(() => {
+      window.history.replaceState(null, '', '/map?station=station-2')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-2')
     })
   })
 })

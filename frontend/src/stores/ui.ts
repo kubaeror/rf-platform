@@ -44,6 +44,8 @@ export interface UiState {
   panelOpen: boolean
   selectedStationId: string | null
   liveSelection: LiveSelection | null
+  /** A deep-linked live item that still needs a fly-to once its data loads. */
+  deepLinkLiveFocus: LiveSelection | null
   filters: MapFilters
   mapView: MapView
   scanPoint: GeoPoint | null
@@ -62,6 +64,7 @@ export interface UiState {
   setPanelOpen: (open: boolean) => void
   setSelectedStationId: (stationId: string | null) => void
   setLiveSelection: (selection: LiveSelection | null) => void
+  setDeepLinkLiveFocus: (selection: LiveSelection | null) => void
   setFilters: (filters: Partial<MapFilters>) => void
   setMapView: (mapView: MapView) => void
   setScanPoint: (point: GeoPoint | null) => void
@@ -81,6 +84,7 @@ const initialUiState = {
   panelOpen: false,
   selectedStationId: null,
   liveSelection: null,
+  deepLinkLiveFocus: null,
   filters: {
     kinds: [],
     statuses: [],
@@ -110,6 +114,7 @@ const initialUiState = {
   | 'setPanelOpen'
   | 'setSelectedStationId'
   | 'setLiveSelection'
+  | 'setDeepLinkLiveFocus'
   | 'setFilters'
   | 'setMapView'
   | 'setScanPoint'
@@ -133,11 +138,23 @@ export const useUiStore = create<UiState>()((set) => ({
     set((state) => ({
       asOf,
       liveSelection: asOf === null ? state.liveSelection : null,
+      deepLinkLiveFocus: asOf === null ? state.deepLinkLiveFocus : null,
     })),
   setPanel: (panel) => set({ panel }),
   setPanelOpen: (panelOpen) => set({ panelOpen }),
-  setSelectedStationId: (selectedStationId) => set({ selectedStationId }),
-  setLiveSelection: (liveSelection) => set({ liveSelection }),
+  setSelectedStationId: (selectedStationId) =>
+    set((state) => ({
+      selectedStationId,
+      deepLinkLiveFocus:
+        selectedStationId === null ? state.deepLinkLiveFocus : null,
+    })),
+  setLiveSelection: (liveSelection) =>
+    set((state) => ({
+      liveSelection,
+      deepLinkLiveFocus:
+        liveSelection === null ? null : state.deepLinkLiveFocus,
+    })),
+  setDeepLinkLiveFocus: (deepLinkLiveFocus) => set({ deepLinkLiveFocus }),
   setFilters: (filters) =>
     set((state) => ({ filters: { ...state.filters, ...filters } })),
   setMapView: (mapView) => set({ mapView }),
