@@ -44,12 +44,31 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-function sourceLabel(sourceType: string): string {
-  if (sourceType === 'BRANDMEISTER') {
-    return 'BrandMeister'
-  }
+const REPEATER_ATTRIBUTIONS: Record<
+  string,
+  { label: string; href: string }
+> = {
+  BRANDMEISTER: {
+    label: 'BrandMeister',
+    href: 'https://brandmeister.network',
+  },
+  FM_POLAND: {
+    label: 'FM Poland',
+    href: 'https://fm-poland.pl',
+  },
+}
 
-  return sourceType === 'FM_POLAND' ? 'FM Poland' : sourceType
+function repeaterAttribution(
+  sourceType: string,
+): { label: string; href: string } | null {
+  return REPEATER_ATTRIBUTIONS[sourceType] ?? null
+}
+
+function sourceLabel(sourceType: string): string {
+  return (
+    repeaterAttribution(sourceType)?.label ??
+    (sourceType || 'Nieznane źródło')
+  )
 }
 
 function statusVariant(status: string): 'default' | 'secondary' | 'outline' {
@@ -82,20 +101,18 @@ function AttributionLink({
 }
 
 function RepeaterAttribution({ sourceType }: { sourceType: string }) {
-  const brandmeister = sourceType === 'BRANDMEISTER'
+  const attribution = repeaterAttribution(sourceType)
 
   return (
     <p className="text-xs text-muted-foreground">
       Dane:{' '}
-      <AttributionLink
-        href={
-          brandmeister
-            ? 'https://brandmeister.network'
-            : 'https://fm-poland.pl'
-        }
-      >
-        {brandmeister ? 'BrandMeister' : 'FM Poland'}
-      </AttributionLink>
+      {attribution ? (
+        <AttributionLink href={attribution.href}>
+          {attribution.label}
+        </AttributionLink>
+      ) : (
+        <span>{sourceType || 'Nieznane źródło'} (brak linku)</span>
+      )}
     </p>
   )
 }
@@ -251,6 +268,15 @@ function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
       <p className="text-xs text-muted-foreground">
         Odbiornik: {receiver.name}
       </p>
+
+      <p className="text-xs text-muted-foreground">
+        Dane:{' '}
+        {url ? (
+          <AttributionLink href={url}>WebSDR</AttributionLink>
+        ) : (
+          <span>WebSDR (brak linku)</span>
+        )}
+      </p>
     </>
   )
 }
@@ -272,21 +298,82 @@ export function LiveDetailPopover({
   const sondeQuery = useSondeDetail(sondeSerial)
   const webSdrQuery = useLiveWebSdrDetail(webSdrId)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
-  // The popover behaves like a non-modal dialog: focus moves to its close
-  // button and returns to the trigger (a map canvas or a list row) on close.
+  const selectionKey =
+    selection === null
+      ? null
+      : selection.kind === 'repeater'
+        ? `repeater:${selection.id}`
+        : selection.kind === 'sonde'
+          ? `sonde:${selection.serial}`
+          : `websdr:${selection.id}`
+
+  // Restore focus only when the popover unmounts. The most recent selection
+  // update refreshes the trigger ref below, so switching rows does not send
+  // focus back to the first row that opened the popover.
   useEffect(() => {
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null
-    closeButtonRef.current?.focus()
-
     return () => {
-      previousFocusRef.current?.focus()
+      const previous = previousFocusRef.current
+      if (previous?.isConnected) {
+        previous.focus()
+      }
     }
   }, [])
+
+  useEffect(() => {
+    if (!selectionKey) {
+      return
+    }
+
+    const active = document.activeElement
+    if (
+      active instanceof HTMLElement &&
+      !popoverRef.current?.contains(active)
+    ) {
+      previousFocusRef.current = active
+    }
+
+    // A mobile side Sheet is a modal dialog. Do not pull focus out of it while
+    // it is still open; the list closes the Sheet when selecting an item.
+    if (
+      !document.querySelector(
+        '[data-slot="sheet-content"][data-state="open"]',
+      )
+    ) {
+      closeButtonRef.current?.focus()
+    }
+  }, [selectionKey])
+
+  useEffect(() => {
+    if (!selectionKey) {
+      return
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+      }
+
+      // Let an open modal Sheet consume its own Escape first.
+      if (
+        document.querySelector(
+          '[data-slot="sheet-content"][data-state="open"]',
+        )
+      ) {
+        return
+      }
+
+      event.preventDefault()
+      onCloseRef.current()
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [selectionKey])
 
   if (!selection) {
     return null
@@ -335,7 +422,10 @@ export function LiveDetailPopover({
       body = <SondeBody sonde={sondeQuery.data} />
     }
   } else {
-    title = webSdrQuery.data?.name ?? 'WebSDR'
+    const lookup = webSdrQuery.data
+    const receiver = lookup?.receiver ?? null
+
+    title = receiver?.name ?? 'WebSDR'
 
     if (webSdrQuery.isPending) {
       body = (
@@ -343,19 +433,28 @@ export function LiveDetailPopover({
           Ładowanie szczegółów…
         </p>
       )
-    } else if (webSdrQuery.isError || !webSdrQuery.data) {
+    } else if (webSdrQuery.isError) {
       body = (
         <p role="alert" className="text-sm text-destructive">
           Nie udało się pobrać szczegółów.
         </p>
       )
+    } else if (!receiver) {
+      body = (
+        <p role="status" className="text-sm text-muted-foreground">
+          {lookup?.complete === false
+            ? 'Nie znaleziono odbiornika w bieżącej liście.'
+            : 'Nie znaleziono odbiornika na liście.'}
+        </p>
+      )
     } else {
-      body = <WebSdrBody receiver={webSdrQuery.data} />
+      body = <WebSdrBody receiver={receiver} />
     }
   }
 
   return (
     <div
+      ref={popoverRef}
       role="dialog"
       aria-labelledby="live-detail-title"
       aria-describedby="live-detail-description"

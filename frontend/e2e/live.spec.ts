@@ -66,12 +66,22 @@ test('admin can inspect live feeds and toggle a live layer', async ({
     ),
   ).toBe(true)
 
-  await expect(page.getByText('Znaleziono: 1', { exact: true })).toBeVisible()
-  await expect(
-    page
-      .getByRole('list', { name: 'Przemienniki live' })
-      .getByText(LIVE_REPEATER_CALLSIGN),
-  ).toBeVisible()
+  await expect(page.getByText('Znaleziono: 1', { exact: true })).toBeVisible({
+    timeout: 20_000,
+  })
+  const repeaterRow = page
+    .getByRole('list', { name: 'Przemienniki live' })
+    .getByRole('button', { name: /SP5E2E/ })
+  await expect(repeaterRow).toBeVisible({ timeout: 20_000 })
+
+  // Selecting a row opens the map popover and flies to the repeater. The map
+  // centre is used later to prove the layer toggle actually hides the feature.
+  await repeaterRow.click()
+  await expect(page.getByTestId('live-detail-popover')).toBeVisible({
+    timeout: 20_000,
+  })
+  await page.getByRole('button', { name: 'Zamknij szczegóły' }).click()
+  await expect(page.getByTestId('live-detail-popover')).toHaveCount(0)
 
   // Sondes are a separate list, defaulting to the ACTIVE filter.
   const sondesResponse = page.waitForResponse((response) => {
@@ -89,7 +99,7 @@ test('admin can inspect live feeds and toggle a live layer', async ({
     page
       .getByRole('list', { name: 'Sondy live' })
       .getByText(LIVE_SONDE_SERIAL),
-  ).toBeVisible()
+  ).toBeVisible({ timeout: 20_000 })
 
   // WebSDR receivers are the third Live section.
   const webSdrsResponse = page.waitForResponse((response) => {
@@ -107,15 +117,46 @@ test('admin can inspect live feeds and toggle a live layer', async ({
     page
       .getByRole('list', { name: 'Odbiorniki WebSDR' })
       .getByText(LIVE_WEBSDR_NAME),
-  ).toBeVisible()
+  ).toBeVisible({ timeout: 20_000 })
 
-  // The layer toggle is on by default; switching it off proves the live map
-  // layer is wired to the map filters.
+  // The layer toggles are on by default. Hide every layer that can share the
+  // seeded point, then click the map centre: the live repeater must be gone.
   const repeaterLayerToggle = page.getByRole('checkbox', {
     name: 'Przemienniki',
     exact: true,
   })
-  await expect(repeaterLayerToggle).toBeChecked()
-  await repeaterLayerToggle.uncheck()
-  await expect(repeaterLayerToggle).not.toBeChecked()
+  await expect(repeaterLayerToggle).toBeChecked({ timeout: 20_000 })
+
+  for (const name of ['Przemienniki', 'Sondy', 'WebSDR', 'Stacje']) {
+    await page.getByRole('checkbox', { name, exact: true }).uncheck()
+  }
+
+  await page.waitForTimeout(1_000)
+
+  const canvas = page.getByTestId('map-canvas')
+  const box = await canvas.boundingBox()
+  expect(box).not.toBeNull()
+
+  if (box) {
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  }
+
+  await expect(page.getByTestId('live-detail-popover')).toHaveCount(0)
+
+  // Turning the repeater layer back on must make the same map click select the
+  // feature and open its popover again.
+  await repeaterLayerToggle.check()
+  await page.waitForTimeout(1_000)
+
+  if (box) {
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  }
+
+  await expect(page.getByTestId('live-detail-popover')).toBeVisible({
+    timeout: 20_000,
+  })
+  await expect(page.getByTestId('live-detail-popover')).toContainText(
+    LIVE_REPEATER_CALLSIGN,
+    { timeout: 20_000 },
+  )
 })

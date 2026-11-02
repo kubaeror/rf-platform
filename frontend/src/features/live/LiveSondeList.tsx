@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { flyTo } from '@/features/map/mapHandle'
 import {
-  formatCount,
   formatDateTime,
   formatFrequencyHz,
   formatMeters,
@@ -12,7 +11,13 @@ import {
 import { useUiStore } from '@/stores/ui'
 import type { LiveSondeParams, LiveSondeSummary } from '@/types/api'
 
-import { LIVE_PAGE_SIZE, useLivePagedList, useLiveSondes } from './useLive'
+import {
+  LIVE_PAGE_SIZE,
+  useLivePagedList,
+  useLiveSondes,
+  usePagedOffset,
+} from './useLive'
+import { LiveListStatus } from './LiveListStatus'
 
 const SELECT_CLASS =
   'h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 max-lg:min-h-11'
@@ -31,13 +36,25 @@ function statusVariant(status: string): 'default' | 'secondary' | 'outline' {
   return status === 'LANDED' ? 'secondary' : 'outline'
 }
 
+function emptyCopy(status: string): string {
+  if (status === 'ACTIVE') {
+    return 'Brak aktywnych sond.'
+  }
+
+  return status === 'LANDED' ? 'Brak wylądowanych sond.' : 'Brak sond.'
+}
+
 export function LiveSondeList() {
   const bbox = useUiStore((state) => state.mapView.bbox)
   const liveSelection = useUiStore((state) => state.liveSelection)
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
+  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
 
   const [status, setStatus] = useState('ACTIVE')
-  const [offset, setOffset] = useState(0)
+
+  const filterKey = JSON.stringify({ bbox, status })
+
+  const [offset, setOffset] = usePagedOffset(filterKey)
 
   const params = useMemo<LiveSondeParams>(
     () => ({
@@ -49,12 +66,6 @@ export function LiveSondeList() {
     [bbox, offset, status],
   )
 
-  const filterKey = JSON.stringify({ bbox, status })
-
-  useEffect(() => {
-    setOffset(0)
-  }, [filterKey])
-
   const {
     data,
     isPending,
@@ -63,10 +74,16 @@ export function LiveSondeList() {
     isPlaceholderData,
     refetch,
   } = useLiveSondes(params)
-  const { items, total } = useLivePagedList(data, isPlaceholderData, filterKey)
+  const { items, total } = useLivePagedList(
+    data,
+    isPlaceholderData,
+    filterKey,
+    (sonde) => sonde.serial,
+  )
   const hasMore = items.length < total
 
   function selectSonde(sonde: LiveSondeSummary) {
+    setPanelOpen(false)
     setLiveSelection({ kind: 'sonde', serial: sonde.serial })
     if (sonde.latest_position) {
       flyTo(sonde.latest_position, 11)
@@ -78,7 +95,10 @@ export function LiveSondeList() {
       <select
         aria-label="Status sondy"
         value={status}
-        onChange={(event) => setStatus(event.target.value)}
+        onChange={(event) => {
+          setOffset(0)
+          setStatus(event.target.value)
+        }}
         className={SELECT_CLASS}
       >
         {STATUS_OPTIONS.map((option) => (
@@ -88,12 +108,12 @@ export function LiveSondeList() {
         ))}
       </select>
 
-      <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>
-          {isFetching ? 'Ładowanie…' : `Znaleziono: ${formatCount(total)}`}
-        </span>
-        {bbox ? <span>Widoczny obszar mapy</span> : null}
-      </div>
+      <LiveListStatus
+        total={total}
+        isPending={isPending}
+        isFetching={isFetching}
+        hasBbox={Boolean(bbox)}
+      />
 
       {isError ? (
         <div
@@ -122,7 +142,7 @@ export function LiveSondeList() {
       !isPlaceholderData &&
       items.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
-          Brak aktywnych sond.
+          {emptyCopy(status)}
         </p>
       ) : null}
 

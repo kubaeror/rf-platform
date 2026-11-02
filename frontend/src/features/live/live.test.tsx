@@ -1,8 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, renderHook, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import type { ForwardedRef, ReactNode } from 'react'
+import { useState, type ForwardedRef, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
@@ -12,7 +18,7 @@ import { sondeTrackGeoJson } from '@/features/map/mapLayers'
 import { SidePanel } from '@/features/shell/SidePanel'
 import { parseLiveParam, useDeepLink } from '@/features/time/useDeepLink'
 import { MapPage } from '@/routes/MapPage'
-import { useUiStore } from '@/stores/ui'
+import { useUiStore, type LiveSelection } from '@/stores/ui'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
@@ -24,9 +30,15 @@ import type {
 } from '@/types/api'
 
 import { LiveDetailPopover } from './LiveDetailPopover'
+import { LiveListStatus } from './LiveListStatus'
 import { LivePanel } from './LivePanel'
 import {
+  LIVE_REPEATER_REFRESH_MS,
+  LIVE_SONDE_REFRESH_MS,
   LIVE_TILE_REFRESH_MS,
+  LIVE_WEB_SDR_REFRESH_MS,
+  WEB_SDR_DETAIL_LIMIT,
+  useLivePagedList,
   useLiveRepeaters,
   useLiveSondes,
   useLiveTileVersion,
@@ -55,6 +67,33 @@ function DeepLinkProbe() {
   useDeepLink()
 
   return <div data-testid="deep-link-probe" />
+}
+
+function LivePopoverHarness() {
+  const [selection, setSelection] = useState<LiveSelection | null>(null)
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setSelection({ kind: 'repeater', id: 'repeater-1' })}
+      >
+        Pierwszy
+      </button>
+      <button
+        type="button"
+        onClick={() => setSelection({ kind: 'repeater', id: 'repeater-2' })}
+      >
+        Drugi
+      </button>
+      {selection ? (
+        <LiveDetailPopover
+          selection={selection}
+          onClose={() => setSelection(null)}
+        />
+      ) : null}
+    </div>
+  )
 }
 
 const requests: URL[] = []
@@ -309,11 +348,11 @@ describe('useSondeDetail', () => {
 })
 
 describe('useLiveTileVersion', () => {
-  it('increments every refresh interval', () => {
+  it('increments every refresh interval and stops after unmount', () => {
     vi.useFakeTimers()
 
     try {
-      const { result } = renderHook(() => useLiveTileVersion())
+      const { result, unmount } = renderHook(() => useLiveTileVersion())
 
       expect(LIVE_TILE_REFRESH_MS).toBe(30_000)
 
@@ -323,9 +362,128 @@ describe('useLiveTileVersion', () => {
       })
 
       expect(result.current).toBe(initial + 1)
+
+      unmount()
+      act(() => {
+        vi.advanceTimersByTime(LIVE_TILE_REFRESH_MS)
+      })
+
+      expect(result.current).toBe(initial + 1)
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+async function expectRefetchInterval(
+  useHook: () => unknown,
+  delay: number,
+): Promise<void> {
+  const setIntervalSpy = vi.spyOn(window, 'setInterval')
+  const clearIntervalSpy = vi.spyOn(window, 'clearInterval')
+
+  try {
+    const { unmount } = renderHook(useHook, { wrapper: createWrapper() })
+
+    await waitFor(() => {
+      expect(
+        setIntervalSpy.mock.calls.some(([, interval]) => interval === delay),
+      ).toBe(true)
+    })
+
+    const index = setIntervalSpy.mock.calls.findIndex(
+      ([, interval]) => interval === delay,
+    )
+    const intervalId = setIntervalSpy.mock.results[index]?.value
+
+    unmount()
+
+    await waitFor(() => {
+      expect(clearIntervalSpy).toHaveBeenCalledWith(intervalId)
+    })
+  } finally {
+    vi.restoreAllMocks()
+  }
+}
+
+describe('live list refetch intervals', () => {
+  it('polls repeaters every minute and clears the timer on unmount', async () => {
+    installLiveHandlers()
+
+    expect(LIVE_REPEATER_REFRESH_MS).toBe(60_000)
+    await expectRefetchInterval(
+      () => useLiveRepeaters({}),
+      LIVE_REPEATER_REFRESH_MS,
+    )
+  })
+
+  it('polls sondes every 15 seconds and clears the timer on unmount', async () => {
+    installLiveHandlers()
+
+    expect(LIVE_SONDE_REFRESH_MS).toBe(15_000)
+    await expectRefetchInterval(
+      () => useLiveSondes({ status: 'ACTIVE' }),
+      LIVE_SONDE_REFRESH_MS,
+    )
+  })
+
+  it('polls WebSDR receivers every minute and clears the timer on unmount', async () => {
+    installLiveHandlers()
+
+    expect(LIVE_WEB_SDR_REFRESH_MS).toBe(60_000)
+    await expectRefetchInterval(
+      () => useLiveWebSdrs({}),
+      LIVE_WEB_SDR_REFRESH_MS,
+    )
+  })
+})
+
+describe('useLivePagedList', () => {
+  it('deduplicates rows that shift between accumulated pages', async () => {
+    type Row = { id: string }
+    const page = (items: Row[], offset: number) => ({
+      items,
+      total: 3,
+      limit: 2,
+      offset,
+    })
+
+    const { result, rerender } = renderHook(
+      ({ data }: { data: ReturnType<typeof page> }) =>
+        useLivePagedList(data, false, 'live', (row) => row.id),
+      { initialProps: { data: page([{ id: 'a' }, { id: 'b' }], 0) } },
+    )
+
+    expect(result.current.items.map((row) => row.id)).toEqual(['a', 'b'])
+
+    rerender({ data: page([{ id: 'b' }, { id: 'c' }], 2) })
+
+    await waitFor(() => {
+      expect(result.current.items.map((row) => row.id)).toEqual([
+        'a',
+        'b',
+        'c',
+      ])
+    })
+  })
+})
+
+describe('LiveListStatus', () => {
+  it('keeps the count during a background refresh', () => {
+    renderWithProviders(
+      <LiveListStatus
+        total={12}
+        isPending={false}
+        isFetching
+        hasBbox={false}
+      />,
+    )
+
+    expect(screen.getByText('Znaleziono: 12')).toBeInTheDocument()
+    expect(screen.queryByText('Ładowanie…')).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('status', { name: 'Odświeżanie listy' }),
+    ).toBeInTheDocument()
   })
 })
 
@@ -375,6 +533,115 @@ describe('LivePanel', () => {
     expect(request?.searchParams.get('limit')).toBe('50')
   })
 
+  it('resets the page offset before a bbox change issues a request', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters', ({ request }) => {
+        const url = new URL(request.url)
+        const offset = Number(url.searchParams.get('offset') ?? '0')
+
+        return HttpResponse.json({
+          items: [
+            offset === 0
+              ? repeater
+              : {
+                  ...repeater,
+                  id: 'repeater-2',
+                  source_id: '260102',
+                  callsign: 'SP2DEF',
+                  name: 'Kraków',
+                },
+          ],
+          total: 100,
+          limit: 50,
+          offset,
+        })
+      }),
+    )
+    useUiStore.setState({
+      mapView: {
+        ...useUiStore.getState().mapView,
+        bbox: '14,49,24,55',
+      },
+    })
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+
+    await screen.findByText('SP1ABC')
+    await user.click(screen.getByRole('button', { name: 'Wczytaj więcej' }))
+
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (url) =>
+            url.pathname === '/api/v1/live/repeaters' &&
+            url.searchParams.get('bbox') === '14,49,24,55' &&
+            url.searchParams.get('offset') === '50',
+        ),
+      ).toBe(true)
+    })
+
+    act(() => {
+      useUiStore.getState().setMapView({
+        ...useUiStore.getState().mapView,
+        bbox: '15,50,23,54',
+      })
+    })
+
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (url) =>
+            url.pathname === '/api/v1/live/repeaters' &&
+            url.searchParams.get('bbox') === '15,50,23,54' &&
+            url.searchParams.get('offset') === '0',
+        ),
+      ).toBe(true)
+    })
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname === '/api/v1/live/repeaters' &&
+          url.searchParams.get('bbox') === '15,50,23,54' &&
+          url.searchParams.get('offset') === '50',
+      ),
+    ).toBe(false)
+
+    const firstBboxSecondPage = requests.filter(
+      (url) =>
+        url.pathname === '/api/v1/live/repeaters' &&
+        url.searchParams.get('bbox') === '14,49,24,55' &&
+        url.searchParams.get('offset') === '50',
+    ).length
+
+    act(() => {
+      useUiStore.getState().setMapView({
+        ...useUiStore.getState().mapView,
+        bbox: '14,49,24,55',
+      })
+    })
+
+    await waitFor(() => {
+      expect(
+        requests.filter(
+          (url) =>
+            url.pathname === '/api/v1/live/repeaters' &&
+            url.searchParams.get('bbox') === '14,49,24,55' &&
+            url.searchParams.get('offset') === '0',
+        ).length,
+      ).toBeGreaterThanOrEqual(2)
+    })
+    // Returning to an earlier bbox must not resurrect its old page offset.
+    expect(
+      requests.filter(
+        (url) =>
+          url.pathname === '/api/v1/live/repeaters' &&
+          url.searchParams.get('bbox') === '14,49,24,55' &&
+          url.searchParams.get('offset') === '50',
+      ),
+    ).toHaveLength(firstBboxSecondPage)
+  })
+
   it('selects a repeater, flies to it, and opens its detail', async () => {
     installLiveHandlers()
     const user = userEvent.setup()
@@ -390,6 +657,42 @@ describe('LivePanel', () => {
       id: 'repeater-1',
     })
     expect(flyTo).toHaveBeenCalledWith({ lat: 52.2297, lon: 21.0122 }, 12)
+  })
+
+  it('opens the map popover after selecting a live list item', async () => {
+    installLiveHandlers()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LivePanel />
+      </>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
+
+    const popover = await screen.findByTestId('live-detail-popover')
+    expect(within(popover).getByText('SP1ABC')).toBeInTheDocument()
+    expect(
+      within(popover).getByText('Przemiennik testowy'),
+    ).toBeInTheDocument()
+  })
+
+  it('closes the mobile sheet after selecting a live item', async () => {
+    installLiveHandlers()
+    useUiStore.setState({ panelOpen: true })
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+
+    await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
+
+    expect(useUiStore.getState().panelOpen).toBe(false)
+    expect(useUiStore.getState().liveSelection).toEqual({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
   })
 
   it('lists sondes and WebSDR receivers in their sections', async () => {
@@ -430,6 +733,20 @@ describe('LivePanel', () => {
 
     await user.click(screen.getByRole('button', { name: 'Sondy' }))
     expect(await screen.findByText('Brak aktywnych sond.')).toBeInTheDocument()
+
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Status sondy' }),
+      'LANDED',
+    )
+    expect(
+      await screen.findByText('Brak wylądowanych sond.'),
+    ).toBeInTheDocument()
+
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Status sondy' }),
+      '',
+    )
+    expect(await screen.findByText('Brak sond.')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'WebSDR' }))
     expect(
@@ -485,6 +802,29 @@ describe('LiveDetailPopover', () => {
     ).toHaveAttribute('href', 'https://repeater.example.com')
   })
 
+  it('attributes FM Poland repeaters to FM Poland', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters/:id', () =>
+        HttpResponse.json({ ...repeaterDetail, source_type: 'FM_POLAND' }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByRole('link', { name: 'FM Poland' })).toHaveAttribute(
+      'href',
+      'https://fm-poland.pl',
+    )
+    expect(
+      screen.queryByRole('link', { name: 'BrandMeister' }),
+    ).not.toBeInTheDocument()
+  })
+
   it('shows the sonde track and SondeHub attribution', async () => {
     installLiveHandlers()
 
@@ -518,6 +858,10 @@ describe('LiveDetailPopover', () => {
     expect(
       screen.getByRole('link', { name: 'Otwórz odbiornik' }),
     ).toHaveAttribute('href', 'https://websdr.example.com')
+    expect(screen.getByRole('link', { name: 'WebSDR' })).toHaveAttribute(
+      'href',
+      'https://websdr.example.com',
+    )
     expect(screen.getByText('Odbiornik: WebSDR Warszawa')).toBeInTheDocument()
   })
 
@@ -561,6 +905,149 @@ describe('LiveDetailPopover', () => {
     await user.click(screen.getByRole('button', { name: 'Zamknij szczegóły' }))
 
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on Escape', async () => {
+    installLiveHandlers()
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={onClose}
+      />,
+    )
+
+    await screen.findByText('Przemiennik testowy')
+    await user.keyboard('{Escape}')
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores focus to the most recent trigger', async () => {
+    installLiveHandlers()
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePopoverHarness />)
+
+    await user.click(screen.getByRole('button', { name: 'Pierwszy' }))
+    await screen.findByText('Przemiennik testowy')
+
+    await user.click(screen.getByRole('button', { name: 'Drugi' }))
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Zamknij szczegóły' }),
+      ).toHaveFocus()
+    })
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Drugi' })).toHaveFocus()
+    })
+  })
+
+  it('renders an unknown repeater source without a fallback link', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters/:id', () =>
+        HttpResponse.json({ ...repeaterDetail, source_type: 'LOCAL_LIST' }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText('LOCAL_LIST (brak linku)'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'FM Poland' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('distinguishes a WebSDR outside a complete page from a failed request', async () => {
+    server.use(
+      http.get('/api/v1/live/web-sdrs', () =>
+        HttpResponse.json({
+          items: [webSdr],
+          total: 1,
+          limit: WEB_SDR_DETAIL_LIMIT,
+          offset: 0,
+        }),
+      ),
+    )
+
+    const { unmount } = renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'websdr', id: 'missing-web-sdr' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText('Nie znaleziono odbiornika na liście.'),
+    ).toBeInTheDocument()
+
+    const request = requests.find(
+      (url) => url.pathname === '/api/v1/live/web-sdrs',
+    )
+    expect(request?.searchParams.get('limit')).toBe(
+      String(WEB_SDR_DETAIL_LIMIT),
+    )
+
+    unmount()
+
+    server.use(
+      http.get('/api/v1/live/web-sdrs', () =>
+        HttpResponse.json({
+          items: [],
+          total: 500,
+          limit: WEB_SDR_DETAIL_LIMIT,
+          offset: 0,
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'websdr', id: 'later-page-web-sdr' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText(
+        'Nie znaleziono odbiornika w bieżącej liście.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('reports a WebSDR lookup failure instead of not found', async () => {
+    server.use(
+      http.get(
+        '/api/v1/live/web-sdrs',
+        () => new HttpResponse(null, { status: 500 }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'websdr', id: 'web-sdr-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText('Nie udało się pobrać szczegółów.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('Nie znaleziono odbiornika na liście.'),
+    ).not.toBeInTheDocument()
   })
 })
 

@@ -418,7 +418,6 @@ function liveRepeaterLabelLayer(): AddLayerObject {
         'coalesce',
         ['get', 'callsign'],
         ['get', 'name'],
-        ['get', 'source_id'],
         '',
       ],
       'text-size': 11,
@@ -496,7 +495,7 @@ function webSdrLabelLayer(): AddLayerObject {
     'source-layer': 'web_sdrs',
     minzoom: 9,
     layout: {
-      'text-field': ['coalesce', ['get', 'name'], ['get', 'location_name'], ''],
+      'text-field': ['coalesce', ['get', 'name'], ''],
       'text-size': 11,
       'text-offset': [0, 1.2],
       'text-anchor': 'top',

@@ -220,6 +220,10 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const popupRef = useRef<Popup | null>(null)
+  // The style-load handler adds the live sources with the current polling
+  // version. Track it so the first ready effect does not re-apply the same
+  // template and make MapLibre request every live tile twice.
+  const appliedLiveTileVersionRef = useRef<number | null>(null)
   // A deep link can request a fly-to before MapLibre finishes loading.
   const pendingFlyRef = useRef<{ point: GeoPoint; zoom?: number } | null>(null)
   const layersOpen = useUiStore((state) => state.layersOpen)
@@ -336,6 +340,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               asOfRef.current,
               liveTileVersionRef.current,
             )
+            appliedLiveTileVersionRef.current = liveTileVersionRef.current
             addLayers(instance)
             applyFilters(instance, filtersRef.current)
             applyVisibility(instance, filtersRef.current, asOfRef.current)
@@ -490,10 +495,20 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
-    syncLiveSourceTiles(map, liveTileVersion)
-    // The fallback rebuild appends visible layers; restore the toggles and
-    // historical-mode hiding after every live refresh.
-    applyVisibility(map, filtersRef.current, asOf)
+    // The sources were created with this version during style load; syncing
+    // again would request the same tiles a second time.
+    if (appliedLiveTileVersionRef.current === liveTileVersion) {
+      return
+    }
+
+    appliedLiveTileVersionRef.current = liveTileVersion
+    const rebuilt = syncLiveSourceTiles(map, liveTileVersion)
+
+    // The fallback rebuild appends visible layers; restore the toggles after
+    // it. A plain `setTiles` leaves the existing visibility untouched.
+    if (rebuilt) {
+      applyVisibility(map, filtersRef.current, asOf)
+    }
   }, [asOf, liveTileVersion, ready])
 
   useEffect(() => {

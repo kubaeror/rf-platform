@@ -449,6 +449,26 @@ describe('MapView', () => {
     expect(mocks.map.addControl).toHaveBeenCalledTimes(3)
   })
 
+  it('uses only fields present in the live MVT properties for labels', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const calls = mocks.map.addLayer.mock.calls as unknown as [
+      layer: {
+        id?: string
+        layout?: Record<string, unknown>
+      },
+    ][]
+    const layers = calls.map(([layer]) => layer)
+    const textField = (id: string) =>
+      JSON.stringify(
+        layers.find((layer) => layer.id === id)?.layout?.['text-field'],
+      )
+
+    expect(textField(LAYER_IDS.liveRepeaterLabels)).not.toContain('source_id')
+    expect(textField(LAYER_IDS.webSdrLabels)).not.toContain('location_name')
+  })
+
   it('selects a station when a station feature is clicked', async () => {
     const onSelectStation = vi.fn()
     mocks.map.queryRenderedFeatures.mockReturnValue([
@@ -799,6 +819,17 @@ describe('MapView', () => {
     ])
   })
 
+  it('does not reapply the live tile version used during style load', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(
+      mocks.sources[SOURCE_IDS.liveRepeaters]?.setTiles,
+    ).not.toHaveBeenCalled()
+    expect(mocks.sources[SOURCE_IDS.liveSondes]?.setTiles).not.toHaveBeenCalled()
+    expect(mocks.sources[SOURCE_IDS.webSdrs]?.setTiles).not.toHaveBeenCalled()
+  })
+
   it('does not refresh live tile templates in historical mode', async () => {
     const props = makeProps({ asOf: '2026-09-30' })
     const { rerender } = render(<MapView {...props} />)
@@ -1086,11 +1117,12 @@ describe('syncLiveSourceTiles', () => {
       getSource: vi.fn((id: string) => sources[id]),
     }
 
-    syncLiveSourceTiles(
+    const rebuilt = syncLiveSourceTiles(
       map as unknown as Parameters<typeof syncLiveSourceTiles>[0],
       42,
     )
 
+    expect(rebuilt).toBe(false)
     expect(sources[SOURCE_IDS.liveRepeaters]?.setTiles).toHaveBeenCalledWith([
       buildLiveTileUrl('live_repeaters', 42),
     ])
@@ -1101,6 +1133,82 @@ describe('syncLiveSourceTiles', () => {
       buildLiveTileUrl('web_sdrs', 42),
     ])
     expect(sources[SOURCE_IDS.stations]?.setTiles).not.toHaveBeenCalled()
+  })
+
+  it('rebuilds a missing live source and its layers', () => {
+    const liveSondes = { setTiles: vi.fn() }
+    const webSdrs = { setTiles: vi.fn() }
+    const sources: Record<string, unknown> = {
+      [SOURCE_IDS.liveSondes]: liveSondes,
+      [SOURCE_IDS.webSdrs]: webSdrs,
+    }
+    const map = {
+      getSource: vi.fn((id: string) => sources[id]),
+      getLayer: vi.fn(() => ({ id: 'layer' })),
+      removeLayer: vi.fn(),
+      removeSource: vi.fn(),
+      addSource: vi.fn(),
+      addLayer: vi.fn(),
+      moveLayer: vi.fn(),
+    }
+
+    const rebuilt = syncLiveSourceTiles(
+      map as unknown as Parameters<typeof syncLiveSourceTiles>[0],
+      42,
+    )
+
+    expect(rebuilt).toBe(true)
+    expect(map.removeLayer).toHaveBeenCalledTimes(2)
+    expect(map.addSource).toHaveBeenCalledTimes(1)
+    expect(map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.liveRepeaters,
+      expect.objectContaining({
+        tiles: [buildLiveTileUrl('live_repeaters', 42)],
+      }),
+    )
+    expect(map.addLayer).toHaveBeenCalledTimes(2)
+    expect(map.moveLayer.mock.calls.map(([id]) => id)).toEqual([
+      ...LAYER_ORDER,
+    ])
+    expect(liveSondes.setTiles).toHaveBeenCalledWith([
+      buildLiveTileUrl('live_sondes', 42),
+    ])
+    expect(webSdrs.setTiles).toHaveBeenCalledWith([
+      buildLiveTileUrl('web_sdrs', 42),
+    ])
+  })
+
+  it('rebuilds a live source that lacks setTiles', () => {
+    const sources: Record<string, unknown> = {
+      [SOURCE_IDS.liveRepeaters]: {},
+      [SOURCE_IDS.liveSondes]: { setTiles: vi.fn() },
+      [SOURCE_IDS.webSdrs]: { setTiles: vi.fn() },
+    }
+    const map = {
+      getSource: vi.fn((id: string) => sources[id]),
+      getLayer: vi.fn(() => ({ id: 'layer' })),
+      removeLayer: vi.fn(),
+      removeSource: vi.fn(),
+      addSource: vi.fn(),
+      addLayer: vi.fn(),
+      moveLayer: vi.fn(),
+    }
+
+    const rebuilt = syncLiveSourceTiles(
+      map as unknown as Parameters<typeof syncLiveSourceTiles>[0],
+      7,
+    )
+
+    expect(rebuilt).toBe(true)
+    expect(map.removeLayer).toHaveBeenCalledTimes(2)
+    expect(map.removeSource).toHaveBeenCalledWith(SOURCE_IDS.liveRepeaters)
+    expect(map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.liveRepeaters,
+      expect.objectContaining({
+        tiles: [buildLiveTileUrl('live_repeaters', 7)],
+      }),
+    )
+    expect(map.addLayer).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -1137,6 +1245,40 @@ describe('applyVisibility live layers', () => {
         layerId,
         'visibility',
         'visible',
+      )
+    }
+  })
+
+  it.each([
+    [
+      'showLiveRepeaters',
+      [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels],
+    ],
+    [
+      'showSondes',
+      [
+        LAYER_IDS.liveSondeCircles,
+        LAYER_IDS.liveSondeLabels,
+        LAYER_IDS.sondeTrackLine,
+        LAYER_IDS.sondeHalo,
+      ],
+    ],
+    ['showWebSdrs', [LAYER_IDS.webSdrCircles, LAYER_IDS.webSdrLabels]],
+  ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
+    const map = { setLayoutProperty: vi.fn() }
+    const hidden = new Set<string>(hiddenLayers)
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      { ...EMPTY_FILTERS, [toggle]: false },
+      null,
+    )
+
+    for (const layerId of LIVE_LAYER_IDS) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        hidden.has(layerId) ? 'none' : 'visible',
       )
     }
   })

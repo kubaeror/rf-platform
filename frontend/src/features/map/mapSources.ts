@@ -95,12 +95,13 @@ export function addDataSources(
 }
 
 /**
- * Point every MVT source at the current `asOf` template.
+ * Point the historical MVT sources at the current `asOf` template.
  *
- * MapLibre's `VectorTileSource.setTiles` keeps the source and its layers alive,
- * so the map does not flash. When a mock or an older MapLibre lacks it, remove
- * the source and its layers, re-add them, restore the global layer order, and
- * reapply the current filters and visibility.
+ * Live sources are excluded: they are current-state only and never accept a
+ * snapshot. MapLibre's `VectorTileSource.setTiles` keeps the source and its
+ * layers alive, so the map does not flash. When a mock or an older MapLibre
+ * lacks it, remove the source and its layers, re-add them, restore the global
+ * layer order, and reapply the current filters and visibility.
  */
 export function syncSourceTiles(
   map: MapLibreMap,
@@ -155,11 +156,13 @@ export function syncSourceTiles(
  * Like `syncSourceTiles`, prefer `setTiles`; the fallback rebuilds a missing
  * source and its layers, then restores the global order. The caller reapplies
  * visibility because the fallback cannot know the current filters.
+ *
+ * Returns whether any source had to be rebuilt.
  */
 export function syncLiveSourceTiles(
   map: MapLibreMap,
   version: number,
-): void {
+): boolean {
   let rebuilt = false
 
   for (const layer of LIVE_TILE_LAYERS) {
@@ -167,11 +170,7 @@ export function syncLiveSourceTiles(
     const tiles = [buildLiveTileUrl(layer, version)]
     const source = map.getSource(sourceId) as VectorTileSource | undefined
 
-    if (!source) {
-      continue
-    }
-
-    if (typeof source.setTiles === 'function') {
+    if (source && typeof source.setTiles === 'function') {
       source.setTiles(tiles)
       continue
     }
@@ -182,7 +181,10 @@ export function syncLiveSourceTiles(
       }
     }
 
-    map.removeSource(sourceId)
+    if (source) {
+      map.removeSource(sourceId)
+    }
+
     map.addSource(
       sourceId,
       vectorSourceSpecification(buildLiveTileUrl(layer, version)),
@@ -194,4 +196,6 @@ export function syncLiveSourceTiles(
   if (rebuilt) {
     restoreLayerOrder(map)
   }
+
+  return rebuilt
 }

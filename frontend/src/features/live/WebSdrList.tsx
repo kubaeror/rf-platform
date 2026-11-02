@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { flyTo } from '@/features/map/mapHandle'
@@ -11,7 +11,13 @@ import {
 import { useUiStore } from '@/stores/ui'
 import type { WebSdrParams, WebSdrSummary } from '@/types/api'
 
-import { LIVE_PAGE_SIZE, useLivePagedList, useLiveWebSdrs } from './useLive'
+import {
+  LIVE_PAGE_SIZE,
+  useLivePagedList,
+  useLiveWebSdrs,
+  usePagedOffset,
+} from './useLive'
+import { LiveListStatus } from './LiveListStatus'
 
 function statusVariant(status: string): 'default' | 'secondary' | 'outline' {
   if (status === 'ONLINE') {
@@ -25,8 +31,11 @@ export function WebSdrList() {
   const bbox = useUiStore((state) => state.mapView.bbox)
   const liveSelection = useUiStore((state) => state.liveSelection)
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
+  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
 
-  const [offset, setOffset] = useState(0)
+  const filterKey = JSON.stringify({ bbox })
+
+  const [offset, setOffset] = usePagedOffset(filterKey)
 
   const params = useMemo<WebSdrParams>(
     () => ({
@@ -37,12 +46,6 @@ export function WebSdrList() {
     [bbox, offset],
   )
 
-  const filterKey = JSON.stringify({ bbox })
-
-  useEffect(() => {
-    setOffset(0)
-  }, [filterKey])
-
   const {
     data,
     isPending,
@@ -51,10 +54,16 @@ export function WebSdrList() {
     isPlaceholderData,
     refetch,
   } = useLiveWebSdrs(params)
-  const { items, total } = useLivePagedList(data, isPlaceholderData, filterKey)
+  const { items, total } = useLivePagedList(
+    data,
+    isPlaceholderData,
+    filterKey,
+    (receiver) => receiver.id,
+  )
   const hasMore = items.length < total
 
   function selectWebSdr(receiver: WebSdrSummary) {
+    setPanelOpen(false)
     setLiveSelection({ kind: 'websdr', id: receiver.id })
     if (receiver.location) {
       flyTo(receiver.location, 11)
@@ -63,12 +72,12 @@ export function WebSdrList() {
 
   return (
     <div className="flex min-h-0 flex-col gap-3">
-      <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>
-          {isFetching ? 'Ładowanie…' : `Znaleziono: ${formatCount(total)}`}
-        </span>
-        {bbox ? <span>Widoczny obszar mapy</span> : null}
-      </div>
+      <LiveListStatus
+        total={total}
+        isPending={isPending}
+        isFetching={isFetching}
+        hasBbox={Boolean(bbox)}
+      />
 
       {isError ? (
         <div
@@ -172,6 +181,10 @@ export function WebSdrList() {
           Wczytaj więcej
         </button>
       ) : null}
+
+      <p className="text-xs text-muted-foreground">
+        Dane: lista redakcyjna WebSDR.
+      </p>
     </div>
   )
 }

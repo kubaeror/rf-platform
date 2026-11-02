@@ -121,10 +121,10 @@ export function MapPage() {
       zoom = 11
     } else if (
       deepLinkLiveFocus.kind === 'websdr' &&
-      deepLinkWebSdr?.id === deepLinkLiveFocus.id
+      deepLinkWebSdr?.receiver?.id === deepLinkLiveFocus.id
     ) {
       resolved = true
-      point = deepLinkWebSdr.location
+      point = deepLinkWebSdr.receiver.location
       zoom = 11
     }
 

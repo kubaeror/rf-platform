@@ -5,7 +5,6 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { flyTo } from '@/features/map/mapHandle'
 import {
-  formatCount,
   formatDateTime,
   formatFrequencyHz,
   liveStatusLabel,
@@ -17,7 +16,9 @@ import {
   LIVE_PAGE_SIZE,
   useLivePagedList,
   useLiveRepeaters,
+  usePagedOffset,
 } from './useLive'
+import { LiveListStatus } from './LiveListStatus'
 
 export const LIVE_SEARCH_DEBOUNCE_MS = 250
 
@@ -53,12 +54,23 @@ export function LiveRepeaterList() {
   const bbox = useUiStore((state) => state.mapView.bbox)
   const liveSelection = useUiStore((state) => state.liveSelection)
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
+  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
 
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [sourceType, setSourceType] = useState('')
   const [status, setStatus] = useState('')
-  const [offset, setOffset] = useState(0)
+
+  const trimmedSearch = debouncedSearch.trim()
+
+  const filterKey = JSON.stringify({
+    bbox,
+    q: trimmedSearch,
+    sourceType,
+    status,
+  })
+
+  const [offset, setOffset] = usePagedOffset(filterKey)
 
   useEffect(() => {
     if (search === debouncedSearch) {
@@ -66,13 +78,12 @@ export function LiveRepeaterList() {
     }
 
     const timer = setTimeout(() => {
+      setOffset(0)
       setDebouncedSearch(search)
     }, LIVE_SEARCH_DEBOUNCE_MS)
 
     return () => clearTimeout(timer)
   }, [debouncedSearch, search])
-
-  const trimmedSearch = debouncedSearch.trim()
 
   const params = useMemo<LiveRepeaterParams>(
     () => ({
@@ -86,17 +97,6 @@ export function LiveRepeaterList() {
     [bbox, offset, sourceType, status, trimmedSearch],
   )
 
-  const filterKey = JSON.stringify({
-    bbox,
-    q: trimmedSearch,
-    sourceType,
-    status,
-  })
-
-  useEffect(() => {
-    setOffset(0)
-  }, [filterKey])
-
   const {
     data,
     isPending,
@@ -105,10 +105,18 @@ export function LiveRepeaterList() {
     isPlaceholderData,
     refetch,
   } = useLiveRepeaters(params)
-  const { items, total } = useLivePagedList(data, isPlaceholderData, filterKey)
+  const { items, total } = useLivePagedList(
+    data,
+    isPlaceholderData,
+    filterKey,
+    (repeater) => repeater.id,
+  )
   const hasMore = items.length < total
 
   function selectRepeater(repeater: LiveRepeaterSummary) {
+    // On mobile the list lives in a modal sheet; close it so the map popover
+    // (and the map itself) is visible and focus does not stay behind a modal.
+    setPanelOpen(false)
     setLiveSelection({ kind: 'repeater', id: repeater.id })
     if (repeater.location) {
       flyTo(repeater.location, 12)
@@ -136,7 +144,10 @@ export function LiveRepeaterList() {
         <select
           aria-label="Źródło przemiennika"
           value={sourceType}
-          onChange={(event) => setSourceType(event.target.value)}
+          onChange={(event) => {
+            setOffset(0)
+            setSourceType(event.target.value)
+          }}
           className={SELECT_CLASS}
         >
           {SOURCE_OPTIONS.map((option) => (
@@ -149,7 +160,10 @@ export function LiveRepeaterList() {
         <select
           aria-label="Status przemiennika"
           value={status}
-          onChange={(event) => setStatus(event.target.value)}
+          onChange={(event) => {
+            setOffset(0)
+            setStatus(event.target.value)
+          }}
           className={SELECT_CLASS}
         >
           {STATUS_OPTIONS.map((option) => (
@@ -160,12 +174,12 @@ export function LiveRepeaterList() {
         </select>
       </div>
 
-      <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>
-          {isFetching ? 'Ładowanie…' : `Znaleziono: ${formatCount(total)}`}
-        </span>
-        {bbox ? <span>Widoczny obszar mapy</span> : null}
-      </div>
+      <LiveListStatus
+        total={total}
+        isPending={isPending}
+        isFetching={isFetching}
+        hasBbox={Boolean(bbox)}
+      />
 
       {isError ? (
         <div
