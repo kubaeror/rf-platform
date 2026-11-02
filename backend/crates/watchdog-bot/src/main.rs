@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
+use reqwest::Client;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::watch;
@@ -11,13 +12,19 @@ use tokio::time::MissedTickBehavior;
 use tracing_subscriber::EnvFilter;
 use watchdog_bot::cli::{Cli, Command, RunArgs};
 use watchdog_bot::config::Config;
-use watchdog_bot::{run_dispatcher, run_dispatcher_with_shutdown, run_matcher};
+use watchdog_bot::{
+    HealthState, run_dispatcher, run_dispatcher_with_shutdown, run_health, run_maintenance,
+    run_matcher,
+};
 
 const POOL_MAX_CONNECTIONS: u32 = 5;
 /// Maximum time to wait for the loops to observe shutdown before aborting them.
-/// One dispatcher request can take up to `DELIVERY_TIMEOUT`; the extra margin
-/// lets the current row commit before the fallback abort.
+/// A dispatcher request or an admin health alert can take up to ten seconds;
+/// the extra margin lets the current row commit before the fallback abort.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
+/// Alert retention runs once a day; the first tick is immediate.
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const WATCHDOG_USER_AGENT: &str = "rf-platform-watchdog/0.1";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -45,18 +52,31 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         .await
         .context("connecting to PostgreSQL")?;
 
+    let health_client = Client::builder()
+        .user_agent(WATCHDOG_USER_AGENT)
+        .build()
+        .context("building health HTTP client")?;
+
     if args.once {
         let inserted = run_matcher(&pool, &config).await?;
         println!("inserted {inserted} alert event(s)");
         let processed = run_dispatcher(&pool, &config).await?;
         println!("processed {processed} alert event(s)");
+
+        let mut health = HealthState::default();
+        run_health(&pool, &health_client, &config, &mut health).await?;
+        println!("health check complete");
+
+        run_maintenance(&pool).await?;
+        println!("maintenance pass complete");
         return Ok(());
     }
 
     tracing::info!(
         poll_secs = config.poll_interval.as_secs(),
         dispatch_secs = config.dispatch_interval.as_secs(),
-        "starting watchdog matcher and dispatcher"
+        health_secs = config.health_interval.as_secs(),
+        "starting watchdog matcher, dispatcher, health, and maintenance loops"
     );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -66,7 +86,19 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         config.clone(),
         shutdown_rx.clone(),
     ));
-    tasks.spawn(dispatcher_loop(pool, config, shutdown_rx));
+    tasks.spawn(dispatcher_loop(
+        pool.clone(),
+        config.clone(),
+        shutdown_rx.clone(),
+    ));
+    tasks.spawn(health_loop(
+        pool.clone(),
+        health_client,
+        config,
+        shutdown_rx.clone(),
+        HealthState::default(),
+    ));
+    tasks.spawn(maintenance_loop(pool, shutdown_rx));
 
     tokio::select! {
         _ = shutdown_signal() => {
@@ -143,6 +175,54 @@ async fn dispatcher_loop(pool: PgPool, config: Config, mut shutdown: watch::Rece
                     Err(error) => {
                         tracing::error!(error = %error, "dispatcher pass failed");
                     }
+                }
+            }
+        }
+    }
+}
+
+async fn health_loop(
+    pool: PgPool,
+    client: Client,
+    config: Config,
+    mut shutdown: watch::Receiver<bool>,
+    mut state: HealthState,
+) {
+    let mut tick = tokio::time::interval(config.health_interval);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            _ = tick.tick() => {
+                match run_health(&pool, &client, &config, &mut state).await {
+                    Ok(()) => {
+                        tracing::info!(
+                            api_ok = state.api_ok,
+                            workers = state.workers.len(),
+                            "health pass complete"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::error!(error = %error, "health pass failed");
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn maintenance_loop(pool: PgPool, mut shutdown: watch::Receiver<bool>) {
+    let mut tick = tokio::time::interval(MAINTENANCE_INTERVAL);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            _ = tick.tick() => {
+                match run_maintenance(&pool).await {
+                    Ok(()) => tracing::info!("watchdog retention pass complete"),
+                    Err(error) => tracing::error!(error = %error, "watchdog retention pass failed"),
                 }
             }
         }
