@@ -154,3 +154,8 @@ jobs:
         run: (cd backend && cargo test -p live-workers -- --ignored)
         env:
           DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
+      - name: Watchdog DB tests
+        run: (cd backend && cargo test -p watchdog-bot -- --ignored)
+        env:
+          DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform

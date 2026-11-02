@@ -3,7 +3,7 @@
 Production runs on a single Coolify instance with manually triggered
 deployments. This guide covers the foundation stack and the map frontend:
 PostGIS, Redis, SeaweedFS, the migration job, the API, the scheduled ingestor,
-the live workers, and the frontend. The watchdog is added in Step 6b.
+the live workers, the watchdog, and the frontend.
 
 ## Resources
 
@@ -16,8 +16,8 @@ the live workers, and the frontend. The watchdog is added in Step 6b.
 | API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
 | Ingestor | Git application (scheduled) | `backend/Dockerfile.ingestor` | Scheduled UKE/PLK ingestion; no public port. |
 | Live workers | Git application | `backend/Dockerfile.live-workers` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
+| Watchdog | Git application | `backend/Dockerfile.watchdog` | Alert matching, Discord/Telegram delivery, and health notifications; no public port. |
 | Frontend | Git application | `frontend/Dockerfile` | Nginx-served SPA; proxies `/api` to the API. |
-| Watchdog | Git application (later) | TBD | Health notifications. |
 
 Create the resources in that order so the API can reach its dependencies on
 first boot.
@@ -196,7 +196,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0008`). Run the migration job manually and confirm it exits
+(migrations `0001`–`0009`). Run the migration job manually and confirm it exits
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
 
@@ -579,6 +579,108 @@ success, then open `/map` → **Live** and check the repeater, sonde, and WebSDR
 sections. A stale worker shows its last error on `/admin/workers`; check the
 container logs and the source's availability before restarting it.
 
+## 8. Watchdog
+
+`watchdog-bot` is a long-running service that matches new station, channel, and
+repeater history rows against user watchdogs, delivers Discord/Telegram alerts
+from the `alert_events` outbox, sends admin health notifications, and prunes old
+alerts daily.
+
+- **Type:** Git application pointing at this repository.
+- **Base directory:** `backend`
+- **Dockerfile:** `Dockerfile.watchdog`
+- **Ports/domains:** none. This resource has **no public port** and no domain;
+  it only makes outbound HTTPS requests to Discord, Telegram, and the API.
+- **Restart policy:** always.
+- **Deployment:** manual deployments only.
+- **Replicas:** one. The matcher advances `alert_scan_state`, the dispatcher
+  claims rows with `FOR UPDATE SKIP LOCKED`, and one replica keeps health
+  transitions and maintenance simple.
+
+The image builds `watchdog-bot` in release mode. The runtime is
+`debian:trixie-slim` with `ca-certificates` and runs as the unprivileged `rf`
+user (uid 10001). The entrypoint is `/app/watchdog-bot` and the default command
+is `run`, which starts the matcher, dispatcher, health, and maintenance loops.
+The matcher runs every 60 s, the dispatcher every 10 s, and the health loop
+every 60 s; these are configurable below.
+
+### Environment variables
+
+| Key | Value |
+| --- | --- |
+| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
+| `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links |
+| `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
+| `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only |
+| `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional numeric chat id or `@channel` for admin health alerts |
+| `WATCHDOG_POLL_SECS` | `60` |
+| `WATCHDOG_DISPATCH_SECS` | `10` |
+| `WATCHDOG_HEALTH_SECS` | `60` |
+| `WATCHDOG_MAX_ATTEMPTS` | `5` |
+| `RUST_LOG` | `info` |
+
+Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
+watchdog needs DML access to `watchdogs`, `alert_events`, `alert_scan_state`,
+`worker_heartbeats`, and the history tables, but no schema ownership.
+`TELEGRAM_BOT_TOKEN` and `WATCHDOG_ADMIN_DISCORD_WEBHOOK` are secrets; keep them
+in Coolify and never in the repository or build logs. If no admin channel is
+configured, the health loop logs a warning and continues. Telegram delivery
+needs both `TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog.
+
+The dispatcher retries transient delivery failures on the **1 min, 5 min,
+15 min, 1 h, 6 h** schedule and marks an alert `FAILED` after 5 attempts.
+Discord 429 responses honor `retry_after`; 4xx responses are permanent
+failures. `SENT` alerts older than 30 days and `FAILED`/`SKIPPED` alerts older
+than 90 days are pruned daily; `PENDING` alerts are never pruned.
+
+### Deployment and first run
+
+1. Run the migration job and confirm it exits `0`.
+2. Deploy the watchdog resource manually and watch the container logs for the
+   first matcher, dispatcher, health, and maintenance passes.
+3. Confirm the scan-state cursors exist:
+
+   ```bash
+   psql "$DATABASE_URL" -c \
+     "SELECT stream, last_id, updated_at FROM alert_scan_state ORDER BY stream;"
+   ```
+
+4. Open `/watchdogs`, create a watchdog pointing at a **test** Discord channel or
+   Telegram chat, press **Testuj**, and confirm
+   **Testowy alert zakolejkowany.** The event appears in the page's recent
+   alerts table and in `/admin/alerts`.
+5. Confirm the test message actually arrives, then delete the test watchdog or
+   keep it as an operations canary.
+
+There is no in-binary scheduler: `run` is the service and loops on its
+configured intervals. Deploy a new image manually after reviewing the commit;
+do not enable auto-deploy or preview deployments.
+
+### Watchdog post-deploy checks
+
+```bash
+# Alert counts by delivery state; PENDING should normally drain within seconds.
+psql "$DATABASE_URL" -c \
+  "SELECT status, count(*) FROM alert_events GROUP BY 1 ORDER BY 1;"
+
+# Matcher cursors advance as history rows arrive.
+psql "$DATABASE_URL" -c \
+  "SELECT stream, last_id, updated_at FROM alert_scan_state ORDER BY stream;"
+
+# Watchdog list for the authenticated admin (200, never exposes other users'
+# endpoints).
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs
+```
+
+Use the cookie jar created in [Post-deploy checks](#post-deploy-checks).
+In the UI, open `/watchdogs` and confirm the seeded/test watchdog and recent
+alerts render, then open `/admin/alerts` and confirm the outbox status filter
+works. If alerts stay `PENDING`, check the dispatcher logs for the endpoint
+status; if they are `FAILED`, fix the webhook or bot token and queue a new test
+alert. A watchdog whose target is masked belongs to another user; only the
+owner sees the full endpoint.
+
 ## Backups
 
 Three different durability rules apply:
@@ -645,9 +747,12 @@ scheduled backups actually run by checking object timestamps.
 3. Deploy the API in Coolify (manual only) and watch the `/health` healthcheck.
 4. Deploy the live workers (manual only) when the commit changes them or the
    live schema, then check `/admin/workers` and the container logs.
-5. Deploy the frontend (manual only) and check the SPA, login, map, and Live tab.
-6. If the API, live workers, or frontend fails readiness, roll back to the
-   previous image in Coolify.
+5. Deploy the watchdog (manual only) when the commit changes it or the watchdog
+   schema, then check the recent alerts table and `/admin/alerts`.
+6. Deploy the frontend (manual only) and check the SPA, login, map, Live tab,
+   and `/watchdogs`.
+7. If the API, live workers, watchdog, or frontend fails readiness, roll back
+   to the previous image in Coolify.
 
 Migrations are forward-only. Take a PostGIS backup before deploying a commit
 that adds a migration, because rollback restores code, not schema.
@@ -700,10 +805,19 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/live/summary
 # 200 for a live vector tile (may be an empty tile before ingestion).
 curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-live-tile.mvt -w '%{http_code}\n' \
   https://<host>/api/v1/map/tiles/live_repeaters/0/0/0.mvt
+
+# 200 with the caller's watchdogs; target endpoints are masked unless the
+# caller owns the row.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs
+
+# 200 with recent alert outbox rows for the caller.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs/events
 ```
 
 Finally open `/admin/workers` and confirm the live worker heartbeats are
-recent, then `/map` → **Live** and confirm the three sections render. A `401`
-means the login failed or the cookie jar is stale; a `403` on a state-changing
-request means the `x-csrf-token` header is missing or does not match the
-`rf_csrf` cookie.
+recent, then `/map` → **Live** and confirm the three sections render. Open
+`/watchdogs`, confirm the watchdog list and recent alerts render, and queue a
+test alert to a test channel; open `/admin/alerts` and confirm the outbox row
+appears. A `401` means the login failed or the cookie jar is stale; a `403` on a
+state-changing request means the `x-csrf-token` header is missing or does not
+match the `rf_csrf` cookie.

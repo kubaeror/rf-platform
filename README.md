@@ -64,6 +64,7 @@ rf-platform/
     ├── Dockerfile
     ├── Dockerfile.ingestor  # scheduled UKE/PLK ingestion job
     ├── Dockerfile.live-workers # live feed workers
+    ├── Dockerfile.watchdog  # watchdog matcher, delivery, and health alerts
     ├── rust-toolchain.toml
     ├── data/
     │   └── reference/
@@ -76,14 +77,15 @@ rf-platform/
     │   ├── 0005_auth_community.sql
     │   ├── 0006_indexes_triggers.sql
     │   ├── 0007_state_history.sql
-    │   └── 0008_live.sql
+    │   ├── 0008_live.sql
+    │   └── 0009_watchdogs.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types
         ├── live-workers/   # live feed workers
         ├── rf-engine/      # propagation and RF calculations
         ├── uke-ingestor/   # UKE dataset ingest
-        └── watchdog-bot/   # health notifications
+        └── watchdog-bot/   # matcher, alert delivery, and health notifications
 ```
 
 `docker-compose.yml` is local infrastructure only; the API is not part of the
@@ -215,15 +217,17 @@ Chrome/Chromium binary; if none is found, install Playwright's Chromium
 
 ### End-to-end smoke test
 
-`make frontend-e2e` runs `frontend/e2e/smoke.spec.ts` and
-`frontend/e2e/live.spec.ts` with Playwright against the real API and a
-production preview build. The target:
+`make frontend-e2e` runs `frontend/e2e/smoke.spec.ts`,
+`frontend/e2e/live.spec.ts`, and `frontend/e2e/watchdogs.spec.ts` with
+Playwright against the real API and a production preview build. The target:
 
 1. applies migrations and builds `api-server`, then starts it on
    `127.0.0.1:8080` (or reuses a healthy API already listening there);
 2. seeds a throwaway `frontend-e2e-admin`, a Warsaw `Smoke Station` with a
    145.500 MHz TX channel at 20 dBW ERP, plus one live BrandMeister repeater
-   (`SP5E2E`), one active sonde with a position, and one WebSDR receiver;
+   (`SP5E2E`), one active sonde with a position, and one WebSDR receiver; it
+   also seeds an `E2E Watchdog` owned by that admin with a test Discord webhook
+   and one queued `TEST` alert;
 3. writes the admin credentials to `.secrets/admin-initial.txt` (gitignored,
    restored or removed on exit);
 4. builds the frontend and starts `vite preview` on port 4173;
@@ -231,9 +235,10 @@ production preview build. The target:
    opens the station, runs a scan from its location, and downloads the CHIRP
    CSV; then opens the Live tab, asserts the seeded repeater/sonde/WebSDR rows,
    waits for a live repeater MVT tile to return `200`, and toggles a live map
-   layer;
-6. removes the scratch station, live rows, and admin, and stops any API it
-   started.
+   layer; finally opens `/watchdogs`, asserts the seeded watchdog and queued
+   alert, and checks that an empty target is rejected in the create dialog;
+6. removes the scratch station, live rows, watchdog, queued alert, and admin,
+   and stops any API it started.
 
 Prerequisites:
 
@@ -360,6 +365,15 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SONDEHUB_TOPIC` | MQTT topic, default `sondes/#`. |
 | `SONDEHUB_MAX_RECONNECT_SECS` | SondeHub reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
+| `API_BASE_URL` | API base URL used by the watchdog health loop, default `http://api:8080`. |
+| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. |
+| `TELEGRAM_BOT_TOKEN` | Telegram bot token for watchdog delivery; empty locally, Coolify secret in production. |
+| `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Discord webhook for watchdog health alerts; empty locally, Coolify secret in production. |
+| `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional Telegram chat id for watchdog health alerts. |
+| `WATCHDOG_POLL_SECS` | Watchdog matcher interval, default `60`. |
+| `WATCHDOG_DISPATCH_SECS` | Watchdog dispatcher interval, default `10`. |
+| `WATCHDOG_HEALTH_SECS` | Watchdog health-check interval, default `60`. |
+| `WATCHDOG_MAX_ATTEMPTS` | Delivery attempts before an alert is marked `FAILED`, default `5`. |
 
 Production values belong in Coolify environment variables, not in the
 repository. See [`deploy/coolify.md`](deploy/coolify.md).
@@ -621,6 +635,97 @@ A worker is stale when `last_success_at` is older than
 `expected_interval_secs * 2 + 60`; the 6b watchdog health loop uses the same
 rule to notify the admin channel.
 
+## Watchdogs
+
+Step 6b adds per-user watchdogs. A watchdog combines one or more target filters
+(area, TERYT code, frequency range) with an event-type filter and delivers
+matching platform events to a Discord webhook or Telegram chat. All specified
+filters are ANDed; if a watchdog specifies a filter and the entity lacks that
+value, it does not match. TERYT watchdogs match UKE stations/channels only,
+because live repeaters have no TERYT code.
+
+Supported events are station new/changed/expired, channel new/changed/expired,
+and repeater new/changed/status. Sondes and WebSDR availability do not generate
+alerts in Step 6. Channel expiry caused by a mass station expiry is suppressed.
+
+### Delivery and retries
+
+`watchdog-bot` runs a matcher (60 s), dispatcher (10 s), health loop (60 s),
+and daily retention. The matcher writes deduplicated rows to the `alert_events`
+outbox; the dispatcher sends them and retries transient failures on the
+**1 min, 5 min, 15 min, 1 h, 6 h** schedule. After 5 attempts the event is
+marked `FAILED`. Discord 429 responses honor `retry_after`; 4xx responses are
+permanent failures. Bodies are truncated to Discord 2000 and Telegram 4096
+characters. A missing `TELEGRAM_BOT_TOKEN` fails Telegram delivery permanently
+with a clear error.
+
+The health loop probes `API_BASE_URL/health` and `/ready` and every
+`worker_heartbeats` row, using the same stale rule as `/admin/workers`. It
+sends an admin alert to `WATCHDOG_ADMIN_DISCORD_WEBHOOK` and, when configured,
+`WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` on failure and recovery. Without an admin
+channel it logs a warning and continues.
+
+### Ownership and limits
+
+Every authenticated user sees and manages only their own watchdogs; admins can
+list all with `?all=true`, but `target_endpoint` is masked unless the admin owns
+the row. A user can have at most 20 watchdogs, create at most 10 per hour, and
+queue a test alert at most once per minute per watchdog. Webhook URLs and bot
+tokens are never logged. Telegram targets are numeric chat ids or `@channel`
+names; Discord targets must start with
+`https://discord.com/api/webhooks/` or
+`https://discordapp.com/api/webhooks/`.
+
+The UI at `/watchdogs` lists name, channel, target type, filters, event types,
+active state, and last alert, with create/edit, test, and delete actions. The
+recent-alerts table shows time, event, title, status, and attempts, never the
+endpoint. `/admin/alerts` is the read-only admin outbox view.
+
+### Local watchdog commands
+
+```bash
+# Unit tests; no database or network access.
+make watchdog-test
+
+# Ignored DB tests; needs a migrated PostGIS selected by DATABASE_URL.
+make watchdog-db-test
+
+# One matcher, dispatcher, health, and maintenance pass. This can deliver
+# queued alerts to the configured endpoints, so point it at test channels only.
+make watchdog-once
+```
+
+`watchdog-once` is a manual smoke/operations helper, not part of `make smoke`.
+The test suite uses local mock servers and never contacts Discord or Telegram.
+
+Watchdog environment variables:
+
+| Key | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string; required. |
+| `API_BASE_URL` | API base URL for health probes, default `http://api:8080`. |
+| `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`. |
+| `TELEGRAM_BOT_TOKEN` | Bot token for Telegram delivery; secret, Coolify only. |
+| `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only. |
+| `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional admin Telegram chat id for health alerts. |
+| `WATCHDOG_POLL_SECS` | Matcher interval, default `60`. |
+| `WATCHDOG_DISPATCH_SECS` | Dispatcher interval, default `10`. |
+| `WATCHDOG_HEALTH_SECS` | Health-loop interval, default `60`. |
+| `WATCHDOG_MAX_ATTEMPTS` | Delivery attempts before `FAILED`, default `5`. |
+
+Retention: `SENT` alerts older than 30 days and `FAILED`/`SKIPPED` alerts older
+than 90 days are pruned daily; `PENDING` alerts are never pruned.
+
+### Watchdog deployment
+
+`backend/Dockerfile.watchdog` builds `watchdog-bot` in release mode, copies it
+into `debian:trixie-slim` with `ca-certificates`, and runs as the unprivileged
+`rf` user (uid 10001). The entrypoint is `/app/watchdog-bot`; the default
+command is `run`. In Coolify it is a separate Git application with **no public
+port** and no domain, restart always, one replica, and manual deployments only.
+Secrets belong in Coolify, never in the repository. See
+[`deploy/coolify.md`](deploy/coolify.md).
+
 ## API
 
 The API is private: **all routes require an authenticated session**, except
@@ -714,6 +819,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |
 | `PATCH` | `/api/v1/admin/web-sdrs/{id}` | Update name, URL, location, bands, notes, or active state. |
 | `DELETE` | `/api/v1/admin/web-sdrs/{id}` | Delete a receiver and its checks. |
+| `GET` | `/api/v1/admin/alert-events` | Alert outbox with status filter; no endpoints, payloads, or dedupe keys. |
 
 An admin cannot deactivate or demote their own account.
 
@@ -754,6 +860,26 @@ All live routes require a session, return `Cache-Control: no-store` JSON, and
 reject `as_of` with `400`. The Live panel polls repeaters and WebSDR every 60 s,
 sondes every 15 s, and live MVT tiles every 30 s; polling stops when the tab is
 hidden.
+
+### Watchdogs
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/watchdogs` | Own watchdogs; admins may pass `all=true`. Query: `limit`, `offset`. |
+| `POST` | `/api/v1/watchdogs` | Create a watchdog owned by the current user. |
+| `PATCH` | `/api/v1/watchdogs/{id}` | Update a watchdog; owner or admin. |
+| `DELETE` | `/api/v1/watchdogs/{id}` | Delete a watchdog; owner or admin; `204`. |
+| `POST` | `/api/v1/watchdogs/{id}/test` | Queue a `TEST` alert; `202`; at most once per minute. |
+| `GET` | `/api/v1/watchdogs/{id}/events` | Recent alert events for one watchdog; owner or admin. |
+| `GET` | `/api/v1/watchdogs/events` | Recent alert events across the caller's watchdogs. |
+
+Create/update accepts `name`, `channel_type` (`DISCORD_WEBHOOK` or `TELEGRAM`),
+`target_endpoint`, `center`, `radius_meters`, `teryt_code`, `freq_min_hz`,
+`freq_max_hz`, `event_types`, and `is_active`. At least one target filter is
+required; radius is 100–500,000 m; TERYT is 2–7 digits; frequency bounds are
+positive and ordered. `WEBPUSH` is rejected with `422`. `target_endpoint` is
+returned only to the owner and is masked for other admins. Alert-event
+responses never include endpoints, payloads, or dedupe keys.
 
 ### Channel scanner
 

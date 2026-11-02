@@ -50,8 +50,8 @@ cleanup() {
   fi
 
   # Remove the scratch station (channels cascade) and its derived history, the
-  # live E2E rows, then the smoke admin (sessions cascade). Best effort: the
-  # test result is already decided.
+  # live E2E rows, the watchdog and queued alert, then the smoke admin
+  # (sessions cascade). Best effort: the test result is already decided.
   if [[ "$DB_READY" == "1" ]]; then
     psql_run >/dev/null 2>&1 <<SQL || true
 DELETE FROM station_channel_state_history
@@ -66,6 +66,14 @@ DELETE FROM live_repeater_history
 DELETE FROM live_repeaters
  WHERE source_type = 'BRANDMEISTER' AND source_id = 'e2e-bm';
 DELETE FROM web_sdr_receivers WHERE url = 'https://websdr.e2e.invalid/';
+DELETE FROM alert_events
+ WHERE watchdog_id IN (
+   SELECT w.id FROM watchdogs w
+   JOIN users u ON u.id = w.user_id
+   WHERE u.username = '$E2E_ADMIN'
+ );
+DELETE FROM watchdogs
+ WHERE user_id IN (SELECT id FROM users WHERE username = '$E2E_ADMIN');
 DELETE FROM users WHERE username = '$E2E_ADMIN';
 SQL
   fi
@@ -227,6 +235,41 @@ fi
 printf 'ADMIN_USERNAME=%s\nADMIN_PASSWORD=%s\n' "$E2E_ADMIN" "$password" \
   >"$SECRETS_FILE"
 
+echo "seeding the E2E watchdog and queued test alert"
+psql_run >/dev/null <<SQL
+DELETE FROM alert_events
+ WHERE watchdog_id IN (
+   SELECT w.id FROM watchdogs w
+   JOIN users u ON u.id = w.user_id
+   WHERE u.username = '$E2E_ADMIN'
+ );
+DELETE FROM watchdogs
+ WHERE user_id IN (SELECT id FROM users WHERE username = '$E2E_ADMIN');
+
+INSERT INTO watchdogs (user_id, name, channel_type, target_endpoint,
+                       center_point, radius_meters, event_types, is_active)
+SELECT id, 'E2E Watchdog', 'DISCORD_WEBHOOK',
+       'https://discord.com/api/webhooks/000000000000000000/e2e-test-token',
+       ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+       50000,
+       ARRAY['STATION_NEW', 'REPEATER_NEW', 'REPEATER_STATUS']::text[],
+       true
+FROM users WHERE username = '$E2E_ADMIN';
+
+-- Keep the queued alert out of the dispatcher's immediate path so a local
+-- watchdog-bot cannot send it to Discord during or after the E2E run.
+INSERT INTO alert_events (watchdog_id, user_id, event_type, entity_type,
+                          entity_id, title, body, dedupe_key, status,
+                          next_attempt_at)
+SELECT w.id, w.user_id, 'TEST', 'TEST', w.id::text,
+       'Testowy alert E2E',
+       'To jest testowy alert watchdoga E2E.',
+       repeat('d', 64), 'PENDING', now() + interval '1 day'
+FROM watchdogs w
+JOIN users u ON u.id = w.user_id
+WHERE w.name = 'E2E Watchdog' AND u.username = '$E2E_ADMIN';
+SQL
+
 # Fail before launching a browser if the seeded admin cannot authenticate
 # against the API actually listening on 8080.
 login_status=$(curl -sS --connect-timeout 2 --max-time 10 \
@@ -241,7 +284,7 @@ if [[ "$login_status" != "200" ]]; then
   exit 1
 fi
 
-echo "running the Playwright smoke and live tests"
+echo "running the Playwright smoke, live, and watchdog tests"
 if ! (
   cd frontend
   ADMIN_USERNAME="$E2E_ADMIN" ADMIN_PASSWORD="$password" npx playwright test
