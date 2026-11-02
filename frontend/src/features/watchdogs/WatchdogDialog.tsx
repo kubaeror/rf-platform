@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent, Ref } from 'react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -25,6 +25,7 @@ import type {
   WatchdogCreateInput,
   WatchdogEventType,
   WatchdogSummary,
+  WatchdogUpdateInput,
 } from '@/types/api'
 
 import {
@@ -116,24 +117,65 @@ function parseNumber(raw: string): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
+type WatchdogField =
+  | 'name'
+  | 'target'
+  | 'filters'
+  | 'latitude'
+  | 'longitude'
+  | 'radius'
+  | 'teryt'
+  | 'freqMin'
+  | 'freqMax'
+  | 'eventTypes'
+
+type WatchdogFieldErrors = Partial<Record<WatchdogField, string>>
+
+function FieldError({
+  id,
+  message,
+}: {
+  id: string
+  message?: string
+}) {
+  if (!message) {
+    return null
+  }
+
+  return (
+    <p id={id} role="alert" className="text-xs text-destructive">
+      {message}
+    </p>
+  )
+}
+
 function CheckboxField({
   id,
   label,
   checked,
   onCheckedChange,
+  inputRef,
+  describedBy,
+  invalid,
 }: {
   id: string
   label: string
   checked: boolean
   onCheckedChange: (checked: boolean) => void
+  inputRef?: Ref<HTMLInputElement>
+  describedBy?: string
+  invalid?: boolean
 }) {
   return (
     <div className="flex items-center gap-2">
       <input
+        ref={inputRef}
         id={id}
         type="checkbox"
         className="size-4 rounded border-input accent-primary"
         checked={checked}
+        aria-invalid={invalid ? true : undefined}
+        aria-describedby={describedBy}
         onChange={(event) => onCheckedChange(event.target.checked)}
       />
       <Label htmlFor={id}>{label}</Label>
@@ -159,6 +201,7 @@ export function WatchdogDialog({
   const [channelType, setChannelType] =
     useState<WatchdogChannelType>('DISCORD_WEBHOOK')
   const [targetEndpoint, setTargetEndpoint] = useState('')
+  const [targetDirty, setTargetDirty] = useState(false)
   const [areaEnabled, setAreaEnabled] = useState(false)
   const [latitude, setLatitude] = useState('')
   const [longitude, setLongitude] = useState('')
@@ -175,12 +218,29 @@ export function WatchdogDialog({
   ])
   const [active, setActive] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<WatchdogFieldErrors>({})
+
+  const nameRef = useRef<HTMLInputElement>(null)
+  const targetRef = useRef<HTMLInputElement>(null)
+  const areaCheckboxRef = useRef<HTMLInputElement>(null)
+  const latitudeRef = useRef<HTMLInputElement>(null)
+  const longitudeRef = useRef<HTMLInputElement>(null)
+  const radiusRef = useRef<HTMLInputElement>(null)
+  const terytRef = useRef<HTMLInputElement>(null)
+  const freqMinRef = useRef<HTMLInputElement>(null)
+  const freqMaxRef = useRef<HTMLInputElement>(null)
+  const eventTypesRef = useRef<HTMLFieldSetElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
 
   const isEdit = watchdog !== null && watchdog !== undefined
+  const maskedTarget =
+    watchdog !== null && watchdog !== undefined && watchdog.target_masked
   const pending = createWatchdog.isPending || updateWatchdog.isPending
 
   useEffect(() => {
     setError(null)
+    setFieldErrors({})
+    setTargetDirty(false)
 
     if (!open) {
       return
@@ -239,47 +299,122 @@ export function WatchdogDialog({
     }
   }, [open, watchdog])
 
+  useEffect(() => {
+    if (!error) {
+      return
+    }
+
+    errorRef.current?.focus()
+    errorRef.current?.scrollIntoView?.({ block: 'center' })
+  }, [error])
+
+  function clearFieldErrors(...fields: WatchdogField[]) {
+    setFieldErrors((previous) => {
+      let changed = false
+      const next = { ...previous }
+
+      for (const field of fields) {
+        if (next[field]) {
+          delete next[field]
+          changed = true
+        }
+      }
+
+      return changed ? next : previous
+    })
+  }
+
+  function fail(
+    field: WatchdogField,
+    message: string,
+    element: HTMLElement | null,
+  ) {
+    setFieldErrors({ [field]: message })
+    setError(null)
+    element?.focus()
+    element?.scrollIntoView?.({ block: 'center' })
+  }
+
   function toggleEventType(type: WatchdogEventType, checked: boolean) {
     setEventTypes((previous) =>
       checked
         ? [...previous, type]
         : previous.filter((value) => value !== type),
     )
+    clearFieldErrors('eventTypes')
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(null)
+    setFieldErrors({})
 
     const trimmedName = name.trim()
     if (!trimmedName) {
-      setError(WATCHDOG_VALIDATION_MESSAGES.nameRequired)
+      fail(
+        'name',
+        WATCHDOG_VALIDATION_MESSAGES.nameRequired,
+        nameRef.current,
+      )
       return
     }
     if (trimmedName.length > 100) {
-      setError(WATCHDOG_VALIDATION_MESSAGES.nameTooLong)
+      fail(
+        'name',
+        WATCHDOG_VALIDATION_MESSAGES.nameTooLong,
+        nameRef.current,
+      )
       return
     }
 
     const trimmedTarget = targetEndpoint.trim()
-    if (!trimmedTarget) {
-      setError(WATCHDOG_VALIDATION_MESSAGES.targetRequired)
-      return
-    }
-    if (
-      channelType === 'DISCORD_WEBHOOK' &&
-      !validateDiscordWebhook(trimmedTarget)
-    ) {
-      setError(WATCHDOG_VALIDATION_MESSAGES.discordInvalid)
-      return
-    }
-    if (channelType === 'TELEGRAM' && !validateTelegramTarget(trimmedTarget)) {
-      setError(WATCHDOG_VALIDATION_MESSAGES.telegramInvalid)
+    const shouldSubmitTarget = !maskedTarget || targetDirty
+    if (shouldSubmitTarget) {
+      if (!trimmedTarget) {
+        fail(
+          'target',
+          WATCHDOG_VALIDATION_MESSAGES.targetRequired,
+          targetRef.current,
+        )
+        return
+      }
+      if (
+        channelType === 'DISCORD_WEBHOOK' &&
+        !validateDiscordWebhook(trimmedTarget)
+      ) {
+        fail(
+          'target',
+          WATCHDOG_VALIDATION_MESSAGES.discordInvalid,
+          targetRef.current,
+        )
+        return
+      }
+      if (
+        channelType === 'TELEGRAM' &&
+        !validateTelegramTarget(trimmedTarget)
+      ) {
+        fail(
+          'target',
+          WATCHDOG_VALIDATION_MESSAGES.telegramInvalid,
+          targetRef.current,
+        )
+        return
+      }
+    } else if (watchdog && channelType !== watchdog.channel_type) {
+      fail(
+        'target',
+        WATCHDOG_VALIDATION_MESSAGES.targetRequired,
+        targetRef.current,
+      )
       return
     }
 
     if (!areaEnabled && !terytEnabled && !frequencyEnabled) {
-      setError(WATCHDOG_VALIDATION_MESSAGES.filterRequired)
+      fail(
+        'filters',
+        WATCHDOG_VALIDATION_MESSAGES.filterRequired,
+        areaCheckboxRef.current,
+      )
       return
     }
 
@@ -287,19 +422,31 @@ export function WatchdogDialog({
     let radius: number | null = null
     if (areaEnabled) {
       if (!latitude.trim() || !longitude.trim()) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired)
+        fail(
+          'latitude',
+          WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired,
+          latitudeRef.current,
+        )
         return
       }
 
       const lat = parseNumber(latitude)
       if (lat === null || lat < -90 || lat > 90) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.latitudeInvalid)
+        fail(
+          'latitude',
+          WATCHDOG_VALIDATION_MESSAGES.latitudeInvalid,
+          latitudeRef.current,
+        )
         return
       }
 
       const lon = parseNumber(longitude)
       if (lon === null || lon < -180 || lon > 180) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.longitudeInvalid)
+        fail(
+          'longitude',
+          WATCHDOG_VALIDATION_MESSAGES.longitudeInvalid,
+          longitudeRef.current,
+        )
         return
       }
 
@@ -309,7 +456,11 @@ export function WatchdogDialog({
         parsedRadius < 100 ||
         parsedRadius > 500_000
       ) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.radiusInvalid)
+        fail(
+          'radius',
+          WATCHDOG_VALIDATION_MESSAGES.radiusInvalid,
+          radiusRef.current,
+        )
         return
       }
 
@@ -321,7 +472,11 @@ export function WatchdogDialog({
     if (terytEnabled) {
       const trimmedTeryt = terytCode.trim()
       if (!/^\d{2,7}$/.test(trimmedTeryt)) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.terytInvalid)
+        fail(
+          'teryt',
+          WATCHDOG_VALIDATION_MESSAGES.terytInvalid,
+          terytRef.current,
+        )
         return
       }
       teryt = trimmedTeryt
@@ -330,24 +485,50 @@ export function WatchdogDialog({
     let freqMin: number | null = null
     let freqMax: number | null = null
     if (frequencyEnabled) {
-      if (!freqMinMhz.trim()) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.frequencyMinRequired)
+      const minRaw = freqMinMhz.trim()
+      if (!minRaw) {
+        fail(
+          'freqMin',
+          WATCHDOG_VALIDATION_MESSAGES.frequencyMinRequired,
+          freqMinRef.current,
+        )
         return
       }
 
-      const minMhz = parseNumber(freqMinMhz)
+      const minMhz = parseNumber(minRaw)
       if (minMhz === null || minMhz <= 0) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.frequencyInvalid)
+        fail(
+          'freqMin',
+          WATCHDOG_VALIDATION_MESSAGES.frequencyInvalid,
+          freqMinRef.current,
+        )
         return
       }
 
-      const maxMhz = freqMaxMhz.trim() ? parseNumber(freqMaxMhz) : null
+      const maxRaw = freqMaxMhz.trim()
+      const maxMhz = maxRaw ? parseNumber(maxRaw) : null
+      if (maxRaw && maxMhz === null) {
+        fail(
+          'freqMax',
+          WATCHDOG_VALIDATION_MESSAGES.frequencyInvalid,
+          freqMaxRef.current,
+        )
+        return
+      }
       if (maxMhz !== null && maxMhz <= 0) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.frequencyInvalid)
+        fail(
+          'freqMax',
+          WATCHDOG_VALIDATION_MESSAGES.frequencyInvalid,
+          freqMaxRef.current,
+        )
         return
       }
       if (maxMhz !== null && minMhz > maxMhz) {
-        setError(WATCHDOG_VALIDATION_MESSAGES.frequencyOrder)
+        fail(
+          'freqMax',
+          WATCHDOG_VALIDATION_MESSAGES.frequencyOrder,
+          freqMaxRef.current,
+        )
         return
       }
 
@@ -359,14 +540,17 @@ export function WatchdogDialog({
       eventTypes.includes(type),
     )
     if (orderedEventTypes.length === 0) {
-      setError(WATCHDOG_VALIDATION_MESSAGES.eventTypeRequired)
+      fail(
+        'eventTypes',
+        WATCHDOG_VALIDATION_MESSAGES.eventTypeRequired,
+        eventTypesRef.current,
+      )
       return
     }
 
-    const input: WatchdogCreateInput = {
+    const values = {
       name: trimmedName,
       channel_type: channelType,
-      target_endpoint: trimmedTarget,
       center,
       radius_meters: radius,
       teryt_code: teryt,
@@ -378,9 +562,17 @@ export function WatchdogDialog({
 
     try {
       if (watchdog) {
+        const input: WatchdogUpdateInput = { ...values }
+        if (shouldSubmitTarget) {
+          input.target_endpoint = trimmedTarget
+        }
         await updateWatchdog.mutateAsync({ id: watchdog.id, input })
         toast.success('Zmiany zostały zapisane.')
       } else {
+        const input: WatchdogCreateInput = {
+          ...values,
+          target_endpoint: trimmedTarget,
+        }
         await createWatchdog.mutateAsync(input)
         toast.success('Watchdog został utworzony.')
       }
@@ -414,8 +606,10 @@ export function WatchdogDialog({
 
         {error ? (
           <p
+            ref={errorRef}
+            tabIndex={-1}
             role="alert"
-            className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+            className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive outline-none"
           >
             {error}
           </p>
@@ -425,10 +619,22 @@ export function WatchdogDialog({
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="watchdog-name">Nazwa</Label>
             <Input
+              ref={nameRef}
               id="watchdog-name"
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              aria-invalid={fieldErrors.name ? true : undefined}
+              aria-describedby={
+                fieldErrors.name ? 'watchdog-name-error' : undefined
+              }
+              onChange={(event) => {
+                setName(event.target.value)
+                clearFieldErrors('name')
+              }}
               autoComplete="off"
+            />
+            <FieldError
+              id="watchdog-name-error"
+              message={fieldErrors.name}
             />
           </div>
 
@@ -456,35 +662,75 @@ export function WatchdogDialog({
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="watchdog-target">Adres docelowy</Label>
             <Input
+              ref={targetRef}
               id="watchdog-target"
               value={targetEndpoint}
-              onChange={(event) => setTargetEndpoint(event.target.value)}
+              aria-invalid={fieldErrors.target ? true : undefined}
+              aria-describedby={
+                fieldErrors.target ? 'watchdog-target-error' : undefined
+              }
+              onChange={(event) => {
+                setTargetEndpoint(event.target.value)
+                setTargetDirty(true)
+                clearFieldErrors('target')
+              }}
               placeholder={
-                channelType === 'DISCORD_WEBHOOK'
-                  ? 'https://discord.com/api/webhooks/…'
-                  : '-1001234567890 lub @kanal'
+                maskedTarget
+                  ? 'Cel ukryty'
+                  : channelType === 'DISCORD_WEBHOOK'
+                    ? 'https://discord.com/api/webhooks/…'
+                    : '-1001234567890 lub @kanal'
               }
               autoComplete="off"
             />
             <p className="text-xs text-muted-foreground">
-              {channelType === 'DISCORD_WEBHOOK'
-                ? 'Wklej adres webhooka z ustawień kanału Discord.'
-                : 'Podaj numeryczny identyfikator czatu lub nazwę kanału z prefiksem @.'}
+              {maskedTarget
+                ? 'Cel tego watchdoga jest ukryty. Pozostaw pole puste, aby go nie zmieniać.'
+                : channelType === 'DISCORD_WEBHOOK'
+                  ? 'Wklej adres webhooka z ustawień kanału Discord.'
+                  : 'Podaj numeryczny identyfikator czatu lub nazwę kanału z prefiksem @.'}
             </p>
+            <FieldError
+              id="watchdog-target-error"
+              message={fieldErrors.target}
+            />
           </div>
 
-          <fieldset className="flex flex-col gap-2">
+          <fieldset
+            aria-invalid={fieldErrors.filters ? true : undefined}
+            aria-describedby={
+              fieldErrors.filters ? 'watchdog-filters-error' : undefined
+            }
+            className="flex flex-col gap-2"
+          >
             <legend className="mb-1 text-sm font-medium">Filtry celu</legend>
             <p className="text-xs text-muted-foreground">
               Wybierz co najmniej jeden filtr. Wszystkie wybrane filtry muszą
               zostać spełnione.
             </p>
+            <FieldError
+              id="watchdog-filters-error"
+              message={fieldErrors.filters}
+            />
 
             <CheckboxField
               id="watchdog-area"
               label="Obszar"
               checked={areaEnabled}
-              onCheckedChange={setAreaEnabled}
+              inputRef={areaCheckboxRef}
+              invalid={Boolean(fieldErrors.filters)}
+              describedBy={
+                fieldErrors.filters ? 'watchdog-filters-error' : undefined
+              }
+              onCheckedChange={(checked) => {
+                setAreaEnabled(checked)
+                clearFieldErrors(
+                  'filters',
+                  'latitude',
+                  'longitude',
+                  'radius',
+                )
+              }}
             />
             {areaEnabled ? (
               <div className="flex flex-col gap-3 pl-6">
@@ -494,36 +740,82 @@ export function WatchdogDialog({
                       Szerokość geograficzna
                     </Label>
                     <Input
+                      ref={latitudeRef}
                       id="watchdog-lat"
                       inputMode="decimal"
                       value={latitude}
-                      onChange={(event) => setLatitude(event.target.value)}
+                      aria-invalid={
+                        fieldErrors.latitude ? true : undefined
+                      }
+                      aria-describedby={
+                        fieldErrors.latitude
+                          ? 'watchdog-latitude-error'
+                          : undefined
+                      }
+                      onChange={(event) => {
+                        setLatitude(event.target.value)
+                        clearFieldErrors('latitude')
+                      }}
                       autoComplete="off"
+                    />
+                    <FieldError
+                      id="watchdog-latitude-error"
+                      message={fieldErrors.latitude}
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="watchdog-lon">Długość geograficzna</Label>
                     <Input
+                      ref={longitudeRef}
                       id="watchdog-lon"
                       inputMode="decimal"
                       value={longitude}
-                      onChange={(event) => setLongitude(event.target.value)}
+                      aria-invalid={
+                        fieldErrors.longitude ? true : undefined
+                      }
+                      aria-describedby={
+                        fieldErrors.longitude
+                          ? 'watchdog-longitude-error'
+                          : undefined
+                      }
+                      onChange={(event) => {
+                        setLongitude(event.target.value)
+                        clearFieldErrors('longitude')
+                      }}
                       autoComplete="off"
+                    />
+                    <FieldError
+                      id="watchdog-longitude-error"
+                      message={fieldErrors.longitude}
                     />
                   </div>
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="watchdog-radius">Promień (m)</Label>
                   <Input
+                    ref={radiusRef}
                     id="watchdog-radius"
                     inputMode="numeric"
                     value={radiusMeters}
-                    onChange={(event) => setRadiusMeters(event.target.value)}
+                    aria-invalid={fieldErrors.radius ? true : undefined}
+                    aria-describedby={
+                      fieldErrors.radius
+                        ? 'watchdog-radius-error'
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setRadiusMeters(event.target.value)
+                      clearFieldErrors('radius')
+                    }}
                     autoComplete="off"
                   />
                   <p className="text-xs text-muted-foreground">
                     Od 100 do 500000 metrów. Domyślnie 50 km.
                   </p>
+                  <FieldError
+                    id="watchdog-radius-error"
+                    message={fieldErrors.radius}
+                  />
                 </div>
               </div>
             ) : null}
@@ -532,22 +824,39 @@ export function WatchdogDialog({
               id="watchdog-teryt"
               label="TERYT"
               checked={terytEnabled}
-              onCheckedChange={setTerytEnabled}
+              onCheckedChange={(checked) => {
+                setTerytEnabled(checked)
+                clearFieldErrors('filters', 'teryt')
+              }}
             />
             {terytEnabled ? (
               <div className="flex flex-col gap-1.5 pl-6">
                 <Label htmlFor="watchdog-teryt-code">Kod TERYT</Label>
                 <Input
+                  ref={terytRef}
                   id="watchdog-teryt-code"
                   inputMode="numeric"
                   value={terytCode}
-                  onChange={(event) => setTerytCode(event.target.value)}
+                  aria-invalid={fieldErrors.teryt ? true : undefined}
+                  aria-describedby={
+                    fieldErrors.teryt
+                      ? 'watchdog-teryt-error'
+                      : undefined
+                  }
+                  onChange={(event) => {
+                    setTerytCode(event.target.value)
+                    clearFieldErrors('teryt')
+                  }}
                   autoComplete="off"
                 />
                 <p className="text-xs text-muted-foreground">
                   TERYT pasuje wyłącznie do stacji i kanałów UKE. Przemienniki
                   live nie mają kodu TERYT.
                 </p>
+                <FieldError
+                  id="watchdog-teryt-error"
+                  message={fieldErrors.teryt}
+                />
               </div>
             ) : null}
 
@@ -555,7 +864,10 @@ export function WatchdogDialog({
               id="watchdog-frequency"
               label="Częstotliwość"
               checked={frequencyEnabled}
-              onCheckedChange={setFrequencyEnabled}
+              onCheckedChange={(checked) => {
+                setFrequencyEnabled(checked)
+                clearFieldErrors('filters', 'freqMin', 'freqMax')
+              }}
             />
             {frequencyEnabled ? (
               <div className="grid gap-3 pl-6 sm:grid-cols-2">
@@ -564,11 +876,25 @@ export function WatchdogDialog({
                     Częstotliwość od (MHz)
                   </Label>
                   <Input
+                    ref={freqMinRef}
                     id="watchdog-freq-min"
                     inputMode="decimal"
                     value={freqMinMhz}
-                    onChange={(event) => setFreqMinMhz(event.target.value)}
+                    aria-invalid={fieldErrors.freqMin ? true : undefined}
+                    aria-describedby={
+                      fieldErrors.freqMin
+                        ? 'watchdog-freq-min-error'
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setFreqMinMhz(event.target.value)
+                      clearFieldErrors('freqMin')
+                    }}
                     autoComplete="off"
+                  />
+                  <FieldError
+                    id="watchdog-freq-min-error"
+                    message={fieldErrors.freqMin}
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
@@ -576,18 +902,42 @@ export function WatchdogDialog({
                     Częstotliwość do (MHz)
                   </Label>
                   <Input
+                    ref={freqMaxRef}
                     id="watchdog-freq-max"
                     inputMode="decimal"
                     value={freqMaxMhz}
-                    onChange={(event) => setFreqMaxMhz(event.target.value)}
+                    aria-invalid={fieldErrors.freqMax ? true : undefined}
+                    aria-describedby={
+                      fieldErrors.freqMax
+                        ? 'watchdog-freq-max-error'
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setFreqMaxMhz(event.target.value)
+                      clearFieldErrors('freqMax')
+                    }}
                     autoComplete="off"
+                  />
+                  <FieldError
+                    id="watchdog-freq-max-error"
+                    message={fieldErrors.freqMax}
                   />
                 </div>
               </div>
             ) : null}
           </fieldset>
 
-          <fieldset className="flex flex-col gap-2">
+          <fieldset
+            ref={eventTypesRef}
+            tabIndex={-1}
+            aria-invalid={fieldErrors.eventTypes ? true : undefined}
+            aria-describedby={
+              fieldErrors.eventTypes
+                ? 'watchdog-event-types-error'
+                : undefined
+            }
+            className="flex flex-col gap-2 outline-none"
+          >
             <legend className="mb-1 text-sm font-medium">
               Typy zdarzeń
             </legend>
@@ -604,6 +954,10 @@ export function WatchdogDialog({
                 />
               ))}
             </div>
+            <FieldError
+              id="watchdog-event-types-error"
+              message={fieldErrors.eventTypes}
+            />
           </fieldset>
 
           <CheckboxField

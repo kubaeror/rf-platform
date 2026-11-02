@@ -124,8 +124,9 @@ function WatchdogTable({
               </Badge>
             </TableCell>
             <TableCell className="text-muted-foreground">
-              <span>
-                {watchdogChannelLabel(watchdog.channel_type)} (zamaskowany)
+              <span data-testid="watchdog-target">
+                {watchdogChannelLabel(watchdog.channel_type)}
+                {watchdog.target_masked ? ' (zamaskowany)' : ''}
               </span>
             </TableCell>
             <TableCell className="max-w-72 whitespace-normal">
