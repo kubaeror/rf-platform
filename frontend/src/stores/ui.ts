@@ -18,6 +18,33 @@ export interface LosLine {
   clear: boolean
 }
 
+export function sameLiveSelection(
+  left: LiveSelection | null,
+  right: LiveSelection | null,
+): boolean {
+  if (left === right) {
+    return true
+  }
+
+  if (!left || !right) {
+    return false
+  }
+
+  if (left.kind === 'repeater' && right.kind === 'repeater') {
+    return left.id === right.id
+  }
+
+  if (left.kind === 'sonde' && right.kind === 'sonde') {
+    return left.serial === right.serial
+  }
+
+  if (left.kind === 'websdr' && right.kind === 'websdr') {
+    return left.id === right.id
+  }
+
+  return false
+}
+
 export interface MapFilters {
   kinds: string[]
   statuses: string[]
@@ -152,7 +179,10 @@ export const useUiStore = create<UiState>()((set) => ({
     set((state) => ({
       liveSelection,
       deepLinkLiveFocus:
-        liveSelection === null ? null : state.deepLinkLiveFocus,
+        state.deepLinkLiveFocus &&
+        sameLiveSelection(state.deepLinkLiveFocus, liveSelection)
+          ? state.deepLinkLiveFocus
+          : null,
     })),
   setDeepLinkLiveFocus: (deepLinkLiveFocus) => set({ deepLinkLiveFocus }),
   setFilters: (filters) =>

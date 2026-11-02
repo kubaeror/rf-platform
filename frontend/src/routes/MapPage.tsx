@@ -77,7 +77,12 @@ export function MapPage() {
   // detail is available, then clear the pending focus so polling never
   // re-centres the map.
   useEffect(() => {
-    if (!deepLinkLiveFocus || !liveSelection) {
+    if (!deepLinkLiveFocus) {
+      return
+    }
+
+    if (!liveSelection) {
+      setDeepLinkLiveFocus(null)
       return
     }
 
@@ -93,6 +98,7 @@ export function MapPage() {
         deepLinkLiveFocus.id === liveSelection.id)
 
     if (!matches) {
+      setDeepLinkLiveFocus(null)
       return
     }
 

@@ -717,6 +717,103 @@ describe('live deep links', () => {
     expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
   })
 
+  it('writes ?live= after a station deep link changes through popstate', async () => {
+    window.history.replaceState(null, '', '/map?station=station-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?station=station-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    act(() => {
+      window.history.replaceState(null, '', '/map?station=station-2')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-2')
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    })
+
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).get('live')).toBe(
+        'repeater:repeater-1',
+      )
+    })
+  })
+
+  it('clears a pending deep-link focus when a different item is selected', () => {
+    useUiStore.setState({
+      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-2' })
+    })
+
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    })
+
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+  })
+
+  it('does not fly to a superseded deep-link item', async () => {
+    let requested = false
+    let release = () => {}
+
+    server.use(
+      http.get('/api/v1/live/repeaters/repeater-1', async () => {
+        requested = true
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+
+        return HttpResponse.json(repeaterDetail)
+      }),
+    )
+
+    useUiStore.setState({
+      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
+    })
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+
+    await waitFor(() => {
+      expect(requested).toBe(true)
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-2' })
+    })
+
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+
+    act(() => release())
+
+    await waitFor(() => {
+      expect(mapFlyTo).not.toHaveBeenCalled()
+    })
+  })
+
   it('ignores an invalid ?live= value and removes the param', async () => {
     window.history.replaceState(null, '', '/map?live=unknown:value')
 

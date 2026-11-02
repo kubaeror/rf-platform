@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 
-import { useUiStore, type LiveSelection } from '@/stores/ui'
+import {
+  sameLiveSelection,
+  useUiStore,
+  type LiveSelection,
+} from '@/stores/ui'
 
 export const STATION_PARAM = 'station'
 export const LIVE_PARAM = 'live'
@@ -45,33 +49,6 @@ export function formatLiveParam(selection: LiveSelection): string {
     case 'websdr':
       return `websdr:${selection.id}`
   }
-}
-
-function sameSelection(
-  left: LiveSelection | null,
-  right: LiveSelection | null,
-): boolean {
-  if (left === right) {
-    return true
-  }
-
-  if (!left || !right) {
-    return false
-  }
-
-  if (left.kind === 'repeater' && right.kind === 'repeater') {
-    return left.id === right.id
-  }
-
-  if (left.kind === 'sonde' && right.kind === 'sonde') {
-    return left.serial === right.serial
-  }
-
-  if (left.kind === 'websdr' && right.kind === 'websdr') {
-    return left.id === right.id
-  }
-
-  return false
 }
 
 interface DeepLinkState {
@@ -159,7 +136,7 @@ export function useDeepLink(): void {
       const next = readDeepLink(search)
       const state = useUiStore.getState()
       const stationMatches = state.selectedStationId === next.station
-      const liveMatches = sameSelection(state.liveSelection, next.live)
+      const liveMatches = sameLiveSelection(state.liveSelection, next.live)
 
       if (stationMatches && liveMatches) {
         // No re-render will clear the pending values below, so clear them now;
@@ -169,8 +146,11 @@ export function useDeepLink(): void {
         writeStationToLocation(next.station)
         writeLiveToLocation(next.live)
       } else {
-        pendingStation.current = next.station
-        pendingLive.current = next.live
+        // Only the selection that is actually changing gets a pending value.
+        // The matched selection's effect will not re-run, so leaving its ref
+        // set would suppress every later URL write for that param.
+        pendingStation.current = stationMatches ? undefined : next.station
+        pendingLive.current = liveMatches ? undefined : next.live
 
         if (!stationMatches) {
           setSelectedStationId(next.station)
@@ -249,7 +229,7 @@ export function useDeepLink(): void {
     }
 
     if (pendingLive.current !== undefined) {
-      if (!sameSelection(liveSelection, pendingLive.current)) {
+      if (!sameLiveSelection(liveSelection, pendingLive.current)) {
         return
       }
 
