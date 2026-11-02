@@ -30,7 +30,7 @@ pub const API_STATE_KEY: &str = "api";
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 
 const WORKER_HEARTBEATS_SQL: &str = r"
-SELECT worker, expected_interval_secs, last_success_at
+SELECT worker, status, expected_interval_secs, last_success_at
 FROM worker_heartbeats
 ORDER BY worker
 ";
@@ -116,6 +116,7 @@ struct WorkerObservation {
 #[derive(Debug, sqlx::FromRow)]
 struct WorkerHeartbeatRow {
     worker: String,
+    status: String,
     expected_interval_secs: Option<i32>,
     last_success_at: Option<DateTime<Utc>>,
 }
@@ -280,24 +281,35 @@ fn request_failure(error: &reqwest::Error) -> &'static str {
     }
 }
 
-/// Derive worker health from `last_success_at` only.
+/// Derive worker health from `last_success_at` and `status`.
 ///
 /// A single `FAILED` or `DEGRADED` run is tolerated until the freshness window
-/// expires, which avoids alerting on transient source errors. The current
-/// `worker_heartbeats.status` is still shown on the admin page.
+/// expires, which avoids alerting on transient source errors after a successful
+/// run. The current `worker_heartbeats.status` is still shown on the admin page.
 ///
-/// A missing `last_success_at` or a missing/non-positive
-/// `expected_interval_secs` means the freshness is unknown: the worker is
-/// skipped until it reports a usable interval and a successful run. Treating
-/// either as zero would alert immediately on every worker during its normal
-/// first start. `None` means "skip this pass".
+/// A worker that has never succeeded is normally unknown: treating a missing
+/// `last_success_at` as zero would alert immediately on every worker during its
+/// normal first start. The exception is a worker whose first run already ended
+/// `FAILED` or `DEGRADED` (for example a bad token or invalid configuration):
+/// that state is permanently unhealthy and must alert. A missing/non-positive
+/// `expected_interval_secs` still makes the freshness of a successful run
+/// unknown, so that case is skipped. `None` means "skip this pass".
 fn observe_worker(row: &WorkerHeartbeatRow, now: DateTime<Utc>) -> Option<WorkerObservation> {
     let expected_interval_secs = row
         .expected_interval_secs
         .and_then(|value| u64::try_from(value).ok())
-        .filter(|value| *value > 0)?;
+        .filter(|value| *value > 0);
+
+    let Some(last_success_at) = row.last_success_at else {
+        return matches!(row.status.as_str(), "FAILED" | "DEGRADED").then_some(WorkerObservation {
+            healthy: false,
+            age_secs: 0,
+            stale_after_secs: expected_interval_secs.map(stale_after_secs).unwrap_or(0),
+        });
+    };
+
+    let expected_interval_secs = expected_interval_secs?;
     let stale_after_secs = stale_after_secs(expected_interval_secs);
-    let last_success_at = row.last_success_at?;
 
     let age_secs = u64::try_from(
         now.signed_duration_since(last_success_at)
@@ -341,14 +353,20 @@ fn worker_transition_message(row: &WorkerHeartbeatRow, observation: &WorkerObser
         );
     }
 
-    let last_success = row
-        .last_success_at
-        .map(|value| value.to_rfc3339())
-        .unwrap_or_else(|| "brak".to_string());
+    let Some(last_success_at) = row.last_success_at else {
+        return format!(
+            "🚨 Alert zdrowia: worker {} nie ma udanego przebiegu (status {}).",
+            row.worker, row.status
+        );
+    };
+
     format!(
         "🚨 Alert zdrowia: worker {} nie zgłasza sukcesu od {} s \
-         (limit {} s, ostatni sukces: {last_success}).",
-        row.worker, observation.age_secs, observation.stale_after_secs
+         (limit {} s, ostatni sukces: {}).",
+        row.worker,
+        observation.age_secs,
+        observation.stale_after_secs,
+        last_success_at.to_rfc3339()
     )
 }
 
@@ -521,13 +539,50 @@ mod tests {
     fn worker_without_success_is_unknown_not_unhealthy() {
         let row = WorkerHeartbeatRow {
             worker: "sondehub".to_string(),
+            status: "RUNNING".to_string(),
             expected_interval_secs: Some(120),
             last_success_at: None,
         };
         assert!(
             observe_worker(&row, Utc::now()).is_none(),
-            "a worker that has never succeeded must not alert on startup"
+            "a brand-new worker that has never succeeded must not alert on startup"
         );
+    }
+
+    #[test]
+    fn brand_new_worker_statuses_do_not_alert() {
+        for status in ["UNKNOWN", "RUNNING", "OK"] {
+            let row = WorkerHeartbeatRow {
+                worker: "sondehub".to_string(),
+                status: status.to_string(),
+                expected_interval_secs: Some(120),
+                last_success_at: None,
+            };
+            assert!(
+                observe_worker(&row, Utc::now()).is_none(),
+                "status {status} without a successful run must stay unknown"
+            );
+        }
+    }
+
+    #[test]
+    fn worker_failing_from_its_first_run_alerts() {
+        for status in ["FAILED", "DEGRADED"] {
+            let row = WorkerHeartbeatRow {
+                worker: "sondehub".to_string(),
+                status: status.to_string(),
+                expected_interval_secs: Some(120),
+                last_success_at: None,
+            };
+            let observation = observe_worker(&row, Utc::now())
+                .unwrap_or_else(|| panic!("status {status} without success must be observed"));
+            assert!(!observation.healthy, "status {status} must be unhealthy");
+
+            let message = worker_transition_message(&row, &observation);
+            assert!(message.contains("sondehub"), "{message}");
+            assert!(message.contains(status), "{message}");
+            assert!(message.contains("udanego przebiegu"), "{message}");
+        }
     }
 
     #[test]
@@ -536,6 +591,7 @@ mod tests {
         for expected_interval_secs in [None, Some(0), Some(-60)] {
             let row = WorkerHeartbeatRow {
                 worker: "brandmeister".to_string(),
+                status: "OK".to_string(),
                 expected_interval_secs,
                 last_success_at: Some(now),
             };
@@ -547,9 +603,23 @@ mod tests {
     }
 
     #[test]
+    fn failed_worker_without_interval_still_alerts() {
+        let row = WorkerHeartbeatRow {
+            worker: "brandmeister".to_string(),
+            status: "FAILED".to_string(),
+            expected_interval_secs: None,
+            last_success_at: None,
+        };
+        let observation = observe_worker(&row, Utc::now()).expect("failed first run");
+        assert!(!observation.healthy);
+        assert_eq!(observation.stale_after_secs, 0);
+    }
+
+    #[test]
     fn stale_worker_message_names_the_staleness_limit() {
         let row = WorkerHeartbeatRow {
             worker: "sondehub".to_string(),
+            status: "DEGRADED".to_string(),
             expected_interval_secs: Some(120),
             last_success_at: Some(Utc::now() - chrono::Duration::seconds(400)),
         };

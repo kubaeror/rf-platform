@@ -68,13 +68,13 @@ async fn fetch_body(client: &reqwest::Client, url: &str) -> anyhow::Result<Strin
 /// Parse a BrandMeister device array into Polish repeater drafts.
 ///
 /// Devices are deduplicated by `id`; the first matching occurrence wins.
-/// Devices without an `id` cannot be keyed and are skipped.
 ///
-/// A non-empty array that contains no recognizable device object with an `id`
-/// is an error: it cannot be distinguished from an upstream shape change, and
-/// returning an empty draft list would let reconciliation mark every stored
-/// BrandMeister row `OFFLINE`. A valid array of foreign devices is different:
-/// it contains recognizable devices and legitimately yields `Ok(vec![])`.
+/// Every element of a non-empty array must be an object with a usable `id`.
+/// A non-object or id-less element is an error: it cannot be distinguished
+/// from an upstream shape change, and returning the recognizable subset would
+/// let reconciliation mark every absent stored BrandMeister row `OFFLINE`. A
+/// valid array of foreign devices is different: every element has an id and the
+/// response legitimately yields `Ok(vec![])`.
 pub fn parse_devices(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
     let devices: Vec<Value> =
         serde_json::from_str(body).context("parsing the BrandMeister device array")?;
@@ -83,15 +83,16 @@ pub fn parse_devices(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
         bail!("the BrandMeister device array is empty; refusing to reconcile");
     }
 
-    let mut recognized = 0_usize;
     let mut seen = HashSet::new();
     let mut drafts = Vec::new();
 
-    for device in &devices {
+    for (index, device) in devices.iter().enumerate() {
         let Some(source_id) = text_field(device, "id") else {
-            continue;
+            bail!(
+                "the BrandMeister device at index {index} is not a recognizable \
+                 device object with a usable id; refusing to reconcile"
+            );
         };
-        recognized += 1;
 
         let callsign = text_field(device, "callsign").map(|value| value.to_ascii_uppercase());
         let location = location(device);
@@ -104,13 +105,6 @@ pub fn parse_devices(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
         }
 
         drafts.push(draft(source_id, callsign, location, device));
-    }
-
-    if recognized == 0 {
-        bail!(
-            "the BrandMeister response contains no recognizable device objects \
-             with an id; refusing to reconcile"
-        );
     }
 
     Ok(drafts)
@@ -443,8 +437,8 @@ mod tests {
 
     #[test]
     fn parse_devices_rejects_arrays_without_recognizable_devices() {
-        // A non-empty array of junk would otherwise produce an empty draft
-        // list, which `run_once` reconciles as "every stored row is absent".
+        // Every element must be an id-bearing object; otherwise the array
+        // cannot be distinguished from an upstream shape change.
         for body in [
             "[{}]",
             "[null]",
@@ -456,7 +450,32 @@ mod tests {
             let error = parse_devices(body)
                 .expect_err("an array without recognizable devices must not reconcile");
             assert!(
-                error.to_string().contains("recognizable device objects"),
+                error.to_string().contains("recognizable device object"),
+                "{body} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_devices_rejects_junk_alongside_a_valid_device() {
+        for junk in [json!({}), json!(null), json!({"id": ""})] {
+            let body = json!([
+                {
+                    "id": "sp1aa",
+                    "callsign": "SP1AA",
+                    "tx": "145.2500",
+                    "rx": "145.2500",
+                    "lat": "52.0",
+                    "lng": "21.0"
+                },
+                junk
+            ])
+            .to_string();
+
+            let error =
+                parse_devices(&body).expect_err("junk beside a valid device must not reconcile");
+            assert!(
+                error.to_string().contains("index 1"),
                 "{body} produced an unrelated error: {error}"
             );
         }
@@ -489,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_devices_keeps_recognizable_devices_alongside_junk() {
+    fn parse_devices_rejects_junk_values_alongside_a_recognizable_device() {
         let body = json!([
             null,
             "x",
@@ -505,9 +524,10 @@ mod tests {
         ])
         .to_string();
 
-        let drafts = parse_devices(&body).expect("parse");
-        assert_eq!(drafts.len(), 1);
-        assert_eq!(drafts[0].source_id, "sp1aa");
+        assert!(
+            parse_devices(&body).is_err(),
+            "junk elements beside a real device are a shape failure"
+        );
     }
 
     #[test]

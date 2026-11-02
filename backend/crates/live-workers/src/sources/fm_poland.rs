@@ -8,7 +8,9 @@
 //! A successful response always reconciles absent nodes to `OFFLINE`, including
 //! an empty `nodes` object: the source genuinely lists no node. An HTTP error or
 //! a malformed body returns `Err` before the writer is called, so a broken
-//! upstream cannot mark the whole source offline.
+//! upstream cannot mark the whole source offline. Every node value must be a
+//! recognizable node object; one valid node plus junk is rejected rather than
+//! treated as a successful poll with the junk nodes absent.
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
@@ -62,13 +64,15 @@ async fn fetch_body(client: &reqwest::Client, url: &str) -> anyhow::Result<Strin
 /// Nodes without finite, in-range `LAT`/`LONG` are skipped: they cannot be
 /// mapped. Nodes outside Poland are kept because the network is global.
 ///
-/// A body without a `nodes` object is an error. A non-empty `nodes` object
-/// whose values are not objects is also an error: it cannot be distinguished
-/// from an upstream shape change, and returning an empty draft list would let
-/// reconciliation mark every stored FM Poland row `OFFLINE`. A valid object of
-/// nodes that all lack coordinates is different: it contains recognizable nodes
-/// and legitimately yields `Ok(vec![])`. An empty `nodes` object always
-/// yields `Ok(vec![])` so reconciliation still runs.
+/// A body without a `nodes` object is an error. Every node value must be an
+/// object containing at least one known node field; a `null`, scalar, array,
+/// empty object, or object with only unknown fields is an error. Such a partial
+/// or changed shape cannot be distinguished from a broken upstream, and
+/// returning the recognizable subset would let reconciliation mark every absent
+/// FM Poland row `OFFLINE`. A valid object of nodes that all lack coordinates is
+/// different: every value is still recognizable and legitimately yields
+/// `Ok(vec![])`. An empty `nodes` object always yields `Ok(vec![])` so
+/// reconciliation still runs.
 pub fn parse_nodes(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
     let root: Value = serde_json::from_str(body).context("parsing the FM Poland response")?;
     let nodes = root
@@ -76,15 +80,13 @@ pub fn parse_nodes(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
         .and_then(Value::as_object)
         .context("the FM Poland response has no `nodes` object; refusing to reconcile")?;
 
-    if !nodes.is_empty()
-        && !nodes
-            .iter()
-            .any(|(key, value)| !key.trim().is_empty() && is_node_object(value))
-    {
-        bail!(
-            "the FM Poland `nodes` object contains no recognizable node objects; \
-             refusing to reconcile"
-        );
+    for (key, value) in nodes {
+        if !is_node_object(value) {
+            bail!(
+                "the FM Poland node {key:?} is not a recognizable node object; \
+                 refusing to reconcile"
+            );
+        }
     }
 
     let observed_at = Utc::now();
@@ -152,13 +154,22 @@ fn draft(
 ///
 /// Recognizability means the object carries at least one known node field, not
 /// that the node is usable: a node without coordinates is still recognizable
-/// and is skipped later. The guard exists only to reject an upstream shape
-/// change where every value is `null`, a scalar, or an empty object, which
-/// would otherwise look like a successful poll with zero nodes and reconcile
-/// every stored FM Poland row offline.
+/// and is skipped later. Every value must pass this check; a single valid node
+/// alongside a `null`, scalar, array, or empty object means the upstream shape
+/// changed and the poll must not reconcile.
 fn is_node_object(value: &Value) -> bool {
-    const NODE_FIELDS: [&str; 10] = [
-        "LAT", "LONG", "TXFREQ", "RXFREQ", "CTCSS", "Mode", "Type", "Location", "Website", "Sysop",
+    const NODE_FIELDS: [&str; 11] = [
+        "LAT",
+        "LONG",
+        "TXFREQ",
+        "RXFREQ",
+        "Mode",
+        "Type",
+        "Location",
+        "Website",
+        "CTCSS",
+        "LinkedTo",
+        "DefaultTG",
     ];
 
     value
@@ -551,10 +562,75 @@ mod tests {
         ] {
             let error = parse_nodes(body).expect_err("no node objects must not reconcile");
             assert!(
-                error.to_string().contains("no recognizable node objects"),
+                error.to_string().contains("not a recognizable node object"),
                 "{body} produced an unrelated error: {error}"
             );
         }
+    }
+
+    #[test]
+    fn parse_nodes_rejects_junk_alongside_a_valid_node() {
+        // One good node plus a shape-changed value must fail the whole poll:
+        // accepting the subset would mark every absent stored node offline.
+        let body = json!({
+            "nodes": {
+                "HF2K": {
+                    "LAT": "54.1604817",
+                    "LONG": "19.4107178",
+                    "TXFREQ": "145.25",
+                    "Mode": "WIDE FM",
+                    "Type": "3"
+                },
+                "JUNK": {}
+            }
+        })
+        .to_string();
+
+        let error = parse_nodes(&body).expect_err("junk beside a valid node must not reconcile");
+        assert!(
+            error.to_string().contains("JUNK"),
+            "the offending node should be named: {error}"
+        );
+    }
+
+    #[test]
+    fn parse_nodes_rejects_null_array_and_scalar_values() {
+        for junk in [
+            json!(null),
+            json!(["LAT", "52.0"]),
+            json!("node"),
+            json!(42),
+        ] {
+            let body = json!({
+                "nodes": {
+                    "REAL": {"LAT": "52.0", "LONG": "21.0"},
+                    "JUNK": junk
+                }
+            })
+            .to_string();
+
+            let error = parse_nodes(&body).expect_err("non-object node values must not reconcile");
+            assert!(
+                error.to_string().contains("JUNK"),
+                "{body} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_nodes_accepts_a_recognizable_node_without_coordinates() {
+        let body = json!({
+            "nodes": {
+                "NOCOORD": {"TXFREQ": "145.25", "Mode": "VOIP", "LinkedTo": "HF2K"}
+            }
+        })
+        .to_string();
+
+        let drafts = parse_nodes(&body).expect("a node without coordinates is recognizable");
+        assert!(
+            drafts.is_empty(),
+            "the valid node must be skipped, not turn the response into an error"
+        );
     }
 
     #[test]
@@ -572,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_nodes_keeps_real_nodes_alongside_junk_values() {
+    fn parse_nodes_rejects_junk_values_alongside_real_nodes() {
         let body = json!({
             "nodes": {
                 "JUNK": null,
@@ -581,9 +657,10 @@ mod tests {
         })
         .to_string();
 
-        let drafts = parse_nodes(&body).expect("parse");
-        assert_eq!(drafts.len(), 1);
-        assert_eq!(drafts[0].source_id, "REAL");
+        assert!(
+            parse_nodes(&body).is_err(),
+            "a null node value beside a real node is a shape failure"
+        );
     }
 
     #[test]

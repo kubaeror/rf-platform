@@ -79,13 +79,25 @@ LIMIT 1
 FOR UPDATE OF e SKIP LOCKED
 ";
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 struct QueuedAlertRow {
     #[sqlx(flatten)]
     event: AlertEventRow,
     channel_type: Option<String>,
     target_endpoint: Option<String>,
     watchdog_active: Option<bool>,
+}
+
+impl std::fmt::Debug for QueuedAlertRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("QueuedAlertRow")
+            .field("event", &self.event)
+            .field("channel_type", &self.channel_type)
+            .field("target_endpoint", &"<redacted>")
+            .field("watchdog_active", &self.watchdog_active)
+            .finish()
+    }
 }
 
 /// Build the HTTP client shared by every dispatcher pass.
@@ -500,6 +512,36 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("alert event is loaded")
+    }
+
+    #[test]
+    fn queued_alert_debug_redacts_target_endpoint() {
+        let row = QueuedAlertRow {
+            event: AlertEventRow {
+                id: Uuid::nil(),
+                watchdog_id: Uuid::nil(),
+                user_id: Uuid::nil(),
+                event_type: "STATION_NEW".to_string(),
+                entity_type: "STATION".to_string(),
+                entity_id: "entity-1".to_string(),
+                title: "Nowa stacja".to_string(),
+                body: "Treść".to_string(),
+                payload: serde_json::json!({}),
+                status: "PENDING".to_string(),
+                attempts: 0,
+                next_attempt_at: Utc::now(),
+                sent_at: None,
+                error: None,
+                created_at: Utc::now(),
+            },
+            channel_type: Some("DISCORD_WEBHOOK".to_string()),
+            target_endpoint: Some("https://discord.com/api/webhooks/1/secret-token".to_string()),
+            watchdog_active: Some(true),
+        };
+
+        let debug = format!("{row:?}");
+        assert!(!debug.contains("secret-token"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 
     #[test]

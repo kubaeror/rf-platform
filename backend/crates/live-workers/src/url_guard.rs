@@ -29,8 +29,10 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 /// are rejected. When `allow_private` is false, literal
 /// loopback/private/CGNAT/link-local/multicast/reserved/unspecified addresses
 /// (including IPv4-compatible, IPv4-mapped, NAT64, 6to4, and Teredo transition
-/// forms) and `localhost` hostnames are rejected. Other hostnames are **not**
-/// resolved here; this is only the deterministic, I/O-free part of the guard.
+/// forms) and `localhost` hostnames are rejected. Both the well-known NAT64
+/// prefix `64:ff9b::/96` and the local-use prefix `64:ff9b:1::/48` are blocked.
+/// Other hostnames are **not** resolved here; this is only the deterministic,
+/// I/O-free part of the guard.
 ///
 /// This is crate-private because it is not a complete SSRF check on its own.
 /// Use [`validate_receiver_url`] for the full check.
@@ -186,9 +188,16 @@ fn is_disallowed_ipv6(address: Ipv6Addr) -> bool {
 
     let segments = address.segments();
 
-    // NAT64 64:ff9b::/96 embeds an IPv4 address in the low 32 bits.
-    if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
-        return is_disallowed_ipv4(embedded_ipv4(segments[6], segments[7]));
+    // NAT64 64:ff9b::/96 embeds an IPv4 address in the low 32 bits. The
+    // local-use 64:ff9b:1::/48 prefix (RFC 8215) is operator-specific and is
+    // blocked entirely rather than trying to decode its embedded IPv4.
+    if segments[0] == 0x0064 && segments[1] == 0xff9b {
+        if segments[2] == 0 && segments[3..6] == [0, 0, 0] {
+            return is_disallowed_ipv4(embedded_ipv4(segments[6], segments[7]));
+        }
+        if segments[2] == 1 {
+            return true;
+        }
     }
 
     // 6to4 2002::/16 embeds the IPv4 endpoint in segments 1 and 2.
@@ -273,6 +282,7 @@ mod tests {
             "http://100.64.0.1/",
             "http://[::127.0.0.1]/",
             "http://[64:ff9b::a00:1]/",
+            "http://[64:ff9b:1::a00:1]/",
             "http://[2002:0a00:0001::]/",
             "http://[2001:0000::1]/",
         ] {
@@ -333,6 +343,8 @@ mod tests {
             "http://[::10.0.0.1]/",
             "http://[64:ff9b::a00:1]/",
             "http://[64:ff9b::7f00:1]/",
+            "http://[64:ff9b:1::a00:1]/",
+            "http://[64:ff9b:1::808:808]/",
             "http://[2002:0a00:0001::]/",
             "http://[2002:7f00:0001::]/",
             "http://[2001:0000::1]/",

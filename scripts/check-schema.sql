@@ -1615,16 +1615,20 @@ $$;
 -- existed at migration time. Assert that seed where it is still observable:
 -- the cursor must be at least the pre-migration max, may only advance up to the
 -- current max, and must equal the max exactly when no rows were appended since.
+-- `live_repeater_history` is pruned after 90 days, so a valid database can have
+-- no history rows left; for that prunable stream the upper-bound/equality checks
+-- are skipped when the current max is zero.
 DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'station_history:station_history',
-        'station_channel_state_history:station_channel_state_history',
-        'live_repeater_history:live_repeater_history'
+        'station_history:station_history:false',
+        'station_channel_state_history:station_channel_state_history:false',
+        'live_repeater_history:live_repeater_history:true'
     ];
     stream_name text;
     tbl text;
+    prunable boolean;
     migration_time timestamptz;
     pre_migration_max bigint;
     current_max bigint;
@@ -1640,6 +1644,7 @@ BEGIN
     FOREACH spec IN ARRAY specs LOOP
         stream_name := split_part(spec, ':', 1);
         tbl := split_part(spec, ':', 2);
+        prunable := split_part(spec, ':', 3) = 'true';
 
         SELECT a.last_id INTO last_id
         FROM alert_scan_state a
@@ -1663,15 +1668,18 @@ BEGIN
                 'alert_scan_state.% cursor % is behind the pre-migration max %',
                 stream_name, last_id, pre_migration_max;
         END IF;
-        IF last_id > current_max THEN
-            RAISE EXCEPTION
-                'alert_scan_state.% cursor % is beyond the current max %',
-                stream_name, last_id, current_max;
-        END IF;
-        IF current_max = pre_migration_max AND last_id <> pre_migration_max THEN
-            RAISE EXCEPTION
-                'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
-                stream_name, last_id, pre_migration_max;
+
+        IF NOT (prunable AND current_max = 0) THEN
+            IF last_id > current_max THEN
+                RAISE EXCEPTION
+                    'alert_scan_state.% cursor % is beyond the current max %',
+                    stream_name, last_id, current_max;
+            END IF;
+            IF current_max = pre_migration_max AND last_id <> pre_migration_max THEN
+                RAISE EXCEPTION
+                    'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
+                    stream_name, last_id, pre_migration_max;
+            END IF;
         END IF;
     END LOOP;
 END
