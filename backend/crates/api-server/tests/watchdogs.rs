@@ -30,6 +30,8 @@ const IP_TEST_ALERT: &str = "203.0.113.98";
 const IP_RATE_LIMIT: &str = "203.0.113.99";
 const IP_LIMIT: &str = "203.0.113.100";
 const IP_SCALARS: &str = "203.0.113.101";
+const IP_ADMIN_ALERTS: &str = "203.0.113.102";
+const IP_ADMIN_ALERTS_USER: &str = "203.0.113.103";
 
 const DISCORD_WEBHOOK: &str =
     "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456";
@@ -709,7 +711,7 @@ async fn admin_watchdog_list_masks_other_users_endpoints(pool: PgPool) {
 async fn watchdog_events_are_owner_scoped(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
-    let (owner_jar, _) = login_as_user(
+    let (owner_jar, owner_id) = login_as_user(
         &state.db,
         &state,
         &app,
@@ -783,7 +785,7 @@ async fn watchdog_events_are_owner_scoped(pool: PgPool) {
         event.get("dedupe_key").is_none(),
         "dedupe key must stay internal"
     );
-    assert!(event.get("user_id").is_none());
+    assert_eq!(event["user_id"], owner_id.to_string());
 
     let own_events = get_json(&app, &owner_jar, IP_EVENTS, "/api/v1/watchdogs/events").await;
     assert_eq!(own_events["total"], 1);
@@ -1051,4 +1053,276 @@ async fn watchdog_limit_is_twenty(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
     create_ok(&app, &jar, IP_LIMIT, watchdog_body("after delete")).await;
+}
+
+const ALERT_ENDPOINT: &str =
+    "https://discord.com/api/webhooks/987654321098765432/admin-alert-secret-token";
+const ALERT_PAYLOAD_SECRET: &str = "payload-must-never-leak";
+
+async fn seed_watchdog_for_alert_events(pool: &PgPool, user_id: Uuid) -> Uuid {
+    sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO watchdogs
+             (user_id, name, channel_type, target_endpoint, center_point, radius_meters,
+              event_types, is_active)
+         VALUES ($1, 'alert admin watchdog', 'DISCORD_WEBHOOK', $2,
+                 ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+                 50000, ARRAY['STATION_NEW'], true)
+         RETURNING id",
+    )
+    .bind(user_id)
+    .bind(ALERT_ENDPOINT)
+    .fetch_one(pool)
+    .await
+    .expect("insert watchdog")
+}
+
+struct SeedAlertEvent<'a> {
+    status: &'a str,
+    title: &'a str,
+    dedupe_key: &'a str,
+    sent_at: Option<&'a str>,
+    created_at: &'a str,
+}
+
+async fn seed_alert_event(
+    pool: &PgPool,
+    watchdog_id: Uuid,
+    user_id: Uuid,
+    event: SeedAlertEvent<'_>,
+) -> Uuid {
+    sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO alert_events
+             (watchdog_id, user_id, event_type, entity_type, entity_id, title, body,
+              payload, dedupe_key, status, attempts, sent_at, error, created_at)
+         VALUES ($1, $2, 'STATION_NEW', 'STATION', 'station-1', $3,
+                 'Treść alertu', $4::jsonb, $5, $6, 2, $7::timestamptz, NULL,
+                 $8::timestamptz)
+         RETURNING id",
+    )
+    .bind(watchdog_id)
+    .bind(user_id)
+    .bind(event.title)
+    .bind(format!(r#"{{"secret":"{ALERT_PAYLOAD_SECRET}"}}"#))
+    .bind(event.dedupe_key)
+    .bind(event.status)
+    .bind(event.sent_at)
+    .bind(event.created_at)
+    .fetch_one(pool)
+    .await
+    .expect("insert alert event")
+}
+
+fn assert_no_alert_secrets(body: &Value) {
+    let raw = body.to_string();
+    for needle in [
+        "target_endpoint",
+        "payload",
+        "dedupe_key",
+        "next_attempt_at",
+        ALERT_ENDPOINT,
+        "admin-alert-secret-token",
+        ALERT_PAYLOAD_SECRET,
+    ] {
+        assert!(
+            !raw.contains(needle),
+            "response must not expose {needle}: {raw}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_alert_events_requires_admin(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+
+    let (admin_jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ADMIN_ALERTS,
+        "alert-admin",
+        "alert admin password",
+    )
+    .await;
+    let (user_jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_ADMIN_ALERTS_USER,
+        "alert-user",
+        "alert user password",
+    )
+    .await;
+
+    let empty = get_json(
+        &app,
+        &admin_jar,
+        IP_ADMIN_ALERTS,
+        "/api/v1/admin/alert-events",
+    )
+    .await;
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["limit"], 50);
+    assert_eq!(empty["offset"], 0);
+    assert!(items(&empty).is_empty());
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/admin/alert-events",
+            IP_ADMIN_ALERTS_USER,
+            &user_jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "normal users must not read the alert outbox"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/admin/alert-events",
+            IP_ADMIN_ALERTS_USER,
+            &CookieJar::default(),
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_alert_events_filters_status_and_omits_endpoints(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ADMIN_ALERTS,
+        "alert-admin-filters",
+        "alert admin filters password",
+    )
+    .await;
+
+    let owner_id = seed_user(
+        &state.db,
+        "alert-owner",
+        "alert owner password",
+        Role::User,
+        true,
+    )
+    .await;
+    let watchdog_id = seed_watchdog_for_alert_events(&state.db, owner_id).await;
+
+    let pending_id = seed_alert_event(
+        &state.db,
+        watchdog_id,
+        owner_id,
+        SeedAlertEvent {
+            status: "PENDING",
+            title: "Oczekujący alert",
+            dedupe_key: &"a".repeat(64),
+            sent_at: None,
+            created_at: "2026-11-02T12:00:00Z",
+        },
+    )
+    .await;
+    let sent_id = seed_alert_event(
+        &state.db,
+        watchdog_id,
+        owner_id,
+        SeedAlertEvent {
+            status: "SENT",
+            title: "Wysłany alert",
+            dedupe_key: &"b".repeat(64),
+            sent_at: Some("2026-11-02T11:01:00Z"),
+            created_at: "2026-11-02T11:00:00Z",
+        },
+    )
+    .await;
+
+    let all = get_json(&app, &jar, IP_ADMIN_ALERTS, "/api/v1/admin/alert-events").await;
+    assert_eq!(all["total"], 2);
+    assert_no_alert_secrets(&all);
+
+    let rows = items(&all);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], pending_id.to_string());
+    assert_eq!(rows[0]["status"], "PENDING");
+    assert_eq!(rows[0]["attempts"], 2);
+    assert!(rows[0]["sent_at"].is_null());
+    assert_eq!(rows[1]["id"], sent_id.to_string());
+    assert_eq!(rows[1]["status"], "SENT");
+    assert_eq!(rows[1]["sent_at"], "2026-11-02T11:01:00Z");
+
+    for row in rows {
+        assert_eq!(row["watchdog_id"], watchdog_id.to_string());
+        assert_eq!(row["user_id"], owner_id.to_string());
+        assert_eq!(row["event_type"], "STATION_NEW");
+        assert_eq!(row["entity_type"], "STATION");
+        assert_eq!(row["entity_id"], "station-1");
+        assert_eq!(row["body"], "Treść alertu");
+        assert!(row["error"].is_null());
+        assert!(row["created_at"].is_string());
+    }
+
+    let sent = get_json(
+        &app,
+        &jar,
+        IP_ADMIN_ALERTS,
+        "/api/v1/admin/alert-events?status=SENT",
+    )
+    .await;
+    assert_eq!(sent["total"], 1);
+    assert_eq!(items(&sent).len(), 1);
+    assert_eq!(items(&sent)[0]["id"], sent_id.to_string());
+    assert_no_alert_secrets(&sent);
+
+    let pending = get_json(
+        &app,
+        &jar,
+        IP_ADMIN_ALERTS,
+        "/api/v1/admin/alert-events?status=PENDING",
+    )
+    .await;
+    assert_eq!(pending["total"], 1);
+    assert_eq!(items(&pending)[0]["id"], pending_id.to_string());
+
+    let page = get_json(
+        &app,
+        &jar,
+        IP_ADMIN_ALERTS,
+        "/api/v1/admin/alert-events?limit=1&offset=1",
+    )
+    .await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["limit"], 1);
+    assert_eq!(page["offset"], 1);
+    assert_eq!(items(&page).len(), 1);
+    assert_eq!(items(&page)[0]["id"], sent_id.to_string());
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/admin/alert-events?status=BOGUS",
+            IP_ADMIN_ALERTS,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

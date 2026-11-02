@@ -458,6 +458,7 @@ export interface WatchdogUpdateInput {
 export interface AlertEventSummary {
   id: string
   watchdog_id: string
+  user_id: string
   event_type: string
   entity_type: string
   entity_id: string

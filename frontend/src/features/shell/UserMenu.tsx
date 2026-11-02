@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import {
   Activity,
   Bell,
+  BellRing,
   ChevronDown,
   Database,
   KeyRound,
@@ -98,6 +99,12 @@ export function UserMenu() {
                 <Link to="/admin/web-sdrs">
                   <Radio />
                   WebSDR
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/alerts">
+                  <BellRing />
+                  Alerty
                 </Link>
               </DropdownMenuItem>
             </>

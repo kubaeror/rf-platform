@@ -41,6 +41,11 @@ const AdminWebSdrsPage = lazy(() =>
     default: module.AdminWebSdrsPage,
   })),
 )
+const AdminAlertEventsPage = lazy(() =>
+  import('@/routes/AdminAlertEventsPage').then((module) => ({
+    default: module.AdminAlertEventsPage,
+  })),
+)
 
 function RouteFallback() {
   return (
@@ -89,6 +94,10 @@ function App() {
             <Route
               path="/admin/web-sdrs"
               element={lazyRoute(<AdminWebSdrsPage />)}
+            />
+            <Route
+              path="/admin/alerts"
+              element={lazyRoute(<AdminAlertEventsPage />)}
             />
           </Route>
 

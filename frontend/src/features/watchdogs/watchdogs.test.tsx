@@ -67,6 +67,7 @@ function makeEvent(
   return {
     id: 'event-1',
     watchdog_id: 'watchdog-1',
+    user_id: 'user-1',
     event_type: 'STATION_NEW',
     entity_type: 'STATION',
     entity_id: 'station-1',

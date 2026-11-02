@@ -319,7 +319,7 @@ pub async fn list_alert_events(
     page: Pagination,
 ) -> Result<Page<AlertEventSummary>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(
-        "SELECT id, watchdog_id, event_type, entity_type, entity_id, title, body, \
+        "SELECT id, watchdog_id, user_id, event_type, entity_type, entity_id, title, body, \
                 status, attempts, sent_at, error, created_at \
          FROM alert_events WHERE user_id = ",
     );
@@ -361,10 +361,60 @@ fn push_watchdog_filter(builder: &mut QueryBuilder<Postgres>, watchdog_id: Optio
     }
 }
 
+/// List the whole alert outbox for the admin delivery table.
+///
+/// `payload` and `dedupe_key` are internal and are never selected, and the
+/// watchdogs table is never joined, so `target_endpoint` cannot leak.
+pub async fn list_all_alert_events(
+    pool: &PgPool,
+    status: Option<&str>,
+    page: Pagination,
+) -> Result<Page<AlertEventSummary>, ApiError> {
+    let mut query = QueryBuilder::<Postgres>::new(
+        "SELECT id, watchdog_id, user_id, event_type, entity_type, entity_id, title, body, \
+                status, attempts, sent_at, error, created_at \
+         FROM alert_events WHERE TRUE",
+    );
+    push_status_filter(&mut query, status);
+    query.push(" ORDER BY created_at DESC, id DESC LIMIT ");
+    query.push_bind(page.limit);
+    query.push(" OFFSET ");
+    query.push_bind(page.offset);
+
+    let rows = query
+        .build_query_as::<AlertEventRow>()
+        .fetch_all(pool)
+        .await
+        .map_err(|error| query_error("admin alert event list", error))?;
+
+    let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) FROM alert_events WHERE TRUE");
+    push_status_filter(&mut count, status);
+    let total = count
+        .build_query_scalar::<i64>()
+        .fetch_one(pool)
+        .await
+        .map_err(|error| query_error("admin alert event count", error))?;
+
+    Ok(Page {
+        items: rows.into_iter().map(AlertEventSummary::from).collect(),
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+fn push_status_filter(builder: &mut QueryBuilder<Postgres>, status: Option<&str>) {
+    if let Some(status) = status {
+        builder.push(" AND status = ");
+        builder.push_bind(status);
+    }
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct AlertEventRow {
     id: Uuid,
     watchdog_id: Uuid,
+    user_id: Uuid,
     event_type: String,
     entity_type: String,
     entity_id: String,
@@ -382,6 +432,7 @@ impl From<AlertEventRow> for AlertEventSummary {
         Self {
             id: row.id,
             watchdog_id: row.watchdog_id,
+            user_id: row.user_id,
             event_type: row.event_type,
             entity_type: row.entity_type,
             entity_id: row.entity_id,

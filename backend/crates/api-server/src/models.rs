@@ -720,6 +720,7 @@ impl WatchdogUpdateRequest {
 pub struct AlertEventSummary {
     pub id: Uuid,
     pub watchdog_id: Uuid,
+    pub user_id: Uuid,
     pub event_type: String,
     pub entity_type: String,
     pub entity_id: String,
@@ -741,6 +742,13 @@ pub struct WatchdogQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct AlertEventQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListAlertEventsQuery {
+    pub status: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
