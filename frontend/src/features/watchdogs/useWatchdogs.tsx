@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 
 import { apiFetch, ApiError } from '@/lib/api'
 import type {
@@ -9,70 +14,38 @@ import type {
   WatchdogUpdateInput,
 } from '@/types/api'
 
+export {
+  ALERT_EVENT_STATUS_LABELS,
+  WATCHDOG_CHANNEL_LABELS,
+  WATCHDOG_EVENT_LABELS,
+  WATCHDOG_EVENT_TYPES,
+  alertEventStatusLabel,
+  watchdogChannelLabel,
+  watchdogEventLabel,
+} from '@/lib/watchdogLabels'
+
 export const WATCHDOGS_QUERY_KEY = ['watchdogs'] as const
 export const WATCHDOG_EVENTS_QUERY_KEY = ['watchdog-events'] as const
 
 export const DEFAULT_RADIUS_METERS = 50_000
-
-export const WATCHDOG_EVENT_TYPES = [
-  'STATION_NEW',
-  'STATION_CHANGED',
-  'STATION_EXPIRED',
-  'CHANNEL_NEW',
-  'CHANNEL_CHANGED',
-  'CHANNEL_EXPIRED',
-  'REPEATER_NEW',
-  'REPEATER_CHANGED',
-  'REPEATER_STATUS',
-] as const
-
-export const WATCHDOG_EVENT_LABELS: Record<string, string> = {
-  STATION_NEW: 'Nowa stacja',
-  STATION_CHANGED: 'Zmiana stacji',
-  STATION_EXPIRED: 'Wygaśnięcie stacji',
-  CHANNEL_NEW: 'Nowy kanał',
-  CHANNEL_CHANGED: 'Zmiana kanału',
-  CHANNEL_EXPIRED: 'Wygaśnięcie kanału',
-  REPEATER_NEW: 'Nowy przemiennik',
-  REPEATER_CHANGED: 'Zmiana przemiennika',
-  REPEATER_STATUS: 'Zmiana statusu przemiennika',
-  TEST: 'Test',
-}
-
-export const WATCHDOG_CHANNEL_LABELS: Record<string, string> = {
-  DISCORD_WEBHOOK: 'Discord',
-  TELEGRAM: 'Telegram',
-}
-
-export const ALERT_EVENT_STATUS_LABELS: Record<string, string> = {
-  PENDING: 'Oczekuje',
-  SENT: 'Wysłany',
-  FAILED: 'Błąd',
-  SKIPPED: 'Pominięty',
-}
-
-export function watchdogEventLabel(eventType: string): string {
-  return WATCHDOG_EVENT_LABELS[eventType] ?? eventType
-}
-
-export function watchdogChannelLabel(channelType: string): string {
-  return WATCHDOG_CHANNEL_LABELS[channelType] ?? channelType
-}
-
-export function alertEventStatusLabel(status: string): string {
-  return ALERT_EVENT_STATUS_LABELS[status] ?? status
-}
 
 /** Keep the API's Polish error message when it is available. */
 export function watchdogErrorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback
 }
 
-/** Every watchdog owned by the current user. */
-export function useWatchdogs() {
+/**
+ * Every watchdog owned by the current user. Admins can opt into the API's
+ * documented `?all=true` view, which lists watchdogs owned by every user.
+ */
+export function useWatchdogs(all = false) {
   return useQuery<WatchdogsResponse>({
-    queryKey: WATCHDOGS_QUERY_KEY,
-    queryFn: () => apiFetch<WatchdogsResponse>('/api/v1/watchdogs'),
+    queryKey: [...WATCHDOGS_QUERY_KEY, { all }],
+    queryFn: () =>
+      apiFetch<WatchdogsResponse>('/api/v1/watchdogs', {
+        query: all ? { all: true } : undefined,
+      }),
+    placeholderData: keepPreviousData,
   })
 }
 

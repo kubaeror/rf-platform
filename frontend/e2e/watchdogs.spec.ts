@@ -29,7 +29,9 @@ test('admin can inspect watchdogs and a queued test alert', async ({ page }) => 
     .filter({ hasText: WATCHDOG_NAME })
 
   await expect(watchdogRow).toBeVisible()
-  await expect(watchdogRow.getByTestId('watchdog-target')).toHaveText('Discord')
+  await expect(watchdogRow.getByTestId('watchdog-target')).toHaveText(
+    'Widoczny',
+  )
   await expect(watchdogRow.getByText('Aktywny', { exact: true })).toBeVisible()
   await expect(watchdogRow).toContainText('Obszar')
 

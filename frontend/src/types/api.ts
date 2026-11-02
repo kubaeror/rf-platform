@@ -454,7 +454,7 @@ export interface WatchdogUpdateInput {
   is_active?: boolean
 }
 
-/** One row from the alert outbox as exposed to its owner. */
+/** One row from the alert outbox as exposed to its owner or an admin. */
 export interface AlertEventSummary {
   id: string
   watchdog_id: string

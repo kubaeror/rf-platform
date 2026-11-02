@@ -12,6 +12,7 @@ import type { WorkerStatus } from '@/types/api'
 
 import {
   formatWorkerAge,
+  formatWorkerInterval,
   useWorkers,
   workerHealthLabel,
   workerStatusLabel,
@@ -26,7 +27,7 @@ function statusVariant(status: string) {
     return 'default' as const
   }
 
-  return status === 'OK' ? ('secondary' as const) : ('outline' as const)
+  return status === 'OK' ? ('success' as const) : ('outline' as const)
 }
 
 function WorkerTable({ workers }: { workers: WorkerStatus[] }) {
@@ -54,9 +55,7 @@ function WorkerTable({ workers }: { workers: WorkerStatus[] }) {
               </Badge>
             </TableCell>
             <TableCell>
-              <Badge
-                variant={worker.healthy ? 'secondary' : 'destructive'}
-              >
+              <Badge variant={worker.healthy ? 'success' : 'destructive'}>
                 {workerHealthLabel(worker.healthy)}
               </Badge>
             </TableCell>
@@ -69,7 +68,7 @@ function WorkerTable({ workers }: { workers: WorkerStatus[] }) {
               </div>
             </TableCell>
             <TableCell className="text-right">
-              {formatCount(worker.expected_interval_secs)} s
+              {formatWorkerInterval(worker.expected_interval_secs)}
             </TableCell>
             <TableCell className="text-right">
               {formatCount(worker.items_seen)}
@@ -111,7 +110,11 @@ export function WorkersPage() {
           role="alert"
           className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
         >
-          <p>Nie udało się pobrać statusu workerów.</p>
+          <p>
+            {workers.length > 0
+              ? 'Nie udało się odświeżyć statusu workerów. Pokazuję ostatnie znane dane.'
+              : 'Nie udało się pobrać statusu workerów.'}
+          </p>
           <button
             type="button"
             className="mt-2 min-h-8 underline underline-offset-4"
@@ -134,7 +137,7 @@ export function WorkersPage() {
         </p>
       ) : null}
 
-      {!isError && workers.length > 0 ? (
+      {workers.length > 0 ? (
         <div className="rounded-lg border border-border">
           <WorkerTable workers={workers} />
         </div>

@@ -121,6 +121,7 @@ type WatchdogField =
   | 'name'
   | 'target'
   | 'filters'
+  | 'coordinates'
   | 'latitude'
   | 'longitude'
   | 'radius'
@@ -253,7 +254,9 @@ export function WatchdogDialog({
           ? 'TELEGRAM'
           : 'DISCORD_WEBHOOK',
       )
-      setTargetEndpoint(watchdog.target_endpoint ?? '')
+      setTargetEndpoint(
+        watchdog.target_masked ? '' : (watchdog.target_endpoint ?? ''),
+      )
       setAreaEnabled(watchdog.center !== null)
       setLatitude(watchdog.center ? String(watchdog.center.lat) : '')
       setLongitude(watchdog.center ? String(watchdog.center.lon) : '')
@@ -368,7 +371,11 @@ export function WatchdogDialog({
     }
 
     const trimmedTarget = targetEndpoint.trim()
-    const shouldSubmitTarget = !maskedTarget || targetDirty
+    // A masked edit has no stored endpoint in the form. Leaving the field
+    // empty (even after typing and clearing it) must keep the stored target
+    // rather than trying to submit an empty endpoint.
+    const shouldSubmitTarget =
+      !maskedTarget || (targetDirty && trimmedTarget !== '')
     if (shouldSubmitTarget) {
       if (!trimmedTarget) {
         fail(
@@ -422,11 +429,12 @@ export function WatchdogDialog({
     let radius: number | null = null
     if (areaEnabled) {
       if (!latitude.trim() || !longitude.trim()) {
-        fail(
-          'latitude',
-          WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired,
-          latitudeRef.current,
-        )
+        setFieldErrors({
+          coordinates: WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired,
+        })
+        setError(null)
+        latitudeRef.current?.focus()
+        latitudeRef.current?.scrollIntoView?.({ block: 'center' })
         return
       }
 
@@ -609,7 +617,7 @@ export function WatchdogDialog({
             ref={errorRef}
             tabIndex={-1}
             role="alert"
-            className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive outline-none"
+            className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive outline-none focus:ring-3 focus:ring-ring/50 focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             {error}
           </p>
@@ -642,9 +650,10 @@ export function WatchdogDialog({
             <Label id="watchdog-channel-label">Kanał</Label>
             <Select
               value={channelType}
-              onValueChange={(value) =>
+              onValueChange={(value) => {
                 setChannelType(value as WatchdogChannelType)
-              }
+                clearFieldErrors('target')
+              }}
             >
               <SelectTrigger
                 aria-labelledby="watchdog-channel-label"
@@ -726,6 +735,7 @@ export function WatchdogDialog({
                 setAreaEnabled(checked)
                 clearFieldErrors(
                   'filters',
+                  'coordinates',
                   'latitude',
                   'longitude',
                   'radius',
@@ -745,16 +755,20 @@ export function WatchdogDialog({
                       inputMode="decimal"
                       value={latitude}
                       aria-invalid={
-                        fieldErrors.latitude ? true : undefined
+                        fieldErrors.latitude || fieldErrors.coordinates
+                          ? true
+                          : undefined
                       }
                       aria-describedby={
                         fieldErrors.latitude
                           ? 'watchdog-latitude-error'
-                          : undefined
+                          : fieldErrors.coordinates
+                            ? 'watchdog-coordinates-error'
+                            : undefined
                       }
                       onChange={(event) => {
                         setLatitude(event.target.value)
-                        clearFieldErrors('latitude')
+                        clearFieldErrors('latitude', 'coordinates')
                       }}
                       autoComplete="off"
                     />
@@ -771,16 +785,20 @@ export function WatchdogDialog({
                       inputMode="decimal"
                       value={longitude}
                       aria-invalid={
-                        fieldErrors.longitude ? true : undefined
+                        fieldErrors.longitude || fieldErrors.coordinates
+                          ? true
+                          : undefined
                       }
                       aria-describedby={
                         fieldErrors.longitude
                           ? 'watchdog-longitude-error'
-                          : undefined
+                          : fieldErrors.coordinates
+                            ? 'watchdog-coordinates-error'
+                            : undefined
                       }
                       onChange={(event) => {
                         setLongitude(event.target.value)
-                        clearFieldErrors('longitude')
+                        clearFieldErrors('longitude', 'coordinates')
                       }}
                       autoComplete="off"
                     />
@@ -790,6 +808,10 @@ export function WatchdogDialog({
                     />
                   </div>
                 </div>
+                <FieldError
+                  id="watchdog-coordinates-error"
+                  message={fieldErrors.coordinates}
+                />
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="watchdog-radius">Promień (m)</Label>
                   <Input
@@ -936,7 +958,7 @@ export function WatchdogDialog({
                 ? 'watchdog-event-types-error'
                 : undefined
             }
-            className="flex flex-col gap-2 outline-none"
+            className="flex flex-col gap-2 rounded-lg outline-none focus:ring-3 focus:ring-ring/50 focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <legend className="mb-1 text-sm font-medium">
               Typy zdarzeń

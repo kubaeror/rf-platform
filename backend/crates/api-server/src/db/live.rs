@@ -99,6 +99,9 @@ const SONDE_POSITIONS_SQL: &str = "\
 ///
 /// `age_seconds` and `healthy` are derived by the database so every reader sees
 /// the same clock. A worker without a successful run yet is never healthy.
+/// `expected_interval_secs` is coalesced to zero in both the projection and the
+/// freshness predicate: a heartbeat without a declared cadence has no interval,
+/// which is exactly what a zero value means to the UI.
 const WORKER_HEARTBEATS_SQL: &str = "\
     SELECT worker, status, \
            COALESCE(expected_interval_secs, 0) AS expected_interval_secs, \

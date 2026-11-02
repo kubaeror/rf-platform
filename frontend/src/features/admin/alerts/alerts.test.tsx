@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -226,11 +226,88 @@ describe('AdminAlertEventsPage', () => {
     const initial = requests.length
     expect(initial).toBe(1)
 
-    vi.advanceTimersByTime(15_000)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14_999)
+    })
+    await waitForRequestCount(initial)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
     await waitForRequestCount(initial + 1)
 
-    vi.advanceTimersByTime(15_000)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
     await waitForRequestCount(initial + 2)
+  })
+
+  it('keeps the last known table when a background refetch fails', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let calls = 0
+
+    server.use(
+      http.get('/api/v1/admin/alert-events', ({ request }) => {
+        requests.push(new URL(request.url))
+        calls += 1
+
+        if (calls === 1) {
+          return HttpResponse.json({
+            items: [makeAlert()],
+            total: 1,
+            limit: 20,
+            offset: 0,
+          })
+        }
+
+        return HttpResponse.json(
+          { error: { code: 'internal', message: 'baza danych niedostępna' } },
+          { status: 500 },
+        )
+      }),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('alert-events-table')).toBeInTheDocument()
+    expect(screen.getByText('Nowa stacja SP1ABC')).toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    await waitForRequestCount(2)
+
+    expect(
+      await screen.findByText(
+        'Nie udało się odświeżyć alertów. Pokazuję ostatnie znane dane.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('alert-events-table')).toBeInTheDocument()
+    expect(screen.getByText('Nowa stacja SP1ABC')).toBeInTheDocument()
+  })
+
+  it('renders a provider error with a URL or token as plain text', async () => {
+    const errorText =
+      'POST https://discord.com/api/webhooks/123/token-secret failed token=abc123'
+
+    server.use(
+      alertsHandler([
+        makeAlert({
+          id: 'alert-error',
+          status: 'FAILED',
+          attempts: 1,
+          error: errorText,
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    const row = await screen.findByTestId('alert-event-row')
+    expect(within(row).getByText(errorText)).toBeInTheDocument()
+    expect(within(row).queryByRole('link')).not.toBeInTheDocument()
+    expect(row.querySelector('a')).toBeNull()
+    expect(row.innerHTML).not.toContain('href=')
   })
 
   it('shows an alert when the alert-events request fails', async () => {

@@ -12,20 +12,29 @@ export const LIVE_PARAM = 'live'
 
 /**
  * Parse the `live` query parameter. The format is `repeater:<id>`,
- * `sonde:<serial>`, or `websdr:<id>`; anything else is ignored.
+ * `sonde:<serial>`, or `websdr:<id>`; anything else is ignored. Values are
+ * trimmed and IDs may not contain another separator.
  */
 export function parseLiveParam(value: string | null): LiveSelection | null {
   if (!value) {
     return null
   }
 
-  const separator = value.indexOf(':')
-  if (separator <= 0 || separator === value.length - 1) {
+  const trimmed = value.trim()
+  if (!trimmed) {
     return null
   }
 
-  const kind = value.slice(0, separator)
-  const id = value.slice(separator + 1)
+  const separator = trimmed.indexOf(':')
+  if (separator <= 0 || separator === trimmed.length - 1) {
+    return null
+  }
+
+  const kind = trimmed.slice(0, separator)
+  const id = trimmed.slice(separator + 1).trim()
+  if (!id || id.includes(':')) {
+    return null
+  }
 
   switch (kind) {
     case 'repeater':
@@ -64,8 +73,7 @@ interface DeepLinkState {
 function readDeepLink(search: string): DeepLinkState {
   const params = new URLSearchParams(search)
   const live = parseLiveParam(params.get(LIVE_PARAM))
-  const rawStation = params.get(STATION_PARAM)
-  const station = rawStation && rawStation.trim() ? rawStation : null
+  const station = params.get(STATION_PARAM)?.trim() || null
 
   return live ? { station: null, live } : { station, live: null }
 }
@@ -120,6 +128,7 @@ export function useDeepLink(): void {
   )
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
   const setPanel = useUiStore((state) => state.setPanel)
+  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
   const setDeepLinkLiveFocus = useUiStore(
     (state) => state.setDeepLinkLiveFocus,
   )
@@ -167,14 +176,19 @@ export function useDeepLink(): void {
 
       if (next.live) {
         setPanel('live')
+        // On mobile and tablet the panel lives in a modal sheet, which stays
+        // closed unless the deep link explicitly opens it.
+        setPanelOpen(true)
       } else if (next.station) {
         setPanel('stations')
+        setPanelOpen(true)
       }
     },
     [
       setDeepLinkLiveFocus,
       setLiveSelection,
       setPanel,
+      setPanelOpen,
       setSelectedStationId,
     ],
   )

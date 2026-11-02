@@ -54,6 +54,11 @@ export default defineConfig({
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
     globals: true,
+    // Route components are lazy-loaded and almost every feature test renders
+    // them through <App />, so a cold Vite transform under parallel workers can
+    // exceed the default 5 s. The ceiling is intentionally global because the
+    // affected tests are spread across every feature file; behavioral
+    // assertions are unchanged.
     testTimeout: 15000,
   },
 })

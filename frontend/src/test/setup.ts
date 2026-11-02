@@ -8,7 +8,9 @@ import { server } from './msw'
 
 // Route components are lazy-loaded, so the first render of a route waits for a
 // dynamic import. Cold transforms under parallel workers can exceed the 1s
-// Testing Library default.
+// Testing Library default. This stays global because nearly every feature test
+// renders a lazy route through <App/>; individual find-by timeouts would be
+// easy to miss and would not change the behavioral assertions.
 configure({ asyncUtilTimeout: 10000 })
 
 beforeAll(() => {

@@ -169,15 +169,21 @@ export const useUiStore = create<UiState>()((set) => ({
     })),
   setPanel: (panel) => set({ panel }),
   setPanelOpen: (panelOpen) => set({ panelOpen }),
+  // The URL carries at most one selection, so choosing a station clears the
+  // live selection (and vice versa). Either change also cancels a deep-link
+  // fly that is still waiting for its detail query.
   setSelectedStationId: (selectedStationId) =>
     set((state) => ({
       selectedStationId,
+      liveSelection: selectedStationId === null ? state.liveSelection : null,
       deepLinkLiveFocus:
         selectedStationId === null ? state.deepLinkLiveFocus : null,
     })),
   setLiveSelection: (liveSelection) =>
     set((state) => ({
       liveSelection,
+      selectedStationId:
+        liveSelection === null ? state.selectedStationId : null,
       deepLinkLiveFocus:
         state.deepLinkLiveFocus &&
         sameLiveSelection(state.deepLinkLiveFocus, liveSelection)

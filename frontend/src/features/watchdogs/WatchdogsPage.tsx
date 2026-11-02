@@ -27,6 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useAuth } from '@/features/auth/useAuth'
 import {
   EMPTY_VALUE,
   formatDateTime,
@@ -91,11 +92,13 @@ export function watchdogFilterSummary(watchdog: WatchdogSummary): string {
 
 function WatchdogTable({
   watchdogs,
+  showOwner,
   onEdit,
   onTest,
   onDelete,
 }: {
   watchdogs: WatchdogSummary[]
+  showOwner: boolean
   onEdit: (watchdog: WatchdogSummary) => void
   onTest: (watchdog: WatchdogSummary) => void
   onDelete: (watchdog: WatchdogSummary) => void
@@ -105,6 +108,7 @@ function WatchdogTable({
       <TableHeader>
         <TableRow>
           <TableHead>Nazwa</TableHead>
+          {showOwner ? <TableHead>Właściciel</TableHead> : null}
           <TableHead>Kanał</TableHead>
           <TableHead>Cel</TableHead>
           <TableHead>Filtry</TableHead>
@@ -118,6 +122,13 @@ function WatchdogTable({
         {watchdogs.map((watchdog) => (
           <TableRow key={watchdog.id} data-testid="watchdog-row">
             <TableCell className="font-medium">{watchdog.name}</TableCell>
+            {showOwner ? (
+              <TableCell className="text-muted-foreground">
+                {/* The API masks targets for non-owners, so this flag is the
+                    only owner signal exposed in WatchdogSummary. */}
+                {watchdog.target_masked ? 'Inny użytkownik' : 'Ty'}
+              </TableCell>
+            ) : null}
             <TableCell>
               <Badge variant="outline">
                 {watchdogChannelLabel(watchdog.channel_type)}
@@ -125,8 +136,7 @@ function WatchdogTable({
             </TableCell>
             <TableCell className="text-muted-foreground">
               <span data-testid="watchdog-target">
-                {watchdogChannelLabel(watchdog.channel_type)}
-                {watchdog.target_masked ? ' (zamaskowany)' : ''}
+                {watchdog.target_masked ? 'Ukryty' : 'Widoczny'}
               </span>
             </TableCell>
             <TableCell className="max-w-72 whitespace-normal">
@@ -190,7 +200,12 @@ function WatchdogTable({
 }
 
 export function WatchdogsPage() {
-  const { data, isPending, isError, refetch } = useWatchdogs()
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
+  const [showAll, setShowAll] = useState(false)
+  const { data, isPending, isError, refetch } = useWatchdogs(
+    isAdmin && showAll,
+  )
   const deleteWatchdog = useDeleteWatchdog()
   const testWatchdog = useTestWatchdog()
 
@@ -264,6 +279,17 @@ export function WatchdogsPage() {
             Otrzymuj alerty Discord lub Telegram o zmianach stacji, kanałów i
             przemienników.
           </p>
+          {isAdmin ? (
+            <label className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
+              <input
+                type="checkbox"
+                className="size-4 rounded border-input accent-primary"
+                checked={showAll}
+                onChange={(event) => setShowAll(event.target.checked)}
+              />
+              Pokaż watchdogi wszystkich użytkowników
+            </label>
+          ) : null}
         </div>
         <Button type="button" onClick={openCreate}>
           Nowy watchdog
@@ -321,6 +347,7 @@ export function WatchdogsPage() {
         <div className="rounded-lg border border-border">
           <WatchdogTable
             watchdogs={watchdogs}
+            showOwner={isAdmin && showAll}
             onEdit={openEdit}
             onTest={(watchdog) => void testAlert(watchdog)}
             onDelete={(watchdog) => {

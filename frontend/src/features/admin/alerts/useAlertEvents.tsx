@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 
+import { apiFetch } from '@/lib/api'
 import {
   ALERT_EVENT_STATUS_LABELS,
   WATCHDOG_EVENT_LABELS,
-} from '@/features/watchdogs/useWatchdogs'
-import { apiFetch } from '@/lib/api'
+} from '@/lib/watchdogLabels'
 import type { AlertEventsResponse } from '@/types/api'
 
 export interface AlertEventsParams {
@@ -15,13 +15,6 @@ export interface AlertEventsParams {
 
 /** The admin alert outbox always refreshes on this cadence. */
 export const ALERT_EVENTS_REFETCH_INTERVAL_MS = 15_000
-
-export const ALERT_EVENT_STATUSES = [
-  'PENDING',
-  'SENT',
-  'FAILED',
-  'SKIPPED',
-] as const
 
 /** Map an `alert_events.status` value to its Polish label. */
 export function alertEventStatusLabel(status: string): string {

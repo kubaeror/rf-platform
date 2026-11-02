@@ -1106,6 +1106,8 @@ describe('parseLiveParam', () => {
     expect(parseLiveParam('repeater')).toBeNull()
     expect(parseLiveParam('repeater:')).toBeNull()
     expect(parseLiveParam('unknown:value')).toBeNull()
+    expect(parseLiveParam('repeater:a:b')).toBeNull()
+    expect(parseLiveParam('   ')).toBeNull()
   })
 })
 

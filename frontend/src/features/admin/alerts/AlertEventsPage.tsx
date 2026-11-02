@@ -18,9 +18,9 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
+import { ALERT_EVENT_STATUSES } from '@/lib/watchdogLabels'
 
 import {
-  ALERT_EVENT_STATUSES,
   alertEventStatusLabel,
   alertEventTypeLabel,
   useAlertEvents,
@@ -112,7 +112,11 @@ export function AlertEventsPage() {
           role="alert"
           className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
         >
-          <p>Nie udało się pobrać alertów.</p>
+          <p>
+            {events.length > 0
+              ? 'Nie udało się odświeżyć alertów. Pokazuję ostatnie znane dane.'
+              : 'Nie udało się pobrać alertów.'}
+          </p>
           <button
             type="button"
             className="mt-2 min-h-8 underline underline-offset-4"
@@ -135,7 +139,7 @@ export function AlertEventsPage() {
         </p>
       ) : null}
 
-      {!isError && events.length > 0 ? (
+      {events.length > 0 ? (
         <div className="rounded-lg border border-border">
           <Table data-testid="alert-events-table" aria-label="Alerty">
             <TableHeader>

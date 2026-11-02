@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { apiFetch } from '@/lib/api'
-import { EMPTY_VALUE } from '@/lib/format'
+import { EMPTY_VALUE, formatCount } from '@/lib/format'
 import type { WorkersResponse } from '@/types/api'
 
 /** The admin worker view always refreshes on this cadence. */
@@ -23,6 +23,25 @@ export function workerStatusLabel(status: string): string {
 /** The derived health flag as a Polish label. */
 export function workerHealthLabel(healthy: boolean): string {
   return healthy ? 'Zdrowy' : 'Niesprawny'
+}
+
+/**
+ * Format the expected heartbeat interval. Zero means the worker has not
+ * declared a cadence, so it has no meaningful interval to show.
+ */
+export function formatWorkerInterval(
+  seconds: number | null | undefined,
+): string {
+  if (
+    seconds === null ||
+    seconds === undefined ||
+    !Number.isFinite(seconds) ||
+    seconds <= 0
+  ) {
+    return EMPTY_VALUE
+  }
+
+  return `${formatCount(seconds)} s`
 }
 
 /**
