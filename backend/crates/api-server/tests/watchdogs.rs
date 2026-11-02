@@ -33,6 +33,7 @@ const IP_SCALARS: &str = "203.0.113.101";
 const IP_ADMIN_ALERTS: &str = "203.0.113.102";
 const IP_ADMIN_ALERTS_USER: &str = "203.0.113.103";
 const IP_CREATE_LIMIT: &str = "203.0.113.104";
+const IP_CREATE_LIMIT_TTL: &str = "203.0.113.105";
 
 const DISCORD_WEBHOOK: &str =
     "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456";
@@ -1153,6 +1154,71 @@ async fn watchdog_create_is_rate_limited(pool: PgPool) {
         watchdog_body("other user create"),
     )
     .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_create_rate_limit_repairs_a_key_without_ttl(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, user_id) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_CREATE_LIMIT_TTL,
+        "watchdog-create-limit-ttl",
+        "watchdog create limit ttl password",
+    )
+    .await;
+    clear_watchdog_create_rate_limit(&state, user_id).await;
+
+    let key = format!("watchdog:create:{user_id}");
+    let mut connection = state.redis.get().await.expect("redis connection");
+    deadpool_redis::redis::cmd("SET")
+        .arg(&key)
+        .arg(10)
+        .query_async::<String>(&mut connection)
+        .await
+        .expect("seed a rate-limit key without a TTL");
+
+    let ttl: i64 = deadpool_redis::redis::cmd("TTL")
+        .arg(&key)
+        .query_async(&mut connection)
+        .await
+        .expect("read the seeded TTL");
+    assert_eq!(ttl, -1, "the seeded key must start without a TTL");
+
+    let response = create_watchdog(
+        &app,
+        &jar,
+        IP_CREATE_LIMIT_TTL,
+        watchdog_body("create limit ttl"),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"]["code"], "too_many_requests");
+
+    let ttl: i64 = deadpool_redis::redis::cmd("TTL")
+        .arg(&key)
+        .query_async(&mut connection)
+        .await
+        .expect("read the repaired TTL");
+    assert!(
+        ttl > 0 && ttl <= 60 * 60,
+        "a rate-limited key without a TTL must be repaired, got {ttl}"
+    );
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM watchdogs WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("watchdog count");
+    assert_eq!(
+        count, 0,
+        "the rate-limited create must not insert a watchdog"
+    );
 }
 
 const ALERT_ENDPOINT: &str =

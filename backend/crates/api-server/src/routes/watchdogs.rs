@@ -45,6 +45,19 @@ const TEST_ALERT_WINDOW_SECS: u64 = 60;
 const CREATE_WINDOW_SECS: u64 = 60 * 60;
 const MAX_CREATES_PER_WINDOW: i64 = 10;
 
+/// Atomically increments the per-user create counter and ensures it has a TTL.
+///
+/// A separate `INCR` followed by `EXPIRE` can leave a key without a TTL when
+/// the process dies between the two commands. Such a key would rate-limit the
+/// user forever, so the script also repairs a key that has no expiry.
+const CREATE_RATE_LIMIT_SCRIPT: &str = r"
+local count = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count
+";
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -210,20 +223,14 @@ async fn enforce_create_rate_limit(state: &AppState, user_id: Uuid) -> Result<()
     let mut connection = state.redis.get().await.map_err(rate_limiter_unavailable)?;
     let key = format!("watchdog:create:{user_id}");
 
-    let count: i64 = deadpool_redis::redis::cmd("INCR")
+    let count: i64 = deadpool_redis::redis::cmd("EVAL")
+        .arg(CREATE_RATE_LIMIT_SCRIPT)
+        .arg(1)
         .arg(&key)
+        .arg(CREATE_WINDOW_SECS)
         .query_async(&mut connection)
         .await
         .map_err(rate_limiter_unavailable)?;
-
-    if count == 1 {
-        deadpool_redis::redis::cmd("EXPIRE")
-            .arg(&key)
-            .arg(CREATE_WINDOW_SECS)
-            .query_async::<i64>(&mut connection)
-            .await
-            .map_err(rate_limiter_unavailable)?;
-    }
 
     if count > MAX_CREATES_PER_WINDOW {
         return Err(ApiError::too_many_requests(

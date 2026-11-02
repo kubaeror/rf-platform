@@ -13,6 +13,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use api_server::admin::backfill::{BackfillCounts, backfill_state_history};
+use watchdog_bot::{Config, run_matcher};
 
 const ROW_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -82,6 +83,33 @@ async fn insert_history(
     .execute(&mut **tx)
     .await
     .expect("station history is inserted");
+}
+
+async fn insert_watchdog(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    event_types: &[&str],
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO watchdogs \
+             (user_id, name, channel_type, target_endpoint, center_point, \
+              radius_meters, event_types) \
+         VALUES ($1, 'Backfill watchdog', 'DISCORD_WEBHOOK', $2, \
+                 ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, \
+                 50000, $3) \
+         RETURNING id",
+    )
+    .bind(user_id)
+    .bind("https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456")
+    .bind(
+        event_types
+            .iter()
+            .map(|event_type| (*event_type).to_string())
+            .collect::<Vec<_>>(),
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .expect("watchdog is inserted")
 }
 
 async fn insert_network_site(
@@ -357,5 +385,120 @@ async fn backfill_rejects_non_array_channels(pool: PgPool) {
     assert_eq!(
         station_count, 1,
         "the failed backfill rolls back to the trigger-created state row"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backfill_advances_the_channel_cursor_past_rebuilt_history(pool: PgPool) {
+    let mut tx = pool.begin().await.expect("transaction starts");
+    let station_id = insert_station(&mut tx, "station-backfill-cursor").await;
+    insert_channel(&mut tx, station_id, "chan-a").await;
+    insert_history(
+        &mut tx,
+        station_id,
+        date("2026-09-01"),
+        "CREATED",
+        &station_after(
+            "station-backfill-cursor",
+            "Alpha",
+            "ACTIVE",
+            vec![channel_json("chan-a", "ACTIVE")],
+        ),
+    )
+    .await;
+    insert_history(
+        &mut tx,
+        station_id,
+        date("2026-09-15"),
+        "MODIFIED",
+        &station_after(
+            "station-backfill-cursor",
+            "Beta",
+            "ACTIVE",
+            vec![
+                channel_json("chan-a", "EXPIRED"),
+                channel_json("chan-b", "ACTIVE"),
+            ],
+        ),
+    )
+    .await;
+    let user_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash) \
+         VALUES ('backfill-cursor', 'test-hash') RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("user is inserted");
+    let _watchdog_id = insert_watchdog(&mut tx, user_id, &["CHANNEL_NEW", "CHANNEL_CHANGED"]).await;
+    tx.commit().await.expect("transaction commits");
+
+    // Emulate a live matcher that has already consumed the trigger-created
+    // channel row. The backfill rebuilds the table with ids above this cursor
+    // because TRUNCATE keeps the identity sequence.
+    sqlx::query(
+        "UPDATE alert_scan_state \
+         SET last_id = (SELECT COALESCE(MAX(id), 0) FROM station_channel_state_history) \
+         WHERE stream = 'station_channel_state_history'",
+    )
+    .execute(&pool)
+    .await
+    .expect("channel cursor is seeded");
+    sqlx::query(
+        "UPDATE alert_scan_state \
+         SET last_id = (SELECT COALESCE(MAX(id), 0) FROM station_history) \
+         WHERE stream = 'station_history'",
+    )
+    .execute(&pool)
+    .await
+    .expect("station cursor is seeded");
+
+    let previous_cursor: i64 = sqlx::query_scalar(
+        "SELECT last_id FROM alert_scan_state \
+         WHERE stream = 'station_channel_state_history'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("channel cursor is readable");
+
+    let counts = backfill_state_history(&pool)
+        .await
+        .expect("backfill succeeds");
+    assert_eq!(counts.channels, 3);
+
+    let (channel_cursor, channel_max): (i64, i64) = sqlx::query_as(
+        "SELECT \
+             (SELECT last_id FROM alert_scan_state \
+              WHERE stream = 'station_channel_state_history'), \
+             (SELECT COALESCE(MAX(id), 0) FROM station_channel_state_history)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("channel cursor and max are readable");
+    assert!(
+        channel_max > previous_cursor,
+        "the rebuilt rows must exercise the identity sequence gap"
+    );
+    assert_eq!(
+        channel_cursor, channel_max,
+        "the backfill must move the channel cursor past every rebuilt row"
+    );
+
+    let config = Config::from_lookup(|_| None).expect("default config");
+    let inserted = run_matcher(&pool, &config)
+        .await
+        .expect("matcher pass succeeds");
+    assert_eq!(
+        inserted, 0,
+        "a state-history backfill must not replay channel history as alerts"
+    );
+
+    let alert_count: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_events")
+        .fetch_one(&pool)
+        .await
+        .expect("alert event count is readable");
+    assert_eq!(
+        alert_count, 0,
+        "the backfill must not fill the alert outbox"
     );
 }

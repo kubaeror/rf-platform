@@ -176,6 +176,21 @@ async fn backfill_in_transaction(
         .map_err(db_error("inserting network site state rows"))?;
     counts.network_sites = sites.rows_affected();
 
+    // `TRUNCATE` does not reset the identity sequence, so the rebuilt channel
+    // rows continue above the matcher's old cursor. Move the cursor past every
+    // rebuilt row in the same transaction; otherwise the next matcher pass
+    // would replay the whole channel history as new alerts.
+    sqlx::query(
+        "INSERT INTO alert_scan_state (stream, last_id, updated_at) \
+         VALUES ('station_channel_state_history', \
+                 (SELECT COALESCE(MAX(id), 0) FROM station_channel_state_history), now()) \
+         ON CONFLICT (stream) DO UPDATE \
+         SET last_id = EXCLUDED.last_id, updated_at = now()",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error("resetting the channel scan state"))?;
+
     Ok(counts)
 }
 

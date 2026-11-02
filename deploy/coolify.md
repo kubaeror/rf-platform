@@ -629,10 +629,11 @@ configured, the health loop logs a warning and continues. Telegram delivery
 needs both `TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog.
 
 The dispatcher retries transient delivery failures on the **1 min, 5 min,
-15 min, 1 h, 6 h** schedule and marks an alert `FAILED` after 5 attempts.
-Discord 429 responses honor `retry_after`; 4xx responses are permanent
-failures. `SENT` alerts older than 30 days and `FAILED`/`SKIPPED` alerts older
-than 90 days are pruned daily; `PENDING` alerts are never pruned.
+15 min, 1 h, 6 h** schedule, makes up to 5 retries, and marks an alert `FAILED`
+on the next failed delivery. Discord 429 responses honor `retry_after`; 4xx
+responses are permanent failures. `SENT` alerts older than 30 days and
+`FAILED`/`SKIPPED` alerts older than 90 days are pruned daily; `PENDING`
+alerts are never pruned.
 
 ### Deployment and first run
 

@@ -278,15 +278,18 @@ fn parse_retry_after(body: &str, header: Option<&str>) -> Duration {
 }
 
 fn duration_from_seconds(value: f64) -> Duration {
-    if !value.is_finite() || value <= 0.0 {
-        return Duration::from_secs(1);
+    // Anything below one second is unusable as a retry delay: the row could be
+    // claimed again in the same dispatcher pass. Zero makes the dispatcher
+    // apply the normal retry schedule instead.
+    if !value.is_finite() || value < 1.0 {
+        return Duration::ZERO;
     }
     Duration::from_secs_f64(value.min(MAX_RETRY_AFTER_SECS))
 }
 
 fn duration_from_millis(value: f64) -> Duration {
-    if !value.is_finite() || value <= 0.0 {
-        return Duration::from_millis(1);
+    if !value.is_finite() || value < 1000.0 {
+        return Duration::ZERO;
     }
     Duration::from_secs_f64(value.min(MAX_RETRY_AFTER_SECS * 1000.0) / 1000.0)
 }
@@ -585,6 +588,29 @@ mod tests {
             Duration::from_secs(3)
         );
         assert_eq!(parse_retry_after("not json", None), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn zero_and_sub_second_retry_after_use_the_normal_schedule() {
+        for body in [
+            r#"{"retry_after": 0}"#,
+            r#"{"retry_after": -5}"#,
+            r#"{"retry_after": 0.5}"#,
+            r#"{"retry_after_ms": 0}"#,
+            r#"{"retry_after_ms": 500}"#,
+        ] {
+            assert_eq!(
+                parse_retry_after(body, None),
+                Duration::ZERO,
+                "{body} must fall back to the normal retry schedule"
+            );
+        }
+
+        assert_eq!(
+            parse_retry_after("not json", Some("0")),
+            Duration::ZERO,
+            "a zero Retry-After header must fall back to the normal schedule"
+        );
     }
 
     #[test]

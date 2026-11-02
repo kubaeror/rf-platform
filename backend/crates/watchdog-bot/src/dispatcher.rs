@@ -40,6 +40,31 @@ pub fn retry_delay(attempts: i32) -> Duration {
     RETRY_SCHEDULE[index.min(RETRY_SCHEDULE.len() - 1)]
 }
 
+/// What to do after `attempts` failed delivery attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryDecision {
+    Retry(Duration),
+    Fail,
+}
+
+/// Decide whether to retry a transient failure and after how long.
+///
+/// `max_attempts` counts retries, not total deliveries: attempts `1..=max`
+/// schedule a retry and the next failure is terminal. A non-zero provider
+/// `retry_after` overrides the normal schedule.
+pub fn retry_decision(attempts: i32, max_attempts: i32, after: Duration) -> RetryDecision {
+    if attempts > max_attempts {
+        return RetryDecision::Fail;
+    }
+
+    let delay = if after.is_zero() {
+        retry_delay(attempts)
+    } else {
+        after
+    };
+    RetryDecision::Retry(delay)
+}
+
 const DISPATCH_ROW_SQL: &str = r"
 SELECT e.id, e.watchdog_id, e.user_id, e.event_type, e.entity_type,
        e.entity_id, e.title, e.body, e.payload, e.status, e.attempts,
@@ -158,50 +183,48 @@ async fn process_row(
         }
         DeliveryOutcome::Retry { after } => {
             let attempts = event.attempts.saturating_add(1);
-            if attempts >= max_attempts(config) {
-                sqlx::query(
-                    "UPDATE alert_events \
-                     SET status = 'FAILED', attempts = $2, error = $3 \
-                     WHERE id = $1",
-                )
-                .bind(event.id)
-                .bind(attempts)
-                .bind("retryable delivery failure; attempts exhausted")
-                .execute(&mut **tx)
-                .await
-                .context("marking alert event failed")?;
-                tracing::warn!(
-                    event_id = %event.id,
-                    attempts,
-                    "alert event exhausted delivery attempts"
-                );
-            } else {
-                let delay = if after.is_zero() {
-                    retry_delay(attempts)
-                } else {
-                    after
-                };
-                let next_attempt_at = Utc::now()
-                    + chrono::Duration::from_std(delay)
-                        .unwrap_or_else(|_| chrono::Duration::hours(6));
-                sqlx::query(
-                    "UPDATE alert_events \
-                     SET attempts = $2, next_attempt_at = $3, error = $4 \
-                     WHERE id = $1",
-                )
-                .bind(event.id)
-                .bind(attempts)
-                .bind(next_attempt_at)
-                .bind("retryable delivery failure")
-                .execute(&mut **tx)
-                .await
-                .context("scheduling alert event retry")?;
-                tracing::warn!(
-                    event_id = %event.id,
-                    attempts,
-                    delay_secs = delay.as_secs_f64(),
-                    "alert event scheduled for retry"
-                );
+            match retry_decision(attempts, max_attempts(config), after) {
+                RetryDecision::Fail => {
+                    sqlx::query(
+                        "UPDATE alert_events \
+                         SET status = 'FAILED', attempts = $2, error = $3 \
+                         WHERE id = $1",
+                    )
+                    .bind(event.id)
+                    .bind(attempts)
+                    .bind("retryable delivery failure; attempts exhausted")
+                    .execute(&mut **tx)
+                    .await
+                    .context("marking alert event failed")?;
+                    tracing::warn!(
+                        event_id = %event.id,
+                        attempts,
+                        "alert event exhausted delivery attempts"
+                    );
+                }
+                RetryDecision::Retry(delay) => {
+                    let next_attempt_at = Utc::now()
+                        + chrono::Duration::from_std(delay)
+                            .unwrap_or_else(|_| chrono::Duration::hours(6));
+                    sqlx::query(
+                        "UPDATE alert_events \
+                         SET attempts = $2, next_attempt_at = $3, error = $4 \
+                         WHERE id = $1",
+                    )
+                    .bind(event.id)
+                    .bind(attempts)
+                    .bind(next_attempt_at)
+                    .bind("retryable delivery failure")
+                    .execute(&mut **tx)
+                    .await
+                    .context("scheduling alert event retry")?;
+                    tracing::warn!(
+                        event_id = %event.id,
+                        attempts,
+                        delay_secs = delay.as_secs_f64(),
+                        "alert event scheduled for retry"
+                    );
+                }
             }
         }
         DeliveryOutcome::Permanent(message) => {
@@ -457,6 +480,56 @@ mod tests {
         assert_eq!(retry_delay(9), Duration::from_secs(6 * 60 * 60));
     }
 
+    #[test]
+    fn retries_use_the_full_schedule_before_failing() {
+        let cases = [
+            (1, RetryDecision::Retry(Duration::from_secs(60))),
+            (2, RetryDecision::Retry(Duration::from_secs(5 * 60))),
+            (3, RetryDecision::Retry(Duration::from_secs(15 * 60))),
+            (4, RetryDecision::Retry(Duration::from_secs(60 * 60))),
+            (5, RetryDecision::Retry(Duration::from_secs(6 * 60 * 60))),
+            (6, RetryDecision::Fail),
+            (7, RetryDecision::Fail),
+        ];
+
+        for (attempts, expected) in cases {
+            assert_eq!(
+                retry_decision(attempts, 5, Duration::ZERO),
+                expected,
+                "attempt {attempts} with five configured retries"
+            );
+        }
+
+        assert_eq!(
+            retry_decision(1, 1, Duration::ZERO),
+            RetryDecision::Retry(Duration::from_secs(60)),
+            "one configured retry schedules one delay"
+        );
+        assert_eq!(
+            retry_decision(2, 1, Duration::ZERO),
+            RetryDecision::Fail,
+            "the failure after the configured retries is terminal"
+        );
+    }
+
+    #[test]
+    fn provider_retry_after_overrides_the_schedule_until_exhaustion() {
+        let provider_delay = Duration::from_secs(90);
+        assert_eq!(
+            retry_decision(1, 5, provider_delay),
+            RetryDecision::Retry(provider_delay)
+        );
+        assert_eq!(
+            retry_decision(5, 5, provider_delay),
+            RetryDecision::Retry(provider_delay)
+        );
+        assert_eq!(
+            retry_decision(6, 5, provider_delay),
+            RetryDecision::Fail,
+            "the provider delay must not postpone the terminal state"
+        );
+    }
+
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore]
     async fn dispatcher_dedupes_and_retries_safely(pool: PgPool) {
@@ -534,7 +607,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("retry is due");
-        let processed = run_dispatcher(&pool, &limited_config(2))
+        let processed = run_dispatcher(&pool, &limited_config(1))
             .await
             .expect("exhaustion dispatcher pass");
         assert_eq!(processed, 1);
@@ -594,6 +667,45 @@ mod tests {
         assert!(
             next_attempt_at <= Utc::now() + chrono::Duration::seconds(100),
             "the provider retry_after must not be extended, got {next_attempt_at}"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_uses_the_normal_schedule_for_zero_retry_after(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-zero-retry").await;
+        let (base, server) = spawn_server(vec![MockReply {
+            status: "429 Too Many Requests",
+            body: r#"{"retry_after": 0}"#,
+        }])
+        .await;
+        let watchdog = create_watchdog(&pool, user, &format!("{base}/webhook")).await;
+        let event = insert_event(&pool, watchdog, user, &"0".repeat(64)).await;
+
+        let before_retry = Utc::now();
+        let processed = run_dispatcher(&pool, &test_config())
+            .await
+            .expect("zero retry_after dispatcher pass");
+        assert_eq!(
+            processed, 1,
+            "a zero retry_after must not make the row due again in the same pass"
+        );
+        assert_eq!(
+            server.requests.load(Ordering::SeqCst),
+            1,
+            "the row is delivered once before the normal retry delay"
+        );
+
+        let (status, attempts, _, next_attempt_at, _) = event_state(&pool, event).await;
+        assert_eq!(status, "PENDING");
+        assert_eq!(attempts, 1);
+        assert!(
+            next_attempt_at >= before_retry + chrono::Duration::seconds(50),
+            "a zero retry_after must use the normal one-minute schedule, got {next_attempt_at}"
+        );
+        assert!(
+            next_attempt_at <= Utc::now() + chrono::Duration::seconds(70),
+            "the normal schedule must not be extended, got {next_attempt_at}"
         );
     }
 

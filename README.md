@@ -373,7 +373,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_POLL_SECS` | Watchdog matcher interval, default `60`. |
 | `WATCHDOG_DISPATCH_SECS` | Watchdog dispatcher interval, default `10`. |
 | `WATCHDOG_HEALTH_SECS` | Watchdog health-check interval, default `60`. |
-| `WATCHDOG_MAX_ATTEMPTS` | Delivery attempts before an alert is marked `FAILED`, default `5`. |
+| `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before an alert is marked `FAILED`, default `5`. |
 
 Production values belong in Coolify environment variables, not in the
 repository. See [`deploy/coolify.md`](deploy/coolify.md).
@@ -653,8 +653,9 @@ alerts in Step 6. Channel expiry caused by a mass station expiry is suppressed.
 `watchdog-bot` runs a matcher (60 s), dispatcher (10 s), health loop (60 s),
 and daily retention. The matcher writes deduplicated rows to the `alert_events`
 outbox; the dispatcher sends them and retries transient failures on the
-**1 min, 5 min, 15 min, 1 h, 6 h** schedule. After 5 attempts the event is
-marked `FAILED`. Discord 429 responses honor `retry_after`; 4xx responses are
+**1 min, 5 min, 15 min, 1 h, 6 h** schedule. It makes up to 5 retries; the next
+failed delivery marks the event `FAILED`. Discord 429 responses honor
+`retry_after`; 4xx responses are
 permanent failures. Bodies are truncated to Discord 2000 and Telegram 4096
 characters. A missing `TELEGRAM_BOT_TOKEN` fails Telegram delivery permanently
 with a clear error.
@@ -712,7 +713,7 @@ Watchdog environment variables:
 | `WATCHDOG_POLL_SECS` | Matcher interval, default `60`. |
 | `WATCHDOG_DISPATCH_SECS` | Dispatcher interval, default `10`. |
 | `WATCHDOG_HEALTH_SECS` | Health-loop interval, default `60`. |
-| `WATCHDOG_MAX_ATTEMPTS` | Delivery attempts before `FAILED`, default `5`. |
+| `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before `FAILED`, default `5`. |
 
 Retention: `SENT` alerts older than 30 days and `FAILED`/`SKIPPED` alerts older
 than 90 days are pruned daily; `PENDING` alerts are never pruned.

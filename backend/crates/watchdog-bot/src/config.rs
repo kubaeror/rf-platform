@@ -45,7 +45,7 @@ pub struct Config {
     pub dispatch_interval: Duration,
     /// Health-check interval (`WATCHDOG_HEALTH_SECS`).
     pub health_interval: Duration,
-    /// Delivery attempts before an alert is marked failed (`WATCHDOG_MAX_ATTEMPTS`).
+    /// Delivery retries before an alert is marked failed (`WATCHDOG_MAX_ATTEMPTS`).
     pub max_attempts: u32,
 }
 
