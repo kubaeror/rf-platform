@@ -81,6 +81,9 @@ pub fn parse_nodes(body: &str) -> anyhow::Result<Vec<RepeaterDraft>> {
         .context("the FM Poland response has no `nodes` object; refusing to reconcile")?;
 
     for (key, value) in nodes {
+        if key.trim().is_empty() {
+            bail!("the FM Poland response contains a blank node key; refusing to reconcile");
+        }
         if !is_node_object(value) {
             bail!(
                 "the FM Poland node {key:?} is not a recognizable node object; \
@@ -566,6 +569,27 @@ mod tests {
                 "{body} produced an unrelated error: {error}"
             );
         }
+    }
+
+    #[test]
+    fn parse_nodes_rejects_a_blank_node_key() {
+        let body = json!({
+            "nodes": {
+                "": {
+                    "LAT": "52.0",
+                    "LONG": "21.0",
+                    "Mode": "FM",
+                    "Type": "3"
+                }
+            }
+        })
+        .to_string();
+
+        let error = parse_nodes(&body).expect_err("blank node keys must not reconcile");
+        assert!(
+            error.to_string().contains("blank node key"),
+            "the blank key should be named: {error}"
+        );
     }
 
     #[test]
