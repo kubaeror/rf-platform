@@ -23,6 +23,9 @@ pub enum TileLayer {
     Stations,
     Links,
     NetworkSites,
+    LiveRepeaters,
+    LiveSondes,
+    WebSdrs,
 }
 
 impl TileLayer {
@@ -31,7 +34,15 @@ impl TileLayer {
             Self::Stations => "stations",
             Self::Links => "links",
             Self::NetworkSites => "network_sites",
+            Self::LiveRepeaters => "live_repeaters",
+            Self::LiveSondes => "live_sondes",
+            Self::WebSdrs => "web_sdrs",
         }
+    }
+
+    /// Live-feed layers are current-state only and reject `as_of`.
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::LiveRepeaters | Self::LiveSondes | Self::WebSdrs)
     }
 
     #[allow(clippy::should_implement_trait)]
@@ -40,6 +51,9 @@ impl TileLayer {
             "stations" => Some(Self::Stations),
             "links" => Some(Self::Links),
             "network_sites" => Some(Self::NetworkSites),
+            "live_repeaters" => Some(Self::LiveRepeaters),
+            "live_sondes" => Some(Self::LiveSondes),
+            "web_sdrs" => Some(Self::WebSdrs),
             _ => None,
         }
     }
@@ -92,6 +106,14 @@ pub async fn tile(
         (TileLayer::Links, true) => HISTORICAL_LINKS_SQL,
         (TileLayer::NetworkSites, false) => CURRENT_NETWORK_SITES_SQL,
         (TileLayer::NetworkSites, true) => HISTORICAL_NETWORK_SITES_SQL,
+        (TileLayer::LiveRepeaters, false) => CURRENT_LIVE_REPEATERS_SQL,
+        (TileLayer::LiveSondes, false) => CURRENT_LIVE_SONDES_SQL,
+        (TileLayer::WebSdrs, false) => CURRENT_WEB_SDRS_SQL,
+        (TileLayer::LiveRepeaters | TileLayer::LiveSondes | TileLayer::WebSdrs, true) => {
+            return Err(ApiError::bad_request(
+                "as_of is not supported for live data",
+            ));
+        }
     };
 
     let mut query = sqlx::query_scalar::<_, Option<Vec<u8>>>(sql)
@@ -146,6 +168,7 @@ const CURRENT_STATIONS_SQL: &str = tile_sql!(
         WHERE s.location IS NOT NULL \
           AND ST_DWithin(s.location, bounds.center, bounds.radius) \
           AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
 );
@@ -189,6 +212,7 @@ const HISTORICAL_STATIONS_SQL: &str = tile_sql!(
         WHERE l.location IS NOT NULL \
           AND ST_DWithin(l.location, bounds.center, bounds.radius) \
           AND ST_Intersects(l.location::geometry, bounds.geom4326) \
+        ORDER BY l.id \
     ) \
     SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
 );
@@ -215,6 +239,7 @@ const CURRENT_LINKS_SQL: &str = tile_sql!(
                   ST_MakeLine(s.location::geometry, s.point_b_location::geometry), 3857 \
               ), bounds.geom \
           ) \
+        ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
 );
@@ -243,6 +268,7 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
                   ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
               ), bounds.geom \
           ) \
+        ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
 );
@@ -257,6 +283,7 @@ const CURRENT_NETWORK_SITES_SQL: &str = tile_sql!(
         WHERE s.location IS NOT NULL \
           AND ST_DWithin(s.location, bounds.center, bounds.radius) \
           AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features"
 );
@@ -290,8 +317,61 @@ const HISTORICAL_NETWORK_SITES_SQL: &str = tile_sql!(
         WHERE l.location IS NOT NULL \
           AND ST_DWithin(l.location, bounds.center, bounds.radius) \
           AND ST_Intersects(l.location::geometry, bounds.geom4326) \
+        ORDER BY l.id \
     ) \
     SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features"
+);
+
+// Live-feed layers render the current row from each source table. They never
+// time travel, so there is no history join and no `as_of` path. The same
+// circumscribed-circle prefilter as the other point layers keeps the GiST
+// index on the live geography column usable.
+const CURRENT_LIVE_REPEATERS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT r.id, r.source_type, r.status, r.callsign, r.name, \
+               r.repeater_kind, r.freq_tx_hz, \
+               ST_AsMVTGeom( \
+                   ST_Transform(r.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM live_repeaters r, bounds \
+        WHERE r.location IS NOT NULL \
+          AND ST_DWithin(r.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(r.location::geometry, bounds.geom4326) \
+        ORDER BY r.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'live_repeaters', 4096, 'geom') FROM features"
+);
+
+const CURRENT_LIVE_SONDES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT s.serial, s.status, s.sonde_type, s.frequency_hz, s.latest_alt_m, \
+               ST_AsMVTGeom( \
+                   ST_Transform(s.latest_position::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM live_sondes s, bounds \
+        WHERE s.latest_position IS NOT NULL \
+          AND ST_DWithin(s.latest_position, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.latest_position::geometry, bounds.geom4326) \
+        ORDER BY s.serial \
+    ) \
+    SELECT ST_AsMVT(features.*, 'live_sondes', 4096, 'geom') FROM features"
+);
+
+// Inactive receivers are hidden from the map, matching the public live list.
+const CURRENT_WEB_SDRS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT w.id, w.status, w.name, w.bands, \
+               ST_AsMVTGeom( \
+                   ST_Transform(w.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM web_sdr_receivers w, bounds \
+        WHERE w.is_active \
+          AND w.location IS NOT NULL \
+          AND ST_DWithin(w.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(w.location::geometry, bounds.geom4326) \
+        ORDER BY w.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'web_sdrs', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

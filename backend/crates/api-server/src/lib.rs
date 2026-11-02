@@ -80,15 +80,19 @@ impl AppState {
 
 pub fn app(state: AppState) -> Router {
     let admin = routes::admin::router()
+        .merge(routes::admin_alerts::router())
+        .merge(routes::live_admin::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
 
     let protected = Router::new()
         .merge(routes::auth::protected_router())
         .merge(routes::map::router())
+        .merge(routes::live::router())
         .merge(routes::stations::router())
         .merge(routes::scan::router())
         .merge(routes::los::router())
         .merge(routes::chirp::router())
+        .merge(routes::watchdogs::router())
         .merge(admin)
         .route_layer(middleware::from_fn(require_csrf))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));

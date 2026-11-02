@@ -3,7 +3,7 @@
 Production runs on a single Coolify instance with manually triggered
 deployments. This guide covers the foundation stack and the map frontend:
 PostGIS, Redis, SeaweedFS, the migration job, the API, the scheduled ingestor,
-and the frontend. Workers and the watchdog are added in later steps.
+the live workers, the watchdog, and the frontend.
 
 ## Resources
 
@@ -15,9 +15,9 @@ and the frontend. Workers and the watchdog are added in later steps.
 | Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role. |
 | API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
 | Ingestor | Git application (scheduled) | `backend/Dockerfile.ingestor` | Scheduled UKE/PLK ingestion; no public port. |
+| Live workers | Git application | `backend/Dockerfile.live-workers` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
+| Watchdog | Git application | `backend/Dockerfile.watchdog` | Alert matching, Discord/Telegram delivery, and health notifications; no public port. |
 | Frontend | Git application | `frontend/Dockerfile` | Nginx-served SPA; proxies `/api` to the API. |
-| Workers | Git application (later) | TBD | Ingest and live workers. |
-| Watchdog | Git application (later) | TBD | Health notifications. |
 
 Create the resources in that order so the API can reach its dependencies on
 first boot.
@@ -160,7 +160,7 @@ contains no Rust toolchain.
 | `LOGIN_MAX_ATTEMPTS` | `5` |
 | `LOGIN_WINDOW_SECS` | `900` |
 | `MAP_STYLE_URL` | `https://tiles.openfreemap.org/styles/dark` |
-| `APRS_ENABLED` | `false` until live workers are deployed |
+| `APRS_ENABLED` | `false`; reserved flag, APRS is out of scope for Step 6 |
 
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
@@ -196,7 +196,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0007`). Run the migration job manually and confirm it exits
+(migrations `0001`–`0009`). Run the migration job manually and confirm it exits
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
 
@@ -219,14 +219,17 @@ api-server admin create --username <admin-username> --password-stdin
 `admin create` requires a unique username and exits non-zero if the account
 already exists. Create additional accounts through `/api/v1/admin/users`
 (admin role required). For a database that already held station data before
-migration `0007_state_history.sql`, rebuild the derived history once:
+migrations `0007_state_history.sql` and `0009_watchdogs.sql`, rebuild the
+derived history once:
 
 ```bash
 api-server admin backfill-state
 ```
 
 The backfill only needs `DATABASE_URL`; it prints the number of station,
-channel, and network-site state rows written.
+channel, and network-site state rows written. It requires migration
+`0009_watchdogs.sql` for the `alert_scan_state` row it locks and advances, so
+run the migration job before invoking it.
 
 ### Deployment settings
 
@@ -485,6 +488,213 @@ the new image manually, then let the next scheduled task use it.
   rows, and the issues are recorded in the run report/logs for review instead
   of failing the entire strict run.
 
+## 7. Live workers
+
+`live-workers` is a long-running service that polls BrandMeister and FM Poland,
+streams SondeHub over MQTT/WebSocket, checks the curated WebSDR receivers, and
+runs daily retention. It writes the live tables and `worker_heartbeats`; it
+never touches the regulatory `stations`/`station_channels` rows.
+
+- **Type:** Git application pointing at this repository.
+- **Base directory:** `backend`
+- **Dockerfile:** `Dockerfile.live-workers`
+- **Ports/domains:** none. This resource has **no public port** and no domain;
+  it only makes outbound HTTPS/WSS connections.
+- **Restart policy:** always.
+- **Deployment:** manual deployments only.
+- **Replicas:** one. Each source takes a Postgres advisory lock, so a second
+  replica skips a source instead of double-ingesting; one replica also keeps
+  heartbeats and retention simple.
+
+The image builds `live-workers` in release mode. The runtime is
+`debian:trixie-slim` with `ca-certificates` and runs as the unprivileged `rf`
+user (uid 10001). The entrypoint is `/app/live-workers` and the default command
+is `run`, which starts every enabled source and the maintenance loop.
+
+### Environment variables
+
+| Key | Value |
+| --- | --- |
+| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `LIVE_USER_AGENT` | Contactable value, for example `"rf-platform-live-workers/0.1 (+https://example.org/contact)"`; quote it in the environment UI because it contains spaces |
+| `LIVE_HTTP_TIMEOUT_SECS` | `30` |
+| `LIVE_BRANDMEISTER_INTERVAL_SECS` | `900`; do not poll faster than 15 minutes |
+| `LIVE_FM_POLAND_INTERVAL_SECS` | `600` |
+| `LIVE_WEBSDR_INTERVAL_SECS` | `300` |
+| `LIVE_WEBSDR_TIMEOUT_SECS` | `10` |
+| `WEBSDR_ALLOW_PRIVATE` | `false`; never enable in production |
+| `SONDEHUB_ENABLED` | `true`; set `false` only to disable the stream |
+| `SONDEHUB_BBOX` | `10,45,28,58` |
+| `SONDEHUB_TOPIC` | `sondes/#`; set it in the process environment when it contains `#` |
+| `SONDEHUB_MAX_RECONNECT_SECS` | `60` |
+| `RUST_LOG` | `info` |
+
+Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
+live workers need DML access to the live tables and `worker_heartbeats`, but no
+schema ownership. Apart from `DATABASE_URL`, none of these variables is a
+secret; keep `DATABASE_URL` in Coolify's secret store. The WebSDR receiver list
+is curated in the admin UI, not through environment variables.
+
+`WEBSDR_ALLOW_PRIVATE` must stay `false`. The worker validates receiver URLs and
+every redirect/DNS hop against loopback, private, link-local, and multicast
+addresses; enabling it would let a compromised admin entry reach the internal
+network. DNS rebinding remains a documented residual risk.
+
+### Deployment and first run
+
+1. Run the migration job and confirm it exits `0`.
+2. Deploy the live workers resource manually and watch the container logs.
+3. Confirm `worker_heartbeats` rows appear and the source tasks log their first
+   successful poll. The SondeHub stream may take a few minutes to receive its
+   first in-bbox sonde; that is normal.
+4. Optionally seed the curated WebSDR list once from a CSV. The file is not
+   baked into the image: mount it as a read-only volume (for example at
+   `/app/receivers.csv`) or copy it into the running container with
+   `docker cp <file> <container>:/app/receivers.csv`, then run from the container
+   console:
+
+   ```bash
+   /app/live-workers seed-websdr --file /app/receivers.csv
+   ```
+
+   The CSV columns are `name,url,lat,lon,location_name,bands`; seeding is
+   idempotent by URL and duplicate URLs collapse to the first row. Remove the
+   mount or copied file after the one-off run. Manage later changes through
+   `/admin/web-sdrs`.
+
+There is no in-binary scheduler for the live sources: `run` is the service and
+loops on its configured intervals. Deploy a new image manually after reviewing
+the commit; do not enable auto-deploy or preview deployments.
+
+### Live worker post-deploy checks
+
+`psql` is not installed in the API or live-workers runtime images. Run these
+statements from a Coolify terminal on the PostGIS service, from a local client
+with `DATABASE_URL` set, or with a one-off `postgis/postgis:18-3.6` container on
+the same network.
+
+```bash
+# Heartbeats exist for every configured source.
+psql "$DATABASE_URL" -c \
+  "SELECT worker, status, expected_interval_secs, last_success_at, items_seen, items_changed FROM worker_heartbeats ORDER BY worker;"
+
+# Live rows arrive (counts depend on the sources and time of day).
+psql "$DATABASE_URL" -c \
+  "SELECT source_type, status, count(*) FROM live_repeaters GROUP BY 1, 2 ORDER BY 1, 2;"
+psql "$DATABASE_URL" -c \
+  "SELECT status, count(*) FROM live_sondes GROUP BY 1;"
+psql "$DATABASE_URL" -c \
+  "SELECT status, count(*) FROM web_sdr_receivers WHERE is_active GROUP BY 1;"
+```
+
+In the UI, open `/admin/workers` and confirm every worker shows a recent
+success, then open `/map` → **Live** and check the repeater, sonde, and WebSDR
+sections. A stale worker shows its last error on `/admin/workers`; check the
+container logs and the source's availability before restarting it.
+
+## 8. Watchdog
+
+`watchdog-bot` is a long-running service that matches new station, channel, and
+repeater history rows against user watchdogs, delivers Discord/Telegram alerts
+from the `alert_events` outbox, sends admin health notifications, and prunes old
+alerts daily.
+
+- **Type:** Git application pointing at this repository.
+- **Base directory:** `backend`
+- **Dockerfile:** `Dockerfile.watchdog`
+- **Ports/domains:** none. This resource has **no public port** and no domain;
+  it only makes outbound HTTPS requests to Discord, Telegram, and the API.
+- **Restart policy:** always.
+- **Deployment:** manual deployments only.
+- **Replicas:** one. The matcher advances `alert_scan_state`, the dispatcher
+  claims rows with `FOR UPDATE SKIP LOCKED`, and one replica keeps health
+  transitions and maintenance simple.
+
+The image builds `watchdog-bot` in release mode. The runtime is
+`debian:trixie-slim` with `ca-certificates` and runs as the unprivileged `rf`
+user (uid 10001). The entrypoint is `/app/watchdog-bot` and the default command
+is `run`, which starts the matcher, dispatcher, health, and maintenance loops.
+The matcher runs every 60 s, the dispatcher every 10 s, and the health loop
+every 60 s; these are configurable below.
+
+### Environment variables
+
+| Key | Value |
+| --- | --- |
+| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
+| `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links |
+| `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
+| `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only |
+| `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional numeric chat id or `@channel` for admin health alerts |
+| `WATCHDOG_POLL_SECS` | `60` |
+| `WATCHDOG_DISPATCH_SECS` | `10` |
+| `WATCHDOG_HEALTH_SECS` | `60` |
+| `WATCHDOG_MAX_ATTEMPTS` | `5` |
+| `RUST_LOG` | `info` |
+
+Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
+watchdog needs DML access to `watchdogs`, `alert_events`, `alert_scan_state`,
+`worker_heartbeats`, and the history tables, but no schema ownership.
+`TELEGRAM_BOT_TOKEN` and `WATCHDOG_ADMIN_DISCORD_WEBHOOK` are secrets; keep them
+in Coolify and never in the repository or build logs. If no admin channel is
+configured, the health loop logs a warning and continues. Telegram delivery
+needs both `TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog.
+
+The dispatcher retries transient delivery failures on the **1 min, 5 min,
+15 min, 1 h, 6 h** schedule, makes up to 5 retries, and marks an alert `FAILED`
+on the next failed delivery. Discord 429 responses honor `retry_after`; 4xx
+responses are permanent failures. `SENT` alerts older than 30 days and
+`FAILED`/`SKIPPED` alerts older than 90 days are pruned daily; `PENDING`
+alerts are never pruned.
+
+### Deployment and first run
+
+1. Run the migration job and confirm it exits `0`.
+2. Deploy the watchdog resource manually and watch the container logs for the
+   first matcher, dispatcher, health, and maintenance passes.
+3. Confirm the scan-state cursors exist:
+
+   ```bash
+   psql "$DATABASE_URL" -c \
+     "SELECT stream, last_id, updated_at FROM alert_scan_state ORDER BY stream;"
+   ```
+
+4. Open `/watchdogs`, create a watchdog pointing at a **test** Discord channel or
+   Telegram chat, press **Testuj**, and confirm
+   **Testowy alert zakolejkowany.** The event appears in the page's recent
+   alerts table and in `/admin/alerts`.
+5. Confirm the test message actually arrives, then delete the test watchdog or
+   keep it as an operations canary.
+
+There is no in-binary scheduler: `run` is the service and loops on its
+configured intervals. Deploy a new image manually after reviewing the commit;
+do not enable auto-deploy or preview deployments.
+
+### Watchdog post-deploy checks
+
+```bash
+# Alert counts by delivery state; PENDING should normally drain within seconds.
+psql "$DATABASE_URL" -c \
+  "SELECT status, count(*) FROM alert_events GROUP BY 1 ORDER BY 1;"
+
+# Matcher cursors advance as history rows arrive.
+psql "$DATABASE_URL" -c \
+  "SELECT stream, last_id, updated_at FROM alert_scan_state ORDER BY stream;"
+
+# Watchdog list for the authenticated admin (200, never exposes other users'
+# endpoints).
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs
+```
+
+Use the cookie jar created in [Post-deploy checks](#post-deploy-checks).
+In the UI, open `/watchdogs` and confirm the seeded/test watchdog and recent
+alerts render, then open `/admin/alerts` and confirm the outbox status filter
+works. If alerts stay `PENDING`, check the dispatcher logs for the endpoint
+status; if they are `FAILED`, fix the webhook or bot token and queue a new test
+alert. A watchdog whose target is masked belongs to another user; only the
+owner sees the full endpoint.
+
 ## Backups
 
 Three different durability rules apply:
@@ -549,9 +759,14 @@ scheduled backups actually run by checking object timestamps.
 1. Review the commit and any new migration locally.
 2. Run the migration job and confirm it exits `0`.
 3. Deploy the API in Coolify (manual only) and watch the `/health` healthcheck.
-4. Deploy the frontend (manual only) and check the SPA, login, and map.
-5. If the API or frontend fails readiness, roll back to the previous image in
-   Coolify.
+4. Deploy the live workers (manual only) when the commit changes them or the
+   live schema, then check `/admin/workers` and the container logs.
+5. Deploy the watchdog (manual only) when the commit changes it or the watchdog
+   schema, then check the recent alerts table and `/admin/alerts`.
+6. Deploy the frontend (manual only) and check the SPA, login, map, Live tab,
+   and `/watchdogs`.
+7. If the API, live workers, watchdog, or frontend fails readiness, roll back
+   to the previous image in Coolify.
 
 Migrations are forward-only. Take a PostGIS backup before deploying a commit
 that adds a migration, because rollback restores code, not schema.
@@ -597,8 +812,26 @@ test -s /tmp/rf-tile.mvt
 # 200 with a paginated scan result.
 curl -fsS -b "$COOKIE_JAR" \
   'https://<host>/api/v1/scan?lat=52.2297&lon=21.0122&radius_km=10'
+
+# 200 with live counts by source/status.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/live/summary
+
+# 200 for a live vector tile (may be an empty tile before ingestion).
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-live-tile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/live_repeaters/0/0/0.mvt
+
+# 200 with the caller's watchdogs; target endpoints are masked unless the
+# caller owns the row.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs
+
+# 200 with recent alert outbox rows for the caller.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs/events
 ```
 
-A `401` means the login failed or the cookie jar is stale; a `403` on a
+Finally open `/admin/workers` and confirm the live worker heartbeats are
+recent, then `/map` → **Live** and confirm the three sections render. Open
+`/watchdogs`, confirm the watchdog list and recent alerts render, and queue a
+test alert to a test channel; open `/admin/alerts` and confirm the outbox row
+appears. A `401` means the login failed or the cookie jar is stale; a `403` on a
 state-changing request means the `x-csrf-token` header is missing or does not
 match the `rf_csrf` cookie.

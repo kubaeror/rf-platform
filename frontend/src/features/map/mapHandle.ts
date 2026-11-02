@@ -13,6 +13,10 @@ export function registerMapHandle(handle: MapHandle | null): void {
   activeHandle = handle
 }
 
+export function flyTo(point: GeoPoint, zoom = 12): void {
+  activeHandle?.flyTo(point, zoom)
+}
+
 export function flyToStation(point: GeoPoint, zoom = 14): void {
   activeHandle?.flyTo(point, zoom)
 }

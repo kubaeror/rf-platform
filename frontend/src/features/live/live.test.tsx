@@ -1,0 +1,1364 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  act,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { useState, type ForwardedRef, type ReactNode } from 'react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import App from '@/App'
+import { LayerToggles } from '@/features/map/LayerToggles'
+import { registerMapHandle } from '@/features/map/mapHandle'
+import { sondeTrackGeoJson } from '@/features/map/mapLayers'
+import { SidePanel } from '@/features/shell/SidePanel'
+import { parseLiveParam, useDeepLink } from '@/features/time/useDeepLink'
+import { MapPage } from '@/routes/MapPage'
+import { useUiStore, type LiveSelection } from '@/stores/ui'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type {
+  LiveRepeaterDetail,
+  LiveRepeaterSummary,
+  LiveSondeDetail,
+  LiveSondeSummary,
+  WebSdrSummary,
+} from '@/types/api'
+
+import { LiveDetailPopover } from './LiveDetailPopover'
+import { LiveListStatus } from './LiveListStatus'
+import { LivePanel } from './LivePanel'
+import {
+  LIVE_REPEATER_REFRESH_MS,
+  LIVE_SONDE_REFRESH_MS,
+  LIVE_TILE_REFRESH_MS,
+  LIVE_WEB_SDR_REFRESH_MS,
+  WEB_SDR_DETAIL_LIMIT,
+  useLivePagedList,
+  useLiveRepeaters,
+  useLiveSondes,
+  useLiveTileVersion,
+  useLiveWebSdrs,
+  useSondeDetail,
+} from './useLive'
+
+const mapFlyTo = vi.hoisted(() => vi.fn())
+
+vi.mock('@/features/map/MapView', async () => {
+  const React = await import('react')
+
+  return {
+    MapView: React.forwardRef(function MockMapView(
+      _props: Record<string, unknown>,
+      ref: ForwardedRef<{ flyTo: typeof mapFlyTo }>,
+    ) {
+      React.useImperativeHandle(ref, () => ({ flyTo: mapFlyTo }), [])
+
+      return React.createElement('div', { 'data-testid': 'map-view' })
+    }),
+  }
+})
+
+function DeepLinkProbe() {
+  useDeepLink()
+
+  return <div data-testid="deep-link-probe" />
+}
+
+function LivePopoverHarness() {
+  const [selection, setSelection] = useState<LiveSelection | null>(null)
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setSelection({ kind: 'repeater', id: 'repeater-1' })}
+      >
+        Pierwszy
+      </button>
+      <button
+        type="button"
+        onClick={() => setSelection({ kind: 'repeater', id: 'repeater-2' })}
+      >
+        Drugi
+      </button>
+      {selection ? (
+        <LiveDetailPopover
+          selection={selection}
+          onClose={() => setSelection(null)}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+const requests: URL[] = []
+
+server.events.on('request:start', ({ request }) => {
+  requests.push(new URL(request.url))
+})
+
+const repeater: LiveRepeaterSummary = {
+  id: 'repeater-1',
+  source_type: 'BRANDMEISTER',
+  source_id: '260101',
+  callsign: 'SP1ABC',
+  name: 'Warszawa',
+  repeater_kind: 'REPEATER',
+  location: { lat: 52.2297, lon: 21.0122 },
+  location_name: 'Warszawa',
+  freq_tx_hz: 439_000_000,
+  freq_rx_hz: 431_000_000,
+  color_code: 1,
+  ctcss_tenths_hz: null,
+  mode: 'DMR',
+  status: 'ONLINE',
+  last_seen_at: '2026-11-01T12:00:00Z',
+  updated_at: '2026-11-01T12:00:00Z',
+}
+
+const sonde: LiveSondeSummary = {
+  serial: 'S1234567',
+  sonde_type: 'RS41',
+  manufacturer: 'Vaisala',
+  frequency_hz: 402_500_000,
+  status: 'ACTIVE',
+  latest_position: { lat: 52.1, lon: 20.9 },
+  latest_alt_m: 12_500,
+  latest_vel_v_mps: 4.8,
+  latest_vel_h_mps: 12.3,
+  latest_heading_deg: 270,
+  last_seen_at: '2026-11-01T12:00:00Z',
+}
+
+const sondeDetail: LiveSondeDetail = {
+  ...sonde,
+  positions: [
+    {
+      observed_at: '2026-11-01T12:00:00Z',
+      location: { lat: 52.1, lon: 20.9 },
+      alt_m: 12_500,
+      vel_v_mps: 4.8,
+      vel_h_mps: 12.3,
+      heading_deg: 270,
+      temperature_c: -45.2,
+      humidity_pct: 12,
+      pressure_hpa: 180,
+      snr_db: 8.5,
+    },
+  ],
+}
+
+const webSdr: WebSdrSummary = {
+  id: 'web-sdr-1',
+  name: 'WebSDR Warszawa',
+  url: 'https://websdr.example.com',
+  location: { lat: 52.2, lon: 21.0 },
+  location_name: 'Warszawa',
+  bands: '80m,40m',
+  status: 'ONLINE',
+  users: 3,
+  last_checked_at: '2026-11-01T12:00:00Z',
+  last_online_at: '2026-11-01T12:00:00Z',
+}
+
+const repeaterDetail: LiveRepeaterDetail = {
+  ...repeater,
+  description: 'Przemiennik testowy',
+  website: 'https://repeater.example.com',
+  first_seen_at: '2026-10-01T12:00:00Z',
+  last_changed_at: '2026-10-30T12:00:00Z',
+}
+
+const sondeDetailWithTrack: LiveSondeDetail = {
+  ...sonde,
+  positions: [
+    ...sondeDetail.positions,
+    {
+      observed_at: '2026-11-01T12:05:00Z',
+      location: { lat: 52.12, lon: 20.92 },
+      alt_m: 12_800,
+      vel_v_mps: 4.9,
+      vel_h_mps: 12.4,
+      heading_deg: 271,
+      temperature_c: -45.5,
+      humidity_pct: 11,
+      pressure_hpa: 178,
+      snr_db: 8.2,
+    },
+  ],
+}
+
+function installLiveHandlers() {
+  server.use(
+    http.get('/api/v1/live/repeaters/:id', () =>
+      HttpResponse.json(repeaterDetail),
+    ),
+    http.get('/api/v1/live/sondes/:serial', () =>
+      HttpResponse.json(sondeDetailWithTrack),
+    ),
+    http.get('/api/v1/live/repeaters', () =>
+      HttpResponse.json({
+        items: [repeater],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      }),
+    ),
+    http.get('/api/v1/live/sondes', () =>
+      HttpResponse.json({
+        items: [sonde],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      }),
+    ),
+    http.get('/api/v1/live/web-sdrs', () =>
+      HttpResponse.json({
+        items: [webSdr],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      }),
+    ),
+  )
+}
+
+function createWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        {children}
+      </QueryClientProvider>
+    )
+  }
+}
+
+beforeEach(() => {
+  requests.length = 0
+  useUiStore.setState(useUiStore.getInitialState(), true)
+  registerMapHandle(null)
+  mapFlyTo.mockClear()
+})
+
+describe('live list hooks', () => {
+  it('loads live repeaters with the current bbox', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters', () =>
+        HttpResponse.json({
+          items: [repeater],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        }),
+      ),
+    )
+
+    const { result } = renderHook(
+      () => useLiveRepeaters({ bbox: '14,49,24,55' }),
+      { wrapper: createWrapper() },
+    )
+
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(1))
+
+    expect(requests[0]?.pathname).toBe('/api/v1/live/repeaters')
+    expect(requests[0]?.searchParams.get('bbox')).toBe('14,49,24,55')
+  })
+
+  it('loads live sondes', async () => {
+    server.use(
+      http.get('/api/v1/live/sondes', () =>
+        HttpResponse.json({
+          items: [sonde],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        }),
+      ),
+    )
+
+    const { result } = renderHook(() => useLiveSondes({ status: 'ACTIVE' }), {
+      wrapper: createWrapper(),
+    })
+
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(1))
+
+    expect(requests[0]?.pathname).toBe('/api/v1/live/sondes')
+    expect(requests[0]?.searchParams.get('status')).toBe('ACTIVE')
+  })
+
+  it('loads live WebSDR receivers', async () => {
+    server.use(
+      http.get('/api/v1/live/web-sdrs', () =>
+        HttpResponse.json({
+          items: [webSdr],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        }),
+      ),
+    )
+
+    const { result } = renderHook(() => useLiveWebSdrs({}), {
+      wrapper: createWrapper(),
+    })
+
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(1))
+
+    expect(requests[0]?.pathname).toBe('/api/v1/live/web-sdrs')
+  })
+})
+
+describe('useSondeDetail', () => {
+  it('loads a sonde track for the requested window', async () => {
+    server.use(
+      http.get('/api/v1/live/sondes/:serial', () =>
+        HttpResponse.json(sondeDetail),
+      ),
+    )
+
+    const { result } = renderHook(() => useSondeDetail('S1234567', 3), {
+      wrapper: createWrapper(),
+    })
+
+    await waitFor(() =>
+      expect(result.current.data?.positions).toHaveLength(1),
+    )
+
+    expect(requests[0]?.pathname).toBe('/api/v1/live/sondes/S1234567')
+    expect(requests[0]?.searchParams.get('hours')).toBe('3')
+  })
+
+  it('does not fetch without a serial', () => {
+    const { result } = renderHook(() => useSondeDetail(null, 2), {
+      wrapper: createWrapper(),
+    })
+
+    expect(result.current.data).toBeUndefined()
+    expect(requests).toHaveLength(0)
+  })
+})
+
+describe('useLiveTileVersion', () => {
+  it('increments every refresh interval and stops after unmount', () => {
+    vi.useFakeTimers()
+
+    try {
+      const { result, unmount } = renderHook(() => useLiveTileVersion())
+
+      expect(LIVE_TILE_REFRESH_MS).toBe(30_000)
+
+      const initial = result.current
+      act(() => {
+        vi.advanceTimersByTime(LIVE_TILE_REFRESH_MS)
+      })
+
+      expect(result.current).toBe(initial + 1)
+
+      unmount()
+      act(() => {
+        vi.advanceTimersByTime(LIVE_TILE_REFRESH_MS)
+      })
+
+      expect(result.current).toBe(initial + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+async function expectRefetchInterval(
+  useHook: () => unknown,
+  delay: number,
+): Promise<void> {
+  const setIntervalSpy = vi.spyOn(window, 'setInterval')
+  const clearIntervalSpy = vi.spyOn(window, 'clearInterval')
+
+  try {
+    const { unmount } = renderHook(useHook, { wrapper: createWrapper() })
+
+    await waitFor(() => {
+      expect(
+        setIntervalSpy.mock.calls.some(([, interval]) => interval === delay),
+      ).toBe(true)
+    })
+
+    const index = setIntervalSpy.mock.calls.findIndex(
+      ([, interval]) => interval === delay,
+    )
+    const intervalId = setIntervalSpy.mock.results[index]?.value
+
+    unmount()
+
+    await waitFor(() => {
+      expect(clearIntervalSpy).toHaveBeenCalledWith(intervalId)
+    })
+  } finally {
+    vi.restoreAllMocks()
+  }
+}
+
+describe('live list refetch intervals', () => {
+  it('polls repeaters every minute and clears the timer on unmount', async () => {
+    installLiveHandlers()
+
+    expect(LIVE_REPEATER_REFRESH_MS).toBe(60_000)
+    await expectRefetchInterval(
+      () => useLiveRepeaters({}),
+      LIVE_REPEATER_REFRESH_MS,
+    )
+  })
+
+  it('polls sondes every 15 seconds and clears the timer on unmount', async () => {
+    installLiveHandlers()
+
+    expect(LIVE_SONDE_REFRESH_MS).toBe(15_000)
+    await expectRefetchInterval(
+      () => useLiveSondes({ status: 'ACTIVE' }),
+      LIVE_SONDE_REFRESH_MS,
+    )
+  })
+
+  it('polls WebSDR receivers every minute and clears the timer on unmount', async () => {
+    installLiveHandlers()
+
+    expect(LIVE_WEB_SDR_REFRESH_MS).toBe(60_000)
+    await expectRefetchInterval(
+      () => useLiveWebSdrs({}),
+      LIVE_WEB_SDR_REFRESH_MS,
+    )
+  })
+})
+
+describe('useLivePagedList', () => {
+  it('deduplicates rows that shift between accumulated pages', async () => {
+    type Row = { id: string }
+    const page = (items: Row[], offset: number) => ({
+      items,
+      total: 3,
+      limit: 2,
+      offset,
+    })
+
+    const { result, rerender } = renderHook(
+      ({ data }: { data: ReturnType<typeof page> }) =>
+        useLivePagedList(data, false, 'live', (row) => row.id),
+      { initialProps: { data: page([{ id: 'a' }, { id: 'b' }], 0) } },
+    )
+
+    expect(result.current.items.map((row) => row.id)).toEqual(['a', 'b'])
+
+    rerender({ data: page([{ id: 'b' }, { id: 'c' }], 2) })
+
+    await waitFor(() => {
+      expect(result.current.items.map((row) => row.id)).toEqual([
+        'a',
+        'b',
+        'c',
+      ])
+    })
+  })
+})
+
+describe('LiveListStatus', () => {
+  it('keeps the count during a background refresh', () => {
+    renderWithProviders(
+      <LiveListStatus
+        total={12}
+        isPending={false}
+        isFetching
+        hasBbox={false}
+      />,
+    )
+
+    expect(screen.getByText('Znaleziono: 12')).toBeInTheDocument()
+    expect(screen.queryByText('Ładowanie…')).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('status', { name: 'Odświeżanie listy' }),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('LivePanel', () => {
+  it('adds the Live tab to the side panel and lists repeaters', async () => {
+    installLiveHandlers()
+    useUiStore.setState({ panel: 'live' })
+
+    renderWithProviders(<SidePanel />)
+
+    expect(screen.getByRole('tab', { name: 'Live' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Przemienniki' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
+  })
+
+  it('switches to the section that owns the current selection', async () => {
+    installLiveHandlers()
+    useUiStore.setState({
+      liveSelection: { kind: 'sonde', serial: 'S1234567' },
+    })
+
+    renderWithProviders(<LivePanel />)
+
+    expect(screen.getByRole('button', { name: 'Sondy' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(await screen.findByText('S1234567')).toBeInTheDocument()
+  })
+
+  it('queries the current map bbox with a 50 item page', async () => {
+    installLiveHandlers()
+    useUiStore.setState({
+      mapView: { lat: 52, lon: 19, zoom: 6, bbox: '14,49,24,55' },
+    })
+
+    renderWithProviders(<LivePanel />)
+
+    await screen.findByText('SP1ABC')
+
+    const request = requests.find(
+      (url) => url.pathname === '/api/v1/live/repeaters',
+    )
+    expect(request?.searchParams.get('bbox')).toBe('14,49,24,55')
+    expect(request?.searchParams.get('limit')).toBe('50')
+  })
+
+  it('resets the page offset before a bbox change issues a request', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters', ({ request }) => {
+        const url = new URL(request.url)
+        const offset = Number(url.searchParams.get('offset') ?? '0')
+
+        return HttpResponse.json({
+          items: [
+            offset === 0
+              ? repeater
+              : {
+                  ...repeater,
+                  id: 'repeater-2',
+                  source_id: '260102',
+                  callsign: 'SP2DEF',
+                  name: 'Kraków',
+                },
+          ],
+          total: 100,
+          limit: 50,
+          offset,
+        })
+      }),
+    )
+    useUiStore.setState({
+      mapView: {
+        ...useUiStore.getState().mapView,
+        bbox: '14,49,24,55',
+      },
+    })
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+
+    await screen.findByText('SP1ABC')
+    await user.click(screen.getByRole('button', { name: 'Wczytaj więcej' }))
+
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (url) =>
+            url.pathname === '/api/v1/live/repeaters' &&
+            url.searchParams.get('bbox') === '14,49,24,55' &&
+            url.searchParams.get('offset') === '50',
+        ),
+      ).toBe(true)
+    })
+
+    act(() => {
+      useUiStore.getState().setMapView({
+        ...useUiStore.getState().mapView,
+        bbox: '15,50,23,54',
+      })
+    })
+
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (url) =>
+            url.pathname === '/api/v1/live/repeaters' &&
+            url.searchParams.get('bbox') === '15,50,23,54' &&
+            url.searchParams.get('offset') === '0',
+        ),
+      ).toBe(true)
+    })
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname === '/api/v1/live/repeaters' &&
+          url.searchParams.get('bbox') === '15,50,23,54' &&
+          url.searchParams.get('offset') === '50',
+      ),
+    ).toBe(false)
+
+    const firstBboxSecondPage = requests.filter(
+      (url) =>
+        url.pathname === '/api/v1/live/repeaters' &&
+        url.searchParams.get('bbox') === '14,49,24,55' &&
+        url.searchParams.get('offset') === '50',
+    ).length
+
+    act(() => {
+      useUiStore.getState().setMapView({
+        ...useUiStore.getState().mapView,
+        bbox: '14,49,24,55',
+      })
+    })
+
+    await waitFor(() => {
+      expect(
+        requests.filter(
+          (url) =>
+            url.pathname === '/api/v1/live/repeaters' &&
+            url.searchParams.get('bbox') === '14,49,24,55' &&
+            url.searchParams.get('offset') === '0',
+        ).length,
+      ).toBeGreaterThanOrEqual(2)
+    })
+    // Returning to an earlier bbox must not resurrect its old page offset.
+    expect(
+      requests.filter(
+        (url) =>
+          url.pathname === '/api/v1/live/repeaters' &&
+          url.searchParams.get('bbox') === '14,49,24,55' &&
+          url.searchParams.get('offset') === '50',
+      ),
+    ).toHaveLength(firstBboxSecondPage)
+  })
+
+  it('selects a repeater, flies to it, and opens its detail', async () => {
+    installLiveHandlers()
+    const user = userEvent.setup()
+    const flyTo = vi.fn()
+    registerMapHandle({ flyTo })
+
+    renderWithProviders(<LivePanel />)
+
+    await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
+
+    expect(useUiStore.getState().liveSelection).toEqual({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+    expect(flyTo).toHaveBeenCalledWith({ lat: 52.2297, lon: 21.0122 }, 12)
+  })
+
+  it('opens the map popover after selecting a live list item', async () => {
+    installLiveHandlers()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <>
+        <MapPage />
+        <LivePanel />
+      </>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
+
+    const popover = await screen.findByTestId('live-detail-popover')
+    expect(within(popover).getByText('SP1ABC')).toBeInTheDocument()
+    expect(
+      within(popover).getByText('Przemiennik testowy'),
+    ).toBeInTheDocument()
+  })
+
+  it('closes the mobile sheet after selecting a live item', async () => {
+    installLiveHandlers()
+    useUiStore.setState({ panelOpen: true })
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+
+    await user.click(await screen.findByRole('button', { name: /SP1ABC/ }))
+
+    expect(useUiStore.getState().panelOpen).toBe(false)
+    expect(useUiStore.getState().liveSelection).toEqual({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+  })
+
+  it('lists sondes and WebSDR receivers in their sections', async () => {
+    installLiveHandlers()
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+
+    await screen.findByText('SP1ABC')
+
+    await user.click(screen.getByRole('button', { name: 'Sondy' }))
+    expect(await screen.findByText('S1234567')).toBeInTheDocument()
+    expect(screen.getByText('402,500 MHz')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'WebSDR' }))
+    expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Otwórz' })).toHaveAttribute(
+      'href',
+      'https://websdr.example.com',
+    )
+  })
+
+  it('shows the designed empty copy for each section', async () => {
+    const emptyPage = () =>
+      HttpResponse.json({ items: [], total: 0, limit: 50, offset: 0 })
+    server.use(
+      http.get('/api/v1/live/repeaters', emptyPage),
+      http.get('/api/v1/live/sondes', emptyPage),
+      http.get('/api/v1/live/web-sdrs', emptyPage),
+    )
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+
+    expect(
+      await screen.findByText('Brak przemienników w tym obszarze.'),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Sondy' }))
+    expect(await screen.findByText('Brak aktywnych sond.')).toBeInTheDocument()
+
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Status sondy' }),
+      'LANDED',
+    )
+    expect(
+      await screen.findByText('Brak wylądowanych sond.'),
+    ).toBeInTheDocument()
+
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Status sondy' }),
+      '',
+    )
+    expect(await screen.findByText('Brak sond.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'WebSDR' }))
+    expect(
+      await screen.findByText('Brak skonfigurowanych odbiorników WebSDR.'),
+    ).toBeInTheDocument()
+  })
+
+  it('hides live data in historical mode and returns to now', async () => {
+    installLiveHandlers()
+    useUiStore.setState({
+      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+    })
+    useUiStore.getState().setAsOf('2026-09-30')
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+
+    expect(
+      screen.getByText('Dane live są dostępne tylko dla teraz.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Przemienniki' }),
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Wróć do teraz' }))
+
+    expect(useUiStore.getState().asOf).toBeNull()
+    expect(useUiStore.getState().liveSelection).toBeNull()
+    expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
+  })
+})
+
+describe('LiveDetailPopover', () => {
+  it('shows repeater detail fields and BrandMeister attribution', async () => {
+    installLiveHandlers()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('SP1ABC')).toBeInTheDocument()
+    expect(screen.getByText('Przemiennik testowy')).toBeInTheDocument()
+    expect(screen.getByText(/439,000 MHz/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'BrandMeister' })).toHaveAttribute(
+      'href',
+      'https://brandmeister.network',
+    )
+    expect(
+      screen.getByRole('link', { name: 'https://repeater.example.com' }),
+    ).toHaveAttribute('href', 'https://repeater.example.com')
+  })
+
+  it('attributes FM Poland repeaters to FM Poland', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters/:id', () =>
+        HttpResponse.json({ ...repeaterDetail, source_type: 'FM_POLAND' }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByRole('link', { name: 'FM Poland' })).toHaveAttribute(
+      'href',
+      'https://fm-poland.pl',
+    )
+    expect(
+      screen.queryByRole('link', { name: 'BrandMeister' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows the sonde track and SondeHub attribution', async () => {
+    installLiveHandlers()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'sonde', serial: 'S1234567' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText(/Punkty trasy: 2/)).toBeInTheDocument()
+    expect(screen.getByText('S1234567')).toBeInTheDocument()
+    expect(screen.getByText(/CC BY-SA 2.0/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'SondeHub' })).toHaveAttribute(
+      'href',
+      'https://sondehub.org',
+    )
+  })
+
+  it('links a WebSDR receiver and its operator', async () => {
+    installLiveHandlers()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'websdr', id: 'web-sdr-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Otwórz odbiornik' }),
+    ).toHaveAttribute('href', 'https://websdr.example.com')
+    expect(screen.getByRole('link', { name: 'WebSDR' })).toHaveAttribute(
+      'href',
+      'https://websdr.example.com',
+    )
+    expect(screen.getByText('Odbiornik: WebSDR Warszawa')).toBeInTheDocument()
+  })
+
+  it('does not link a WebSDR receiver with a non-http URL', async () => {
+    server.use(
+      http.get('/api/v1/live/web-sdrs', () =>
+        HttpResponse.json({
+          items: [{ ...webSdr, url: 'javascript:alert(1)' }],
+          total: 1,
+          limit: 200,
+          offset: 0,
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'websdr', id: 'web-sdr-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Otwórz odbiornik' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('closes through the close button', async () => {
+    installLiveHandlers()
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={onClose}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Zamknij szczegóły' }))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on Escape', async () => {
+    installLiveHandlers()
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={onClose}
+      />,
+    )
+
+    await screen.findByText('Przemiennik testowy')
+    await user.keyboard('{Escape}')
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores focus to the most recent trigger', async () => {
+    installLiveHandlers()
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePopoverHarness />)
+
+    await user.click(screen.getByRole('button', { name: 'Pierwszy' }))
+    await screen.findByText('Przemiennik testowy')
+
+    await user.click(screen.getByRole('button', { name: 'Drugi' }))
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Zamknij szczegóły' }),
+      ).toHaveFocus()
+    })
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Drugi' })).toHaveFocus()
+    })
+  })
+
+  it('renders an unknown repeater source without a fallback link', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters/:id', () =>
+        HttpResponse.json({ ...repeaterDetail, source_type: 'LOCAL_LIST' }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText('LOCAL_LIST (brak linku)'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'FM Poland' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('distinguishes a WebSDR outside a complete page from a failed request', async () => {
+    server.use(
+      http.get('/api/v1/live/web-sdrs', () =>
+        HttpResponse.json({
+          items: [webSdr],
+          total: 1,
+          limit: WEB_SDR_DETAIL_LIMIT,
+          offset: 0,
+        }),
+      ),
+    )
+
+    const { unmount } = renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'websdr', id: 'missing-web-sdr' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText('Nie znaleziono odbiornika na liście.'),
+    ).toBeInTheDocument()
+
+    const request = requests.find(
+      (url) => url.pathname === '/api/v1/live/web-sdrs',
+    )
+    expect(request?.searchParams.get('limit')).toBe(
+      String(WEB_SDR_DETAIL_LIMIT),
+    )
+
+    unmount()
+
+    server.use(
+      http.get('/api/v1/live/web-sdrs', () =>
+        HttpResponse.json({
+          items: [],
+          total: 500,
+          limit: WEB_SDR_DETAIL_LIMIT,
+          offset: 0,
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'websdr', id: 'later-page-web-sdr' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText(
+        'Nie znaleziono odbiornika w bieżącej liście.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('reports a WebSDR lookup failure instead of not found', async () => {
+    server.use(
+      http.get(
+        '/api/v1/live/web-sdrs',
+        () => new HttpResponse(null, { status: 500 }),
+      ),
+    )
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'websdr', id: 'web-sdr-1' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      await screen.findByText('Nie udało się pobrać szczegółów.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('Nie znaleziono odbiornika na liście.'),
+    ).not.toBeInTheDocument()
+  })
+})
+
+describe('sondeTrackGeoJson', () => {
+  it('builds a track line and the latest point', () => {
+    const collection = sondeTrackGeoJson(
+      sondeDetailWithTrack.positions,
+      'S1234567',
+    )
+
+    expect(collection.features).toHaveLength(2)
+    expect(collection.features[0]?.geometry).toEqual({
+      type: 'LineString',
+      coordinates: [
+        [20.9, 52.1],
+        [20.92, 52.12],
+      ],
+    })
+    expect(collection.features[1]?.geometry).toEqual({
+      type: 'Point',
+      coordinates: [20.92, 52.12],
+    })
+  })
+
+  it('draws only the halo point without a two-point track', () => {
+    const single = sondeTrackGeoJson(sondeDetail.positions, 'S1234567')
+
+    expect(single.features).toHaveLength(1)
+    expect(single.features[0]?.geometry).toEqual({
+      type: 'Point',
+      coordinates: [20.9, 52.1],
+    })
+    expect(sondeTrackGeoJson(null, null).features).toEqual([])
+  })
+})
+
+describe('parseLiveParam', () => {
+  it('parses each supported live kind', () => {
+    expect(parseLiveParam('repeater:rep-1')).toEqual({
+      kind: 'repeater',
+      id: 'rep-1',
+    })
+    expect(parseLiveParam('sonde:S1234567')).toEqual({
+      kind: 'sonde',
+      serial: 'S1234567',
+    })
+    expect(parseLiveParam('websdr:web-sdr-1')).toEqual({
+      kind: 'websdr',
+      id: 'web-sdr-1',
+    })
+  })
+
+  it('ignores missing, malformed, and unknown values', () => {
+    expect(parseLiveParam(null)).toBeNull()
+    expect(parseLiveParam('')).toBeNull()
+    expect(parseLiveParam('repeater')).toBeNull()
+    expect(parseLiveParam('repeater:')).toBeNull()
+    expect(parseLiveParam('unknown:value')).toBeNull()
+    expect(parseLiveParam('repeater:a:b')).toBeNull()
+    expect(parseLiveParam('   ')).toBeNull()
+  })
+})
+
+describe('live deep links', () => {
+  beforeEach(() => {
+    installLiveHandlers()
+  })
+
+  it('opens the live panel and selects a repeater from ?live=', async () => {
+    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
+
+    renderWithProviders(<App />, { route: '/map?live=repeater:repeater-1' })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().panel).toBe('live')
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+    expect(
+      await screen.findByRole('button', { name: 'Przemienniki' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => {
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2297, lon: 21.0122 }, 12)
+    })
+  })
+
+  it('selects a sonde from ?live=sonde:', async () => {
+    window.history.replaceState(null, '', '/map?live=sonde:S1234567')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=sonde:S1234567',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().panel).toBe('live')
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'sonde',
+        serial: 'S1234567',
+      })
+      expect(useUiStore.getState().deepLinkLiveFocus).toEqual({
+        kind: 'sonde',
+        serial: 'S1234567',
+      })
+    })
+  })
+
+  it('selects a WebSDR receiver from ?live=websdr:', async () => {
+    window.history.replaceState(null, '', '/map?live=websdr:web-sdr-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=websdr:web-sdr-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().panel).toBe('live')
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'websdr',
+        id: 'web-sdr-1',
+      })
+      expect(useUiStore.getState().deepLinkLiveFocus).toEqual({
+        kind: 'websdr',
+        id: 'web-sdr-1',
+      })
+    })
+  })
+
+  it('flies to a deep-linked sonde once its track loads', async () => {
+    useUiStore.setState({
+      panel: 'live',
+      liveSelection: { kind: 'sonde', serial: 'S1234567' },
+      deepLinkLiveFocus: { kind: 'sonde', serial: 'S1234567' },
+    })
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+
+    await waitFor(() => {
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.1, lon: 20.9 }, 11)
+    })
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+  })
+
+  it('flies to a deep-linked WebSDR receiver once it loads', async () => {
+    useUiStore.setState({
+      panel: 'live',
+      liveSelection: { kind: 'websdr', id: 'web-sdr-1' },
+      deepLinkLiveFocus: { kind: 'websdr', id: 'web-sdr-1' },
+    })
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+
+    await waitFor(() => {
+      expect(mapFlyTo).toHaveBeenCalledWith({ lat: 52.2, lon: 21.0 }, 11)
+    })
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+  })
+
+  it('writes ?live= after a station deep link changes through popstate', async () => {
+    window.history.replaceState(null, '', '/map?station=station-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?station=station-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    act(() => {
+      window.history.replaceState(null, '', '/map?station=station-2')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-2')
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    })
+
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).get('live')).toBe(
+        'repeater:repeater-1',
+      )
+    })
+  })
+
+  it('clears a pending deep-link focus when a different item is selected', () => {
+    useUiStore.setState({
+      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-2' })
+    })
+
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    })
+
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+  })
+
+  it('does not fly to a superseded deep-link item', async () => {
+    let requested = false
+    let release = () => {}
+
+    server.use(
+      http.get('/api/v1/live/repeaters/repeater-1', async () => {
+        requested = true
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+
+        return HttpResponse.json(repeaterDetail)
+      }),
+    )
+
+    useUiStore.setState({
+      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
+    })
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+
+    await waitFor(() => {
+      expect(requested).toBe(true)
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-2' })
+    })
+
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+
+    act(() => release())
+
+    await waitFor(() => {
+      expect(mapFlyTo).not.toHaveBeenCalled()
+    })
+  })
+
+  it('ignores an invalid ?live= value and removes the param', async () => {
+    window.history.replaceState(null, '', '/map?live=unknown:value')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=unknown:value',
+    })
+
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).has('live')).toBe(
+        false,
+      )
+    })
+    expect(useUiStore.getState().liveSelection).toBeNull()
+    expect(useUiStore.getState().panel).toBe('stations')
+  })
+
+  it('removes ?live= when the selection clears', async () => {
+    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=repeater:repeater-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+
+    act(() => {
+      useUiStore.getState().setLiveSelection(null)
+    })
+
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).has('live')).toBe(
+        false,
+      )
+    })
+  })
+})
+
+describe('LayerToggles live layers', () => {
+  it('toggles the live repeater, sonde, and WebSDR layers', async () => {
+    const user = userEvent.setup()
+
+    renderWithProviders(<LayerToggles />)
+
+    expect(
+      screen.getByRole('checkbox', { name: 'Przemienniki' }),
+    ).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Sondy' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'WebSDR' })).toBeChecked()
+
+    await user.click(screen.getByRole('checkbox', { name: 'Sondy' }))
+
+    expect(useUiStore.getState().filters.showSondes).toBe(false)
+  })
+})

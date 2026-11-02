@@ -2,14 +2,47 @@ import { create } from 'zustand'
 
 import type { GeoPoint } from '@/types/api'
 
-export type PanelTab = 'stations' | 'scanner' | 'los'
+export type PanelTab = 'stations' | 'live' | 'scanner' | 'los'
 export type MapTool = 'none' | 'scan' | 'los'
+
+/** The live feature shown in the detail popover and highlighted on the map. */
+export type LiveSelection =
+  | { kind: 'repeater'; id: string }
+  | { kind: 'sonde'; serial: string }
+  | { kind: 'websdr'; id: string }
 
 /** The station-to-target overlay line drawn after a LOS calculation. */
 export interface LosLine {
   from: GeoPoint
   to: GeoPoint
   clear: boolean
+}
+
+export function sameLiveSelection(
+  left: LiveSelection | null,
+  right: LiveSelection | null,
+): boolean {
+  if (left === right) {
+    return true
+  }
+
+  if (!left || !right) {
+    return false
+  }
+
+  if (left.kind === 'repeater' && right.kind === 'repeater') {
+    return left.id === right.id
+  }
+
+  if (left.kind === 'sonde' && right.kind === 'sonde') {
+    return left.serial === right.serial
+  }
+
+  if (left.kind === 'websdr' && right.kind === 'websdr') {
+    return left.id === right.id
+  }
+
+  return false
 }
 
 export interface MapFilters {
@@ -19,6 +52,9 @@ export interface MapFilters {
   showStations: boolean
   showLinks: boolean
   showNetworkSites: boolean
+  showLiveRepeaters: boolean
+  showSondes: boolean
+  showWebSdrs: boolean
   showLabels: boolean
 }
 
@@ -34,6 +70,9 @@ export interface UiState {
   panel: PanelTab
   panelOpen: boolean
   selectedStationId: string | null
+  liveSelection: LiveSelection | null
+  /** A deep-linked live item that still needs a fly-to once its data loads. */
+  deepLinkLiveFocus: LiveSelection | null
   filters: MapFilters
   mapView: MapView
   scanPoint: GeoPoint | null
@@ -51,6 +90,8 @@ export interface UiState {
   setPanel: (panel: PanelTab) => void
   setPanelOpen: (open: boolean) => void
   setSelectedStationId: (stationId: string | null) => void
+  setLiveSelection: (selection: LiveSelection | null) => void
+  setDeepLinkLiveFocus: (selection: LiveSelection | null) => void
   setFilters: (filters: Partial<MapFilters>) => void
   setMapView: (mapView: MapView) => void
   setScanPoint: (point: GeoPoint | null) => void
@@ -69,6 +110,8 @@ const initialUiState = {
   panel: 'stations',
   panelOpen: false,
   selectedStationId: null,
+  liveSelection: null,
+  deepLinkLiveFocus: null,
   filters: {
     kinds: [],
     statuses: [],
@@ -76,6 +119,9 @@ const initialUiState = {
     showStations: true,
     showLinks: true,
     showNetworkSites: true,
+    showLiveRepeaters: true,
+    showSondes: true,
+    showWebSdrs: true,
     showLabels: true,
   },
   mapView: { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' },
@@ -94,6 +140,8 @@ const initialUiState = {
   | 'setPanel'
   | 'setPanelOpen'
   | 'setSelectedStationId'
+  | 'setLiveSelection'
+  | 'setDeepLinkLiveFocus'
   | 'setFilters'
   | 'setMapView'
   | 'setScanPoint'
@@ -111,10 +159,38 @@ export const useUiStore = create<UiState>()((set) => ({
   ...initialUiState,
   filters: { ...initialUiState.filters },
   mapView: { ...initialUiState.mapView },
-  setAsOf: (asOf) => set({ asOf }),
+  // Live data has no historical view, so travelling in time drops the live
+  // selection (and with it the detail popover and sonde track).
+  setAsOf: (asOf) =>
+    set((state) => ({
+      asOf,
+      liveSelection: asOf === null ? state.liveSelection : null,
+      deepLinkLiveFocus: asOf === null ? state.deepLinkLiveFocus : null,
+    })),
   setPanel: (panel) => set({ panel }),
   setPanelOpen: (panelOpen) => set({ panelOpen }),
-  setSelectedStationId: (selectedStationId) => set({ selectedStationId }),
+  // The URL carries at most one selection, so choosing a station clears the
+  // live selection (and vice versa). Either change also cancels a deep-link
+  // fly that is still waiting for its detail query.
+  setSelectedStationId: (selectedStationId) =>
+    set((state) => ({
+      selectedStationId,
+      liveSelection: selectedStationId === null ? state.liveSelection : null,
+      deepLinkLiveFocus:
+        selectedStationId === null ? state.deepLinkLiveFocus : null,
+    })),
+  setLiveSelection: (liveSelection) =>
+    set((state) => ({
+      liveSelection,
+      selectedStationId:
+        liveSelection === null ? state.selectedStationId : null,
+      deepLinkLiveFocus:
+        state.deepLinkLiveFocus &&
+        sameLiveSelection(state.deepLinkLiveFocus, liveSelection)
+          ? state.deepLinkLiveFocus
+          : null,
+    })),
+  setDeepLinkLiveFocus: (deepLinkLiveFocus) => set({ deepLinkLiveFocus }),
   setFilters: (filters) =>
     set((state) => ({ filters: { ...state.filters, ...filters } })),
   setMapView: (mapView) => set({ mapView }),

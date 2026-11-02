@@ -19,6 +19,7 @@ use crate::AppState;
 use crate::db::chirp::{self, ChirpFilters};
 use crate::db::stations::Bbox;
 use crate::error::ApiError;
+use crate::routes::normalize;
 
 /// The earliest date accepted by `as_of`.
 const MIN_AS_OF: (i32, u32, u32) = (2026, 1, 1);
@@ -129,12 +130,6 @@ fn parse_radius(
             "lat, lon, and radius_km must be provided together",
         )),
     }
-}
-
-fn normalize(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 fn parse_station_ids(value: Option<&str>) -> Result<Option<Vec<Uuid>>, ApiError> {

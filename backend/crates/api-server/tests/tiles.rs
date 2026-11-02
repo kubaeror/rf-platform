@@ -221,7 +221,14 @@ async fn tile_routes_require_auth(pool: PgPool) {
     let app = app(state.clone());
     let jar = CookieJar::default();
 
-    for layer in ["stations", "links", "network_sites"] {
+    for layer in [
+        "stations",
+        "links",
+        "network_sites",
+        "live_repeaters",
+        "live_sondes",
+        "web_sdrs",
+    ] {
         let uri = format!("/api/v1/map/tiles/{layer}/0/0/0.mvt");
         let response = get(&app, &uri, &jar, IP_UNAUTH).await;
         assert_eq!(

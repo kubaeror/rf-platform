@@ -7,16 +7,18 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/ui/tabs'
+import { LivePanel } from '@/features/live/LivePanel'
 import { LosPanel } from '@/features/los/LosPanel'
 import { flyToStation } from '@/features/map/mapHandle'
 import { ScannerPanel } from '@/features/scanner/ScannerPanel'
 import { StationPanel } from '@/features/stations/StationPanel'
 import { useUiStore, type PanelTab } from '@/stores/ui'
 
-const PANEL_TABS: PanelTab[] = ['stations', 'scanner', 'los']
+const PANEL_TABS: PanelTab[] = ['stations', 'live', 'scanner', 'los']
 
 const PANEL_TITLES: Record<PanelTab, string> = {
   stations: 'Stacje',
+  live: 'Live',
   scanner: 'Skaner',
   los: 'LOS',
 }
@@ -88,6 +90,8 @@ export function SidePanel({ onClose }: SidePanelProps) {
                 <StationPanel
                   onFlyTo={(point) => flyToStation(point, 14)}
                 />
+              ) : tab === 'live' ? (
+                <LivePanel />
               ) : tab === 'scanner' ? (
                 <ScannerPanel />
               ) : (

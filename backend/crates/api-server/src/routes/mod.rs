@@ -1,7 +1,28 @@
 pub mod admin;
+pub mod admin_alerts;
 pub mod auth;
 pub mod chirp;
+pub mod live;
+pub mod live_admin;
 pub mod los;
 pub mod map;
 pub mod scan;
 pub mod stations;
+pub mod watchdogs;
+
+use crate::db::stations::Pagination;
+
+/// Trim a query-string value and treat an empty result as absent.
+pub(crate) fn normalize(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Clamp a page request to the API's default and maximum page size.
+pub(crate) fn pagination(limit: Option<u32>, offset: Option<u32>) -> Pagination {
+    Pagination {
+        limit: i64::from(limit.unwrap_or(50).clamp(1, 200)),
+        offset: i64::from(offset.unwrap_or(0)),
+    }
+}

@@ -1,0 +1,57 @@
+[
+  {
+    "id": "110123",
+    "callsign": "SP5ABC",
+    "city": "Warszawa",
+    "priorityDescription": "",
+    "tx": "439.3750",
+    "rx": "431.7750",
+    "colorcode": "1",
+    "status": "3",
+    "lat": "52.2297",
+    "lng": "21.0122",
+    "last_seen": "2026-10-29 12:00:00",
+    "description": "SR5WA Warszawa",
+    "website": "https://sp5abc.example"
+  },
+  {
+    "id": "gb7hh",
+    "callsign": "GB7HH",
+    "city": "London",
+    "priorityDescription": "",
+    "tx": "430.9000",
+    "rx": "438.5000",
+    "colorcode": "2",
+    "status": "3",
+    "lat": "51.5074",
+    "lng": "-0.1278",
+    "last_seen": "2026-10-29 11:00:00",
+    "description": "London repeater"
+  },
+  {
+    "id": "260101",
+    "callsign": "SQ9XYZ",
+    "city": "Kraków",
+    "priorityDescription": "",
+    "tx": "145.6000",
+    "rx": "145.0000",
+    "colorcode": 1,
+    "status": "1",
+    "lat": "50.0647",
+    "lng": "19.9450",
+    "description": "SR9KR Kraków"
+  },
+  {
+    "id": "260102",
+    "callsign": "",
+    "city": "",
+    "priorityDescription": "Border hotspot",
+    "tx": "",
+    "rx": "0",
+    "colorcode": "99",
+    "status": "0",
+    "lat": "52.0000",
+    "lng": "19.0000",
+    "last_seen": "2026-10-29 10:00:00"
+  }
+]

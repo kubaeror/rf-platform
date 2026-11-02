@@ -14,10 +14,10 @@ import type {
 
 import { circlePolygon } from '@/lib/geo'
 import type { LosLine, MapFilters } from '@/stores/ui'
-import type { StationDetail } from '@/types/api'
+import type { SondePosition, StationDetail } from '@/types/api'
 
 import { SOURCE_IDS } from './mapConfig'
-import type { TileLayer } from './mapSources'
+import type { LiveTileLayer, TileLayer } from './mapSources'
 
 /** Style layer identifiers used by the map and its tests. */
 export const LAYER_IDS = {
@@ -26,6 +26,14 @@ export const LAYER_IDS = {
   linkLines: 'links-lines',
   expiredLinkLines: 'links-expired-lines',
   networkSiteCircles: 'network-sites-circles',
+  liveRepeaterCircles: 'live-repeaters-circles',
+  liveRepeaterLabels: 'live-repeaters-labels',
+  liveSondeCircles: 'live-sondes-circles',
+  liveSondeLabels: 'live-sondes-labels',
+  webSdrCircles: 'web-sdrs-circles',
+  webSdrLabels: 'web-sdrs-labels',
+  sondeTrackLine: 'sonde-track-line',
+  sondeHalo: 'sonde-halo',
   selectedHalo: 'selected-halo',
   scanCircle: 'scan-circle',
   losLine: 'los-line',
@@ -37,6 +45,7 @@ export const OVERLAY_SOURCE_IDS = {
   selectedStation: 'selected-station',
   scanArea: 'scan-area',
   losLine: 'los-line',
+  sondeTrack: 'sonde-track',
 } as const
 
 /** The global render order shared by `addLayers` and the fallback rebuild. */
@@ -48,6 +57,14 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.networkSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
+  LAYER_IDS.liveRepeaterCircles,
+  LAYER_IDS.liveRepeaterLabels,
+  LAYER_IDS.sondeTrackLine,
+  LAYER_IDS.sondeHalo,
+  LAYER_IDS.liveSondeCircles,
+  LAYER_IDS.liveSondeLabels,
+  LAYER_IDS.webSdrCircles,
+  LAYER_IDS.webSdrLabels,
   LAYER_IDS.losLine,
   LAYER_IDS.losTarget,
 ]
@@ -56,6 +73,12 @@ export interface ScanArea {
   lat: number
   lon: number
   radiusKm: number
+}
+
+/** The selected sonde track; the serial guards against stale detail data. */
+export interface SondeTrack {
+  serial: string
+  positions: SondePosition[]
 }
 
 export type { LosLine }
@@ -86,6 +109,31 @@ const LINK_STATUS_COLOR: ExpressionSpecification = [
   'CONFIRMED_DEAD',
   '#9ca3af',
   '#64748b',
+]
+
+const LIVE_REPEATER_SOURCE_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'source_type'],
+  'BRANDMEISTER',
+  '#a78bfa',
+  'FM_POLAND',
+  '#22d3ee',
+  '#94a3b8',
+]
+
+const LIVE_REPEATER_OPACITY: ExpressionSpecification = [
+  'case',
+  ['==', ['get', 'status'], 'ONLINE'],
+  0.92,
+  0.45,
+]
+
+const LIVE_REPEATER_STROKE_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'status'],
+  'ONLINE',
+  '#0f172a',
+  '#9ca3af',
 ]
 
 function emptyFeatureCollection(): FeatureCollection {
@@ -192,6 +240,46 @@ export function losLineGeoJson(
       },
     ],
   }
+}
+
+/**
+ * Build the selected sonde track. The line needs at least two positions; the
+ * latest point drives the selection halo and is harmless when absent.
+ */
+export function sondeTrackGeoJson(
+  positions: SondePosition[] | null | undefined,
+  serial: string | null | undefined,
+): FeatureCollection<LineString | Point> {
+  const coordinates: [number, number][] = []
+
+  for (const position of positions ?? []) {
+    if (position.location) {
+      coordinates.push([position.location.lon, position.location.lat])
+    }
+  }
+
+  if (coordinates.length === 0) {
+    return { type: 'FeatureCollection', features: [] }
+  }
+
+  const features: FeatureCollection<LineString | Point>['features'] = []
+
+  if (coordinates.length >= 2) {
+    features.push({
+      type: 'Feature',
+      properties: { serial: serial ?? '' },
+      geometry: { type: 'LineString', coordinates },
+    })
+  }
+
+  const latest = coordinates[coordinates.length - 1]
+  features.push({
+    type: 'Feature',
+    properties: { serial: serial ?? '' },
+    geometry: { type: 'Point', coordinates: latest },
+  })
+
+  return { type: 'FeatureCollection', features }
 }
 
 /** Replace the data of an existing GeoJSON overlay source. */
@@ -302,6 +390,159 @@ function networkSiteLayer(): AddLayerObject {
   }
 }
 
+function liveRepeaterCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.liveRepeaterCircles,
+    type: 'circle',
+    source: SOURCE_IDS.liveRepeaters,
+    'source-layer': 'live_repeaters',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5, 12, 8],
+      'circle-color': LIVE_REPEATER_SOURCE_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': LIVE_REPEATER_STROKE_COLOR,
+      'circle-opacity': LIVE_REPEATER_OPACITY,
+    },
+  }
+}
+
+function liveRepeaterLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.liveRepeaterLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.liveRepeaters,
+    'source-layer': 'live_repeaters',
+    minzoom: 10,
+    layout: {
+      'text-field': [
+        'coalesce',
+        ['get', 'callsign'],
+        ['get', 'name'],
+        '',
+      ],
+      'text-size': 11,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#e2e8f0',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function liveSondeCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.liveSondeCircles,
+    type: 'circle',
+    source: SOURCE_IDS.liveSondes,
+    'source-layer': 'live_sondes',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3.5, 8, 6, 12, 9],
+      'circle-color': '#fbbf24',
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.92,
+    },
+  }
+}
+
+function liveSondeLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.liveSondeLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.liveSondes,
+    'source-layer': 'live_sondes',
+    minzoom: 8,
+    layout: {
+      'text-field': ['get', 'serial'],
+      'text-size': 11,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#fde68a',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function webSdrCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.webSdrCircles,
+    type: 'circle',
+    source: SOURCE_IDS.webSdrs,
+    'source-layer': 'web_sdrs',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5, 12, 8],
+      'circle-color': '#34d399',
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.92,
+    },
+  }
+}
+
+function webSdrLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.webSdrLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.webSdrs,
+    'source-layer': 'web_sdrs',
+    minzoom: 9,
+    layout: {
+      'text-field': ['coalesce', ['get', 'name'], ''],
+      'text-size': 11,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#bbf7d0',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function sondeTrackLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.sondeTrackLine,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.sondeTrack,
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': '#fbbf24',
+      'line-width': 2,
+      'line-opacity': 0.85,
+    },
+  }
+}
+
+function sondeHaloLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.sondeHalo,
+    type: 'circle',
+    source: OVERLAY_SOURCE_IDS.sondeTrack,
+    filter: ['==', ['geometry-type'], 'Point'],
+    paint: {
+      'circle-radius': 11,
+      'circle-color': '#fbbf24',
+      'circle-opacity': 0.16,
+      'circle-stroke-width': 2,
+      'circle-stroke-color': '#fbbf24',
+      'circle-stroke-opacity': 0.9,
+    },
+  }
+}
+
 function selectedHaloLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.selectedHalo,
@@ -363,7 +604,9 @@ function losTargetLayer(): AddLayerObject {
 }
 
 /** The layer ids that belong to one MVT source, in render order. */
-export function layersForTileLayer(layer: TileLayer): string[] {
+export function layersForTileLayer(
+  layer: TileLayer | LiveTileLayer,
+): string[] {
   switch (layer) {
     case 'stations':
       return [LAYER_IDS.stationCircles, LAYER_IDS.stationLabels]
@@ -371,11 +614,20 @@ export function layersForTileLayer(layer: TileLayer): string[] {
       return [LAYER_IDS.linkLines, LAYER_IDS.expiredLinkLines]
     case 'network_sites':
       return [LAYER_IDS.networkSiteCircles]
+    case 'live_repeaters':
+      return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
+    case 'live_sondes':
+      return [LAYER_IDS.liveSondeCircles, LAYER_IDS.liveSondeLabels]
+    case 'web_sdrs':
+      return [LAYER_IDS.webSdrCircles, LAYER_IDS.webSdrLabels]
   }
 }
 
 /** Add the layers for one MVT source. Used on first render and by the fallback. */
-export function addLayerForTileLayer(map: MapLibreMap, layer: TileLayer): void {
+export function addLayerForTileLayer(
+  map: MapLibreMap,
+  layer: TileLayer | LiveTileLayer,
+): void {
   switch (layer) {
     case 'stations':
       map.addLayer(stationCircleLayer())
@@ -387,6 +639,18 @@ export function addLayerForTileLayer(map: MapLibreMap, layer: TileLayer): void {
       return
     case 'network_sites':
       map.addLayer(networkSiteLayer())
+      return
+    case 'live_repeaters':
+      map.addLayer(liveRepeaterCircleLayer())
+      map.addLayer(liveRepeaterLabelLayer())
+      return
+    case 'live_sondes':
+      map.addLayer(liveSondeCircleLayer())
+      map.addLayer(liveSondeLabelLayer())
+      return
+    case 'web_sdrs':
+      map.addLayer(webSdrCircleLayer())
+      map.addLayer(webSdrLabelLayer())
       return
   }
 }
@@ -404,6 +668,10 @@ function addOverlaySources(map: MapLibreMap): void {
     type: 'geojson',
     data: emptyFeatureCollection(),
   })
+  map.addSource(OVERLAY_SOURCE_IDS.sondeTrack, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
 }
 
 /**
@@ -417,6 +685,11 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'links')
   addLayerForTileLayer(map, 'network_sites')
   addLayerForTileLayer(map, 'stations')
+  addLayerForTileLayer(map, 'live_repeaters')
+  map.addLayer(sondeTrackLayer())
+  map.addLayer(sondeHaloLayer())
+  addLayerForTileLayer(map, 'live_sondes')
+  addLayerForTileLayer(map, 'web_sdrs')
   map.addLayer(losLineLayer())
   map.addLayer(losTargetLayer())
 }
@@ -500,10 +773,14 @@ function setLayerVisibility(
   map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none')
 }
 
-/** Show or hide layers from the layer toggles. */
+/**
+ * Show or hide layers from the layer toggles. Live layers never appear in
+ * historical mode: they describe current state, not the selected snapshot.
+ */
 export function applyVisibility(
   map: MapLibreMap,
   filters: MapFilters,
+  asOf: string | null,
 ): void {
   setLayerVisibility(map, LAYER_IDS.stationCircles, filters.showStations)
   setLayerVisibility(
@@ -517,5 +794,31 @@ export function applyVisibility(
     map,
     LAYER_IDS.networkSiteCircles,
     filters.showNetworkSites,
+  )
+
+  const liveVisible = asOf === null
+  const repeatersVisible = liveVisible && filters.showLiveRepeaters
+  const sondesVisible = liveVisible && filters.showSondes
+  const webSdrsVisible = liveVisible && filters.showWebSdrs
+
+  setLayerVisibility(map, LAYER_IDS.liveRepeaterCircles, repeatersVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.liveRepeaterLabels,
+    repeatersVisible && filters.showLabels,
+  )
+  setLayerVisibility(map, LAYER_IDS.liveSondeCircles, sondesVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.liveSondeLabels,
+    sondesVisible && filters.showLabels,
+  )
+  setLayerVisibility(map, LAYER_IDS.sondeTrackLine, sondesVisible)
+  setLayerVisibility(map, LAYER_IDS.sondeHalo, sondesVisible)
+  setLayerVisibility(map, LAYER_IDS.webSdrCircles, webSdrsVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.webSdrLabels,
+    webSdrsVisible && filters.showLabels,
   )
 }

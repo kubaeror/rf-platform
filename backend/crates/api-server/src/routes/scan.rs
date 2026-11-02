@@ -16,6 +16,7 @@ use crate::db::scan::{self as scan_db, ScanFilters};
 use crate::db::stations::Pagination;
 use crate::error::ApiError;
 use crate::models::{Page, ScanItem, ScanQuery};
+use crate::routes::normalize;
 
 /// The earliest date accepted by `as_of`.
 const MIN_AS_OF: (i32, u32, u32) = (2026, 1, 1);
@@ -103,12 +104,6 @@ fn finite(value: Option<f64>, default: f64, name: &str) -> Result<f64, ApiError>
         Some(value) => Ok(value),
         None => Ok(default),
     }
-}
-
-fn normalize(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {

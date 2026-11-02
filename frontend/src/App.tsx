@@ -16,6 +16,11 @@ const AppShell = lazy(() =>
 const MapPage = lazy(() =>
   import('@/routes/MapPage').then((module) => ({ default: module.MapPage })),
 )
+const WatchdogsPage = lazy(() =>
+  import('@/routes/WatchdogsPage').then((module) => ({
+    default: module.WatchdogsPage,
+  })),
+)
 const AdminUsersPage = lazy(() =>
   import('@/routes/AdminUsersPage').then((module) => ({
     default: module.AdminUsersPage,
@@ -24,6 +29,21 @@ const AdminUsersPage = lazy(() =>
 const AdminIngestRunsPage = lazy(() =>
   import('@/routes/AdminIngestRunsPage').then((module) => ({
     default: module.AdminIngestRunsPage,
+  })),
+)
+const AdminWorkersPage = lazy(() =>
+  import('@/routes/AdminWorkersPage').then((module) => ({
+    default: module.AdminWorkersPage,
+  })),
+)
+const AdminWebSdrsPage = lazy(() =>
+  import('@/routes/AdminWebSdrsPage').then((module) => ({
+    default: module.AdminWebSdrsPage,
+  })),
+)
+const AdminAlertEventsPage = lazy(() =>
+  import('@/routes/AdminAlertEventsPage').then((module) => ({
+    default: module.AdminAlertEventsPage,
   })),
 )
 
@@ -59,12 +79,25 @@ function App() {
         <Route element={lazyRoute(<AppShell />)}>
           <Route index element={<Navigate to="/map" replace />} />
           <Route path="/map" element={lazyRoute(<MapPage />)} />
+          <Route path="/watchdogs" element={lazyRoute(<WatchdogsPage />)} />
 
           <Route element={<ProtectedRoute adminOnly />}>
             <Route path="/admin/users" element={lazyRoute(<AdminUsersPage />)} />
             <Route
               path="/admin/ingest-runs"
               element={lazyRoute(<AdminIngestRunsPage />)}
+            />
+            <Route
+              path="/admin/workers"
+              element={lazyRoute(<AdminWorkersPage />)}
+            />
+            <Route
+              path="/admin/web-sdrs"
+              element={lazyRoute(<AdminWebSdrsPage />)}
+            />
+            <Route
+              path="/admin/alerts"
+              element={lazyRoute(<AdminAlertEventsPage />)}
             />
           </Route>
 

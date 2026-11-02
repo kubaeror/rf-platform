@@ -4,7 +4,13 @@ import { useUiStore } from '@/stores/ui'
 interface LayerToggle {
   key: keyof Pick<
     MapFilters,
-    'showStations' | 'showLinks' | 'showNetworkSites' | 'showLabels'
+    | 'showStations'
+    | 'showLinks'
+    | 'showNetworkSites'
+    | 'showLiveRepeaters'
+    | 'showSondes'
+    | 'showWebSdrs'
+    | 'showLabels'
   >
   label: string
 }
@@ -13,6 +19,9 @@ const LAYER_TOGGLES: LayerToggle[] = [
   { key: 'showStations', label: 'Stacje' },
   { key: 'showLinks', label: 'Łącza' },
   { key: 'showNetworkSites', label: 'Sieci' },
+  { key: 'showLiveRepeaters', label: 'Przemienniki' },
+  { key: 'showSondes', label: 'Sondy' },
+  { key: 'showWebSdrs', label: 'WebSDR' },
   { key: 'showLabels', label: 'Etykiety' },
 ]
 

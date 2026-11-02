@@ -14,12 +14,26 @@ import {
 export { SOURCE_IDS }
 
 export type TileLayer = 'stations' | 'links' | 'network_sites'
+export type LiveTileLayer = 'live_repeaters' | 'live_sondes' | 'web_sdrs'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
   'links',
   'network_sites',
 ]
+
+/** Live layers are current-state only and never accept `as_of`. */
+export const LIVE_TILE_LAYERS: readonly LiveTileLayer[] = [
+  'live_repeaters',
+  'live_sondes',
+  'web_sdrs',
+]
+
+const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
+  live_repeaters: SOURCE_IDS.liveRepeaters,
+  live_sondes: SOURCE_IDS.liveSondes,
+  web_sdrs: SOURCE_IDS.webSdrs,
+}
 
 /**
  * Build a relative MVT template. Relative URLs keep the session cookie on the
@@ -31,10 +45,18 @@ export function buildTileUrl(layer: TileLayer, asOf: string | null): string {
   return asOf ? `${path}?as_of=${encodeURIComponent(asOf)}` : path
 }
 
-function vectorSourceSpecification(
-  layer: TileLayer,
-  asOf: string | null,
-): {
+/**
+ * Live tiles change with every ingest. The version is a 30 s polling token,
+ * not a snapshot: it only forces MapLibre to ask for the tile again.
+ */
+export function buildLiveTileUrl(
+  layer: LiveTileLayer,
+  version: number,
+): string {
+  return `/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt?v=${version}`
+}
+
+function vectorSourceSpecification(url: string): {
   type: 'vector'
   tiles: string[]
   tileSize: number
@@ -42,26 +64,44 @@ function vectorSourceSpecification(
 } {
   return {
     type: 'vector',
-    tiles: [buildTileUrl(layer, asOf)],
+    tiles: [url],
     tileSize: TILE_SIZE,
     maxzoom: MAX_ZOOM,
   }
 }
 
-/** Add the three MVT sources in their stable render order. */
-export function addDataSources(map: MapLibreMap, asOf: string | null): void {
+/**
+ * Add every MVT source in its stable render order: the historical snapshots
+ * first, then the live feeds.
+ */
+export function addDataSources(
+  map: MapLibreMap,
+  asOf: string | null,
+  liveVersion = 0,
+): void {
   for (const layer of TILE_LAYERS) {
-    map.addSource(SOURCE_IDS[layer], vectorSourceSpecification(layer, asOf))
+    map.addSource(
+      SOURCE_IDS[layer],
+      vectorSourceSpecification(buildTileUrl(layer, asOf)),
+    )
+  }
+
+  for (const layer of LIVE_TILE_LAYERS) {
+    map.addSource(
+      LIVE_SOURCE_IDS[layer],
+      vectorSourceSpecification(buildLiveTileUrl(layer, liveVersion)),
+    )
   }
 }
 
 /**
- * Point every MVT source at the current `asOf` template.
+ * Point the historical MVT sources at the current `asOf` template.
  *
- * MapLibre's `VectorTileSource.setTiles` keeps the source and its layers alive,
- * so the map does not flash. When a mock or an older MapLibre lacks it, remove
- * the source and its layers, re-add them, restore the global layer order, and
- * reapply the current filters and visibility.
+ * Live sources are excluded: they are current-state only and never accept a
+ * snapshot. MapLibre's `VectorTileSource.setTiles` keeps the source and its
+ * layers alive, so the map does not flash. When a mock or an older MapLibre
+ * lacks it, remove the source and its layers, re-add them, restore the global
+ * layer order, and reapply the current filters and visibility.
  */
 export function syncSourceTiles(
   map: MapLibreMap,
@@ -90,7 +130,10 @@ export function syncSourceTiles(
       map.removeSource(sourceId)
     }
 
-    map.addSource(sourceId, vectorSourceSpecification(layer, asOf))
+    map.addSource(
+      sourceId,
+      vectorSourceSpecification(buildTileUrl(layer, asOf)),
+    )
     addLayerForTileLayer(map, layer)
     rebuilt = true
   }
@@ -103,6 +146,56 @@ export function syncSourceTiles(
 
   if (filters) {
     applyFilters(map, filters)
-    applyVisibility(map, filters)
+    applyVisibility(map, filters, asOf)
   }
+}
+
+/**
+ * Point the live MVT sources at a new polling version.
+ *
+ * Like `syncSourceTiles`, prefer `setTiles`; the fallback rebuilds a missing
+ * source and its layers, then restores the global order. The caller reapplies
+ * visibility because the fallback cannot know the current filters.
+ *
+ * Returns whether any source had to be rebuilt.
+ */
+export function syncLiveSourceTiles(
+  map: MapLibreMap,
+  version: number,
+): boolean {
+  let rebuilt = false
+
+  for (const layer of LIVE_TILE_LAYERS) {
+    const sourceId = LIVE_SOURCE_IDS[layer]
+    const tiles = [buildLiveTileUrl(layer, version)]
+    const source = map.getSource(sourceId) as VectorTileSource | undefined
+
+    if (source && typeof source.setTiles === 'function') {
+      source.setTiles(tiles)
+      continue
+    }
+
+    for (const layerId of layersForTileLayer(layer)) {
+      if (map.getLayer(layerId)) {
+        map.removeLayer(layerId)
+      }
+    }
+
+    if (source) {
+      map.removeSource(sourceId)
+    }
+
+    map.addSource(
+      sourceId,
+      vectorSourceSpecification(buildLiveTileUrl(layer, version)),
+    )
+    addLayerForTileLayer(map, layer)
+    rebuilt = true
+  }
+
+  if (rebuilt) {
+    restoreLayerOrder(map)
+  }
+
+  return rebuilt
 }

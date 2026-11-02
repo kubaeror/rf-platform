@@ -14,6 +14,9 @@ pub struct ApiConfig {
     pub session_ttl_days: i64,
     pub login_max_attempts: u32,
     pub login_window_secs: u64,
+    /// Dev-only escape hatch for private WebSDR receiver URLs. The worker
+    /// re-validates every DNS answer and redirect hop with the same flag.
+    pub websdr_allow_private: bool,
 }
 
 impl ApiConfig {
@@ -34,6 +37,7 @@ impl ApiConfig {
             session_ttl_days: env_parse("SESSION_TTL_DAYS")?.unwrap_or(30),
             login_max_attempts: env_parse("LOGIN_MAX_ATTEMPTS")?.unwrap_or(5),
             login_window_secs: env_parse("LOGIN_WINDOW_SECS")?.unwrap_or(900),
+            websdr_allow_private: env_bool("WEBSDR_ALLOW_PRIVATE")?.unwrap_or(false),
         })
     }
 
@@ -47,6 +51,7 @@ impl ApiConfig {
             session_ttl_days: 30,
             login_max_attempts: 5,
             login_window_secs: 900,
+            websdr_allow_private: false,
         }
     }
 

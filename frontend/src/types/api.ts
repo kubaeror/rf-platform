@@ -44,6 +44,25 @@ export interface UsersResponse {
   total: number
 }
 
+/** One worker heartbeat with derived freshness and health. */
+export interface WorkerStatus {
+  worker: string
+  status: string
+  expected_interval_secs: number
+  last_started_at: string | null
+  last_finished_at: string | null
+  last_success_at: string | null
+  last_error: string | null
+  items_seen: number
+  items_changed: number
+  age_seconds: number | null
+  healthy: boolean
+}
+
+export interface WorkersResponse {
+  workers: WorkerStatus[]
+}
+
 export interface GeoPoint {
   lat: number
   lon: number
@@ -221,3 +240,237 @@ export interface LosParams {
   loss_db?: number
   as_of?: string
 }
+
+/** Current state of a BrandMeister or FM Poland repeater/hotspot. */
+export interface LiveRepeaterSummary {
+  id: string
+  source_type: string
+  source_id: string
+  callsign: string | null
+  name: string | null
+  repeater_kind: string
+  location: GeoPoint | null
+  location_name: string | null
+  freq_tx_hz: number | null
+  freq_rx_hz: number | null
+  color_code: number | null
+  ctcss_tenths_hz: number | null
+  mode: string | null
+  status: string
+  last_seen_at: string | null
+  updated_at: string
+}
+
+/** A live repeater plus its descriptive fields. */
+export interface LiveRepeaterDetail extends LiveRepeaterSummary {
+  description: string | null
+  website: string | null
+  first_seen_at: string
+  last_changed_at: string | null
+}
+
+/** Current state of one live radiosonde. */
+export interface LiveSondeSummary {
+  serial: string
+  sonde_type: string | null
+  manufacturer: string | null
+  frequency_hz: number | null
+  status: string
+  latest_position: GeoPoint | null
+  latest_alt_m: number | null
+  latest_vel_v_mps: number | null
+  latest_vel_h_mps: number | null
+  latest_heading_deg: number | null
+  last_seen_at: string | null
+}
+
+/** One `sonde_positions` track point. */
+export interface SondePosition {
+  observed_at: string
+  location: GeoPoint | null
+  alt_m: number | null
+  vel_v_mps: number | null
+  vel_h_mps: number | null
+  heading_deg: number | null
+  temperature_c: number | null
+  humidity_pct: number | null
+  pressure_hpa: number | null
+  snr_db: number | null
+}
+
+/** A live radiosonde plus its recent track. */
+export interface LiveSondeDetail extends LiveSondeSummary {
+  positions: SondePosition[]
+}
+
+/** One curated WebSDR receiver. */
+export interface WebSdrSummary {
+  id: string
+  name: string
+  url: string
+  location: GeoPoint | null
+  location_name: string | null
+  bands: string | null
+  status: string
+  users: number | null
+  last_checked_at: string | null
+  last_online_at: string | null
+}
+
+/** One receiver in the admin list, including inactive receivers. */
+export interface AdminWebSdrSummary {
+  id: string
+  name: string
+  url: string
+  location: GeoPoint | null
+  location_name: string | null
+  bands: string | null
+  status: string
+  users: number | null
+  notes: string | null
+  is_active: boolean
+  last_checked_at: string | null
+  last_online_at: string | null
+}
+
+export interface WebSdrsResponse {
+  receivers: AdminWebSdrSummary[]
+}
+
+export interface WebSdrCreateInput {
+  name: string
+  url: string
+  lat?: number
+  lon?: number
+  location_name?: string
+  bands?: string
+  notes?: string
+}
+
+export interface WebSdrUpdateInput {
+  name?: string
+  url?: string
+  lat?: number | null
+  lon?: number | null
+  location_name?: string | null
+  bands?: string | null
+  notes?: string | null
+  is_active?: boolean
+}
+
+/** Counts and freshness timestamps for the live feeds. */
+export interface LiveSummary {
+  repeaters: number
+  sondes: number
+  web_sdrs: number
+  last_repeater_update: string | null
+  last_sonde_update: string | null
+  last_web_sdr_check: string | null
+}
+
+export interface LiveRepeaterParams {
+  bbox?: string
+  q?: string
+  source_type?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface LiveSondeParams {
+  bbox?: string
+  q?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface WebSdrParams {
+  bbox?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export type WatchdogChannelType = 'DISCORD_WEBHOOK' | 'TELEGRAM'
+
+export type WatchdogEventType =
+  | 'STATION_NEW'
+  | 'STATION_CHANGED'
+  | 'STATION_EXPIRED'
+  | 'CHANNEL_NEW'
+  | 'CHANNEL_CHANGED'
+  | 'CHANNEL_EXPIRED'
+  | 'REPEATER_NEW'
+  | 'REPEATER_CHANGED'
+  | 'REPEATER_STATUS'
+
+/** One watchdog owned by the current user. */
+export interface WatchdogSummary {
+  id: string
+  name: string
+  channel_type: string
+  target_endpoint: string | null
+  target_masked: boolean
+  center: GeoPoint | null
+  radius_meters: number | null
+  teryt_code: string | null
+  freq_min_hz: number | null
+  freq_max_hz: number | null
+  event_types: string[]
+  is_active: boolean
+  last_fired_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface WatchdogCreateInput {
+  name: string
+  channel_type: WatchdogChannelType
+  target_endpoint: string
+  center: GeoPoint | null
+  radius_meters: number | null
+  teryt_code: string | null
+  freq_min_hz: number | null
+  freq_max_hz: number | null
+  event_types: WatchdogEventType[]
+  is_active: boolean
+}
+
+/**
+ * A partial watchdog update. Explicit `null` clears a nullable filter; an
+ * omitted key leaves the stored value unchanged.
+ */
+export interface WatchdogUpdateInput {
+  name?: string
+  channel_type?: WatchdogChannelType
+  target_endpoint?: string
+  center?: GeoPoint | null
+  radius_meters?: number | null
+  teryt_code?: string | null
+  freq_min_hz?: number | null
+  freq_max_hz?: number | null
+  event_types?: WatchdogEventType[]
+  is_active?: boolean
+}
+
+/** One row from the alert outbox as exposed to its owner or an admin. */
+export interface AlertEventSummary {
+  id: string
+  watchdog_id: string
+  user_id: string
+  event_type: string
+  entity_type: string
+  entity_id: string
+  title: string
+  body: string
+  status: string
+  attempts: number
+  sent_at: string | null
+  error: string | null
+  created_at: string
+}
+
+export type WatchdogsResponse = Page<WatchdogSummary>
+
+export type AlertEventsResponse = Page<AlertEventSummary>

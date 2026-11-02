@@ -1,10 +1,14 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
+  Activity,
+  Bell,
+  BellRing,
   ChevronDown,
   Database,
   KeyRound,
   LogOut,
+  Radio,
   UserRound,
   Users,
 } from 'lucide-react'
@@ -62,6 +66,13 @@ export function UserMenu() {
         <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuLabel>Konto</DropdownMenuLabel>
 
+          <DropdownMenuItem asChild>
+            <Link to="/watchdogs">
+              <Bell />
+              Watchdogi
+            </Link>
+          </DropdownMenuItem>
+
           {isAdmin ? (
             <>
               <DropdownMenuSeparator />
@@ -76,6 +87,24 @@ export function UserMenu() {
                 <Link to="/admin/ingest-runs">
                   <Database />
                   Historia importów
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/workers">
+                  <Activity />
+                  Workery
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/web-sdrs">
+                  <Radio />
+                  WebSDR
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/alerts">
+                  <BellRing />
+                  Alerty
                 </Link>
               </DropdownMenuItem>
             </>

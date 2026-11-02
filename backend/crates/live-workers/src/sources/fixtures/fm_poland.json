@@ -1,0 +1,23 @@
+{
+  "nodes": {
+    "HF2K": {
+      "LAT": "54.1604817",
+      "LONG": "19.4107178",
+      "TXFREQ": "145.25",
+      "RXFREQ": "145.25",
+      "CTCSS": "100.0",
+      "Mode": "WIDE FM",
+      "Type": "3",
+      "Location": "Elbląg",
+      "Website": "http://www.fm-poland.pl"
+    },
+    "NOCOORD": {
+      "LAT": "",
+      "LONG": "",
+      "TXFREQ": "",
+      "RXFREQ": "",
+      "Mode": "VOIP",
+      "Type": "5"
+    }
+  }
+}

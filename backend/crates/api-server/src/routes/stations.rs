@@ -8,12 +8,13 @@ use chrono::NaiveDate;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::db::stations::{self, Bbox, Pagination, StationFilters};
+use crate::db::stations::{self, Bbox, StationFilters};
 use crate::error::ApiError;
 use crate::models::{
     HistoryItem, Page, StationDetail, StationDetailQuery, StationHistoryQuery, StationListQuery,
     StationSummary,
 };
+use crate::routes::{normalize, pagination};
 
 /// The earliest date accepted by `as_of`.
 const MIN_AS_OF: (i32, u32, u32) = (2026, 1, 1);
@@ -68,19 +69,6 @@ pub async fn get_station_history(
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("station not found"))
-}
-
-fn normalize(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn pagination(limit: Option<u32>, offset: Option<u32>) -> Pagination {
-    Pagination {
-        limit: i64::from(limit.unwrap_or(50).clamp(1, 200)),
-        offset: i64::from(offset.unwrap_or(0)),
-    }
 }
 
 fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {

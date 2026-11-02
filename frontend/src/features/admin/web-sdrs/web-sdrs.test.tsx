@@ -1,0 +1,440 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  WEB_SDR_URL_PRIVATE_MESSAGE,
+  WEB_SDR_URL_SCHEME_MESSAGE,
+  validateWebSdrUrl,
+} from '@/features/admin/web-sdrs/useWebSdrs'
+import { AdminWebSdrsPage } from '@/routes/AdminWebSdrsPage'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type { AdminWebSdrSummary, Role } from '@/types/api'
+
+const requests: URL[] = []
+
+beforeAll(() => {
+  // Radix DropdownMenu and Dialog use pointer-capture and scroll APIs that
+  // jsdom does not implement.
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  requests.length = 0
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function makeReceiver(
+  overrides: Partial<AdminWebSdrSummary> = {},
+): AdminWebSdrSummary {
+  return {
+    id: 'sdr-1',
+    name: 'Warszawa WebSDR',
+    url: 'https://sdr.example.test/',
+    location: { lat: 52.2297, lon: 21.0122 },
+    location_name: 'Warszawa',
+    bands: '80m,40m',
+    status: 'ONLINE',
+    users: 5,
+    notes: 'Operator SP5ABC',
+    is_active: true,
+    last_checked_at: '2026-11-01T12:00:00Z',
+    last_online_at: '2026-11-01T11:55:00Z',
+    ...overrides,
+  }
+}
+
+function meHandler(role: Role) {
+  return http.get('/api/v1/auth/me', () =>
+    HttpResponse.json({
+      user: { id: 'admin-1', username: 'admin', role },
+    }),
+  )
+}
+
+function receiversHandler(receivers: AdminWebSdrSummary[]) {
+  return http.get('/api/v1/admin/web-sdrs', ({ request }) => {
+    requests.push(new URL(request.url))
+
+    return HttpResponse.json({ receivers })
+  })
+}
+
+function renderPage() {
+  return renderWithProviders(<AdminWebSdrsPage />, {
+    route: '/admin/web-sdrs',
+  })
+}
+
+async function openAction(
+  user: ReturnType<typeof userEvent.setup>,
+  receiverName: string,
+  action: string,
+) {
+  await user.click(
+    screen.getByRole('button', { name: `Akcje dla ${receiverName}` }),
+  )
+  await user.click(await screen.findByRole('menuitem', { name: action }))
+}
+
+async function clearAndType(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+  value: string,
+) {
+  const field = screen.getByLabelText(label)
+  await user.clear(field)
+  if (value) {
+    await user.type(field, value)
+  }
+}
+
+describe('validateWebSdrUrl', () => {
+  it('rejects non-http schemes and private hosts', () => {
+    expect(validateWebSdrUrl('ftp://example.test/')).toBe(
+      WEB_SDR_URL_SCHEME_MESSAGE,
+    )
+    for (const url of [
+      'http://127.0.0.1:8073/',
+      'http://localhost:8073/',
+      'http://10.0.0.1/',
+      'http://192.168.1.20/',
+      'http://169.254.169.254/',
+      'http://[::1]/',
+      'http://[fc00::1]/',
+      'http://[::ffff:127.0.0.1]/',
+    ]) {
+      expect(validateWebSdrUrl(url), url).toBe(WEB_SDR_URL_PRIVATE_MESSAGE)
+    }
+
+    expect(validateWebSdrUrl('https://sdr.example.test/')).toBeNull()
+    expect(validateWebSdrUrl('https://8.8.8.8/')).toBeNull()
+  })
+})
+
+describe('AdminWebSdrsPage', () => {
+  it('shows every receiver, including inactive ones, to an admin', async () => {
+    server.use(
+      receiversHandler([
+        makeReceiver(),
+        makeReceiver({
+          id: 'sdr-2',
+          name: 'Stary WebSDR',
+          url: 'https://old.example.test/',
+          location: null,
+          location_name: null,
+          bands: '40m',
+          status: 'OFFLINE',
+          users: null,
+          notes: null,
+          is_active: false,
+          last_checked_at: null,
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByRole('heading', { name: 'WebSDR' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Zarządzaj kuratorowaną listą odbiorników WebSDR. Odbiorniki są sprawdzane co 5 minut.',
+      ),
+    ).toBeInTheDocument()
+
+    expect(await screen.findByTestId('web-sdrs-table')).toBeInTheDocument()
+
+    for (const column of [
+      'Nazwa',
+      'URL',
+      'Lokalizacja',
+      'Pasma',
+      'Status',
+      'Ostatnie sprawdzenie',
+      'Aktywny',
+      'Akcje',
+    ]) {
+      expect(
+        screen.getByRole('columnheader', { name: column }),
+      ).toBeInTheDocument()
+    }
+
+    const rows = screen.getAllByTestId('web-sdr-row')
+    expect(rows).toHaveLength(2)
+
+    const active = rows[0]
+    expect(within(active).getByText('Warszawa WebSDR')).toBeInTheDocument()
+    const link = within(active).getByRole('link', {
+      name: 'https://sdr.example.test/',
+    })
+    expect(link).toHaveAttribute('href', 'https://sdr.example.test/')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(within(active).getByText('Warszawa')).toBeInTheDocument()
+    expect(within(active).getByText('80m,40m')).toBeInTheDocument()
+    expect(within(active).getByText('Online')).toBeInTheDocument()
+    expect(within(active).getByText(/01\.11\.2026/)).toBeInTheDocument()
+    expect(within(active).getByText('Aktywny')).toBeInTheDocument()
+
+    const inactive = rows[1]
+    expect(within(inactive).getByText('Stary WebSDR')).toBeInTheDocument()
+    expect(within(inactive).getByText('Offline')).toBeInTheDocument()
+    expect(within(inactive).getByText('Nieaktywny')).toBeInTheDocument()
+    expect(within(inactive).getAllByText('—').length).toBeGreaterThan(0)
+
+    expect(
+      screen.getByRole('button', { name: 'Nowy odbiornik' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows access denied to a normal user', async () => {
+    server.use(meHandler('user'), receiversHandler([makeReceiver()]))
+
+    renderPage()
+
+    expect(await screen.findByTestId('access-denied')).toHaveTextContent(
+      'Brak dostępu',
+    )
+    expect(screen.queryByTestId('web-sdrs-table')).not.toBeInTheDocument()
+    expect(requests).toHaveLength(0)
+  })
+
+  it('validates the URL and creates a receiver', async () => {
+    let posted: unknown = null
+    let getCount = 0
+
+    server.use(
+      http.get('/api/v1/admin/web-sdrs', () => {
+        getCount += 1
+        return HttpResponse.json({ receivers: [makeReceiver()] })
+      }),
+      http.post('/api/v1/admin/web-sdrs', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(
+          makeReceiver({ id: 'sdr-new', name: 'Nowy WebSDR' }),
+          { status: 201 },
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Warszawa WebSDR')
+    const initialGets = getCount
+
+    await user.click(screen.getByRole('button', { name: 'Nowy odbiornik' }))
+    expect(
+      await screen.findByRole('dialog', { name: 'Nowy odbiornik WebSDR' }),
+    ).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Nazwa'), 'Nowy WebSDR')
+
+    await clearAndType(user, 'URL', 'ftp://example.test/receiver')
+    await user.click(screen.getByRole('button', { name: 'Utwórz odbiornik' }))
+    expect(
+      await screen.findByText(
+        'Podaj poprawny adres URL zaczynający się od http:// lub https://.',
+      ),
+    ).toBeInTheDocument()
+    expect(posted).toBeNull()
+
+    await clearAndType(user, 'URL', 'http://127.0.0.1:8073/')
+    await user.click(screen.getByRole('button', { name: 'Utwórz odbiornik' }))
+    expect(
+      await screen.findByText(
+        'Adres URL nie może wskazywać na host lokalny ani prywatny.',
+      ),
+    ).toBeInTheDocument()
+    expect(posted).toBeNull()
+
+    await clearAndType(user, 'URL', 'https://sdr.example.test/')
+    await user.type(screen.getByLabelText('Szerokość geograficzna'), '52.2')
+    await user.type(screen.getByLabelText('Długość geograficzna'), '21.0')
+    await user.type(screen.getByLabelText('Nazwa lokalizacji'), 'Warszawa')
+    await user.type(screen.getByLabelText('Pasma'), '80m')
+    await user.type(screen.getByLabelText('Notatki'), 'opis')
+    await user.click(screen.getByRole('button', { name: 'Utwórz odbiornik' }))
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Nowy WebSDR',
+        url: 'https://sdr.example.test/',
+        lat: 52.2,
+        lon: 21.0,
+        location_name: 'Warszawa',
+        bands: '80m',
+        notes: 'opis',
+      })
+    })
+    await waitFor(() => expect(getCount).toBeGreaterThan(initialGets))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('edits a receiver with all fields and is_active', async () => {
+    let patched: { id: string; body: unknown } | null = null
+
+    server.use(
+      receiversHandler([makeReceiver()]),
+      http.patch(
+        '/api/v1/admin/web-sdrs/:id',
+        async ({ request, params }) => {
+          patched = { id: String(params.id), body: await request.json() }
+          return HttpResponse.json(
+            makeReceiver({ name: 'Nowa nazwa', bands: '20m' }),
+          )
+        },
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Warszawa WebSDR')
+
+    await openAction(user, 'Warszawa WebSDR', 'Edytuj')
+    expect(
+      await screen.findByRole('dialog', {
+        name: 'Edytuj odbiornik WebSDR',
+      }),
+    ).toBeInTheDocument()
+
+    expect(screen.getByLabelText('Nazwa')).toHaveValue('Warszawa WebSDR')
+    expect(screen.getByLabelText('URL')).toHaveValue(
+      'https://sdr.example.test/',
+    )
+    expect(screen.getByLabelText('Odbiornik aktywny')).toBeChecked()
+
+    await clearAndType(user, 'Nazwa', 'Nowa nazwa')
+    await clearAndType(user, 'Pasma', '20m')
+    await user.click(screen.getByRole('button', { name: 'Zapisz zmiany' }))
+
+    await waitFor(() => {
+      expect(patched).toEqual({
+        id: 'sdr-1',
+        body: {
+          name: 'Nowa nazwa',
+          url: 'https://sdr.example.test/',
+          lat: 52.2297,
+          lon: 21.0122,
+          location_name: 'Warszawa',
+          bands: '20m',
+          notes: 'Operator SP5ABC',
+          is_active: true,
+        },
+      })
+    })
+  })
+
+  it('deactivates a receiver', async () => {
+    let patched: unknown = null
+
+    server.use(
+      receiversHandler([makeReceiver()]),
+      http.patch(
+        '/api/v1/admin/web-sdrs/:id',
+        async ({ request }) => {
+          patched = await request.json()
+          return HttpResponse.json(makeReceiver({ is_active: false }))
+        },
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Warszawa WebSDR')
+
+    await openAction(user, 'Warszawa WebSDR', 'Dezaktywuj')
+
+    await waitFor(() => {
+      expect(patched).toEqual({ is_active: false })
+    })
+  })
+
+  it('confirms before deleting a receiver', async () => {
+    let deleteCount = 0
+    let deletedUrl: string | null = null
+
+    server.use(
+      receiversHandler([makeReceiver()]),
+      http.delete('/api/v1/admin/web-sdrs/:id', ({ request }) => {
+        deleteCount += 1
+        deletedUrl = request.url
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Warszawa WebSDR')
+
+    await openAction(user, 'Warszawa WebSDR', 'Usuń')
+
+    expect(
+      await screen.findByRole('dialog', { name: 'Usuń odbiornik WebSDR' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Czy na pewno usunąć odbiornik Warszawa WebSDR? Tej operacji nie można cofnąć.',
+      ),
+    ).toBeInTheDocument()
+    expect(deleteCount).toBe(0)
+
+    await user.click(screen.getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(deleteCount).toBe(0)
+
+    await openAction(user, 'Warszawa WebSDR', 'Usuń')
+    await user.click(
+      await screen.findByRole('button', { name: 'Usuń odbiornik' }),
+    )
+
+    await waitFor(() => expect(deleteCount).toBe(1))
+    expect(deletedUrl).toContain('/api/v1/admin/web-sdrs/sdr-1')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows a clear empty state', async () => {
+    server.use(receiversHandler([]))
+
+    renderPage()
+
+    expect(
+      await screen.findByText('Brak skonfigurowanych odbiorników WebSDR.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('web-sdrs-table')).not.toBeInTheDocument()
+  })
+
+  it('shows an alert when the receiver request fails', async () => {
+    server.use(
+      http.get('/api/v1/admin/web-sdrs', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'baza niedostępna' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderPage()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nie udało się pobrać listy odbiorników WebSDR.',
+    )
+    expect(
+      screen.getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+  })
+})

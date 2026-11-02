@@ -17,7 +17,11 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import { useUiStore, type MapFilters } from '@/stores/ui'
+import {
+  useUiStore,
+  type LiveSelection,
+  type MapFilters,
+} from '@/stores/ui'
 import type { GeoPoint, StationDetail } from '@/types/api'
 
 import { LayerToggles } from './LayerToggles'
@@ -33,10 +37,16 @@ import {
   scanAreaGeoJson,
   selectedStationGeoJson,
   setGeoJsonSourceData,
+  sondeTrackGeoJson,
   type LosLine,
   type ScanArea,
+  type SondeTrack,
 } from './mapLayers'
-import { addDataSources, syncSourceTiles } from './mapSources'
+import {
+  addDataSources,
+  syncLiveSourceTiles,
+  syncSourceTiles,
+} from './mapSources'
 
 export interface MapViewState {
   lat: number
@@ -48,11 +58,15 @@ export interface MapViewState {
 export interface MapViewProps {
   asOf: string | null
   filters: MapFilters
+  liveTileVersion: number
+  liveSelection: LiveSelection | null
   selectedStation: StationDetail | null
+  sondeTrack: SondeTrack | null
   scanArea: ScanArea | null
   losLine: LosLine | null
   tool: 'none' | 'scan' | 'los'
   onSelectStation: (id: string) => void
+  onSelectLive: (selection: LiveSelection) => void
   onMapPoint: (point: GeoPoint) => void
   onViewChange: (view: MapViewState) => void
 }
@@ -67,6 +81,12 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
+  LAYER_IDS.liveRepeaterCircles,
+  LAYER_IDS.liveRepeaterLabels,
+  LAYER_IDS.liveSondeCircles,
+  LAYER_IDS.liveSondeLabels,
+  LAYER_IDS.webSdrCircles,
+  LAYER_IDS.webSdrLabels,
 ]
 
 const STATION_LAYERS = new Set<string>([
@@ -74,6 +94,21 @@ const STATION_LAYERS = new Set<string>([
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
+])
+
+const LIVE_REPEATER_LAYERS = new Set<string>([
+  LAYER_IDS.liveRepeaterCircles,
+  LAYER_IDS.liveRepeaterLabels,
+])
+
+const LIVE_SONDE_LAYERS = new Set<string>([
+  LAYER_IDS.liveSondeCircles,
+  LAYER_IDS.liveSondeLabels,
+])
+
+const LIVE_WEBSDR_LAYERS = new Set<string>([
+  LAYER_IDS.webSdrCircles,
+  LAYER_IDS.webSdrLabels,
 ])
 
 const HOVER_THROTTLE_MS = 50
@@ -121,11 +156,44 @@ function networkSitePopupHtml(
   return `<div class="rf-popup"><dl>${body}</dl></div>`
 }
 
-function featureStationId(feature: MapGeoJSONFeature): string | null {
-  const value = feature.properties?.id
+function featureProperty(
+  feature: MapGeoJSONFeature,
+  key: string,
+): string | null {
+  const value = feature.properties?.[key]
 
   if (typeof value === 'string' || typeof value === 'number') {
     return String(value)
+  }
+
+  return null
+}
+
+function featureStationId(feature: MapGeoJSONFeature): string | null {
+  return featureProperty(feature, 'id')
+}
+
+function liveSelectionFromFeature(
+  feature: MapGeoJSONFeature,
+): LiveSelection | null {
+  const layerId = feature.layer?.id ?? ''
+
+  if (LIVE_REPEATER_LAYERS.has(layerId)) {
+    const id = featureProperty(feature, 'id')
+
+    return id ? { kind: 'repeater', id } : null
+  }
+
+  if (LIVE_SONDE_LAYERS.has(layerId)) {
+    const serial = featureProperty(feature, 'serial')
+
+    return serial ? { kind: 'sonde', serial } : null
+  }
+
+  if (LIVE_WEBSDR_LAYERS.has(layerId)) {
+    const id = featureProperty(feature, 'id')
+
+    return id ? { kind: 'websdr', id } : null
   }
 
   return null
@@ -135,11 +203,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   {
     asOf,
     filters,
+    liveTileVersion,
+    liveSelection,
     selectedStation,
+    sondeTrack,
     scanArea,
     losLine,
     tool,
     onSelectStation,
+    onSelectLive,
     onMapPoint,
     onViewChange,
   },
@@ -148,6 +220,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const popupRef = useRef<Popup | null>(null)
+  // The style-load handler adds the live sources with the current polling
+  // version. Track it so the first ready effect does not re-apply the same
+  // template and make MapLibre request every live tile twice.
+  const appliedLiveTileVersionRef = useRef<number | null>(null)
+  // A deep link can request a fly-to before MapLibre finishes loading.
+  const pendingFlyRef = useRef<{ point: GeoPoint; zoom?: number } | null>(null)
   const layersOpen = useUiStore((state) => state.layersOpen)
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -155,19 +233,31 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
   const filtersRef = useRef(filters)
+  const liveTileVersionRef = useRef(liveTileVersion)
   const selectedStationRef = useRef(selectedStation)
   const scanAreaRef = useRef(scanArea)
   const losLineRef = useRef(losLine)
   const toolRef = useRef(tool)
-  const callbacksRef = useRef({ onSelectStation, onMapPoint, onViewChange })
+  const callbacksRef = useRef({
+    onSelectStation,
+    onSelectLive,
+    onMapPoint,
+    onViewChange,
+  })
 
   asOfRef.current = asOf
   filtersRef.current = filters
+  liveTileVersionRef.current = liveTileVersion
   selectedStationRef.current = selectedStation
   scanAreaRef.current = scanArea
   losLineRef.current = losLine
   toolRef.current = tool
-  callbacksRef.current = { onSelectStation, onMapPoint, onViewChange }
+  callbacksRef.current = {
+    onSelectStation,
+    onSelectLive,
+    onMapPoint,
+    onViewChange,
+  }
 
   useEffect(() => {
     const container = containerRef.current
@@ -245,10 +335,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           setFailed(false)
 
           try {
-            addDataSources(instance, asOfRef.current)
+            addDataSources(
+              instance,
+              asOfRef.current,
+              liveTileVersionRef.current,
+            )
+            appliedLiveTileVersionRef.current = liveTileVersionRef.current
             addLayers(instance)
             applyFilters(instance, filtersRef.current)
-            applyVisibility(instance, filtersRef.current)
+            applyVisibility(instance, filtersRef.current, asOfRef.current)
             setGeoJsonSourceData(
               instance,
               OVERLAY_SOURCE_IDS.selectedStation,
@@ -306,6 +401,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 const stationId = featureStationId(station)
                 if (stationId) {
                   callbacksRef.current.onSelectStation(stationId)
+                }
+                return
+              }
+
+              for (const feature of features) {
+                const selection = liveSelectionFromFeature(feature)
+
+                if (selection) {
+                  callbacksRef.current.onSelectLive(selection)
+                  return
                 }
               }
             }
@@ -386,13 +491,35 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
   useEffect(() => {
     const map = mapRef.current
+    if (!map || !ready || asOf !== null) {
+      return
+    }
+
+    // The sources were created with this version during style load; syncing
+    // again would request the same tiles a second time.
+    if (appliedLiveTileVersionRef.current === liveTileVersion) {
+      return
+    }
+
+    appliedLiveTileVersionRef.current = liveTileVersion
+    const rebuilt = syncLiveSourceTiles(map, liveTileVersion)
+
+    // The fallback rebuild appends visible layers; restore the toggles after
+    // it. A plain `setTiles` leaves the existing visibility untouched.
+    if (rebuilt) {
+      applyVisibility(map, filtersRef.current, asOf)
+    }
+  }, [asOf, liveTileVersion, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
     if (!map || !ready) {
       return
     }
 
     applyFilters(map, filters)
-    applyVisibility(map, filters)
-  }, [filters, ready])
+    applyVisibility(map, filters, asOf)
+  }, [filters, asOf, ready])
 
   useEffect(() => {
     const map = mapRef.current
@@ -439,8 +566,54 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
+    // Live data has no historical view. The serial check also prevents a
+    // cached track from the previous selection painting for one frame.
+    const selectedSonde =
+      asOf === null && liveSelection?.kind === 'sonde'
+        ? liveSelection.serial
+        : null
+    const positions =
+      selectedSonde && sondeTrack?.serial === selectedSonde
+        ? sondeTrack.positions
+        : null
+
+    setGeoJsonSourceData(
+      map,
+      OVERLAY_SOURCE_IDS.sondeTrack,
+      sondeTrackGeoJson(positions, selectedSonde),
+    )
+  }, [asOf, liveSelection, ready, sondeTrack])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
     map.getCanvas().style.cursor = tool === 'none' ? '' : 'crosshair'
   }, [tool, ready])
+
+  useEffect(() => {
+    if (!ready) {
+      return
+    }
+
+    const pending = pendingFlyRef.current
+    if (!pending) {
+      return
+    }
+
+    pendingFlyRef.current = null
+    const map = mapRef.current
+    if (!map) {
+      return
+    }
+
+    map.flyTo({
+      center: [pending.point.lon, pending.point.lat],
+      zoom: pending.zoom ?? Math.max(map.getZoom(), 12),
+    })
+  }, [ready])
 
   useImperativeHandle(
     ref,
@@ -448,6 +621,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       flyTo(point: GeoPoint, zoom?: number) {
         const map = mapRef.current
         if (!map) {
+          pendingFlyRef.current = { point, zoom }
           return
         }
 

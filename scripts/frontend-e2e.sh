@@ -49,9 +49,9 @@ cleanup() {
     wait "$API_PID" 2>/dev/null || true
   fi
 
-  # Remove the scratch station (channels cascade) and its derived history, then
-  # the smoke admin (sessions cascade). Best effort: the test result is already
-  # decided.
+  # Remove the scratch station (channels cascade) and its derived history, the
+  # live E2E rows, the watchdog and queued alert, then the smoke admin
+  # (sessions cascade). Best effort: the test result is already decided.
   if [[ "$DB_READY" == "1" ]]; then
     psql_run >/dev/null 2>&1 <<SQL || true
 DELETE FROM station_channel_state_history
@@ -59,6 +59,21 @@ DELETE FROM station_channel_state_history
 DELETE FROM station_state_history
  WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('e', 64));
 DELETE FROM stations WHERE business_key = repeat('e', 64);
+DELETE FROM sonde_positions WHERE serial = 'E2E-SONDE';
+DELETE FROM live_sondes WHERE serial = 'E2E-SONDE';
+DELETE FROM live_repeater_history
+ WHERE source_type = 'BRANDMEISTER' AND source_id = 'e2e-bm';
+DELETE FROM live_repeaters
+ WHERE source_type = 'BRANDMEISTER' AND source_id = 'e2e-bm';
+DELETE FROM web_sdr_receivers WHERE url = 'https://websdr.e2e.invalid/';
+DELETE FROM alert_events
+ WHERE watchdog_id IN (
+   SELECT w.id FROM watchdogs w
+   JOIN users u ON u.id = w.user_id
+   WHERE u.username = '$E2E_ADMIN'
+ );
+DELETE FROM watchdogs
+ WHERE user_id IN (SELECT id FROM users WHERE username = '$E2E_ADMIN');
 DELETE FROM users WHERE username = '$E2E_ADMIN';
 SQL
   fi
@@ -144,25 +159,64 @@ else
   fi
 fi
 
-echo "seeding the smoke station and admin"
+echo "seeding the smoke station, live rows, and admin"
 psql_run >/dev/null <<SQL
+\set e2e_point 'ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography'
 DELETE FROM station_channel_state_history
  WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('e', 64));
 DELETE FROM station_state_history
  WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('e', 64));
 DELETE FROM stations WHERE business_key = repeat('e', 64);
+DELETE FROM sonde_positions WHERE serial = 'E2E-SONDE';
+DELETE FROM live_sondes WHERE serial = 'E2E-SONDE';
+DELETE FROM live_repeater_history
+ WHERE source_type = 'BRANDMEISTER' AND source_id = 'e2e-bm';
+DELETE FROM live_repeaters
+ WHERE source_type = 'BRANDMEISTER' AND source_id = 'e2e-bm';
+DELETE FROM web_sdr_receivers WHERE url = 'https://websdr.e2e.invalid/';
 DELETE FROM users WHERE username = '$E2E_ADMIN';
 
 INSERT INTO stations (business_key, source_type, station_kind, station_name,
                       location, location_name, location_precision, status, row_hash)
 VALUES (repeat('e', 64), 'RRL', 'FB', 'Smoke Station',
-        ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+        :e2e_point,
         'Warszawa', 'EXACT', 'ACTIVE', repeat('a', 64));
 
 INSERT INTO station_channels (station_id, channel_key, freq_tx_hz, modulation,
                               channel_role, status, erp_dbw, row_hash)
 SELECT id, repeat('f', 64), 145500000, 'FM', 'TX', 'ACTIVE', 20, repeat('b', 64)
 FROM stations WHERE business_key = repeat('e', 64);
+
+INSERT INTO live_repeaters (source_type, source_id, callsign, name, location,
+                            location_name, freq_tx_hz, freq_rx_hz, color_code,
+                            mode, status, last_seen_at, row_hash)
+VALUES ('BRANDMEISTER', 'e2e-bm', 'SP5E2E', 'E2E Repeater',
+        :e2e_point, 'Warszawa',
+        439375000, 431775000, 1, 'DMR', 'ONLINE', now(), repeat('c', 64));
+
+INSERT INTO live_sondes (serial, sonde_type, manufacturer, frequency_hz, status,
+                         first_seen_at, last_seen_at, latest_position,
+                         latest_alt_m, latest_vel_v_mps, latest_vel_h_mps,
+                         latest_heading_deg)
+VALUES ('E2E-SONDE', 'RS41', 'Vaisala', 403000000, 'ACTIVE',
+        now() - interval '10 minutes', now(),
+        :e2e_point,
+        1234.5, 4.2, 8.1, 270);
+
+INSERT INTO sonde_positions (serial, observed_at, location, alt_m, vel_v_mps,
+                             vel_h_mps, heading_deg, temperature_c,
+                             humidity_pct, pressure_hpa, snr_db)
+VALUES ('E2E-SONDE', now(),
+        :e2e_point,
+        1234.5, 4.2, 8.1, 270, -12.5, 45, 850, 12);
+
+INSERT INTO web_sdr_receivers (name, url, location, location_name, bands,
+                               status, users, last_checked_at, last_online_at,
+                               source, notes, is_active)
+VALUES ('E2E WebSDR', 'https://websdr.e2e.invalid/',
+        :e2e_point,
+        'Warszawa', '80m, 40m', 'ONLINE', 3, now(), now(), 'MANUAL',
+        'E2E receiver', true);
 SQL
 
 if [[ -f "$SECRETS_FILE" ]]; then
@@ -182,6 +236,42 @@ fi
 printf 'ADMIN_USERNAME=%s\nADMIN_PASSWORD=%s\n' "$E2E_ADMIN" "$password" \
   >"$SECRETS_FILE"
 
+echo "seeding the E2E watchdog and queued test alert"
+psql_run >/dev/null <<SQL
+\set e2e_point 'ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography'
+DELETE FROM alert_events
+ WHERE watchdog_id IN (
+   SELECT w.id FROM watchdogs w
+   JOIN users u ON u.id = w.user_id
+   WHERE u.username = '$E2E_ADMIN'
+ );
+DELETE FROM watchdogs
+ WHERE user_id IN (SELECT id FROM users WHERE username = '$E2E_ADMIN');
+
+INSERT INTO watchdogs (user_id, name, channel_type, target_endpoint,
+                       center_point, radius_meters, event_types, is_active)
+SELECT id, 'E2E Watchdog', 'DISCORD_WEBHOOK',
+       'https://discord.com/api/webhooks/000000000000000000/e2e-test-token',
+       :e2e_point,
+       50000,
+       ARRAY['STATION_NEW', 'REPEATER_NEW', 'REPEATER_STATUS']::text[],
+       true
+FROM users WHERE username = '$E2E_ADMIN';
+
+-- Keep the queued alert out of the dispatcher's immediate path so a local
+-- watchdog-bot cannot send it to Discord during or after the E2E run.
+INSERT INTO alert_events (watchdog_id, user_id, event_type, entity_type,
+                          entity_id, title, body, dedupe_key, status,
+                          next_attempt_at)
+SELECT w.id, w.user_id, 'TEST', 'TEST', w.id::text,
+       'Testowy alert E2E',
+       'To jest testowy alert watchdoga E2E.',
+       repeat('d', 64), 'PENDING', now() + interval '1 day'
+FROM watchdogs w
+JOIN users u ON u.id = w.user_id
+WHERE w.name = 'E2E Watchdog' AND u.username = '$E2E_ADMIN';
+SQL
+
 # Fail before launching a browser if the seeded admin cannot authenticate
 # against the API actually listening on 8080.
 login_status=$(curl -sS --connect-timeout 2 --max-time 10 \
@@ -196,7 +286,7 @@ if [[ "$login_status" != "200" ]]; then
   exit 1
 fi
 
-echo "running the Playwright smoke test"
+echo "running the Playwright smoke, live, and watchdog tests"
 if ! (
   cd frontend
   ADMIN_USERNAME="$E2E_ADMIN" ADMIN_PASSWORD="$password" npx playwright test

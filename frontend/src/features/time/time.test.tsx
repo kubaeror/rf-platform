@@ -6,18 +6,33 @@ import {
   waitFor,
 } from '@testing-library/react'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
+import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import App from '@/App'
 import { TopBar } from '@/features/shell/TopBar'
 import { useUiStore } from '@/stores/ui'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
 
 import { MIN_AS_OF, dateToAsOf, normalizeAsOf } from './date'
 import { TimeTravelControl } from './TimeTravelControl'
 import { useAsOfUrl } from './useAsOfUrl'
+import { parseLiveParam, useDeepLink } from './useDeepLink'
 
 vi.mock('@/features/shell/UserMenu', () => ({
   UserMenu: () => <span data-testid="user-menu-mock" />,
 }))
+
+vi.mock('@/features/map/MapView', async () => {
+  const React = await import('react')
+
+  return {
+    MapView: React.forwardRef(function MockMapView() {
+      return React.createElement('div', { 'data-testid': 'map-view' })
+    }),
+  }
+})
 
 const TODAY = new Date(2026, 9, 28, 12, 0, 0)
 
@@ -40,6 +55,12 @@ function AsOfProbe() {
       </button>
     </div>
   )
+}
+
+function DeepLinkProbe() {
+  useDeepLink()
+
+  return <div data-testid="deep-link-probe" />
 }
 
 beforeEach(() => {
@@ -327,6 +348,294 @@ describe('useAsOfUrl', () => {
     await waitFor(() => {
       expect(window.location.search).toBe('?as_of=2026-10-15')
     })
+  })
+})
+
+describe('useDeepLink station param', () => {
+  beforeEach(() => {
+    resetStore()
+    window.history.replaceState(null, '', '/')
+    server.use(
+      http.get('/api/v1/stations/:id', () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'station not found' } },
+          { status: 404 },
+        ),
+      ),
+    )
+  })
+
+  it('selects a station from ?station= and opens the stations tab', async () => {
+    useUiStore.setState({ panel: 'los' })
+    window.history.replaceState(null, '', '/map?station=station-1')
+
+    renderWithProviders(<App />, { route: '/map?station=station-1' })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+      expect(useUiStore.getState().panel).toBe('stations')
+    })
+    expect(new URLSearchParams(window.location.search).get('station')).toBe(
+      'station-1',
+    )
+  })
+
+  it('removes ?station= when the selection clears without pushing history', async () => {
+    window.history.replaceState(null, '', '/map?station=station-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?station=station-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    const pushSpy = vi.spyOn(window.history, 'pushState')
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
+
+    act(() => {
+      useUiStore.getState().setSelectedStationId(null)
+    })
+
+    await waitFor(() => {
+      expect(
+        new URLSearchParams(window.location.search).has('station'),
+      ).toBe(false)
+    })
+    expect(pushSpy).not.toHaveBeenCalled()
+    expect(replaceSpy).toHaveBeenCalled()
+  })
+
+  it('applies a station deep link on popstate', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+    expect(useUiStore.getState().selectedStationId).toBeNull()
+
+    act(() => {
+      window.history.replaceState(null, '', '/map?station=station-2')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-2')
+    })
+  })
+
+  it('opens the mobile panel for a station deep link', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(() => false),
+      })),
+    )
+    window.history.replaceState(null, '', '/map?station=station-1')
+
+    renderWithProviders(<App />, { route: '/map?station=station-1' })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+      expect(useUiStore.getState().panelOpen).toBe(true)
+    })
+  })
+
+  it('trims a padded station id and writes the clean value back', async () => {
+    window.history.replaceState(null, '', '/map?station=%20station-1%20')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?station=%20station-1%20',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+    expect(new URLSearchParams(window.location.search).get('station')).toBe(
+      'station-1',
+    )
+  })
+
+  it('adds ?station= from a clean /map URL', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+
+    act(() => {
+      useUiStore.getState().setSelectedStationId('station-1')
+    })
+
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).get('station')).toBe(
+        'station-1',
+      )
+    })
+  })
+
+  it('adds ?live= from a clean /map URL', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    })
+
+    await waitFor(() => {
+      expect(
+        new URLSearchParams(window.location.search).get('live'),
+      ).toBe('repeater:repeater-1')
+    })
+  })
+
+  it('clears the station selection and ?station= when a live item is selected', async () => {
+    window.history.replaceState(null, '', '/map?station=station-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?station=station-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('live')).toBe('repeater:repeater-1')
+      expect(params.has('station')).toBe(false)
+    })
+    expect(useUiStore.getState().selectedStationId).toBeNull()
+  })
+
+  it('clears the live selection and ?live= when a station is selected', async () => {
+    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=repeater:repeater-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+
+    act(() => {
+      useUiStore.getState().setSelectedStationId('station-1')
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('station')).toBe('station-1')
+      expect(params.has('live')).toBe(false)
+    })
+    expect(useUiStore.getState().liveSelection).toBeNull()
+  })
+})
+
+describe('useDeepLink live param', () => {
+  beforeEach(() => {
+    resetStore()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('opens the live panel for a valid ?live= deep link', async () => {
+    useUiStore.setState({ panel: 'stations', panelOpen: false })
+    window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=repeater:repeater-1',
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+      expect(useUiStore.getState().panel).toBe('live')
+      expect(useUiStore.getState().panelOpen).toBe(true)
+    })
+  })
+
+  it('applies a live deep link on popstate', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+
+    act(() => {
+      window.history.replaceState(null, '', '/map?live=repeater:repeater-1')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+      expect(useUiStore.getState().panel).toBe('live')
+      expect(useUiStore.getState().panelOpen).toBe(true)
+    })
+  })
+
+  it('trims values and rejects live IDs containing a colon', () => {
+    expect(parseLiveParam(' repeater:repeater-1 ')).toEqual({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+    expect(parseLiveParam('repeater:a:b')).toBeNull()
+    expect(parseLiveParam('sonde:S123:extra')).toBeNull()
+    expect(parseLiveParam('websdr:web:1')).toBeNull()
+    expect(parseLiveParam('   ')).toBeNull()
+  })
+
+  it('ignores a live ID with an extra colon and removes the param', async () => {
+    window.history.replaceState(null, '', '/map?live=repeater:a:b')
+
+    renderWithProviders(<DeepLinkProbe />, {
+      route: '/map?live=repeater:a:b',
+    })
+
+    await waitFor(() => {
+      expect(
+        new URLSearchParams(window.location.search).has('live'),
+      ).toBe(false)
+    })
+    expect(useUiStore.getState().liveSelection).toBeNull()
+    expect(useUiStore.getState().panel).toBe('stations')
+  })
+
+  it('cancels a pending deep-link fly when a station is selected', () => {
+    useUiStore.setState({
+      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      deepLinkLiveFocus: { kind: 'repeater', id: 'repeater-1' },
+    })
+
+    act(() => {
+      useUiStore.getState().setSelectedStationId('station-1')
+    })
+
+    expect(useUiStore.getState().liveSelection).toBeNull()
+    expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
   })
 })
 

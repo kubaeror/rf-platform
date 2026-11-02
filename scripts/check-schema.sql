@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0007_state_history.sql.
+-- 0010_watchdog_indexes.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -784,6 +784,902 @@ BEGIN
               AND (t.tgtype & 16) = 16 -- UPDATE
         ) THEN
             RAISE EXCEPTION 'missing AFTER INSERT OR UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- Live feed tables (0008).
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'live_repeaters', 'live_repeater_history', 'live_sondes',
+        'sonde_positions', 'web_sdr_receivers', 'web_sdr_checks',
+        'worker_heartbeats'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters:source_type,location',
+        'live_sondes:serial',
+        'sonde_positions:observed_at',
+        'web_sdr_receivers:url',
+        'worker_heartbeats:worker'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters:location',
+        'live_sondes:latest_position',
+        'sonde_positions:location',
+        'web_sdr_receivers:location'
+    ];
+    tbl text;
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM geography_columns
+            WHERE f_table_schema = 'public'
+              AND f_table_name = tbl
+              AND f_geography_column = col
+              AND srid = 4326
+              AND type = 'Point'
+        ) THEN
+            RAISE EXCEPTION 'missing geography(Point,4326) column public.%.%', tbl, col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters:live_repeaters_source_type_chk',
+        'live_repeaters:live_repeaters_kind_chk',
+        'live_repeaters:live_repeaters_status_chk',
+        'live_repeaters:live_repeaters_source_uq',
+        'live_repeaters:live_repeaters_freq_chk',
+        'live_sondes:live_sondes_status_chk',
+        'sonde_positions:sonde_positions_serial_time_uq',
+        'web_sdr_receivers:web_sdr_receivers_status_chk',
+        'web_sdr_receivers:web_sdr_receivers_source_chk',
+        'web_sdr_receivers:web_sdr_receivers_url_uq',
+        'web_sdr_receivers:web_sdr_receivers_url_chk',
+        'worker_heartbeats:worker_heartbeats_status_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'live_repeaters_source_uq'
+          AND conrelid = to_regclass('public.live_repeaters')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint live_repeaters_source_uq is not a unique constraint';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'sonde_positions_serial_time_uq'
+          AND conrelid = to_regclass('public.sonde_positions')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint sonde_positions_serial_time_uq is not a unique constraint';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'web_sdr_receivers_url_uq'
+          AND conrelid = to_regclass('public.web_sdr_receivers')
+          AND contype = 'u'
+    ) THEN
+        RAISE EXCEPTION 'constraint web_sdr_receivers_url_uq is not a unique constraint';
+    END IF;
+END
+$$;
+
+-- 6a constraints: assert the check-vs-unique kind, unique columns, and index
+-- columns rather than only the constraint/index names.
+DO $$
+DECLARE
+    con text;
+    checks text[] := ARRAY[
+        'live_repeaters_source_type_chk',
+        'live_repeaters_kind_chk',
+        'live_repeaters_status_chk',
+        'live_repeaters_freq_chk',
+        'live_sondes_status_chk',
+        'web_sdr_receivers_status_chk',
+        'web_sdr_receivers_source_chk',
+        'web_sdr_receivers_url_chk',
+        'worker_heartbeats_status_chk'
+    ];
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters_source_uq:live_repeaters:UNIQUE (source_type, source_id)',
+        'sonde_positions_serial_time_uq:sonde_positions:UNIQUE (serial, observed_at)',
+        'web_sdr_receivers_url_uq:web_sdr_receivers:UNIQUE (url)'
+    ];
+    tbl text;
+    def text;
+BEGIN
+    FOREACH con IN ARRAY checks LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'constraint % must be a CHECK constraint', con;
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY specs LOOP
+        con := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        def := substr(spec, length(con) + length(tbl) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'u'
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'worker_heartbeats_status_chk'
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%UNKNOWN%'
+    ) THEN
+        RAISE EXCEPTION 'worker_heartbeats_status_chk must allow UNKNOWN';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters_location_gist:live_repeaters:location',
+        'live_repeaters_source_type_idx:live_repeaters:source_type',
+        'live_repeaters_status_idx:live_repeaters:status',
+        'live_repeaters_freq_tx_idx:live_repeaters:freq_tx_hz',
+        'live_repeaters_last_seen_idx:live_repeaters:last_seen_at',
+        'live_repeater_history_repeater_date_idx:live_repeater_history:repeater_id',
+        'live_repeater_history_observed_idx:live_repeater_history:observed_at',
+        'live_sondes_latest_position_gist:live_sondes:latest_position',
+        'live_sondes_last_seen_idx:live_sondes:last_seen_at',
+        'live_sondes_frequency_idx:live_sondes:frequency_hz',
+        'live_sondes_status_idx:live_sondes:status',
+        'sonde_positions_serial_date_idx:sonde_positions:serial',
+        'sonde_positions_location_gist:sonde_positions:location',
+        'sonde_positions_observed_idx:sonde_positions:observed_at',
+        'web_sdr_receivers_location_gist:web_sdr_receivers:location',
+        'web_sdr_receivers_status_idx:web_sdr_receivers:status',
+        'web_sdr_receivers_active_idx:web_sdr_receivers:is_active',
+        'web_sdr_checks_receiver_date_idx:web_sdr_checks:receiver_id',
+        'web_sdr_checks_checked_idx:web_sdr_checks:checked_at'
+    ];
+    idx text;
+    tbl text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        first_col := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'index % on public.% must start with column %', idx, tbl, first_col;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'live_repeater_history_repeater_date_idx'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'observed_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%observed_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'live_repeater_history_repeater_date_idx must be (repeater_id, observed_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'sonde_positions_serial_date_idx'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'observed_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%observed_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'sonde_positions_serial_date_idx must be (serial, observed_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'web_sdr_checks_receiver_date_idx'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'checked_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%checked_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'web_sdr_checks_receiver_date_idx must be (receiver_id, checked_at DESC)';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters_location_gist:live_repeaters:gist',
+        'live_repeaters_source_type_idx:live_repeaters:btree',
+        'live_repeaters_status_idx:live_repeaters:btree',
+        'live_repeaters_freq_tx_idx:live_repeaters:btree',
+        'live_repeaters_last_seen_idx:live_repeaters:btree',
+        'live_repeater_history_repeater_date_idx:live_repeater_history:btree',
+        'live_repeater_history_observed_idx:live_repeater_history:btree',
+        'live_sondes_latest_position_gist:live_sondes:gist',
+        'live_sondes_last_seen_idx:live_sondes:btree',
+        'live_sondes_frequency_idx:live_sondes:btree',
+        'live_sondes_status_idx:live_sondes:btree',
+        'sonde_positions_serial_date_idx:sonde_positions:btree',
+        'sonde_positions_location_gist:sonde_positions:gist',
+        'sonde_positions_observed_idx:sonde_positions:btree',
+        'web_sdr_receivers_location_gist:web_sdr_receivers:gist',
+        'web_sdr_receivers_status_idx:web_sdr_receivers:btree',
+        'web_sdr_receivers_active_idx:web_sdr_receivers:btree',
+        'web_sdr_checks_receiver_date_idx:web_sdr_checks:btree',
+        'web_sdr_checks_checked_idx:web_sdr_checks:btree'
+    ];
+    idx text;
+    tbl text;
+    method text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using %', idx, tbl, method;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters:live_repeaters_set_updated_at',
+        'live_sondes:live_sondes_set_updated_at',
+        'web_sdr_receivers:web_sdr_receivers_set_updated_at',
+        'worker_heartbeats:worker_heartbeats_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+              AND (t.tgtype & 2) = 2   -- BEFORE
+              AND (t.tgtype & 16) = 16 -- UPDATE
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- Watchdog alert schema (0009).
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY['alert_events', 'alert_scan_state'];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs:user_id,name,event_types,last_fired_at',
+        'alert_events:id,watchdog_id,user_id,event_type,entity_type,entity_id,title,body,payload,dedupe_key,status,attempts,next_attempt_at,sent_at,error,created_at',
+        'alert_scan_state:stream,last_id,updated_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+-- Legacy watchdog rows must remain valid: user_id is nullable and the new
+-- name/event_types columns are NOT NULL with defaults. Alert outbox owner
+-- columns are required.
+DO $$
+DECLARE
+    def text;
+    event_name text;
+    expected text[] := ARRAY[
+        'STATION_NEW', 'STATION_CHANGED', 'STATION_EXPIRED',
+        'CHANNEL_NEW', 'CHANNEL_CHANGED', 'CHANNEL_EXPIRED',
+        'REPEATER_NEW', 'REPEATER_CHANGED', 'REPEATER_STATUS'
+    ];
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'user_id'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.user_id must be nullable for legacy rows';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'name'
+          AND data_type = 'character varying'
+          AND character_maximum_length = 100
+          AND is_nullable = 'NO'
+          AND column_default = '''Watchdog''::character varying'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.name must be varchar(100) NOT NULL DEFAULT ''Watchdog''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'event_types'
+          AND data_type = 'ARRAY'
+          AND udt_name = '_text'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.event_types must be text[] NOT NULL';
+    END IF;
+
+    SELECT pg_get_expr(d.adbin, d.adrelid) INTO def
+    FROM pg_attrdef d
+    JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+    WHERE d.adrelid = to_regclass('public.watchdogs')
+      AND a.attname = 'event_types';
+    IF def IS NULL THEN
+        RAISE EXCEPTION 'watchdogs.event_types must have a default';
+    END IF;
+    FOREACH event_name IN ARRAY expected LOOP
+        IF position(event_name IN def) = 0 THEN
+            RAISE EXCEPTION 'watchdogs.event_types default is missing %', event_name;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'last_fired_at'
+          AND data_type = 'timestamp with time zone'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.last_fired_at must be a nullable timestamptz';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'watchdog_id'
+          AND data_type = 'uuid'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.watchdog_id must be uuid NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'user_id'
+          AND data_type = 'uuid'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.user_id must be uuid NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'payload'
+          AND data_type = 'jsonb'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.payload must be jsonb';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'dedupe_key'
+          AND data_type = 'character'
+          AND character_maximum_length = 64
+    ) THEN
+        RAISE EXCEPTION 'alert_events.dedupe_key must be char(64)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'status'
+          AND data_type = 'character varying'
+          AND character_maximum_length = 20
+          AND is_nullable = 'NO'
+          AND column_default LIKE '''PENDING''%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.status must be varchar(20) NOT NULL DEFAULT ''PENDING''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'sent_at'
+          AND data_type = 'timestamp with time zone'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.sent_at must be a nullable timestamptz';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'attempts'
+          AND column_default = '0'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.attempts must default to 0';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs:watchdogs_user_id_fkey',
+        'alert_events:alert_events_status_chk',
+        'alert_events:alert_events_entity_chk',
+        'alert_events:alert_events_dedupe_uq',
+        'alert_events:alert_events_watchdog_id_fkey',
+        'alert_events:alert_events_user_id_fkey'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'alert_events_dedupe_uq'
+          AND conrelid = to_regclass('public.alert_events')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (watchdog_id, dedupe_key)'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_dedupe_uq must be UNIQUE (watchdog_id, dedupe_key)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'alert_events_status_chk'
+          AND conrelid = to_regclass('public.alert_events')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) =
+              $def$CHECK (((status)::text = ANY ((ARRAY['PENDING'::character varying, 'SENT'::character varying, 'FAILED'::character varying, 'SKIPPED'::character varying])::text[])))$def$
+    ) THEN
+        RAISE EXCEPTION 'alert_events_status_chk must allow PENDING, SENT, FAILED, and SKIPPED only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'alert_events_entity_chk'
+          AND conrelid = to_regclass('public.alert_events')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) =
+              $def$CHECK (((entity_type)::text = ANY ((ARRAY['STATION'::character varying, 'CHANNEL'::character varying, 'REPEATER'::character varying, 'TEST'::character varying])::text[])))$def$
+    ) THEN
+        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, and TEST only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'watchdogs_user_id_fkey'
+          AND conrelid = to_regclass('public.watchdogs')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key watchdogs.user_id -> users.id with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'alert_events_watchdog_id_fkey'
+          AND conrelid = to_regclass('public.alert_events')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.watchdogs')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (watchdog_id) REFERENCES watchdogs(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key alert_events.watchdog_id -> watchdogs.id with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'alert_events_user_id_fkey'
+          AND conrelid = to_regclass('public.alert_events')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (user_id) REFERENCES users(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key alert_events.user_id -> users.id with ON DELETE CASCADE';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'watchdogs_user_idx:watchdogs:btree',
+        'alert_events_pending_idx:alert_events:btree',
+        'alert_events_user_date_idx:alert_events:btree',
+        'alert_events_watchdog_date_idx:alert_events:btree',
+        'alert_events_status_date_idx:alert_events:btree',
+        'alert_events_status_sent_idx:alert_events:btree'
+    ];
+    idx text;
+    tbl text;
+    method text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using %', idx, tbl, method;
+        END IF;
+    END LOOP;
+
+    -- Only pending rows are scanned by the dispatcher.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'alert_events_pending_idx'
+          AND tc.relname = 'alert_events'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indpred IS NOT NULL
+          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%PENDING%'
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'status'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'next_attempt_at'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_pending_idx must be a partial index on (status, next_attempt_at) WHERE status = ''PENDING''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'alert_events_user_date_idx'
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_user_date_idx must be (user_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'alert_events_watchdog_date_idx'
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'watchdog_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_watchdog_date_idx must be (watchdog_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'alert_events_status_date_idx'
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'status'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_status_date_idx must be (status, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'alert_events_status_sent_idx'
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'status'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'sent_at'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_status_sent_idx must be (status, sent_at)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'watchdogs_user_idx'
+          AND i.indrelid = to_regclass('public.watchdogs')
+          AND i.indnkeyatts = 1
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_user_idx must be (user_id)';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'alert_scan_state_set_updated_at'
+          AND t.tgrelid = to_regclass('public.alert_scan_state')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+          AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+          AND (t.tgtype & 2) = 2   -- BEFORE
+          AND (t.tgtype & 16) = 16 -- UPDATE
+    ) THEN
+        RAISE EXCEPTION 'missing BEFORE UPDATE trigger alert_scan_state_set_updated_at on public.alert_scan_state';
+    END IF;
+END
+$$;
+
+-- The 0009 migration seeds one cursor per history stream to the max id that
+-- existed at migration time. Assert that seed where it is still observable:
+-- the cursor must be at least the pre-migration max, may only advance up to the
+-- current max, and must equal the max exactly when no rows were appended since.
+-- `live_repeater_history` is pruned after 90 days, so a valid database can have
+-- no history rows left; for that prunable stream the upper-bound/equality checks
+-- are skipped when the current max is zero.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'station_history:station_history:false',
+        'station_channel_state_history:station_channel_state_history:false',
+        'live_repeater_history:live_repeater_history:true'
+    ];
+    stream_name text;
+    tbl text;
+    prunable boolean;
+    migration_time timestamptz;
+    pre_migration_max bigint;
+    current_max bigint;
+    last_id bigint;
+BEGIN
+    SELECT installed_on INTO migration_time
+    FROM _sqlx_migrations
+    WHERE version = 9;
+    IF migration_time IS NULL THEN
+        RAISE EXCEPTION 'missing _sqlx_migrations row for version 9';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        stream_name := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        prunable := split_part(spec, ':', 3) = 'true';
+
+        SELECT a.last_id INTO last_id
+        FROM alert_scan_state a
+        WHERE a.stream = stream_name;
+        IF last_id IS NULL OR last_id < 0 THEN
+            RAISE EXCEPTION 'missing seeded alert_scan_state row for %', stream_name;
+        END IF;
+
+        EXECUTE format(
+            'SELECT COALESCE(MAX(id), 0) FROM public.%I WHERE created_at <= $1',
+            tbl
+        )
+        INTO pre_migration_max
+        USING migration_time;
+
+        EXECUTE format('SELECT COALESCE(MAX(id), 0) FROM public.%I', tbl)
+        INTO current_max;
+
+        IF last_id < pre_migration_max THEN
+            RAISE EXCEPTION
+                'alert_scan_state.% cursor % is behind the pre-migration max %',
+                stream_name, last_id, pre_migration_max;
+        END IF;
+
+        IF NOT (prunable AND current_max = 0) THEN
+            IF last_id > current_max THEN
+                RAISE EXCEPTION
+                    'alert_scan_state.% cursor % is beyond the current max %',
+                    stream_name, last_id, current_max;
+            END IF;
+            IF current_max = pre_migration_max AND last_id <> pre_migration_max THEN
+                RAISE EXCEPTION
+                    'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
+                    stream_name, last_id, pre_migration_max;
+            END IF;
         END IF;
     END LOOP;
 END

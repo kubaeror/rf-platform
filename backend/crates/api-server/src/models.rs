@@ -174,8 +174,29 @@ pub struct IngestRunSummary {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
+/// One `worker_heartbeats` row plus derived freshness and health.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerStatus {
+    pub worker: String,
+    pub status: String,
+    pub expected_interval_secs: i32,
+    pub last_started_at: Option<DateTime<Utc>>,
+    pub last_finished_at: Option<DateTime<Utc>>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub items_seen: i64,
+    pub items_changed: i64,
+    pub age_seconds: Option<i64>,
+    pub healthy: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkersResponse {
+    pub workers: Vec<WorkerStatus>,
+}
+
 /// A WGS84 point in the API wire shape.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GeoPoint {
     pub lat: f64,
     pub lon: f64,
@@ -389,4 +410,480 @@ pub struct StationDetailQuery {
 pub struct StationHistoryQuery {
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+}
+
+/// One live repeater row as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveRepeaterSummary {
+    pub id: Uuid,
+    pub source_type: String,
+    pub source_id: String,
+    pub callsign: Option<String>,
+    pub name: Option<String>,
+    pub repeater_kind: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub freq_tx_hz: Option<i64>,
+    pub freq_rx_hz: Option<i64>,
+    pub color_code: Option<i32>,
+    pub ctcss_tenths_hz: Option<i32>,
+    pub mode: Option<String>,
+    pub status: String,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A live repeater plus its descriptive fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveRepeaterDetail {
+    pub id: Uuid,
+    pub source_type: String,
+    pub source_id: String,
+    pub callsign: Option<String>,
+    pub name: Option<String>,
+    pub repeater_kind: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub freq_tx_hz: Option<i64>,
+    pub freq_rx_hz: Option<i64>,
+    pub color_code: Option<i32>,
+    pub ctcss_tenths_hz: Option<i32>,
+    pub mode: Option<String>,
+    pub status: String,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+    pub description: Option<String>,
+    pub website: Option<String>,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_changed_at: Option<DateTime<Utc>>,
+}
+
+/// One live radiosonde row as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveSondeSummary {
+    pub serial: String,
+    pub sonde_type: Option<String>,
+    pub manufacturer: Option<String>,
+    pub frequency_hz: Option<i64>,
+    pub status: String,
+    pub latest_position: Option<GeoPoint>,
+    pub latest_alt_m: Option<f64>,
+    pub latest_vel_v_mps: Option<f64>,
+    pub latest_vel_h_mps: Option<f64>,
+    pub latest_heading_deg: Option<f64>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+}
+
+/// A live radiosonde plus its recent track.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveSondeDetail {
+    pub serial: String,
+    pub sonde_type: Option<String>,
+    pub manufacturer: Option<String>,
+    pub frequency_hz: Option<i64>,
+    pub status: String,
+    pub latest_position: Option<GeoPoint>,
+    pub latest_alt_m: Option<f64>,
+    pub latest_vel_v_mps: Option<f64>,
+    pub latest_vel_h_mps: Option<f64>,
+    pub latest_heading_deg: Option<f64>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub positions: Vec<SondePosition>,
+}
+
+/// One `sonde_positions` track point.
+#[derive(Debug, Clone, Serialize)]
+pub struct SondePosition {
+    pub observed_at: DateTime<Utc>,
+    pub location: Option<GeoPoint>,
+    pub alt_m: Option<f64>,
+    pub vel_v_mps: Option<f64>,
+    pub vel_h_mps: Option<f64>,
+    pub heading_deg: Option<f64>,
+    pub temperature_c: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub pressure_hpa: Option<f64>,
+    pub snr_db: Option<f64>,
+}
+
+/// One curated WebSDR receiver as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct WebSdrSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub status: String,
+    pub users: Option<i32>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub last_online_at: Option<DateTime<Utc>>,
+}
+
+/// One receiver in the admin list, including inactive receivers.
+///
+/// `source`, `created_by`, and timestamps stay internal; the admin UI only
+/// needs the curated fields and the health/activity state.
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminWebSdrSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub status: String,
+    pub users: Option<i32>,
+    pub notes: Option<String>,
+    pub is_active: bool,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub last_online_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WebSdrsResponse {
+    pub receivers: Vec<AdminWebSdrSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebSdrCreateRequest {
+    pub name: String,
+    pub url: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// A partial receiver update.
+///
+/// Nullable fields use a double option so a JSON `null` can clear a value while
+/// an omitted key leaves it unchanged.
+#[derive(Debug, Deserialize)]
+pub struct WebSdrUpdateRequest {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub lat: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub lon: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub location_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub bands: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub notes: Option<Option<String>>,
+    pub is_active: Option<bool>,
+}
+
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Counts and freshness timestamps for the live feeds.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveSummary {
+    pub repeaters: i64,
+    pub sondes: i64,
+    pub web_sdrs: i64,
+    pub last_repeater_update: Option<DateTime<Utc>>,
+    pub last_sonde_update: Option<DateTime<Utc>>,
+    pub last_web_sdr_check: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveRepeaterQuery {
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub source_type: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveSondeQuery {
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebSdrQuery {
+    pub bbox: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveSondeDetailQuery {
+    pub as_of: Option<String>,
+    /// Clamped to 1–6 hours; negative values clamp to one hour.
+    pub hours: Option<i64>,
+}
+
+/// One watchdog as returned by the API.
+///
+/// `target_endpoint` is sensitive: it is populated only when the caller owns
+/// the watchdog. Other admins receive `None` and `target_masked: true`.
+#[derive(Clone, Serialize)]
+pub struct WatchdogSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub channel_type: String,
+    pub target_endpoint: Option<String>,
+    pub target_masked: bool,
+    pub center: Option<GeoPoint>,
+    pub radius_meters: Option<i32>,
+    pub teryt_code: Option<String>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub event_types: Vec<String>,
+    pub is_active: bool,
+    pub last_fired_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for WatchdogSummary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogSummary")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field(
+                "target_endpoint",
+                &self.target_endpoint.as_ref().map(|_| "<redacted>"),
+            )
+            .field("target_masked", &self.target_masked)
+            .field("center", &self.center)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .field("last_fired_at", &self.last_fired_at)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct WatchdogCreateRequest {
+    pub name: String,
+    pub channel_type: String,
+    pub target_endpoint: String,
+    pub center: Option<GeoPoint>,
+    pub radius_meters: Option<i32>,
+    pub teryt_code: Option<String>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub event_types: Vec<String>,
+    pub is_active: Option<bool>,
+}
+
+impl std::fmt::Debug for WatchdogCreateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogCreateRequest")
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field("target_endpoint", &"<redacted>")
+            .field("center", &self.center)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .finish()
+    }
+}
+
+/// A partial watchdog update.
+///
+/// Nullable fields use a double option so a JSON `null` can clear a value while
+/// an omitted key leaves it unchanged.
+#[derive(Deserialize)]
+pub struct WatchdogUpdateRequest {
+    pub name: Option<String>,
+    pub channel_type: Option<String>,
+    pub target_endpoint: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub center: Option<Option<GeoPoint>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub radius_meters: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub teryt_code: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub freq_min_hz: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub freq_max_hz: Option<Option<i64>>,
+    pub event_types: Option<Vec<String>>,
+    pub is_active: Option<bool>,
+}
+
+impl std::fmt::Debug for WatchdogUpdateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogUpdateRequest")
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field(
+                "target_endpoint",
+                &self.target_endpoint.as_ref().map(|_| "<redacted>"),
+            )
+            .field("center", &self.center)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .finish()
+    }
+}
+
+impl WatchdogUpdateRequest {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.channel_type.is_none()
+            && self.target_endpoint.is_none()
+            && self.center.is_none()
+            && self.radius_meters.is_none()
+            && self.teryt_code.is_none()
+            && self.freq_min_hz.is_none()
+            && self.freq_max_hz.is_none()
+            && self.event_types.is_none()
+            && self.is_active.is_none()
+    }
+}
+
+/// One alert outbox row as exposed to the owner or an admin.
+///
+/// `payload` and `dedupe_key` are internal and never selected.
+#[derive(Debug, Clone, Serialize)]
+pub struct AlertEventSummary {
+    pub id: Uuid,
+    pub watchdog_id: Uuid,
+    pub user_id: Uuid,
+    pub event_type: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub title: String,
+    pub body: String,
+    pub status: String,
+    pub attempts: i32,
+    pub sent_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WatchdogQuery {
+    pub all: Option<bool>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AlertEventQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListAlertEventsQuery {
+    pub status: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENDPOINT: &str = "https://discord.com/api/webhooks/123456789012345678/secret-token";
+
+    fn assert_redacted(debug: &str) {
+        assert!(
+            !debug.contains(ENDPOINT),
+            "Debug must not expose target_endpoint: {debug}"
+        );
+        assert!(
+            debug.contains("<redacted>"),
+            "Debug must mark target_endpoint as redacted: {debug}"
+        );
+    }
+
+    #[test]
+    fn watchdog_debug_impls_redact_target_endpoint() {
+        let now = Utc::now();
+        let summary = WatchdogSummary {
+            id: Uuid::nil(),
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: Some(ENDPOINT.to_string()),
+            target_masked: false,
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+            last_fired_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        assert_redacted(&format!("{summary:?}"));
+
+        let create = WatchdogCreateRequest {
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: ENDPOINT.to_string(),
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: Some(145_000_000),
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: None,
+        };
+        assert_redacted(&format!("{create:?}"));
+
+        let update = WatchdogUpdateRequest {
+            name: None,
+            channel_type: None,
+            target_endpoint: Some(ENDPOINT.to_string()),
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: None,
+            is_active: None,
+        };
+        assert_redacted(&format!("{update:?}"));
+    }
 }

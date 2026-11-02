@@ -1,9 +1,17 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 
+import { LiveDetailPopover } from '@/features/live/LiveDetailPopover'
+import {
+  useLiveRepeaterDetail,
+  useLiveTileVersion,
+  useLiveWebSdrDetail,
+  useSondeDetail,
+} from '@/features/live/useLive'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import { MapView, type MapHandle } from '@/features/map/MapView'
 import { useStationDetail } from '@/features/stations/useStations'
-import { useUiStore } from '@/stores/ui'
+import { useUiStore, type LiveSelection } from '@/stores/ui'
+import type { GeoPoint } from '@/types/api'
 
 export function MapPage() {
   const asOf = useUiStore((state) => state.asOf)
@@ -13,19 +21,134 @@ export function MapPage() {
   const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
   const losLine = useUiStore((state) => state.losLine)
   const selectedStationId = useUiStore((state) => state.selectedStationId)
+  const liveSelection = useUiStore((state) => state.liveSelection)
+  const deepLinkLiveFocus = useUiStore((state) => state.deepLinkLiveFocus)
   const setMapView = useUiStore((state) => state.setMapView)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
+  )
+  const setLiveSelection = useUiStore((state) => state.setLiveSelection)
+  const setDeepLinkLiveFocus = useUiStore(
+    (state) => state.setDeepLinkLiveFocus,
   )
   const setScanPoint = useUiStore((state) => state.setScanPoint)
   const setLosTarget = useUiStore((state) => state.setLosTarget)
   const setMapTool = useUiStore((state) => state.setMapTool)
 
   const mapRef = useRef<MapHandle>(null)
+  const liveTileVersion = useLiveTileVersion()
   const { data: selectedStation } = useStationDetail(
     selectedStationId,
     asOf,
   )
+
+  const selectedSondeSerial =
+    asOf === null && liveSelection?.kind === 'sonde'
+      ? liveSelection.serial
+      : null
+  const { data: selectedSonde } = useSondeDetail(selectedSondeSerial)
+  const sondeTrack = useMemo(
+    () =>
+      selectedSonde
+        ? { serial: selectedSonde.serial, positions: selectedSonde.positions }
+        : null,
+    [selectedSonde],
+  )
+
+  const deepLinkRepeaterId =
+    deepLinkLiveFocus?.kind === 'repeater' ? deepLinkLiveFocus.id : null
+  const deepLinkWebSdrId =
+    deepLinkLiveFocus?.kind === 'websdr' ? deepLinkLiveFocus.id : null
+  const { data: deepLinkRepeater } =
+    useLiveRepeaterDetail(deepLinkRepeaterId)
+  const { data: deepLinkWebSdr } = useLiveWebSdrDetail(deepLinkWebSdrId)
+
+  function handleSelectStation(stationId: string) {
+    setLiveSelection(null)
+    setSelectedStationId(stationId)
+  }
+
+  function handleSelectLive(selection: LiveSelection) {
+    setSelectedStationId(null)
+    setLiveSelection(selection)
+  }
+
+  // A deep link arrives before the item's detail query resolves. Fly once the
+  // detail is available, then clear the pending focus so polling never
+  // re-centres the map.
+  useEffect(() => {
+    if (!deepLinkLiveFocus) {
+      return
+    }
+
+    if (!liveSelection) {
+      setDeepLinkLiveFocus(null)
+      return
+    }
+
+    const matches =
+      (deepLinkLiveFocus.kind === 'repeater' &&
+        liveSelection.kind === 'repeater' &&
+        deepLinkLiveFocus.id === liveSelection.id) ||
+      (deepLinkLiveFocus.kind === 'sonde' &&
+        liveSelection.kind === 'sonde' &&
+        deepLinkLiveFocus.serial === liveSelection.serial) ||
+      (deepLinkLiveFocus.kind === 'websdr' &&
+        liveSelection.kind === 'websdr' &&
+        deepLinkLiveFocus.id === liveSelection.id)
+
+    if (!matches) {
+      setDeepLinkLiveFocus(null)
+      return
+    }
+
+    let point: GeoPoint | null = null
+    let resolved = false
+    let zoom = 12
+
+    if (
+      deepLinkLiveFocus.kind === 'repeater' &&
+      deepLinkRepeater?.id === deepLinkLiveFocus.id
+    ) {
+      resolved = true
+      point = deepLinkRepeater.location
+    } else if (
+      deepLinkLiveFocus.kind === 'sonde' &&
+      selectedSonde?.serial === deepLinkLiveFocus.serial
+    ) {
+      resolved = true
+      point = selectedSonde.latest_position
+      zoom = 11
+    } else if (
+      deepLinkLiveFocus.kind === 'websdr' &&
+      deepLinkWebSdr?.receiver?.id === deepLinkLiveFocus.id
+    ) {
+      resolved = true
+      point = deepLinkWebSdr.receiver.location
+      zoom = 11
+    }
+
+    if (!resolved) {
+      return
+    }
+
+    // Clear the pending focus even when the item has no coordinates; there is
+    // nothing to fly to and polling must not keep retrying.
+    if (!point) {
+      setDeepLinkLiveFocus(null)
+      return
+    }
+
+    mapRef.current?.flyTo(point, zoom)
+    setDeepLinkLiveFocus(null)
+  }, [
+    deepLinkLiveFocus,
+    deepLinkRepeater,
+    deepLinkWebSdr,
+    liveSelection,
+    selectedSonde,
+    setDeepLinkLiveFocus,
+  ])
 
   useEffect(() => {
     registerMapHandle(mapRef.current)
@@ -45,13 +168,17 @@ export function MapPage() {
         ref={mapRef}
         asOf={asOf}
         filters={filters}
+        liveTileVersion={liveTileVersion}
+        liveSelection={liveSelection}
         selectedStation={selectedStation ?? null}
+        sondeTrack={sondeTrack}
         scanArea={
           scanPoint ? { ...scanPoint, radiusKm: scanRadiusKm } : null
         }
         losLine={losLine}
         tool={mapTool}
-        onSelectStation={setSelectedStationId}
+        onSelectStation={handleSelectStation}
+        onSelectLive={handleSelectLive}
         onMapPoint={(point) => {
           if (mapTool === 'scan') {
             setScanPoint(point)
@@ -66,6 +193,13 @@ export function MapPage() {
         }}
         onViewChange={setMapView}
       />
+
+      {asOf === null && liveSelection ? (
+        <LiveDetailPopover
+          selection={liveSelection}
+          onClose={() => setLiveSelection(null)}
+        />
+      ) : null}
     </section>
   )
 }
