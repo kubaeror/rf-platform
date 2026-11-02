@@ -16,6 +16,11 @@ const AppShell = lazy(() =>
 const MapPage = lazy(() =>
   import('@/routes/MapPage').then((module) => ({ default: module.MapPage })),
 )
+const WatchdogsPage = lazy(() =>
+  import('@/routes/WatchdogsPage').then((module) => ({
+    default: module.WatchdogsPage,
+  })),
+)
 const AdminUsersPage = lazy(() =>
   import('@/routes/AdminUsersPage').then((module) => ({
     default: module.AdminUsersPage,
@@ -69,6 +74,7 @@ function App() {
         <Route element={lazyRoute(<AppShell />)}>
           <Route index element={<Navigate to="/map" replace />} />
           <Route path="/map" element={lazyRoute(<MapPage />)} />
+          <Route path="/watchdogs" element={lazyRoute(<WatchdogsPage />)} />
 
           <Route element={<ProtectedRoute adminOnly />}>
             <Route path="/admin/users" element={lazyRoute(<AdminUsersPage />)} />

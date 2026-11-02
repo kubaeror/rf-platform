@@ -1,0 +1,618 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { WATCHDOG_EVENT_TYPES } from '@/features/watchdogs/useWatchdogs'
+import { WATCHDOG_VALIDATION_MESSAGES } from '@/features/watchdogs/WatchdogDialog'
+import App from '@/App'
+import { WatchdogsPage } from '@/routes/WatchdogsPage'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type {
+  AlertEventSummary,
+  Role,
+  WatchdogSummary,
+} from '@/types/api'
+
+const requests: URL[] = []
+
+const DISCORD_WEBHOOK =
+  'https://discord.com/api/webhooks/123456789012345678/token'
+
+beforeAll(() => {
+  // Radix Select/DropdownMenu/Dialog use pointer-capture and scroll APIs that
+  // jsdom does not implement.
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  requests.length = 0
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function makeWatchdog(overrides: Partial<WatchdogSummary> = {}): WatchdogSummary {
+  return {
+    id: 'watchdog-1',
+    name: 'Watchdog Warszawa',
+    channel_type: 'DISCORD_WEBHOOK',
+    target_endpoint: DISCORD_WEBHOOK,
+    target_masked: false,
+    center: { lat: 52.2297, lon: 21.0122 },
+    radius_meters: 50_000,
+    teryt_code: null,
+    freq_min_hz: null,
+    freq_max_hz: null,
+    event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
+    is_active: true,
+    last_fired_at: '2026-11-01T12:00:00Z',
+    created_at: '2026-10-01T10:00:00Z',
+    updated_at: '2026-10-01T10:00:00Z',
+    ...overrides,
+  }
+}
+
+function makeEvent(
+  overrides: Partial<AlertEventSummary> = {},
+): AlertEventSummary {
+  return {
+    id: 'event-1',
+    watchdog_id: 'watchdog-1',
+    event_type: 'STATION_NEW',
+    entity_type: 'STATION',
+    entity_id: 'station-1',
+    title: 'Nowa stacja SP1ABC',
+    body: 'Stacja SP1ABC została dodana.',
+    status: 'SENT',
+    attempts: 1,
+    sent_at: '2026-11-01T12:00:00Z',
+    error: null,
+    created_at: '2026-11-01T11:59:00Z',
+    ...overrides,
+  }
+}
+
+function meHandler(role: Role) {
+  return http.get('/api/v1/auth/me', () =>
+    HttpResponse.json({
+      user: { id: 'user-1', username: 'anna', role },
+    }),
+  )
+}
+
+function watchdogsHandler(items: WatchdogSummary[]) {
+  return http.get('/api/v1/watchdogs', ({ request }) => {
+    requests.push(new URL(request.url))
+
+    return HttpResponse.json({
+      items,
+      total: items.length,
+      limit: 50,
+      offset: 0,
+    })
+  })
+}
+
+function eventsHandler(items: AlertEventSummary[]) {
+  return http.get('/api/v1/watchdogs/events', ({ request }) => {
+    requests.push(new URL(request.url))
+
+    return HttpResponse.json({
+      items,
+      total: items.length,
+      limit: 50,
+      offset: 0,
+    })
+  })
+}
+
+function renderPage(role: Role = 'admin') {
+  server.use(meHandler(role))
+
+  return renderWithProviders(<WatchdogsPage />, { route: '/watchdogs' })
+}
+
+async function openAction(
+  user: ReturnType<typeof userEvent.setup>,
+  watchdogName: string,
+  action: string,
+) {
+  await user.click(
+    screen.getByRole('button', { name: `Akcje dla ${watchdogName}` }),
+  )
+  await user.click(await screen.findByRole('menuitem', { name: action }))
+}
+
+async function clearAndType(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+  value: string,
+) {
+  const field = screen.getByLabelText(label)
+  await user.clear(field)
+  if (value) {
+    await user.type(field, value)
+  }
+}
+
+describe('WatchdogsPage', () => {
+  it('shows the empty state when the user has no watchdogs or alerts', async () => {
+    server.use(watchdogsHandler([]), eventsHandler([]))
+
+    renderPage()
+
+    expect(
+      await screen.findByText(
+        'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Brak ostatnich alertów.')).toBeInTheDocument()
+    expect(screen.queryByTestId('watchdogs-table')).not.toBeInTheDocument()
+  })
+
+  it('lists watchdogs with masked targets, filters, event types and recent alerts', async () => {
+    server.use(
+      watchdogsHandler([
+        makeWatchdog(),
+        makeWatchdog({
+          id: 'watchdog-2',
+          name: 'Watchdog Telegram',
+          channel_type: 'TELEGRAM',
+          target_endpoint: '@kanal',
+          target_masked: true,
+          center: null,
+          radius_meters: null,
+          teryt_code: '1465',
+          freq_min_hz: 145_000_000,
+          freq_max_hz: 146_000_000,
+          event_types: ['REPEATER_STATUS'],
+          is_active: false,
+          last_fired_at: null,
+        }),
+      ]),
+      eventsHandler([makeEvent()]),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('watchdogs-table')).toBeInTheDocument()
+
+    for (const column of [
+      'Nazwa',
+      'Kanał',
+      'Cel',
+      'Filtry',
+      'Typy zdarzeń',
+      'Aktywny',
+      'Ostatni alert',
+      'Akcje',
+    ]) {
+      expect(
+        screen.getByRole('columnheader', { name: column }),
+      ).toBeInTheDocument()
+    }
+
+    const rows = screen.getAllByTestId('watchdog-row')
+    expect(rows).toHaveLength(2)
+
+    const areaRow = rows[0]
+    expect(within(areaRow).getByText('Watchdog Warszawa')).toBeInTheDocument()
+    expect(within(areaRow).getByText('Discord')).toBeInTheDocument()
+    expect(within(areaRow).getByText(/Obszar/)).toBeInTheDocument()
+    expect(within(areaRow).getByText(/52,2297/)).toBeInTheDocument()
+    expect(within(areaRow).getByText(/50,0 km/)).toBeInTheDocument()
+    expect(within(areaRow).getByText('Nowa stacja')).toBeInTheDocument()
+    expect(within(areaRow).getByText('Zmiana kanału')).toBeInTheDocument()
+    expect(within(areaRow).getByText('Aktywny')).toBeInTheDocument()
+    expect(within(areaRow).getByText(/01\.11\.2026/)).toBeInTheDocument()
+
+    const terytRow = rows[1]
+    expect(within(terytRow).getByText('Telegram')).toBeInTheDocument()
+    expect(within(terytRow).getByText(/TERYT 1465/)).toBeInTheDocument()
+    expect(within(terytRow).getByText(/145,000 MHz/)).toBeInTheDocument()
+    expect(within(terytRow).getByText(/146,000 MHz/)).toBeInTheDocument()
+    expect(within(terytRow).getByText('Zmiana statusu przemiennika')).toBeInTheDocument()
+    expect(within(terytRow).getByText('Nieaktywny')).toBeInTheDocument()
+    expect(within(terytRow).getAllByText('—').length).toBeGreaterThan(0)
+
+    // The endpoint itself must never be rendered.
+    expect(screen.queryByText(DISCORD_WEBHOOK)).not.toBeInTheDocument()
+    expect(screen.queryByText('@kanal')).not.toBeInTheDocument()
+
+    expect(await screen.findByTestId('watchdog-events-table')).toBeInTheDocument()
+    for (const column of ['Czas', 'Zdarzenie', 'Tytuł', 'Status', 'Próby']) {
+      expect(
+        screen.getByRole('columnheader', { name: column }),
+      ).toBeInTheDocument()
+    }
+    const eventRow = screen.getByTestId('watchdog-event-row')
+    expect(within(eventRow).getByText('Nowa stacja')).toBeInTheDocument()
+    expect(within(eventRow).getByText('Nowa stacja SP1ABC')).toBeInTheDocument()
+    expect(within(eventRow).getByText('Wysłany')).toBeInTheDocument()
+    expect(within(eventRow).getByText('1')).toBeInTheDocument()
+    expect(within(eventRow).getByText(/01\.11\.2026/)).toBeInTheDocument()
+  })
+
+  it('validates the create dialog and creates a watchdog', async () => {
+    let posted: unknown = null
+    let getCount = 0
+
+    server.use(
+      http.get('/api/v1/watchdogs', () => {
+        getCount += 1
+        return HttpResponse.json({
+          items: [],
+          total: 0,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+      eventsHandler([]),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeWatchdog({ id: 'watchdog-new' }), {
+          status: 201,
+        })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+    const initialGets = getCount
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    expect(
+      await screen.findByRole('dialog', { name: 'Nowy watchdog' }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.nameRequired),
+    ).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog Warszawa')
+    await user.click(screen.getByLabelText('Nazwa'))
+
+    await user.click(screen.getByRole('combobox', { name: 'Kanał' }))
+    expect(
+      screen.getByRole('option', { name: 'Discord' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('option', { name: 'Telegram' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: /webpush/i }),
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Discord' }))
+
+    await user.type(
+      screen.getByLabelText('Adres docelowy'),
+      'https://example.test/webhook',
+    )
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.discordInvalid),
+    ).toBeInTheDocument()
+
+    await clearAndType(user, 'Adres docelowy', DISCORD_WEBHOOK)
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.filterRequired),
+    ).toBeInTheDocument()
+    expect(posted).toBeNull()
+
+    await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
+    await user.type(
+      screen.getByLabelText('Szerokość geograficzna'),
+      '52.2297',
+    )
+    await user.type(
+      screen.getByLabelText('Długość geograficzna'),
+      '21.0122',
+    )
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Watchdog Warszawa',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint: DISCORD_WEBHOOK,
+        center: { lat: 52.2297, lon: 21.0122 },
+        radius_meters: 50_000,
+        teryt_code: null,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [...WATCHDOG_EVENT_TYPES],
+        is_active: true,
+      })
+    })
+    await waitFor(() => expect(getCount).toBeGreaterThan(initialGets))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('enforces radius, TERYT and frequency bounds', async () => {
+    let posted: unknown = null
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeWatchdog(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+
+    await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
+    await user.type(screen.getByLabelText('Szerokość geograficzna'), '52.2')
+    await user.type(screen.getByLabelText('Długość geograficzna'), '21.0')
+    await clearAndType(user, 'Promień (m)', '99')
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.radiusInvalid),
+    ).toBeInTheDocument()
+
+    await clearAndType(user, 'Promień (m)', '50000')
+    await user.click(screen.getByRole('checkbox', { name: 'TERYT' }))
+    await user.type(screen.getByLabelText('Kod TERYT'), '1')
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.terytInvalid),
+    ).toBeInTheDocument()
+
+    await clearAndType(user, 'Kod TERYT', '1465')
+    await user.click(screen.getByRole('checkbox', { name: 'Częstotliwość' }))
+    await user.type(
+      screen.getByLabelText('Częstotliwość od (MHz)'),
+      '500',
+    )
+    await user.type(
+      screen.getByLabelText('Częstotliwość do (MHz)'),
+      '100',
+    )
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.frequencyOrder),
+    ).toBeInTheDocument()
+
+    await clearAndType(user, 'Częstotliwość od (MHz)', '0')
+    await clearAndType(user, 'Częstotliwość do (MHz)', '100')
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.frequencyInvalid),
+    ).toBeInTheDocument()
+
+    expect(posted).toBeNull()
+  })
+
+  it('edits a watchdog and refreshes the list', async () => {
+    let patched: { id: string; body: unknown } | null = null
+    let getCount = 0
+
+    server.use(
+      http.get('/api/v1/watchdogs', () => {
+        getCount += 1
+        return HttpResponse.json({
+          items: [
+            makeWatchdog({
+              center: null,
+              radius_meters: null,
+              teryt_code: '1465',
+              event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
+            }),
+          ],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+      eventsHandler([]),
+      http.patch(
+        '/api/v1/watchdogs/:id',
+        async ({ request, params }) => {
+          patched = { id: String(params.id), body: await request.json() }
+          return HttpResponse.json(makeWatchdog({ name: 'Nowa nazwa' }))
+        },
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Watchdog Warszawa')
+    const initialGets = getCount
+
+    await openAction(user, 'Watchdog Warszawa', 'Edytuj')
+    expect(
+      await screen.findByRole('dialog', { name: 'Edytuj watchdoga' }),
+    ).toBeInTheDocument()
+
+    expect(screen.getByLabelText('Nazwa')).toHaveValue('Watchdog Warszawa')
+    expect(screen.getByLabelText('Adres docelowy')).toHaveValue(DISCORD_WEBHOOK)
+    expect(screen.getByLabelText('Kod TERYT')).toHaveValue('1465')
+    expect(
+      screen.getByRole('checkbox', { name: 'Nowa stacja' }),
+    ).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'Zmiana kanału' }),
+    ).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'Nowy kanał' }),
+    ).not.toBeChecked()
+
+    await clearAndType(user, 'Nazwa', 'Nowa nazwa')
+    await user.click(screen.getByRole('checkbox', { name: 'Watchdog aktywny' }))
+    await user.click(screen.getByRole('button', { name: 'Zapisz zmiany' }))
+
+    await waitFor(() => {
+      expect(patched).toEqual({
+        id: 'watchdog-1',
+        body: {
+          name: 'Nowa nazwa',
+          channel_type: 'DISCORD_WEBHOOK',
+          target_endpoint: DISCORD_WEBHOOK,
+          center: null,
+          radius_meters: null,
+          teryt_code: '1465',
+          freq_min_hz: null,
+          freq_max_hz: null,
+          event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
+          is_active: false,
+        },
+      })
+    })
+    await waitFor(() => expect(getCount).toBeGreaterThan(initialGets))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('confirms before deleting a watchdog and refreshes the list', async () => {
+    let deleteCount = 0
+    let deletedUrl: string | null = null
+    let getCount = 0
+
+    server.use(
+      http.get('/api/v1/watchdogs', () => {
+        getCount += 1
+        return HttpResponse.json({
+          items: [makeWatchdog()],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+      eventsHandler([]),
+      http.delete('/api/v1/watchdogs/:id', ({ request }) => {
+        deleteCount += 1
+        deletedUrl = request.url
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Watchdog Warszawa')
+    const initialGets = getCount
+
+    await openAction(user, 'Watchdog Warszawa', 'Usuń')
+    expect(
+      await screen.findByRole('dialog', { name: 'Usuń watchdoga' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Czy na pewno usunąć watchdoga Watchdog Warszawa? Tej operacji nie można cofnąć.',
+      ),
+    ).toBeInTheDocument()
+    expect(deleteCount).toBe(0)
+
+    await user.click(screen.getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(deleteCount).toBe(0)
+
+    await openAction(user, 'Watchdog Warszawa', 'Usuń')
+    await user.click(
+      await screen.findByRole('button', { name: 'Usuń watchdoga' }),
+    )
+
+    await waitFor(() => expect(deleteCount).toBe(1))
+    expect(deletedUrl).toContain('/api/v1/watchdogs/watchdog-1')
+    await waitFor(() => expect(getCount).toBeGreaterThan(initialGets))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('queues a test alert and refreshes recent alerts', async () => {
+    let testedUrl: string | null = null
+    let eventGets = 0
+
+    server.use(
+      watchdogsHandler([makeWatchdog()]),
+      http.get('/api/v1/watchdogs/events', () => {
+        eventGets += 1
+        return HttpResponse.json({
+          items: [],
+          total: 0,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+      http.post('/api/v1/watchdogs/:id/test', ({ request }) => {
+        testedUrl = request.url
+        return HttpResponse.json({ queued: true }, { status: 202 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Watchdog Warszawa')
+    const initialEventGets = eventGets
+
+    await openAction(user, 'Watchdog Warszawa', 'Testuj')
+
+    expect(
+      await screen.findByText('Testowy alert zakolejkowany.'),
+    ).toBeInTheDocument()
+    expect(testedUrl).toContain('/api/v1/watchdogs/watchdog-1/test')
+    await waitFor(() =>
+      expect(eventGets).toBeGreaterThan(initialEventGets),
+    )
+  })
+
+  it('allows a normal user without an admin role', async () => {
+    server.use(watchdogsHandler([makeWatchdog()]), eventsHandler([]))
+
+    renderPage('user')
+
+    expect(
+      await screen.findByRole('heading', { name: 'Watchdogi' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByTestId('watchdogs-table')).toBeInTheDocument()
+    expect(screen.queryByTestId('access-denied')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Brak dostępu'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('routes /watchdogs and links Watchdogi from the user menu', async () => {
+    server.use(
+      meHandler('user'),
+      watchdogsHandler([makeWatchdog()]),
+      eventsHandler([]),
+    )
+
+    const user = userEvent.setup()
+    renderWithProviders(<App />, { route: '/watchdogs' })
+
+    expect(
+      await screen.findByRole('heading', { name: 'Watchdogi' }),
+    ).toBeInTheDocument()
+
+    await user.click(await screen.findByRole('button', { name: /anna/ }))
+    expect(
+      await screen.findByRole('menuitem', { name: 'Watchdogi' }),
+    ).toHaveAttribute('href', '/watchdogs')
+  })
+})

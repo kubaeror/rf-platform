@@ -391,3 +391,85 @@ export interface WebSdrParams {
   limit?: number
   offset?: number
 }
+
+export type WatchdogChannelType = 'DISCORD_WEBHOOK' | 'TELEGRAM'
+
+export type WatchdogEventType =
+  | 'STATION_NEW'
+  | 'STATION_CHANGED'
+  | 'STATION_EXPIRED'
+  | 'CHANNEL_NEW'
+  | 'CHANNEL_CHANGED'
+  | 'CHANNEL_EXPIRED'
+  | 'REPEATER_NEW'
+  | 'REPEATER_CHANGED'
+  | 'REPEATER_STATUS'
+
+/** One watchdog owned by the current user. */
+export interface WatchdogSummary {
+  id: string
+  name: string
+  channel_type: string
+  target_endpoint: string | null
+  target_masked: boolean
+  center: GeoPoint | null
+  radius_meters: number | null
+  teryt_code: string | null
+  freq_min_hz: number | null
+  freq_max_hz: number | null
+  event_types: string[]
+  is_active: boolean
+  last_fired_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface WatchdogCreateInput {
+  name: string
+  channel_type: WatchdogChannelType
+  target_endpoint: string
+  center: GeoPoint | null
+  radius_meters: number | null
+  teryt_code: string | null
+  freq_min_hz: number | null
+  freq_max_hz: number | null
+  event_types: WatchdogEventType[]
+  is_active: boolean
+}
+
+/**
+ * A partial watchdog update. Explicit `null` clears a nullable filter; an
+ * omitted key leaves the stored value unchanged.
+ */
+export interface WatchdogUpdateInput {
+  name?: string
+  channel_type?: WatchdogChannelType
+  target_endpoint?: string
+  center?: GeoPoint | null
+  radius_meters?: number | null
+  teryt_code?: string | null
+  freq_min_hz?: number | null
+  freq_max_hz?: number | null
+  event_types?: WatchdogEventType[]
+  is_active?: boolean
+}
+
+/** One row from the alert outbox as exposed to its owner. */
+export interface AlertEventSummary {
+  id: string
+  watchdog_id: string
+  event_type: string
+  entity_type: string
+  entity_id: string
+  title: string
+  body: string
+  status: string
+  attempts: number
+  sent_at: string | null
+  error: string | null
+  created_at: string
+}
+
+export type WatchdogsResponse = Page<WatchdogSummary>
+
+export type AlertEventsResponse = Page<AlertEventSummary>

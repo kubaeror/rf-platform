@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   Activity,
+  Bell,
   ChevronDown,
   Database,
   KeyRound,
@@ -63,6 +64,13 @@ export function UserMenu() {
 
         <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuLabel>Konto</DropdownMenuLabel>
+
+          <DropdownMenuItem asChild>
+            <Link to="/watchdogs">
+              <Bell />
+              Watchdogi
+            </Link>
+          </DropdownMenuItem>
 
           {isAdmin ? (
             <>
