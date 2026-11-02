@@ -16,7 +16,7 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::config::Config;
-use crate::delivery::{DISCORD_MESSAGE_LIMIT, TELEGRAM_MESSAGE_LIMIT};
+use crate::delivery::{DISCORD_MESSAGE_LIMIT, TELEGRAM_MESSAGE_LIMIT, truncate_utf16};
 
 /// Timeout for one API health probe.
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,6 +46,11 @@ pub struct HealthState {
     pub api_ok: bool,
     /// Last observed health per worker name.
     pub workers: HashMap<String, bool>,
+    /// Workers whose heartbeat is not usable yet (no success or no interval).
+    /// Kept so the unknown state is logged once instead of every pass.
+    unknown_workers: HashSet<String>,
+    /// Whether the missing-Telegram-token warning was already emitted.
+    warned_missing_telegram_token: bool,
 }
 
 impl Default for HealthState {
@@ -53,6 +58,8 @@ impl Default for HealthState {
         Self {
             api_ok: true,
             workers: HashMap::new(),
+            unknown_workers: HashSet::new(),
+            warned_missing_telegram_token: false,
         }
     }
 }
@@ -102,7 +109,7 @@ struct Probe {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WorkerObservation {
     healthy: bool,
-    age_secs: Option<u64>,
+    age_secs: u64,
     stale_after_secs: u64,
 }
 
@@ -117,25 +124,24 @@ struct WorkerHeartbeatRow {
 ///
 /// API failures are observations, not errors: an unreachable API produces an
 /// unhealthy state and a transition alert, while a database error aborts the
-/// pass so the next loop iteration retries. If no admin channel is configured
-/// the transition is logged and the pass still succeeds.
+/// pass so the next loop iteration retries. API observations are recorded and
+/// reported before the heartbeat query, so a database failure cannot discard
+/// an API transition. If no admin channel is configured the transition is
+/// logged and the pass still succeeds.
 pub async fn run_health(
     pool: &PgPool,
     client: &Client,
     config: &Config,
     state: &mut HealthState,
 ) -> anyhow::Result<()> {
+    warn_missing_telegram_token(config, state);
+
     let (health, ready) = probe_api(client, config).await;
     let api_ok = health.ok && ready.ok;
 
-    // Load heartbeats before mutating the in-memory state so a database error
-    // leaves the previous observations intact for the next pass.
-    let workers: Vec<WorkerHeartbeatRow> = sqlx::query_as(WORKER_HEARTBEATS_SQL)
-        .fetch_all(pool)
-        .await
-        .context("loading worker heartbeats")?;
-    let now = Utc::now();
-
+    // Update the API observation before reading worker heartbeats. If the
+    // database query fails, deliver the transition now instead of losing it;
+    // the state is already updated so the next pass will not repeat it.
     let mut transitions = Vec::new();
     if should_alert(state, API_STATE_KEY, api_ok) {
         transitions.push(if api_ok {
@@ -145,10 +151,32 @@ pub async fn run_health(
         });
     }
 
+    let workers: Vec<WorkerHeartbeatRow> =
+        match sqlx::query_as(WORKER_HEARTBEATS_SQL).fetch_all(pool).await {
+            Ok(workers) => workers,
+            Err(error) => {
+                deliver_transitions(client, config, &transitions).await;
+                return Err(error).context("loading worker heartbeats");
+            }
+        };
+    let now = Utc::now();
+
     for row in &workers {
-        let observation = observe_worker(row, now);
-        if should_alert(state, &row.worker, observation.healthy) {
-            transitions.push(worker_transition_message(row, &observation));
+        match observe_worker(row, now) {
+            Some(observation) => {
+                state.unknown_workers.remove(&row.worker);
+                if should_alert(state, &row.worker, observation.healthy) {
+                    transitions.push(worker_transition_message(row, &observation));
+                }
+            }
+            None => {
+                if state.unknown_workers.insert(row.worker.clone()) {
+                    tracing::info!(
+                        worker = %row.worker,
+                        "worker heartbeat has no usable success yet; health is unknown"
+                    );
+                }
+            }
         }
     }
 
@@ -156,25 +184,46 @@ pub async fn run_health(
     state
         .workers
         .retain(|worker, _| current_workers.contains(worker.as_str()));
+    state
+        .unknown_workers
+        .retain(|worker| current_workers.contains(worker.as_str()));
 
     if transitions.is_empty() {
         tracing::debug!(api_ok, workers = workers.len(), "health check complete");
         return Ok(());
     }
 
-    let message = transitions.join("\n");
+    deliver_transitions(client, config, &transitions).await;
+    Ok(())
+}
 
+/// Warn once when a Telegram admin chat is configured without a bot token.
+///
+/// This is independent of Discord: a working Discord webhook must not hide a
+/// silently broken Telegram admin channel.
+fn warn_missing_telegram_token(config: &Config, state: &mut HealthState) {
+    if state.warned_missing_telegram_token {
+        return;
+    }
+    if config.admin_telegram_chat_id.is_some() && !telegram_configured(config) {
+        tracing::warn!("WATCHDOG_ADMIN_TELEGRAM_CHAT_ID is set but TELEGRAM_BOT_TOKEN is missing");
+        state.warned_missing_telegram_token = true;
+    }
+}
+
+/// Deliver one combined transition message, or log why it was not delivered.
+async fn deliver_transitions(client: &Client, config: &Config, transitions: &[String]) {
+    if transitions.is_empty() {
+        return;
+    }
+
+    let message = transitions.join("\n");
     if !admin_channel_configured(config) {
-        if config.admin_telegram_chat_id.is_some() && !telegram_configured(config) {
-            tracing::warn!(
-                "WATCHDOG_ADMIN_TELEGRAM_CHAT_ID is set but TELEGRAM_BOT_TOKEN is missing"
-            );
-        }
         tracing::warn!(
             %message,
             "no admin health alert channel configured; health transition was not delivered"
         );
-        return Ok(());
+        return;
     }
 
     if send_admin_message(client, config, &message).await {
@@ -191,8 +240,6 @@ pub async fn run_health(
             "admin health alert could not be delivered"
         );
     }
-
-    Ok(())
 }
 
 async fn probe_api(client: &Client, config: &Config) -> (Probe, Probe) {
@@ -238,18 +285,19 @@ fn request_failure(error: &reqwest::Error) -> &'static str {
 /// A single `FAILED` or `DEGRADED` run is tolerated until the freshness window
 /// expires, which avoids alerting on transient source errors. The current
 /// `worker_heartbeats.status` is still shown on the admin page.
-fn observe_worker(row: &WorkerHeartbeatRow, now: DateTime<Utc>) -> WorkerObservation {
-    let expected_interval_secs =
-        u64::try_from(row.expected_interval_secs.unwrap_or(0).max(0)).unwrap_or(0);
+///
+/// A missing `last_success_at` or a missing/non-positive
+/// `expected_interval_secs` means the freshness is unknown: the worker is
+/// skipped until it reports a usable interval and a successful run. Treating
+/// either as zero would alert immediately on every worker during its normal
+/// first start. `None` means "skip this pass".
+fn observe_worker(row: &WorkerHeartbeatRow, now: DateTime<Utc>) -> Option<WorkerObservation> {
+    let expected_interval_secs = row
+        .expected_interval_secs
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|value| *value > 0)?;
     let stale_after_secs = stale_after_secs(expected_interval_secs);
-
-    let Some(last_success_at) = row.last_success_at else {
-        return WorkerObservation {
-            healthy: false,
-            age_secs: None,
-            stale_after_secs,
-        };
-    };
+    let last_success_at = row.last_success_at?;
 
     let age_secs = u64::try_from(
         now.signed_duration_since(last_success_at)
@@ -258,11 +306,11 @@ fn observe_worker(row: &WorkerHeartbeatRow, now: DateTime<Utc>) -> WorkerObserva
     )
     .unwrap_or(0);
 
-    WorkerObservation {
+    Some(WorkerObservation {
         healthy: worker_is_healthy(age_secs, expected_interval_secs),
-        age_secs: Some(age_secs),
+        age_secs,
         stale_after_secs,
-    }
+    })
 }
 
 fn api_failure_message(health: &Probe, ready: &Probe) -> String {
@@ -293,23 +341,15 @@ fn worker_transition_message(row: &WorkerHeartbeatRow, observation: &WorkerObser
         );
     }
 
-    match observation.age_secs {
-        Some(age_secs) => {
-            let last_success = row
-                .last_success_at
-                .map(|value| value.to_rfc3339())
-                .unwrap_or_else(|| "brak".to_string());
-            format!(
-                "🚨 Alert zdrowia: worker {} nie zgłasza sukcesu od {age_secs} s \
-                 (limit {} s, ostatni sukces: {last_success}).",
-                row.worker, observation.stale_after_secs
-            )
-        }
-        None => format!(
-            "🚨 Alert zdrowia: worker {} nie zgłosił jeszcze sukcesu (limit {} s).",
-            row.worker, observation.stale_after_secs
-        ),
-    }
+    let last_success = row
+        .last_success_at
+        .map(|value| value.to_rfc3339())
+        .unwrap_or_else(|| "brak".to_string());
+    format!(
+        "🚨 Alert zdrowia: worker {} nie zgłasza sukcesu od {} s \
+         (limit {} s, ostatni sukces: {last_success}).",
+        row.worker, observation.age_secs, observation.stale_after_secs
+    )
 }
 
 fn admin_channel_configured(config: &Config) -> bool {
@@ -334,7 +374,7 @@ async fn send_admin_message(client: &Client, config: &Config, message: &str) -> 
 
     if let Some(webhook) = config.admin_discord_webhook.as_deref() {
         let payload = json!({
-            "content": truncate_chars(message, DISCORD_MESSAGE_LIMIT),
+            "content": truncate_utf16(message, DISCORD_MESSAGE_LIMIT),
             "allowed_mentions": {"parse": []},
         });
         match client
@@ -368,7 +408,7 @@ async fn send_admin_message(client: &Client, config: &Config, message: &str) -> 
         let endpoint = format!("{TELEGRAM_API_BASE}/bot{token}/sendMessage");
         let payload = json!({
             "chat_id": chat_id,
-            "text": truncate_chars(message, TELEGRAM_MESSAGE_LIMIT),
+            "text": truncate_utf16(message, TELEGRAM_MESSAGE_LIMIT),
             "disable_web_page_preview": true,
         });
         match client
@@ -393,10 +433,6 @@ async fn send_admin_message(client: &Client, config: &Config, message: &str) -> 
     }
 
     delivered
-}
-
-fn truncate_chars(value: &str, limit: usize) -> String {
-    value.chars().take(limit).collect()
 }
 
 #[cfg(test)]
@@ -459,15 +495,66 @@ mod tests {
     }
 
     #[test]
-    fn worker_without_success_reports_the_staleness_limit() {
+    fn missing_telegram_token_warning_is_independent_of_discord() {
+        let config = Config::from_lookup(|key| match key {
+            "WATCHDOG_ADMIN_DISCORD_WEBHOOK" => {
+                Some("https://discord.com/api/webhooks/1/token".to_string())
+            }
+            "WATCHDOG_ADMIN_TELEGRAM_CHAT_ID" => Some("-100123".to_string()),
+            _ => None,
+        })
+        .expect("admin config");
+
+        let mut state = HealthState::default();
+        warn_missing_telegram_token(&config, &mut state);
+        assert!(
+            state.warned_missing_telegram_token,
+            "the warning must be emitted when Discord is configured"
+        );
+        assert!(
+            !telegram_configured(&config),
+            "the test config deliberately omits the bot token"
+        );
+    }
+
+    #[test]
+    fn worker_without_success_is_unknown_not_unhealthy() {
         let row = WorkerHeartbeatRow {
             worker: "sondehub".to_string(),
             expected_interval_secs: Some(120),
             last_success_at: None,
         };
-        let observation = observe_worker(&row, Utc::now());
+        assert!(
+            observe_worker(&row, Utc::now()).is_none(),
+            "a worker that has never succeeded must not alert on startup"
+        );
+    }
+
+    #[test]
+    fn worker_without_expected_interval_is_unknown() {
+        let now = Utc::now();
+        for expected_interval_secs in [None, Some(0), Some(-60)] {
+            let row = WorkerHeartbeatRow {
+                worker: "brandmeister".to_string(),
+                expected_interval_secs,
+                last_success_at: Some(now),
+            };
+            assert!(
+                observe_worker(&row, now).is_none(),
+                "expected_interval_secs {expected_interval_secs:?} must be unknown"
+            );
+        }
+    }
+
+    #[test]
+    fn stale_worker_message_names_the_staleness_limit() {
+        let row = WorkerHeartbeatRow {
+            worker: "sondehub".to_string(),
+            expected_interval_secs: Some(120),
+            last_success_at: Some(Utc::now() - chrono::Duration::seconds(400)),
+        };
+        let observation = observe_worker(&row, Utc::now()).expect("known heartbeat");
         assert!(!observation.healthy);
-        assert_eq!(observation.age_secs, None);
 
         let message = worker_transition_message(&row, &observation);
         assert!(message.contains("sondehub"), "{message}");

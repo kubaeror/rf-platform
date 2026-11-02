@@ -7,6 +7,8 @@
 //!     cargo test -p api-server --test backfill -- --ignored
 //! ```
 
+use std::time::Duration;
+
 use chrono::NaiveDate;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -501,4 +503,92 @@ async fn backfill_advances_the_channel_cursor_past_rebuilt_history(pool: PgPool)
         alert_count, 0,
         "the backfill must not fill the alert outbox"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backfill_locks_the_channel_scan_state_before_truncating(pool: PgPool) {
+    let mut tx = pool.begin().await.expect("transaction starts");
+    let station_id = insert_station(&mut tx, "station-lock-order").await;
+    insert_channel(&mut tx, station_id, "chan-a").await;
+    insert_history(
+        &mut tx,
+        station_id,
+        date("2026-09-01"),
+        "CREATED",
+        &station_after(
+            "station-lock-order",
+            "Alpha",
+            "ACTIVE",
+            vec![channel_json("chan-a", "ACTIVE")],
+        ),
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM station_channel_state_history")
+        .fetch_one(&pool)
+        .await
+        .expect("channel history count is readable");
+    assert!(before > 0, "the trigger must seed a channel state row");
+
+    // Simulate the matcher: lock the scan-state row, then read the channel
+    // history. The backfill must wait for this row lock before truncating;
+    // otherwise the table lock and the row lock would deadlock.
+    let mut holder = pool.begin().await.expect("holder transaction starts");
+    sqlx::query("SELECT last_id FROM alert_scan_state WHERE stream = $1 FOR UPDATE")
+        .bind("station_channel_state_history")
+        .execute(&mut *holder)
+        .await
+        .expect("channel scan state is locked");
+
+    let backfill_pool = pool.clone();
+    let backfill = tokio::spawn(async move { backfill_state_history(&backfill_pool).await });
+
+    let mut waiting = false;
+    for _ in 0..250 {
+        waiting = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND wait_event_type = 'Lock' \
+                   AND query LIKE '%alert_scan_state%' \
+             )",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("server activity is readable");
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        waiting,
+        "the backfill must block on the channel scan-state row"
+    );
+
+    let while_locked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM station_channel_state_history")
+            .fetch_one(&mut *holder)
+            .await
+            .expect("channel history is readable while holding the scan-state lock");
+    assert_eq!(
+        while_locked, before,
+        "the backfill must not truncate before acquiring the scan-state row lock"
+    );
+
+    holder.commit().await.expect("holder transaction commits");
+    let counts = tokio::time::timeout(Duration::from_secs(15), backfill)
+        .await
+        .expect("the backfill finishes once the scan-state lock is released")
+        .expect("the backfill task does not panic")
+        .expect("the backfill succeeds");
+    assert_eq!(counts.channels, 1);
+
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM station_channel_state_history")
+        .fetch_one(&pool)
+        .await
+        .expect("rebuilt channel history count is readable");
+    assert_eq!(after, 1, "the backfill rebuilds the channel state row");
 }

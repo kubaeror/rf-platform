@@ -17,14 +17,17 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::matcher::WatchdogRow;
 
-/// Maximum Discord message length in characters.
+/// Maximum Discord message length in UTF-16 code units.
 pub const DISCORD_MESSAGE_LIMIT: usize = 2000;
-/// Maximum Telegram message length in characters.
+/// Maximum Telegram message length in UTF-16 code units.
 pub const TELEGRAM_MESSAGE_LIMIT: usize = 4096;
 
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
-const MAX_ERROR_DETAIL_CHARS: usize = 200;
+const MAX_ERROR_DETAIL_UNITS: usize = 200;
 const MAX_RETRY_AFTER_SECS: f64 = 86_400.0;
+/// Provider error bodies are only read for a short description; cap the read so
+/// a misbehaving or hostile endpoint cannot make the dispatcher buffer forever.
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 
 /// One row of the `alert_events` outbox as seen by the dispatcher.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -77,7 +80,9 @@ pub enum DeliveryOutcome {
     Sent,
     /// The attempt failed but may be repeated. `after` is a provider-requested
     /// delay; a zero duration means the dispatcher's retry schedule applies.
-    Retry { after: Duration },
+    /// `reason` is a sanitized status or transport description suitable for
+    /// `alert_events.error`.
+    Retry { after: Duration, reason: String },
     /// The attempt failed in a way that will not succeed on retry.
     Permanent(String),
 }
@@ -130,7 +135,7 @@ async fn deliver_with_telegram_base(
     match target {
         DeliveryTarget::Discord { webhook_url } => {
             let payload = json!({
-                "content": truncate_chars(&text, DISCORD_MESSAGE_LIMIT),
+                "content": truncate_utf16(&text, DISCORD_MESSAGE_LIMIT),
                 "allowed_mentions": {"parse": []},
             });
             match client.post(webhook_url).json(&payload).send().await {
@@ -156,7 +161,7 @@ async fn deliver_with_telegram_base(
             );
             let payload = json!({
                 "chat_id": chat_id,
-                "text": truncate_chars(&text, TELEGRAM_MESSAGE_LIMIT),
+                "text": truncate_utf16(&text, TELEGRAM_MESSAGE_LIMIT),
                 "disable_web_page_preview": true,
             });
             match client.post(endpoint).json(&payload).send().await {
@@ -178,7 +183,8 @@ async fn classify_response(response: reqwest::Response) -> DeliveryOutcome {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let body = response.text().await.unwrap_or_default();
+    let body = read_response_body(response).await;
+    let reason = describe_failure(status, &body);
 
     if status == StatusCode::TOO_MANY_REQUESTS {
         let after = parse_retry_after(&body, retry_after_header.as_deref());
@@ -187,11 +193,11 @@ async fn classify_response(response: reqwest::Response) -> DeliveryOutcome {
             retry_after_secs = after.as_secs_f64(),
             "alert delivery was rate limited"
         );
-        return DeliveryOutcome::Retry { after };
+        return DeliveryOutcome::Retry { after, reason };
     }
 
     if status.is_client_error() {
-        return DeliveryOutcome::Permanent(describe_failure(status, &body));
+        return DeliveryOutcome::Permanent(reason);
     }
 
     if status.is_server_error() {
@@ -201,15 +207,45 @@ async fn classify_response(response: reqwest::Response) -> DeliveryOutcome {
         );
         return DeliveryOutcome::Retry {
             after: Duration::ZERO,
+            reason,
         };
     }
 
-    DeliveryOutcome::Permanent(describe_failure(status, &body))
+    DeliveryOutcome::Permanent(reason)
 }
 
-/// Build a safe error message. Only the status and a short provider
-/// description are kept; the request URL (which may contain a webhook token or
-/// the Telegram bot token) is never included.
+/// Read at most [`MAX_RESPONSE_BODY_BYTES`] of an error response. The body is
+/// only used for a short description, so an unbounded `text()` is unnecessary
+/// and lets a bad endpoint exhaust dispatcher memory.
+async fn read_response_body(mut response: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    loop {
+        if body.len() >= MAX_RESPONSE_BODY_BYTES {
+            break;
+        }
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_RESPONSE_BODY_BYTES - body.len();
+                let take = chunk.len().min(remaining);
+                body.extend_from_slice(&chunk[..take]);
+                if take < chunk.len() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                tracing::warn!("provider response body could not be read");
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&body).into_owned()
+}
+
+/// Build a safe error message. Only the status and a short sanitized provider
+/// description are kept; URLs and token-like values are redacted, and the
+/// request URL (which may contain a webhook token or the Telegram bot token) is
+/// never included.
 fn describe_failure(status: StatusCode, body: &str) -> String {
     let detail = serde_json::from_str::<Value>(body).ok().and_then(|value| {
         value
@@ -218,13 +254,86 @@ fn describe_failure(status: StatusCode, body: &str) -> String {
             .or_else(|| value.get("message").and_then(Value::as_str))
             .map(str::trim)
             .filter(|detail| !detail.is_empty())
-            .map(|detail| truncate_chars(detail, MAX_ERROR_DETAIL_CHARS))
+            .map(|detail| truncate_utf16(&sanitize_detail(detail), MAX_ERROR_DETAIL_UNITS))
     });
 
     match detail {
         Some(detail) => format!("HTTP {}: {detail}", status.as_u16()),
         None => format!("HTTP {}", status.as_u16()),
     }
+}
+
+/// Provider descriptions are free text and can echo a webhook URL, a bot token,
+/// or a query-string secret. Keep the human-readable part only.
+fn sanitize_detail(detail: &str) -> String {
+    detail
+        .split_whitespace()
+        .map(sanitize_word)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn sanitize_word(word: &str) -> String {
+    let lower = word.to_ascii_lowercase();
+    if ["http://", "https://", "ws://", "wss://"]
+        .iter()
+        .any(|scheme| lower.contains(scheme))
+        || lower.contains("/api/webhooks/")
+        || lower.contains("api.telegram.org")
+    {
+        return "[redacted-url]".to_string();
+    }
+
+    if let Some((name, _value)) = word.split_once('=')
+        && is_sensitive_key(name.trim_start_matches(['?', '&']))
+    {
+        return "[redacted]".to_string();
+    }
+
+    if looks_like_token(word) {
+        return "[redacted-token]".to_string();
+    }
+
+    word.to_string()
+}
+
+fn is_sensitive_key(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "token"
+            | "access_token"
+            | "bot_token"
+            | "api_key"
+            | "key"
+            | "secret"
+            | "client_secret"
+            | "password"
+            | "sig"
+            | "signature"
+            | "webhook"
+            | "webhook_url"
+            | "authorization"
+    )
+}
+
+/// Detect the `<bot id>:<secret>` shape used by Telegram bot tokens.
+fn looks_like_token(word: &str) -> bool {
+    let trimmed = word.trim_matches(|character: char| {
+        !character.is_ascii_alphanumeric()
+            && character != ':'
+            && character != '-'
+            && character != '_'
+    });
+    let Some((id, secret)) = trimmed.split_once(':') else {
+        return false;
+    };
+
+    id.len() >= 6
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+        && secret.len() >= 20
+        && secret
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 /// Classify a transport error without formatting it: reqwest's `Display`
@@ -246,6 +355,7 @@ fn transport_failure(error: &reqwest::Error) -> DeliveryOutcome {
     tracing::warn!(reason, "alert delivery request failed");
     DeliveryOutcome::Retry {
         after: Duration::ZERO,
+        reason: reason.to_string(),
     }
 }
 
@@ -306,8 +416,20 @@ fn message_text(event: &AlertEventRow) -> String {
     }
 }
 
-fn truncate_chars(value: &str, limit: usize) -> String {
-    value.chars().take(limit).collect()
+/// Truncate to a number of UTF-16 code units, the unit used by the provider
+/// message limits. Never splits a surrogate pair (an emoji counts as two).
+pub(crate) fn truncate_utf16(value: &str, limit: usize) -> String {
+    let mut used = 0;
+    let mut truncated = String::with_capacity(value.len().min(limit));
+    for character in value.chars() {
+        let width = character.len_utf16();
+        if used + width > limit {
+            break;
+        }
+        used += width;
+        truncated.push(character);
+    }
+    truncated
 }
 
 #[cfg(test)]
@@ -515,7 +637,8 @@ mod tests {
         assert_eq!(
             outcome,
             DeliveryOutcome::Retry {
-                after: Duration::from_millis(2500)
+                after: Duration::from_millis(2500),
+                reason: "HTTP 429".to_string(),
             }
         );
     }
@@ -565,9 +688,48 @@ mod tests {
         assert_eq!(
             outcome,
             DeliveryOutcome::Retry {
-                after: Duration::ZERO
+                after: Duration::ZERO,
+                reason: "HTTP 500".to_string(),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn transport_failure_is_retryable() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind closed-port probe");
+        let address = listener.local_addr().expect("probe address");
+        drop(listener);
+
+        let target = DeliveryTarget::Discord {
+            webhook_url: format!("http://{address}/api/webhooks/123/token"),
+        };
+        let outcome = deliver(&reqwest::Client::new(), &target, &event(), &config(None)).await;
+        let DeliveryOutcome::Retry { after, reason } = outcome else {
+            panic!("a connection failure must be retryable, got {outcome:?}");
+        };
+        assert_eq!(after, Duration::ZERO);
+        assert!(
+            reason.contains("connection failed") || reason.contains("request failed"),
+            "{reason}"
+        );
+        assert!(!reason.contains("127.0.0.1"), "{reason}");
+    }
+
+    #[test]
+    fn provider_error_detail_redacts_urls_and_tokens() {
+        let detail = describe_failure(
+            StatusCode::BAD_REQUEST,
+            r#"{"message":"bad https://discord.com/api/webhooks/1/secret-token token=super-secret 123456789:AAHsecret_token_value_123456"}"#,
+        );
+        assert!(detail.contains("HTTP 400"), "{detail}");
+        assert!(detail.contains("[redacted-url]"), "{detail}");
+        assert!(detail.contains("[redacted]"), "{detail}");
+        assert!(detail.contains("[redacted-token]"), "{detail}");
+        assert!(!detail.contains("secret-token"), "{detail}");
+        assert!(!detail.contains("super-secret"), "{detail}");
+        assert!(!detail.contains("AAHsecret"), "{detail}");
     }
 
     #[test]
@@ -614,11 +776,27 @@ mod tests {
     }
 
     #[test]
-    fn truncates_messages_to_provider_limits() {
-        let discord = truncate_chars(&"a".repeat(2500), DISCORD_MESSAGE_LIMIT);
-        assert_eq!(discord.chars().count(), DISCORD_MESSAGE_LIMIT);
-        let telegram = truncate_chars(&"ż".repeat(5000), TELEGRAM_MESSAGE_LIMIT);
-        assert_eq!(telegram.chars().count(), TELEGRAM_MESSAGE_LIMIT);
+    fn truncates_messages_to_provider_limits_in_utf16_units() {
+        let discord = truncate_utf16(&"a".repeat(2500), DISCORD_MESSAGE_LIMIT);
+        assert_eq!(discord.encode_utf16().count(), DISCORD_MESSAGE_LIMIT);
+        let telegram = truncate_utf16(&"ż".repeat(5000), TELEGRAM_MESSAGE_LIMIT);
+        assert_eq!(telegram.encode_utf16().count(), TELEGRAM_MESSAGE_LIMIT);
+    }
+
+    #[test]
+    fn truncation_with_an_emoji_does_not_split_surrogate_pairs() {
+        let emoji = "😀";
+        assert_eq!(emoji.encode_utf16().count(), 2);
+
+        let repeated = truncate_utf16(&emoji.repeat(1200), DISCORD_MESSAGE_LIMIT);
+        assert_eq!(repeated.encode_utf16().count(), DISCORD_MESSAGE_LIMIT);
+        assert_eq!(repeated.chars().count(), DISCORD_MESSAGE_LIMIT / 2);
+        assert!(repeated.chars().all(|character| character == '😀'));
+
+        let boundary = format!("{}😀", "a".repeat(DISCORD_MESSAGE_LIMIT - 1));
+        let truncated = truncate_utf16(&boundary, DISCORD_MESSAGE_LIMIT);
+        assert_eq!(truncated.encode_utf16().count(), DISCORD_MESSAGE_LIMIT - 1);
+        assert!(!truncated.contains('😀'));
     }
 
     #[test]

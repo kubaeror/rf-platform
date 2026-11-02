@@ -219,14 +219,17 @@ api-server admin create --username <admin-username> --password-stdin
 `admin create` requires a unique username and exits non-zero if the account
 already exists. Create additional accounts through `/api/v1/admin/users`
 (admin role required). For a database that already held station data before
-migration `0007_state_history.sql`, rebuild the derived history once:
+migrations `0007_state_history.sql` and `0009_watchdogs.sql`, rebuild the
+derived history once:
 
 ```bash
 api-server admin backfill-state
 ```
 
 The backfill only needs `DATABASE_URL`; it prints the number of station,
-channel, and network-site state rows written.
+channel, and network-site state rows written. It requires migration
+`0009_watchdogs.sql` for the `alert_scan_state` row it locks and advances, so
+run the migration job before invoking it.
 
 ### Deployment settings
 

@@ -633,7 +633,9 @@ Both pages require the `admin` role and are linked from the user menu:
 
 A worker is stale when `last_success_at` is older than
 `expected_interval_secs * 2 + 60`; the 6b watchdog health loop uses the same
-rule to notify the admin channel.
+rule to notify the admin channel. A heartbeat without `last_success_at` or a
+positive `expected_interval_secs` is treated as unknown and does not alert
+until the worker reports its first usable success.
 
 ## Watchdogs
 
@@ -656,13 +658,20 @@ outbox; the dispatcher sends them and retries transient failures on the
 **1 min, 5 min, 15 min, 1 h, 6 h** schedule. It makes up to 5 retries; the next
 failed delivery marks the event `FAILED`. Discord 429 responses honor
 `retry_after`; 4xx responses are
-permanent failures. Bodies are truncated to Discord 2000 and Telegram 4096
-characters. A missing `TELEGRAM_BOT_TOKEN` fails Telegram delivery permanently
-with a clear error.
+permanent failures. The outbox stores a sanitized reason such as
+`retryable delivery failure (HTTP 503)` and redacts URLs and token-like text
+from provider error details. Bodies are truncated to Discord 2000 and Telegram
+4096 UTF-16 code units (the provider limit), so an emoji is never split. A
+missing `TELEGRAM_BOT_TOKEN` fails Telegram delivery permanently with a clear
+error. `alert_events.attempts` counts every delivery attempt, including a
+successful one; `WATCHDOG_MAX_ATTEMPTS` is the separate retry budget.
 
 The health loop probes `API_BASE_URL/health` and `/ready` and every
-`worker_heartbeats` row, using the same stale rule as `/admin/workers`. It
-sends an admin alert to `WATCHDOG_ADMIN_DISCORD_WEBHOOK` and, when configured,
+`worker_heartbeats` row, using the same stale rule as `/admin/workers`. A
+worker without `last_success_at` or a positive `expected_interval_secs` is
+treated as unknown and skipped until it reports a usable heartbeat, so startup
+does not page operators. The loop sends an admin alert to
+`WATCHDOG_ADMIN_DISCORD_WEBHOOK` and, when configured,
 `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` on failure and recovery. Without an admin
 channel it logs a warning and continues.
 
@@ -796,15 +805,17 @@ printf '%s\n' '<password>' | \
 
 `scripts/seed-admin.sh` refuses a duplicate username, so it is a one-off
 bootstrap. Create additional accounts through the admin API. After deploying
-migration `0007_state_history.sql` to a database that already holds stations,
-rebuild the derived state-history tables once:
+migrations `0007_state_history.sql` and `0009_watchdogs.sql` to a database that
+already holds stations, rebuild the derived state-history tables once:
 
 ```bash
 api-server admin backfill-state
 ```
 
 The backfill only needs `DATABASE_URL`; it prints the number of station,
-channel, and network-site state rows written.
+channel, and network-site state rows written. It requires both migrations:
+`0009_watchdogs.sql` provides the `alert_scan_state` row it locks and advances
+so a backfill cannot replay rebuilt channel history as new alerts.
 
 ### Admin user management
 

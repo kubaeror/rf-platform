@@ -52,9 +52,31 @@ pub async fn backfill_state_history(pool: &PgPool) -> Result<BackfillCounts, Api
     }
 }
 
+/// Cursor row advanced after the channel history is rebuilt.
+const CHANNEL_STREAM: &str = "station_channel_state_history";
+
 async fn backfill_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<BackfillCounts, ApiError> {
+    // The matcher locks this row before reading `station_channel_state_history`.
+    // Take the same lock before `TRUNCATE` so both transactions acquire locks
+    // in the same order. Without it the matcher can hold the row lock and wait
+    // for the table's ACCESS SHARE lock while the backfill holds ACCESS
+    // EXCLUSIVE and waits for the row lock, which deadlocks.
+    sqlx::query(
+        "INSERT INTO alert_scan_state (stream, last_id) VALUES ($1, 0) \
+         ON CONFLICT (stream) DO NOTHING",
+    )
+    .bind(CHANNEL_STREAM)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error("creating the channel scan state"))?;
+    sqlx::query("SELECT last_id FROM alert_scan_state WHERE stream = $1 FOR UPDATE")
+        .bind(CHANNEL_STREAM)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error("locking the channel scan state"))?;
+
     sqlx::query(
         "TRUNCATE station_state_history, station_channel_state_history, \
          network_site_state_history",
@@ -179,14 +201,15 @@ async fn backfill_in_transaction(
     // `TRUNCATE` does not reset the identity sequence, so the rebuilt channel
     // rows continue above the matcher's old cursor. Move the cursor past every
     // rebuilt row in the same transaction; otherwise the next matcher pass
-    // would replay the whole channel history as new alerts.
+    // would replay the whole channel history as new alerts. The row was
+    // created and locked before the truncate, so a plain update is enough.
     sqlx::query(
-        "INSERT INTO alert_scan_state (stream, last_id, updated_at) \
-         VALUES ('station_channel_state_history', \
-                 (SELECT COALESCE(MAX(id), 0) FROM station_channel_state_history), now()) \
-         ON CONFLICT (stream) DO UPDATE \
-         SET last_id = EXCLUDED.last_id, updated_at = now()",
+        "UPDATE alert_scan_state \
+         SET last_id = (SELECT COALESCE(MAX(id), 0) FROM station_channel_state_history), \
+             updated_at = now() \
+         WHERE stream = $1",
     )
+    .bind(CHANNEL_STREAM)
     .execute(&mut **tx)
     .await
     .map_err(db_error("resetting the channel scan state"))?;

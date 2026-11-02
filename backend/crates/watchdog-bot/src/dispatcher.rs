@@ -88,31 +88,38 @@ struct QueuedAlertRow {
     watchdog_active: Option<bool>,
 }
 
+/// Build the HTTP client shared by every dispatcher pass.
+pub fn delivery_client() -> anyhow::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(DELIVERY_TIMEOUT)
+        .redirect(Policy::none())
+        .user_agent("rf-platform-watchdog/0.1")
+        .build()
+        .context("building delivery HTTP client")
+}
+
 /// Run one dispatcher pass and return the number of claimed events.
 pub async fn run_dispatcher(pool: &PgPool, config: &Config) -> anyhow::Result<usize> {
+    let client = delivery_client()?;
     // The standalone pass has no supervisor; keep a sender alive so the
     // cancellation check in `run_dispatcher_with_shutdown` stays pending.
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    run_dispatcher_with_shutdown(pool, config, &shutdown_rx).await
+    run_dispatcher_with_shutdown(pool, config, &client, &shutdown_rx).await
 }
 
 /// Run one dispatcher pass that stops claiming new rows when `shutdown`
 /// becomes `true`.
 ///
-/// Each row is handled in its own transaction. A failed update rolls back only
-/// that row, and the row lock is released before the next provider request.
+/// `client` is reused across passes so the connection pool and TLS setup are
+/// not rebuilt every dispatch interval. Each row is handled in its own
+/// transaction. A failed update rolls back only that row, and the row lock is
+/// released before the next provider request.
 pub async fn run_dispatcher_with_shutdown(
     pool: &PgPool,
     config: &Config,
+    client: &reqwest::Client,
     shutdown: &watch::Receiver<bool>,
 ) -> anyhow::Result<usize> {
-    let client = reqwest::Client::builder()
-        .timeout(DELIVERY_TIMEOUT)
-        .redirect(Policy::none())
-        .user_agent("rf-platform-watchdog/0.1")
-        .build()
-        .context("building delivery HTTP client")?;
-
     let max_rows = usize::try_from(BATCH_SIZE).unwrap_or(usize::MAX);
     let mut processed = 0;
 
@@ -136,7 +143,7 @@ pub async fn run_dispatcher_with_shutdown(
             break;
         };
 
-        process_row(&mut tx, &client, config, row).await?;
+        process_row(&mut tx, client, config, row).await?;
         tx.commit()
             .await
             .context("committing dispatcher transaction")?;
@@ -169,6 +176,8 @@ async fn process_row(
 
     match deliver(client, &target, &event, config).await {
         DeliveryOutcome::Sent => {
+            // `attempts` is the total number of delivery attempts, including
+            // the successful one. The retry budget is separate.
             sqlx::query(
                 "UPDATE alert_events \
                  SET status = 'SENT', sent_at = clock_timestamp(), \
@@ -181,10 +190,11 @@ async fn process_row(
             .context("marking alert event sent")?;
             tracing::debug!(event_id = %event.id, "alert event delivered");
         }
-        DeliveryOutcome::Retry { after } => {
+        DeliveryOutcome::Retry { after, reason } => {
             let attempts = event.attempts.saturating_add(1);
             match retry_decision(attempts, max_attempts(config), after) {
                 RetryDecision::Fail => {
+                    let error = retry_error(&reason, true);
                     sqlx::query(
                         "UPDATE alert_events \
                          SET status = 'FAILED', attempts = $2, error = $3 \
@@ -192,13 +202,14 @@ async fn process_row(
                     )
                     .bind(event.id)
                     .bind(attempts)
-                    .bind("retryable delivery failure; attempts exhausted")
+                    .bind(&error)
                     .execute(&mut **tx)
                     .await
                     .context("marking alert event failed")?;
                     tracing::warn!(
                         event_id = %event.id,
                         attempts,
+                        reason,
                         "alert event exhausted delivery attempts"
                     );
                 }
@@ -206,6 +217,7 @@ async fn process_row(
                     let next_attempt_at = Utc::now()
                         + chrono::Duration::from_std(delay)
                             .unwrap_or_else(|_| chrono::Duration::hours(6));
+                    let error = retry_error(&reason, false);
                     sqlx::query(
                         "UPDATE alert_events \
                          SET attempts = $2, next_attempt_at = $3, error = $4 \
@@ -214,7 +226,7 @@ async fn process_row(
                     .bind(event.id)
                     .bind(attempts)
                     .bind(next_attempt_at)
-                    .bind("retryable delivery failure")
+                    .bind(&error)
                     .execute(&mut **tx)
                     .await
                     .context("scheduling alert event retry")?;
@@ -222,6 +234,7 @@ async fn process_row(
                         event_id = %event.id,
                         attempts,
                         delay_secs = delay.as_secs_f64(),
+                        reason,
                         "alert event scheduled for retry"
                     );
                 }
@@ -264,6 +277,15 @@ async fn skip_event(
         .context("marking alert event skipped")?;
     tracing::warn!(event_id = %event_id, reason, "alert event skipped");
     Ok(())
+}
+
+/// Sanitized operator-facing retry reason for the outbox.
+fn retry_error(reason: &str, exhausted: bool) -> String {
+    if exhausted {
+        format!("retryable delivery failure ({reason}); attempts exhausted")
+    } else {
+        format!("retryable delivery failure ({reason})")
+    }
 }
 
 fn max_attempts(config: &Config) -> i32 {
@@ -393,19 +415,29 @@ mod tests {
         .expect("user is created")
     }
 
-    async fn create_watchdog(pool: &PgPool, user_id: Uuid, target_endpoint: &str) -> Uuid {
+    async fn create_watchdog_with_channel(
+        pool: &PgPool,
+        user_id: Uuid,
+        channel_type: &str,
+        target_endpoint: &str,
+    ) -> Uuid {
         sqlx::query_scalar(
             "INSERT INTO watchdogs \
              (user_id, name, channel_type, target_endpoint, freq_min_hz, event_types) \
-             VALUES ($1, 'Dispatch test', 'DISCORD_WEBHOOK', $2, 145000000, \
+             VALUES ($1, 'Dispatch test', $2, $3, 145000000, \
                      ARRAY['STATION_NEW']) \
              RETURNING id",
         )
         .bind(user_id)
+        .bind(channel_type)
         .bind(target_endpoint)
         .fetch_one(pool)
         .await
         .expect("watchdog is created")
+    }
+
+    async fn create_watchdog(pool: &PgPool, user_id: Uuid, target_endpoint: &str) -> Uuid {
+        create_watchdog_with_channel(pool, user_id, "DISCORD_WEBHOOK", target_endpoint).await
     }
 
     async fn insert_event(
@@ -597,9 +629,11 @@ mod tests {
             next_attempt_at <= Utc::now() + chrono::Duration::seconds(70),
             "the first retry must not be delayed beyond the schedule, got {next_attempt_at}"
         );
+        let error = error.unwrap_or_default();
+        assert!(error.contains("retryable"), "{error}");
         assert!(
-            error.unwrap_or_default().contains("retryable"),
-            "the retry reason is stored for operators"
+            error.contains("HTTP 500"),
+            "the sanitized provider status is stored: {error}"
         );
 
         sqlx::query("UPDATE alert_events SET next_attempt_at = now() WHERE id = $1")
@@ -616,9 +650,11 @@ mod tests {
         let (status, attempts, _, _, error) = event_state(&pool, second).await;
         assert_eq!(status, "FAILED");
         assert_eq!(attempts, 2);
+        let error = error.unwrap_or_default();
+        assert!(error.contains("exhausted"), "{error}");
         assert!(
-            error.unwrap_or_default().contains("exhausted"),
-            "the exhausted reason is stored for operators"
+            error.contains("HTTP 500"),
+            "the sanitized provider status is stored: {error}"
         );
 
         sqlx::query("UPDATE watchdogs SET is_active = false WHERE id = $1")
@@ -773,7 +809,8 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         shutdown_tx.send(true).expect("shutdown is signalled");
 
-        let processed = run_dispatcher_with_shutdown(&pool, &test_config(), &shutdown_rx)
+        let client = delivery_client().expect("delivery client");
+        let processed = run_dispatcher_with_shutdown(&pool, &test_config(), &client, &shutdown_rx)
             .await
             .expect("cancelled dispatcher pass");
         assert_eq!(processed, 0, "a cancelled pass claims no rows");
@@ -786,5 +823,66 @@ mod tests {
         let (status, attempts, _, _, _) = event_state(&pool, event).await;
         assert_eq!(status, "PENDING");
         assert_eq!(attempts, 0);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_marks_missing_telegram_token_failed(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-telegram-token").await;
+        let watchdog = create_watchdog_with_channel(&pool, user, "TELEGRAM", "-100123").await;
+        let event = insert_event(&pool, watchdog, user, &"7".repeat(64)).await;
+
+        let processed = run_dispatcher(&pool, &test_config())
+            .await
+            .expect("missing-token dispatcher pass");
+        assert_eq!(processed, 1);
+
+        let (status, attempts, sent_at, _, error) = event_state(&pool, event).await;
+        assert_eq!(status, "FAILED", "a missing bot token is permanent");
+        assert_eq!(attempts, 1, "the failed attempt is counted");
+        assert!(sent_at.is_none());
+        assert!(
+            error.unwrap_or_default().contains("TELEGRAM_BOT_TOKEN"),
+            "the permanent failure names the missing setting"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn dispatcher_retries_transport_failure(pool: PgPool) {
+        let user = create_user(&pool, "dispatcher-transport").await;
+
+        // Bind an ephemeral port and release it so the delivery request gets a
+        // deterministic connection failure.
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind closed-port probe");
+        let address = listener.local_addr().expect("probe address");
+        drop(listener);
+
+        let watchdog = create_watchdog(&pool, user, &format!("http://{address}/webhook")).await;
+        let event = insert_event(&pool, watchdog, user, &"8".repeat(64)).await;
+        let before = Utc::now();
+
+        let processed = run_dispatcher(&pool, &test_config())
+            .await
+            .expect("transport-failure dispatcher pass");
+        assert_eq!(processed, 1);
+
+        let (status, attempts, sent_at, next_attempt_at, error) = event_state(&pool, event).await;
+        assert_eq!(status, "PENDING", "a transport failure is retryable");
+        assert_eq!(attempts, 1);
+        assert!(sent_at.is_none());
+        assert!(
+            next_attempt_at >= before + chrono::Duration::seconds(50),
+            "the first retry uses the normal schedule, got {next_attempt_at}"
+        );
+        let error = error.unwrap_or_default();
+        assert!(error.contains("retryable delivery failure"), "{error}");
+        assert!(
+            error.contains("connection failed") || error.contains("request failed"),
+            "the sanitized transport reason is stored: {error}"
+        );
+        assert!(!error.contains("127.0.0.1"), "{error}");
     }
 }

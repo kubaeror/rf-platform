@@ -13,15 +13,17 @@ use tracing_subscriber::EnvFilter;
 use watchdog_bot::cli::{Cli, Command, RunArgs};
 use watchdog_bot::config::Config;
 use watchdog_bot::{
-    HealthState, run_dispatcher, run_dispatcher_with_shutdown, run_health, run_maintenance,
-    run_matcher,
+    HealthState, delivery_client, run_dispatcher, run_dispatcher_with_shutdown, run_health,
+    run_maintenance, run_matcher,
 };
 
 const POOL_MAX_CONNECTIONS: u32 = 5;
 /// Maximum time to wait for the loops to observe shutdown before aborting them.
-/// A dispatcher request or an admin health alert can take up to ten seconds;
-/// the extra margin lets the current row commit before the fallback abort.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
+/// A dispatcher request can take ten seconds, and a health transition is sent
+/// to Discord and Telegram sequentially, so it can take twenty. Thirty seconds
+/// leaves margin for the current row or alert to finish before the fallback
+/// abort.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 /// Alert retention runs once a day; the first tick is immediate.
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const WATCHDOG_USER_AGENT: &str = "rf-platform-watchdog/0.1";
@@ -56,6 +58,7 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         .user_agent(WATCHDOG_USER_AGENT)
         .build()
         .context("building health HTTP client")?;
+    let dispatcher_client = delivery_client()?;
 
     if args.once {
         let inserted = run_matcher(&pool, &config).await?;
@@ -89,6 +92,7 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
     tasks.spawn(dispatcher_loop(
         pool.clone(),
         config.clone(),
+        dispatcher_client,
         shutdown_rx.clone(),
     ));
     tasks.spawn(health_loop(
@@ -100,16 +104,19 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
     ));
     tasks.spawn(maintenance_loop(pool, shutdown_rx));
 
+    let mut loop_failure = None;
     tokio::select! {
         _ = shutdown_signal() => {
             tracing::info!("shutting down watchdog bot");
         }
         result = tasks.join_next() => {
-            match result {
-                Some(Ok(())) => tracing::error!("a watchdog loop stopped unexpectedly"),
-                Some(Err(error)) => tracing::error!(%error, "a watchdog loop panicked"),
-                None => {}
-            }
+            let error = match result {
+                Some(Ok(())) => anyhow::anyhow!("a watchdog loop stopped unexpectedly"),
+                Some(Err(error)) => anyhow::anyhow!("a watchdog loop failed: {error}"),
+                None => anyhow::anyhow!("all watchdog loops stopped unexpectedly"),
+            };
+            tracing::error!(%error, "watchdog loop failure");
+            loop_failure = Some(error);
         }
     }
 
@@ -127,7 +134,12 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
             result = tasks.join_next() => {
                 match result {
                     Some(Ok(())) => {}
-                    Some(Err(error)) => tracing::warn!(%error, "watchdog loop join error"),
+                    Some(Err(error)) => {
+                        tracing::warn!(%error, "watchdog loop join error");
+                        loop_failure.get_or_insert_with(|| {
+                            anyhow::anyhow!("a watchdog loop failed: {error}")
+                        });
+                    }
                     None => break,
                 }
             }
@@ -135,6 +147,9 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
     }
     while tasks.join_next().await.is_some() {}
 
+    if let Some(error) = loop_failure {
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -159,7 +174,12 @@ async fn matcher_loop(pool: PgPool, config: Config, mut shutdown: watch::Receive
     }
 }
 
-async fn dispatcher_loop(pool: PgPool, config: Config, mut shutdown: watch::Receiver<bool>) {
+async fn dispatcher_loop(
+    pool: PgPool,
+    config: Config,
+    client: Client,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let mut tick = tokio::time::interval(config.dispatch_interval);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let pass_shutdown = shutdown.clone();
@@ -168,7 +188,7 @@ async fn dispatcher_loop(pool: PgPool, config: Config, mut shutdown: watch::Rece
         tokio::select! {
             _ = shutdown.changed() => return,
             _ = tick.tick() => {
-                match run_dispatcher_with_shutdown(&pool, &config, &pass_shutdown).await {
+                match run_dispatcher_with_shutdown(&pool, &config, &client, &pass_shutdown).await {
                     Ok(processed) => {
                         tracing::info!(processed, "dispatcher pass complete");
                     }
