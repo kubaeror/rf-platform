@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, bail};
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use crate::RunStats;
@@ -28,6 +28,11 @@ pub const SOURCE_TYPE: &str = "BRANDMEISTER";
 /// Devices not seen for this long are `OFFLINE`.
 const ONLINE_WINDOW_SECS: i64 = 24 * 60 * 60;
 
+/// Upper bound for a repeater frequency. The sources only publish VHF/UHF and
+/// microwave links; 10 GHz is deliberately generous and keeps absurd values
+/// (for example microhertz-as-hertz mistakes) out of the live tables.
+const MAX_FREQUENCY_HZ: i64 = 10_000_000_000;
+
 /// Poland bounding box with a small margin: `min_lon, min_lat, max_lon, max_lat`.
 const POLAND_BBOX: (f64, f64, f64, f64) = (14.0, 48.9, 24.3, 55.0);
 
@@ -42,20 +47,22 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
 }
 
 async fn fetch_devices(ctx: &WorkerContext) -> anyhow::Result<String> {
-    let response = ctx
-        .http
-        .get(DEVICE_URL)
+    fetch_body(&ctx.http, DEVICE_URL)
+        .await
+        .with_context(|| format!("fetching {DEVICE_URL}"))
+}
+
+/// Fetch a source body with status checking. Split out so the HTTP failure path
+/// is testable without reaching the real API.
+async fn fetch_body(client: &reqwest::Client, url: &str) -> anyhow::Result<String> {
+    let response = client
+        .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
-        .await
-        .with_context(|| format!("fetching {DEVICE_URL}"))?
-        .error_for_status()
-        .with_context(|| format!("fetching {DEVICE_URL}"))?;
+        .await?
+        .error_for_status()?;
 
-    response
-        .text()
-        .await
-        .with_context(|| format!("reading {DEVICE_URL}"))
+    Ok(response.text().await?)
 }
 
 /// Parse a BrandMeister device array into Polish repeater drafts.
@@ -203,7 +210,7 @@ fn mhz_to_hz(mhz: f64) -> Option<i64> {
         return None;
     }
     let hz = (mhz * 1_000_000.0).round();
-    if !hz.is_finite() || hz <= 0.0 || hz > i64::MAX as f64 {
+    if !hz.is_finite() || hz <= 0.0 || hz > MAX_FREQUENCY_HZ as f64 {
         return None;
     }
     Some(hz as i64)
@@ -250,7 +257,7 @@ fn status_for(last_seen_at: Option<DateTime<Utc>>) -> &'static str {
     match last_seen_at {
         None => "UNKNOWN",
         Some(seen)
-            if Utc::now().signed_duration_since(seen).num_seconds() <= ONLINE_WINDOW_SECS =>
+            if Utc::now().signed_duration_since(seen) <= TimeDelta::seconds(ONLINE_WINDOW_SECS) =>
         {
             "ONLINE"
         }
@@ -260,6 +267,10 @@ fn status_for(last_seen_at: Option<DateTime<Utc>>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
     use chrono::{Duration, Utc};
     use serde_json::{Value, json};
 
@@ -545,5 +556,84 @@ mod tests {
         let mut changed = recent[0].clone();
         changed.freq_tx_hz = Some(439_400_000);
         assert_ne!(recent[0].row_hash, repeater_row_hash(&changed));
+    }
+
+    #[test]
+    fn row_hash_is_deterministic_and_keeps_location_precision() {
+        let first =
+            parse_devices(&fixture_with_last_seen(Some(recent_last_seen()))).expect("first parse");
+        let second =
+            parse_devices(&fixture_with_last_seen(Some(recent_last_seen()))).expect("second parse");
+        assert_eq!(first[0].row_hash, second[0].row_hash);
+
+        let mut moved = first[0].clone();
+        let location = moved.location.expect("location");
+        moved.location = Some(GeoPoint {
+            lat: location.lat + 1e-9,
+            lon: location.lon,
+        });
+        assert_ne!(first[0].row_hash, repeater_row_hash(&moved));
+    }
+
+    #[test]
+    fn status_uses_a_precise_24_hour_boundary() {
+        let now = Utc::now();
+
+        assert_eq!(
+            status_for(Some(now - TimeDelta::seconds(ONLINE_WINDOW_SECS - 1))),
+            "ONLINE"
+        );
+        assert_eq!(
+            status_for(Some(
+                now - TimeDelta::seconds(ONLINE_WINDOW_SECS) - TimeDelta::milliseconds(500)
+            )),
+            "OFFLINE",
+            "a sub-second overshoot must not be truncated into ONLINE"
+        );
+    }
+
+    #[test]
+    fn frequency_has_an_upper_bound() {
+        assert_eq!(mhz_to_hz(10_000.0), Some(MAX_FREQUENCY_HZ));
+        assert_eq!(mhz_to_hz(10_000.1), None);
+        assert_eq!(mhz_to_hz(f64::MAX), None);
+    }
+
+    fn spawn_http_server(status: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let address = listener.local_addr().expect("mock server address");
+
+        thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn fetch_body_reports_http_errors() {
+        let client = reqwest::Client::new();
+
+        let ok = spawn_http_server("200 OK", "[]");
+        assert_eq!(fetch_body(&client, &ok).await.expect("200 body"), "[]");
+
+        let error = spawn_http_server("503 Service Unavailable", "down");
+        let error = fetch_body(&client, &error)
+            .await
+            .expect_err("503 must be an error");
+        assert!(
+            format!("{error:#}").contains("503"),
+            "unexpected error: {error:#}"
+        );
     }
 }

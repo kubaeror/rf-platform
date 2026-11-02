@@ -13,7 +13,7 @@
 //! and the HTTP client resolves it again when connecting. The admin-curated
 //! receiver list is the primary control.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -25,10 +25,12 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Parse and structurally validate a receiver URL.
 ///
-/// Only `http` and `https` are accepted. When `allow_private` is false, literal
-/// loopback/private/link-local/multicast/unspecified addresses and `localhost`
-/// hostnames are rejected. Other hostnames are **not** resolved here; this is
-/// only the deterministic, I/O-free part of the guard.
+/// Only `http` and `https` are accepted, and URLs with a username or password
+/// are rejected. When `allow_private` is false, literal
+/// loopback/private/CGNAT/link-local/multicast/reserved/unspecified addresses
+/// (including IPv4-compatible, IPv4-mapped, NAT64, 6to4, and Teredo transition
+/// forms) and `localhost` hostnames are rejected. Other hostnames are **not**
+/// resolved here; this is only the deterministic, I/O-free part of the guard.
 ///
 /// This is crate-private because it is not a complete SSRF check on its own.
 /// Use [`validate_receiver_url`] for the full check.
@@ -38,6 +40,13 @@ pub(crate) fn validate_receiver_url_syntax(raw: &str, allow_private: bool) -> an
     match url.scheme() {
         "http" | "https" => {}
         scheme => bail!("receiver URL scheme {scheme:?} is not allowed; use http or https"),
+    }
+
+    // Credentials in the URL would be forwarded to the receiver and can hide a
+    // different authority from an operator reading the stored value. Receiver
+    // URLs never need them.
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("receiver URL must not include a username or password");
     }
 
     let host = url
@@ -80,7 +89,8 @@ pub async fn validate_receiver_url(raw: &str, allow_private: bool) -> anyhow::Re
 /// Resolve the URL host and reject the URL if any answer is a blocked address.
 ///
 /// A hostname is rejected when it is `localhost`, when resolution fails, or when
-/// any resolved address is loopback/private/link-local/multicast/unspecified.
+/// any resolved address is loopback/private/CGNAT/link-local/multicast/
+/// reserved/unspecified.
 /// Literal IP hosts are checked without DNS. When `allow_private` is true the
 /// check is a no-op, which is intended for local development only.
 async fn resolve_receiver_host(url: &Url, allow_private: bool) -> anyhow::Result<()> {
@@ -131,37 +141,76 @@ fn ensure_resolved_addresses_allowed(
 /// Whether an address is in one of the categories the SSRF guard blocks.
 pub fn is_disallowed_ip(address: IpAddr) -> bool {
     match address {
-        IpAddr::V4(address) => {
-            address.is_loopback()
-                || address.is_private()
-                || address.is_link_local()
-                || address.is_multicast()
-                || address.is_unspecified()
-        }
-        IpAddr::V6(address) => {
-            // `::ffff:127.0.0.1` must be treated as 127.0.0.1, not as an
-            // unrelated global IPv6 address.
-            if let Some(mapped) = address.to_ipv4_mapped() {
-                return is_disallowed_ip(IpAddr::V4(mapped));
-            }
-
-            let segments = address.segments();
-            address.is_loopback()
-                || address.is_unspecified()
-                || address.is_multicast()
-                // Unique local addresses: fc00::/7.
-                || (segments[0] & 0xfe00) == 0xfc00
-                // Link-local unicast: fe80::/10.
-                || (segments[0] & 0xffc0) == 0xfe80
-        }
+        IpAddr::V4(address) => is_disallowed_ipv4(address),
+        IpAddr::V6(address) => is_disallowed_ipv6(address),
     }
+}
+
+fn is_disallowed_ipv4(address: Ipv4Addr) -> bool {
+    let octets = address.octets();
+
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_broadcast()
+        || address.is_multicast()
+        || address.is_unspecified()
+        // 0.0.0.0/8: "this network" and IPv4-compatible spellings.
+        || octets[0] == 0
+        // 100.64.0.0/10: carrier-grade NAT. A receiver there is reachable only
+        // from the operator's provider network and can be an internal target.
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        // 192.0.0.0/24: IETF protocol assignments.
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        // 198.18.0.0/15: benchmarking.
+        || (octets[0] == 198 && matches!(octets[1], 18 | 19))
+        // 240.0.0.0/4: reserved, including 255.255.255.255.
+        || octets[0] >= 240
+}
+
+fn is_disallowed_ipv6(address: Ipv6Addr) -> bool {
+    if address.is_loopback()
+        || address.is_unspecified()
+        || address.is_multicast()
+        || address.is_unique_local()
+        || address.is_unicast_link_local()
+    {
+        return true;
+    }
+
+    // `::ffff:127.0.0.1` and the deprecated IPv4-compatible `::127.0.0.1`
+    // must be treated as their embedded IPv4 address.
+    if let Some(mapped) = address.to_ipv4() {
+        return is_disallowed_ipv4(mapped);
+    }
+
+    let segments = address.segments();
+
+    // NAT64 64:ff9b::/96 embeds an IPv4 address in the low 32 bits.
+    if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+        return is_disallowed_ipv4(embedded_ipv4(segments[6], segments[7]));
+    }
+
+    // 6to4 2002::/16 embeds the IPv4 endpoint in segments 1 and 2.
+    if segments[0] == 0x2002 {
+        return is_disallowed_ipv4(embedded_ipv4(segments[1], segments[2]));
+    }
+
+    // Teredo 2001:0000::/32 tunnels arbitrary IPv4 hosts. The client IPv4 is
+    // the bitwise complement of the low 32 bits; blocking the whole prefix is
+    // simpler and cannot block a legitimate public receiver.
+    segments[0] == 0x2001 && segments[1] == 0x0000
+}
+
+fn embedded_ipv4(high: u16, low: u16) -> Ipv4Addr {
+    Ipv4Addr::new((high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8)
 }
 
 fn ensure_allowed(address: IpAddr) -> anyhow::Result<()> {
     if is_disallowed_ip(address) {
         bail!(
             "address {address} is not allowed \
-             (loopback/private/link-local/multicast/unspecified)"
+             (loopback/private/CGNAT/link-local/multicast/reserved/unspecified)"
         );
     }
     Ok(())
@@ -215,6 +264,47 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn websdr_guard_rejects_a_redirect_to_a_blocked_target() {
+        let current = Url::parse("https://receiver.example/start").expect("current URL");
+
+        for location in [
+            "http://127.0.0.1/",
+            "http://100.64.0.1/",
+            "http://[::127.0.0.1]/",
+            "http://[64:ff9b::a00:1]/",
+            "http://[2002:0a00:0001::]/",
+            "http://[2001:0000::1]/",
+        ] {
+            let target = current.join(location).expect("redirect target URL");
+            assert!(
+                validate_redirect_target(target.as_str(), false)
+                    .await
+                    .is_err(),
+                "redirect to {location} must be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn websdr_guard_rejects_url_credentials() {
+        for raw in [
+            "http://user:pass@example.com/sdr",
+            "http://user@example.com/sdr",
+            "https://:pass@example.com/sdr",
+        ] {
+            assert!(
+                validate_receiver_url(raw, false).await.is_err(),
+                "{raw} must be rejected"
+            );
+            // Credentials are never acceptable, even in local development.
+            assert!(
+                validate_receiver_url(raw, true).await.is_err(),
+                "{raw} must be rejected even with WEBSDR_ALLOW_PRIVATE"
+            );
+        }
+    }
+
     #[test]
     fn syntax_guard_rejects_every_blocked_address_category() {
         for raw in [
@@ -222,8 +312,14 @@ mod tests {
             "http://192.168.1.1/",
             "http://172.16.0.1/",
             "http://172.31.255.255/",
+            "http://100.64.0.1/",
+            "http://100.127.255.254/",
             "http://169.254.1.1/",
+            "http://192.0.0.1/",
+            "http://198.18.0.1/",
             "http://224.0.0.1/",
+            "http://240.0.0.1/",
+            "http://255.255.255.255/",
             "http://0.0.0.0/",
             "http://[::1]/",
             "http://[fc00::1]/",
@@ -233,6 +329,13 @@ mod tests {
             "http://[::]/",
             "http://[::ffff:127.0.0.1]/",
             "http://[::ffff:10.0.0.1]/",
+            "http://[::127.0.0.1]/",
+            "http://[::10.0.0.1]/",
+            "http://[64:ff9b::a00:1]/",
+            "http://[64:ff9b::7f00:1]/",
+            "http://[2002:0a00:0001::]/",
+            "http://[2002:7f00:0001::]/",
+            "http://[2001:0000::1]/",
             "http://2130706433/",
             "http://0x7f000001/",
             "http://0177.0.0.1/",
@@ -271,7 +374,11 @@ mod tests {
             "https://example.com/sdr",
             "http://example.com:8073/",
             "https://8.8.8.8/",
+            "http://100.63.255.255/",
+            "http://100.128.0.0/",
             "http://[2001:4860:4860::8888]/",
+            "http://[64:ff9b::808:808]/",
+            "http://[2002:0808:0808::]/",
             "HTTPS://Example.COM/sdr",
         ] {
             assert!(

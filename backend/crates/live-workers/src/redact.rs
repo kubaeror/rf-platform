@@ -25,13 +25,20 @@ pub(crate) fn redacted_url(raw: &str) -> String {
     redact_one_url(raw).unwrap_or_else(|| "<unparseable SondeHub URL>".to_string())
 }
 
-/// Remove credentials, query strings, and fragments from every URL in `text`.
+/// Remove credentials, query strings, fragments, and token-like path segments
+/// from every URL in `text`.
 fn redact_urls(text: &str) -> String {
     const SCHEMES: [&str; 4] = ["wss://", "ws://", "https://", "http://"];
 
     let mut output = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(index) = SCHEMES.iter().filter_map(|scheme| rest.find(scheme)).min() {
+    loop {
+        // URL schemes are case-insensitive, so `WSS://…` must be found too.
+        // ASCII lowercasing preserves byte offsets.
+        let lower = rest.to_ascii_lowercase();
+        let Some(index) = SCHEMES.iter().filter_map(|scheme| lower.find(scheme)).min() else {
+            break;
+        };
         let (before, candidate) = rest.split_at(index);
         output.push_str(before);
 
@@ -56,7 +63,48 @@ fn redact_one_url(url: &str) -> Option<String> {
     let _ = parsed.set_password(None);
     parsed.set_query(None);
     parsed.set_fragment(None);
+    let path = redact_path(parsed.path());
+    parsed.set_path(&path);
     Some(parsed.to_string())
+}
+
+fn redact_path(path: &str) -> String {
+    let mut output = String::with_capacity(path.len());
+    for (index, segment) in path.split('/').enumerate() {
+        if index > 0 {
+            output.push('/');
+        }
+        if is_token_segment(segment) {
+            output.push_str("REDACTED");
+        } else {
+            output.push_str(segment);
+        }
+    }
+    output
+}
+
+/// Whether a path segment looks like a credential rather than a route name.
+fn is_token_segment(segment: &str) -> bool {
+    const KEYWORDS: [&str; 8] = [
+        "token",
+        "secret",
+        "password",
+        "api_key",
+        "apikey",
+        "signature",
+        "credential",
+        "auth",
+    ];
+
+    let lower = segment.to_ascii_lowercase();
+    if KEYWORDS.iter().any(|keyword| lower.contains(keyword)) {
+        return true;
+    }
+
+    let long = segment.len() >= 24;
+    let mixed = segment.chars().any(|c| c.is_ascii_alphabetic())
+        && segment.chars().any(|c| c.is_ascii_digit());
+    long && (mixed || segment.chars().filter(|c| matches!(c, '-' | '_')).count() >= 2)
 }
 
 #[cfg(test)]
@@ -100,6 +148,35 @@ mod tests {
         assert_eq!(
             redacted_url("not a url?token=super-secret"),
             "<unparseable SondeHub URL>"
+        );
+    }
+
+    #[test]
+    fn redaction_is_case_insensitive_and_covers_path_tokens() {
+        let text = redact_urls(
+            "failed WSS://ws-reader.v2.sondehub.org/mqtt/0123456789abcdef0123456789abcdef?token=one \
+             then HTTPS://example.test/token/two-secret",
+        );
+        assert!(!text.contains("one"), "{text}");
+        assert!(!text.contains("two"), "{text}");
+        assert!(!text.contains("0123456789abcdef"), "{text}");
+        assert!(
+            text.contains("wss://ws-reader.v2.sondehub.org/mqtt/REDACTED"),
+            "{text}"
+        );
+        assert!(
+            text.contains("https://example.test/REDACTED/REDACTED"),
+            "{text}"
+        );
+
+        let error = anyhow::anyhow!(
+            "connecting to WSS://ws-reader.v2.sondehub.org/mqtt/abcdef0123456789abcdef0123456789 failed"
+        );
+        let message = short_error(&error);
+        assert!(!message.contains("abcdef0123456789"), "{message}");
+        assert!(
+            message.contains("wss://ws-reader.v2.sondehub.org/mqtt/REDACTED"),
+            "{message}"
         );
     }
 

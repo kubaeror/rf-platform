@@ -9,7 +9,7 @@
 //! response contains one of the known receiver markers. Every failure is
 //! `OFFLINE` with a short error string; response bodies are never stored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ use url::Url;
 use crate::RunStats;
 use crate::context::WorkerContext;
 use crate::db::{self, GeoPoint, WebSdrReceiverDraft};
+use crate::receiver_check::ReceiverCheck;
 use crate::url_guard::{
     validate_receiver_url, validate_receiver_url_syntax, validate_redirect_target,
 };
@@ -33,48 +34,7 @@ pub const MAX_BODY_BYTES: usize = 512 * 1024;
 /// Maximum number of receiver checks in flight at once.
 pub const MAX_CONCURRENT_CHECKS: usize = 4;
 
-const MAX_ERROR_CHARS: usize = 200;
 const MARKERS: [&str; 4] = ["WebSDR", "KiwiSDR", "OpenWebRX", "PhantomSDR"];
-
-/// Outcome of one receiver health check.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReceiverCheck {
-    /// `ONLINE` or `OFFLINE`.
-    pub status: &'static str,
-    pub http_status: Option<i32>,
-    pub latency_ms: Option<i32>,
-    /// Best-effort user count parsed from the page, if any.
-    pub users: Option<i32>,
-    /// Short diagnostic; never the response body.
-    pub error: Option<String>,
-}
-
-impl ReceiverCheck {
-    fn online(http_status: i32, latency_ms: i32, users: Option<i32>) -> Self {
-        Self {
-            status: "ONLINE",
-            http_status: Some(http_status),
-            latency_ms: Some(latency_ms),
-            users,
-            error: None,
-        }
-    }
-
-    fn offline(
-        http_status: Option<i32>,
-        latency_ms: Option<i32>,
-        users: Option<i32>,
-        error: impl Into<String>,
-    ) -> Self {
-        Self {
-            status: "OFFLINE",
-            http_status,
-            latency_ms,
-            users,
-            error: Some(short_error(error)),
-        }
-    }
-}
 
 /// An HTTP client that is guaranteed to have automatic redirects disabled.
 ///
@@ -155,6 +115,18 @@ async fn check_receiver_inner(
             }
         };
         let status = response.status();
+
+        // 304 is a redirection-class status but carries no Location and is not
+        // a usable health-check response. Treat it as offline, not as a broken
+        // redirect.
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return ReceiverCheck::offline(
+                Some(304),
+                Some(elapsed_ms(started)),
+                None,
+                "HTTP 304 Not Modified",
+            );
+        }
 
         if status.is_redirection() {
             let redirect_status = Some(i32::from(status.as_u16()));
@@ -387,17 +359,6 @@ fn display_duration(duration: Duration) -> String {
     } else {
         format!("{}ms", duration.as_millis())
     }
-}
-
-fn short_error(message: impl Into<String>) -> String {
-    let message = message.into().replace(['\r', '\n'], " ");
-    if message.chars().count() <= MAX_ERROR_CHARS {
-        return message;
-    }
-
-    let mut truncated: String = message.chars().take(MAX_ERROR_CHARS).collect();
-    truncated.push('…');
-    truncated
 }
 
 /// Check every active receiver and record the results.
@@ -633,8 +594,10 @@ pub async fn seed_websdr(pool: &sqlx::PgPool, csv_path: &Path) -> anyhow::Result
 
 /// Seed receivers, optionally allowing private/loopback URLs for development.
 ///
-/// The seed is idempotent by normalized URL. Existing rows keep their status,
-/// user count, and `is_active` flag; only the curated fields are refreshed.
+/// The seed is idempotent by normalized URL. Repeated CSV rows with the same
+/// URL are collapsed to the first occurrence, so `seen` and `changed` do not
+/// depend on accidental duplicates. Existing rows keep their status, user count,
+/// and `is_active` flag; only the curated fields are refreshed.
 pub async fn seed_websdr_with_options(
     pool: &sqlx::PgPool,
     csv_path: &Path,
@@ -647,10 +610,15 @@ pub async fn seed_websdr_with_options(
     // Validate every URL before writing anything so a bad row cannot leave a
     // half-seeded list behind.
     let mut validated = Vec::with_capacity(rows.len());
+    let mut seen_urls = HashSet::new();
     for row in rows {
         let url = validate_receiver_url(&row.url, allow_private)
             .await
             .with_context(|| format!("validating the receiver URL {:?}", row.url))?;
+        if !seen_urls.insert(url.to_string()) {
+            tracing::warn!(url = %url, "ignoring a duplicate WebSDR URL in the seed CSV");
+            continue;
+        }
         validated.push((row, url));
     }
 
@@ -885,8 +853,9 @@ mod tests {
                     "/error",
                     MockResponse::new("503 Service Unavailable", "down"),
                 ),
+                ("/not-modified", MockResponse::new("304 Not Modified", "")),
             ],
-            8,
+            9,
         );
         let client = test_client();
 
@@ -955,6 +924,19 @@ mod tests {
             error.error.as_deref().unwrap_or_default().contains("503"),
             "{error:?}"
         );
+
+        let not_modified = check_raw(
+            &client,
+            &format!("{base}/not-modified"),
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(not_modified.status, "OFFLINE");
+        assert_eq!(not_modified.http_status, Some(304));
+        let message = not_modified.error.as_deref().unwrap_or_default();
+        assert!(message.contains("304"), "{not_modified:?}");
+        assert!(!message.contains("Location"), "{not_modified:?}");
     }
 
     #[tokio::test]
@@ -1248,6 +1230,57 @@ No location,https://example.com/sdr,,,,
         assert_eq!(row, ("Renamed SDR".to_string(), Some("40m".to_string())));
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn seed_websdr_collapses_duplicate_urls(pool: PgPool) {
+        let path = std::env::temp_dir().join(format!("websdr-dupes-{}.csv", Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            "name,url\n\
+             First,http://127.0.0.1:8073/\n\
+             Duplicate,http://127.0.0.1:8073/\n",
+        )
+        .expect("write seed CSV");
+
+        let stats = seed_websdr_with_options(&pool, &path, true)
+            .await
+            .expect("duplicate seed");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sdr_receivers")
+            .fetch_one(&pool)
+            .await
+            .expect("receiver count");
+        assert_eq!(count, 1);
+        let name: String = sqlx::query_scalar("SELECT name FROM web_sdr_receivers")
+            .fetch_one(&pool)
+            .await
+            .expect("receiver name");
+        assert_eq!(name, "First", "the first duplicate wins");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn seed_websdr_reports_a_missing_file(pool: PgPool) {
+        let missing = std::env::temp_dir().join(format!("websdr-missing-{}.csv", Uuid::new_v4()));
+
+        let error = seed_websdr_with_options(&pool, &missing, true)
+            .await
+            .expect_err("a missing CSV must fail");
+        assert!(
+            error.to_string().contains("reading the WebSDR CSV"),
+            "{error:#}"
+        );
     }
 
     #[sqlx::test(migrations = "../../migrations")]

@@ -25,6 +25,7 @@ use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, Transport};
 use serde_json::{Map, Value};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, interval_at};
 use uuid::Uuid;
 
@@ -51,12 +52,20 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const RECONNECT_BASE: Duration = Duration::from_secs(1);
 /// Ignore messages older than this.
 const MAX_MESSAGE_AGE_SECS: i64 = 24 * 60 * 60;
+/// Give up on a TCP/TLS/WebSocket handshake that never reaches `ConnAck`.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Follow an accepted serial for this long after its last position.
 const TRACK_WINDOW_SECS: i64 = 6 * 60 * 60;
 /// Pending MQTT requests buffered by the client.
 const REQUEST_CAPACITY: usize = 16;
 /// `live_sondes.serial` is `varchar(50)`.
 const MAX_SERIAL_CHARS: usize = 50;
+/// `live_sondes.sonde_type` is `varchar(50)`.
+const MAX_SONDE_TYPE_CHARS: usize = 50;
+/// `live_sondes.manufacturer` is `varchar(100)`.
+const MAX_MANUFACTURER_CHARS: usize = 100;
+/// A timestamp this far in the future is a clock or payload error.
+const MAX_FUTURE_SECS: i64 = 15 * 60;
 
 /// One Universal Sonde Telemetry position.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +113,9 @@ fn parse_message_at(value: &Value, now: DateTime<Utc>) -> Option<SondeUpdate> {
     if observed_at < now - TimeDelta::seconds(MAX_MESSAGE_AGE_SECS) {
         return None;
     }
+    if observed_at > now + TimeDelta::seconds(MAX_FUTURE_SECS) {
+        return None;
+    }
 
     let lat = number_field(object, &["lat"])?;
     let lon = number_field(object, &["lon"])?;
@@ -113,8 +125,8 @@ fn parse_message_at(value: &Value, now: DateTime<Utc>) -> Option<SondeUpdate> {
 
     Some(SondeUpdate {
         serial,
-        sonde_type: text_field(object, &["type"]),
-        manufacturer: text_field(object, &["manufacturer"]),
+        sonde_type: text_field_limited(object, &["type"], MAX_SONDE_TYPE_CHARS),
+        manufacturer: text_field_limited(object, &["manufacturer"], MAX_MANUFACTURER_CHARS),
         frequency_hz: frequency_hz(object),
         observed_at,
         location: GeoPoint { lat, lon },
@@ -167,12 +179,20 @@ impl SondeFilter {
             }
         }
 
-        if self.bbox.contains(update.location.lat, update.location.lon) {
+        if self.bbox.contains(update.location.lon, update.location.lat) {
             self.seen.insert(update.serial.clone(), update.observed_at);
             true
         } else {
             false
         }
+    }
+
+    /// Drop tracking entries whose last accepted position is older than the
+    /// six-hour window. Called from the 60 s sweep so a long-lived stream does
+    /// not keep one map entry per sonde forever.
+    pub fn prune(&mut self, now: DateTime<Utc>) {
+        self.seen
+            .retain(|_, last| now - *last <= TimeDelta::seconds(TRACK_WINDOW_SECS));
     }
 }
 
@@ -186,6 +206,8 @@ pub struct StreamHealth {
     connected: bool,
     /// Whether the current session reached `ConnAck`.
     reached_connack: bool,
+    /// Whether the broker accepted the subscription (`SubAck`).
+    subscribed: bool,
     status: HeartbeatStatus,
     stats: RunStats,
 }
@@ -195,6 +217,7 @@ impl StreamHealth {
         Self {
             connected: false,
             reached_connack: false,
+            subscribed: false,
             status: HeartbeatStatus::Unknown,
             stats: RunStats::default(),
         }
@@ -205,12 +228,14 @@ impl StreamHealth {
     pub fn begin_session(&mut self) {
         self.connected = false;
         self.reached_connack = false;
+        self.subscribed = false;
     }
 
     /// Record a successful MQTT connection.
     pub fn connected(&mut self) {
         self.connected = true;
         self.reached_connack = true;
+        self.subscribed = false;
         self.status = HeartbeatStatus::Ok;
     }
 
@@ -219,10 +244,21 @@ impl StreamHealth {
         self.reached_connack
     }
 
+    /// Record a successful `SubAck`, which proves the session is usable.
+    pub fn subscription_acked(&mut self) {
+        self.subscribed = true;
+    }
+
+    /// Whether the broker accepted the subscription in this session.
+    pub fn subscribed(&self) -> bool {
+        self.subscribed
+    }
+
     /// A SUBACK rejected the subscription. The TCP/TLS session came up, but it
     /// is not usable, so it must not reset the reconnect backoff.
     pub fn subscription_failed(&mut self) {
         self.reached_connack = false;
+        self.subscribed = false;
     }
 
     /// Keepalive tick; `OK` only while the connection is alive.
@@ -273,9 +309,19 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
     let mut health = StreamHealth::new();
 
     if ctx.once {
-        let deadline = Instant::now() + ctx.config.sondehub_once;
         health.begin_session();
-        stream_session(ctx, &mut filter, &mut health, Some(deadline)).await?;
+        stream_session(
+            ctx,
+            &mut filter,
+            &mut health,
+            Some(ctx.config.sondehub_once),
+        )
+        .await?;
+        // The once deadline starts at ConnAck, so a successful return always
+        // means the stream connected. Keep the guard for future refactors.
+        if !health.reached_connack() {
+            bail!("the SondeHub --once stream ended before ConnAck");
+        }
         return Ok(health.stats());
     }
 
@@ -285,10 +331,11 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
         match stream_session(ctx, &mut filter, &mut health, None).await {
             Ok(()) => backoff.connected(),
             Err(error) => {
-                // A session that reached `ConnAck` proves the endpoint and
-                // credentials work, so the next disconnect starts from 1 s
-                // instead of staying at the cap for the rest of the process.
-                if health.reached_connack() {
+                // Only a session whose subscription was accepted proves the
+                // endpoint and credentials are usable. A broker that drops
+                // after ConnAck but before SubAck must keep backing off instead
+                // of retrying every second forever.
+                if health.subscribed() {
                     backoff.connected();
                 }
                 let delay = backoff.failed();
@@ -333,9 +380,9 @@ async fn stream_session(
     ctx: &WorkerContext,
     filter: &mut SondeFilter,
     health: &mut StreamHealth,
-    deadline: Option<Instant>,
+    once: Option<Duration>,
 ) -> anyhow::Result<()> {
-    match stream_connected(ctx, filter, health, deadline).await {
+    match stream_connected(ctx, filter, health, once).await {
         Ok(()) => Ok(()),
         Err(error) => {
             health.disconnected();
@@ -349,53 +396,84 @@ async fn stream_connected(
     ctx: &WorkerContext,
     filter: &mut SondeFilter,
     health: &mut StreamHealth,
-    deadline: Option<Instant>,
+    once: Option<Duration>,
 ) -> anyhow::Result<()> {
     let url = fetch_stream_url(ctx).await?;
     let options = mqtt_options(&url)?;
     let (client, mut eventloop) = AsyncClient::new(options, REQUEST_CAPACITY);
 
+    // `rumqttc::EventLoop::poll` is cancellation-unsafe: dropping its future
+    // because a timer won the `select!` can lose MQTT state. Poll it in a
+    // dedicated task and select on the channel instead.
+    let (poll_tx, mut poll_rx) = mpsc::channel::<Result<Event, anyhow::Error>>(32);
+    let poll_task = tokio::spawn(async move {
+        loop {
+            let item = match eventloop.poll().await {
+                Ok(event) => Ok(event),
+                Err(error) => Err(anyhow::Error::new(error)),
+            };
+            let failed = item.is_err();
+            if poll_tx.send(item).await.is_err() || failed {
+                return;
+            }
+        }
+    });
+
     let mut keepalive = interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
     let mut sweep = interval_at(Instant::now() + SWEEP_INTERVAL, SWEEP_INTERVAL);
+    // `--once` starts its clock at the successful connection, not at process
+    // start, so a slow handshake cannot consume the whole observation window.
+    let mut deadline: Option<Instant> = None;
+    // A handshake that never completes must fail instead of hanging forever.
+    let mut connect_deadline = Some(Instant::now() + CONNECT_TIMEOUT);
 
-    loop {
+    let outcome = loop {
         tokio::select! {
-            _ = wait_for_deadline(deadline) => return Ok(()),
-            event = eventloop.poll() => match event {
-                Ok(Event::Incoming(Packet::ConnAck(_))) => {
+            _ = wait_for_deadline(deadline) => break Ok(()),
+            _ = wait_for_deadline(connect_deadline) => {
+                break Err(anyhow!("timed out waiting for the SondeHub ConnAck"));
+            }
+            event = poll_rx.recv() => match event {
+                None => break Err(anyhow!("the SondeHub event loop ended unexpectedly")),
+                Some(Err(error)) => {
+                    break Err(error.context("polling the SondeHub stream"));
+                }
+                Some(Ok(Event::Incoming(Packet::ConnAck(_)))) => {
                     health.connected();
+                    connect_deadline = None;
+                    if deadline.is_none() {
+                        deadline = once.map(|duration| Instant::now() + duration);
+                    }
                     write_heartbeat(ctx, health, None).await;
                     if let Err(error) = client
                         .subscribe(&ctx.config.sondehub_topic, QoS::AtLeastOnce)
                         .await
                     {
-                        return Err(anyhow::Error::new(error)
+                        break Err(anyhow::Error::new(error)
                             .context("subscribing to the SondeHub stream"));
                     }
                 }
-                Ok(Event::Incoming(Packet::SubAck(suback))) => {
+                Some(Ok(Event::Incoming(Packet::SubAck(suback)))) => {
                     if subscription_rejected(&suback.return_codes) {
                         health.subscription_failed();
-                        return Err(anyhow!(
+                        break Err(anyhow!(
                             "SondeHub rejected the subscription to {:?}",
                             ctx.config.sondehub_topic
                         ));
                     }
+                    health.subscription_acked();
                 }
-                Ok(Event::Incoming(Packet::Publish(publish))) => {
+                Some(Ok(Event::Incoming(Packet::Publish(publish)))) => {
                     handle_publish(ctx, filter, health, &publish.payload).await;
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    return Err(anyhow::Error::new(error)
-                        .context("polling the SondeHub stream"));
-                }
+                Some(Ok(_)) => {}
             },
             _ = keepalive.tick() => {
                 health.keepalive();
                 write_heartbeat(ctx, health, None).await;
             }
             _ = sweep.tick() => {
+                filter.prune(Utc::now());
                 match sweep_landed(&ctx.pool).await {
                     Ok(0) => {}
                     Ok(landed) => tracing::info!(landed, "sondehub landed sweep"),
@@ -403,7 +481,11 @@ async fn stream_connected(
                 }
             }
         }
-    }
+    };
+
+    poll_task.abort();
+    let _ = poll_task.await;
+    outcome
 }
 
 async fn wait_for_deadline(deadline: Option<Instant>) {
@@ -578,6 +660,22 @@ fn text_field(object: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     })
 }
 
+/// Like [`text_field`], but truncates to the destination column width.
+///
+/// The stream is untrusted; an overlong `type` or `manufacturer` must not fail
+/// the whole position write.
+fn text_field_limited(
+    object: &Map<String, Value>,
+    keys: &[&str],
+    max_chars: usize,
+) -> Option<String> {
+    let text = text_field(object, keys)?;
+    if text.chars().count() <= max_chars {
+        return Some(text);
+    }
+    Some(text.chars().take(max_chars).collect())
+}
+
 /// Convert the telemetry frequency in MHz to rounded integer Hz.
 fn frequency_hz(object: &Map<String, Value>) -> Option<i64> {
     let mhz = number_field(object, &["frequency", "tx_frequency"])?;
@@ -707,6 +805,41 @@ mod tests {
     }
 
     #[test]
+    fn parse_message_rejects_far_future_timestamps() {
+        let value = fixture_value();
+
+        let just_ahead = fixture_datetime() - TimeDelta::minutes(14);
+        assert!(
+            parse_message_at(&value, just_ahead).is_some(),
+            "a timestamp inside the clock-skew allowance is accepted"
+        );
+
+        let future = fixture_datetime() - TimeDelta::minutes(16);
+        assert!(
+            parse_message_at(&value, future).is_none(),
+            "timestamps more than 15 minutes in the future must be rejected"
+        );
+    }
+
+    #[test]
+    fn parse_message_truncates_overlong_metadata_to_column_widths() {
+        let mut value = fixture_value();
+        let object = value.as_object_mut().expect("fixture object");
+        object.insert("type".to_string(), json!("T".repeat(200)));
+        object.insert("manufacturer".to_string(), json!("M".repeat(200)));
+
+        let update = parse_message_at(&value, fixture_now()).expect("parse fixture");
+        assert_eq!(
+            update.sonde_type.as_deref().map(str::len),
+            Some(MAX_SONDE_TYPE_CHARS)
+        );
+        assert_eq!(
+            update.manufacturer.as_deref().map(str::len),
+            Some(MAX_MANUFACTURER_CHARS)
+        );
+    }
+
+    #[test]
     fn parse_message_rejects_messages_without_serial_or_datetime() {
         for value in [
             json!({"datetime": "2026-10-29T15:36:00Z", "lat": 52.0, "lon": 21.0}),
@@ -790,6 +923,19 @@ mod tests {
         // An old position more than six hours before the last seen position is
         // rejected even if it is inside the bbox.
         assert!(!filter.accept(&update("C", 52.0, 21.0, TimeDelta::zero())));
+    }
+
+    #[test]
+    fn sonde_filter_prunes_expired_tracking_entries() {
+        let mut filter = SondeFilter::new(Bbox::default());
+        let start = fixture_datetime();
+
+        assert!(filter.accept(&update("OLD", 52.2, 21.0, TimeDelta::zero())));
+        assert!(filter.accept(&update("FRESH", 52.2, 21.0, TimeDelta::hours(5))));
+
+        filter.prune(start + TimeDelta::hours(6) + TimeDelta::seconds(1));
+        assert!(!filter.seen.contains_key("OLD"));
+        assert!(filter.seen.contains_key("FRESH"));
     }
 
     #[test]
@@ -880,32 +1026,43 @@ mod tests {
     }
 
     #[test]
-    fn stream_health_tracks_whether_a_session_reached_connack() {
+    fn stream_health_tracks_connack_and_suback() {
         let mut health = StreamHealth::new();
 
         health.begin_session();
         assert!(!health.reached_connack());
+        assert!(!health.subscribed());
 
         health.connected();
         assert!(health.reached_connack());
+        assert!(
+            !health.subscribed(),
+            "ConnAck alone is not a usable session"
+        );
+
+        health.subscription_acked();
+        assert!(health.subscribed());
 
         health.subscription_failed();
         assert!(
-            !health.reached_connack(),
+            !health.reached_connack() && !health.subscribed(),
             "a rejected subscription must not reset the reconnect backoff"
         );
 
         health.connected();
+        health.subscription_acked();
         assert!(health.reached_connack());
+        assert!(health.subscribed());
 
         health.disconnected();
         assert!(
-            health.reached_connack(),
-            "a dropped session that connected still counts"
+            health.reached_connack() && health.subscribed(),
+            "a dropped session that subscribed still counts as successful"
         );
 
         health.begin_session();
         assert!(!health.reached_connack());
+        assert!(!health.subscribed());
     }
 
     #[test]

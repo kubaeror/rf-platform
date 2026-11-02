@@ -4,7 +4,7 @@
 //! admin-only. The handlers only expose operational metadata; source payloads
 //! and internal columns stay internal.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use axum::Extension;
 use axum::Json;
@@ -248,6 +248,12 @@ fn validate_receiver_url(raw: &str, allow_private: bool) -> Result<String, ApiEr
         }
     }
 
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ApiError::bad_request(
+            "url must not include a username or password",
+        ));
+    }
+
     let host = url
         .host()
         .ok_or_else(|| ApiError::bad_request("url must include a host"))?;
@@ -293,26 +299,55 @@ fn ensure_not_localhost(domain: &str) -> Result<(), ApiError> {
 /// The same address categories as `live-workers`' SSRF guard.
 fn is_disallowed_ip(address: IpAddr) -> bool {
     match address {
-        IpAddr::V4(address) => {
-            address.is_loopback()
-                || address.is_private()
-                || address.is_link_local()
-                || address.is_multicast()
-                || address.is_unspecified()
-        }
-        IpAddr::V6(address) => {
-            if let Some(mapped) = address.to_ipv4_mapped() {
-                return is_disallowed_ip(IpAddr::V4(mapped));
-            }
-
-            let segments = address.segments();
-            address.is_loopback()
-                || address.is_unspecified()
-                || address.is_multicast()
-                || (segments[0] & 0xfe00) == 0xfc00
-                || (segments[0] & 0xffc0) == 0xfe80
-        }
+        IpAddr::V4(address) => is_disallowed_ipv4(address),
+        IpAddr::V6(address) => is_disallowed_ipv6(address),
     }
+}
+
+fn is_disallowed_ipv4(address: Ipv4Addr) -> bool {
+    let octets = address.octets();
+
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_broadcast()
+        || address.is_multicast()
+        || address.is_unspecified()
+        || octets[0] == 0
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        || (octets[0] == 198 && matches!(octets[1], 18 | 19))
+        || octets[0] >= 240
+}
+
+fn is_disallowed_ipv6(address: Ipv6Addr) -> bool {
+    if address.is_loopback()
+        || address.is_unspecified()
+        || address.is_multicast()
+        || address.is_unique_local()
+        || address.is_unicast_link_local()
+    {
+        return true;
+    }
+
+    if let Some(mapped) = address.to_ipv4() {
+        return is_disallowed_ipv4(mapped);
+    }
+
+    let segments = address.segments();
+
+    if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+        return is_disallowed_ipv4(embedded_ipv4(segments[6], segments[7]));
+    }
+    if segments[0] == 0x2002 {
+        return is_disallowed_ipv4(embedded_ipv4(segments[1], segments[2]));
+    }
+
+    segments[0] == 0x2001 && segments[1] == 0x0000
+}
+
+fn embedded_ipv4(high: u16, low: u16) -> Ipv4Addr {
+    Ipv4Addr::new((high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8)
 }
 
 #[cfg(test)]
@@ -327,6 +362,11 @@ mod tests {
             "http://169.254.169.254/",
             "http://192.168.1.1/",
             "http://172.16.0.1/",
+            "http://100.64.0.1/",
+            "http://100.127.255.254/",
+            "http://198.18.0.1/",
+            "http://240.0.0.1/",
+            "http://255.255.255.255/",
             "http://224.0.0.1/",
             "http://0.0.0.0/",
             "http://[::1]/",
@@ -334,6 +374,12 @@ mod tests {
             "http://[fe80::1]/",
             "http://[::ffff:127.0.0.1]/",
             "http://[::ffff:10.0.0.1]/",
+            "http://[::127.0.0.1]/",
+            "http://[64:ff9b::a00:1]/",
+            "http://[2002:0a00:0001::]/",
+            "http://[2001:0000::1]/",
+            "http://user:pass@example.test/sdr",
+            "http://user@example.test/sdr",
             "http://2130706433/",
             "http://0x7f000001/",
             "http://0177.0.0.1/",

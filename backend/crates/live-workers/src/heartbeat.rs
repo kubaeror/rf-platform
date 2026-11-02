@@ -32,6 +32,9 @@ ON CONFLICT (worker) DO UPDATE SET
 ";
 
 /// Heartbeat status values accepted by `worker_heartbeats`.
+///
+/// `UNKNOWN` is part of the schema CHECK (0008) and is used before a stream has
+/// produced its first connection result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeartbeatStatus {
     Running,
@@ -315,7 +318,7 @@ mod tests {
 
         sqlx::query(
             "INSERT INTO web_sdr_checks (receiver_id, checked_at, status) VALUES
-                ($1, now() - interval '8 days', 'ONLINE'),
+                ($1, now() - interval '8 days', 'OFFLINE'),
                 ($1, now(), 'ONLINE')",
         )
         .bind(receiver_id)
@@ -360,6 +363,16 @@ mod tests {
                 .await
                 .expect("remaining history");
         assert_eq!(history_source, "new");
+
+        // The surviving WebSDR check must be the fresh ONLINE row for this
+        // receiver, not merely any one row.
+        let (check_receiver, check_status): (uuid::Uuid, String) =
+            sqlx::query_as("SELECT receiver_id, status FROM web_sdr_checks")
+                .fetch_one(&pool)
+                .await
+                .expect("remaining web sdr check");
+        assert_eq!(check_receiver, receiver_id);
+        assert_eq!(check_status, "ONLINE");
     }
 
     #[sqlx::test(migrations = "../../migrations")]
@@ -395,6 +408,23 @@ mod tests {
             .await
             .expect("lock is released after completion");
         assert_eq!(second, Some(8));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn advisory_lock_is_released_after_an_error(pool: PgPool) {
+        let error = run_locked::<_, ()>(&pool, "error-source", async {
+            Err(anyhow::anyhow!("simulated source failure"))
+        })
+        .await
+        .expect_err("the source error is returned");
+        assert!(error.to_string().contains("simulated source failure"));
+
+        // A later run must be able to take the same lock immediately.
+        let acquired = run_locked(&pool, "error-source", async { Ok(9_i32) })
+            .await
+            .expect("second run");
+        assert_eq!(acquired, Some(9), "an error must release the advisory lock");
     }
 
     async fn count(pool: &PgPool, table: &str) -> i64 {

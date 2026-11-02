@@ -26,7 +26,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::RunStats;
-use crate::sources::web_sdr::ReceiverCheck;
+use crate::receiver_check::ReceiverCheck;
 
 /// A WGS84 point.
 ///
@@ -91,6 +91,7 @@ VALUES
           ELSE ST_SetSRID(ST_MakePoint($7::double precision, $6::double precision), 4326)::geography
      END,
      $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now(), $18, $19)
+ON CONFLICT (source_type, source_id) DO NOTHING
 RETURNING id
 ";
 
@@ -187,7 +188,11 @@ pub async fn upsert_repeaters(
 
         match existing {
             None => {
-                let id: Uuid = sqlx::query_scalar(INSERT_SQL)
+                // A concurrent insert can win between the locking select and
+                // this insert. `ON CONFLICT DO NOTHING` turns that race into a
+                // no-op, then the row is re-read and handled like any other
+                // existing row instead of failing the whole batch.
+                let inserted: Option<Uuid> = sqlx::query_scalar(INSERT_SQL)
                     .bind(source_type)
                     .bind(&draft.source_id)
                     .bind(draft.callsign.as_deref())
@@ -207,55 +212,37 @@ pub async fn upsert_repeaters(
                     .bind(draft.last_seen_at)
                     .bind(&draft.raw)
                     .bind(&draft.row_hash)
-                    .fetch_one(&mut *tx)
+                    .fetch_optional(&mut *tx)
                     .await?;
 
-                insert_history(&mut tx, id, draft, observed_at, "NEW").await?;
-                changed += 1;
+                match inserted {
+                    Some(id) => {
+                        insert_history(&mut tx, id, draft, observed_at, "NEW").await?;
+                        changed += 1;
+                    }
+                    None => {
+                        let existing: (Uuid, String, String) = sqlx::query_as(SELECT_EXISTING_SQL)
+                            .bind(source_type)
+                            .bind(&draft.source_id)
+                            .fetch_one(&mut *tx)
+                            .await?;
+                        if update_existing(&mut tx, draft, existing, observed_at).await? {
+                            changed += 1;
+                        }
+                    }
+                }
             }
-            Some((id, existing_hash, _)) if existing_hash != draft.row_hash => {
-                sqlx::query(UPDATE_SQL)
-                    .bind(id)
-                    .bind(draft.callsign.as_deref())
-                    .bind(draft.name.as_deref())
-                    .bind(draft.repeater_kind)
-                    .bind(draft.location.map(|point| point.lat))
-                    .bind(draft.location.map(|point| point.lon))
-                    .bind(draft.location_name.as_deref())
-                    .bind(draft.freq_tx_hz)
-                    .bind(draft.freq_rx_hz)
-                    .bind(draft.color_code)
-                    .bind(draft.ctcss_tenths_hz)
-                    .bind(draft.mode.as_deref())
-                    .bind(draft.status)
-                    .bind(draft.description.as_deref())
-                    .bind(draft.website.as_deref())
-                    .bind(draft.last_seen_at)
-                    .bind(&draft.raw)
-                    .bind(&draft.row_hash)
-                    .execute(&mut *tx)
-                    .await?;
-
-                insert_history(&mut tx, id, draft, observed_at, "CHANGED").await?;
-                changed += 1;
-            }
-            Some((id, _, existing_status)) if existing_status != draft.status => {
-                sqlx::query(UPDATE_STATUS_SQL)
-                    .bind(id)
-                    .bind(draft.status)
-                    .bind(draft.last_seen_at)
-                    .execute(&mut *tx)
-                    .await?;
-
-                insert_history(&mut tx, id, draft, observed_at, "STATUS").await?;
-                changed += 1;
-            }
-            Some((id, _, _)) => {
-                sqlx::query(UPDATE_SEEN_SQL)
-                    .bind(id)
-                    .bind(draft.last_seen_at)
-                    .execute(&mut *tx)
-                    .await?;
+            Some((id, existing_hash, existing_status)) => {
+                if update_existing(
+                    &mut tx,
+                    draft,
+                    (id, existing_hash, existing_status),
+                    observed_at,
+                )
+                .await?
+                {
+                    changed += 1;
+                }
             }
         }
     }
@@ -272,12 +259,72 @@ pub async fn upsert_repeaters(
     })
 }
 
+/// Apply a draft to an existing row and report whether anything changed.
+async fn update_existing(
+    tx: &mut Tx<'_>,
+    draft: &RepeaterDraft,
+    existing: (Uuid, String, String),
+    observed_at: DateTime<Utc>,
+) -> anyhow::Result<bool> {
+    let (id, existing_hash, existing_status) = existing;
+
+    if existing_hash != draft.row_hash {
+        sqlx::query(UPDATE_SQL)
+            .bind(id)
+            .bind(draft.callsign.as_deref())
+            .bind(draft.name.as_deref())
+            .bind(draft.repeater_kind)
+            .bind(draft.location.map(|point| point.lat))
+            .bind(draft.location.map(|point| point.lon))
+            .bind(draft.location_name.as_deref())
+            .bind(draft.freq_tx_hz)
+            .bind(draft.freq_rx_hz)
+            .bind(draft.color_code)
+            .bind(draft.ctcss_tenths_hz)
+            .bind(draft.mode.as_deref())
+            .bind(draft.status)
+            .bind(draft.description.as_deref())
+            .bind(draft.website.as_deref())
+            .bind(draft.last_seen_at)
+            .bind(&draft.raw)
+            .bind(&draft.row_hash)
+            .execute(&mut **tx)
+            .await?;
+
+        insert_history(tx, id, draft, observed_at, "CHANGED").await?;
+        return Ok(true);
+    }
+
+    if existing_status != draft.status {
+        sqlx::query(UPDATE_STATUS_SQL)
+            .bind(id)
+            .bind(draft.status)
+            .bind(draft.last_seen_at)
+            .execute(&mut **tx)
+            .await?;
+
+        insert_history(tx, id, draft, observed_at, "STATUS").await?;
+        return Ok(true);
+    }
+
+    sqlx::query(UPDATE_SEEN_SQL)
+        .bind(id)
+        .bind(draft.last_seen_at)
+        .execute(&mut **tx)
+        .await?;
+
+    Ok(false)
+}
+
 /// Compute the row hash for a draft.
 ///
 /// The hash covers the normalized typed fields and excludes `last_seen_at`,
 /// `status`, and `raw`: status is derived from the source timestamp, so
 /// including it would turn a status-only transition into a content change and
 /// hide the `STATUS` history kind. Source types share this contract.
+///
+/// Coordinates use the shortest round-trip (`Debug`) representation, not a
+/// fixed decimal count, so a real location change is never hidden by rounding.
 pub fn repeater_row_hash(draft: &RepeaterDraft) -> String {
     let fields = [
         Some(draft.source_type.to_string()),
@@ -287,7 +334,7 @@ pub fn repeater_row_hash(draft: &RepeaterDraft) -> String {
         Some(draft.repeater_kind.to_string()),
         draft
             .location
-            .map(|point| format!("{:.6},{:.6}", point.lat, point.lon)),
+            .map(|point| format!("{:?},{:?}", point.lat, point.lon)),
         draft.location_name.clone(),
         draft.freq_tx_hz.map(|value| value.to_string()),
         draft.freq_rx_hz.map(|value| value.to_string()),
@@ -716,7 +763,21 @@ mod tests {
             again.last_seen_at.map(|value| value.timestamp_micros())
         );
 
-        // Content change: CHANGED and last_changed_at is set.
+        // Content change: CHANGED and last_changed_at advances.
+        sqlx::query(
+            "UPDATE live_repeaters SET last_changed_at = now() - interval '1 hour' \
+             WHERE source_id = 'sp1aa'",
+        )
+        .execute(&pool)
+        .await
+        .expect("reset last_changed_at");
+        let before: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT last_changed_at FROM live_repeaters WHERE source_id = 'sp1aa'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("last_changed_at before CHANGED");
+
         let mut content = first.clone();
         content.freq_tx_hz = Some(145_300_000);
         content.row_hash = repeater_row_hash(&content);
@@ -735,7 +796,11 @@ mod tests {
         .await
         .expect("updated row");
         assert_eq!(freq_tx_hz, Some(145_300_000));
-        assert!(last_changed_at.is_some());
+        let advanced = last_changed_at.expect("CHANGED sets last_changed_at");
+        assert!(
+            advanced > before,
+            "last_changed_at must advance on CHANGED: {advanced} <= {before}"
+        );
 
         // A content change without a source timestamp keeps the last known
         // `last_seen_at` instead of wiping it.
@@ -757,7 +822,22 @@ mod tests {
             content.last_seen_at.map(|value| value.timestamp_micros())
         );
 
-        // Status-only change: STATUS, and the row hash stays the same.
+        // Status-only change: STATUS, the row hash stays the same, and
+        // last_changed_at advances.
+        sqlx::query(
+            "UPDATE live_repeaters SET last_changed_at = now() - interval '1 hour' \
+             WHERE source_id = 'sp1aa'",
+        )
+        .execute(&pool)
+        .await
+        .expect("reset last_changed_at");
+        let before: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT last_changed_at FROM live_repeaters WHERE source_id = 'sp1aa'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("last_changed_at before STATUS");
+
         let mut status_change = content_without_seen.clone();
         status_change.status = "OFFLINE";
         status_change.row_hash = repeater_row_hash(&status_change);
@@ -776,6 +856,41 @@ mod tests {
             Some(&("STATUS".to_string(), "OFFLINE".to_string()))
         );
         assert_eq!(status_of(&pool, "sp1aa").await.0, "OFFLINE");
+        let advanced: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT last_changed_at FROM live_repeaters WHERE source_id = 'sp1aa'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("last_changed_at after STATUS");
+        assert!(
+            advanced > before,
+            "last_changed_at must advance on STATUS: {advanced} <= {before}"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn reconcile_false_leaves_absent_rows_online(pool: PgPool) {
+        let a = draft("sp1aa", Some(145_250_000), "ONLINE", "a".repeat(64));
+        let b = draft("sp2bb", Some(145_500_000), "ONLINE", "b".repeat(64));
+        upsert_repeaters(&pool, "BRANDMEISTER", &[a.clone(), b.clone()], true)
+            .await
+            .expect("initial insert");
+
+        // B is absent, but reconciliation is disabled for this run.
+        let stats = upsert_repeaters(&pool, "BRANDMEISTER", std::slice::from_ref(&a), false)
+            .await
+            .expect("non-reconciling run");
+        assert_eq!(stats.changed, 0);
+        assert_eq!(
+            status_of(&pool, "sp2bb").await.0,
+            "ONLINE",
+            "reconcile=false must not mark an absent row offline"
+        );
+        assert_eq!(
+            history(&pool, "sp2bb").await,
+            vec![("NEW".to_string(), "ONLINE".to_string())]
+        );
     }
 
     #[sqlx::test(migrations = "../../migrations")]
@@ -842,6 +957,27 @@ mod tests {
         assert_eq!(stats.changed, 0);
         assert_eq!(history(&pool, "sp2bb").await.len(), 2);
         assert_eq!(history(&pool, "sp1aa").await.len(), 1);
+    }
+
+    #[test]
+    fn row_hash_keeps_full_location_precision() {
+        let first = draft("sp1aa", Some(145_250_000), "ONLINE", String::new());
+        let mut moved = first.clone();
+        moved.location = Some(GeoPoint {
+            lat: first.location.expect("location").lat + 1e-9,
+            lon: first.location.expect("location").lon,
+        });
+
+        assert_ne!(
+            repeater_row_hash(&first),
+            repeater_row_hash(&moved),
+            "a sub-metre location change must still change the row hash"
+        );
+        assert_eq!(
+            repeater_row_hash(&first),
+            repeater_row_hash(&first.clone()),
+            "the hash must be deterministic"
+        );
     }
 
     fn sonde_update(
@@ -940,6 +1076,63 @@ mod tests {
         assert_eq!(sonde_position_count(&pool, "G3143820").await, 3);
         let (_, lat, lon, alt, _) = sonde_state(&pool, "G3143820").await;
         assert_eq!((lat, lon, alt), (52.3, 21.1, Some(1300.0)));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn sonde_upsert_preserves_metadata_and_reactivates_landed(pool: PgPool) {
+        let observed_at = Utc::now() - Duration::minutes(10);
+        let first = sonde_update(observed_at, 52.2, 21.0, 1000.0);
+        upsert_sonde_position(&pool, &first)
+            .await
+            .expect("first position");
+
+        // A message without optional metadata must not erase the values that
+        // were learned from an earlier message.
+        let mut metadata_less =
+            sonde_update(observed_at + Duration::minutes(1), 52.3, 21.1, 1100.0);
+        metadata_less.sonde_type = None;
+        metadata_less.manufacturer = None;
+        metadata_less.frequency_hz = None;
+        upsert_sonde_position(&pool, &metadata_less)
+            .await
+            .expect("metadata-less position");
+
+        let metadata: (Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT sonde_type, manufacturer, frequency_hz FROM live_sondes WHERE serial = $1",
+        )
+        .bind("G3143820")
+        .fetch_one(&pool)
+        .await
+        .expect("sonde metadata");
+        assert_eq!(
+            metadata,
+            (
+                Some("RS41-SGP".to_string()),
+                Some("Vaisala".to_string()),
+                Some(404_999_813)
+            ),
+            "COALESCE must preserve previously known metadata"
+        );
+
+        // A landed sonde that reports again becomes ACTIVE.
+        sqlx::query("UPDATE live_sondes SET status = 'LANDED' WHERE serial = $1")
+            .bind("G3143820")
+            .execute(&pool)
+            .await
+            .expect("mark landed");
+        let revived = sonde_update(observed_at + Duration::minutes(2), 52.4, 21.2, 1200.0);
+        upsert_sonde_position(&pool, &revived)
+            .await
+            .expect("reviving position");
+
+        let (status,): (String,) =
+            sqlx::query_as("SELECT status FROM live_sondes WHERE serial = $1")
+                .bind("G3143820")
+                .fetch_one(&pool)
+                .await
+                .expect("sonde status");
+        assert_eq!(status, "ACTIVE");
     }
 
     #[sqlx::test(migrations = "../../migrations")]

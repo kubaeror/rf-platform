@@ -101,7 +101,10 @@ impl Bbox {
     }
 
     /// Whether a point falls inside the box (inclusive edges).
-    pub fn contains(&self, lat: f64, lon: f64) -> bool {
+    ///
+    /// The argument order is `(lon, lat)`, matching the `min_lon,min_lat,
+    /// max_lon,max_lat` configuration order and the API's `bbox` parameter.
+    pub fn contains(&self, lon: f64, lat: f64) -> bool {
         lon >= self.min_lon && lon <= self.max_lon && lat >= self.min_lat && lat <= self.max_lat
     }
 }
@@ -115,6 +118,11 @@ impl FromStr for Bbox {
 }
 
 /// Runtime configuration shared by every live source task.
+///
+/// Poll intervals are validated against their documented minimums (the default
+/// value for BrandMeister, FM Poland, and WebSDR). Values below the minimum are
+/// rejected at startup rather than silently polled faster; there is no
+/// production override. Tests that need faster cadences use fixtures instead.
 #[derive(Clone)]
 pub struct Config {
     /// PostgreSQL connection string (`DATABASE_URL`, required at runtime).
@@ -289,7 +297,7 @@ fn parse_duration(
 ) -> anyhow::Result<Duration> {
     let secs = parse_env::<u64>(raw, key)?.unwrap_or(default_secs);
     if secs < min_secs {
-        bail!("{key} must be at least {min_secs} seconds");
+        bail!("{key} must be at least {min_secs} seconds (source rate limit)");
     }
     Ok(Duration::from_secs(secs))
 }
@@ -480,10 +488,15 @@ mod tests {
     #[test]
     fn bbox_contains_edges_and_rejects_outside_points() {
         let bbox = Bbox::default();
-        assert!(bbox.contains(52.0, 21.0));
-        assert!(bbox.contains(45.0, 10.0));
-        assert!(!bbox.contains(44.9, 21.0));
-        assert!(!bbox.contains(52.0, 28.1));
+        // (lon, lat) argument order.
+        assert!(bbox.contains(21.0, 52.0));
+        assert!(bbox.contains(10.0, 45.0));
+        assert!(!bbox.contains(21.0, 44.9));
+        assert!(!bbox.contains(28.1, 52.0));
+        assert!(
+            !bbox.contains(52.0, 21.0),
+            "swapped arguments must not pass"
+        );
     }
 
     #[test]

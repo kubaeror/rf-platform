@@ -10,13 +10,14 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::db::live::{self, RepeaterFilters, SondeFilters, WebSdrFilters};
-use crate::db::stations::{Bbox, Pagination};
+use crate::db::stations::Bbox;
 use crate::error::ApiError;
 use crate::models::{
     LiveDetailQuery, LiveRepeaterDetail, LiveRepeaterQuery, LiveRepeaterSummary, LiveSondeDetail,
     LiveSondeDetailQuery, LiveSondeQuery, LiveSondeSummary, LiveSummary, Page, WebSdrQuery,
     WebSdrSummary,
 };
+use crate::routes::{normalize, pagination};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -121,19 +122,6 @@ fn reject_as_of(as_of: Option<&str>) -> Result<(), ApiError> {
     }
 
     Ok(())
-}
-
-fn normalize(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn pagination(limit: Option<u32>, offset: Option<u32>) -> Pagination {
-    Pagination {
-        limit: i64::from(limit.unwrap_or(50).clamp(1, 200)),
-        offset: i64::from(offset.unwrap_or(0)),
-    }
 }
 
 fn parse_bbox(value: Option<&str>) -> Result<Option<Bbox>, ApiError> {

@@ -635,7 +635,8 @@ pub struct LiveDetailQuery {
 #[derive(Debug, Deserialize)]
 pub struct LiveSondeDetailQuery {
     pub as_of: Option<String>,
-    pub hours: Option<u32>,
+    /// Clamped to 1–6 hours; negative values clamp to one hour.
+    pub hours: Option<i64>,
 }
 
 /// One watchdog as returned by the API.

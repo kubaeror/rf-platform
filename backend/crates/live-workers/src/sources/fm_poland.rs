@@ -26,6 +26,10 @@ pub const SOURCE_TYPE: &str = "FM_POLAND";
 
 /// `live_repeaters.callsign` is `varchar(30)`.
 const MAX_CALLSIGN_CHARS: usize = 30;
+/// Upper bound for a repeater frequency (see the BrandMeister limit).
+const MAX_FREQUENCY_HZ: i64 = 10_000_000_000;
+/// Standard CTCSS tones top out at 254.1 Hz; 300 Hz is a safe upper bound.
+const MAX_CTCSS_TENTHS_HZ: i32 = 3000;
 
 /// Fetch the node list, parse it, and upsert it.
 pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
@@ -35,20 +39,22 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
 }
 
 async fn fetch_nodes(ctx: &WorkerContext) -> anyhow::Result<String> {
-    let response = ctx
-        .http
-        .get(API_URL)
+    fetch_body(&ctx.http, API_URL)
+        .await
+        .with_context(|| format!("fetching {API_URL}"))
+}
+
+/// Fetch a source body with status checking. Split out so the HTTP failure path
+/// is testable without reaching the real API.
+async fn fetch_body(client: &reqwest::Client, url: &str) -> anyhow::Result<String> {
+    let response = client
+        .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
-        .await
-        .with_context(|| format!("fetching {API_URL}"))?
-        .error_for_status()
-        .with_context(|| format!("fetching {API_URL}"))?;
+        .await?
+        .error_for_status()?;
 
-    response
-        .text()
-        .await
-        .with_context(|| format!("reading {API_URL}"))
+    Ok(response.text().await?)
 }
 
 /// Parse an FM Poland `nodes` response into repeater drafts.
@@ -118,7 +124,7 @@ fn draft(
         callsign: callsign(source_id),
         // `name` is the city/description column; FM Poland exposes `Location`.
         name: location_name.clone(),
-        repeater_kind: repeater_kind(text_field(node, "Type").as_deref()),
+        repeater_kind: repeater_kind(type_code(node)),
         location: Some(location),
         location_name: location_name.clone(),
         freq_tx_hz: frequency_hz(node, "TXFREQ"),
@@ -144,8 +150,12 @@ fn draft(
 
 /// Whether a `nodes` value looks like an FM Poland node object.
 ///
-/// A node without coordinates is still recognizable and is skipped later; the
-/// guard only rejects an upstream shape change where every value is junk.
+/// Recognizability means the object carries at least one known node field, not
+/// that the node is usable: a node without coordinates is still recognizable
+/// and is skipped later. The guard exists only to reject an upstream shape
+/// change where every value is `null`, a scalar, or an empty object, which
+/// would otherwise look like a successful poll with zero nodes and reconcile
+/// every stored FM Poland row offline.
 fn is_node_object(value: &Value) -> bool {
     const NODE_FIELDS: [&str; 10] = [
         "LAT", "LONG", "TXFREQ", "RXFREQ", "CTCSS", "Mode", "Type", "Location", "Website", "Sysop",
@@ -167,14 +177,43 @@ fn callsign(source_id: &str) -> Option<String> {
 }
 
 /// Map the FM Poland `Type` code to a repeater kind.
-fn repeater_kind(raw: Option<&str>) -> &'static str {
+fn repeater_kind(raw: Option<i64>) -> &'static str {
     match raw {
-        Some("1" | "2") => "HOTSPOT",
-        Some("3") => "REPEATER",
-        Some("4") => "NODE",
-        Some("5") => "VOIP",
+        Some(1 | 2) => "HOTSPOT",
+        Some(3) => "REPEATER",
+        Some(4) => "NODE",
+        Some(5) => "VOIP",
         _ => "UNKNOWN",
     }
+}
+
+/// Read the numeric `Type` code, accepting JSON numbers and numeric strings.
+///
+/// The source sometimes serializes integral codes as floating-point values
+/// (`3.0`); those must behave exactly like `3`.
+fn type_code(node: &Map<String, Value>) -> Option<i64> {
+    match node.get("Type")? {
+        Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                return Some(value);
+            }
+            let value = number.as_f64()?;
+            integral_code(value)
+        }
+        Value::String(text) => integral_code(text.trim().parse::<f64>().ok()?),
+        _ => None,
+    }
+}
+
+fn integral_code(value: f64) -> Option<i64> {
+    if !value.is_finite()
+        || value.fract() != 0.0
+        || value < i64::MIN as f64
+        || value > i64::MAX as f64
+    {
+        return None;
+    }
+    Some(value as i64)
 }
 
 /// Read a string field, accepting JSON numbers for ids and codes.
@@ -220,7 +259,7 @@ fn mhz_to_hz(mhz: f64) -> Option<i64> {
         return None;
     }
     let hz = (mhz * 1_000_000.0).round();
-    if !hz.is_finite() || hz <= 0.0 || hz > i64::MAX as f64 {
+    if !hz.is_finite() || hz <= 0.0 || hz > MAX_FREQUENCY_HZ as f64 {
         return None;
     }
     Some(hz as i64)
@@ -233,7 +272,7 @@ fn ctcss_tenths_hz(node: &Map<String, Value>) -> Option<i32> {
         return None;
     }
     let tenths = (hz * 10.0).round();
-    if !tenths.is_finite() || tenths <= 0.0 || tenths > i32::MAX as f64 {
+    if !tenths.is_finite() || tenths <= 0.0 || tenths > MAX_CTCSS_TENTHS_HZ as f64 {
         return None;
     }
     Some(tenths as i32)
@@ -241,6 +280,10 @@ fn ctcss_tenths_hz(node: &Map<String, Value>) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
@@ -359,6 +402,8 @@ mod tests {
                 "SIX": node(json!("6")),
                 "EMPTY": node(json!("")),
                 "NUMERIC": json!({"LAT": "52.0", "LONG": "21.0", "Type": 4}),
+                "FLOAT": json!({"LAT": "52.0", "LONG": "21.0", "Type": 3.0}),
+                "STRING_FLOAT": json!({"LAT": "52.0", "LONG": "21.0", "Type": "3.0"}),
                 "MISSING": json!({"LAT": "52.0", "LONG": "21.0"})
             }
         })
@@ -373,6 +418,12 @@ mod tests {
         assert_eq!(draft_for(&drafts, "SIX").repeater_kind, "UNKNOWN");
         assert_eq!(draft_for(&drafts, "EMPTY").repeater_kind, "UNKNOWN");
         assert_eq!(draft_for(&drafts, "NUMERIC").repeater_kind, "NODE");
+        assert_eq!(
+            draft_for(&drafts, "FLOAT").repeater_kind,
+            "REPEATER",
+            "a numeric 3.0 Type must behave like 3"
+        );
+        assert_eq!(draft_for(&drafts, "STRING_FLOAT").repeater_kind, "REPEATER");
         assert_eq!(draft_for(&drafts, "MISSING").repeater_kind, "UNKNOWN");
     }
 
@@ -414,6 +465,20 @@ mod tests {
                     "TXFREQ": 145.25,
                     "RXFREQ": 145.25,
                     "CTCSS": 100.0
+                },
+                "TOOHIGH": {
+                    "LAT": "52.0",
+                    "LONG": "21.0",
+                    "TXFREQ": "10001.0",
+                    "RXFREQ": "145.25",
+                    "CTCSS": "300.1"
+                },
+                "MAXIMUM": {
+                    "LAT": "52.0",
+                    "LONG": "21.0",
+                    "TXFREQ": "10000.0",
+                    "RXFREQ": "145.25",
+                    "CTCSS": "300.0"
                 }
             }
         })
@@ -432,6 +497,15 @@ mod tests {
             assert_eq!(draft.freq_rx_hz, None, "{source_id} rx");
             assert_eq!(draft.ctcss_tenths_hz, None, "{source_id} ctcss");
         }
+
+        let too_high = draft_for(&drafts, "TOOHIGH");
+        assert_eq!(too_high.freq_tx_hz, None);
+        assert_eq!(too_high.freq_rx_hz, Some(145_250_000));
+        assert_eq!(too_high.ctcss_tenths_hz, None);
+
+        let maximum = draft_for(&drafts, "MAXIMUM");
+        assert_eq!(maximum.freq_tx_hz, Some(10_000_000_000));
+        assert_eq!(maximum.ctcss_tenths_hz, Some(3000));
 
         let numeric = draft_for(&drafts, "NUMERIC");
         assert_eq!(numeric.freq_tx_hz, Some(145_250_000));
@@ -524,6 +598,59 @@ mod tests {
         let mut changed = first[0].clone();
         changed.freq_tx_hz = Some(145_300_000);
         assert_ne!(first[0].row_hash, repeater_row_hash(&changed));
+
+        let mut moved = first[0].clone();
+        let location = moved.location.expect("location");
+        moved.location = Some(GeoPoint {
+            lat: location.lat + 1e-9,
+            lon: location.lon,
+        });
+        assert_ne!(
+            first[0].row_hash,
+            repeater_row_hash(&moved),
+            "full location precision must affect the hash"
+        );
+    }
+
+    fn spawn_http_server(status: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let address = listener.local_addr().expect("mock server address");
+
+        thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn fetch_body_reports_http_errors() {
+        let client = reqwest::Client::new();
+
+        let ok = spawn_http_server("200 OK", r#"{"nodes":{}}"#);
+        assert_eq!(
+            fetch_body(&client, &ok).await.expect("200 body"),
+            r#"{"nodes":{}}"#
+        );
+
+        let error = spawn_http_server("500 Internal Server Error", "down");
+        let error = fetch_body(&client, &error)
+            .await
+            .expect_err("500 must be an error");
+        assert!(
+            format!("{error:#}").contains("500"),
+            "unexpected error: {error:#}"
+        );
     }
 
     #[sqlx::test(migrations = "../../migrations")]
@@ -577,5 +704,19 @@ mod tests {
                 ("OFFLINE".to_string(), "OFFLINE".to_string()),
             ]
         );
+
+        // A second empty poll must not append another OFFLINE history row.
+        let stats = upsert_repeaters(&pool, SOURCE_TYPE, &empty, true)
+            .await
+            .expect("second reconcile");
+        assert_eq!(stats.changed, 0);
+        let history: Vec<(String, String)> = sqlx::query_as(
+            "SELECT change_kind, status FROM live_repeater_history \
+             WHERE source_type = 'FM_POLAND' AND source_id = 'HF2K' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("history rows after second reconcile");
+        assert_eq!(history.len(), 2, "{history:?}");
     }
 }

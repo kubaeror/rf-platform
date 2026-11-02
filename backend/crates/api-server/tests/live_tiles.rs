@@ -81,6 +81,21 @@ async fn seed_fixtures(pool: &PgPool) {
     .execute(pool)
     .await
     .expect("web sdr receiver is inserted");
+
+    sqlx::query(
+        "INSERT INTO web_sdr_receivers (\
+             name, url, location, location_name, bands, status, users, \
+             last_checked_at, last_online_at, source, is_active\
+         ) VALUES (\
+             'Hidden WebSDR', 'https://hidden.example.test/', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, \
+             'Warszawa', '20m', 'ONLINE', 1, \
+             now() - interval '1 minute', now() - interval '1 hour', 'MANUAL', false\
+         )",
+    )
+    .execute(pool)
+    .await
+    .expect("inactive web sdr receiver is inserted");
 }
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str, headers: HeaderMap) -> Response {
@@ -199,6 +214,55 @@ async fn live_sonde_and_web_sdr_tiles_are_non_empty(pool: PgPool) {
     assert!(
         body_contains(&sdr, "80m,40m"),
         "{sdr_uri} must contain the seeded receiver bands"
+    );
+    assert!(
+        !body_contains(&sdr, "Hidden WebSDR"),
+        "{sdr_uri} must not contain an inactive receiver"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn live_tile_routes_require_auth(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let jar = CookieJar::default();
+
+    for layer in LIVE_LAYERS {
+        let uri = format!("/api/v1/map/tiles/{layer}/0/0/0.mvt");
+        let response = get(&app, &uri, &jar, "203.0.113.110", HeaderMap::new()).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{uri} must require authentication"
+        );
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "unauthorized", "{uri}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn live_repeater_tile_renders_at_zoom_12(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let jar = login(&state, &app, "203.0.113.111", "live-tile-z12-admin").await;
+    seed_fixtures(&state.db).await;
+
+    // Warsaw (21.0122, 52.2297) at z=12.
+    let uri = "/api/v1/map/tiles/live_repeaters/12/2287/1348.mvt";
+    let response = get(&app, uri, &jar, "203.0.113.111", HeaderMap::new()).await;
+    assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    assert_content_type(&response, uri);
+    let bytes = body_bytes(response).await;
+    assert!(!bytes.is_empty(), "{uri} must return a non-empty tile");
+    assert!(
+        body_contains(&bytes, "Warsaw DMR"),
+        "{uri} must contain the seeded repeater"
+    );
+    assert!(
+        !body_contains(&bytes, "Hidden WebSDR"),
+        "{uri} must not contain unrelated inactive receivers"
     );
 }
 

@@ -160,7 +160,7 @@ contains no Rust toolchain.
 | `LOGIN_MAX_ATTEMPTS` | `5` |
 | `LOGIN_WINDOW_SECS` | `900` |
 | `MAP_STYLE_URL` | `https://tiles.openfreemap.org/styles/dark` |
-| `APRS_ENABLED` | `false` until live workers are deployed |
+| `APRS_ENABLED` | `false`; reserved flag, APRS is out of scope for Step 6 |
 
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
@@ -516,7 +516,7 @@ is `run`, which starts every enabled source and the maintenance loop.
 | Key | Value |
 | --- | --- |
 | `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
-| `LIVE_USER_AGENT` | Contactable value, for example `rf-platform-live-workers/0.1 (+https://<host>)` |
+| `LIVE_USER_AGENT` | Contactable value, for example `"rf-platform-live-workers/0.1 (+https://example.org/contact)"`; quote it in the environment UI because it contains spaces |
 | `LIVE_HTTP_TIMEOUT_SECS` | `30` |
 | `LIVE_BRANDMEISTER_INTERVAL_SECS` | `900`; do not poll faster than 15 minutes |
 | `LIVE_FM_POLAND_INTERVAL_SECS` | `600` |
@@ -525,7 +525,7 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `WEBSDR_ALLOW_PRIVATE` | `false`; never enable in production |
 | `SONDEHUB_ENABLED` | `true`; set `false` only to disable the stream |
 | `SONDEHUB_BBOX` | `10,45,28,58` |
-| `SONDEHUB_TOPIC` | `sondes/#` |
+| `SONDEHUB_TOPIC` | `sondes/#`; set it in the process environment when it contains `#` |
 | `SONDEHUB_MAX_RECONNECT_SECS` | `60` |
 | `RUST_LOG` | `info` |
 
@@ -547,7 +547,10 @@ network. DNS rebinding remains a documented residual risk.
 3. Confirm `worker_heartbeats` rows appear and the source tasks log their first
    successful poll. The SondeHub stream may take a few minutes to receive its
    first in-bbox sonde; that is normal.
-4. Optionally seed the curated WebSDR list once from a CSV in the container
+4. Optionally seed the curated WebSDR list once from a CSV. The file is not
+   baked into the image: mount it as a read-only volume (for example at
+   `/app/receivers.csv`) or copy it into the running container with
+   `docker cp <file> <container>:/app/receivers.csv`, then run from the container
    console:
 
    ```bash
@@ -555,13 +558,20 @@ network. DNS rebinding remains a documented residual risk.
    ```
 
    The CSV columns are `name,url,lat,lon,location_name,bands`; seeding is
-   idempotent by URL. Manage later changes through `/admin/web-sdrs`.
+   idempotent by URL and duplicate URLs collapse to the first row. Remove the
+   mount or copied file after the one-off run. Manage later changes through
+   `/admin/web-sdrs`.
 
 There is no in-binary scheduler for the live sources: `run` is the service and
 loops on its configured intervals. Deploy a new image manually after reviewing
 the commit; do not enable auto-deploy or preview deployments.
 
 ### Live worker post-deploy checks
+
+`psql` is not installed in the API or live-workers runtime images. Run these
+statements from a Coolify terminal on the PostGIS service, from a local client
+with `DATABASE_URL` set, or with a one-off `postgis/postgis:18-3.6` container on
+the same network.
 
 ```bash
 # Heartbeats exist for every configured source.

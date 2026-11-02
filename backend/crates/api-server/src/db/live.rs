@@ -441,7 +441,7 @@ impl From<WorkerHeartbeatRow> for WorkerStatus {
     }
 }
 
-/// List live repeaters, newest first by display name.
+/// List live repeaters ordered by display name, then callsign and id.
 pub async fn list_repeaters(
     pool: &PgPool,
     filters: &RepeaterFilters,
@@ -520,10 +520,13 @@ pub async fn list_sondes(
 }
 
 /// Fetch one live sonde and up to 720 track points from the last `hours`.
+///
+/// `hours` is clamped to 1–6 here as a second line of defence; the route also
+/// clamps it so negative and oversized query values behave consistently.
 pub async fn get_sonde(
     pool: &PgPool,
     serial: &str,
-    hours: u32,
+    hours: i64,
 ) -> Result<Option<LiveSondeDetail>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new("SELECT ");
     query.push(SONDE_SUMMARY_COLUMNS);
@@ -767,7 +770,8 @@ pub async fn delete_web_sdr(pool: &PgPool, id: Uuid) -> Result<bool, ApiError> {
     Ok(deleted > 0)
 }
 
-/// Counts and freshness timestamps for all live feeds.
+/// Counts for every current live feed: all repeaters and sondes, and active
+/// WebSDR receivers only. Timestamps are the latest row update per feed.
 pub async fn summary(pool: &PgPool) -> Result<LiveSummary, ApiError> {
     let row = sqlx::query_as::<_, SummaryRow>(
         "SELECT \

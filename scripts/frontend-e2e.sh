@@ -161,6 +161,7 @@ fi
 
 echo "seeding the smoke station, live rows, and admin"
 psql_run >/dev/null <<SQL
+\set e2e_point 'ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography'
 DELETE FROM station_channel_state_history
  WHERE station_id IN (SELECT id FROM stations WHERE business_key = repeat('e', 64));
 DELETE FROM station_state_history
@@ -178,7 +179,7 @@ DELETE FROM users WHERE username = '$E2E_ADMIN';
 INSERT INTO stations (business_key, source_type, station_kind, station_name,
                       location, location_name, location_precision, status, row_hash)
 VALUES (repeat('e', 64), 'RRL', 'FB', 'Smoke Station',
-        ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+        :e2e_point,
         'Warszawa', 'EXACT', 'ACTIVE', repeat('a', 64));
 
 INSERT INTO station_channels (station_id, channel_key, freq_tx_hz, modulation,
@@ -190,7 +191,7 @@ INSERT INTO live_repeaters (source_type, source_id, callsign, name, location,
                             location_name, freq_tx_hz, freq_rx_hz, color_code,
                             mode, status, last_seen_at, row_hash)
 VALUES ('BRANDMEISTER', 'e2e-bm', 'SP5E2E', 'E2E Repeater',
-        ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, 'Warszawa',
+        :e2e_point, 'Warszawa',
         439375000, 431775000, 1, 'DMR', 'ONLINE', now(), repeat('c', 64));
 
 INSERT INTO live_sondes (serial, sonde_type, manufacturer, frequency_hz, status,
@@ -199,21 +200,21 @@ INSERT INTO live_sondes (serial, sonde_type, manufacturer, frequency_hz, status,
                          latest_heading_deg)
 VALUES ('E2E-SONDE', 'RS41', 'Vaisala', 403000000, 'ACTIVE',
         now() - interval '10 minutes', now(),
-        ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+        :e2e_point,
         1234.5, 4.2, 8.1, 270);
 
 INSERT INTO sonde_positions (serial, observed_at, location, alt_m, vel_v_mps,
                              vel_h_mps, heading_deg, temperature_c,
                              humidity_pct, pressure_hpa, snr_db)
 VALUES ('E2E-SONDE', now(),
-        ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+        :e2e_point,
         1234.5, 4.2, 8.1, 270, -12.5, 45, 850, 12);
 
 INSERT INTO web_sdr_receivers (name, url, location, location_name, bands,
                                status, users, last_checked_at, last_online_at,
                                source, notes, is_active)
 VALUES ('E2E WebSDR', 'https://websdr.e2e.invalid/',
-        ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+        :e2e_point,
         'Warszawa', '80m, 40m', 'ONLINE', 3, now(), now(), 'MANUAL',
         'E2E receiver', true);
 SQL
@@ -237,6 +238,7 @@ printf 'ADMIN_USERNAME=%s\nADMIN_PASSWORD=%s\n' "$E2E_ADMIN" "$password" \
 
 echo "seeding the E2E watchdog and queued test alert"
 psql_run >/dev/null <<SQL
+\set e2e_point 'ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography'
 DELETE FROM alert_events
  WHERE watchdog_id IN (
    SELECT w.id FROM watchdogs w
@@ -250,7 +252,7 @@ INSERT INTO watchdogs (user_id, name, channel_type, target_endpoint,
                        center_point, radius_meters, event_types, is_active)
 SELECT id, 'E2E Watchdog', 'DISCORD_WEBHOOK',
        'https://discord.com/api/webhooks/000000000000000000/e2e-test-token',
-       ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography,
+       :e2e_point,
        50000,
        ARRAY['STATION_NEW', 'REPEATER_NEW', 'REPEATER_STATUS']::text[],
        true

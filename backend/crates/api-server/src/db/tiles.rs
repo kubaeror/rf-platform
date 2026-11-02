@@ -168,6 +168,7 @@ const CURRENT_STATIONS_SQL: &str = tile_sql!(
         WHERE s.location IS NOT NULL \
           AND ST_DWithin(s.location, bounds.center, bounds.radius) \
           AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
 );
@@ -211,6 +212,7 @@ const HISTORICAL_STATIONS_SQL: &str = tile_sql!(
         WHERE l.location IS NOT NULL \
           AND ST_DWithin(l.location, bounds.center, bounds.radius) \
           AND ST_Intersects(l.location::geometry, bounds.geom4326) \
+        ORDER BY l.id \
     ) \
     SELECT ST_AsMVT(features.*, 'stations', 4096, 'geom') FROM features"
 );
@@ -237,6 +239,7 @@ const CURRENT_LINKS_SQL: &str = tile_sql!(
                   ST_MakeLine(s.location::geometry, s.point_b_location::geometry), 3857 \
               ), bounds.geom \
           ) \
+        ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
 );
@@ -265,6 +268,7 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
                   ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
               ), bounds.geom \
           ) \
+        ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
 );
@@ -279,6 +283,7 @@ const CURRENT_NETWORK_SITES_SQL: &str = tile_sql!(
         WHERE s.location IS NOT NULL \
           AND ST_DWithin(s.location, bounds.center, bounds.radius) \
           AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features"
 );
@@ -312,6 +317,7 @@ const HISTORICAL_NETWORK_SITES_SQL: &str = tile_sql!(
         WHERE l.location IS NOT NULL \
           AND ST_DWithin(l.location, bounds.center, bounds.radius) \
           AND ST_Intersects(l.location::geometry, bounds.geom4326) \
+        ORDER BY l.id \
     ) \
     SELECT ST_AsMVT(features.*, 'network_sites', 4096, 'geom') FROM features"
 );
@@ -331,6 +337,7 @@ const CURRENT_LIVE_REPEATERS_SQL: &str = tile_sql!(
         WHERE r.location IS NOT NULL \
           AND ST_DWithin(r.location, bounds.center, bounds.radius) \
           AND ST_Intersects(r.location::geometry, bounds.geom4326) \
+        ORDER BY r.id \
     ) \
     SELECT ST_AsMVT(features.*, 'live_repeaters', 4096, 'geom') FROM features"
 );
@@ -345,6 +352,7 @@ const CURRENT_LIVE_SONDES_SQL: &str = tile_sql!(
         WHERE s.latest_position IS NOT NULL \
           AND ST_DWithin(s.latest_position, bounds.center, bounds.radius) \
           AND ST_Intersects(s.latest_position::geometry, bounds.geom4326) \
+        ORDER BY s.serial \
     ) \
     SELECT ST_AsMVT(features.*, 'live_sondes', 4096, 'geom') FROM features"
 );
@@ -361,6 +369,7 @@ const CURRENT_WEB_SDRS_SQL: &str = tile_sql!(
           AND w.location IS NOT NULL \
           AND ST_DWithin(w.location, bounds.center, bounds.radius) \
           AND ST_Intersects(w.location::geometry, bounds.geom4326) \
+        ORDER BY w.id \
     ) \
     SELECT ST_AsMVT(features.*, 'web_sdrs', 4096, 'geom') FROM features"
 );

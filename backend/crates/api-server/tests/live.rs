@@ -129,6 +129,23 @@ async fn seed_fixtures(pool: &PgPool) -> Fixtures {
     .await
     .expect("web sdr receiver is inserted");
 
+    // Inactive receivers stay visible to admins but must never leak into the
+    // public list, summary count, or map tile.
+    sqlx::query(
+        "INSERT INTO web_sdr_receivers (\
+             name, url, location, location_name, bands, status, users, \
+             last_checked_at, last_online_at, source, is_active\
+         ) VALUES (\
+             'Hidden WebSDR', 'https://hidden.example.test/', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, \
+             'Warszawa', '20m', 'ONLINE', 1, \
+             now() - interval '1 minute', now() - interval '1 hour', 'MANUAL', false\
+         )",
+    )
+    .execute(pool)
+    .await
+    .expect("inactive web sdr receiver is inserted");
+
     Fixtures {
         repeater_id,
         web_sdr_id,
@@ -419,10 +436,18 @@ async fn live_summary_returns_counts(pool: PgPool) {
     let response = get(&app, "/api/v1/live/web-sdrs", &jar, IP_SUMMARY).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
-    assert_eq!(body["total"], 1);
+    assert_eq!(body["total"], 1, "the inactive WebSDR must not be counted");
     let receiver = &items(&body)[0];
     assert_eq!(receiver["id"], fixtures.web_sdr_id.to_string());
     assert_eq!(receiver["name"], "Warsaw WebSDR");
+    assert_eq!(
+        items(&body)
+            .iter()
+            .map(|item| item["name"].as_str().expect("receiver name"))
+            .collect::<Vec<_>>(),
+        vec!["Warsaw WebSDR"],
+        "inactive receivers must not appear in the public list"
+    );
     assert_eq!(receiver["url"], "https://sdr.example.test/");
     assert_eq!(receiver["location_name"], "Warszawa");
     assert_eq!(receiver["bands"], "80m,40m");
@@ -592,6 +617,7 @@ async fn sonde_detail_returns_positions(pool: PgPool) {
         ("?hours=1", 2),
         ("?hours=6", 4),
         ("?hours=0", 2),
+        ("?hours=-5", 2),
         ("?hours=99", 4),
     ] {
         let response = get(
@@ -610,11 +636,12 @@ async fn sonde_detail_returns_positions(pool: PgPool) {
         );
     }
 
-    // The track is capped at the newest 720 points.
+    // The track is capped at the newest 720 points; the altitude carries the
+    // sequence number so the retained window can be verified exactly.
     sqlx::query(
         "INSERT INTO sonde_positions (serial, observed_at, location, alt_m) \
          SELECT $1, now() - (n || ' seconds')::interval, \
-                ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography, 12000.0 \
+                ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography, n::float8 \
          FROM generate_series(1, 721) AS n",
     )
     .bind(SERIAL)
@@ -640,6 +667,19 @@ async fn sonde_detail_returns_positions(pool: PgPool) {
     let mut sorted = observed.clone();
     sorted.sort_unstable();
     assert_eq!(observed, sorted, "capped positions are ordered ascending");
+
+    let altitudes: Vec<f64> = positions
+        .iter()
+        .map(|position| position["alt_m"].as_f64().expect("alt_m"))
+        .collect();
+    assert!(
+        altitudes.contains(&719.0),
+        "the newest generated point inside the 720-point window must be retained"
+    );
+    assert!(
+        !altitudes.contains(&720.0),
+        "older generated points beyond the newest 720 must be dropped"
+    );
 
     let response = get(&app, "/api/v1/live/sondes/UNKNOWN", &jar, IP_SONDE).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1039,12 +1079,22 @@ async fn admin_web_sdr_rejects_private_url(pool: PgPool) {
         "http://10.0.0.1/",
         "http://192.168.1.20/",
         "http://172.16.0.1/",
+        "http://100.64.0.1/",
+        "http://100.127.255.254/",
+        "http://198.18.0.1/",
+        "http://240.0.0.1/",
+        "http://255.255.255.255/",
         "http://169.254.169.254/",
         "http://224.0.0.1/",
         "http://0.0.0.0/",
         "http://[::1]/",
         "http://[fc00::1]/",
         "http://[fe80::1]/",
+        "http://[::127.0.0.1]/",
+        "http://[64:ff9b::a00:1]/",
+        "http://[2002:0a00:0001::]/",
+        "http://[2001:0000::1]/",
+        "http://user:pass@example.test/sdr",
         "file:///etc/passwd",
         "ftp://example.test/receiver",
     ] {

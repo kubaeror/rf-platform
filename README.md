@@ -206,7 +206,7 @@ still renders but API requests return `502`.
 | `make frontend-build` | Type-check and build `frontend/dist/`. |
 | `make frontend-test` | Vitest once in jsdom. |
 | `make frontend-size` | Enforce gzip bundle budgets from the Vite manifest. |
-| `make frontend-e2e` | Playwright smoke test against the real API and a preview build. |
+| `make frontend-e2e` | Playwright end-to-end tests against the real API and a preview build. |
 | `cd frontend && npm run lint` | ESLint. |
 | `cd frontend && npm run typecheck` | `tsc --noEmit`. |
 | `cd frontend && npm run lighthouse` | Lighthouse CI against the built login page. |
@@ -216,7 +216,7 @@ still renders but API requests return `502`.
 Chrome/Chromium binary; if none is found, install Playwright's Chromium
 (`npx playwright install chromium`) and point `CHROME_PATH` at it.
 
-### End-to-end smoke test
+### End-to-end browser test
 
 `make frontend-e2e` runs `frontend/e2e/smoke.spec.ts`,
 `frontend/e2e/live.spec.ts`, and `frontend/e2e/watchdogs.spec.ts` with
@@ -353,8 +353,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `MAP_STYLE_URL` | Map style URL returned by the API (OpenFreeMap dark style by default). |
 | `VITE_MAP_STYLE_URL` | Build-time map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
-| `APRS_ENABLED` | Enables the APRS live feed once live workers exist; off by default. |
-| `LIVE_USER_AGENT` | Contactable User-Agent for BrandMeister, FM Poland, and WebSDR requests. |
+| `APRS_ENABLED` | Reserved flag; APRS is out of scope for Step 6 and this value has no live-worker effect. |
+| `LIVE_USER_AGENT` | Contactable User-Agent for BrandMeister, FM Poland, and WebSDR requests, for example `"rf-platform-live-workers/0.1 (+https://example.org/contact)"`; quote values containing spaces. |
 | `LIVE_HTTP_TIMEOUT_SECS` | HTTP timeout for live source requests, default `30`. |
 | `LIVE_BRANDMEISTER_INTERVAL_SECS` | BrandMeister poll interval, default `900`. |
 | `LIVE_FM_POLAND_INTERVAL_SECS` | FM Poland poll interval, default `600`. |
@@ -363,7 +363,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback WebSDR URLs; development only, `false` by default. |
 | `SONDEHUB_ENABLED` | Enable the SondeHub stream, default `true`. |
 | `SONDEHUB_BBOX` | `min_lon,min_lat,max_lon,max_lat` acceptance box for new sondes, default `10,45,28,58`. |
-| `SONDEHUB_TOPIC` | MQTT topic, default `sondes/#`. |
+| `SONDEHUB_TOPIC` | MQTT topic, default `sondes/#`; set it in the process environment when it contains `#`. |
 | `SONDEHUB_MAX_RECONNECT_SECS` | SondeHub reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
 | `API_BASE_URL` | API base URL used by the watchdog health loop, default `http://api:8080`. |
@@ -603,14 +603,17 @@ make live-once
 `make live-once` is a manual smoke/backfill helper, not part of `make smoke`:
 the test suite uses fixtures and local mocks, never the external APIs. The
 WebSDR CSV has the columns `name,url,lat,lon,location_name,bands` and is
-idempotent by URL. The worker holds a Postgres advisory lock per source, so a
-second replica skips a source instead of double-ingesting it.
+idempotent by URL; duplicate URLs in one file are collapsed to the first row.
+The worker holds a Postgres advisory lock per source, so a second replica skips
+a source instead of double-ingesting it. Poll intervals below the documented
+minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
+`live-workers` exit at startup; there is no fast-poll override.
 
 Live worker environment variables:
 
 | Key | Purpose |
 | --- | --- |
-| `LIVE_USER_AGENT` | Contactable User-Agent for source APIs; set a production value with a real contact URL. |
+| `LIVE_USER_AGENT` | Contactable User-Agent for source APIs, e.g. `"rf-platform-live-workers/0.1 (+https://example.org/contact)"`; quote values with spaces and set a real contact URL in production. |
 | `LIVE_HTTP_TIMEOUT_SECS` | Per-request HTTP timeout, default `30`. |
 | `LIVE_BRANDMEISTER_INTERVAL_SECS` | BrandMeister poll interval, default `900`; do not poll faster than 15 minutes. |
 | `LIVE_FM_POLAND_INTERVAL_SECS` | FM Poland poll interval, default `600`. |
@@ -619,7 +622,7 @@ Live worker environment variables:
 | `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback receiver URLs; development only, keep `false` in production. |
 | `SONDEHUB_ENABLED` | Enable the SondeHub stream, default `true`. |
 | `SONDEHUB_BBOX` | `min_lon,min_lat,max_lon,max_lat` for accepting new sondes, default `10,45,28,58`. |
-| `SONDEHUB_TOPIC` | MQTT subscription topic, default `sondes/#`. |
+| `SONDEHUB_TOPIC` | MQTT subscription topic, default `sondes/#`. Set it in the process environment when it contains `#`. |
 | `SONDEHUB_MAX_RECONNECT_SECS` | Reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | How long `--once` streams SondeHub before exiting, default `30`. |
 

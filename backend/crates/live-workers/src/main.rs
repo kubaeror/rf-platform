@@ -18,6 +18,7 @@ use tracing_subscriber::EnvFilter;
 
 const POOL_MAX_CONNECTIONS: u32 = 10;
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const MAINTENANCE_RETRY_CAP: Duration = Duration::from_secs(15 * 60);
 const MIN_BACKOFF: Duration = Duration::from_secs(60);
 
 #[tokio::main]
@@ -224,12 +225,28 @@ async fn source_loop(kind: SourceKind, ctx: WorkerContext) -> anyhow::Result<()>
 }
 
 async fn maintenance_loop(pool: PgPool) -> anyhow::Result<()> {
+    let mut failures = 0_u32;
     loop {
-        if let Err(error) = run_maintenance(&pool).await {
-            tracing::warn!(%error, "live retention failed");
+        match run_maintenance(&pool).await {
+            Ok(()) => {
+                failures = 0;
+                tokio::time::sleep(MAINTENANCE_INTERVAL).await;
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                let delay = maintenance_retry_delay(failures);
+                tracing::warn!(%error, ?delay, "live retention failed; retrying sooner");
+                tokio::time::sleep(delay).await;
+            }
         }
-        tokio::time::sleep(MAINTENANCE_INTERVAL).await;
     }
+}
+
+/// Short exponential retry after a failed maintenance run, capped well below
+/// the daily success cadence so a transient database error does not skip
+/// retention for a whole day.
+fn maintenance_retry_delay(failures: u32) -> Duration {
+    backoff_delay(MIN_BACKOFF, failures, MAINTENANCE_RETRY_CAP)
 }
 
 fn backoff_delay(base: Duration, failures: u32, cap: Duration) -> Duration {
@@ -308,6 +325,17 @@ mod tests {
     fn backoff_respects_a_smaller_cap() {
         let delay = backoff_delay(Duration::from_secs(60), 4, Duration::from_secs(60));
         assert_eq!(delay, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn maintenance_retries_sooner_than_the_daily_cadence() {
+        assert_eq!(maintenance_retry_delay(1), Duration::from_secs(60));
+        assert_eq!(maintenance_retry_delay(2), Duration::from_secs(120));
+        assert_eq!(maintenance_retry_delay(3), Duration::from_secs(240));
+        assert_eq!(maintenance_retry_delay(4), Duration::from_secs(480));
+        assert_eq!(maintenance_retry_delay(5), MAINTENANCE_RETRY_CAP);
+        assert_eq!(maintenance_retry_delay(100), MAINTENANCE_RETRY_CAP);
+        assert!(MAINTENANCE_RETRY_CAP < MAINTENANCE_INTERVAL);
     }
 
     #[test]

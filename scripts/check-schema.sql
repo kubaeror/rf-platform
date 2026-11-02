@@ -934,6 +934,152 @@ BEGIN
 END
 $$;
 
+-- 6a constraints: assert the check-vs-unique kind, unique columns, and index
+-- columns rather than only the constraint/index names.
+DO $$
+DECLARE
+    con text;
+    checks text[] := ARRAY[
+        'live_repeaters_source_type_chk',
+        'live_repeaters_kind_chk',
+        'live_repeaters_status_chk',
+        'live_repeaters_freq_chk',
+        'live_sondes_status_chk',
+        'web_sdr_receivers_status_chk',
+        'web_sdr_receivers_source_chk',
+        'web_sdr_receivers_url_chk',
+        'worker_heartbeats_status_chk'
+    ];
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters_source_uq:live_repeaters:UNIQUE (source_type, source_id)',
+        'sonde_positions_serial_time_uq:sonde_positions:UNIQUE (serial, observed_at)',
+        'web_sdr_receivers_url_uq:web_sdr_receivers:UNIQUE (url)'
+    ];
+    tbl text;
+    def text;
+BEGIN
+    FOREACH con IN ARRAY checks LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'constraint % must be a CHECK constraint', con;
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY specs LOOP
+        con := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        def := substr(spec, length(con) + length(tbl) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'u'
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'worker_heartbeats_status_chk'
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%UNKNOWN%'
+    ) THEN
+        RAISE EXCEPTION 'worker_heartbeats_status_chk must allow UNKNOWN';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_repeaters_location_gist:live_repeaters:location',
+        'live_repeaters_source_type_idx:live_repeaters:source_type',
+        'live_repeaters_status_idx:live_repeaters:status',
+        'live_repeaters_freq_tx_idx:live_repeaters:freq_tx_hz',
+        'live_repeaters_last_seen_idx:live_repeaters:last_seen_at',
+        'live_repeater_history_repeater_date_idx:live_repeater_history:repeater_id',
+        'live_repeater_history_observed_idx:live_repeater_history:observed_at',
+        'live_sondes_latest_position_gist:live_sondes:latest_position',
+        'live_sondes_last_seen_idx:live_sondes:last_seen_at',
+        'live_sondes_frequency_idx:live_sondes:frequency_hz',
+        'live_sondes_status_idx:live_sondes:status',
+        'sonde_positions_serial_date_idx:sonde_positions:serial',
+        'sonde_positions_location_gist:sonde_positions:location',
+        'sonde_positions_observed_idx:sonde_positions:observed_at',
+        'web_sdr_receivers_location_gist:web_sdr_receivers:location',
+        'web_sdr_receivers_status_idx:web_sdr_receivers:status',
+        'web_sdr_receivers_active_idx:web_sdr_receivers:is_active',
+        'web_sdr_checks_receiver_date_idx:web_sdr_checks:receiver_id',
+        'web_sdr_checks_checked_idx:web_sdr_checks:checked_at'
+    ];
+    idx text;
+    tbl text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        first_col := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'index % on public.% must start with column %', idx, tbl, first_col;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'live_repeater_history_repeater_date_idx'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'observed_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%observed_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'live_repeater_history_repeater_date_idx must be (repeater_id, observed_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'sonde_positions_serial_date_idx'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'observed_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%observed_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'sonde_positions_serial_date_idx must be (serial, observed_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'web_sdr_checks_receiver_date_idx'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'checked_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%checked_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'web_sdr_checks_receiver_date_idx must be (receiver_id, checked_at DESC)';
+    END IF;
+END
+$$;
+
 DO $$
 DECLARE
     spec text;
