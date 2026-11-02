@@ -642,7 +642,7 @@ pub struct LiveSondeDetailQuery {
 ///
 /// `target_endpoint` is sensitive: it is populated only when the caller owns
 /// the watchdog. Other admins receive `None` and `target_masked: true`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct WatchdogSummary {
     pub id: Uuid,
     pub name: String,
@@ -661,7 +661,33 @@ pub struct WatchdogSummary {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Deserialize)]
+impl std::fmt::Debug for WatchdogSummary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogSummary")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field(
+                "target_endpoint",
+                &self.target_endpoint.as_ref().map(|_| "<redacted>"),
+            )
+            .field("target_masked", &self.target_masked)
+            .field("center", &self.center)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .field("last_fired_at", &self.last_fired_at)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
 pub struct WatchdogCreateRequest {
     pub name: String,
     pub channel_type: String,
@@ -675,11 +701,29 @@ pub struct WatchdogCreateRequest {
     pub is_active: Option<bool>,
 }
 
+impl std::fmt::Debug for WatchdogCreateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogCreateRequest")
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field("target_endpoint", &"<redacted>")
+            .field("center", &self.center)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .finish()
+    }
+}
+
 /// A partial watchdog update.
 ///
 /// Nullable fields use a double option so a JSON `null` can clear a value while
 /// an omitted key leaves it unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct WatchdogUpdateRequest {
     pub name: Option<String>,
     pub channel_type: Option<String>,
@@ -696,6 +740,27 @@ pub struct WatchdogUpdateRequest {
     pub freq_max_hz: Option<Option<i64>>,
     pub event_types: Option<Vec<String>>,
     pub is_active: Option<bool>,
+}
+
+impl std::fmt::Debug for WatchdogUpdateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogUpdateRequest")
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field(
+                "target_endpoint",
+                &self.target_endpoint.as_ref().map(|_| "<redacted>"),
+            )
+            .field("center", &self.center)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .finish()
+    }
 }
 
 impl WatchdogUpdateRequest {
@@ -751,4 +816,73 @@ pub struct ListAlertEventsQuery {
     pub status: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENDPOINT: &str = "https://discord.com/api/webhooks/123456789012345678/secret-token";
+
+    fn assert_redacted(debug: &str) {
+        assert!(
+            !debug.contains(ENDPOINT),
+            "Debug must not expose target_endpoint: {debug}"
+        );
+        assert!(
+            debug.contains("<redacted>"),
+            "Debug must mark target_endpoint as redacted: {debug}"
+        );
+    }
+
+    #[test]
+    fn watchdog_debug_impls_redact_target_endpoint() {
+        let now = Utc::now();
+        let summary = WatchdogSummary {
+            id: Uuid::nil(),
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: Some(ENDPOINT.to_string()),
+            target_masked: false,
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+            last_fired_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        assert_redacted(&format!("{summary:?}"));
+
+        let create = WatchdogCreateRequest {
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: ENDPOINT.to_string(),
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: Some(145_000_000),
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: None,
+        };
+        assert_redacted(&format!("{create:?}"));
+
+        let update = WatchdogUpdateRequest {
+            name: None,
+            channel_type: None,
+            target_endpoint: Some(ENDPOINT.to_string()),
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: None,
+            is_active: None,
+        };
+        assert_redacted(&format!("{update:?}"));
+    }
 }

@@ -96,7 +96,7 @@ pub struct GeoPoint {
 }
 
 /// The watchdog fields needed to decide whether an event matches.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct WatchdogRow {
     pub id: Uuid,
     pub user_id: Option<Uuid>,
@@ -110,6 +110,26 @@ pub struct WatchdogRow {
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: bool,
+}
+
+impl std::fmt::Debug for WatchdogRow {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WatchdogRow")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field("target_endpoint", &"<redacted>")
+            .field("center", &self.center)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .finish()
+    }
 }
 
 /// A normalized history event ready to be matched against watchdogs.
@@ -162,8 +182,10 @@ pub fn repeater_event_kind(change_kind: &str) -> Option<EventKind> {
 ///
 /// A row with no earlier row for the same `(station_id, channel_key)` is new.
 /// Later rows only produce an event when a tracked field changed. An expired
-/// row is a `CHANNEL_EXPIRED` event unless the parent station also expired on
-/// the same snapshot date, in which case the per-channel flood is suppressed.
+/// row is a `CHANNEL_EXPIRED` event, including the first row observed for a
+/// channel: a channel that appears already expired is not reported as new. The
+/// event is suppressed only when the parent station also expired on the same
+/// snapshot date, which avoids a per-channel flood on station expiry.
 pub fn channel_event_kind(
     is_first: bool,
     current: &ChannelFields,
@@ -267,12 +289,30 @@ pub fn format_frequency(hz: i64) -> String {
     format!("{:.3} MHz", hz as f64 / 1_000_000.0)
 }
 
-/// Polish label for a live status value.
+/// Polish label for a lifecycle or live status value.
 pub fn status_label(status: &str) -> &'static str {
     match status.trim().to_ascii_uppercase().as_str() {
+        "ACTIVE" => "Aktywny",
+        "EXPIRED" => "Wygasły",
+        "CONFIRMED_DEAD" => "Potwierdzony jako nieaktywny",
         "ONLINE" => "Online",
         "OFFLINE" => "Offline",
         _ => "Nieznany",
+    }
+}
+
+/// Polish label for a channel modulation value.
+pub fn modulation_label(modulation: &str) -> &'static str {
+    match modulation.trim().to_ascii_uppercase().as_str() {
+        "AM" => "AM (amplituda)",
+        "FM" => "FM (częstotliwość)",
+        "SSB" => "SSB (jednowstęgowa)",
+        "CW" => "CW (telegrafia)",
+        "PM" => "PM (faza)",
+        "PULSE" => "Impulsowa",
+        "OFDM" => "OFDM",
+        "DIGITAL" => "Cyfrowa",
+        _ => "Nieznana",
     }
 }
 
@@ -594,7 +634,16 @@ mod tests {
             channel_event_kind(false, &expired, Some(&active), true),
             None
         );
-        assert_eq!(channel_event_kind(true, &expired, None, true), None);
+        assert_eq!(
+            channel_event_kind(true, &expired, None, false),
+            Some(EventKind::ChannelExpired),
+            "a channel that first appears expired must not be reported as new"
+        );
+        assert_eq!(
+            channel_event_kind(true, &expired, None, true),
+            None,
+            "a first row is suppressed when its parent expired on the same snapshot"
+        );
     }
 
     #[test]
@@ -612,6 +661,23 @@ mod tests {
         assert_eq!(status_label("ONLINE"), "Online");
         assert_eq!(status_label("OFFLINE"), "Offline");
         assert_eq!(status_label("UNKNOWN"), "Nieznany");
+        assert_eq!(status_label("ACTIVE"), "Aktywny");
+        assert_eq!(status_label("EXPIRED"), "Wygasły");
+        assert_eq!(
+            status_label("CONFIRMED_DEAD"),
+            "Potwierdzony jako nieaktywny"
+        );
+        assert_eq!(modulation_label("FM"), "FM (częstotliwość)");
+        assert_eq!(modulation_label("am"), "AM (amplituda)");
+        assert_eq!(modulation_label("UNKNOWN"), "Nieznana");
+    }
+
+    #[test]
+    fn watchdog_debug_redacts_target_endpoint() {
+        let watchdog = watchdog_with(None, None, None, None, None);
+        let debug = format!("{watchdog:?}");
+        assert!(!debug.contains(&watchdog.target_endpoint));
+        assert!(debug.contains("<redacted>"));
     }
 
     #[test]

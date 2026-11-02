@@ -78,7 +78,8 @@ rf-platform/
     │   ├── 0006_indexes_triggers.sql
     │   ├── 0007_state_history.sql
     │   ├── 0008_live.sql
-    │   └── 0009_watchdogs.sql
+    │   ├── 0009_watchdogs.sql
+    │   └── 0010_watchdog_indexes.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types

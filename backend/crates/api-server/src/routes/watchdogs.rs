@@ -161,7 +161,14 @@ pub async fn queue_test_alert(
         .ok_or_else(|| ApiError::conflict("watchdog has no owner"))?;
 
     enforce_test_rate_limit(&state, watchdog.id).await?;
-    watchdogs::insert_test_alert(&state.db, watchdog.id, owner_id, &watchdog.name).await?;
+    if let Err(error) =
+        watchdogs::insert_test_alert(&state.db, watchdog.id, owner_id, &watchdog.name).await
+    {
+        // The Redis slot was taken before the insert. Release it so a transient
+        // database error does not lock the user out of test alerts for a minute.
+        release_test_rate_limit(&state, watchdog.id).await;
+        return Err(error);
+    }
 
     Ok((StatusCode::ACCEPTED, Json(json!({"queued": true}))))
 }
@@ -220,7 +227,11 @@ async fn load_manageable(
 }
 
 async fn enforce_create_rate_limit(state: &AppState, user_id: Uuid) -> Result<(), ApiError> {
-    let mut connection = state.redis.get().await.map_err(rate_limiter_unavailable)?;
+    let mut connection = state
+        .redis
+        .get()
+        .await
+        .map_err(|error| rate_limiter_unavailable("create", error))?;
     let key = format!("watchdog:create:{user_id}");
 
     let count: i64 = deadpool_redis::redis::cmd("EVAL")
@@ -230,7 +241,7 @@ async fn enforce_create_rate_limit(state: &AppState, user_id: Uuid) -> Result<()
         .arg(CREATE_WINDOW_SECS)
         .query_async(&mut connection)
         .await
-        .map_err(rate_limiter_unavailable)?;
+        .map_err(|error| rate_limiter_unavailable("create", error))?;
 
     if count > MAX_CREATES_PER_WINDOW {
         return Err(ApiError::too_many_requests(
@@ -242,7 +253,11 @@ async fn enforce_create_rate_limit(state: &AppState, user_id: Uuid) -> Result<()
 }
 
 async fn enforce_test_rate_limit(state: &AppState, watchdog_id: Uuid) -> Result<(), ApiError> {
-    let mut connection = state.redis.get().await.map_err(rate_limiter_unavailable)?;
+    let mut connection = state
+        .redis
+        .get()
+        .await
+        .map_err(|error| rate_limiter_unavailable("test alert", error))?;
     let key = format!("watchdog:test:{watchdog_id}");
 
     let acquired: Option<String> = deadpool_redis::redis::cmd("SET")
@@ -253,7 +268,7 @@ async fn enforce_test_rate_limit(state: &AppState, watchdog_id: Uuid) -> Result<
         .arg(TEST_ALERT_WINDOW_SECS)
         .query_async(&mut connection)
         .await
-        .map_err(rate_limiter_unavailable)?;
+        .map_err(|error| rate_limiter_unavailable("test alert", error))?;
 
     if acquired.is_none() {
         return Err(ApiError::too_many_requests(
@@ -264,8 +279,36 @@ async fn enforce_test_rate_limit(state: &AppState, watchdog_id: Uuid) -> Result<
     Ok(())
 }
 
-fn rate_limiter_unavailable(error: impl std::fmt::Display) -> ApiError {
-    tracing::error!(%error, "watchdog test rate limiter unavailable");
+/// Best-effort release of a test-alert slot after the database insert failed.
+async fn release_test_rate_limit(state: &AppState, watchdog_id: Uuid) {
+    let key = format!("watchdog:test:{watchdog_id}");
+    let mut connection = match state.redis.get().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                watchdog_id = %watchdog_id,
+                "could not release watchdog test-alert slot"
+            );
+            return;
+        }
+    };
+
+    if let Err(error) = deadpool_redis::redis::cmd("DEL")
+        .arg(&key)
+        .query_async::<i64>(&mut connection)
+        .await
+    {
+        tracing::warn!(
+            %error,
+            watchdog_id = %watchdog_id,
+            "could not release watchdog test-alert slot"
+        );
+    }
+}
+
+fn rate_limiter_unavailable(operation: &'static str, error: impl std::fmt::Display) -> ApiError {
+    tracing::error!(%error, operation, "watchdog rate limiter unavailable");
     ApiError::internal("rate limiter unavailable")
 }
 
@@ -378,6 +421,12 @@ fn validate_values(values: WatchdogValues) -> Result<WatchdogValues, ApiError> {
     {
         return Err(ApiError::bad_request(
             "freq_min_hz must not exceed freq_max_hz",
+        ));
+    }
+
+    if values.event_types.is_empty() {
+        return Err(ApiError::bad_request(
+            "event_types must contain at least one event type",
         ));
     }
 
@@ -599,6 +648,13 @@ mod tests {
         merged.teryt_code = None;
         merged.freq_min_hz = Some(145_000_000);
         assert!(validate_values(merged).is_ok());
+    }
+
+    #[test]
+    fn event_types_must_not_be_empty() {
+        let mut merged = values(DISCORD_WEBHOOK_FOR_TESTS, "DISCORD_WEBHOOK");
+        merged.event_types.clear();
+        assert!(validate_values(merged).is_err());
     }
 
     #[test]

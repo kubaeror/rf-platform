@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use tracing_subscriber::EnvFilter;
 use watchdog_bot::cli::{Cli, Command, RunArgs};
-use watchdog_bot::config::Config;
+use watchdog_bot::config::{Config, DEFAULT_PUBLIC_BASE_URL};
 use watchdog_bot::{
     HealthState, delivery_client, run_dispatcher, run_dispatcher_with_shutdown, run_health,
     run_maintenance, run_matcher,
@@ -47,6 +47,14 @@ fn init_tracing() {
 }
 
 async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
+    if config.uses_default_public_base_url() {
+        tracing::warn!(
+            public_base_url = %config.public_base_url,
+            default_public_base_url = DEFAULT_PUBLIC_BASE_URL,
+            "PUBLIC_BASE_URL is still the localhost default; alert deep links will not work for recipients"
+        );
+    }
+
     let pool = PgPoolOptions::new()
         .max_connections(POOL_MAX_CONNECTIONS)
         .acquire_timeout(Duration::from_secs(5))

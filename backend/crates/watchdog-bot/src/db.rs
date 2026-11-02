@@ -15,8 +15,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::matcher::{
     AlertCandidate, ChannelFields, EventKind, GeoPoint, WatchdogRow, channel_event_kind,
-    format_frequency, json_location, json_string, repeater_deep_link, repeater_event_kind,
-    station_deep_link, station_event_kind, status_label,
+    format_frequency, json_location, json_string, modulation_label, repeater_deep_link,
+    repeater_event_kind, station_deep_link, station_event_kind, status_label,
 };
 
 /// Rows read per matcher batch. One transaction covers one batch.
@@ -124,7 +124,6 @@ SELECT id,
 FROM watchdogs
 WHERE is_active
   AND user_id IS NOT NULL
-  AND $1 = ANY(event_types)
 ORDER BY id
 ";
 
@@ -208,7 +207,7 @@ struct RepeaterHistoryRow {
     current_lon: Option<f64>,
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 struct WatchdogDbRow {
     id: Uuid,
     user_id: Option<Uuid>,
@@ -223,6 +222,27 @@ struct WatchdogDbRow {
     freq_max_hz: Option<i64>,
     event_types: Vec<String>,
     is_active: bool,
+}
+
+impl std::fmt::Debug for WatchdogDbRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogDbRow")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field("target_endpoint", &"<redacted>")
+            .field("center_lat", &self.center_lat)
+            .field("center_lon", &self.center_lon)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .finish()
+    }
 }
 
 impl WatchdogDbRow {
@@ -247,6 +267,19 @@ impl WatchdogDbRow {
     }
 }
 
+/// Load every active, owned watchdog once for a batch. Event-type filtering
+/// happens in memory through [`crate::matcher::matches`], so a batch of history
+/// rows no longer issues one watchdog query per candidate event.
+async fn load_active_watchdogs(
+    tx: &mut Transaction<'_, Postgres>,
+) -> anyhow::Result<Vec<WatchdogRow>> {
+    let rows: Vec<WatchdogDbRow> = sqlx::query_as(WATCHDOG_SQL)
+        .fetch_all(&mut **tx)
+        .await
+        .context("loading active watchdogs")?;
+    Ok(rows.into_iter().map(WatchdogDbRow::into_watchdog).collect())
+}
+
 async fn process_station_history(pool: &PgPool, config: &Config) -> anyhow::Result<usize> {
     let mut inserted = 0;
 
@@ -265,9 +298,10 @@ async fn process_station_history(pool: &PgPool, config: &Config) -> anyhow::Resu
             break;
         }
 
+        let watchdogs = load_active_watchdogs(&mut tx).await?;
         for row in &rows {
             if let Some(candidate) = station_candidate(row, config) {
-                inserted += insert_matches(&mut tx, &candidate).await?;
+                inserted += insert_matches(&mut tx, &watchdogs, &candidate).await?;
             }
         }
 
@@ -302,9 +336,10 @@ async fn process_channel_history(pool: &PgPool, config: &Config) -> anyhow::Resu
             break;
         }
 
+        let watchdogs = load_active_watchdogs(&mut tx).await?;
         for row in &rows {
             if let Some(candidate) = channel_candidate(row, config) {
-                inserted += insert_matches(&mut tx, &candidate).await?;
+                inserted += insert_matches(&mut tx, &watchdogs, &candidate).await?;
             }
         }
 
@@ -339,9 +374,10 @@ async fn process_repeater_history(pool: &PgPool, config: &Config) -> anyhow::Res
             break;
         }
 
+        let watchdogs = load_active_watchdogs(&mut tx).await?;
         for row in &rows {
             if let Some(candidate) = repeater_candidate(row, config) {
-                inserted += insert_matches(&mut tx, &candidate).await?;
+                inserted += insert_matches(&mut tx, &watchdogs, &candidate).await?;
             }
         }
 
@@ -611,22 +647,16 @@ fn repeater_candidate(row: &RepeaterHistoryRow, config: &Config) -> Option<Alert
 
 async fn insert_matches(
     tx: &mut Transaction<'_, Postgres>,
+    watchdogs: &[WatchdogRow],
     candidate: &AlertCandidate,
 ) -> anyhow::Result<usize> {
-    let watchdogs: Vec<WatchdogDbRow> = sqlx::query_as(WATCHDOG_SQL)
-        .bind(candidate.event_kind.as_str())
-        .fetch_all(&mut **tx)
-        .await
-        .context("loading matching watchdogs")?;
-
     let mut inserted = 0;
     for watchdog in watchdogs {
-        let watchdog = watchdog.into_watchdog();
-        if !crate::matcher::matches(&watchdog, candidate) {
+        if !crate::matcher::matches(watchdog, candidate) {
             continue;
         }
 
-        let dedupe_key = dedupe_key(&watchdog, candidate);
+        let dedupe_key = dedupe_key(watchdog, candidate);
         let inserted_id: Option<Uuid> = sqlx::query_scalar(INSERT_ALERT_SQL)
             .bind(watchdog.id)
             .bind(watchdog.user_id)
@@ -724,7 +754,7 @@ fn station_details(
 }
 
 fn channel_details(row: &ChannelHistoryRow) -> String {
-    let mut parts = vec![format!("Status: {}.", row.status)];
+    let mut parts = vec![format!("Status: {}.", status_label(&row.status))];
     if let Some(freq_rx_hz) = row.freq_rx_hz {
         parts.push(format!(
             "Częstotliwość RX: {}.",
@@ -732,7 +762,7 @@ fn channel_details(row: &ChannelHistoryRow) -> String {
         ));
     }
     if !row.modulation.trim().is_empty() && row.modulation != "UNKNOWN" {
-        parts.push(format!("Modulacja: {}.", row.modulation));
+        parts.push(format!("Modulacja: {}.", modulation_label(&row.modulation)));
     }
     parts.join(" ")
 }
@@ -777,11 +807,110 @@ fn join_body(parts: &[String]) -> String {
 mod tests {
     use chrono::NaiveDate;
     use serde_json::json;
+    use sha2::{Digest, Sha256};
 
     use super::*;
 
     fn test_config() -> Config {
         Config::from_lookup(|_| None).expect("default config")
+    }
+
+    #[test]
+    fn dedupe_key_is_sha256_of_watchdog_and_change() {
+        let watchdog = WatchdogRow {
+            id: Uuid::parse_str("11111111-1111-1111-1111-111111111111").expect("watchdog id"),
+            user_id: Some(Uuid::nil()),
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: "https://discord.com/api/webhooks/1/token".to_string(),
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+        };
+        let candidate = AlertCandidate {
+            event_kind: EventKind::StationNew,
+            entity_type: "STATION",
+            entity_id: "22222222-2222-2222-2222-222222222222".to_string(),
+            title: "Nowa stacja".to_string(),
+            body: "Treść".to_string(),
+            payload: json!({}),
+            location: None,
+            teryt_code: None,
+            frequencies: Vec::new(),
+            change_id: 42,
+        };
+
+        assert_eq!(
+            dedupe_key(&watchdog, &candidate),
+            "1543a995726ae060c7f51f6d741fb9bdeba12dee5937506b71fd24c325a098d9"
+        );
+    }
+
+    #[test]
+    fn channel_details_localizes_status_and_modulation() {
+        let row = ChannelHistoryRow {
+            id: 1,
+            station_id: Uuid::nil(),
+            channel_key: "channel".to_string(),
+            snapshot_date: date("2026-01-01"),
+            freq_tx_hz: 145_500_000,
+            freq_rx_hz: Some(145_100_000),
+            status: "ACTIVE".to_string(),
+            erp_dbw: None,
+            modulation: "FM".to_string(),
+            channel_role: "TX".to_string(),
+            prev_id: None,
+            prev_freq_tx_hz: None,
+            prev_freq_rx_hz: None,
+            prev_status: None,
+            prev_erp_dbw: None,
+            prev_modulation: None,
+            prev_channel_role: None,
+            station_name: None,
+            callsign: None,
+            station_teryt_code: None,
+            station_lat: None,
+            station_lon: None,
+            station_expired: false,
+        };
+
+        let details = channel_details(&row);
+        assert!(details.contains("Status: Aktywny."), "{details}");
+        assert!(
+            details.contains("Modulacja: FM (częstotliwość)."),
+            "{details}"
+        );
+        assert!(
+            details.contains("Częstotliwość RX: 145.100 MHz."),
+            "{details}"
+        );
+    }
+
+    #[test]
+    fn watchdog_db_row_debug_redacts_target_endpoint() {
+        let row = WatchdogDbRow {
+            id: Uuid::nil(),
+            user_id: Some(Uuid::nil()),
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: "https://discord.com/api/webhooks/1/secret-token".to_string(),
+            center_lat: None,
+            center_lon: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: None,
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+        };
+
+        let debug = format!("{row:?}");
+        assert!(!debug.contains("secret-token"));
+        assert!(debug.contains("<redacted>"));
     }
 
     fn warsaw() -> GeoPoint {
@@ -1384,7 +1513,7 @@ mod tests {
         )
         .await;
 
-        insert_station_history(
+        let change_id = insert_station_history(
             &pool,
             station,
             "CREATED",
@@ -1413,12 +1542,22 @@ mod tests {
                 )
         );
 
-        let dedupe_lengths: Vec<i32> =
-            sqlx::query_scalar("SELECT length(dedupe_key) FROM alert_events")
+        let keys: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT watchdog_id, dedupe_key FROM alert_events ORDER BY watchdog_id")
                 .fetch_all(&pool)
                 .await
                 .expect("dedupe keys are read");
-        assert!(dedupe_lengths.iter().all(|length| *length == 64));
+        for (watchdog_id, key) in keys {
+            let mut hasher = Sha256::new();
+            hasher.update(
+                format!("{watchdog_id}:STATION_NEW:STATION:{station}:{change_id}").as_bytes(),
+            );
+            assert_eq!(
+                key,
+                hex::encode(hasher.finalize()),
+                "dedupe key must be sha256(watchdog:event:entity_type:entity_id:change_id)"
+            );
+        }
 
         set_scan_state(&pool, STATION_STREAM, 0).await;
         let inserted = run_matcher(&pool, &test_config()).await.expect("matcher");

@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -34,6 +36,11 @@ const IP_ADMIN_ALERTS: &str = "203.0.113.102";
 const IP_ADMIN_ALERTS_USER: &str = "203.0.113.103";
 const IP_CREATE_LIMIT: &str = "203.0.113.104";
 const IP_CREATE_LIMIT_TTL: &str = "203.0.113.105";
+const IP_CSRF: &str = "203.0.113.106";
+const IP_ADMIN_TEST: &str = "203.0.113.107";
+const IP_LEGACY: &str = "203.0.113.108";
+const IP_REDIS: &str = "203.0.113.109";
+const IP_CONCURRENT: &str = "203.0.113.110";
 
 const DISCORD_WEBHOOK: &str =
     "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456";
@@ -85,6 +92,30 @@ async fn clear_watchdog_create_rate_limit(state: &AppState, user_id: Uuid) {
         .query_async::<i64>(&mut connection)
         .await
         .expect("delete watchdog create rate-limit key");
+}
+
+fn with_unreachable_redis(pool: PgPool) -> AppState {
+    let mut state = state(pool);
+    let mut redis_config = deadpool_redis::Config::from_url("redis://127.0.0.1:1");
+    let mut pool_config = deadpool_redis::PoolConfig::new(1);
+    pool_config.timeouts.wait = Some(Duration::from_millis(500));
+    pool_config.timeouts.create = Some(Duration::from_millis(500));
+    pool_config.timeouts.recycle = Some(Duration::from_millis(500));
+    redis_config.pool = Some(pool_config);
+    state.redis = redis_config
+        .create_pool(Some(deadpool_redis::Runtime::Tokio1))
+        .expect("unreachable redis pool");
+    state
+}
+
+async fn test_alert_slot_exists(state: &AppState, watchdog_id: Uuid) -> bool {
+    let mut connection = state.redis.get().await.expect("redis connection");
+    deadpool_redis::redis::cmd("EXISTS")
+        .arg(format!("watchdog:test:{watchdog_id}"))
+        .query_async::<i64>(&mut connection)
+        .await
+        .expect("check test alert slot")
+        == 1
 }
 
 async fn create_watchdog(app: &Router, jar: &CookieJar, ip: &str, body: Value) -> Response {
@@ -518,6 +549,10 @@ async fn watchdog_validates_scalar_fields(pool: PgPool) {
     body["event_types"] = json!(["STATION_NEW", "NOT_AN_EVENT"]);
     cases.push(("unknown event type", body));
 
+    let mut body = watchdog_body("empty event types");
+    body["event_types"] = json!([]);
+    cases.push(("empty event types", body));
+
     for (lat, lon) in [(91.0, 21.0), (52.0, 181.0)] {
         let mut body = watchdog_body("bad center");
         body["center"] = json!({"lat": lat, "lon": lon});
@@ -531,6 +566,21 @@ async fn watchdog_validates_scalar_fields(pool: PgPool) {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {body}");
         assert_eq!(body["error"]["code"], "bad_request", "{label}");
     }
+
+    let created = create_ok(&app, &jar, IP_SCALARS, watchdog_body("patch empty events")).await;
+    let id = created["id"].as_str().expect("id");
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_SCALARS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"event_types": []}),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bad_request");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -1219,6 +1269,498 @@ async fn watchdog_create_rate_limit_repairs_a_key_without_ttl(pool: PgPool) {
         count, 0,
         "the rate-limited create must not insert a watchdog"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_mutations_require_csrf(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_CSRF,
+        "watchdog-csrf",
+        "watchdog csrf password",
+    )
+    .await;
+
+    let created = create_ok(&app, &jar, IP_CSRF, watchdog_body("csrf watchdog")).await;
+    let id = created["id"].as_str().expect("id").to_string();
+    let watchdog_id = Uuid::parse_str(&id).expect("uuid");
+
+    let patch = send(
+        &app,
+        request(
+            Method::PATCH,
+            &format!("/api/v1/watchdogs/{id}"),
+            IP_CSRF,
+            &jar,
+            false,
+            Some(json!({"name": "without csrf"})),
+        ),
+    )
+    .await;
+    assert_eq!(patch.status(), StatusCode::FORBIDDEN);
+
+    let delete = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/watchdogs/{id}"),
+            IP_CSRF,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(delete.status(), StatusCode::FORBIDDEN);
+
+    let test = send(
+        &app,
+        request(
+            Method::POST,
+            &format!("/api/v1/watchdogs/{id}/test"),
+            IP_CSRF,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(test.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !test_alert_slot_exists(&state, watchdog_id).await,
+        "a CSRF rejection must not consume the test-alert slot"
+    );
+
+    let listed = get_json(&app, &jar, IP_CSRF, "/api/v1/watchdogs").await;
+    assert_eq!(listed["total"], 1);
+    assert_eq!(items(&listed)[0]["name"], "csrf watchdog");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_can_queue_test_alert_for_another_users_watchdog(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (user_jar, owner_id) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_ADMIN_TEST,
+        "watchdog-admin-test-owner",
+        "watchdog admin test owner password",
+    )
+    .await;
+    let (admin_jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ADMIN_TEST,
+        "watchdog-admin-test-admin",
+        "watchdog admin test admin password",
+    )
+    .await;
+
+    let created = create_ok(
+        &app,
+        &user_jar,
+        IP_ADMIN_TEST,
+        watchdog_body("admin test alert"),
+    )
+    .await;
+    let id = created["id"].as_str().expect("id").to_string();
+    let watchdog_id = Uuid::parse_str(&id).expect("uuid");
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            &format!("/api/v1/watchdogs/{id}/test"),
+            IP_ADMIN_TEST,
+            &admin_jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body, json!({"queued": true}));
+
+    let row: (Uuid, Uuid, String) =
+        sqlx::query_as("SELECT user_id, watchdog_id, event_type FROM alert_events")
+            .fetch_one(&state.db)
+            .await
+            .expect("admin test alert row");
+    assert_eq!(row.0, owner_id);
+    assert_eq!(row.1, watchdog_id);
+    assert_eq!(row.2, "TEST");
+
+    let admin_own = get_json(&app, &admin_jar, IP_ADMIN_TEST, "/api/v1/watchdogs/events").await;
+    assert_eq!(admin_own["total"], 0, "the event belongs to the owner");
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            &format!("/api/v1/watchdogs/{id}/test"),
+            IP_ADMIN_TEST,
+            &admin_jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "the test-alert limiter is per watchdog, even for admins"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn legacy_watchdog_without_owner_is_safe(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (user_jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_LEGACY,
+        "watchdog-legacy-user",
+        "watchdog legacy user password",
+    )
+    .await;
+    let (admin_jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LEGACY,
+        "watchdog-legacy-admin",
+        "watchdog legacy admin password",
+    )
+    .await;
+
+    let legacy_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO watchdogs
+             (name, channel_type, target_endpoint, teryt_code, event_types, is_active)
+         VALUES ('legacy watchdog', 'DISCORD_WEBHOOK', $1, '1465',
+                 ARRAY['STATION_NEW'], true)
+         RETURNING id",
+    )
+    .bind(DISCORD_WEBHOOK)
+    .fetch_one(&state.db)
+    .await
+    .expect("legacy watchdog");
+    let id = legacy_id.to_string();
+
+    let user_list = get_json(&app, &user_jar, IP_LEGACY, "/api/v1/watchdogs").await;
+    assert_eq!(user_list["total"], 0, "legacy rows have no owner");
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            &format!("/api/v1/watchdogs/{id}/events"),
+            IP_LEGACY,
+            &user_jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let admin_list = get_json(&app, &admin_jar, IP_LEGACY, "/api/v1/watchdogs?all=true").await;
+    assert_eq!(admin_list["total"], 1);
+    let legacy = item_named(&admin_list, "legacy watchdog");
+    assert_eq!(legacy["id"], id);
+    assert!(legacy["target_endpoint"].is_null());
+    assert_eq!(legacy["target_masked"], true);
+
+    let events = get_json(
+        &app,
+        &admin_jar,
+        IP_LEGACY,
+        &format!("/api/v1/watchdogs/{id}/events"),
+    )
+    .await;
+    assert_eq!(events["total"], 0);
+    assert!(items(&events).is_empty());
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            &format!("/api/v1/watchdogs/{id}/test"),
+            IP_LEGACY,
+            &admin_jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict");
+    assert!(
+        !test_alert_slot_exists(&state, legacy_id).await,
+        "an ownerless watchdog must not consume the test-alert slot"
+    );
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_events")
+        .fetch_one(&state.db)
+        .await
+        .expect("alert event count");
+    assert_eq!(count, 0);
+
+    let response = patch_json(
+        &app,
+        &admin_jar,
+        IP_LEGACY,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"name": "legacy renamed"}),
+    )
+    .await;
+    let status = response.status();
+    let patched = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["name"], "legacy renamed");
+    assert!(patched["target_endpoint"].is_null());
+    assert_eq!(patched["target_masked"], true);
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT user_id FROM watchdogs WHERE id = $1")
+        .bind(legacy_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("legacy owner");
+    assert!(
+        owner.is_none(),
+        "an admin edit must not claim the legacy row"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/watchdogs/{id}"),
+            IP_LEGACY,
+            &admin_jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn test_alert_slot_is_released_when_insert_fails(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_TEST_ALERT,
+        "watchdog-test-slot-release",
+        "watchdog test slot release password",
+    )
+    .await;
+
+    let created = create_ok(&app, &jar, IP_TEST_ALERT, watchdog_body("slot release")).await;
+    let id = created["id"].as_str().expect("id").to_string();
+    let watchdog_id = Uuid::parse_str(&id).expect("uuid");
+
+    sqlx::query("DROP TABLE alert_events")
+        .execute(&state.db)
+        .await
+        .expect("drop alert_events to force the insert failure");
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            &format!("/api/v1/watchdogs/{id}/test"),
+            IP_TEST_ALERT,
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !test_alert_slot_exists(&state, watchdog_id).await,
+        "a failed insert must release the test-alert slot"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            &format!("/api/v1/watchdogs/{id}/test"),
+            IP_TEST_ALERT,
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the second attempt must reach the insert again instead of returning 429"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_rate_limit_failure_returns_internal_error(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, user_id) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_REDIS,
+        "watchdog-redis-down",
+        "watchdog redis down password",
+    )
+    .await;
+
+    let created = create_ok(&app, &jar, IP_REDIS, watchdog_body("redis down watchdog")).await;
+    let id = created["id"].as_str().expect("id").to_string();
+    let watchdog_id = Uuid::parse_str(&id).expect("uuid");
+
+    let broken_state = with_unreachable_redis(state.db.clone());
+    let broken_app = api_server::app(broken_state);
+
+    let response = send(
+        &broken_app,
+        request(
+            Method::POST,
+            "/api/v1/watchdogs",
+            IP_REDIS,
+            &jar,
+            true,
+            Some(watchdog_body("must not be created")),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["code"], "internal");
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM watchdogs WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("watchdog count");
+    assert_eq!(count, 1, "the rejected create must not insert a watchdog");
+
+    let response = send(
+        &broken_app,
+        request(
+            Method::POST,
+            &format!("/api/v1/watchdogs/{id}/test"),
+            IP_REDIS,
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["code"], "internal");
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_events WHERE watchdog_id = $1")
+        .bind(watchdog_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("alert event count");
+    assert_eq!(count, 0, "the rejected test alert must not be queued");
+    assert!(!test_alert_slot_exists(&state, watchdog_id).await);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn concurrent_creates_cannot_exceed_the_watchdog_limit(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, user_id) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_CONCURRENT,
+        "watchdog-concurrent",
+        "watchdog concurrent password",
+    )
+    .await;
+
+    for index in 0..10 {
+        create_ok(
+            &app,
+            &jar,
+            IP_CONCURRENT,
+            watchdog_body(&format!("concurrent {index}")),
+        )
+        .await;
+    }
+    clear_watchdog_create_rate_limit(&state, user_id).await;
+    for index in 10..19 {
+        create_ok(
+            &app,
+            &jar,
+            IP_CONCURRENT,
+            watchdog_body(&format!("concurrent {index}")),
+        )
+        .await;
+    }
+    clear_watchdog_create_rate_limit(&state, user_id).await;
+
+    let (first, second) = tokio::join!(
+        create_watchdog(
+            &app,
+            &jar,
+            IP_CONCURRENT,
+            watchdog_body("concurrent final a")
+        ),
+        create_watchdog(
+            &app,
+            &jar,
+            IP_CONCURRENT,
+            watchdog_body("concurrent final b")
+        )
+    );
+    let mut statuses = vec![first.status(), second.status()];
+    statuses.sort_by_key(|status| status.as_u16());
+    assert_eq!(
+        statuses,
+        vec![StatusCode::CREATED, StatusCode::CONFLICT],
+        "the advisory lock must let exactly one of the two creates through"
+    );
+
+    let listed = get_json(&app, &jar, IP_CONCURRENT, "/api/v1/watchdogs").await;
+    assert_eq!(listed["total"], 20);
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM watchdogs WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("watchdog count");
+    assert_eq!(count, 20);
 }
 
 const ALERT_ENDPOINT: &str =

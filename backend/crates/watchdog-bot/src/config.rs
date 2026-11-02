@@ -76,11 +76,20 @@ impl fmt::Debug for Config {
 impl Config {
     /// Build a configuration from the process environment.
     pub fn from_env() -> anyhow::Result<Self> {
-        let config = Self::from_lookup(|key| std::env::var(key).ok())?;
-        if config.database_url.is_empty() {
+        Self::from_lookup(|key| std::env::var(key).ok())?.validate_runtime()
+    }
+
+    /// Enforce values that are required to run the bot but not to parse it.
+    fn validate_runtime(self) -> anyhow::Result<Self> {
+        if self.database_url.is_empty() {
             bail!("DATABASE_URL must be set");
         }
-        Ok(config)
+        Ok(self)
+    }
+
+    /// Whether alert deep links still point at the localhost development UI.
+    pub fn uses_default_public_base_url(&self) -> bool {
+        self.public_base_url.trim_end_matches('/') == DEFAULT_PUBLIC_BASE_URL
     }
 
     /// Build a configuration from a caller-provided lookup function.
@@ -268,11 +277,39 @@ mod tests {
     }
 
     #[test]
-    fn from_env_requires_database_url() {
+    fn from_lookup_allows_an_empty_database_url_for_parser_tests() {
         // `from_lookup` deliberately allows an empty URL for parser tests;
-        // only `from_env` enforces the runtime requirement.
+        // only the runtime validation used by `from_env` enforces the
+        // requirement.
         let config = Config::from_lookup(|_| None).expect("defaults");
         assert!(config.database_url.is_empty());
+    }
+
+    #[test]
+    fn runtime_validation_requires_database_url() {
+        let error = Config::from_lookup(|_| None)
+            .expect("defaults")
+            .validate_runtime()
+            .expect_err("an empty DATABASE_URL must be rejected at runtime");
+        assert!(error.to_string().contains("DATABASE_URL"));
+    }
+
+    #[test]
+    fn detects_the_localhost_public_base_url() {
+        let default = Config::from_lookup(|_| None).expect("defaults");
+        assert!(default.uses_default_public_base_url());
+
+        let trailing_slash = Config::from_lookup(lookup_from(&[(
+            "PUBLIC_BASE_URL",
+            "http://localhost:5173/",
+        )]))
+        .expect("trailing slash");
+        assert!(trailing_slash.uses_default_public_base_url());
+
+        let production =
+            Config::from_lookup(lookup_from(&[("PUBLIC_BASE_URL", "https://rf.example")]))
+                .expect("production");
+        assert!(!production.uses_default_public_base_url());
     }
 
     #[test]

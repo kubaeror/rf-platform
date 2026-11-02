@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0009_watchdogs.sql.
+-- 0010_watchdog_indexes.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -1061,7 +1061,8 @@ END
 $$;
 
 -- Legacy watchdog rows must remain valid: user_id is nullable and the new
--- name/event_types columns are defaulted.
+-- name/event_types columns are NOT NULL with defaults. Alert outbox owner
+-- columns are required.
 DO $$
 DECLARE
     def text;
@@ -1083,13 +1084,31 @@ BEGIN
         RAISE EXCEPTION 'watchdogs.user_id must be nullable for legacy rows';
     END IF;
 
-    SELECT pg_get_expr(d.adbin, d.adrelid) INTO def
-    FROM pg_attrdef d
-    JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
-    WHERE d.adrelid = to_regclass('public.watchdogs')
-      AND a.attname = 'name';
-    IF def IS NULL OR def NOT LIKE '%Watchdog%' THEN
-        RAISE EXCEPTION 'watchdogs.name must default to Watchdog';
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'name'
+          AND data_type = 'character varying'
+          AND character_maximum_length = 100
+          AND is_nullable = 'NO'
+          AND column_default = '''Watchdog''::character varying'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.name must be varchar(100) NOT NULL DEFAULT ''Watchdog''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'event_types'
+          AND data_type = 'ARRAY'
+          AND udt_name = '_text'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.event_types must be text[] NOT NULL';
     END IF;
 
     SELECT pg_get_expr(d.adbin, d.adrelid) INTO def
@@ -1105,6 +1124,42 @@ BEGIN
             RAISE EXCEPTION 'watchdogs.event_types default is missing %', event_name;
         END IF;
     END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'watchdogs'
+          AND column_name = 'last_fired_at'
+          AND data_type = 'timestamp with time zone'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs.last_fired_at must be a nullable timestamptz';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'watchdog_id'
+          AND data_type = 'uuid'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.watchdog_id must be uuid NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'user_id'
+          AND data_type = 'uuid'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.user_id must be uuid NOT NULL';
+    END IF;
 
     IF NOT EXISTS (
         SELECT 1
@@ -1135,9 +1190,24 @@ BEGIN
         WHERE table_schema = 'public'
           AND table_name = 'alert_events'
           AND column_name = 'status'
+          AND data_type = 'character varying'
+          AND character_maximum_length = 20
+          AND is_nullable = 'NO'
           AND column_default LIKE '''PENDING''%'
     ) THEN
-        RAISE EXCEPTION 'alert_events.status must default to PENDING';
+        RAISE EXCEPTION 'alert_events.status must be varchar(20) NOT NULL DEFAULT ''PENDING''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'alert_events'
+          AND column_name = 'sent_at'
+          AND data_type = 'timestamp with time zone'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'alert_events.sent_at must be a nullable timestamptz';
     END IF;
 
     IF NOT EXISTS (
@@ -1194,6 +1264,30 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1
         FROM pg_constraint
+        WHERE conname = 'alert_events_status_chk'
+          AND conrelid = to_regclass('public.alert_events')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) =
+              $def$CHECK (((status)::text = ANY ((ARRAY['PENDING'::character varying, 'SENT'::character varying, 'FAILED'::character varying, 'SKIPPED'::character varying])::text[])))$def$
+    ) THEN
+        RAISE EXCEPTION 'alert_events_status_chk must allow PENDING, SENT, FAILED, and SKIPPED only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'alert_events_entity_chk'
+          AND conrelid = to_regclass('public.alert_events')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) =
+              $def$CHECK (((entity_type)::text = ANY ((ARRAY['STATION'::character varying, 'CHANNEL'::character varying, 'REPEATER'::character varying, 'TEST'::character varying])::text[])))$def$
+    ) THEN
+        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, and TEST only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
         WHERE conname = 'watchdogs_user_id_fkey'
           AND conrelid = to_regclass('public.watchdogs')
           AND contype = 'f'
@@ -1242,7 +1336,9 @@ DECLARE
         'watchdogs_user_idx:watchdogs:btree',
         'alert_events_pending_idx:alert_events:btree',
         'alert_events_user_date_idx:alert_events:btree',
-        'alert_events_watchdog_date_idx:alert_events:btree'
+        'alert_events_watchdog_date_idx:alert_events:btree',
+        'alert_events_status_date_idx:alert_events:btree',
+        'alert_events_status_sent_idx:alert_events:btree'
     ];
     idx text;
     tbl text;
@@ -1285,6 +1381,69 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'alert_events_pending_idx must be a partial index on (status, next_attempt_at) WHERE status = ''PENDING''';
     END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'alert_events_user_date_idx'
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_user_date_idx must be (user_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'alert_events_watchdog_date_idx'
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'watchdog_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_watchdog_date_idx must be (watchdog_id, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'alert_events_status_date_idx'
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'status'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%created_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_status_date_idx must be (status, created_at DESC)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'alert_events_status_sent_idx'
+          AND i.indrelid = to_regclass('public.alert_events')
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'status'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'sent_at'
+    ) THEN
+        RAISE EXCEPTION 'alert_events_status_sent_idx must be (status, sent_at)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'watchdogs_user_idx'
+          AND i.indrelid = to_regclass('public.watchdogs')
+          AND i.indnkeyatts = 1
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'user_id'
+    ) THEN
+        RAISE EXCEPTION 'watchdogs_user_idx must be (user_id)';
+    END IF;
 END
 $$;
 
@@ -1306,24 +1465,67 @@ BEGIN
 END
 $$;
 
--- The migration seeds one cursor per history stream. Assert the rows exist and
--- are non-negative; last_id may lag the current max as history grows.
+-- The 0009 migration seeds one cursor per history stream to the max id that
+-- existed at migration time. Assert that seed where it is still observable:
+-- the cursor must be at least the pre-migration max, may only advance up to the
+-- current max, and must equal the max exactly when no rows were appended since.
 DO $$
 DECLARE
-    stream_name text;
-    expected text[] := ARRAY[
-        'station_history', 'station_channel_state_history', 'live_repeater_history'
+    spec text;
+    specs text[] := ARRAY[
+        'station_history:station_history',
+        'station_channel_state_history:station_channel_state_history',
+        'live_repeater_history:live_repeater_history'
     ];
+    stream_name text;
+    tbl text;
+    migration_time timestamptz;
+    pre_migration_max bigint;
+    current_max bigint;
+    last_id bigint;
 BEGIN
-    FOREACH stream_name IN ARRAY expected LOOP
-        IF NOT EXISTS (
-            SELECT 1
-            FROM alert_scan_state
-            WHERE stream = stream_name
-              AND last_id IS NOT NULL
-              AND last_id >= 0
-        ) THEN
+    SELECT installed_on INTO migration_time
+    FROM _sqlx_migrations
+    WHERE version = 9;
+    IF migration_time IS NULL THEN
+        RAISE EXCEPTION 'missing _sqlx_migrations row for version 9';
+    END IF;
+
+    FOREACH spec IN ARRAY specs LOOP
+        stream_name := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+
+        SELECT a.last_id INTO last_id
+        FROM alert_scan_state a
+        WHERE a.stream = stream_name;
+        IF last_id IS NULL OR last_id < 0 THEN
             RAISE EXCEPTION 'missing seeded alert_scan_state row for %', stream_name;
+        END IF;
+
+        EXECUTE format(
+            'SELECT COALESCE(MAX(id), 0) FROM public.%I WHERE created_at <= $1',
+            tbl
+        )
+        INTO pre_migration_max
+        USING migration_time;
+
+        EXECUTE format('SELECT COALESCE(MAX(id), 0) FROM public.%I', tbl)
+        INTO current_max;
+
+        IF last_id < pre_migration_max THEN
+            RAISE EXCEPTION
+                'alert_scan_state.% cursor % is behind the pre-migration max %',
+                stream_name, last_id, pre_migration_max;
+        END IF;
+        IF last_id > current_max THEN
+            RAISE EXCEPTION
+                'alert_scan_state.% cursor % is beyond the current max %',
+                stream_name, last_id, current_max;
+        END IF;
+        IF current_max = pre_migration_max AND last_id <> pre_migration_max THEN
+            RAISE EXCEPTION
+                'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
+                stream_name, last_id, pre_migration_max;
         END IF;
     END LOOP;
 END

@@ -3,10 +3,12 @@
 //! `target_endpoint` is sensitive and is never logged here. The alert outbox
 //! `payload` and `dedupe_key` columns are internal and are never selected.
 
+use std::sync::LazyLock;
+
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
-use sqlx::{PgPool, QueryBuilder};
+use sqlx::{PgPool, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::db::stations::Pagination;
@@ -16,57 +18,49 @@ use crate::models::{AlertEventSummary, GeoPoint, Page, WatchdogSummary};
 /// The per-user watchdog limit enforced by [`create_watchdog`].
 pub const MAX_WATCHDOGS_PER_USER: i64 = 20;
 
+/// The one watchdog projection used by every query that returns a row.
 const WATCHDOG_COLUMNS: &str = "\
-    w.id, w.user_id, w.name, w.channel_type, w.target_endpoint, \
-    ST_Y(w.center_point::geometry)::float8 AS center_lat, \
-    ST_X(w.center_point::geometry)::float8 AS center_lon, \
-    w.radius_meters, w.teryt_code, w.freq_min_hz, w.freq_max_hz, \
-    w.event_types, w.is_active, w.last_fired_at, w.created_at, w.updated_at";
+    id, user_id, name, channel_type, target_endpoint, \
+    ST_Y(center_point::geometry)::float8 AS center_lat, \
+    ST_X(center_point::geometry)::float8 AS center_lon, \
+    radius_meters, teryt_code, freq_min_hz, freq_max_hz, \
+    event_types, is_active, last_fired_at, created_at, updated_at";
 
-const GET_WATCHDOG_SQL: &str = "\
-    SELECT w.id, w.user_id, w.name, w.channel_type, w.target_endpoint, \
-           ST_Y(w.center_point::geometry)::float8 AS center_lat, \
-           ST_X(w.center_point::geometry)::float8 AS center_lon, \
-           w.radius_meters, w.teryt_code, w.freq_min_hz, w.freq_max_hz, \
-           w.event_types, w.is_active, w.last_fired_at, w.created_at, w.updated_at \
-    FROM watchdogs w WHERE w.id = $1";
+static GET_WATCHDOG_SQL: LazyLock<String> =
+    LazyLock::new(|| format!("SELECT {WATCHDOG_COLUMNS} FROM watchdogs WHERE id = $1"));
 
-const INSERT_WATCHDOG_SQL: &str = "\
-    INSERT INTO watchdogs (\
-        user_id, name, channel_type, target_endpoint, center_point, \
-        radius_meters, teryt_code, freq_min_hz, freq_max_hz, event_types, is_active\
-    ) VALUES (\
-        $1, $2, $3, $4, \
-        CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
-             THEN NULL \
-             ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
-        END, \
-        $7, $8, $9, $10, $11, $12\
-    ) RETURNING \
-        id, user_id, name, channel_type, target_endpoint, \
-        ST_Y(center_point::geometry)::float8 AS center_lat, \
-        ST_X(center_point::geometry)::float8 AS center_lon, \
-        radius_meters, teryt_code, freq_min_hz, freq_max_hz, \
-        event_types, is_active, last_fired_at, created_at, updated_at";
+static INSERT_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "INSERT INTO watchdogs (\
+             user_id, name, channel_type, target_endpoint, center_point, \
+             radius_meters, teryt_code, freq_min_hz, freq_max_hz, event_types, is_active\
+         ) VALUES (\
+             $1, $2, $3, $4, \
+             CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
+                  THEN NULL \
+                  ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
+             END, \
+             $7, $8, $9, $10, $11, $12\
+         ) RETURNING {WATCHDOG_COLUMNS}"
+    )
+});
 
-const UPDATE_WATCHDOG_SQL: &str = "\
-    UPDATE watchdogs SET \
-        name = $2, channel_type = $3, target_endpoint = $4, \
-        center_point = CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
-             THEN NULL \
-             ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
-        END, \
-        radius_meters = $7, teryt_code = $8, freq_min_hz = $9, \
-        freq_max_hz = $10, event_types = $11, is_active = $12 \
-    WHERE id = $1 RETURNING \
-        id, user_id, name, channel_type, target_endpoint, \
-        ST_Y(center_point::geometry)::float8 AS center_lat, \
-        ST_X(center_point::geometry)::float8 AS center_lon, \
-        radius_meters, teryt_code, freq_min_hz, freq_max_hz, \
-        event_types, is_active, last_fired_at, created_at, updated_at";
+static UPDATE_WATCHDOG_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "UPDATE watchdogs SET \
+             name = $2, channel_type = $3, target_endpoint = $4, \
+             center_point = CASE WHEN $5::float8 IS NULL OR $6::float8 IS NULL \
+                  THEN NULL \
+                  ELSE ST_SetSRID(ST_MakePoint($6::float8, $5::float8), 4326)::geography \
+             END, \
+             radius_meters = $7, teryt_code = $8, freq_min_hz = $9, \
+             freq_max_hz = $10, event_types = $11, is_active = $12 \
+         WHERE id = $1 RETURNING {WATCHDOG_COLUMNS}"
+    )
+});
 
 /// A validated set of watchdog columns shared by create and update.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WatchdogValues {
     pub name: String,
     pub channel_type: String,
@@ -80,7 +74,25 @@ pub struct WatchdogValues {
     pub is_active: bool,
 }
 
-#[derive(Debug, sqlx::FromRow)]
+impl std::fmt::Debug for WatchdogValues {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogValues")
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field("target_endpoint", &"<redacted>")
+            .field("center", &self.center)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .finish()
+    }
+}
+
+#[derive(sqlx::FromRow)]
 pub struct WatchdogRow {
     pub id: Uuid,
     pub user_id: Option<Uuid>,
@@ -98,6 +110,30 @@ pub struct WatchdogRow {
     pub last_fired_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for WatchdogRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatchdogRow")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("name", &self.name)
+            .field("channel_type", &self.channel_type)
+            .field("target_endpoint", &"<redacted>")
+            .field("center_lat", &self.center_lat)
+            .field("center_lon", &self.center_lon)
+            .field("radius_meters", &self.radius_meters)
+            .field("teryt_code", &self.teryt_code)
+            .field("freq_min_hz", &self.freq_min_hz)
+            .field("freq_max_hz", &self.freq_max_hz)
+            .field("event_types", &self.event_types)
+            .field("is_active", &self.is_active)
+            .field("last_fired_at", &self.last_fired_at)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 impl WatchdogRow {
@@ -131,6 +167,23 @@ impl WatchdogRow {
     }
 }
 
+/// Start a read-only repeatable-read transaction so a page and its total see
+/// the same snapshot even when rows are inserted or deleted concurrently.
+pub(crate) async fn begin_repeatable_read<'a>(
+    pool: &'a PgPool,
+    context: &'static str,
+) -> Result<Transaction<'a, Postgres>, ApiError> {
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| query_error(context, error))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| query_error(context, error))?;
+    Ok(transaction)
+}
+
 /// List watchdogs newest first. `owner = None` lists every watchdog and is
 /// only used by the admin `?all=true` path.
 pub async fn list_watchdogs(
@@ -138,41 +191,48 @@ pub async fn list_watchdogs(
     owner: Option<Uuid>,
     page: Pagination,
 ) -> Result<(Vec<WatchdogRow>, i64), ApiError> {
+    let mut transaction = begin_repeatable_read(pool, "watchdog list begin").await?;
+
     let mut query = QueryBuilder::<Postgres>::new("SELECT ");
     query.push(WATCHDOG_COLUMNS);
-    query.push(" FROM watchdogs w WHERE TRUE");
+    query.push(" FROM watchdogs WHERE TRUE");
     push_owner_filter(&mut query, owner);
-    query.push(" ORDER BY w.created_at DESC, w.id DESC LIMIT ");
+    query.push(" ORDER BY created_at DESC, id DESC LIMIT ");
     query.push_bind(page.limit);
     query.push(" OFFSET ");
     query.push_bind(page.offset);
 
     let rows = query
         .build_query_as::<WatchdogRow>()
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(|error| query_error("watchdog list", error))?;
 
-    let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) FROM watchdogs w WHERE TRUE");
+    let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) FROM watchdogs WHERE TRUE");
     push_owner_filter(&mut count, owner);
     let total = count
         .build_query_scalar::<i64>()
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(|error| query_error("watchdog count", error))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|error| query_error("watchdog list commit", error))?;
 
     Ok((rows, total))
 }
 
 fn push_owner_filter(builder: &mut QueryBuilder<Postgres>, owner: Option<Uuid>) {
     if let Some(owner) = owner {
-        builder.push(" AND w.user_id = ");
+        builder.push(" AND user_id = ");
         builder.push_bind(owner);
     }
 }
 
 pub async fn get_watchdog(pool: &PgPool, id: Uuid) -> Result<Option<WatchdogRow>, ApiError> {
-    sqlx::query_as::<_, WatchdogRow>(GET_WATCHDOG_SQL)
+    sqlx::query_as::<_, WatchdogRow>(GET_WATCHDOG_SQL.as_str())
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -214,7 +274,7 @@ pub async fn create_watchdog(
         return Ok(None);
     }
 
-    let row = sqlx::query_as::<_, WatchdogRow>(INSERT_WATCHDOG_SQL)
+    let row = sqlx::query_as::<_, WatchdogRow>(INSERT_WATCHDOG_SQL.as_str())
         .bind(user_id)
         .bind(&values.name)
         .bind(&values.channel_type)
@@ -244,7 +304,7 @@ pub async fn update_watchdog(
     id: Uuid,
     values: &WatchdogValues,
 ) -> Result<Option<WatchdogRow>, ApiError> {
-    sqlx::query_as::<_, WatchdogRow>(UPDATE_WATCHDOG_SQL)
+    sqlx::query_as::<_, WatchdogRow>(UPDATE_WATCHDOG_SQL.as_str())
         .bind(id)
         .bind(&values.name)
         .bind(&values.channel_type)
@@ -318,6 +378,8 @@ pub async fn list_alert_events(
     watchdog_id: Option<Uuid>,
     page: Pagination,
 ) -> Result<Page<AlertEventSummary>, ApiError> {
+    let mut transaction = begin_repeatable_read(pool, "alert event list begin").await?;
+
     let mut query = QueryBuilder::<Postgres>::new(
         "SELECT id, watchdog_id, user_id, event_type, entity_type, entity_id, title, body, \
                 status, attempts, sent_at, error, created_at \
@@ -332,7 +394,7 @@ pub async fn list_alert_events(
 
     let rows = query
         .build_query_as::<AlertEventRow>()
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(|error| query_error("alert event list", error))?;
 
@@ -342,9 +404,14 @@ pub async fn list_alert_events(
     push_watchdog_filter(&mut count, watchdog_id);
     let total = count
         .build_query_scalar::<i64>()
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(|error| query_error("alert event count", error))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|error| query_error("alert event list commit", error))?;
 
     Ok(Page {
         items: rows.into_iter().map(AlertEventSummary::from).collect(),
@@ -370,6 +437,8 @@ pub async fn list_all_alert_events(
     status: Option<&str>,
     page: Pagination,
 ) -> Result<Page<AlertEventSummary>, ApiError> {
+    let mut transaction = begin_repeatable_read(pool, "admin alert event list begin").await?;
+
     let mut query = QueryBuilder::<Postgres>::new(
         "SELECT id, watchdog_id, user_id, event_type, entity_type, entity_id, title, body, \
                 status, attempts, sent_at, error, created_at \
@@ -383,7 +452,7 @@ pub async fn list_all_alert_events(
 
     let rows = query
         .build_query_as::<AlertEventRow>()
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(|error| query_error("admin alert event list", error))?;
 
@@ -391,9 +460,14 @@ pub async fn list_all_alert_events(
     push_status_filter(&mut count, status);
     let total = count
         .build_query_scalar::<i64>()
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(|error| query_error("admin alert event count", error))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|error| query_error("admin alert event list commit", error))?;
 
     Ok(Page {
         items: rows.into_iter().map(AlertEventSummary::from).collect(),
@@ -450,4 +524,59 @@ impl From<AlertEventRow> for AlertEventSummary {
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
     tracing::error!(%error, context = context, "watchdog query failed");
     ApiError::internal("watchdog data unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENDPOINT: &str = "https://discord.com/api/webhooks/123456789012345678/secret-token";
+
+    fn assert_redacted(debug: &str) {
+        assert!(
+            !debug.contains(ENDPOINT),
+            "Debug must not expose target_endpoint: {debug}"
+        );
+        assert!(
+            debug.contains("<redacted>"),
+            "Debug must mark target_endpoint as redacted: {debug}"
+        );
+    }
+
+    #[test]
+    fn watchdog_values_and_rows_redact_target_endpoint() {
+        let values = WatchdogValues {
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: ENDPOINT.to_string(),
+            center: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: Some(145_000_000),
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+        };
+        assert_redacted(&format!("{values:?}"));
+
+        let row = WatchdogRow {
+            id: Uuid::nil(),
+            user_id: Some(Uuid::nil()),
+            name: "Watchdog".to_string(),
+            channel_type: "DISCORD_WEBHOOK".to_string(),
+            target_endpoint: ENDPOINT.to_string(),
+            center_lat: None,
+            center_lon: None,
+            radius_meters: None,
+            teryt_code: None,
+            freq_min_hz: Some(145_000_000),
+            freq_max_hz: None,
+            event_types: vec!["STATION_NEW".to_string()],
+            is_active: true,
+            last_fired_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        assert_redacted(&format!("{row:?}"));
+    }
 }
