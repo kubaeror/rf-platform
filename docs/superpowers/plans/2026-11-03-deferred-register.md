@@ -44,7 +44,7 @@ final phase.
 | Harden ETag handling (weak, multi-value, `Vary`) | planned | Task 2.2 | Accept `W/"..."`, comma-separated validators, and `*`; add `Vary` to 200/304. Strong ETag/304 already shipped in Step 5. |
 | Cancel admin/watchdog queries with `AbortSignal` | planned | Task 2.3 | Pass `{ signal }` through every admin/watchdog query; mutations remain non-cancellable. |
 | Reset scanner scroll on `asOf`/filter change | planned | Task 2.4 | Scroll the results container to the top while preserving old rows until the new query settles. |
-| Brotli precompression decision | planned | Task 2.5 | Enable brotli only if the pinned Alpine Nginx package supports it; otherwise document gzip-only and convert this row to an accepted risk. |
+| Brotli precompression decision | accepted risk | n/a | Pinned `nginx:alpine` is Nginx 1.31.8, while Alpine's `nginx-mod-http-brotli` requires Nginx 1.30.6; gzip remains enabled and is the supported compression. Revisit when a compatible package exists. |
 | Enable `eslint-plugin-react-hooks` | planned | Task 2.6 | Add the latest compatible plugin and fix real findings; narrow inline suppressions need a reason. |
 | Declare phantom map type dependencies | planned | Task 2.7 | Add direct `geojson` and `@maplibre/maplibre-gl-style-spec` dev dependencies compatible with MapLibre 6, or replace the imports with local aliases. |
 | Remove dead frontend config/deps | planned | Task 2.8 | Standardize on `@/lib/utils`; remove direct `clsx`/`tailwind-merge` only if unused; delete unreferenced `tsconfig.node.json`. |

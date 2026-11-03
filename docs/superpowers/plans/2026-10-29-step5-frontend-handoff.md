@@ -130,12 +130,12 @@ Full per-task list is in the archived ledger; every item now has one status in
   scroll reset on `asOf` change (Task 2.4); `AbortSignal` for admin/watchdog
   queries (Task 2.3); phantom map type imports (Task 2.7);
   `eslint-plugin-react-hooks` (Task 2.6); dead `clsx`/`tailwind-merge`/
-  `tsconfig.node.json` (Task 2.8); brotli decision (Task 2.5); ETag edge cases
+  `tsconfig.node.json` (Task 2.8); ETag edge cases
   (Task 2.2); wrong-current-password 401 UX (Task 1.3); `?panel`/map-view URL
   state (Task 2.9).
-- **Accepted risk:** historical source provenance is current-only; city-level
-  geocoding decision is tracked by Task 4.6, while implementation remains
-  accepted risk.
+- **Accepted risk:** historical source provenance is current-only; brotli
+  accepted risk (Task 2.5) — gzip-only; city-level geocoding decision is
+  tracked by Task 4.6, while implementation remains accepted risk.
 - **Out of scope:** `network_sites` keeps its popover only; network-site detail
   endpoints are an explicit product exclusion.
 
