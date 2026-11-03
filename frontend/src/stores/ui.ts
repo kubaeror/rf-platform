@@ -75,6 +75,8 @@ export interface UiState {
   deepLinkLiveFocus: LiveSelection | null
   filters: MapFilters
   mapView: MapView
+  /** True when the first map view came from a valid `lat`/`lon`/`z` URL. */
+  mapViewFromUrl: boolean
   scanPoint: GeoPoint | null
   scanRadiusKm: number
   losTarget: GeoPoint | null
@@ -96,6 +98,7 @@ export interface UiState {
   setDeepLinkLiveFocus: (selection: LiveSelection | null) => void
   setFilters: (filters: Partial<MapFilters>) => void
   setMapView: (mapView: MapView) => void
+  setMapViewFromUrl: (mapViewFromUrl: boolean) => void
   setScanPoint: (point: GeoPoint | null) => void
   setScanRadiusKm: (radiusKm: number) => void
   setLosTarget: (target: GeoPoint | null) => void
@@ -127,6 +130,7 @@ const initialUiState = {
     showLabels: true,
   },
   mapView: { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' },
+  mapViewFromUrl: false,
   scanPoint: null,
   scanRadiusKm: 50,
   losTarget: null,
@@ -147,6 +151,7 @@ const initialUiState = {
   | 'setDeepLinkLiveFocus'
   | 'setFilters'
   | 'setMapView'
+  | 'setMapViewFromUrl'
   | 'setScanPoint'
   | 'setScanRadiusKm'
   | 'setLosTarget'
@@ -213,6 +218,7 @@ export const useUiStore = create<UiState>()((set) => ({
   setFilters: (filters) =>
     set((state) => ({ filters: { ...state.filters, ...filters } })),
   setMapView: (mapView) => set({ mapView }),
+  setMapViewFromUrl: (mapViewFromUrl) => set({ mapViewFromUrl }),
   setScanPoint: (scanPoint) => set({ scanPoint }),
   setScanRadiusKm: (scanRadiusKm) => set({ scanRadiusKm }),
   setLosTarget: (losTarget) => set({ losTarget }),

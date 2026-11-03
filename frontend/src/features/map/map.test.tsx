@@ -7,6 +7,7 @@ import type { MapFilters } from '@/stores/ui'
 import type { SondePosition, StationDetail } from '@/types/api'
 
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
+import { POLAND_BOUNDS } from './mapConfig'
 import {
   applyVisibility,
   LAYER_IDS,
@@ -269,6 +270,39 @@ describe('stationFilterExpression', () => {
 })
 
 describe('MapView', () => {
+  it('constructs the map at the initial view without Poland bounds', async () => {
+    render(
+      <MapView
+        {...makeProps({ initialView: { lat: 50.1, lon: 19.9, zoom: 9 } })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.mapOptions).toHaveLength(1)
+    })
+
+    const options = mocks.mapOptions[0] as Record<string, unknown>
+    expect(options.center).toEqual([19.9, 50.1])
+    expect(options.zoom).toBe(9)
+    expect(options.bounds).toBeUndefined()
+    expect(options.fitBoundsOptions).toBeUndefined()
+    expect(options.maxZoom).toBe(18)
+  })
+
+  it('constructs the map with Poland bounds by default', async () => {
+    render(<MapView {...makeProps()} />)
+
+    await waitFor(() => {
+      expect(mocks.mapOptions).toHaveLength(1)
+    })
+
+    const options = mocks.mapOptions[0] as Record<string, unknown>
+    expect(options.bounds).toEqual(POLAND_BOUNDS)
+    expect(options.fitBoundsOptions).toEqual({ padding: 24 })
+    expect(options.center).toBeUndefined()
+    expect(options.zoom).toBeUndefined()
+  })
+
   it('waits for style.load before adding sources, layers, and handlers', async () => {
     render(<MapView {...makeProps()} />)
 

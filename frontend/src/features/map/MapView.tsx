@@ -10,6 +10,7 @@ import type {
   Map as MapLibreMap,
   MapGeoJSONFeature,
   MapMouseEvent,
+  MapOptions,
   Popup,
 } from 'maplibre-gl'
 
@@ -57,6 +58,8 @@ export interface MapViewState {
 
 export interface MapViewProps {
   asOf: string | null
+  /** A map view restored from the URL; only used for the initial camera. */
+  initialView?: { lat: number; lon: number; zoom: number }
   filters: MapFilters
   liveTileVersion: number
   liveSelection: LiveSelection | null
@@ -203,6 +206,7 @@ function liveSelectionFromFeature(
 export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   {
     asOf,
+    initialView,
     filters,
     liveTileVersion,
     liveSelection,
@@ -227,6 +231,14 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const appliedLiveTileVersionRef = useRef<number | null>(null)
   // A deep link can request a fly-to before MapLibre finishes loading.
   const pendingFlyRef = useRef<{ point: GeoPoint; zoom?: number } | null>(null)
+  // The URL view is only a starting camera: keep the first value it had and
+  // never follow later store updates, which the map itself produces.
+  const initialViewRef = useRef(initialView)
+  const initialViewAppliedRef = useRef(initialView !== undefined)
+
+  if (initialView !== undefined && initialViewRef.current === undefined) {
+    initialViewRef.current = initialView
+  }
   // MapLibre fires `moveend` for every drag/zoom step; collapse them into one
   // view update so the station-list query does not refetch on every step.
   const moveEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -285,14 +297,29 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         // would 404. Point MapLibre at the worker asset Vite actually emits.
         maplibregl.setWorkerUrl(maplibreWorkerUrl)
 
-        const instance = new maplibregl.Map({
-          container,
-          style: MAP_STYLE_URL,
-          bounds: POLAND_BOUNDS,
-          fitBoundsOptions: { padding: 24 },
-          maxZoom: MAP_MAX_ZOOM,
-          attributionControl: false,
-        })
+        const initial = initialViewRef.current
+        const options: MapOptions = initial
+          ? {
+              container,
+              style: MAP_STYLE_URL,
+              center: [initial.lon, initial.lat],
+              zoom: initial.zoom,
+              maxZoom: MAP_MAX_ZOOM,
+              attributionControl: false,
+            }
+          : {
+              container,
+              style: MAP_STYLE_URL,
+              bounds: POLAND_BOUNDS,
+              fitBoundsOptions: { padding: 24 },
+              maxZoom: MAP_MAX_ZOOM,
+              attributionControl: false,
+            }
+
+        const instance = new maplibregl.Map(options)
+        if (initial) {
+          initialViewAppliedRef.current = true
+        }
         map = instance
         mapRef.current = instance
 
@@ -494,6 +521,21 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       map?.remove()
     }
   }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || initialView === undefined || initialViewAppliedRef.current) {
+      return
+    }
+
+    // A URL view can land a render after the map was constructed (the URL is
+    // read in an effect). Apply it once and let later store updates be ignored.
+    initialViewAppliedRef.current = true
+    map.jumpTo({
+      center: [initialView.lon, initialView.lat],
+      zoom: initialView.zoom,
+    })
+  }, [initialView])
 
   useEffect(() => {
     const map = mapRef.current

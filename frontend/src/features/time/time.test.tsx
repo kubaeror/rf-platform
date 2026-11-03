@@ -639,6 +639,154 @@ describe('useDeepLink live param', () => {
   })
 })
 
+describe('useDeepLink panel and map view params', () => {
+  beforeEach(() => {
+    resetStore()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('restores_panel_and_map_view_from_url', async () => {
+    const search = '?panel=scanner&lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${search}`)
+
+    renderWithProviders(<DeepLinkProbe />, { route: `/map${search}` })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.panel).toBe('scanner')
+      expect(state.mapView).toMatchObject({ lat: 50.1, lon: 19.9, zoom: 9 })
+      expect(state.mapViewFromUrl).toBe(true)
+    })
+  })
+
+  it('writes_panel_and_map_view_on_change', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+
+    act(() => {
+      useUiStore.getState().setPanel('scanner')
+      useUiStore
+        .getState()
+        .setMapView({ lat: 50.5, lon: 20.1, zoom: 8, bbox: '14,49,24,55' })
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('panel')).toBe('scanner')
+      expect(params.get('lat')).toBe('50.5')
+      expect(params.get('lon')).toBe('20.1')
+      expect(params.get('z')).toBe('8')
+    })
+
+    act(() => {
+      useUiStore.getState().setPanel('los')
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('panel')).toBe('los')
+      expect(params.get('lat')).toBe('50.5')
+      expect(params.get('lon')).toBe('20.1')
+      expect(params.get('z')).toBe('8')
+    })
+  })
+
+  it('invalid_map_params_are_ignored', async () => {
+    const invalidSearches = [
+      '?panel=bogus&lat=NaN&lon=19.9&z=9',
+      '?lat=91&lon=19.9&z=9',
+      '?lat=50.1&lon=181&z=9',
+      '?lat=50.1&lon=19.9&z=19',
+      '?lat=50.1&lon=19.9',
+    ]
+
+    for (const search of invalidSearches) {
+      resetStore()
+      window.history.replaceState(null, '', `/map${search}`)
+
+      const view = renderWithProviders(<DeepLinkProbe />, {
+        route: `/map${search}`,
+      })
+
+      expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+      await waitFor(() => {
+        const state = useUiStore.getState()
+        expect(state.panel).toBe('stations')
+        expect(state.mapView).toEqual({
+          lat: 52.0,
+          lon: 19.0,
+          zoom: 5,
+          bbox: '',
+        })
+        expect(state.mapViewFromUrl).toBe(false)
+      })
+
+      view.unmount()
+    }
+  })
+
+  it('as_of_station_and_live_survive_map_view_writes', async () => {
+    const stationSearch =
+      '?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${stationSearch}`)
+
+    const stationView = renderWithProviders(<DeepLinkProbe />, {
+      route: `/map${stationSearch}`,
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    act(() => {
+      useUiStore.getState().setPanel('los')
+      useUiStore
+        .getState()
+        .setMapView({ lat: 51.2, lon: 20.3, zoom: 7, bbox: '14,49,24,55' })
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('as_of')).toBe('2026-09-30')
+      expect(params.get('station')).toBe('station-1')
+      expect(params.get('lat')).toBe('51.2')
+      expect(params.get('lon')).toBe('20.3')
+      expect(params.get('z')).toBe('7')
+    })
+
+    stationView.unmount()
+
+    resetStore()
+    const liveSearch = '?live=repeater:repeater-1&lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${liveSearch}`)
+
+    renderWithProviders(<DeepLinkProbe />, { route: `/map${liveSearch}` })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setMapView({ lat: 49.5, lon: 18.2, zoom: 6, bbox: '14,49,24,55' })
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('live')).toBe('repeater:repeater-1')
+      expect(params.get('lat')).toBe('49.5')
+      expect(params.get('lon')).toBe('18.2')
+      expect(params.get('z')).toBe('6')
+    })
+  })
+})
+
 describe('TopBar time travel', () => {
   beforeEach(() => {
     vi.useRealTimers()
