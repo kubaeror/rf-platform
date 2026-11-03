@@ -213,7 +213,7 @@ pub async fn change_password(
     };
 
     if !verify_password(&stored_hash, &payload.current_password) {
-        return Err(ApiError::unauthorized("current password is incorrect"));
+        return Err(ApiError::unprocessable("current password is incorrect"));
     }
 
     let new_hash = hash_password(&payload.new_password)?;

@@ -324,6 +324,49 @@ describe('ChangePasswordDialog', () => {
     )
     expect(requestCount).toBe(0)
   })
+
+  it('shows the current-password error and stays open when the API returns 422', async () => {
+    let unauthorizedEvents = 0
+    const onUnauthorized = () => {
+      unauthorizedEvents += 1
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+
+    try {
+      server.use(
+        http.post('/api/v1/auth/change-password', () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: 'unprocessable',
+                message: 'current password is incorrect',
+              },
+            },
+            { status: 422 },
+          ),
+        ),
+      )
+
+      renderWithProviders(<ChangePasswordDialog />)
+      const user = userEvent.setup()
+
+      await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+      await user.type(screen.getByLabelText('Obecne hasło'), 'wrong-pass')
+      await user.type(screen.getByLabelText('Nowe hasło'), 'new-pass')
+      await user.type(screen.getByLabelText('Potwierdź nowe hasło'), 'new-pass')
+      await user.click(
+        screen.getByRole('button', { name: 'Zapisz nowe hasło' }),
+      )
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Obecne hasło jest nieprawidłowe',
+      )
+      expect(unauthorizedEvents).toBe(0)
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    }
+  })
 })
 
 describe('AuthProvider session cache', () => {

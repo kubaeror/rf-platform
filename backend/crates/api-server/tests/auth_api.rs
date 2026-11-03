@@ -23,6 +23,7 @@ const IP_ME: &str = "198.51.100.5";
 const IP_LOGOUT: &str = "198.51.100.6";
 const IP_CHANGE_PASSWORD: &str = "198.51.100.7";
 const IP_CHANGE_PASSWORD_REVOKE: &str = "198.51.100.8";
+const IP_CHANGE_PASSWORD_WRONG: &str = "198.51.100.10";
 const IP_EXPIRED: &str = "198.51.100.9";
 
 #[test]
@@ -261,6 +262,83 @@ async fn logout_deletes_session_clears_cookies_and_invalidates_old_cookie(pool: 
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn wrong_current_password_does_not_trigger_unauthorized(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    seed_user(&state.db, "ivan", "old password", Role::User, true).await;
+    let mut jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut jar,
+        IP_CHANGE_PASSWORD_WRONG,
+        "ivan",
+        "old password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // A missing session must still be an authentication failure.
+    let anonymous = CookieJar::default();
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/auth/change-password",
+            IP_CHANGE_PASSWORD_WRONG,
+            &anonymous,
+            false,
+            Some(json!({"current_password": "old password", "new_password": "new password"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "change-password without a session must still be unauthorized"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/auth/change-password",
+            IP_CHANGE_PASSWORD_WRONG,
+            &jar,
+            true,
+            Some(json!({"current_password": "not the password", "new_password": "new password"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a wrong current password is a validation error, not an authentication failure"
+    );
+    assert_eq!(body_json(response).await["error"]["code"], "unprocessable");
+
+    // The rejected attempt must not revoke the session cookie.
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/auth/me",
+            IP_CHANGE_PASSWORD_WRONG,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a wrong current password must not log the user out"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn change_password_requires_csrf_rejects_wrong_current_and_updates_hash(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
@@ -296,7 +374,7 @@ async fn change_password_requires_csrf_rejects_wrong_current_and_updates_hash(po
     );
 
     let response = send(&app, change("not the password", "new password", true)).await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     let response = send(&app, change("old password", "new password", true)).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
