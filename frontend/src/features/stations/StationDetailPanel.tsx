@@ -21,6 +21,7 @@ import {
   formatFrequencyHz,
   formatKm,
   kindLabel,
+  safeExternalUrl,
   statusLabel,
 } from '@/lib/format'
 import { useUiStore } from '@/stores/ui'
@@ -299,38 +300,46 @@ export function StationDetailPanel({
           <p className="text-sm text-muted-foreground">Brak źródeł.</p>
         ) : (
           <ul className="flex flex-col gap-2">
-            {station.sources.map((source, index) => (
-              <li
-                key={`${source.source_type}-${source.source_record_id ?? index}`}
-                className="rounded-lg border border-border p-2 text-sm"
-              >
-                <p className="font-medium">{source.source_type}</p>
-                <p className="text-xs text-muted-foreground">
-                  {[source.source_dataset, source.source_file]
-                    .filter(Boolean)
-                    .join(' · ') || EMPTY_VALUE}
-                </p>
-                {source.source_record_id ? (
+            {station.sources.map((source, index) => {
+              const sourceUrl = safeExternalUrl(source.source_url)
+
+              return (
+                <li
+                  key={`${source.source_type}-${source.source_record_id ?? index}`}
+                  className="rounded-lg border border-border p-2 text-sm"
+                >
+                  <p className="font-medium">{source.source_type}</p>
                   <p className="text-xs text-muted-foreground">
-                    Rekord: {source.source_record_id}
+                    {[source.source_dataset, source.source_file]
+                      .filter(Boolean)
+                      .join(' · ') || EMPTY_VALUE}
                   </p>
-                ) : null}
-                <p className="text-xs text-muted-foreground">
-                  Licencja: {source.source_license ?? EMPTY_VALUE} · Pobrano:{' '}
-                  {formatDateTime(source.retrieved_at)}
-                </p>
-                {source.source_url ? (
-                  <a
-                    href={source.source_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs text-primary underline-offset-4 hover:underline"
-                  >
-                    {source.source_url}
-                  </a>
-                ) : null}
-              </li>
-            ))}
+                  {source.source_record_id ? (
+                    <p className="text-xs text-muted-foreground">
+                      Rekord: {source.source_record_id}
+                    </p>
+                  ) : null}
+                  <p className="text-xs text-muted-foreground">
+                    Licencja: {source.source_license ?? EMPTY_VALUE} · Pobrano:{' '}
+                    {formatDateTime(source.retrieved_at)}
+                  </p>
+                  {sourceUrl ? (
+                    <a
+                      href={sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs text-primary underline-offset-4 hover:underline"
+                    >
+                      {source.source_url}
+                    </a>
+                  ) : source.source_url ? (
+                    <span className="text-xs text-muted-foreground">
+                      {source.source_url}
+                    </span>
+                  ) : null}
+                </li>
+              )
+            })}
           </ul>
         )}
       </section>
