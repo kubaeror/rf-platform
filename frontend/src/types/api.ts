@@ -56,7 +56,8 @@ export interface WorkerStatus {
   items_seen: number
   items_changed: number
   age_seconds: number | null
-  healthy: boolean
+  /** `null` when the worker has no declared cadence, so health is unknown. */
+  healthy: boolean | null
 }
 
 export interface WorkersResponse {

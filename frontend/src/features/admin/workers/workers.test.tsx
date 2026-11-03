@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import {
   formatWorkerAge,
   formatWorkerInterval,
+  workerHealthLabel,
 } from '@/features/admin/workers/useWorkers'
 import { AdminWorkersPage } from '@/routes/AdminWorkersPage'
 import { server } from '@/test/msw'
@@ -104,6 +105,12 @@ describe('AdminWorkersPage', () => {
           healthy: false,
         }),
         makeWorker({
+          worker: 'no-interval',
+          expected_interval_secs: 0,
+          age_seconds: 30,
+          healthy: null,
+        }),
+        makeWorker({
           worker: 'running-fresh',
           status: 'RUNNING',
           age_seconds: 10,
@@ -125,7 +132,7 @@ describe('AdminWorkersPage', () => {
           items_seen: 0,
           items_changed: 0,
           age_seconds: null,
-          healthy: false,
+          healthy: null,
         }),
       ]),
     )
@@ -158,7 +165,7 @@ describe('AdminWorkersPage', () => {
     }
 
     const rows = screen.getAllByTestId('worker-row')
-    expect(rows).toHaveLength(6)
+    expect(rows).toHaveLength(7)
 
     const healthy = rows[0]
     expect(within(healthy).getByText('brandmeister')).toBeInTheDocument()
@@ -188,18 +195,26 @@ describe('AdminWorkersPage', () => {
     expect(within(stale).getByText('Niesprawny')).toBeInTheDocument()
     expect(within(stale).getByText('15 min temu')).toBeInTheDocument()
 
-    const runningFresh = rows[3]
+    const noInterval = rows[3]
+    expect(within(noInterval).getByText('Działa')).toBeInTheDocument()
+    expect(within(noInterval).getByText('Nieznany')).toHaveAttribute(
+      'data-variant',
+      'outline',
+    )
+    expect(within(noInterval).getByText('30 s temu')).toBeInTheDocument()
+
+    const runningFresh = rows[4]
     expect(within(runningFresh).getByText('W toku')).toBeInTheDocument()
     expect(within(runningFresh).getByText('Zdrowy')).toBeInTheDocument()
     expect(within(runningFresh).getByText('10 s temu')).toBeInTheDocument()
 
-    const runningStale = rows[4]
+    const runningStale = rows[5]
     expect(within(runningStale).getByText('W toku')).toBeInTheDocument()
     expect(within(runningStale).getByText('Niesprawny')).toBeInTheDocument()
     expect(within(runningStale).getByText('10 min temu')).toBeInTheDocument()
 
-    const unknown = rows[5]
-    expect(within(unknown).getByText('Nieznany')).toBeInTheDocument()
+    const unknown = rows[6]
+    expect(within(unknown).getAllByText('Nieznany')).toHaveLength(2)
     expect(within(unknown).queryByText('0 s')).not.toBeInTheDocument()
     expect(within(unknown).getAllByText('—').length).toBeGreaterThan(0)
   })
@@ -332,6 +347,9 @@ describe('AdminWorkersPage', () => {
   })
 
   it('formats heartbeat ages and missing intervals', () => {
+    expect(workerHealthLabel(true)).toBe('Zdrowy')
+    expect(workerHealthLabel(false)).toBe('Niesprawny')
+    expect(workerHealthLabel(null)).toBe('Nieznany')
     expect(formatWorkerAge(null)).toBe('—')
     expect(formatWorkerAge(undefined)).toBe('—')
     expect(formatWorkerAge(Number.NaN)).toBe('—')

@@ -21,7 +21,11 @@ export function workerStatusLabel(status: string): string {
 }
 
 /** The derived health flag as a Polish label. */
-export function workerHealthLabel(healthy: boolean): string {
+export function workerHealthLabel(healthy: boolean | null): string {
+  if (healthy === null) {
+    return 'Nieznany'
+  }
+
   return healthy ? 'Zdrowy' : 'Niesprawny'
 }
 
