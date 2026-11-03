@@ -5,7 +5,7 @@ use std::str::FromStr;
 use anyhow::{Context, Result};
 
 /// Runtime configuration for the API server, loaded from the environment.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiConfig {
     pub database_url: String,
     pub redis_url: String,
@@ -17,6 +17,21 @@ pub struct ApiConfig {
     /// Dev-only escape hatch for private WebSDR receiver URLs. The worker
     /// re-validates every DNS answer and redirect hop with the same flag.
     pub websdr_allow_private: bool,
+}
+
+impl std::fmt::Debug for ApiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiConfig")
+            .field("database_url", &"<redacted>")
+            .field("redis_url", &"<redacted>")
+            .field("bind", &self.bind)
+            .field("cookie_secure", &self.cookie_secure)
+            .field("session_ttl_days", &self.session_ttl_days)
+            .field("login_max_attempts", &self.login_max_attempts)
+            .field("login_window_secs", &self.login_window_secs)
+            .field("websdr_allow_private", &self.websdr_allow_private)
+            .finish()
+    }
 }
 
 impl ApiConfig {
@@ -96,5 +111,38 @@ fn env_bool(name: &str) -> Result<Option<bool>> {
             other => anyhow::bail!("{name} must be a boolean, got {other:?}"),
         },
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_config_debug_redacts_connection_secrets() {
+        let config = ApiConfig::for_test_with_redis("redis://:redis_secret@127.0.0.1:6379");
+        let debug = format!("{config:?}");
+
+        // Never include `debug` in panic messages: that would print the secrets.
+        assert!(
+            debug.contains("<redacted>"),
+            "Debug output must contain the redaction marker"
+        );
+        assert!(
+            !debug.contains("rf_dev_password"),
+            "Debug output must not contain the database password"
+        );
+        assert!(
+            !debug.contains("postgres://"),
+            "Debug output must not contain the database URL"
+        );
+        assert!(
+            !debug.contains("redis_secret"),
+            "Debug output must not contain the Redis password"
+        );
+
+        // Non-secret fields stay visible.
+        assert!(debug.contains("bind"));
+        assert!(debug.contains("0.0.0.0:8080"));
     }
 }
