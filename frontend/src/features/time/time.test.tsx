@@ -655,7 +655,39 @@ describe('useDeepLink panel and map view params', () => {
       const state = useUiStore.getState()
       expect(state.panel).toBe('scanner')
       expect(state.mapView).toMatchObject({ lat: 50.1, lon: 19.9, zoom: 9 })
+      expect(state.mapViewRequest).toMatchObject({
+        lat: 50.1,
+        lon: 19.9,
+        zoom: 9,
+      })
       expect(state.mapViewFromUrl).toBe(true)
+    })
+
+    const initialSeq = useUiStore.getState().mapViewRequest?.seq ?? 0
+
+    act(() => {
+      window.history.replaceState(
+        null,
+        '',
+        '/map?panel=live&lat=51.4&lon=20.7&z=7',
+      )
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.panel).toBe('live')
+      expect(state.mapView).toMatchObject({
+        lat: 51.4,
+        lon: 20.7,
+        zoom: 7,
+      })
+      expect(state.mapViewRequest).toMatchObject({
+        lat: 51.4,
+        lon: 20.7,
+        zoom: 7,
+      })
+      expect(state.mapViewRequest?.seq).toBeGreaterThan(initialSeq)
     })
   })
 

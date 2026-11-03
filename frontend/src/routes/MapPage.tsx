@@ -18,6 +18,7 @@ export function MapPage() {
   const filters = useUiStore((state) => state.filters)
   const mapTool = useUiStore((state) => state.mapTool)
   const mapViewFromUrl = useUiStore((state) => state.mapViewFromUrl)
+  const mapViewRequest = useUiStore((state) => state.mapViewRequest)
   const scanPoint = useUiStore((state) => state.scanPoint)
   const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
   const losLine = useUiStore((state) => state.losLine)
@@ -180,6 +181,7 @@ export function MapPage() {
         ref={mapRef}
         asOf={asOf}
         initialView={initialView}
+        viewRequest={mapViewRequest}
         filters={filters}
         liveTileVersion={liveTileVersion}
         liveSelection={liveSelection}

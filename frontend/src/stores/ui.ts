@@ -65,6 +65,14 @@ export interface MapView {
   bbox: string
 }
 
+/** An explicit request to move the map camera, e.g. from a URL popstate. */
+export interface MapViewRequest {
+  lat: number
+  lon: number
+  zoom: number
+  seq: number
+}
+
 export interface UiState {
   asOf: string | null
   panel: PanelTab
@@ -77,6 +85,8 @@ export interface UiState {
   mapView: MapView
   /** True when the first map view came from a valid `lat`/`lon`/`z` URL. */
   mapViewFromUrl: boolean
+  /** The latest imperative camera request, distinguished by `seq`. */
+  mapViewRequest: MapViewRequest | null
   scanPoint: GeoPoint | null
   scanRadiusKm: number
   losTarget: GeoPoint | null
@@ -99,6 +109,7 @@ export interface UiState {
   setFilters: (filters: Partial<MapFilters>) => void
   setMapView: (mapView: MapView) => void
   setMapViewFromUrl: (mapViewFromUrl: boolean) => void
+  requestMapView: (view: { lat: number; lon: number; zoom: number }) => void
   setScanPoint: (point: GeoPoint | null) => void
   setScanRadiusKm: (radiusKm: number) => void
   setLosTarget: (target: GeoPoint | null) => void
@@ -131,6 +142,7 @@ const initialUiState = {
   },
   mapView: { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' },
   mapViewFromUrl: false,
+  mapViewRequest: null,
   scanPoint: null,
   scanRadiusKm: 50,
   losTarget: null,
@@ -152,6 +164,7 @@ const initialUiState = {
   | 'setFilters'
   | 'setMapView'
   | 'setMapViewFromUrl'
+  | 'requestMapView'
   | 'setScanPoint'
   | 'setScanRadiusKm'
   | 'setLosTarget'
@@ -219,6 +232,13 @@ export const useUiStore = create<UiState>()((set) => ({
     set((state) => ({ filters: { ...state.filters, ...filters } })),
   setMapView: (mapView) => set({ mapView }),
   setMapViewFromUrl: (mapViewFromUrl) => set({ mapViewFromUrl }),
+  requestMapView: (view) =>
+    set((state) => ({
+      mapViewRequest: {
+        ...view,
+        seq: (state.mapViewRequest?.seq ?? 0) + 1,
+      },
+    })),
   setScanPoint: (scanPoint) => set({ scanPoint }),
   setScanRadiusKm: (scanRadiusKm) => set({ scanRadiusKm }),
   setLosTarget: (losTarget) => set({ losTarget }),

@@ -70,6 +70,7 @@ const mocks = vi.hoisted(() => {
       ],
     })),
     flyTo: vi.fn(),
+    jumpTo: vi.fn(),
     project: vi.fn(() => ({ x: 0, y: 0 })),
   }
 
@@ -287,6 +288,46 @@ describe('MapView', () => {
     expect(options.bounds).toBeUndefined()
     expect(options.fitBoundsOptions).toBeUndefined()
     expect(options.maxZoom).toBe(18)
+  })
+
+  it('moves the map for a new view request and ignores a repeated seq', async () => {
+    const viewRequest = { lat: 50.1, lon: 19.9, zoom: 9, seq: 1 }
+    const { rerender } = render(<MapView {...makeProps({ viewRequest })} />)
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(mocks.map.jumpTo).toHaveBeenCalledWith({
+        center: [19.9, 50.1],
+        zoom: 9,
+      })
+    })
+    expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <MapView
+        {...makeProps({
+          viewRequest: { lat: 51.4, lon: 20.7, zoom: 7, seq: 2 },
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.jumpTo).toHaveBeenCalledTimes(2)
+    })
+    expect(mocks.map.jumpTo).toHaveBeenLastCalledWith({
+      center: [20.7, 51.4],
+      zoom: 7,
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({
+          viewRequest: { lat: 51.4, lon: 20.7, zoom: 7, seq: 2 },
+        })}
+      />,
+    )
+
+    expect(mocks.map.jumpTo).toHaveBeenCalledTimes(2)
   })
 
   it('constructs the map with Poland bounds by default', async () => {

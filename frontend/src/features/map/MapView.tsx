@@ -22,6 +22,7 @@ import {
   useUiStore,
   type LiveSelection,
   type MapFilters,
+  type MapViewRequest,
 } from '@/stores/ui'
 import type { GeoPoint, StationDetail } from '@/types/api'
 
@@ -60,6 +61,8 @@ export interface MapViewProps {
   asOf: string | null
   /** A map view restored from the URL; only used for the initial camera. */
   initialView?: { lat: number; lon: number; zoom: number }
+  /** An explicit camera move, e.g. from a URL popstate. */
+  viewRequest?: MapViewRequest | null
   filters: MapFilters
   liveTileVersion: number
   liveSelection: LiveSelection | null
@@ -207,6 +210,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   {
     asOf,
     initialView,
+    viewRequest,
     filters,
     liveTileVersion,
     liveSelection,
@@ -235,6 +239,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   // never follow later store updates, which the map itself produces.
   const initialViewRef = useRef(initialView)
   const initialViewAppliedRef = useRef(initialView !== undefined)
+  // Only URL-driven requests move an existing map; ordinary `mapView` updates
+  // come from the map itself and must never be echoed back as camera moves.
+  const appliedViewRequestSeqRef = useRef<number | null>(null)
 
   if (initialView !== undefined && initialViewRef.current === undefined) {
     initialViewRef.current = initialView
@@ -536,6 +543,23 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       zoom: initialView.zoom,
     })
   }, [initialView])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || !viewRequest) {
+      return
+    }
+
+    if (appliedViewRequestSeqRef.current === viewRequest.seq) {
+      return
+    }
+
+    appliedViewRequestSeqRef.current = viewRequest.seq
+    map.jumpTo({
+      center: [viewRequest.lon, viewRequest.lat],
+      zoom: viewRequest.zoom,
+    })
+  }, [ready, viewRequest])
 
   useEffect(() => {
     const map = mapRef.current

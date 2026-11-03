@@ -231,6 +231,7 @@ export function useDeepLink(): void {
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
   const setMapView = useUiStore((state) => state.setMapView)
   const setMapViewFromUrl = useUiStore((state) => state.setMapViewFromUrl)
+  const requestMapView = useUiStore((state) => state.requestMapView)
   const setDeepLinkLiveFocus = useUiStore(
     (state) => state.setDeepLinkLiveFocus,
   )
@@ -312,15 +313,16 @@ export function useDeepLink(): void {
         const viewMatches = sameMapViewport(state.mapView, urlMapView)
         // Preserve the bbox: it belongs to the live map, not to the URL.
         pendingMapView.current = viewMatches ? undefined : urlMapView
+        setMapView({ ...urlMapView, bbox: state.mapView.bbox })
 
-        if (!viewMatches) {
-          setMapView({ ...urlMapView, bbox: state.mapView.bbox })
-        }
-
+        // The store update alone cannot move an already-mounted map, so an
+        // explicit request (with a fresh seq) drives `jumpTo` on popstate.
+        requestMapView(urlMapView)
         setMapViewFromUrl(true)
       }
     },
     [
+      requestMapView,
       setDeepLinkLiveFocus,
       setLiveSelection,
       setMapView,
