@@ -86,6 +86,8 @@ export interface UiState {
   searchFocusNonce: number
   /** Whether the map's layer toggles are expanded. */
   layersOpen: boolean
+  /** Restore every client-only UI field to its initial value. */
+  resetUiState: () => void
   setAsOf: (asOf: string | null) => void
   setPanel: (panel: PanelTab) => void
   setPanelOpen: (open: boolean) => void
@@ -136,6 +138,7 @@ const initialUiState = {
   layersOpen: true,
 } satisfies Omit<
   UiState,
+  | 'resetUiState'
   | 'setAsOf'
   | 'setPanel'
   | 'setPanelOpen'
@@ -155,10 +158,26 @@ const initialUiState = {
   | 'toggleLayers'
 >
 
+/**
+ * Build a fresh copy of the defaults. The nested objects are cloned so a reset
+ * cannot hand callers the shared literals, which they could then mutate.
+ */
+function createInitialUiState() {
+  return {
+    ...initialUiState,
+    filters: {
+      ...initialUiState.filters,
+      kinds: [...initialUiState.filters.kinds],
+      statuses: [...initialUiState.filters.statuses],
+      sourceTypes: [...initialUiState.filters.sourceTypes],
+    },
+    mapView: { ...initialUiState.mapView },
+  }
+}
+
 export const useUiStore = create<UiState>()((set) => ({
-  ...initialUiState,
-  filters: { ...initialUiState.filters },
-  mapView: { ...initialUiState.mapView },
+  ...createInitialUiState(),
+  resetUiState: () => set(createInitialUiState()),
   // Live data has no historical view, so travelling in time drops the live
   // selection (and with it the detail popover and sonde track).
   setAsOf: (asOf) =>
