@@ -585,7 +585,7 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
 
     if let Some(bbox) = filters.bbox {
         builder.push(
-            " AND s.location IS NOT NULL AND ST_Intersects(s.location::geometry, \
+            " AND s.location IS NOT NULL AND ST_Intersects(s.location, \
              ST_MakeEnvelope(",
         );
         builder.push_bind(bbox.min_lon);
@@ -595,7 +595,7 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
         builder.push_bind(bbox.max_lon);
         builder.push(", ");
         builder.push_bind(bbox.max_lat);
-        builder.push(", 4326))");
+        builder.push(", 4326)::geography)");
     }
 }
 
@@ -609,4 +609,62 @@ fn geo_point(lat: Option<f64>, lon: Option<f64>) -> Option<GeoPoint> {
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
     tracing::error!(%error, context = context, "station query failed");
     ApiError::internal("station data unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bbox_filters() -> StationFilters {
+        StationFilters {
+            bbox: Some(Bbox {
+                min_lon: 20.9,
+                min_lat: 52.1,
+                max_lon: 21.2,
+                max_lat: 52.4,
+            }),
+            as_of: Some(NaiveDate::from_ymd_opt(2026, 9, 30).expect("valid as_of date")),
+            ..StationFilters::default()
+        }
+    }
+
+    fn assert_geography_bbox(query: &'static str, sql: &str) {
+        assert!(
+            sql.contains("ST_Intersects(s.location, ST_MakeEnvelope("),
+            "{query} must intersect the geography column directly: {sql}"
+        );
+        assert!(
+            sql.contains("::geography"),
+            "{query} must cast the envelope to geography: {sql}"
+        );
+        // The projection still extracts lat/lon through `s.location::geometry`, so
+        // scope the negative assertion to the bbox predicate itself.
+        let predicate = &sql[sql.find("ST_Intersects(").expect("bbox predicate")..];
+        assert!(
+            !predicate.contains("s.location::geometry"),
+            "{query} must not cast the indexed geography column to geometry: {sql}"
+        );
+    }
+
+    #[test]
+    fn station_bbox_query_uses_geography_predicate() {
+        let filters = bbox_filters();
+
+        assert_geography_bbox(
+            "current summary",
+            current_summary_query(&filters).sql().as_str(),
+        );
+        assert_geography_bbox(
+            "current count",
+            current_count_query(&filters).sql().as_str(),
+        );
+        assert_geography_bbox(
+            "historical summary",
+            historical_summary_query(&filters).sql().as_str(),
+        );
+        assert_geography_bbox(
+            "historical count",
+            historical_count_query(&filters).sql().as_str(),
+        );
+    }
 }

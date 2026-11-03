@@ -406,6 +406,26 @@ async fn station_list_supports_filters_bbox_and_pagination(pool: PgPool) {
     assert_eq!(body["total"], 0);
     assert!(items(&body).is_empty());
 
+    // Historical bbox filters use the same geography predicate and still
+    // include in-box stations while excluding points outside the box.
+    for (query, expected) in [
+        (
+            "as_of=2026-09-30&bbox=20.9,52.1,21.2,52.4",
+            vec!["Alpha FM"],
+        ),
+        (
+            "as_of=2026-10-05&bbox=20.9,52.1,21.2,52.4",
+            vec!["Alpha FM Next"],
+        ),
+        ("as_of=2026-09-30&bbox=0,0,1,1", vec![]),
+    ] {
+        let response = get(&app, &format!("/api/v1/stations?{query}"), &jar, IP_LIST).await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let body = body_json(response).await;
+        assert_eq!(item_names(&body), expected, "{query}");
+        assert_eq!(body["total"], expected.len(), "{query}");
+    }
+
     for (query, status, code) in [
         (
             "as_of=2025-12-31",
