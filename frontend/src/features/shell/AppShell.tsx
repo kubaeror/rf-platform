@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { Toaster } from 'sonner'
 
@@ -16,34 +16,35 @@ import { TopBar } from './TopBar'
 
 const DESKTOP_QUERY = '(min-width: 1024px)'
 
+function subscribeToDesktop(callback: () => void): () => void {
+  if (typeof window === 'undefined' || !window.matchMedia) {
+    return () => {}
+  }
+
+  const mediaQuery = window.matchMedia(DESKTOP_QUERY)
+  mediaQuery.addEventListener('change', callback)
+
+  return () => mediaQuery.removeEventListener('change', callback)
+}
+
+function getDesktopSnapshot(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) {
+    return true
+  }
+
+  return window.matchMedia(DESKTOP_QUERY).matches
+}
+
+function getDesktopServerSnapshot(): boolean {
+  return true
+}
+
 function useIsDesktop(): boolean {
-  const [isDesktop, setIsDesktop] = useState(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) {
-      return true
-    }
-
-    return window.matchMedia(DESKTOP_QUERY).matches
-  })
-
-  useEffect(() => {
-    if (!window.matchMedia) {
-      return
-    }
-
-    const mediaQuery = window.matchMedia(DESKTOP_QUERY)
-    const handleChange = (event: MediaQueryListEvent) => {
-      setIsDesktop(event.matches)
-    }
-
-    setIsDesktop(mediaQuery.matches)
-    mediaQuery.addEventListener('change', handleChange)
-
-    return () => {
-      mediaQuery.removeEventListener('change', handleChange)
-    }
-  }, [])
-
-  return isDesktop
+  return useSyncExternalStore(
+    subscribeToDesktop,
+    getDesktopSnapshot,
+    getDesktopServerSnapshot,
+  )
 }
 
 export function AppShell() {

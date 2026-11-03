@@ -25,6 +25,7 @@ export interface TimeTravelControlProps {
 
 export function TimeTravelControl({ asOf, onChange }: TimeTravelControlProps) {
   const [draft, setDraft] = useState(() => asOfToDate(asOf))
+  const [previousAsOf, setPreviousAsOf] = useState(asOf)
   const [playing, setPlaying] = useState(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const draftRef = useRef(draft)
@@ -33,9 +34,12 @@ export function TimeTravelControl({ asOf, onChange }: TimeTravelControlProps) {
   const offset = asOfToOffset(dateToAsOf(draft))
   const live = asOf === null && dateToAsOf(draft) === dateToAsOf(today())
 
-  useEffect(() => {
+  // Mirror the externally controlled value while rendering, so the slider
+  // never paints a stale draft for one frame.
+  if (previousAsOf !== asOf) {
+    setPreviousAsOf(asOf)
     setDraft(asOfToDate(asOf))
-  }, [asOf])
+  }
 
   useEffect(() => {
     draftRef.current = draft

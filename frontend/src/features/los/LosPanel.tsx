@@ -326,8 +326,14 @@ export function LosPanel() {
   const { data, isLoading, isError, error, refetch } =
     useLos(queryParams)
 
-  // Mirror externally selected station/channel values into the form.
-  useEffect(() => {
+  // Mirror externally selected station/channel values into the form while
+  // rendering, so the controls never show a stale selection for one frame.
+  const [previousLosStationId, setPreviousLosStationId] =
+    useState(losStationId)
+
+  if (previousLosStationId !== losStationId) {
+    setPreviousLosStationId(losStationId)
+
     const stationId = losStationId ?? ''
     setValues((previous) =>
       previous.stationId === stationId
@@ -335,9 +341,14 @@ export function LosPanel() {
         : { ...previous, stationId },
     )
     setParams(null)
-  }, [losStationId])
+  }
 
-  useEffect(() => {
+  const [previousLosChannelKey, setPreviousLosChannelKey] =
+    useState(losChannelKey)
+
+  if (previousLosChannelKey !== losChannelKey) {
+    setPreviousLosChannelKey(losChannelKey)
+
     const channelKey = losChannelKey ?? ''
     setValues((previous) =>
       previous.channelKey === channelKey
@@ -345,13 +356,21 @@ export function LosPanel() {
         : { ...previous, channelKey },
     )
     setParams(null)
-  }, [losChannelKey])
+  }
 
   // Follow the picked target, or the live map centre until one is picked.
   const targetLat = losTarget?.lat ?? mapView.lat
   const targetLon = losTarget?.lon ?? mapView.lon
+  const [previousTarget, setPreviousTarget] = useState({
+    lat: targetLat,
+    lon: targetLon,
+  })
 
-  useEffect(() => {
+  if (
+    previousTarget.lat !== targetLat ||
+    previousTarget.lon !== targetLon
+  ) {
+    setPreviousTarget({ lat: targetLat, lon: targetLon })
     setValues((previous) =>
       previous.target.lat === targetLat &&
       previous.target.lon === targetLon
@@ -359,38 +378,36 @@ export function LosPanel() {
         : { ...previous, target: { lat: targetLat, lon: targetLon } },
     )
     setParams(null)
-  }, [targetLat, targetLon])
+  }
 
-  // Preselect the first usable channel once the station detail arrives.
-  useEffect(() => {
-    if (!losStationId || eligibleChannels.length === 0) {
-      return
-    }
-
-    const keys = eligibleChannels.map((channel) => channel.channel_key)
-
-    if (values.channelKey && keys.includes(values.channelKey)) {
-      return
-    }
-
-    const fallback =
-      losChannelKey && keys.includes(losChannelKey)
+  // Preselect the first usable channel once the station detail arrives. The
+  // derived value is used for rendering and submission, and the effect only
+  // publishes it to the shared store.
+  const channelKeys = eligibleChannels.map((channel) => channel.channel_key)
+  const fallbackChannelKey = !channelKeys.length
+    ? ''
+    : values.channelKey && channelKeys.includes(values.channelKey)
+      ? values.channelKey
+      : losChannelKey && channelKeys.includes(losChannelKey)
         ? losChannelKey
-        : keys[0]
+        : (channelKeys[0] ?? '')
 
-    if (!fallback) {
+  const formValues: LosFormValues =
+    fallbackChannelKey === values.channelKey
+      ? values
+      : { ...values, channelKey: fallbackChannelKey }
+
+  useEffect(() => {
+    if (!losStationId || !fallbackChannelKey) {
       return
     }
 
-    setValues((previous) => ({ ...previous, channelKey: fallback }))
-    setLosChannelKey(fallback)
-  }, [
-    eligibleChannels,
-    losChannelKey,
-    losStationId,
-    setLosChannelKey,
-    values.channelKey,
-  ])
+    if (losChannelKey === fallbackChannelKey) {
+      return
+    }
+
+    setLosChannelKey(fallbackChannelKey)
+  }, [fallbackChannelKey, losChannelKey, losStationId, setLosChannelKey])
 
   // Publish the successful result as the map overlay.
   useEffect(() => {
@@ -444,7 +461,7 @@ export function LosPanel() {
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
-    const result = validateLosForm(values)
+    const result = validateLosForm(formValues)
     setErrors(result.errors)
 
     if (!result.params) {
@@ -558,7 +575,7 @@ export function LosPanel() {
           <select
             id="los-channel"
             aria-label="Kanał"
-            value={values.channelKey}
+            value={formValues.channelKey}
             disabled={!losStationId}
             onChange={handleChannelChange}
             className={SELECT_CLASS}
@@ -587,7 +604,7 @@ export function LosPanel() {
           <p className="text-xs tracking-wide text-muted-foreground uppercase">
             Punkt docelowy
           </p>
-          <p className="font-mono text-xs">{formatPoint(values.target)}</p>
+          <p className="font-mono text-xs">{formatPoint(formValues.target)}</p>
           {errors.target ? (
             <p role="alert" className="text-xs text-destructive">
               {errors.target}
@@ -597,7 +614,7 @@ export function LosPanel() {
           <NumberField
             id="los-target-height"
             label="Wysokość docelowa (m)"
-            value={values.targetHeightM}
+            value={formValues.targetHeightM}
             error={errors.targetHeightM}
             min={0}
             step={0.1}
@@ -629,7 +646,7 @@ export function LosPanel() {
             <NumberField
               id="los-sensitivity"
               label="Czułość (dBm)"
-              value={values.sensitivityDbm}
+              value={formValues.sensitivityDbm}
               error={errors.sensitivityDbm}
               step={1}
               onChange={(sensitivityDbm) =>
@@ -639,7 +656,7 @@ export function LosPanel() {
             <NumberField
               id="los-gain"
               label="Zysk (dBi)"
-              value={values.gainDbi}
+              value={formValues.gainDbi}
               error={errors.gainDbi}
               step={0.1}
               onChange={(gainDbi) => updateValues({ gainDbi })}
@@ -647,7 +664,7 @@ export function LosPanel() {
             <NumberField
               id="los-loss"
               label="Straty (dB)"
-              value={values.lossDb}
+              value={formValues.lossDb}
               error={errors.lossDb}
               step={0.1}
               onChange={(lossDb) => updateValues({ lossDb })}

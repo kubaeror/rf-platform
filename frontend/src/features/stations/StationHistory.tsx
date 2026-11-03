@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { ApiError } from '@/lib/api'
 import { formatDate, formatDateTime } from '@/lib/format'
@@ -127,11 +127,20 @@ export function StationHistory({ stationId }: StationHistoryProps) {
     isPlaceholderData,
   } = useStationHistory(stationId, { limit: HISTORY_PAGE_SIZE, offset })
 
-  useEffect(() => {
-    if (!data || isPlaceholderData) {
-      return
-    }
+  const [mergedData, setMergedData] = useState<{
+    data: typeof data
+    stationId: string
+  }>({ data: undefined, stationId })
 
+  // Merge each settled page during render. React re-renders immediately after
+  // the state update, so the merged timeline is never a frame behind the
+  // fetched page; the `mergedData` guard makes the update converge.
+  if (
+    data &&
+    !isPlaceholderData &&
+    (mergedData.data !== data || mergedData.stationId !== stationId)
+  ) {
+    setMergedData({ data, stationId })
     setHistoryState((previous) => {
       // Never merge a payload into another station's timeline. The detail
       // panel also keys this component by station, so this is a backstop.
@@ -154,11 +163,11 @@ export function StationHistory({ stationId }: StationHistoryProps) {
         }),
       }
     })
-  }, [data, isPlaceholderData, stationId])
+  }
 
   const accumulated =
     historyState.stationId === stationId ? historyState.entries : []
-  // Render the fetched page directly until the merge effect catches up, so a
+  // Render the fetched page directly until the merge below catches up, so a
   // successful response never paints the empty state for one frame.
   const entries =
     accumulated.length > 0

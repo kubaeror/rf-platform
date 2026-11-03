@@ -182,6 +182,10 @@ export function StationList({ asOf }: StationListProps) {
   const total = data?.total ?? 0
   const hasMore = items.length < total
 
+  // TanStack Virtual returns functions that React Compiler cannot memoize;
+  // the library documents this incompatibility, and the list does not opt
+  // into the compiler.
+  // eslint-disable-next-line react-hooks/incompatible-library -- documented TanStack Virtual limitation
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollRef.current,

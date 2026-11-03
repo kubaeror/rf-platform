@@ -4,7 +4,7 @@ import {
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { apiFetch } from '@/lib/api'
 import type {
@@ -194,24 +194,26 @@ export function useLivePagedList<T>(
 ): { items: T[]; total: number } {
   const [state, setState] = useState<PagedListState<T>>({ key: '', pages: [] })
 
-  useEffect(() => {
-    if (!data || isPlaceholderData) {
-      return
-    }
+  // Merge during render rather than in an effect: the merged pages are visible
+  // on the first render after a fetch settles, and the update converges once
+  // the page reference is stored.
+  if (data && !isPlaceholderData) {
+    const base = state.key === filterKey ? state.pages : []
+    const index = base.findIndex((page) => page.offset === data.offset)
 
-    setState((previous) => {
-      const base = previous.key === filterKey ? previous.pages : []
-      const index = base.findIndex((page) => page.offset === data.offset)
+    if (state.key !== filterKey || index < 0 || base[index] !== data) {
       const pages =
         index >= 0
-          ? base.map((page, pageIndex) => (pageIndex === index ? data : page))
+          ? base.map((page, pageIndex) =>
+              pageIndex === index ? data : page,
+            )
           : [...base, data]
 
       pages.sort((left, right) => left.offset - right.offset)
 
-      return { key: filterKey, pages }
-    })
-  }, [data, filterKey, isPlaceholderData])
+      setState({ key: filterKey, pages })
+    }
+  }
 
   const accumulated =
     state.key === filterKey ? state.pages.flatMap((page) => page.items) : []
@@ -254,13 +256,16 @@ export function usePagedOffset(filterKey: string) {
 
   const offset = state.key === filterKey ? state.offset : 0
 
-  function setOffset(nextOffset: number) {
-    setState((previous) =>
-      previous.key === filterKey && previous.offset === nextOffset
-        ? previous
-        : { key: filterKey, offset: nextOffset },
-    )
-  }
+  const setOffset = useCallback(
+    (nextOffset: number) => {
+      setState((previous) =>
+        previous.key === filterKey && previous.offset === nextOffset
+          ? previous
+          : { key: filterKey, offset: nextOffset },
+      )
+    },
+    [filterKey],
+  )
 
   return [offset, setOffset] as const
 }

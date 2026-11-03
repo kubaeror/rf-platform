@@ -84,16 +84,27 @@ export function UserDialog({
     }
   }, [confirming])
 
-  useEffect(() => {
+  const [previousSync, setPreviousSync] = useState<{
+    mode: UserDialogMode
+    open: boolean
+    user: UserSummary | null | undefined
+  } | null>(null)
+
+  // Reset the form when the dialog opens for a different record. Adjusting
+  // during render avoids a frame that shows the previous record's values.
+  if (
+    !previousSync ||
+    previousSync.mode !== mode ||
+    previousSync.open !== open ||
+    previousSync.user !== user
+  ) {
+    setPreviousSync({ mode, open, user })
     setError(null)
     setConfirming(false)
 
     if (!open) {
       setGeneratedPassword('')
-      return
-    }
-
-    if (mode === 'create') {
+    } else if (mode === 'create') {
       setUsername('')
       setPassword('')
       setRole('user')
@@ -103,7 +114,7 @@ export function UserDialog({
     } else if (mode === 'reset' && user) {
       setGeneratedPassword(generatePassword())
     }
-  }, [mode, open, user])
+  }
 
   async function submitCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

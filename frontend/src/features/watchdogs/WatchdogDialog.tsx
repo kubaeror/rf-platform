@@ -238,69 +238,79 @@ export function WatchdogDialog({
     watchdog !== null && watchdog !== undefined && watchdog.target_masked
   const pending = createWatchdog.isPending || updateWatchdog.isPending
 
-  useEffect(() => {
+  const [previousSync, setPreviousSync] = useState<{
+    open: boolean
+    watchdog: typeof watchdog
+  } | null>(null)
+
+  // Reset the form for the record being edited, during render so the first
+  // paint already reflects the dialog's payload.
+  if (
+    !previousSync ||
+    previousSync.open !== open ||
+    previousSync.watchdog !== watchdog
+  ) {
+    setPreviousSync({ open, watchdog })
     setError(null)
     setFieldErrors({})
     setTargetDirty(false)
 
-    if (!open) {
-      return
+    if (open) {
+      if (watchdog) {
+        setName(watchdog.name)
+        setChannelType(
+          watchdog.channel_type === 'TELEGRAM'
+            ? 'TELEGRAM'
+            : 'DISCORD_WEBHOOK',
+        )
+        setTargetEndpoint(
+          watchdog.target_masked ? '' : (watchdog.target_endpoint ?? ''),
+        )
+        setAreaEnabled(watchdog.center !== null)
+        setLatitude(watchdog.center ? String(watchdog.center.lat) : '')
+        setLongitude(watchdog.center ? String(watchdog.center.lon) : '')
+        setRadiusMeters(
+          String(watchdog.radius_meters ?? DEFAULT_RADIUS_METERS),
+        )
+        setTerytEnabled(watchdog.teryt_code !== null)
+        setTerytCode(watchdog.teryt_code ?? '')
+        setFrequencyEnabled(
+          watchdog.freq_min_hz !== null || watchdog.freq_max_hz !== null,
+        )
+        setFreqMinMhz(
+          watchdog.freq_min_hz !== null
+            ? String(watchdog.freq_min_hz / 1_000_000)
+            : '',
+        )
+        setFreqMaxMhz(
+          watchdog.freq_max_hz !== null
+            ? String(watchdog.freq_max_hz / 1_000_000)
+            : '',
+        )
+        setEventTypes(
+          WATCHDOG_EVENT_TYPES.filter((type) =>
+            watchdog.event_types.includes(type),
+          ),
+        )
+        setActive(watchdog.is_active)
+      } else {
+        setName('')
+        setChannelType('DISCORD_WEBHOOK')
+        setTargetEndpoint('')
+        setAreaEnabled(false)
+        setLatitude('')
+        setLongitude('')
+        setRadiusMeters(String(DEFAULT_RADIUS_METERS))
+        setTerytEnabled(false)
+        setTerytCode('')
+        setFrequencyEnabled(false)
+        setFreqMinMhz('')
+        setFreqMaxMhz('')
+        setEventTypes([...WATCHDOG_EVENT_TYPES])
+        setActive(true)
+      }
     }
-
-    if (watchdog) {
-      setName(watchdog.name)
-      setChannelType(
-        watchdog.channel_type === 'TELEGRAM'
-          ? 'TELEGRAM'
-          : 'DISCORD_WEBHOOK',
-      )
-      setTargetEndpoint(
-        watchdog.target_masked ? '' : (watchdog.target_endpoint ?? ''),
-      )
-      setAreaEnabled(watchdog.center !== null)
-      setLatitude(watchdog.center ? String(watchdog.center.lat) : '')
-      setLongitude(watchdog.center ? String(watchdog.center.lon) : '')
-      setRadiusMeters(
-        String(watchdog.radius_meters ?? DEFAULT_RADIUS_METERS),
-      )
-      setTerytEnabled(watchdog.teryt_code !== null)
-      setTerytCode(watchdog.teryt_code ?? '')
-      setFrequencyEnabled(
-        watchdog.freq_min_hz !== null || watchdog.freq_max_hz !== null,
-      )
-      setFreqMinMhz(
-        watchdog.freq_min_hz !== null
-          ? String(watchdog.freq_min_hz / 1_000_000)
-          : '',
-      )
-      setFreqMaxMhz(
-        watchdog.freq_max_hz !== null
-          ? String(watchdog.freq_max_hz / 1_000_000)
-          : '',
-      )
-      setEventTypes(
-        WATCHDOG_EVENT_TYPES.filter((type) =>
-          watchdog.event_types.includes(type),
-        ),
-      )
-      setActive(watchdog.is_active)
-    } else {
-      setName('')
-      setChannelType('DISCORD_WEBHOOK')
-      setTargetEndpoint('')
-      setAreaEnabled(false)
-      setLatitude('')
-      setLongitude('')
-      setRadiusMeters(String(DEFAULT_RADIUS_METERS))
-      setTerytEnabled(false)
-      setTerytCode('')
-      setFrequencyEnabled(false)
-      setFreqMinMhz('')
-      setFreqMaxMhz('')
-      setEventTypes([...WATCHDOG_EVENT_TYPES])
-      setActive(true)
-    }
-  }, [open, watchdog])
+  }
 
   useEffect(() => {
     if (!error) {

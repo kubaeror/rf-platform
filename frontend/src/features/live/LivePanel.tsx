@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useUiStore, type LiveSelection } from '@/stores/ui'
@@ -41,16 +41,19 @@ export function LivePanel() {
   const [section, setSection] = useState<LiveSection>(
     () => sectionForSelection(liveSelection) ?? 'repeaters',
   )
+  const [previousSelection, setPreviousSelection] = useState(liveSelection)
 
   // A deep link or map click selects an item outside this component; switch
   // to the section that owns it. Manual tab switches are unaffected because
   // this only runs when the selection itself changes.
-  useEffect(() => {
+  if (liveSelection !== previousSelection) {
+    setPreviousSelection(liveSelection)
+
     const next = sectionForSelection(liveSelection)
     if (next) {
       setSection(next)
     }
-  }, [liveSelection])
+  }
 
   if (asOf !== null) {
     return (
