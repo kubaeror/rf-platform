@@ -1,97 +1,159 @@
-# Step 4 API + RF Handoff — after Task 7 implementation
+# Step 4 API + RF Handoff — merged to Master
 
 ## Current state
 
-- Worktree: `/home/ubuntu/.local/share/opencode/worktree/f5f2ba/step4-api-rf`
-- Branch: `step4-api-rf`
-- Base: `8bca7e9` (`merge: add uke ingestor step 3`)
-- HEAD: `0ddf6c3` (`feat: add authenticated mvt tiles`)
-- Plan: `/home/ubuntu/.opencode/plan/2026-10-27-step4-api-rf.md`
-- SDD workspace: `.superpowers/sdd/2026-10-27-step4-api-rf/`
-- Ledger: `.superpowers/sdd/2026-10-27-step4-api-rf/progress.md`
-- Model routing: implementers `opencode-go/deepseek-v4.1-flash#high`; reviewers `opencode-go/deepseek-v4.1-flash#max`; final review `opencode-go/glm-5.3-flash#max`
-- Do not merge or delete this worktree until all 12 tasks and the final review are clean.
+- **Repository:** `/home/ubuntu/rf-platform`
+- **Branch:** `Master`
+- **Merge commit:** `7372959` — `merge: add api server and rf engine step 4`
+- **Base before Step 4:** `8bca7e9` — `merge: add uke ingestor step 3`
+- **Final pre-merge commit:** `a9c3723` — `fix: harden login rate-limit ip and final review findings`
+- **Step 4 branch:** `step4-api-rf`, merged and retired
+- **Plan:** `/home/ubuntu/.opencode/plan/2026-10-27-step4-api-rf.md`
+- **Deferred register:** `docs/superpowers/plans/2026-11-03-deferred-register.md`
+
+Step 4 is complete: all 12 tasks, the final whole-branch review, and its fixes
+landed before the merge. This document records the merged state; it is not a
+resumption checklist.
 
 ## Progress
 
-| Task | Scope | Commit range | State |
+| Task | Scope | Commit(s) | State |
 | --- | --- | --- | --- |
-| 1 | RF engine propagation + CHIRP | `8bca7e9..a9d681a` | complete, review clean |
-| 2 | API config/errors/auth primitives | `a9d681a..7180697` | complete, review clean |
-| 3 | Auth/admin/seed CLI | `7180697..5c80d19` | complete after 3 Important fixes |
-| 4 | State-history migration + ingestor GUC | `5c80d19..35a97d3` | complete, review clean |
-| 5 | State-history backfill CLI | `35a97d3..1932c32` | complete after 2 Important fixes |
-| 6 | Station list/detail/history | `1932c32..27af6e9` | complete, review clean |
-| 7 | Authenticated MVT tiles | `27af6e9..0ddf6c3` | **implementation complete; review pending** |
+| 1 | RF engine propagation + CHIRP | `a9d681a` | complete, review clean |
+| 2 | API config/errors/auth primitives | `7180697` | complete, review clean |
+| 3 | Auth/admin/seed CLI | `7f1a905`, `5c80d19` | complete after 3 Important fixes |
+| 4 | State-history migration + ingestor GUC | `35a97d3` | complete, review clean |
+| 5 | State-history backfill CLI | `c67bce7`, `1932c32` | complete after 2 Important fixes |
+| 6 | Station list/detail/history | `27af6e9` | complete, review clean |
+| 7 | Authenticated MVT tiles | `0ddf6c3`, `8a66135`, `30f042d`, `bad37f6` | complete after 3 Important tile fixes |
+| 8 | Channel scanner with link budget | `69ae400` | complete, review clean |
+| 9 | Station-to-point LOS | `c60288f` | complete, review clean |
+| 10 | CHIRP export | `63edcbe` | complete, review clean |
+| 11 | Admin ingest-run status | `9710551` | complete, review clean |
+| 12 | Integration, smoke, CI, docs | `e2944ab`, `0c8024a`, `a9c3723` | complete after final-review fixes |
 
-Task 7 implementation report: `.superpowers/sdd/2026-10-27-step4-api-rf/task-7-report.md`.
-Task 7 review package: `.superpowers/sdd/2026-10-27-step4-api-rf/review-27af6e9..0ddf6c3.diff`.
-The Task 7 reviewer dispatch was interrupted before returning a verdict. Re-dispatch the reviewer with that package; do not mark Task 7 complete until the review is clean or findings are parked at the cap.
+Merge: `7372959` (`merge: add api server and rf engine step 4`).
 
-Remaining tasks: 7 review, 8 scanner, 9 LOS, 10 CHIRP, 11 admin ingest-runs, 12 integration/smoke/CI/docs.
+## What shipped
+
+- **Auth and admin:** session auth with HttpOnly cookie + CSRF, Argon2 password
+  hashing, login rate limiting from the trusted proxy hop, admin user
+  management (create/edit/reset/deactivate), and the `admin`/seed-admin CLI.
+  Every route requires a session except `/health`, `/ready`, and login.
+- **Historical state:** migration `0007_state_history.sql` adds station,
+  channel, and network-site state history plus the ingestor GUC/triggers; the
+  `admin backfill-state` CLI rebuilds history. Time travel is exact from `0007`
+  onward; earlier network-site history is backfilled current-only.
+- **Stations:** list/search with bbox and filters, detail with channels and
+  provenance metadata (never `raw`), and dated history diffs.
+- **Map:** authenticated MVT tiles for `stations`, `links`, and `network_sites`,
+  current and historical. The Step 4 tiles did not carry cache validators;
+  Step 5 added strong ETags and per-layer cache headers.
+- **RF:** channel-centric scanner with free-space link budget and audibility,
+  station-to-point LOS with curvature/Fresnel result, and CHIRP CSV export.
+- **Operations:** read-only admin ingest-run status, `make smoke` coverage for
+  login/MVT/scan, CI Redis and API DB tests, and Coolify deployment docs. All
+  Coolify deploys remain manual; no auto-deploy or webhook was added.
+
+## Verification
+
+The Task 12 gate on the final Step 4 branch covered:
+
+```bash
+cd backend && cargo test --workspace
+cd backend && cargo fmt --all --check
+cd backend && cargo clippy --workspace --all-targets -- -D warnings
+cd backend && DATABASE_URL=postgres://rf:rf_dev_password@localhost:5433/rf_platform \
+  REDIS_URL=redis://127.0.0.1:6379 cargo test -p api-server -- --ignored
+bash -n scripts/smoke.sh scripts/seed-admin.sh
+shellcheck scripts/smoke.sh scripts/seed-admin.sh
+python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml'))"
+make smoke
+```
+
+Result at merge time: all green; `make smoke` printed `smoke ok`. The final
+whole-branch review findings were fixed in `a9c3723` (trusted-proxy
+`X-Forwarded-For` handling, password-hash error detail, schema/constraint
+coverage, and historical live-row comments) before `7372959` merged.
+
+Step 5 later re-ran `cargo test --workspace` on the merged `Master` tree and
+confirmed the Step 4 backend prerequisites it consumed (MVT cache headers, LOS
+`channel_key`, and scanner-matching CHIRP filters).
 
 ## Environment
 
-- Project PostGIS is reachable at `postgres://rf:rf_dev_password@localhost:5433/rf_platform` (`rf-postgis-test` container).
-- Port 5432 on this host is an unrelated PostgreSQL listener that rejects the `rf` credentials. The code is port-agnostic; the plan/CI use 5432 when it points at the project database.
+- Local PostGIS for DB tests: `postgres://rf:rf_dev_password@localhost:5433/rf_platform`
+  (`rf-postgis-test`). Port `5432` may be an unrelated listener.
 - Redis: `redis://127.0.0.1:6379`.
 - DB/Redis tests are `#[ignore]`; run them explicitly.
-- The worktree has no `.env`; pass `DATABASE_URL`/`REDIS_URL` directly.
-- `pdftotext` is not installed on the host; not needed for Step 4 API tests.
-
-## Next action
-
-1. Generate/keep the Task 7 brief (`task-7-brief.md`) and dispatch the Task 7 reviewer on `opencode-go/deepseek-v4.1-flash#max` with:
-   - brief: `.superpowers/sdd/2026-10-27-step4-api-rf/task-7-brief.md`
-   - report: `.superpowers/sdd/2026-10-27-step4-api-rf/task-7-report.md`
-   - diff: `.superpowers/sdd/2026-10-27-step4-api-rf/review-27af6e9..0ddf6c3.diff`
-2. Run the fix loop if needed; mark Task 7 complete in the ledger.
-3. Continue Task 8 (scanner) via `task-brief ... 8`, then Tasks 9–12.
-4. Final whole-branch review on the most capable model, then `finishing-a-development-branch`.
-
-## Useful commands
-
-```bash
-cd /home/ubuntu/.local/share/opencode/worktree/f5f2ba/step4-api-rf
-
-# Generate the next task brief
-bash /home/ubuntu/.cache/opencode/npm/git-superpowers-0958a5557860/1792951006599/node_modules/superpowers/skills/subagent-driven-development/scripts/task-brief \
-  /home/ubuntu/.opencode/plan/2026-10-27-step4-api-rf.md 8
-
-# Review package
-bash /home/ubuntu/.cache/opencode/npm/git-superpowers-0958a5557860/1792951006599/node_modules/superpowers/skills/subagent-driven-development/scripts/review-package \
-  /home/ubuntu/.opencode/plan/2026-10-27-step4-api-rf.md <BASE> <HEAD>
-
-# API DB tests
-DATABASE_URL=postgres://rf:rf_dev_password@localhost:5433/rf_platform \
-REDIS_URL=redis://127.0.0.1:6379 \
-  cargo test -p api-server -- --ignored
-
-# Full crate checks
-cargo test -p api-server
-cargo fmt --all --check
-cargo clippy -p api-server --all-targets -- -D warnings
-```
+- The repository uses a gitignored `.env`; pass `DATABASE_URL`/`REDIS_URL`
+  directly when running the ignored suites.
+- `pdftotext` is not installed on the local host; it is not needed for the
+  Step 4 API tests. CI installs `poppler-utils` for the ingestor suite.
 
 ## Rulings and notes carried forward
 
 - `admin create` uses only `DATABASE_URL`; `serve` uses full `ApiConfig`.
-- Test state reads `REDIS_URL` (fallback 6379); DB tests run against 5433 here.
-- Deactivating a user deletes their sessions; reactivation does not restore old cookies.
-- State-history triggers record multiple rows per snapshot; readers take newest `(snapshot_date, id)`.
-- Historical station/channel state is exact from `0007` onward; network-site history is exact from `0007` onward and backfilled current-only before it.
-- Historical source provenance is current-only; station/channel state is historical.
-- MVT uses `ST_Transform(...,3857)` because `ST_TileEnvelope` is 3857 while the live geometry is 4326; the plan's literal SQL mixed SRIDs.
-- MVT route is registered without the suffix and accepts `.mvt` on the `y` segment.
-- No community, watchdogs, live feeds, DEM, reference-channel map layer, or frontend in Step 4.
+- Test state reads `REDIS_URL` (fallback 6379); DB tests use 5433 locally.
+- Deactivating a user deletes their sessions; reactivation does not restore old
+  cookies.
+- State-history triggers record multiple rows per snapshot; readers take the
+  newest `(snapshot_date, id)`.
+- Historical station/channel state is exact from `0007` onward; network-site
+  history is exact from `0007` onward and backfilled current-only before it.
+- MVT uses `ST_Transform(...,3857)` because `ST_TileEnvelope` is 3857 while the
+  live geometry is 4326; the plan's literal SQL mixed SRIDs.
+- The MVT route is registered without the suffix and accepts `.mvt` on the `y`
+  segment.
+- Historical scans and tiles anchor on the live `stations` row. A station
+  deleted from live disappears from historical scans/tiles even though its
+  state rows remain, while the historical list/detail can still time-travel it.
+  This asymmetry is documented in `db/scan.rs` and `db/tiles.rs`; revisit it
+  with any station-deletion policy.
+- No community data, live feeds, watchdogs, DEM, reference-channel map layer,
+  network-site detail endpoint, or frontend shipped in Step 4.
 
-## Deferred minor findings
+## Known limitations and deferred findings
 
-See the ledger's per-task “minor (deferred)” lines. The final whole-branch review must triage them. Notable themes: auth timing/rate-limit hardening, config secret Debug, bbox geography index usage, duplicated SQL helpers, test-depth gaps, backfill metadata loss, MVT cache headers, and historical source provenance.
+All deferred Step 4–6 findings are tracked with exactly one status in
+`2026-11-03-deferred-register.md`. Step 4-specific entries:
+
+- **Historical source provenance is current-only** — accepted risk. Station and
+  channel state time-travel; `station_sources` metadata does not.
+- **MVT cache-header gaps** — fixed in Step 5 (strong ETag, per-layer
+  `Cache-Control`, 304, JSON `no-store`). Weak/multi-value `If-None-Match` and
+  `Vary` are Task 2.2.
+- **`ApiConfig` secret Debug redaction** — Task 1.2.
+- **BBox geography/GiST predicate** — Task 2.1.
+- **Historical scan/tile live-row anchor** — accepted limitation pending a
+  station-deletion policy; documented in code.
+
+Do not use this handoff as an open to-do list; update the register rows instead.
+
+## Useful commands
+
+```bash
+cd /home/ubuntu/rf-platform
+
+# Backend
+cd backend && cargo test --workspace
+cd backend && cargo fmt --all --check
+cd backend && cargo clippy --workspace --all-targets -- -D warnings
+DATABASE_URL=postgres://rf:rf_dev_password@localhost:5433/rf_platform \
+REDIS_URL=redis://127.0.0.1:6379 \
+  cargo test -p api-server -- --ignored
+
+# End-to-end smoke
+cd /home/ubuntu/rf-platform && make smoke
+
+# Docs and register
+./scripts/check-docs.sh
+git diff --check -- docs/superpowers/plans
+```
 
 ## Compact checklist
 
-1. Read this handoff and the ledger.
-2. Verify `git status` clean and HEAD `0ddf6c3`.
-3. Re-dispatch the Task 7 reviewer.
-4. Continue Task 8–12; do not merge/delete before the final review is clean.
+1. Read this handoff and `2026-11-03-deferred-register.md`.
+2. Step 4 is merged at `7372959`; do not reopen the `step4-api-rf` branch.
+3. Run the API checks above against current `Master` when validating a change.
+4. Record any new deferral in the register with a status and owner.

@@ -18,6 +18,11 @@ Step 5 is complete: the private, map-first frontend is built, reviewed, and
 merged. The final whole-branch review returned one Important scanner/time-travel
 defect, which was fixed and re-reviewed clean.
 
+**Post-Step 6 reconciliation (2026-11-03):** Step 6b implemented `?station=` and
+`?live=` URL state in `frontend/src/features/time/useDeepLink.ts`. Remaining
+Step 5 debt now lives in `2026-11-03-deferred-register.md`; `?panel`/`?lat`/
+`?lon`/`?z` is Task 2.9 of that plan.
+
 ## What shipped
 
 ### Backend prerequisites
@@ -95,49 +100,53 @@ On the final Step 5 branch (same tree as the merge):
 ## Important decisions
 
 - Frontend stack: **Vite + React**, not Next.js. Static SPA, one origin, no
-  Node/SSR runtime. The older foundation roadmap still says Next.js and is now
-  stale; update it when touching that document.
+  Node/SSR runtime. This is the historical rejected-stack note; the older
+  foundation, core-models, and uke-ingestor roadmaps were reconciled to Vite 8 +
+  React 19 + MapLibre in Task 0.1 (2026-11-03).
 - Backend changes were limited to the three prerequisites above.
 - `network_sites` has a popover only; Step 4 has no network-site detail endpoint.
 - LOS uses `channel_key`; historical resolution still requires a live channel row.
 - Scanner and CHIRP both use the current store `asOf`; scanner results re-run
   when the date changes.
 - Auth logout/401 clears all non-`me` React Query cache.
-- Time-travel URL state is currently `?as_of=` only; `station`, `panel`, `lat`,
-  `lon`, and `z` were descoped and must be recorded or implemented in a follow-up.
+- Time-travel URL state is `?as_of=` (Step 5), plus `?station=` and `?live=`
+  (Step 6b, `useDeepLink.ts`). `panel`, `lat`, `lon`, and `z` remain
+  unimplemented; they are Task 2.9 in `2026-11-03-deferred-remediation.md`.
 
 ## Deferred items / known debt
 
-Full per-task list is in the archived ledger. Highest-value follow-ups:
+Full per-task list is in the archived ledger; every item now has one status in
+`2026-11-03-deferred-register.md`. After Step 6:
 
-- Add a 300ms `moveend` debounce before updating the station-list bbox.
-- Extend URL state to `?station=` (and optionally `panel`/map view).
-- Reset/clear Zustand UI state (`asOf`, selected station, scan/LOS overlays) on
-  logout so a later login does not reopen the prior session's view.
-- Validate provenance `source_url` protocols (http/https only) before rendering
-  links.
-- Clear scanner scroll position on `asOf` change; prior-date rows can remain
-  visible briefly while the new scan loads.
-- Add `AbortSignal` to admin user/ingest queries.
-- Replace phantom `geojson`/style-spec type imports with direct types.
-- Document `VITE_MAP_STYLE_URL` as a Docker build arg; consider brotli
-  precompression.
-- Backend ETag edge cases (weak/multi-line `If-None-Match`, `Vary`) and the
-  wrong-current-password 401 UX (should return 400/422 or opt out of the global
-  401 event).
-- Add `eslint-plugin-react-hooks` to the frontend lint config.
-- Trim unused `clsx`/`tailwind-merge` or standardize on `@/lib/utils`; remove
-  dead `tsconfig.node.json`.
+- **Fixed in Step 6b:** `?station=` and `?live=` deep links. The URL carries at
+  most one selection, and `as_of` survives.
+- **Fixed in Step 5:** `VITE_MAP_STYLE_URL` is a Docker build arg
+  (`frontend/Dockerfile`); logout/401 clears the non-`me` React Query cache; MVT
+  cache headers closed the Step 4 gap.
+- **Still planned:** 300 ms `moveend` debounce (Task 1.5); Zustand UI reset on
+  logout/401 (Task 1.4); `source_url` protocol validation (Task 1.1); scanner
+  scroll reset on `asOf` change (Task 2.4); `AbortSignal` for admin/watchdog
+  queries (Task 2.3); phantom map type imports (Task 2.7);
+  `eslint-plugin-react-hooks` (Task 2.6); dead `clsx`/`tailwind-merge`/
+  `tsconfig.node.json` (Task 2.8); brotli decision (Task 2.5); ETag edge cases
+  (Task 2.2); wrong-current-password 401 UX (Task 1.3); `?panel`/map-view URL
+  state (Task 2.9).
+- **Accepted risk:** historical source provenance is current-only; the
+  `network_sites` layer has a popover but no detail endpoint; city-level
+  geocoding is a separate data-license decision.
+
+This section is a reconciled pointer, not an open to-do list. Do not read it as
+work outside the register.
 
 ## Next steps
 
-1. **Step 6 — live workers + watchdog:** BrandMeister, FM Poland, SondeHub,
-   WebSDR, alerts. The Step 5 frontend is the consumer; no frontend work is
-   required to start the workers.
-2. Before or alongside Step 6, address the highest-value frontend follow-ups
-   above (URL state, logout UI reset, source URL validation, moveend debounce).
-3. Update `docs/superpowers/plans/2026-10-25-rf-platform-foundation.md` roadmap
-   to record Vite instead of Next.js.
+1. **Step 6 is complete:** live feeds and watchdogs merged at `18e6cb9`
+   (`merge: add live feeds and watchdogs`). This handoff stays as the Step 5
+   record; do not reopen the Step 5 branch.
+2. Remaining frontend/backend debt is not tracked here. Use
+   `2026-11-03-deferred-register.md`; `?panel`/map-view URL state is Task 2.9.
+3. The foundation, core-models, and uke-ingestor roadmaps now record Vite 8 +
+   React 19 + MapLibre instead of Next.js (Task 0.1).
 
 ## Useful commands
 
@@ -166,10 +175,9 @@ cd /home/ubuntu/rf-platform && SMOKE_SKIP_COMPOSE=1 make smoke
 
 ## Compact checklist
 
-1. Read this handoff and the archived ledger.
-2. Verify `git status` clean and HEAD `1566ea3`.
-3. Start Step 6 with a new plan; do not reopen the Step 5 branch.
-4. Use `opencode-go/deepseek-v4.1-flash#high` for implementers,
-   `opencode-go/deepseek-v4.1-flash#max` for reviewers, and
-   `opencode-go/glm-5.3-flash#max` for the final review unless the plan says
-   otherwise.
+1. Read this handoff and `2026-11-03-deferred-register.md`.
+2. Step 5 is merged at `1566ea3`; do not reopen the Step 5 branch.
+3. Step 6 is merged at `18e6cb9`; live/watchdog work is complete.
+4. Deferred items are owned by the tasks in
+   `2026-11-03-deferred-remediation.md`; update their register rows rather than
+   this historical handoff.
