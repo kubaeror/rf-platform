@@ -426,6 +426,22 @@ async fn station_list_supports_filters_bbox_and_pagination(pool: PgPool) {
         assert_eq!(body["total"], expected.len(), "{query}");
     }
 
+    // Wide bboxes keep the old planar semantics. Geography envelopes would
+    // exclude Warsaw for the wide longitude box and raise an antipodal error
+    // for the 180-degree latitude span.
+    for (query, expected) in [
+        ("bbox=-170,52.0,170,52.5", vec!["Alpha FM Next"]),
+        ("as_of=2026-09-30&bbox=-170,52.0,170,52.5", vec!["Alpha FM"]),
+        ("bbox=20.9,-90,21.2,90", vec!["Alpha FM Next"]),
+        ("as_of=2026-09-30&bbox=20.9,-90,21.2,90", vec!["Alpha FM"]),
+    ] {
+        let response = get(&app, &format!("/api/v1/stations?{query}"), &jar, IP_LIST).await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let body = body_json(response).await;
+        assert_eq!(item_names(&body), expected, "{query}");
+        assert_eq!(body["total"], expected.len(), "{query}");
+    }
+
     for (query, status, code) in [
         (
             "as_of=2025-12-31",

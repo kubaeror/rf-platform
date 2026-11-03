@@ -584,10 +584,16 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
     }
 
     if let Some(bbox) = filters.bbox {
-        builder.push(
-            " AND s.location IS NOT NULL AND ST_Intersects(s.location, \
-             ST_MakeEnvelope(",
-        );
+        // Geography envelope edges are geodesics, so a span of 180 degrees or
+        // more wraps the short way or raises an antipodal error. Those wide
+        // boxes keep the old planar predicate to preserve prior semantics.
+        let wide = bbox.max_lon - bbox.min_lon >= 180.0 || bbox.max_lat - bbox.min_lat >= 180.0;
+        builder.push(if wide {
+            " AND s.location IS NOT NULL AND ST_Intersects(s.location::geometry, \
+             ST_MakeEnvelope("
+        } else {
+            " AND s.location IS NOT NULL AND ST_Intersects(s.location, ST_MakeEnvelope("
+        });
         builder.push_bind(bbox.min_lon);
         builder.push(", ");
         builder.push_bind(bbox.min_lat);
@@ -595,7 +601,11 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
         builder.push_bind(bbox.max_lon);
         builder.push(", ");
         builder.push_bind(bbox.max_lat);
-        builder.push(", 4326)::geography)");
+        builder.push(if wide {
+            ", 4326))"
+        } else {
+            ", 4326)::geography)"
+        });
     }
 }
 
@@ -628,6 +638,14 @@ mod tests {
         }
     }
 
+    fn bbox_filters_with(bbox: Bbox) -> StationFilters {
+        StationFilters {
+            bbox: Some(bbox),
+            as_of: Some(NaiveDate::from_ymd_opt(2026, 9, 30).expect("valid as_of date")),
+            ..StationFilters::default()
+        }
+    }
+
     fn assert_geography_bbox(query: &'static str, sql: &str) {
         assert!(
             sql.contains("ST_Intersects(s.location, ST_MakeEnvelope("),
@@ -643,6 +661,18 @@ mod tests {
         assert!(
             !predicate.contains("s.location::geometry"),
             "{query} must not cast the indexed geography column to geometry: {sql}"
+        );
+    }
+
+    fn assert_planar_bbox(query: &str, sql: &str) {
+        assert!(
+            sql.contains("ST_Intersects(s.location::geometry, ST_MakeEnvelope("),
+            "{query} must keep the planar predicate for wide boxes: {sql}"
+        );
+        let predicate = &sql[sql.find("ST_Intersects(").expect("bbox predicate")..];
+        assert!(
+            !predicate.contains("::geography"),
+            "{query} must not use a geography envelope for wide boxes: {sql}"
         );
     }
 
@@ -666,5 +696,50 @@ mod tests {
             "historical count",
             historical_count_query(&filters).sql().as_str(),
         );
+    }
+
+    #[test]
+    fn station_wide_bbox_uses_planar_predicate() {
+        let cases = [
+            (
+                "wide longitude span",
+                Bbox {
+                    min_lon: -170.0,
+                    min_lat: -10.0,
+                    max_lon: 170.0,
+                    max_lat: 10.0,
+                },
+            ),
+            (
+                "180-degree latitude span",
+                Bbox {
+                    min_lon: 20.9,
+                    min_lat: -90.0,
+                    max_lon: 21.2,
+                    max_lat: 90.0,
+                },
+            ),
+        ];
+
+        for (label, bbox) in cases {
+            let filters = bbox_filters_with(bbox);
+
+            assert_planar_bbox(
+                &format!("{label} current summary"),
+                current_summary_query(&filters).sql().as_str(),
+            );
+            assert_planar_bbox(
+                &format!("{label} current count"),
+                current_count_query(&filters).sql().as_str(),
+            );
+            assert_planar_bbox(
+                &format!("{label} historical summary"),
+                historical_summary_query(&filters).sql().as_str(),
+            );
+            assert_planar_bbox(
+                &format!("{label} historical count"),
+                historical_count_query(&filters).sql().as_str(),
+            );
+        }
     }
 }
