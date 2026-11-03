@@ -4,6 +4,13 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 
 use crate::error::ApiError;
 
+/// Fixed Argon2id hash used only to equalize login timing.
+///
+/// It is not associated with any account and must never be used for
+/// authentication. Verifying a supplied password against this hash keeps the
+/// work performed for an unknown username comparable to a real account.
+pub const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$5Z1kdkXj4o6kBzFMYlSVgA$NRqDTFOEVx53vwFHRceyuBAYKpF5bjc1NodI3D0amBc";
+
 pub fn hash_password(password: &str) -> Result<String, ApiError> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
