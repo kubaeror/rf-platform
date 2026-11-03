@@ -112,6 +112,7 @@ const LIVE_WEBSDR_LAYERS = new Set<string>([
 ])
 
 const HOVER_THROTTLE_MS = 50
+const MOVEEND_DEBOUNCE_MS = 300
 
 function reportMapFailure(message: string, error: unknown): void {
   if (import.meta.env.DEV && import.meta.env.MODE !== 'test') {
@@ -226,6 +227,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const appliedLiveTileVersionRef = useRef<number | null>(null)
   // A deep link can request a fly-to before MapLibre finishes loading.
   const pendingFlyRef = useRef<{ point: GeoPoint; zoom?: number } | null>(null)
+  // MapLibre fires `moveend` for every drag/zoom step; collapse them into one
+  // view update so the station-list query does not refetch on every step.
+  const moveEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const layersOpen = useUiStore((state) => state.layersOpen)
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -436,17 +440,24 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             }
 
             const handleMoveEnd = () => {
-              const center = instance.getCenter()
-              const [[west, south], [east, north]] = instance
-                .getBounds()
-                .toArray()
+              if (moveEndTimerRef.current !== null) {
+                clearTimeout(moveEndTimerRef.current)
+              }
 
-              callbacksRef.current.onViewChange({
-                lat: center.lat,
-                lon: center.lng,
-                zoom: instance.getZoom(),
-                bbox: `${west},${south},${east},${north}`,
-              })
+              moveEndTimerRef.current = setTimeout(() => {
+                moveEndTimerRef.current = null
+                const center = instance.getCenter()
+                const [[west, south], [east, north]] = instance
+                  .getBounds()
+                  .toArray()
+
+                callbacksRef.current.onViewChange({
+                  lat: center.lat,
+                  lon: center.lng,
+                  zoom: instance.getZoom(),
+                  bbox: `${west},${south},${east},${north}`,
+                })
+              }, MOVEEND_DEBOUNCE_MS)
             }
 
             instance.on('click', handleClick)
@@ -473,6 +484,10 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
     return () => {
       cancelled = true
+      if (moveEndTimerRef.current !== null) {
+        clearTimeout(moveEndTimerRef.current)
+        moveEndTimerRef.current = null
+      }
       popupRef.current?.remove()
       popupRef.current = null
       mapRef.current = null

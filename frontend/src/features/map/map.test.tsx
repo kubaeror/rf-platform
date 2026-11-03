@@ -214,6 +214,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -934,14 +935,65 @@ describe('MapView', () => {
     render(<MapView {...makeProps({ onViewChange })} />)
     await waitForMap()
 
-    mocks.handlers.moveend({})
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      await vi.advanceTimersByTimeAsync(300)
 
-    expect(onViewChange).toHaveBeenCalledWith({
-      lat: 52.2,
-      lon: 21.0,
-      zoom: 7,
-      bbox: '14,49,24.2,54.9',
-    })
+      expect(onViewChange).toHaveBeenCalledWith({
+        lat: 52.2,
+        lon: 21.0,
+        zoom: 7,
+        bbox: '14,49,24.2,54.9',
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('moveend_updates_are_debounced', async () => {
+    const onViewChange = vi.fn()
+
+    render(<MapView {...makeProps({ onViewChange })} />)
+    await waitForMap()
+
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      mocks.handlers.moveend({})
+
+      await vi.advanceTimersByTimeAsync(299)
+      expect(onViewChange).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onViewChange).toHaveBeenCalledTimes(1)
+      expect(onViewChange).toHaveBeenCalledWith({
+        lat: 52.2,
+        lon: 21.0,
+        zoom: 7,
+        bbox: '14,49,24.2,54.9',
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the pending moveend update on unmount', async () => {
+    const onViewChange = vi.fn()
+
+    const { unmount } = render(<MapView {...makeProps({ onViewChange })} />)
+    await waitForMap()
+
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      unmount()
+
+      await vi.advanceTimersByTimeAsync(300)
+      expect(onViewChange).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('updates the selection, scan and LOS overlay sources', async () => {
