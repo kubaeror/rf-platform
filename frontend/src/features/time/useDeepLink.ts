@@ -245,11 +245,21 @@ export function useDeepLink(): void {
   // Do not add the default panel to an otherwise clean URL on mount; only an
   // actual tab change is persisted.
   const writtenPanel = useRef(panel)
+  // The router location effect and the native popstate listener can report the
+  // same URL; applying it twice would issue a second map request after the
+  // first one was consumed. Deduplicate at this shared boundary.
+  const lastAppliedSearch = useRef<string | undefined>(undefined)
 
   const onMap = location.pathname.startsWith('/map')
 
   const applySearch = useCallback(
     (search: string) => {
+      if (lastAppliedSearch.current === search) {
+        return
+      }
+
+      lastAppliedSearch.current = search
+
       const next = readDeepLink(search)
       const params = new URLSearchParams(search)
       const state = useUiStore.getState()

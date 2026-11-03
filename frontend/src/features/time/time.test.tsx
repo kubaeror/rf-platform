@@ -7,6 +7,7 @@ import {
 } from '@testing-library/react'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { http, HttpResponse } from 'msw'
+import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
@@ -61,6 +62,30 @@ function DeepLinkProbe() {
   useDeepLink()
 
   return <div data-testid="deep-link-probe" />
+}
+
+/**
+ * Mimics what MapView does with a view request: report it once, then consume
+ * it so a later duplicate URL application cannot replay the same camera.
+ */
+function MapViewRequestConsumer({
+  onRequest,
+}: {
+  onRequest: (seq: number) => void
+}) {
+  const request = useUiStore((state) => state.mapViewRequest)
+  const clearMapViewRequest = useUiStore((state) => state.clearMapViewRequest)
+
+  useEffect(() => {
+    if (!request) {
+      return
+    }
+
+    onRequest(request.seq)
+    clearMapViewRequest(request.seq)
+  }, [clearMapViewRequest, onRequest, request])
+
+  return null
 }
 
 beforeEach(() => {
@@ -706,6 +731,62 @@ describe('useDeepLink panel and map view params', () => {
       const state = useUiStore.getState()
       expect(state.mapViewRequest?.seq).toBe(popstateSeq)
     })
+  })
+
+  it('dedupes_duplicate_url_applications_after_consumption', async () => {
+    const initialSearch = '?lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${initialSearch}`)
+
+    const onRequest = vi.fn()
+    renderWithProviders(
+      <>
+        <DeepLinkProbe />
+        <MapViewRequestConsumer onRequest={onRequest} />
+      </>,
+      { route: `/map${initialSearch}` },
+    )
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(1)
+    })
+    const initialSeq = Number(onRequest.mock.calls.at(0)?.at(0))
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    // A genuine URL change applies once and is consumed by the consumer.
+    act(() => {
+      window.history.replaceState(null, '', '/map?lat=51.4&lon=20.7&z=7')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(2)
+    })
+    const changedSeq = Number(onRequest.mock.calls.at(1)?.at(0))
+    expect(changedSeq).toBe(initialSeq + 1)
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    // The same URL/search must not issue another request after consumption.
+    // This is the native popstate path; MemoryRouter does not replay the
+    // router's location effect, but both callers share `applySearch`.
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    expect(onRequest).toHaveBeenCalledTimes(2)
   })
 
   it('writes_panel_and_map_view_on_change', async () => {
