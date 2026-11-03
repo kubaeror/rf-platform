@@ -250,6 +250,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   // view update so the station-list query does not refetch on every step.
   const moveEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const layersOpen = useUiStore((state) => state.layersOpen)
+  const clearMapViewRequest = useUiStore(
+    (state) => state.clearMapViewRequest,
+  )
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
 
@@ -559,7 +562,11 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       center: [viewRequest.lon, viewRequest.lat],
       zoom: viewRequest.zoom,
     })
-  }, [ready, viewRequest])
+
+    // Consume the request so a fresh map instance cannot replay a stale URL
+    // camera. The seq check keeps an older instance from clearing a newer one.
+    clearMapViewRequest(viewRequest.seq)
+  }, [clearMapViewRequest, ready, viewRequest])
 
   useEffect(() => {
     const map = mapRef.current

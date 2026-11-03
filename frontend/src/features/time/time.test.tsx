@@ -687,7 +687,24 @@ describe('useDeepLink panel and map view params', () => {
         lon: 20.7,
         zoom: 7,
       })
-      expect(state.mapViewRequest?.seq).toBeGreaterThan(initialSeq)
+      expect(state.mapViewRequest?.seq).toBe(initialSeq + 1)
+    })
+
+    const popstateSeq = initialSeq + 1
+
+    // A duplicate popstate for the same view must not issue another jump.
+    act(() => {
+      window.history.replaceState(
+        null,
+        '',
+        '/map?panel=live&lat=51.4&lon=20.7&z=7',
+      )
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.mapViewRequest?.seq).toBe(popstateSeq)
     })
   })
 

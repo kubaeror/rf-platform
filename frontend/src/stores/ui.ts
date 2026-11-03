@@ -110,6 +110,7 @@ export interface UiState {
   setMapView: (mapView: MapView) => void
   setMapViewFromUrl: (mapViewFromUrl: boolean) => void
   requestMapView: (view: { lat: number; lon: number; zoom: number }) => void
+  clearMapViewRequest: (seq: number) => void
   setScanPoint: (point: GeoPoint | null) => void
   setScanRadiusKm: (radiusKm: number) => void
   setLosTarget: (target: GeoPoint | null) => void
@@ -165,6 +166,7 @@ const initialUiState = {
   | 'setMapView'
   | 'setMapViewFromUrl'
   | 'requestMapView'
+  | 'clearMapViewRequest'
   | 'setScanPoint'
   | 'setScanRadiusKm'
   | 'setLosTarget'
@@ -192,6 +194,10 @@ function createInitialUiState() {
     mapView: { ...initialUiState.mapView },
   }
 }
+
+// A single monotonic counter keeps request ids unique across store resets and
+// component remounts, so an old map instance can never clear a newer request.
+let nextMapViewRequestSeq = 0
 
 export const useUiStore = create<UiState>()((set) => ({
   ...createInitialUiState(),
@@ -233,12 +239,30 @@ export const useUiStore = create<UiState>()((set) => ({
   setMapView: (mapView) => set({ mapView }),
   setMapViewFromUrl: (mapViewFromUrl) => set({ mapViewFromUrl }),
   requestMapView: (view) =>
-    set((state) => ({
-      mapViewRequest: {
-        ...view,
-        seq: (state.mapViewRequest?.seq ?? 0) + 1,
-      },
-    })),
+    set((state) => {
+      const current = state.mapViewRequest
+
+      // The router effect and the popstate listener can report the same URL
+      // view; keep one request (and one jump) for it.
+      if (
+        current &&
+        current.lat === view.lat &&
+        current.lon === view.lon &&
+        current.zoom === view.zoom
+      ) {
+        return {}
+      }
+
+      nextMapViewRequestSeq += 1
+
+      return {
+        mapViewRequest: { ...view, seq: nextMapViewRequestSeq },
+      }
+    }),
+  clearMapViewRequest: (seq) =>
+    set((state) =>
+      state.mapViewRequest?.seq === seq ? { mapViewRequest: null } : {},
+    ),
   setScanPoint: (scanPoint) => set({ scanPoint }),
   setScanRadiusKm: (scanRadiusKm) => set({ scanRadiusKm }),
   setLosTarget: (losTarget) => set({ losTarget }),
