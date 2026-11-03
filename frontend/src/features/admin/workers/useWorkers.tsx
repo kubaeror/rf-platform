@@ -84,7 +84,8 @@ export function formatWorkerAge(
 export function useWorkers() {
   return useQuery<WorkersResponse>({
     queryKey: ['admin-workers'],
-    queryFn: () => apiFetch<WorkersResponse>('/api/v1/admin/workers'),
+    queryFn: ({ signal }) =>
+      apiFetch<WorkersResponse>('/api/v1/admin/workers', { signal }),
     refetchInterval: WORKERS_REFETCH_INTERVAL_MS,
   })
 }

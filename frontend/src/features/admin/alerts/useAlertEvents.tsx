@@ -35,9 +35,10 @@ export function alertEventTypeLabel(eventType: string): string {
 export function useAlertEvents(params: AlertEventsParams) {
   return useQuery<AlertEventsResponse>({
     queryKey: ['admin-alert-events', params],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       apiFetch<AlertEventsResponse>('/api/v1/admin/alert-events', {
         query: params,
+        signal,
       }),
     refetchInterval: ALERT_EVENTS_REFETCH_INTERVAL_MS,
   })

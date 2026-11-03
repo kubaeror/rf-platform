@@ -116,7 +116,8 @@ export function validateWebSdrUrl(raw: string): string | null {
 export function useWebSdrs() {
   return useQuery<WebSdrsResponse>({
     queryKey: ADMIN_WEB_SDRS_QUERY_KEY,
-    queryFn: () => apiFetch<WebSdrsResponse>('/api/v1/admin/web-sdrs'),
+    queryFn: ({ signal }) =>
+      apiFetch<WebSdrsResponse>('/api/v1/admin/web-sdrs', { signal }),
   })
 }
 
