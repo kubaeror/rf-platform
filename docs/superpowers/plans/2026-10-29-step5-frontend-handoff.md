@@ -21,7 +21,8 @@ defect, which was fixed and re-reviewed clean.
 **Post-Step 6 reconciliation (2026-11-03):** Step 6b implemented `?station=` and
 `?live=` URL state in `frontend/src/features/time/useDeepLink.ts`. Remaining
 Step 5 debt now lives in `2026-11-03-deferred-register.md`; `?panel`/`?lat`/
-`?lon`/`?z` is Task 2.9 of that plan.
+`?lon`/`?z` is Task 2.9 of
+`/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`.
 
 ## What shipped
 
@@ -111,7 +112,8 @@ On the final Step 5 branch (same tree as the merge):
 - Auth logout/401 clears all non-`me` React Query cache.
 - Time-travel URL state is `?as_of=` (Step 5), plus `?station=` and `?live=`
   (Step 6b, `useDeepLink.ts`). `panel`, `lat`, `lon`, and `z` remain
-  unimplemented; they are Task 2.9 in `2026-11-03-deferred-remediation.md`.
+  unimplemented; they are Task 2.9 in
+  `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`.
 
 ## Deferred items / known debt
 
@@ -131,9 +133,11 @@ Full per-task list is in the archived ledger; every item now has one status in
   `tsconfig.node.json` (Task 2.8); brotli decision (Task 2.5); ETag edge cases
   (Task 2.2); wrong-current-password 401 UX (Task 1.3); `?panel`/map-view URL
   state (Task 2.9).
-- **Accepted risk:** historical source provenance is current-only; the
-  `network_sites` layer has a popover but no detail endpoint; city-level
-  geocoding is a separate data-license decision.
+- **Accepted risk:** historical source provenance is current-only; city-level
+  geocoding decision is tracked by Task 4.6, while implementation remains
+  accepted risk.
+- **Out of scope:** `network_sites` keeps its popover only; network-site detail
+  endpoints are an explicit product exclusion.
 
 This section is a reconciled pointer, not an open to-do list. Do not read it as
 work outside the register.
@@ -144,7 +148,8 @@ work outside the register.
    (`merge: add live feeds and watchdogs`). This handoff stays as the Step 5
    record; do not reopen the Step 5 branch.
 2. Remaining frontend/backend debt is not tracked here. Use
-   `2026-11-03-deferred-register.md`; `?panel`/map-view URL state is Task 2.9.
+   `2026-11-03-deferred-register.md`; `?panel`/map-view URL state is Task 2.9 of
+   `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`.
 3. The foundation, core-models, and uke-ingestor roadmaps now record Vite 8 +
    React 19 + MapLibre instead of Next.js (Task 0.1).
 
@@ -179,5 +184,5 @@ cd /home/ubuntu/rf-platform && SMOKE_SKIP_COMPOSE=1 make smoke
 2. Step 5 is merged at `1566ea3`; do not reopen the Step 5 branch.
 3. Step 6 is merged at `18e6cb9`; live/watchdog work is complete.
 4. Deferred items are owned by the tasks in
-   `2026-11-03-deferred-remediation.md`; update their register rows rather than
-   this historical handoff.
+   `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`; update their
+   register rows rather than this historical handoff.

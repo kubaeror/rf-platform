@@ -5,8 +5,9 @@ supersedes the deferred-item sections of the Step 4/5/6 handoffs and the ledger
 summaries. Every row has exactly one status:
 
 - **fixed** — already implemented in the repo; evidence is a commit or code path.
-- **planned** — owned by a task in `2026-11-03-deferred-remediation.md`; the
-  owner is `Task N.N`.
+- **planned** — owned by a task in
+  `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`; the owner is
+  `Task N.N`.
 - **accepted risk** — consciously not fixed; residual risk and mitigation are
   stated.
 - **out of scope** — explicitly excluded product scope; not planned here.
@@ -49,6 +50,15 @@ final phase.
 | Remove dead frontend config/deps | planned | Task 2.8 | Standardize on `@/lib/utils`; remove direct `clsx`/`tailwind-merge` only if unused; delete unreferenced `tsconfig.node.json`. |
 | `?panel` / `?lat` / `?lon` / `?z` URL state | planned | Task 2.9 | Restore and write panel/map view with `history.replaceState`, validate ranges, and preserve `as_of`/`station`/`live`. |
 
+## Step 4 follow-ups (amended tasks)
+
+| Item | Status | Owner | Evidence / residual risk |
+| --- | --- | --- | --- |
+| Auth timing and rate-limit hardening | planned | Task 1.6 | Redis login rate limiting already exists in `auth/rate_limit.rs`; trusted-proxy IP hardening and password-hash error detail landed in `a9c3723`. Remaining gap: verify a dummy Argon2 hash for unknown and inactive accounts so login timing does not distinguish them. |
+| Duplicated SQL helpers | planned | Task 4.8 | Extract the shared filter predicates and error mapping for current/historical station summary and count queries in `db/stations.rs`; keep SQL semantics, bind order, and query plans identical. |
+| Test-depth gaps | planned | Task 4.9 | `a9c3723` added schema/constraint coverage, but the named Step 4 test-depth gaps remain; Task 4.9 closes them with behavioral tests, not coverage padding. |
+| Backfill metadata loss | planned | Task 4.9 | Preserve source/provenance fields available in `station_history.after` in `admin/backfill.rs` and assert the recovered metadata; `a9c3723` did not close this theme. |
+
 ## Step 6 minors
 
 | Item | Status | Owner | Evidence / residual risk |
@@ -72,7 +82,7 @@ final phase.
 | S3/config edge cases | planned | Task 4.3 | Cover filename sanitization, empty env values, URL-resolver failures, and the invalid-`RUST_LOG` fallback. |
 | Network-site provenance and `ReferenceChannelRow.geometry` | planned | Task 4.4 | Fix provenance refresh/counts and reference-channel geometry handling. |
 | `run_snapshots` semantics | planned | Task 4.5 | Respect `snapshot`/cutoff, report partial counts on error, and fix the `rows_read` maximum. |
-| City-level geocoding decision | planned | Task 4.6 | Decision-only spike: approve or reject geocoding city-only amateur records before implementation. The implementation itself remains an accepted risk below. |
+| City-level geocoding decision | planned | Task 4.6 | Decision tracked by Task 4.6; implementation remains accepted risk below. The spike approves or rejects geocoding city-only amateur records before any implementation. |
 | `pdftotext` local skip and RRL one-time note | planned | Task 4.7 | Verify CI installs poppler; document the local skip and the one-time RRL `station_sources` re-insert after the hash change. |
 
 ## Accepted risks
@@ -82,9 +92,8 @@ final phase.
 | DNS rebinding for admin-curated WebSDR URLs | accepted risk | n/a | The worker revalidates DNS and redirects, and the receiver list is curated. Residual: an allowed hostname can still resolve differently between validation and fetch; network egress controls are the mitigation. |
 | Historical source provenance is current-only | accepted risk | n/a | Station/channel state is historical, but `station_sources` metadata is returned current-only. Residual: an old snapshot cannot show the provenance exactly as it stood then. |
 | Historical LOS requires a live channel row | accepted risk | n/a | LOS resolves `channel_key` against live rows even with `as_of`. Residual: a channel that exists only in state history cannot be used for historical LOS. |
-| `network_sites` has a popover only | accepted risk | n/a | No network-site detail endpoint is in scope; the map popover is the only UI. Residual: users cannot open a full site page or history from the map. |
-| WebPush delivery is deferred | accepted risk | n/a | The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
-| City-level geocoding implementation | accepted risk | n/a | Task 4.6 is decision-only; changing city-only records to coordinates needs a geocoder and data-license decision. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`. |
+| WebPush delivery is deferred | accepted risk | n/a | Deferred feature, not planned in this remediation. The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
+| City-level geocoding implementation | accepted risk | n/a | Decision tracked by Task 4.6; implementation remains accepted risk. Changing city-only records to coordinates needs a geocoder and data-license decision. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`. |
 | Historical scans/tiles anchor on live station rows | accepted risk | n/a | Documented in `backend/crates/api-server/src/db/scan.rs` and `db/tiles.rs`. Residual: a station deleted from live disappears from historical scans/tiles while list/detail can still time-travel it; revisit with a deletion policy. |
 
 ## Out of scope
@@ -99,11 +108,12 @@ final phase.
 | OpenAIP | out of scope | n/a | Excluded airband source; no loading or map layer is planned. |
 | DEM/terrain | out of scope | n/a | Excluded product scope; LOS remains geometric and does not use terrain tiles. |
 | Reference-channel map layer | out of scope | n/a | Reference-channel data may exist in the schema, but no map layer or API is planned. |
+| Network-site detail endpoints | out of scope | n/a | Explicit product exclusion: `network_sites` keeps its map popover only; no network-site detail page, endpoint, or history is planned. |
 | Automatic deploys/webhooks/previews | out of scope | n/a | Coolify deploys stay manual; no CD webhook, preview, or auto-deploy step may be added. |
 
 ## Closing note
 
 Each later task updates its own rows with the evidence from its commit. At the
-end of `2026-11-03-deferred-remediation.md`, no `planned` row may remain: every
-item must be `fixed`, `accepted risk`, or `out of scope`, with the residual risk
-or exclusion still explicit.
+end of `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`, no
+`planned` row may remain: every item must be `fixed`, `accepted risk`, or
+`out of scope`, with the residual risk or exclusion still explicit.

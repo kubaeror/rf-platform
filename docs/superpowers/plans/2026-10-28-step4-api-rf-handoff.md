@@ -116,8 +116,15 @@ confirmed the Step 4 backend prerequisites it consumed (MVT cache headers, LOS
 ## Known limitations and deferred findings
 
 All deferred Step 4–6 findings are tracked with exactly one status in
-`2026-11-03-deferred-register.md`. Step 4-specific entries:
+`2026-11-03-deferred-register.md`. The old Step 4 themes map as follows:
 
+- **Auth timing/rate-limit hardening** — trusted-proxy IP handling and
+  password-hash error detail were fixed in `a9c3723`; equalizing Argon2
+  verification for unknown/inactive accounts remains Task 1.6.
+- **Duplicated SQL helpers** — Task 4.8.
+- **Test-depth gaps** — Task 4.9; `a9c3723` added schema/constraint coverage but
+  did not close every named gap.
+- **Backfill metadata loss** — Task 4.9.
 - **Historical source provenance is current-only** — accepted risk. Station and
   channel state time-travel; `station_sources` metadata does not.
 - **MVT cache-header gaps** — fixed in Step 5 (strong ETag, per-layer

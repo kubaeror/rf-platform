@@ -70,6 +70,9 @@
 
 ## Remaining deferred minors
 
+Status source: `docs/superpowers/plans/2026-11-03-deferred-register.md` (see
+the Step 6 minors table). The list below is a historical summary only.
+
 None are load-bearing; the full per-task list is in the archived ledgers. Highest-value follow-ups:
 
 - Partial-retention edge in `check-schema` for a non-zero `live_repeater_history` max below the cursor.
