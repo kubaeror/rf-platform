@@ -536,6 +536,59 @@ describe('WatchdogsPage', () => {
     }
   })
 
+  it('keeps the shared area error until both coordinate fields are filled', async () => {
+    server.use(watchdogsHandler([]), eventsHandler([]))
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+    await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    expect(
+      await screen.findByText(
+        WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired,
+      ),
+    ).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Szerokość geograficzna'), '52.2')
+
+    expect(
+      screen.getByText(WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired),
+    ).toBeInTheDocument()
+
+    for (const label of [
+      'Szerokość geograficzna',
+      'Długość geograficzna',
+    ]) {
+      const field = screen.getByLabelText(label)
+      expect(field).toHaveAttribute('aria-invalid', 'true')
+      expect(field).toHaveAttribute(
+        'aria-describedby',
+        'watchdog-coordinates-error',
+      )
+    }
+
+    await user.type(screen.getByLabelText('Długość geograficzna'), '21.0')
+
+    expect(
+      screen.queryByText(WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired),
+    ).not.toBeInTheDocument()
+
+    for (const label of [
+      'Szerokość geograficzna',
+      'Długość geograficzna',
+    ]) {
+      expect(screen.getByLabelText(label)).not.toHaveAttribute('aria-invalid')
+    }
+  })
+
   it('clears a stale target error when the channel changes', async () => {
     server.use(watchdogsHandler([]), eventsHandler([]))
 

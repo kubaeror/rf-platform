@@ -348,6 +348,27 @@ export function WatchdogDialog({
     element?.scrollIntoView?.({ block: 'center' })
   }
 
+  // The shared error only stops applying once both halves of the pair are
+  // filled; clearing it on either edit would drop the association while it
+  // still describes an incomplete area.
+  function changeLatitude(value: string) {
+    setLatitude(value)
+    clearFieldErrors(
+      ...(value.trim() && longitude.trim()
+        ? (['latitude', 'coordinates'] as const)
+        : (['latitude'] as const)),
+    )
+  }
+
+  function changeLongitude(value: string) {
+    setLongitude(value)
+    clearFieldErrors(
+      ...(value.trim() && latitude.trim()
+        ? (['longitude', 'coordinates'] as const)
+        : (['longitude'] as const)),
+    )
+  }
+
   function toggleEventType(type: WatchdogEventType, checked: boolean) {
     setEventTypes((previous) =>
       checked
@@ -776,10 +797,9 @@ export function WatchdogDialog({
                             ? 'watchdog-coordinates-error'
                             : undefined
                       }
-                      onChange={(event) => {
-                        setLatitude(event.target.value)
-                        clearFieldErrors('latitude', 'coordinates')
-                      }}
+                      onChange={(event) =>
+                        changeLatitude(event.target.value)
+                      }
                       autoComplete="off"
                     />
                     <FieldError
@@ -806,10 +826,9 @@ export function WatchdogDialog({
                             ? 'watchdog-coordinates-error'
                             : undefined
                       }
-                      onChange={(event) => {
-                        setLongitude(event.target.value)
-                        clearFieldErrors('longitude', 'coordinates')
-                      }}
+                      onChange={(event) =>
+                        changeLongitude(event.target.value)
+                      }
                       autoComplete="off"
                     />
                     <FieldError

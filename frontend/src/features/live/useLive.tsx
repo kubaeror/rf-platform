@@ -184,14 +184,16 @@ interface PagedListState<T> {
  *
  * Live rows can shift between offset pages while a poll replaces an earlier
  * page, so the accumulated rows are deduplicated by their stable key before
- * rendering.
+ * rendering. `hasMore` follows the raw accumulated page-item count instead:
+ * duplicates may hide unique rows, but the button must disappear once every
+ * offset row has been fetched.
  */
 export function useLivePagedList<T>(
   data: Page<T> | undefined,
   isPlaceholderData: boolean,
   filterKey: string,
   itemKey: (item: T) => string,
-): { items: T[]; total: number } {
+): { items: T[]; total: number; hasMore: boolean } {
   const [state, setState] = useState<PagedListState<T>>({ key: '', pages: [] })
 
   // Merge during render rather than in an effect: the merged pages are visible
@@ -236,7 +238,9 @@ export function useLivePagedList<T>(
     return true
   })
 
-  return { items, total: data?.total ?? 0 }
+  const total = data?.total ?? 0
+
+  return { items, total, hasMore: rawItems.length < total }
 }
 
 /**

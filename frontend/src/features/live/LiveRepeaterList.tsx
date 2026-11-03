@@ -105,13 +105,12 @@ export function LiveRepeaterList() {
     isPlaceholderData,
     refetch,
   } = useLiveRepeaters(params)
-  const { items, total } = useLivePagedList(
+  const { items, total, hasMore } = useLivePagedList(
     data,
     isPlaceholderData,
     filterKey,
     (repeater) => repeater.id,
   )
-  const hasMore = items.length < total
 
   function selectRepeater(repeater: LiveRepeaterSummary) {
     // On mobile the list lives in a modal sheet; close it so the map popover
