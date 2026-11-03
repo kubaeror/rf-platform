@@ -771,6 +771,72 @@ describe('ScannerPanel', () => {
     expect(exportParams.get('lat')).toBe('52.2297')
     expect(exportParams.get('radius_km')).toBe('50')
   })
+
+  it('scanner_scroll_resets_on_as_of_change', async () => {
+    const scanRequests: URL[] = []
+    let releaseSecondScan!: () => void
+    const secondScanGate = new Promise<void>((resolve) => {
+      releaseSecondScan = resolve
+    })
+
+    server.use(
+      http.get('/api/v1/scan', async ({ request }) => {
+        const url = new URL(request.url)
+        scanRequests.push(url)
+
+        if (url.searchParams.get('as_of') === '2026-08-31') {
+          // Keep the new scan pending so the old rows must stay visible.
+          await secondScanGate
+          return HttpResponse.json(
+            page([
+              makeScanItem({
+                station: makeStation({
+                  id: 'station-2026-08-31',
+                  station_name: 'Beta FM',
+                }),
+              }),
+            ]),
+          )
+        }
+
+        return HttpResponse.json(page([makeScanItem()]))
+      }),
+    )
+    useUiStore.setState({
+      scanPoint: { lat: 52.2297, lon: 21.0122 },
+      asOf: '2026-09-30',
+    })
+
+    renderScanner()
+    await runScan()
+
+    expect(await screen.findByText('Alpha FM')).toBeInTheDocument()
+
+    const scroll = screen.getByTestId('scan-results-scroll')
+    scroll.scrollTop = 240
+    expect(scroll.scrollTop).toBe(240)
+
+    act(() => {
+      useUiStore.getState().setAsOf('2026-08-31')
+    })
+
+    await waitFor(() => {
+      expect(scanRequests).toHaveLength(2)
+    })
+    expect(scanRequests[1]!.searchParams.get('as_of')).toBe('2026-08-31')
+
+    // The new date starts at the top while the previous rows stay on screen
+    // until the replacement page resolves.
+    expect(scroll.scrollTop).toBe(0)
+    expect(screen.getByText('Alpha FM')).toBeInTheDocument()
+
+    await act(async () => {
+      releaseSecondScan()
+    })
+
+    expect(await screen.findByText('Beta FM')).toBeInTheDocument()
+    expect(scroll.scrollTop).toBe(0)
+  })
 })
 
 describe('MapPage scan tool', () => {
