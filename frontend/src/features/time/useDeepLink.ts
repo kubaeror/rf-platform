@@ -447,6 +447,17 @@ export function useDeepLink(): void {
   )
 
   useEffect(() => {
+    if (onMap) {
+      return
+    }
+
+    // Leaving `/map` ends the URL's ownership of this view. Returning to the
+    // same search is a fresh entry and must apply again, otherwise the camera
+    // and panel from the previous visit would silently stay deduplicated.
+    lastAppliedSearch.current = undefined
+  }, [onMap])
+
+  useEffect(() => {
     if (!onMap) {
       return
     }

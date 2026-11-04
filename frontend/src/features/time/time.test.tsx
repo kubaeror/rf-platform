@@ -8,6 +8,7 @@ import {
 import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { http, HttpResponse } from 'msw'
 import { useEffect } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
@@ -806,6 +807,57 @@ describe('useDeepLink panel and map view params', () => {
     })
 
     expect(onRequest).toHaveBeenCalledTimes(2)
+  })
+
+  it('reapplies_the_same_search_after_leaving_and_reentering_map', async () => {
+    const search = '?lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${search}`)
+    const onRequest = vi.fn()
+
+    function ReentryProbe() {
+      const location = useLocation()
+      const navigate = useNavigate()
+
+      return (
+        <>
+          <DeepLinkProbe />
+          <MapViewRequestConsumer onRequest={onRequest} />
+          <span data-testid="route">{location.pathname}</span>
+          <button type="button" onClick={() => navigate('/watchdogs')}>
+            leave-map
+          </button>
+          <button type="button" onClick={() => navigate(`/map${search}`)}>
+            reenter-map
+          </button>
+        </>
+      )
+    }
+
+    renderWithProviders(<ReentryProbe />, { route: `/map${search}` })
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(1)
+    })
+    const firstSeq = Number(onRequest.mock.calls.at(0)?.at(0))
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'leave-map' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('route').textContent).toBe('/watchdogs')
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'reenter-map' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('route').textContent).toBe('/map')
+    })
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(2)
+    })
+    const secondSeq = Number(onRequest.mock.calls.at(1)?.at(0))
+    expect(secondSeq).toBe(firstSeq + 1)
   })
 
   it('writes_panel_and_map_view_on_change', async () => {
