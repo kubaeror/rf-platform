@@ -5,6 +5,7 @@ import { Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
+import { useAsOfUrl } from '@/features/time/useAsOfUrl'
 import { useDeepLink } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
 import { server } from '../../test/msw'
@@ -42,6 +43,14 @@ function AuthProbe() {
  */
 function SessionProbe() {
   useDeepLink()
+
+  return <AuthProbe />
+}
+
+/** Adds the time-travel URL hook so cleanup can be checked against `as_of`. */
+function FullSessionProbe() {
+  useDeepLink()
+  useAsOfUrl()
 
   return <AuthProbe />
 }
@@ -427,6 +436,7 @@ describe('AuthProvider session cache', () => {
     // The UI store is module-global, so reset it before each test to keep the
     // seeded state from one case out of the next.
     useUiStore.setState(useUiStore.getInitialState(), true)
+    window.history.replaceState(null, '', '/')
   })
 
   function seedSessionCache(
@@ -656,6 +666,77 @@ describe('AuthProvider session cache', () => {
       expect(state.selectedStationId).toBeNull()
       expect(state.liveSelection).toBeNull()
       expect(state.panel).toBe('stations')
+      expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
+    })
+  })
+
+  it('logout_reads_direct_replaceState_writes_for_url_cleanup', async () => {
+    server.use(meHandler('admin'))
+    const route =
+      '/map?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9'
+    // MemoryRouter does not touch the address bar, so mirror the route there
+    // to exercise the BrowserRouter-style live-location path.
+    window.history.replaceState(null, '', route)
+
+    renderWithProviders(
+      <>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<ProtectedRoute />}>
+            <Route path="/map" element={<FullSessionProbe />} />
+          </Route>
+        </Routes>
+        <LocationDisplay />
+      </>,
+      { route },
+    )
+
+    expect(await screen.findByText('anna')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBe('2026-09-30')
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    // Simulate useAsOfUrl returning to live: a direct replaceState removes
+    // `as_of` from the address bar without notifying React Router.
+    window.history.replaceState(
+      null,
+      '',
+      '/map?station=station-1&lat=50.1&lon=19.9&z=9',
+    )
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toMatch(
+        /^\/login\?returnTo=/,
+      )
+    })
+
+    const locationText = screen.getByTestId('location').textContent ?? ''
+    const returnTo = decodeURIComponent(
+      new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
+    )
+    const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
+
+    expect(returnToParams.has('as_of')).toBe(false)
+    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z']) {
+      expect(returnToParams.has(key)).toBe(false)
+    }
+
+    await submitLogin('anna', 'secret')
+
+    await waitFor(() => {
+      const text = screen.getByTestId('location').textContent ?? ''
+      expect(text).not.toContain('/login')
+      expect(text).not.toContain('as_of=')
+    })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.asOf).toBeNull()
+      expect(state.selectedStationId).toBeNull()
       expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
     })
   })

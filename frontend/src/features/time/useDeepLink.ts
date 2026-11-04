@@ -440,7 +440,11 @@ export function useDeepLink(): void {
             zoom: state.mapView.zoom,
           }
           setMapView({ ...DEFAULT_MAP_VIEW, bbox: state.mapView.bbox })
-          requestMapView(DEFAULT_MAP_VIEW)
+          requestMapView({
+            lat: DEFAULT_MAP_VIEW.lat,
+            lon: DEFAULT_MAP_VIEW.lon,
+            zoom: DEFAULT_MAP_VIEW.zoom,
+          })
         }
       }
     },

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useMemo } from 'react'
+import { createContext, useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -23,6 +23,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const location = useLocation()
   const navigate = useNavigate()
+  // Keep the latest router location without making the stable cleanup callback
+  // depend on it (and without reading a stale closure from a logout handler).
+  const locationRef = useRef(location)
+
+  useEffect(() => {
+    locationRef.current = location
+  }, [location])
 
   const meQuery = useQuery<MeResponse | null>({
     queryKey: ME_QUERY_KEY,
@@ -54,17 +61,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Drop the previous session's selection and camera from the URL as well,
       // otherwise the login redirect's `returnTo` would reopen them. `as_of` is
       // owned by its own hook and is left untouched.
-      const search = stripDeepLinkParams(location.search)
-      const nextLocation = `${location.pathname}${search ? `?${search}` : ''}${location.hash}`
+      //
+      // `useAsOfUrl` and `useDeepLink` write through `window.history`, which
+      // React Router does not observe. Read the live address bar whenever it
+      // still describes the current route so those direct writes are not
+      // resurrected (or lost) from the router's stale snapshot. MemoryRouter
+      // tests do not sync `window.location`, so fall back to the router there.
+      const routerLocation = locationRef.current
+      const liveLocation =
+        typeof window === 'undefined' ? null : window.location
+      const useLiveLocation =
+        liveLocation !== null &&
+        liveLocation.pathname === routerLocation.pathname
+      const pathname = useLiveLocation
+        ? liveLocation.pathname
+        : routerLocation.pathname
+      const search = useLiveLocation
+        ? liveLocation.search
+        : routerLocation.search
+      const hash = useLiveLocation ? liveLocation.hash : routerLocation.hash
 
-      if (
-        nextLocation !==
-        `${location.pathname}${location.search}${location.hash}`
-      ) {
+      const nextSearch = stripDeepLinkParams(search)
+      const currentLocation = `${pathname}${search}${hash}`
+      const nextLocation = `${pathname}${
+        nextSearch ? `?${nextSearch}` : ''
+      }${hash}`
+
+      if (nextLocation !== currentLocation) {
         navigate(nextLocation, { replace: true })
       }
     },
-    [location.hash, location.pathname, location.search, navigate, queryClient],
+    [navigate, queryClient],
   )
 
   useEffect(() => {
