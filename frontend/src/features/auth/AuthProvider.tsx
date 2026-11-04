@@ -82,12 +82,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const hash = useLiveLocation ? liveLocation.hash : routerLocation.hash
 
       const nextSearch = stripDeepLinkParams(search)
-      const currentLocation = `${pathname}${search}${hash}`
       const nextLocation = `${pathname}${
         nextSearch ? `?${nextSearch}` : ''
       }${hash}`
 
-      if (nextLocation !== currentLocation) {
+      // Compare against the router's snapshot, not the live URL: a direct
+      // `replaceState` may already have cleaned (or extended) `window.location`
+      // while React Router still holds the old entry. `returnTo` is built from
+      // the router location, so the two must be resynchronized even when the
+      // live URL is already the intended target.
+      const routerLocationHref = `${routerLocation.pathname}${routerLocation.search}${routerLocation.hash}`
+
+      if (nextLocation !== routerLocationHref) {
         navigate(nextLocation, { replace: true })
       }
     },
