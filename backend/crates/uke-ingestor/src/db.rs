@@ -1065,6 +1065,19 @@ struct StationState {
     channels: Vec<ChannelState>,
 }
 
+/// Loads one station's persisted state for `station_history` payloads.
+///
+/// The write loop reloads after each station's own writes instead of batching
+/// the whole run because the payload must reflect the persisted first/last-seen
+/// snapshots, operator and source provenance, and every channel's last-seen
+/// value. A batch would have to correlate station and channel rows while
+/// preserving each station's before/after ordering, and could change history
+/// payloads.
+///
+/// Cost: two queries per call (the station row and its channel rows). A
+/// modified station performs up to five such probes: one existing-row lookup
+/// plus before and after reloads at two queries each. Batching is deferred
+/// until profiling shows the reload dominates ingest time.
 async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> {
     let row = sqlx::query(
         "SELECT s.business_key::text AS business_key, s.source_type, s.source_record_id, \
