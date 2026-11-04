@@ -276,7 +276,7 @@ export function useDeepLink(): void {
   const selectedStationId = useUiStore((state) => state.selectedStationId)
   const liveSelection = useUiStore((state) => state.liveSelection)
   const panel = useUiStore((state) => state.panel)
-  const mapView = useUiStore((state) => state.mapView)
+  const resetNonce = useUiStore((state) => state.resetNonce)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
   )
@@ -312,6 +312,8 @@ export function useDeepLink(): void {
   // the now-bare URL; the first genuinely different view re-enables writes.
   const suppressedMapView = useRef<UrlMapView | undefined>(undefined)
   const viewBeforeReset = useRef<UrlMapView | undefined>(undefined)
+  // Skip the reset handler's first run: mounting is not a session reset.
+  const lastResetNonce = useRef(resetNonce)
 
   const onMap = location.pathname.startsWith('/map')
 
@@ -332,10 +334,18 @@ export function useDeepLink(): void {
       // The address bar must not keep params the app cannot apply. Only the
       // offending keys are removed; unrelated params (`as_of`, `station`,
       // `live`) are preserved.
-      const invalid = invalidUrlParams(search)
-      if (invalid.length > 0) {
+      const removals = new Set(invalidUrlParams(search))
+
+      // A selection owns the visible tab, so a `panel` beside `station`/`live`
+      // can never win. Drop it instead of leaving a conflicting value to be
+      // restored on the next visit.
+      if ((next.station || next.live) && params.has(PANEL_PARAM)) {
+        removals.add(PANEL_PARAM)
+      }
+
+      if (removals.size > 0) {
         updateLocation((locationParams) => {
-          for (const key of invalid) {
+          for (const key of removals) {
             locationParams.delete(key)
           }
         })
@@ -446,6 +456,79 @@ export function useDeepLink(): void {
     ],
   )
 
+  // A session reset (logout / 401) replaces the store wholesale. Drop every
+  // ref that described the old URL state so the defaults cannot be written
+  // back as if they were user choices and the next URL application is not
+  // mistaken for one we already applied. The first run only records the
+  // current nonce: mounting is not a reset.
+  useEffect(() => {
+    if (lastResetNonce.current === resetNonce) {
+      return
+    }
+    lastResetNonce.current = resetNonce
+
+    const state = useUiStore.getState()
+
+    writtenPanel.current = state.panel
+    pendingStation.current = undefined
+    pendingLive.current = undefined
+    pendingPanel.current = undefined
+    pendingMapView.current = undefined
+    suppressedMapView.current = undefined
+    viewBeforeReset.current = undefined
+    lastAppliedSearch.current = undefined
+    hasAppliedSearch.current = false
+  }, [resetNonce])
+
+  // The map writes its own viewport through `setMapView` on every debounced
+  // pan. Subscribe outside React so the shell does not re-render for each one;
+  // `applySearch` still reads the latest store snapshot directly.
+  useEffect(() => {
+    if (!onMap) {
+      return
+    }
+
+    return useUiStore.subscribe((state, previousState) => {
+      if (state.mapView === previousState.mapView) {
+        return
+      }
+
+      const pending = pendingMapView.current
+      if (pending !== undefined) {
+        pendingMapView.current = undefined
+
+        // The map view that came from the URL is already in the address bar.
+        if (sameMapViewport(state.mapView, pending)) {
+          return
+        }
+      }
+
+      // Until the map reports a real viewport, the store still holds the
+      // default view and writing it would invent params the URL never had.
+      if (!state.mapView.bbox) {
+        return
+      }
+
+      // A URL without a map view just reset the camera; neither the default
+      // view nor a late echo of the previous URL view may be written back to
+      // the now-bare URL. The first genuinely different view re-enables
+      // writes.
+      const suppressed = suppressedMapView.current
+      if (
+        suppressed !== undefined &&
+        (sameMapViewport(state.mapView, suppressed) ||
+          (viewBeforeReset.current !== undefined &&
+            sameMapViewport(state.mapView, viewBeforeReset.current)))
+      ) {
+        return
+      }
+      suppressedMapView.current = undefined
+      viewBeforeReset.current = undefined
+
+      writeMapViewToLocation(state.mapView)
+    })
+  }, [onMap])
+
   useEffect(() => {
     if (onMap) {
       return
@@ -522,6 +605,14 @@ export function useDeepLink(): void {
       return
     }
 
+    // A selection owns the panel: the tab it opens is derived, not a URL
+    // choice, so it must never be written into the address bar.
+    if (selectedStationId !== null || liveSelection !== null) {
+      writtenPanel.current = panel
+      pendingPanel.current = undefined
+      return
+    }
+
     if (pendingPanel.current !== undefined) {
       if (panel !== pendingPanel.current) {
         return
@@ -536,44 +627,5 @@ export function useDeepLink(): void {
 
     writtenPanel.current = panel
     writePanelToLocation(panel)
-  }, [onMap, panel])
-
-  useEffect(() => {
-    if (!onMap) {
-      return
-    }
-
-    const pending = pendingMapView.current
-    if (pending !== undefined) {
-      pendingMapView.current = undefined
-
-      // The map view that came from the URL is already in the address bar.
-      if (sameMapViewport(mapView, pending)) {
-        return
-      }
-    }
-
-    // Until the map reports a real viewport, the store still holds the default
-    // view and writing it would invent params the URL never had.
-    if (!mapView.bbox) {
-      return
-    }
-
-    // A URL without a map view just reset the camera; neither the default view
-    // nor a late echo of the previous URL view may be written back to the now
-    // bare URL. The first genuinely different view re-enables writes.
-    const suppressed = suppressedMapView.current
-    if (
-      suppressed !== undefined &&
-      (sameMapViewport(mapView, suppressed) ||
-        (viewBeforeReset.current !== undefined &&
-          sameMapViewport(mapView, viewBeforeReset.current)))
-    ) {
-      return
-    }
-    suppressedMapView.current = undefined
-    viewBeforeReset.current = undefined
-
-    writeMapViewToLocation(mapView)
-  }, [mapView, onMap])
+  }, [liveSelection, onMap, panel, selectedStationId])
 }
