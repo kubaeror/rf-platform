@@ -22,53 +22,53 @@ final phase.
 | --- | --- | --- | --- |
 | Step 5 deep links `?station=` and `?live=` | fixed | n/a | Step 6b added both in `frontend/src/features/time/useDeepLink.ts`; `as_of` is preserved and a live selection wins over a stale station. |
 | `VITE_MAP_STYLE_URL` as a Docker build arg | fixed | n/a | `frontend/Dockerfile` declares `ARG VITE_MAP_STYLE_URL` and exposes it to the Vite build; default remains OpenFreeMap dark. |
-| Logout/401 React Query cache clearing | fixed | n/a | `frontend/src/features/auth/AuthProvider.tsx` cancels queries and removes every non-`me` cache entry on logout and the unauthorized event. Zustand UI state is still Task 1.4. |
-| Step 4 MVT cache headers | fixed | n/a | Closed in Step 5: strong `ETag`, per-layer `Cache-Control`, conditional 304, and `no-store` for JSON. Weak/multi-value `If-None-Match` and `Vary` remain Task 2.2. |
+| Logout/401 React Query cache clearing | fixed | n/a | `frontend/src/features/auth/AuthProvider.tsx` cancels queries and removes every non-`me` cache entry on logout and the unauthorized event. Zustand UI state is reset by Task 1.4 (`394b3a8`). |
+| Step 4 MVT cache headers | fixed | n/a | Closed in Step 5: strong `ETag`, per-layer `Cache-Control`, conditional 304, and `no-store` for JSON. Weak/multi-value `If-None-Match` and `Vary` landed in Task 2.2 (`dec37b3`). |
 | Step 4 login hardening (trusted proxy IP, password-hash error detail) | fixed | n/a | `a9c3723` reads the last non-empty `X-Forwarded-For` hop and stops echoing password-hash internals; tests live in `auth/rate_limit.rs`. The single-trusted-proxy assumption is documented in `deploy/coolify.md`. |
 
 ## P0 — security and correctness
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| Validate provenance `source_url` before rendering a link | planned | Task 1.1 | Allow only http/https; `javascript:`, `data:`, protocol-relative, and malformed values must render as text. |
-| Redact `ApiConfig` secrets from `Debug` output | planned | Task 1.2 | Manual `Debug` keeps non-secret fields visible and replaces `database_url`/`redis_url` values. |
-| Wrong current password must not log the user out | planned | Task 1.3 | Return 400/422 instead of 401 for an incorrect `current_password`, preserving the session and avoiding the global unauthorized event. |
-| Reset Zustand UI state on logout/401 | planned | Task 1.4 | Reset `asOf`, panel, selected station, filters, map view, scan/LOS overlays, live selection, and tool state. React Query cache clearing is already fixed above. |
-| Debounce map `moveend` by 300 ms | planned | Task 1.5 | One update per 300 ms burst; the initial view and explicit fly-to stay immediate; unmount clears the timer. |
+| Validate provenance `source_url` before rendering a link | fixed | n/a | `c15c68d` allows only http/https; `javascript:`, `data:`, protocol-relative, and malformed values render as text. `StationDetailPanel` and `safeExternalUrl` tests cover the cases. |
+| Redact `ApiConfig` secrets from `Debug` output | fixed | n/a | `1d69691` keeps non-secret fields visible and replaces `database_url`/`redis_url` values in the manual `Debug` output. |
+| Wrong current password must not log the user out | fixed | n/a | `5c8fe03` returns 422 for an incorrect `current_password`, preserving the session and avoiding the global unauthorized event; the frontend message/session test covers it. |
+| Reset Zustand UI state on logout/401 | fixed | n/a | `394b3a8` resets `asOf`, panel, selected station, filters, map view, scan/LOS overlays, live selection, and tool state; React Query cache clearing is already fixed above. |
+| Debounce map `moveend` by 300 ms | fixed | n/a | `8b9ec12` updates once per 300 ms burst; the initial view and explicit fly-to stay immediate, and unmount clears the timer. |
 
 ## P1 — performance and quality
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| BBox predicate must use geography/GiST | planned | Task 2.1 | Replace the geometry envelope predicate in current and historical station lists so `stations_location_gist` is usable. |
-| Harden ETag handling (weak, multi-value, `Vary`) | planned | Task 2.2 | Accept `W/"..."`, comma-separated validators, and `*`; add `Vary` to 200/304. Strong ETag/304 already shipped in Step 5. |
-| Cancel admin/watchdog queries with `AbortSignal` | planned | Task 2.3 | Pass `{ signal }` through every admin/watchdog query; mutations remain non-cancellable. |
-| Reset scanner scroll on `asOf`/filter change | planned | Task 2.4 | Scroll the results container to the top while preserving old rows until the new query settles. |
+| BBox predicate must use geography/GiST | fixed | n/a | `98ee2e7` replaces the geometry envelope predicate in current and historical station lists so `stations_location_gist` is usable; `bc5bb0d` adds the wide-bbox planar fallback. |
+| Harden ETag handling (weak, multi-value, `Vary`) | fixed | n/a | `dec37b3` accepts `W/"..."`, comma-separated validators, and `*`, and adds `Vary` to 200/304. Strong ETag/304 shipped in Step 5. |
+| Cancel admin/watchdog queries with `AbortSignal` | fixed | n/a | `e8e2657` passes `{ signal }` through every admin/watchdog query; mutations remain non-cancellable. |
+| Reset scanner scroll on `asOf`/filter change | fixed | n/a | `1574ed6` scrolls the results container to the top while preserving old rows until the new query settles. |
 | Brotli precompression decision | accepted risk | n/a | Pinned `nginx:alpine` is Nginx 1.31.8, while Alpine's `nginx-mod-http-brotli` requires Nginx 1.30.6; gzip remains enabled and is the supported compression. Revisit when a compatible package exists. |
-| Enable `eslint-plugin-react-hooks` | planned | Task 2.6 | Add the latest compatible plugin and fix real findings; narrow inline suppressions need a reason. |
-| Declare phantom map type dependencies | planned | Task 2.7 | Add direct `geojson` and `@maplibre/maplibre-gl-style-spec` dev dependencies compatible with MapLibre 6, or replace the imports with local aliases. |
-| Remove dead frontend config/deps | planned | Task 2.8 | Standardize on `@/lib/utils`; remove direct `clsx`/`tailwind-merge` only if unused; delete unreferenced `tsconfig.node.json`. |
-| `?panel` / `?lat` / `?lon` / `?z` URL state | planned | Task 2.9 | Restore and write panel/map view with `history.replaceState`, validate ranges, and preserve `as_of`/`station`/`live`. |
+| Enable `eslint-plugin-react-hooks` | fixed | n/a | `e9d0316` adds the latest compatible plugin and fixes the real findings; narrow inline suppressions need a reason. |
+| Declare phantom map type dependencies | fixed | n/a | `52fc793` adds direct `@types/geojson` and `@maplibre/maplibre-gl-style-spec` dev dependencies compatible with MapLibre 6. |
+| Remove dead frontend config/deps | fixed | n/a | `dba6b9f` standardizes on `@/lib/utils`, removes direct `clsx`/`tailwind-merge` only where unused, and deletes the unreferenced `tsconfig.node.json`. |
+| `?panel` / `?lat` / `?lon` / `?z` URL state | fixed | n/a | `dba6b9f..2b3fe7a` restores and writes panel/map view with `history.replaceState`, validates ranges, and preserves `as_of`/`station`/`live`; later fix rounds are included in the range. |
 
 ## Step 4 follow-ups (amended tasks)
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| Auth timing and rate-limit hardening | planned | Task 1.6 | Redis login rate limiting already exists in `auth/rate_limit.rs`; trusted-proxy IP hardening and password-hash error detail landed in `a9c3723`. Remaining gap: verify a dummy Argon2 hash for unknown and inactive accounts so login timing does not distinguish them. |
-| Duplicated SQL helpers | planned | Task 4.8 | Extract the shared filter predicates and error mapping for current/historical station summary and count queries in `db/stations.rs`; keep SQL semantics, bind order, and query plans identical. |
-| Test-depth gaps | planned | Task 4.9 | `a9c3723` added schema/constraint coverage, but the named Step 4 test-depth gaps remain; Task 4.9 closes them with behavioral tests, not coverage padding. |
-| Backfill metadata loss | planned | Task 4.9 | Preserve source/provenance fields available in `station_history.after` in `admin/backfill.rs` and assert the recovered metadata; `a9c3723` did not close this theme. |
+| Auth timing and rate-limit hardening | fixed | n/a | `e689296` always verifies an Argon2 hash for unknown and inactive accounts; Redis login rate limiting was already present in `auth/rate_limit.rs`, and trusted-proxy IP/password-hash detail landed in `a9c3723`. |
+| Duplicated SQL helpers | fixed | n/a | `2e1900d` extracts the shared filter predicates and error mapping for current/historical station summary and count queries in `db/stations.rs` while keeping SQL semantics, bind order, and query plans identical. |
+| Test-depth gaps | accepted risk | n/a | `a9c3723` plus Task 4.9 added schema/constraint/backfill coverage, and no further named gaps were reproducible from the repo. Residual: additional coverage could be broader. |
+| Backfill metadata loss | fixed | n/a | `a4be6c8` and `e7502c7` source history from persisted `station_history.after` state and assert the recovered source/provenance metadata. |
 
 ## Step 6 minors
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| `check-schema` partial-retention watermark | planned | Task 3.1 | Replace the zero-max-only exception so a partially pruned `live_repeater_history` does not fail schema validation. |
-| `run_health` HTTP/DB integration test | planned | Task 3.1 | Cover API probes, worker heartbeats, transition alerts, and recovery in an ignored DB/HTTP test. |
-| Live `hasMore` after dedupe | planned | Task 3.2 | Compute the remaining count from raw accumulated rows so “Wczytaj więcej” disappears at the true end. |
-| Shared coordinate-error clearing | planned | Task 3.2 | Clear only when both lat/lon are empty or revalidate the pair on each change; keep `aria-invalid`/`aria-describedby` correct. |
-| Admin `/workers` NULL-interval alignment | planned | Task 3.3 | Align `healthy` with the health-loop fallback for NULL `expected_interval_secs`, or document the intentional difference. |
-| WebSDR admin test gaps | planned | Task 3.3 | Cover cascade delete, duplicate URL 409, empty PATCH 400, normal-user PATCH/DELETE, and activate/deactivate. |
+| `check-schema` partial-retention watermark | fixed | n/a | `86c5592` replaces the zero-max-only exception so a partially pruned `live_repeater_history` does not fail schema validation. |
+| `run_health` HTTP/DB integration test | fixed | n/a | `86c5592` adds the ignored DB/HTTP test covering API probes, worker heartbeats, transition alerts, and recovery. |
+| Live `hasMore` after dedupe | fixed | n/a | `624be7e` computes the remaining count from raw accumulated rows so “Wczytaj więcej” disappears at the true end. |
+| Shared coordinate-error clearing | fixed | n/a | `624be7e` clears only when both lat/lon are empty or revalidates the pair on each change, keeping `aria-invalid`/`aria-describedby` correct. |
+| Admin `/workers` NULL-interval alignment | fixed | n/a | `3d0e2a9` aligns `healthy` with the health-loop fallback for NULL `expected_interval_secs`. |
+| WebSDR admin test gaps | fixed | n/a | `2983fba` covers cascade delete, duplicate URL 409, empty PATCH 400, normal-user PATCH/DELETE, and activate/deactivate. |
 | `0010` non-concurrent index note | fixed | n/a | `deploy/coolify.md` (Migrations section) documents the write-blocking `alert_events` indexes in `0010`, the maintenance window for a large table, and the no-transaction `CREATE INDEX CONCURRENTLY` constraint; the applied migration file is unchanged. |
 | DNS rebinding documentation | fixed | n/a | Documented in `README.md` (curated list, `WEBSDR_ALLOW_PRIVATE=false`, redirect/DNS validation, egress mitigation) and linked from `deploy/coolify.md`; the residual risk stays accepted below. |
 | Vitest 20/30 s timeout scoping | accepted risk | n/a | The global 30 s `testTimeout` (`frontend/vite.config.ts`) and 20 s `asyncUtilTimeout` (`frontend/src/test/setup.ts`) are kept intentionally: lazy-route tests span every feature file, so per-test scoping would be easy to miss. Comments point at this register and behavioral assertions are unchanged. Residual cost: a hung test can take up to 30 s to fail, and cold transforms are still tolerated. |
@@ -77,11 +77,11 @@ final phase.
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| Parser edge cases and fixtures | planned | Task 4.1 | Cover blank fields, invalid values, a real 28-column fixture, and `limit=0`. |
-| Raw JSON and typed-cell fidelity | planned | Task 4.2 | Normalize raw JSON consistently and preserve typed-cell values where the schema permits. |
-| S3/config edge cases | planned | Task 4.3 | Cover filename sanitization, empty env values, URL-resolver failures, and the invalid-`RUST_LOG` fallback. |
-| Network-site provenance and `ReferenceChannelRow.geometry` | planned | Task 4.4 | Fix provenance refresh/counts and reference-channel geometry handling. |
-| `run_snapshots` semantics | planned | Task 4.5 | Respect `snapshot`/cutoff, report partial counts on error, and fix the `rows_read` maximum. |
+| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a real 28-column fixture, and `limit=0`. |
+| Raw JSON and typed-cell fidelity | fixed | n/a | `09ad60c` normalizes raw JSON consistently and preserves typed-cell values where the schema permits. |
+| S3/config edge cases | fixed | n/a | `1da8457` and `3a4d47b` cover filename sanitization, empty env values, URL-resolver failures, and the invalid-`RUST_LOG` fallback. |
+| Network-site provenance and `ReferenceChannelRow.geometry` | fixed | n/a | `b7f8207` fixes provenance refresh/counts and reference-channel geometry handling. |
+| `run_snapshots` semantics | fixed | n/a | `4c936f5` respects `snapshot`/cutoff, reports partial counts on error, and fixes the `rows_read` maximum. |
 | City-level geocoding decision | accepted risk | n/a | Task 4.6 decided not to geocode city-only amateur records; see `docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`. Residual: records stay `location NULL`/`UNKNOWN`, and implementation is not planned. |
 | `pdftotext` local skip and RRL one-time note | fixed | n/a | `README.md` (PDF sources and RRL one-time re-insert paragraphs) records that the ignored `extracts_text_with_pdftotext` test needs `poppler-utils`, which CI installs and exercises via `cargo test -p uke-ingestor -- --ignored` (`.github/workflows/ci.yml`), and that the first RRL re-ingest after the `source_row_hash` change re-inserts affected `station_sources` rows once, with later ingests idempotent. |
 
@@ -113,7 +113,8 @@ final phase.
 
 ## Closing note
 
-Each later task updates its own rows with the evidence from its commit. At the
-end of `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`, no
-`planned` row may remain: every item must be `fixed`, `accepted risk`, or
-`out of scope`, with the residual risk or exclusion still explicit.
+Closed on 2026-11-04 after the remediation branch's Phase 4. Each later task
+updates its own rows with the evidence from its commit. At the end of
+`/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`, no `planned`
+row may remain: every item must be `fixed`, `accepted risk`, or `out of scope`,
+with the residual risk or exclusion still explicit.
