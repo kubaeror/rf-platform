@@ -178,6 +178,9 @@ pub async fn seed_user(
     .expect("insert user")
 }
 
+/// Delete both the per-username `login:{username}:{ip}` counter and the
+/// per-IP `login-ip:{ip}` counter, leaving the caller with a clean
+/// rate-limit state.
 pub async fn clear_rate_limit(state: &AppState, username: &str, ip: &str) {
     let mut connection = state.redis.get().await.expect("redis connection");
     deadpool_redis::redis::cmd("DEL")
