@@ -349,6 +349,9 @@ fn detect_delimiter(text: &str) -> Result<u8> {
 
 #[cfg(test)]
 mod tests {
+    use calamine::{CellErrorType, ExcelDateTime, ExcelDateTimeType};
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -381,8 +384,6 @@ mod tests {
 
     #[test]
     fn cell_to_json_keeps_numeric_cells_as_numbers() {
-        use serde_json::json;
-
         assert_eq!(
             cell_to_json(&Cell::new(Data::Int(5))),
             Some(json!(5.0)),
@@ -397,8 +398,6 @@ mod tests {
 
     #[test]
     fn cell_to_json_keeps_numeric_text_as_string() {
-        use serde_json::json;
-
         assert_eq!(
             cell_to_json(&Cell::from("12.5")),
             Some(json!("12.5")),
@@ -413,9 +412,6 @@ mod tests {
 
     #[test]
     fn cell_to_json_renders_dates_as_iso_strings() {
-        use calamine::{ExcelDateTime, ExcelDateTimeType};
-        use serde_json::json;
-
         // Excel serial 46397 is 2027-01-10 in the 1900 date system.
         let datetime = ExcelDateTime::new(46397.0, ExcelDateTimeType::DateTime, false);
         assert_eq!(
@@ -430,8 +426,6 @@ mod tests {
 
     #[test]
     fn cell_to_json_renders_bools_as_strings() {
-        use serde_json::json;
-
         assert_eq!(
             cell_to_json(&Cell::new(Data::Bool(true))),
             Some(json!("true"))
@@ -444,8 +438,6 @@ mod tests {
 
     #[test]
     fn cell_to_json_omits_blank_and_error_cells() {
-        use calamine::CellErrorType;
-
         assert_eq!(cell_to_json(&Cell::new(Data::Empty)), None);
         assert_eq!(cell_to_json(&Cell::from("   ")), None);
         assert_eq!(cell_to_json(&Cell::from("\t\n")), None);
