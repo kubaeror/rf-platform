@@ -237,6 +237,24 @@ mod tests {
     }
 
     #[test]
+    fn blank_s3_settings_become_none() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("S3_ENDPOINT", "  "),
+            ("S3_REGION", ""),
+            ("S3_ACCESS_KEY", "\t"),
+            ("S3_SECRET_KEY", "   "),
+            ("S3_BUCKET", "\n"),
+        ]))
+        .unwrap();
+
+        assert!(config.s3_endpoint.is_none());
+        assert!(config.s3_region.is_none());
+        assert!(config.s3_access_key.is_none());
+        assert!(config.s3_secret_key.is_none());
+        assert!(config.s3_bucket.is_none());
+    }
+
+    #[test]
     fn debug_redacts_connection_and_s3_secrets() {
         let config = Config::from_lookup(lookup_from(&[
             (

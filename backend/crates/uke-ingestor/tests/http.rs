@@ -83,6 +83,17 @@ async fn start_server(responses: Vec<MockResponse>) -> (String, Arc<AtomicUsize>
 }
 
 #[tokio::test]
+async fn malformed_url_returns_http_error() {
+    let client = HttpClient::new(&config(0)).expect("client");
+    let error = client
+        .get_bytes("not a url")
+        .await
+        .expect_err("malformed URL should be rejected");
+
+    assert!(matches!(error, IngestError::Http(message) if message.contains("not a url")));
+}
+
+#[tokio::test]
 async fn retries_when_body_read_fails() {
     let (url, connections, server) = start_server(vec![
         MockResponse {

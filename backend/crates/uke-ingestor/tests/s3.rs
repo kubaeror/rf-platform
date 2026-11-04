@@ -7,7 +7,9 @@ use chrono::NaiveDate;
 use object_store::memory::InMemory;
 use uke_ingestor::Source;
 use uke_ingestor::archive::sha256_hex;
+use uke_ingestor::config::Config;
 use uke_ingestor::dane::Snapshot;
+use uke_ingestor::error::IngestError;
 use uke_ingestor::s3::RawStore;
 
 fn snapshot() -> Snapshot {
@@ -103,6 +105,126 @@ async fn filenames_are_sanitized_for_object_keys() {
 }
 
 #[tokio::test]
+async fn empty_filename_uses_file_placeholder() {
+    let store = RawStore::new(Arc::new(InMemory::new()));
+    let mut snapshot = snapshot();
+    snapshot.filename = String::new();
+    let bytes = Bytes::from_static(b"bytes");
+    let sha = sha256_hex(&bytes);
+
+    let key = store.put_raw(&snapshot, bytes).await.expect("put raw");
+
+    assert_eq!(key, format!("uke/RRL/1070/2026-09-30/{sha}-file"));
+}
+
+#[tokio::test]
+async fn only_special_characters_become_underscores() {
+    let store = RawStore::new(Arc::new(InMemory::new()));
+    let mut snapshot = snapshot();
+    snapshot.filename = "?*<>|".to_string();
+    let bytes = Bytes::from_static(b"bytes");
+    let sha = sha256_hex(&bytes);
+
+    let key = store.put_raw(&snapshot, bytes).await.expect("put raw");
+
+    assert_eq!(key, format!("uke/RRL/1070/2026-09-30/{sha}-_____"));
+}
+
+#[tokio::test]
+async fn traversal_filename_cannot_escape_the_key_prefix() {
+    let store = RawStore::new(Arc::new(InMemory::new()));
+    let mut snapshot = snapshot();
+    snapshot.filename = "../../etc/passwd".to_string();
+    let bytes = Bytes::from_static(b"bytes");
+    let sha = sha256_hex(&bytes);
+
+    let key = store.put_raw(&snapshot, bytes).await.expect("put raw");
+
+    assert_eq!(
+        key,
+        format!("uke/RRL/1070/2026-09-30/{sha}-.._.._etc_passwd")
+    );
+    assert!(!key.contains('\\'));
+    assert_eq!(key.split('/').count(), 5);
+    assert!(!key.split('/').any(|segment| segment == ".."));
+}
+
+#[tokio::test]
+async fn unicode_filename_is_sanitized_to_ascii() {
+    let store = RawStore::new(Arc::new(InMemory::new()));
+    let mut snapshot = snapshot();
+    snapshot.filename = "wykaz-ń-łódź.zip".to_string();
+    let bytes = Bytes::from_static(b"bytes");
+    let sha = sha256_hex(&bytes);
+
+    let key = store.put_raw(&snapshot, bytes).await.expect("put raw");
+
+    assert_eq!(
+        key,
+        format!("uke/RRL/1070/2026-09-30/{sha}-wykaz-_-__d_.zip")
+    );
+    assert!(key.is_ascii());
+    assert!(!key.contains('\\'));
+}
+
+const VALID_S3: [(&str, &str); 5] = [
+    ("S3_BUCKET", "rf-raw"),
+    ("S3_REGION", "us-east-1"),
+    ("S3_ACCESS_KEY", "key"),
+    ("S3_SECRET_KEY", "secret"),
+    ("S3_ENDPOINT", "http://localhost:9000"),
+];
+
+fn s3_config(field: Option<&str>, value: Option<&str>) -> Config {
+    Config::from_lookup(|key| {
+        if Some(key) == field {
+            return value.map(ToOwned::to_owned);
+        }
+        VALID_S3
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| (*value).to_string())
+    })
+    .expect("test configuration")
+}
+
+#[test]
+fn missing_or_blank_s3_fields_name_the_missing_key() {
+    for field in [
+        "S3_BUCKET",
+        "S3_REGION",
+        "S3_ACCESS_KEY",
+        "S3_SECRET_KEY",
+        "S3_ENDPOINT",
+    ] {
+        for value in [None, Some("   ")] {
+            let config = s3_config(Some(field), value);
+            let error = RawStore::from_config(&config)
+                .expect_err("missing S3 setting should not build a store");
+
+            assert!(
+                matches!(error, IngestError::Config(ref message) if message.contains(field)),
+                "{field}={value:?} produced {error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_endpoint_is_rejected_without_panicking() {
+    for endpoint in ["not a url", "ftp://example.com"] {
+        let config = s3_config(Some("S3_ENDPOINT"), Some(endpoint));
+        let error =
+            RawStore::from_config(&config).expect_err("invalid endpoint should not build a store");
+
+        assert!(
+            matches!(error, IngestError::Config(ref message) if message.contains("S3_ENDPOINT")),
+            "endpoint {endpoint:?} produced {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn get_raw_reports_missing_keys() {
     let store = RawStore::new(Arc::new(InMemory::new()));
     let error = store
@@ -110,5 +232,5 @@ async fn get_raw_reports_missing_keys() {
         .await
         .expect_err("missing object");
 
-    assert!(matches!(error, uke_ingestor::IngestError::Storage(_)));
+    assert!(matches!(error, IngestError::Storage(_)));
 }

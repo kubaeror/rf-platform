@@ -36,6 +36,7 @@ impl RawStore {
         let access_key = required(config.s3_access_key.as_deref(), "S3_ACCESS_KEY")?;
         let secret_key = required(config.s3_secret_key.as_deref(), "S3_SECRET_KEY")?;
         let endpoint = required(config.s3_endpoint.as_deref(), "S3_ENDPOINT")?;
+        validate_endpoint(endpoint)?;
 
         let store = AmazonS3Builder::new()
             .with_bucket_name(bucket)
@@ -142,4 +143,21 @@ fn sanitize_filename(filename: &str) -> String {
 
 fn required<'a>(value: Option<&'a str>, key: &str) -> Result<&'a str> {
     value.ok_or_else(|| IngestError::Config(format!("{key} must be set to use the raw archive")))
+}
+
+/// Reject endpoints that `object_store` would defer to the first request.
+///
+/// Without this check a malformed endpoint such as `not a url` reaches
+/// `object_store`'s SigV4 signer, which panics instead of returning an error.
+fn validate_endpoint(endpoint: &str) -> Result<()> {
+    let url = reqwest::Url::parse(endpoint).map_err(|error| {
+        IngestError::Config(format!("S3_ENDPOINT must be a valid URL: {error}"))
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(IngestError::Config(format!(
+            "S3_ENDPOINT must use http or https, got {:?}",
+            url.scheme()
+        )));
+    }
+    Ok(())
 }
