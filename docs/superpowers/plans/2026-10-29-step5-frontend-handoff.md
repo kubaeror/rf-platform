@@ -134,8 +134,9 @@ Full per-task list is in the archived ledger; every item now has one status in
   (Task 2.2); wrong-current-password 401 UX (Task 1.3); `?panel`/map-view URL
   state (Task 2.9).
 - **Accepted risk:** historical source provenance is current-only; brotli
-  accepted risk (Task 2.5) — gzip-only; city-level geocoding decision is
-  tracked by Task 4.6, while implementation remains accepted risk.
+  accepted risk (Task 2.5) — gzip-only; city-level geocoding was decided
+  against by Task 4.6, so city-only records stay `location NULL`/`UNKNOWN`
+  (`docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`).
 - **Out of scope:** `network_sites` keeps its popover only; network-site detail
   endpoints are an explicit product exclusion.
 

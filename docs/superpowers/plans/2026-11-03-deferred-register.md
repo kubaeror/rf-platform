@@ -82,7 +82,7 @@ final phase.
 | S3/config edge cases | planned | Task 4.3 | Cover filename sanitization, empty env values, URL-resolver failures, and the invalid-`RUST_LOG` fallback. |
 | Network-site provenance and `ReferenceChannelRow.geometry` | planned | Task 4.4 | Fix provenance refresh/counts and reference-channel geometry handling. |
 | `run_snapshots` semantics | planned | Task 4.5 | Respect `snapshot`/cutoff, report partial counts on error, and fix the `rows_read` maximum. |
-| City-level geocoding decision | planned | Task 4.6 | Decision tracked by Task 4.6; implementation remains accepted risk below. The spike approves or rejects geocoding city-only amateur records before any implementation. |
+| City-level geocoding decision | accepted risk | n/a | Task 4.6 decided not to geocode city-only amateur records; see `docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`. Residual: records stay `location NULL`/`UNKNOWN`, and implementation is not planned. |
 | `pdftotext` local skip and RRL one-time note | planned | Task 4.7 | Verify CI installs poppler; document the local skip and the one-time RRL `station_sources` re-insert after the hash change. |
 
 ## Accepted risks
@@ -93,7 +93,7 @@ final phase.
 | Historical source provenance is current-only | accepted risk | n/a | Station/channel state is historical, but `station_sources` metadata is returned current-only. Residual: an old snapshot cannot show the provenance exactly as it stood then. |
 | Historical LOS requires a live channel row | accepted risk | n/a | LOS resolves `channel_key` against live rows even with `as_of`. Residual: a channel that exists only in state history cannot be used for historical LOS. |
 | WebPush delivery is deferred | accepted risk | n/a | Deferred feature, not planned in this remediation. The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
-| City-level geocoding implementation | accepted risk | n/a | Decision tracked by Task 4.6; implementation remains accepted risk. Changing city-only records to coordinates needs a geocoder and data-license decision. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`. |
+| City-level geocoding implementation | accepted risk | n/a | Task 4.6 decided against it (`docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`): a city centroid is not a station location, and the license/maintenance cost is not justified. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`; any future `CITY`-precision feature needs a versioned dataset, attribution, and a separate migration/backfill task. |
 | Historical scans/tiles anchor on live station rows | accepted risk | n/a | Documented in `backend/crates/api-server/src/db/scan.rs` and `db/tiles.rs`. Residual: a station deleted from live disappears from historical scans/tiles while list/detail can still time-travel it; revisit with a deletion policy. |
 
 ## Out of scope
