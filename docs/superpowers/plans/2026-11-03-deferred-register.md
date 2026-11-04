@@ -95,6 +95,7 @@ final phase.
 | WebPush delivery is deferred | accepted risk | n/a | Deferred feature, not planned in this remediation. The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
 | City-level geocoding implementation | accepted risk | n/a | Task 4.6 decided against it (`docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`): a city centroid is not a station location, and the license/maintenance cost is not justified. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`; any future `CITY`-precision feature needs a versioned dataset, attribution, and a separate migration/backfill task. |
 | Historical scans/tiles anchor on live station rows | accepted risk | n/a | Documented in `backend/crates/api-server/src/db/scan.rs` and `db/tiles.rs`. Residual: a station deleted from live disappears from historical scans/tiles while list/detail can still time-travel it; revisit with a deletion policy. |
+| Real 28-column Radiolink fixture | accepted risk | n/a | No sanitized real 28-column Radiolink workbook is available. The parser is covered by the 18-column fixture that uses the real Radiolink headers (`backend/crates/uke-ingestor/tests/radiolink.rs`) plus the RRL extra-column forward-compatibility test (`backend/crates/uke-ingestor/tests/rrl.rs`). Residual: future Radiolink schema drift is not covered. Revisit when a sanitized real workbook is available. |
 
 ## Final review follow-ups
 
