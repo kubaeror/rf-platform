@@ -541,6 +541,18 @@ fn historical_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
     builder
 }
 
+/// Pushes the filters shared by the current and historical station queries.
+///
+/// Bounding boxes whose span is under 180 degrees use
+/// `ST_MakeEnvelope(...)::geography`, so the envelope edges are geodesics
+/// (great-circle arcs) rather than planar parallels and meridians. A
+/// medium-span box at high latitude can therefore include points outside the
+/// planar interpretation of the same corner coordinates.
+///
+/// Spans of 180 degrees or more keep the planar `geometry` predicate. A
+/// geography envelope of that width either wraps the short way or raises an
+/// antipodal error, and the planar path preserves the old complement/antipodal
+/// behavior.
 fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationFilters) {
     if let Some(query) = filters.q.as_deref() {
         let pattern = like_pattern(query);
@@ -569,9 +581,8 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
     }
 
     if let Some(bbox) = filters.bbox {
-        // Geography envelope edges are geodesics, so a span of 180 degrees or
-        // more wraps the short way or raises an antipodal error. Those wide
-        // boxes keep the old planar predicate to preserve prior semantics.
+        // Wide boxes keep the planar predicate; see the function docs for the
+        // geodesic envelope and antipodal caveats.
         let wide = bbox.max_lon - bbox.min_lon >= 180.0 || bbox.max_lat - bbox.min_lat >= 180.0;
         builder.push(if wide {
             " AND s.location IS NOT NULL AND ST_Intersects(s.location::geometry, \
@@ -683,6 +694,36 @@ mod tests {
         );
         assert_geography_bbox(
             "historical count",
+            historical_count_query(&filters).sql().as_str(),
+        );
+    }
+
+    #[test]
+    fn station_medium_span_high_latitude_bbox_stays_geodesic() {
+        // lat 60-75, lon span 30: below the 180-degree fallback, but high
+        // enough that geodesic envelope edges visibly bow away from the planar
+        // box. Pin the geography predicate so the bulge stays intentional.
+        let filters = bbox_filters_with(Bbox {
+            min_lon: 10.0,
+            min_lat: 60.0,
+            max_lon: 40.0,
+            max_lat: 75.0,
+        });
+
+        assert_geography_bbox(
+            "medium-span high-latitude current summary",
+            current_summary_query(&filters).sql().as_str(),
+        );
+        assert_geography_bbox(
+            "medium-span high-latitude current count",
+            current_count_query(&filters).sql().as_str(),
+        );
+        assert_geography_bbox(
+            "medium-span high-latitude historical summary",
+            historical_summary_query(&filters).sql().as_str(),
+        );
+        assert_geography_bbox(
+            "medium-span high-latitude historical count",
             historical_count_query(&filters).sql().as_str(),
         );
     }
