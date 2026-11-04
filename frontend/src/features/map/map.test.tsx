@@ -3,10 +3,11 @@ import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import type { MapFilters } from '@/stores/ui'
+import { useUiStore, type MapFilters } from '@/stores/ui'
 import type { SondePosition, StationDetail } from '@/types/api'
 
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
+import { POLAND_BOUNDS } from './mapConfig'
 import {
   applyVisibility,
   LAYER_IDS,
@@ -69,6 +70,7 @@ const mocks = vi.hoisted(() => {
       ],
     })),
     flyTo: vi.fn(),
+    jumpTo: vi.fn(),
     project: vi.fn(() => ({ x: 0, y: 0 })),
   }
 
@@ -180,6 +182,17 @@ function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
   }
 }
 
+function requestView(view: { lat: number; lon: number; zoom: number }) {
+  useUiStore.getState().requestMapView(view)
+  const request = useUiStore.getState().mapViewRequest
+
+  if (!request) {
+    throw new Error('expected a map view request')
+  }
+
+  return request
+}
+
 async function waitForMap() {
   await waitFor(() => {
     expect(mocks.onceHandlers['style.load']).toBeTypeOf('function')
@@ -195,6 +208,7 @@ async function waitForMap() {
 }
 
 beforeEach(() => {
+  useUiStore.setState(useUiStore.getInitialState(), true)
   vi.clearAllMocks()
   mocks.resetLoadGate()
   for (const key of Object.keys(mocks.handlers)) {
@@ -214,6 +228,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -268,6 +283,104 @@ describe('stationFilterExpression', () => {
 })
 
 describe('MapView', () => {
+  it('constructs the map at the initial view without Poland bounds', async () => {
+    render(
+      <MapView
+        {...makeProps({ initialView: { lat: 50.1, lon: 19.9, zoom: 9 } })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.mapOptions).toHaveLength(1)
+    })
+
+    const options = mocks.mapOptions[0] as Record<string, unknown>
+    expect(options.center).toEqual([19.9, 50.1])
+    expect(options.zoom).toBe(9)
+    expect(options.bounds).toBeUndefined()
+    expect(options.fitBoundsOptions).toBeUndefined()
+    expect(options.maxZoom).toBe(18)
+  })
+
+  it('applies and consumes a view request', async () => {
+    const viewRequest = requestView({ lat: 50.1, lon: 19.9, zoom: 9 })
+    const { unmount } = render(
+      <MapView {...makeProps({ viewRequest })} />,
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(mocks.map.jumpTo).toHaveBeenCalledWith({
+        center: [19.9, 50.1],
+        zoom: 9,
+      })
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+    expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
+
+    unmount()
+    mocks.map.jumpTo.mockClear()
+    mocks.map.addSource.mockClear()
+    mocks.map.addLayer.mockClear()
+    mocks.resetLoadGate()
+
+    // A fresh map with no request must not replay the consumed view.
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+    expect(mocks.map.jumpTo).not.toHaveBeenCalled()
+  })
+
+  it('applies a new view request once and ignores a repeated seq', async () => {
+    const first = requestView({ lat: 50.1, lon: 19.9, zoom: 9 })
+    const { rerender } = render(
+      <MapView {...makeProps({ viewRequest: first })} />,
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+    expect(mocks.map.jumpTo).toHaveBeenLastCalledWith({
+      center: [19.9, 50.1],
+      zoom: 9,
+    })
+
+    mocks.map.jumpTo.mockClear()
+    const second = requestView({ lat: 51.4, lon: 20.7, zoom: 7 })
+    expect(second.seq).toBeGreaterThan(first.seq)
+
+    rerender(<MapView {...makeProps({ viewRequest: second })} />)
+
+    await waitFor(() => {
+      expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+    expect(mocks.map.jumpTo).toHaveBeenLastCalledWith({
+      center: [20.7, 51.4],
+      zoom: 7,
+    })
+
+    mocks.map.jumpTo.mockClear()
+    rerender(<MapView {...makeProps({ viewRequest: { ...second } })} />)
+
+    expect(mocks.map.jumpTo).not.toHaveBeenCalled()
+  })
+
+  it('constructs the map with Poland bounds by default', async () => {
+    render(<MapView {...makeProps()} />)
+
+    await waitFor(() => {
+      expect(mocks.mapOptions).toHaveLength(1)
+    })
+
+    const options = mocks.mapOptions[0] as Record<string, unknown>
+    expect(options.bounds).toEqual(POLAND_BOUNDS)
+    expect(options.fitBoundsOptions).toEqual({ padding: 24 })
+    expect(options.center).toBeUndefined()
+    expect(options.zoom).toBeUndefined()
+  })
+
   it('waits for style.load before adding sources, layers, and handlers', async () => {
     render(<MapView {...makeProps()} />)
 
@@ -934,14 +1047,65 @@ describe('MapView', () => {
     render(<MapView {...makeProps({ onViewChange })} />)
     await waitForMap()
 
-    mocks.handlers.moveend({})
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      await vi.advanceTimersByTimeAsync(300)
 
-    expect(onViewChange).toHaveBeenCalledWith({
-      lat: 52.2,
-      lon: 21.0,
-      zoom: 7,
-      bbox: '14,49,24.2,54.9',
-    })
+      expect(onViewChange).toHaveBeenCalledWith({
+        lat: 52.2,
+        lon: 21.0,
+        zoom: 7,
+        bbox: '14,49,24.2,54.9',
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('moveend_updates_are_debounced', async () => {
+    const onViewChange = vi.fn()
+
+    render(<MapView {...makeProps({ onViewChange })} />)
+    await waitForMap()
+
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      mocks.handlers.moveend({})
+
+      await vi.advanceTimersByTimeAsync(299)
+      expect(onViewChange).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onViewChange).toHaveBeenCalledTimes(1)
+      expect(onViewChange).toHaveBeenCalledWith({
+        lat: 52.2,
+        lon: 21.0,
+        zoom: 7,
+        bbox: '14,49,24.2,54.9',
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the pending moveend update on unmount', async () => {
+    const onViewChange = vi.fn()
+
+    const { unmount } = render(<MapView {...makeProps({ onViewChange })} />)
+    await waitForMap()
+
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      unmount()
+
+      await vi.advanceTimersByTimeAsync(300)
+      expect(onViewChange).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('updates the selection, scan and LOS overlay sources', async () => {

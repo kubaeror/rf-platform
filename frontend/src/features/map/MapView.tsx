@@ -10,6 +10,7 @@ import type {
   Map as MapLibreMap,
   MapGeoJSONFeature,
   MapMouseEvent,
+  MapOptions,
   Popup,
 } from 'maplibre-gl'
 
@@ -21,6 +22,7 @@ import {
   useUiStore,
   type LiveSelection,
   type MapFilters,
+  type MapViewRequest,
 } from '@/stores/ui'
 import type { GeoPoint, StationDetail } from '@/types/api'
 
@@ -57,6 +59,10 @@ export interface MapViewState {
 
 export interface MapViewProps {
   asOf: string | null
+  /** A map view restored from the URL; only used for the initial camera. */
+  initialView?: { lat: number; lon: number; zoom: number }
+  /** An explicit camera move, e.g. from a URL popstate. */
+  viewRequest?: MapViewRequest | null
   filters: MapFilters
   liveTileVersion: number
   liveSelection: LiveSelection | null
@@ -112,6 +118,7 @@ const LIVE_WEBSDR_LAYERS = new Set<string>([
 ])
 
 const HOVER_THROTTLE_MS = 50
+const MOVEEND_DEBOUNCE_MS = 300
 
 function reportMapFailure(message: string, error: unknown): void {
   if (import.meta.env.DEV && import.meta.env.MODE !== 'test') {
@@ -202,6 +209,8 @@ function liveSelectionFromFeature(
 export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   {
     asOf,
+    initialView,
+    viewRequest,
     filters,
     liveTileVersion,
     liveSelection,
@@ -226,7 +235,24 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const appliedLiveTileVersionRef = useRef<number | null>(null)
   // A deep link can request a fly-to before MapLibre finishes loading.
   const pendingFlyRef = useRef<{ point: GeoPoint; zoom?: number } | null>(null)
+  // The URL view is only a starting camera: keep the first value it had and
+  // never follow later store updates, which the map itself produces.
+  const initialViewRef = useRef(initialView)
+  const initialViewAppliedRef = useRef(initialView !== undefined)
+  // Only URL-driven requests move an existing map; ordinary `mapView` updates
+  // come from the map itself and must never be echoed back as camera moves.
+  const appliedViewRequestSeqRef = useRef<number | null>(null)
+
+  if (initialView !== undefined && initialViewRef.current === undefined) {
+    initialViewRef.current = initialView
+  }
+  // MapLibre fires `moveend` for every drag/zoom step; collapse them into one
+  // view update so the station-list query does not refetch on every step.
+  const moveEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const layersOpen = useUiStore((state) => state.layersOpen)
+  const clearMapViewRequest = useUiStore(
+    (state) => state.clearMapViewRequest,
+  )
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
 
@@ -281,14 +307,29 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         // would 404. Point MapLibre at the worker asset Vite actually emits.
         maplibregl.setWorkerUrl(maplibreWorkerUrl)
 
-        const instance = new maplibregl.Map({
-          container,
-          style: MAP_STYLE_URL,
-          bounds: POLAND_BOUNDS,
-          fitBoundsOptions: { padding: 24 },
-          maxZoom: MAP_MAX_ZOOM,
-          attributionControl: false,
-        })
+        const initial = initialViewRef.current
+        const options: MapOptions = initial
+          ? {
+              container,
+              style: MAP_STYLE_URL,
+              center: [initial.lon, initial.lat],
+              zoom: initial.zoom,
+              maxZoom: MAP_MAX_ZOOM,
+              attributionControl: false,
+            }
+          : {
+              container,
+              style: MAP_STYLE_URL,
+              bounds: POLAND_BOUNDS,
+              fitBoundsOptions: { padding: 24 },
+              maxZoom: MAP_MAX_ZOOM,
+              attributionControl: false,
+            }
+
+        const instance = new maplibregl.Map(options)
+        if (initial) {
+          initialViewAppliedRef.current = true
+        }
         map = instance
         mapRef.current = instance
 
@@ -436,17 +477,24 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             }
 
             const handleMoveEnd = () => {
-              const center = instance.getCenter()
-              const [[west, south], [east, north]] = instance
-                .getBounds()
-                .toArray()
+              if (moveEndTimerRef.current !== null) {
+                clearTimeout(moveEndTimerRef.current)
+              }
 
-              callbacksRef.current.onViewChange({
-                lat: center.lat,
-                lon: center.lng,
-                zoom: instance.getZoom(),
-                bbox: `${west},${south},${east},${north}`,
-              })
+              moveEndTimerRef.current = setTimeout(() => {
+                moveEndTimerRef.current = null
+                const center = instance.getCenter()
+                const [[west, south], [east, north]] = instance
+                  .getBounds()
+                  .toArray()
+
+                callbacksRef.current.onViewChange({
+                  lat: center.lat,
+                  lon: center.lng,
+                  zoom: instance.getZoom(),
+                  bbox: `${west},${south},${east},${north}`,
+                })
+              }, MOVEEND_DEBOUNCE_MS)
             }
 
             instance.on('click', handleClick)
@@ -473,12 +521,52 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
     return () => {
       cancelled = true
+      if (moveEndTimerRef.current !== null) {
+        clearTimeout(moveEndTimerRef.current)
+        moveEndTimerRef.current = null
+      }
       popupRef.current?.remove()
       popupRef.current = null
       mapRef.current = null
       map?.remove()
     }
   }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || initialView === undefined || initialViewAppliedRef.current) {
+      return
+    }
+
+    // A URL view can land a render after the map was constructed (the URL is
+    // read in an effect). Apply it once and let later store updates be ignored.
+    initialViewAppliedRef.current = true
+    map.jumpTo({
+      center: [initialView.lon, initialView.lat],
+      zoom: initialView.zoom,
+    })
+  }, [initialView])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || !viewRequest) {
+      return
+    }
+
+    if (appliedViewRequestSeqRef.current === viewRequest.seq) {
+      return
+    }
+
+    appliedViewRequestSeqRef.current = viewRequest.seq
+    map.jumpTo({
+      center: [viewRequest.lon, viewRequest.lat],
+      zoom: viewRequest.zoom,
+    })
+
+    // Consume the request so a fresh map instance cannot replay a stale URL
+    // camera. The seq check keeps an older instance from clearing a newer one.
+    clearMapViewRequest(viewRequest.seq)
+  }, [clearMapViewRequest, ready, viewRequest])
 
   useEffect(() => {
     const map = mapRef.current

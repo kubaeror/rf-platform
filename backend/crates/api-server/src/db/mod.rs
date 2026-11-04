@@ -6,3 +6,57 @@ pub mod scan;
 pub mod stations;
 pub mod tiles;
 pub mod watchdogs;
+
+use crate::error::ApiError;
+
+/// Escape a user query for a `LIKE`/`ILIKE` pattern.
+pub(crate) fn like_pattern(query: &str) -> String {
+    let mut pattern = String::with_capacity(query.len() + 2);
+    pattern.push('%');
+
+    for character in query.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+
+    pattern.push('%');
+    pattern
+}
+
+/// Log a database failure and map it to the module's public error.
+pub(crate) fn query_error(
+    context: &'static str,
+    log_message: &'static str,
+    public_message: &'static str,
+    error: sqlx::Error,
+) -> ApiError {
+    tracing::error!(%error, context = context, "{log_message}");
+    ApiError::internal(public_message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::like_pattern;
+
+    #[test]
+    fn like_pattern_wraps_query_in_wildcards() {
+        assert_eq!(like_pattern("radio"), "%radio%");
+    }
+
+    #[test]
+    fn like_pattern_escapes_wildcards_and_backslashes() {
+        assert_eq!(like_pattern("100%_\\"), "%100\\%\\_\\\\%");
+    }
+
+    #[test]
+    fn like_pattern_leaves_ordinary_text_unchanged() {
+        assert_eq!(like_pattern("Radio Kraków 101,5"), "%Radio Kraków 101,5%");
+    }
+
+    #[test]
+    fn like_pattern_empty_query_is_only_wildcards() {
+        assert_eq!(like_pattern(""), "%%");
+    }
+}

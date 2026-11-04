@@ -30,6 +30,14 @@ function statusVariant(status: string) {
   return status === 'OK' ? ('success' as const) : ('outline' as const)
 }
 
+function healthVariant(healthy: boolean | null) {
+  if (healthy === null) {
+    return 'outline' as const
+  }
+
+  return healthy ? ('success' as const) : ('destructive' as const)
+}
+
 function WorkerTable({ workers }: { workers: WorkerStatus[] }) {
   return (
     <Table data-testid="workers-table">
@@ -55,7 +63,7 @@ function WorkerTable({ workers }: { workers: WorkerStatus[] }) {
               </Badge>
             </TableCell>
             <TableCell>
-              <Badge variant={worker.healthy ? 'success' : 'destructive'}>
+              <Badge variant={healthVariant(worker.healthy)}>
                 {workerHealthLabel(worker.healthy)}
               </Badge>
             </TableCell>

@@ -8,7 +8,8 @@ use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
-use crate::db::stations::{Bbox, Pagination, like_pattern};
+use super::like_pattern;
+use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
     AdminWebSdrSummary, GeoPoint, LiveRepeaterDetail, LiveRepeaterSummary, LiveSondeDetail,
@@ -98,10 +99,13 @@ const SONDE_POSITIONS_SQL: &str = "\
 /// Worker heartbeats with the same freshness rule as the 6b health loop.
 ///
 /// `age_seconds` and `healthy` are derived by the database so every reader sees
-/// the same clock. A worker without a successful run yet is never healthy.
-/// `expected_interval_secs` is coalesced to zero in both the projection and the
-/// freshness predicate: a heartbeat without a declared cadence has no interval,
-/// which is exactly what a zero value means to the UI.
+/// the same clock. A worker without a successful run is unknown, except when its
+/// first run already ended `FAILED` or `DEGRADED`, which is unhealthy and must
+/// alert. A recent success is fresh regardless of the row's status, matching the
+/// 6b health loop, so a `DEGRADED` worker that just succeeded stays healthy.
+/// A NULL or non-positive `expected_interval_secs` otherwise means unknown
+/// health. `expected_interval_secs` is
+/// still coalesced to zero for display so the UI can render a missing cadence.
 const WORKER_HEARTBEATS_SQL: &str = "\
     SELECT worker, status, \
            COALESCE(expected_interval_secs, 0) AS expected_interval_secs, \
@@ -110,9 +114,16 @@ const WORKER_HEARTBEATS_SQL: &str = "\
            CASE WHEN last_success_at IS NULL THEN NULL \
                 ELSE floor(extract(epoch FROM now() - last_success_at))::bigint \
            END AS age_seconds, \
-           (status IN ('OK', 'RUNNING') AND last_success_at IS NOT NULL \
-            AND floor(extract(epoch FROM now() - last_success_at)) \
-                <= COALESCE(expected_interval_secs, 0) * 2 + 60) AS healthy \
+           CASE \
+               WHEN last_success_at IS NULL \
+                    AND status IN ('FAILED', 'DEGRADED') THEN FALSE \
+               WHEN last_success_at IS NULL THEN NULL \
+               WHEN expected_interval_secs IS NULL OR expected_interval_secs <= 0 \
+                   THEN NULL \
+               WHEN floor(extract(epoch FROM now() - last_success_at)) \
+                    <= expected_interval_secs * 2 + 60 THEN TRUE \
+               ELSE FALSE \
+           END AS healthy \
     FROM worker_heartbeats \
     ORDER BY worker ASC";
 
@@ -423,7 +434,7 @@ struct WorkerHeartbeatRow {
     items_seen: i64,
     items_changed: i64,
     age_seconds: Option<i64>,
-    healthy: bool,
+    healthy: Option<bool>,
 }
 
 impl From<WorkerHeartbeatRow> for WorkerStatus {
@@ -946,8 +957,7 @@ fn geo_point(lat: Option<f64>, lon: Option<f64>) -> Option<GeoPoint> {
 }
 
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
-    tracing::error!(%error, context = context, "live query failed");
-    ApiError::internal("live data unavailable")
+    super::query_error(context, "live query failed", "live data unavailable", error)
 }
 
 fn web_sdr_write_error(context: &'static str, error: sqlx::Error) -> ApiError {

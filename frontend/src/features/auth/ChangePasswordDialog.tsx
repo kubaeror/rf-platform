@@ -28,7 +28,10 @@ function errorMessage(error: unknown): string {
     if (error.status === 401) {
       return 'Obecne hasło jest nieprawidłowe'
     }
-    if (error.status === 400 || error.status === 422) {
+    if (error.status === 422) {
+      return 'Obecne hasło jest nieprawidłowe'
+    }
+    if (error.status === 400) {
       return 'Nowe hasło nie spełnia wymagań'
     }
   }

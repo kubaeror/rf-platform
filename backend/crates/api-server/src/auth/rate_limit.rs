@@ -50,42 +50,63 @@ pub fn client_ip(headers: &HeaderMap, connect_info: Option<&ConnectInfo<SocketAd
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// Count a login attempt and reject it when the window is exhausted.
+/// Maximum login attempts per source IP, independent of the username.
 ///
-/// `INCR` runs before password verification, so the sixth attempt after five
-/// failures is rejected even when it carries the correct password. A
-/// successful login calls [`clear_login_attempts`].
+/// Argon2 verification is deliberately expensive, so a client that rotates
+/// random usernames must still hit a hard cap shared by all of them. Thirty
+/// attempts leaves room for a shared NAT while bounding the work an attacker
+/// can trigger from one address.
+pub const LOGIN_IP_MAX_ATTEMPTS: u32 = 30;
+
+/// Count a login attempt and reject it when either window is exhausted.
+///
+/// `INCR` runs before password verification, so the next attempt after the
+/// limit is rejected even when it carries the correct password. The per-IP
+/// counter is checked alongside the username+IP counter so random usernames
+/// cannot bypass the cap. A successful login calls [`clear_login_attempts`].
 pub async fn check_login_attempt(
     state: &AppState,
     username: &str,
     ip: &str,
 ) -> Result<(), ApiError> {
+    let login_key = login_key(username, ip);
+    check_counter(
+        state,
+        &login_key,
+        i64::from(state.config.login_max_attempts),
+    )
+    .await?;
+
+    let ip_key = login_ip_key(ip);
+    check_counter(state, &ip_key, i64::from(LOGIN_IP_MAX_ATTEMPTS)).await
+}
+
+async fn check_counter(state: &AppState, key: &str, max: i64) -> Result<(), ApiError> {
     let mut connection = state.redis.get().await.map_err(rate_limiter_unavailable)?;
 
-    let key = login_key(username, ip);
     let count: i64 = deadpool_redis::redis::cmd("INCR")
-        .arg(&key)
+        .arg(key)
         .query_async(&mut connection)
         .await
         .map_err(rate_limiter_unavailable)?;
 
     if count == 1 {
         deadpool_redis::redis::cmd("EXPIRE")
-            .arg(&key)
+            .arg(key)
             .arg(state.config.login_window_secs)
             .query_async::<i64>(&mut connection)
             .await
             .map_err(rate_limiter_unavailable)?;
     }
 
-    if count > i64::from(state.config.login_max_attempts) {
+    if count > max {
         return Err(ApiError::too_many_requests("too many login attempts"));
     }
 
     Ok(())
 }
 
-/// Reset the failure counter after a successful login.
+/// Reset both login counters after a successful login.
 pub async fn clear_login_attempts(
     state: &AppState,
     username: &str,
@@ -95,6 +116,7 @@ pub async fn clear_login_attempts(
 
     deadpool_redis::redis::cmd("DEL")
         .arg(login_key(username, ip))
+        .arg(login_ip_key(ip))
         .query_async::<i64>(&mut connection)
         .await
         .map_err(rate_limiter_unavailable)?;
@@ -109,6 +131,10 @@ fn rate_limiter_unavailable(error: impl std::fmt::Display) -> ApiError {
 
 fn login_key(username: &str, ip: &str) -> String {
     format!("login:{username}:{ip}")
+}
+
+fn login_ip_key(ip: &str) -> String {
+    format!("login-ip:{ip}")
 }
 
 #[cfg(test)]

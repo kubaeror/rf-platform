@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
+import { useUiStore } from '@/stores/ui'
 import type { AuthUser, LoginResponse, MeResponse } from '@/types/api'
 
 export const ME_QUERY_KEY = ['me'] as const
@@ -29,7 +30,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * Drop every cached payload from the previous session while keeping the
    * `me` query itself so the auth state can settle to "logged out" without a
    * refetch. Without this, a new login could briefly paint the old user's
-   * stations, scans, or admin rows.
+   * stations, scans, or admin rows. The client-only UI state is reset too, so
+   * the next session starts from the default date, panel, selection, overlays,
+   * filters, map view, and tool state instead of the previous user's.
    */
   const resetSessionCache = useCallback(() => {
     void queryClient.cancelQueries()
@@ -37,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
     })
     queryClient.setQueryData(ME_QUERY_KEY, null)
+    useUiStore.getState().resetUiState()
   }, [queryClient])
 
   useEffect(() => {

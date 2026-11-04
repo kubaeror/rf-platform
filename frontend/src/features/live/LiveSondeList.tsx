@@ -74,13 +74,12 @@ export function LiveSondeList() {
     isPlaceholderData,
     refetch,
   } = useLiveSondes(params)
-  const { items, total } = useLivePagedList(
+  const { items, total, hasMore } = useLivePagedList(
     data,
     isPlaceholderData,
     filterKey,
     (sonde) => sonde.serial,
   )
-  const hasMore = items.length < total
 
   function selectSonde(sonde: LiveSondeSummary) {
     setPanelOpen(false)

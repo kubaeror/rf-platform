@@ -17,6 +17,8 @@ export function MapPage() {
   const asOf = useUiStore((state) => state.asOf)
   const filters = useUiStore((state) => state.filters)
   const mapTool = useUiStore((state) => state.mapTool)
+  const mapViewFromUrl = useUiStore((state) => state.mapViewFromUrl)
+  const mapViewRequest = useUiStore((state) => state.mapViewRequest)
   const scanPoint = useUiStore((state) => state.scanPoint)
   const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
   const losLine = useUiStore((state) => state.losLine)
@@ -36,6 +38,17 @@ export function MapPage() {
   const setMapTool = useUiStore((state) => state.setMapTool)
 
   const mapRef = useRef<MapHandle>(null)
+  // Capture the URL camera once. Subscribing to `mapView` would re-render the
+  // page on every pan just to hand MapView a value it only reads at mount.
+  const initialView = useMemo(() => {
+    if (!mapViewFromUrl) {
+      return undefined
+    }
+
+    const { lat, lon, zoom } = useUiStore.getState().mapView
+
+    return { lat, lon, zoom }
+  }, [mapViewFromUrl])
   const liveTileVersion = useLiveTileVersion()
   const { data: selectedStation } = useStationDetail(
     selectedStationId,
@@ -167,6 +180,8 @@ export function MapPage() {
       <MapView
         ref={mapRef}
         asOf={asOf}
+        initialView={initialView}
+        viewRequest={mapViewRequest}
         filters={filters}
         liveTileVersion={liveTileVersion}
         liveSelection={liveSelection}

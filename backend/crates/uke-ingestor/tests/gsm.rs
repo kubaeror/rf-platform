@@ -395,6 +395,76 @@ fn limit_counts_rows_across_files() {
 }
 
 #[test]
+fn limit_zero_reads_nothing() {
+    let bytes = zip_bytes(&[
+        ("5G700.xlsx", &build_workbook(&HEADERS, &[orange_row()])),
+        ("GSM-R.xlsx", &build_workbook(&HEADERS, &[pkp_row()])),
+    ]);
+    let mut ctx = context();
+    ctx.limit = Some(0);
+
+    let result = parse_archive(bytes, &ctx).expect("parse with zero limit");
+
+    assert_eq!(result.rows_read, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    assert!(sites(&result).is_empty());
+}
+
+#[test]
+fn blank_coordinates_are_non_fatal_issues() {
+    let mut row = orange_row();
+    row.lon = "";
+
+    let result = parse_archive(workbook_archive("5G700.xlsx", &[row]), &context())
+        .expect("blank coordinates are non-fatal");
+
+    assert_eq!(result.rows_read, 1);
+    assert!(sites(&result).is_empty());
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].file, "5G700.xlsx");
+    assert_eq!(result.issues[0].row, 1);
+    assert!(
+        result.issues[0].message.contains("missing coordinates"),
+        "unexpected issue message: {}",
+        result.issues[0].message
+    );
+}
+
+#[test]
+fn blank_optional_fields_are_absent() {
+    let mut row = orange_row();
+    row.valid_from = None;
+    row.valid_to = "";
+    row.operator = "";
+    row.city = "";
+    row.location = "";
+    row.site_ref = "";
+    row.teryt = "";
+
+    let result = parse_archive(workbook_archive("5G700.xlsx", &[row]), &context())
+        .expect("parse blank optional fields");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let site = &sites(&result)[0];
+    assert_eq!(site.operator_name, None);
+    assert_eq!(site.site_ref, None);
+    assert_eq!(site.teryt_code, None);
+    assert_eq!(site.location_name, None);
+    assert_eq!(site.valid_from, None);
+    assert_eq!(site.valid_to, None);
+    assert_eq!(site.status, StationStatus::Active);
+    assert_eq!(site.location, Some(location(ORANGE_LAT, ORANGE_LON)));
+}
+
+#[test]
 fn errors_on_unknown_filename_prefix() {
     let error = parse_archive(
         workbook_archive("UNKNOWN.xlsx", &[orange_row()]),

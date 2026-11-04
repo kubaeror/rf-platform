@@ -466,6 +466,64 @@ describe('useLivePagedList', () => {
       ])
     })
   })
+
+  it('reports no more pages once every offset row has been fetched', async () => {
+    type Row = { id: string }
+    const page = (items: Row[], offset: number) => ({
+      items,
+      total: 4,
+      limit: 2,
+      offset,
+    })
+
+    const { result, rerender } = renderHook(
+      ({ data }: { data: ReturnType<typeof page> }) =>
+        useLivePagedList(data, false, 'live', (row) => row.id),
+      { initialProps: { data: page([{ id: 'a' }, { id: 'b' }], 0) } },
+    )
+
+    expect(result.current.hasMore).toBe(true)
+
+    rerender({ data: page([{ id: 'b' }, { id: 'c' }], 2) })
+
+    await waitFor(() => {
+      expect(result.current.items.map((row) => row.id)).toEqual([
+        'a',
+        'b',
+        'c',
+      ])
+    })
+    // The raw accumulated count reached the total even though dedupe kept
+    // fewer unique rows, so another offset page cannot exist.
+    expect(result.current.hasMore).toBe(false)
+  })
+
+  it('reports another page while the raw accumulated count is below total', async () => {
+    type Row = { id: string }
+    const page = (items: Row[], offset: number) => ({
+      items,
+      total: 5,
+      limit: 2,
+      offset,
+    })
+
+    const { result, rerender } = renderHook(
+      ({ data }: { data: ReturnType<typeof page> }) =>
+        useLivePagedList(data, false, 'live', (row) => row.id),
+      { initialProps: { data: page([{ id: 'a' }, { id: 'b' }], 0) } },
+    )
+
+    rerender({ data: page([{ id: 'b' }, { id: 'c' }], 2) })
+
+    await waitFor(() => {
+      expect(result.current.items.map((row) => row.id)).toEqual([
+        'a',
+        'b',
+        'c',
+      ])
+    })
+    expect(result.current.hasMore).toBe(true)
+  })
 })
 
 describe('LiveListStatus', () => {

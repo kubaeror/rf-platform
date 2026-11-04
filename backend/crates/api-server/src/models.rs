@@ -187,7 +187,8 @@ pub struct WorkerStatus {
     pub items_seen: i64,
     pub items_changed: i64,
     pub age_seconds: Option<i64>,
-    pub healthy: bool,
+    /// `None` when the worker has no declared cadence, so health is unknown.
+    pub healthy: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]

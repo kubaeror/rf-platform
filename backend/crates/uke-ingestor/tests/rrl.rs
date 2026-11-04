@@ -379,6 +379,107 @@ fn parses_rrl_zip_with_two_workbooks() {
 }
 
 #[test]
+fn blank_optional_fields_are_absent() {
+    let mut row = ROW_1.to_vec();
+    row[1] = "";
+    row[5] = "";
+    row[6] = "";
+    row[7] = "";
+    row[8] = "";
+    row[9] = "";
+    row[10] = "";
+    row[11] = "";
+    row[12] = "";
+    row[13] = "";
+    row[14] = "";
+    row[15] = "";
+    row[16] = "";
+    row[17] = "";
+    row[18] = "";
+    row[19] = "";
+    row[20] = "";
+    row[21] = "";
+    row[22] = "";
+    row[23] = "";
+    let result =
+        parse_archive(archive_with_row(row), &context()).expect("parse blank optional fields");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(station.station_kind, StationKind::Fb);
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(station.location_name, None);
+    assert_eq!(station.operator_name, None);
+    assert_eq!(station.coverage_radius_km, None);
+    assert_eq!(station.valid_to, None);
+    assert_eq!(station.status, StationStatus::Active);
+    assert!(
+        station.channels.is_empty(),
+        "blank lists must produce no channels"
+    );
+
+    let raw = &stations[0].sources[0].raw;
+    for header in [
+        "ważna do",
+        "dł geo",
+        "szer geo",
+        "r obsł",
+        "erp",
+        "polar",
+        "częstotliwości nadawcze",
+        "częstotliwości odbiorcze",
+        "operator",
+    ] {
+        assert!(
+            raw.get(header).is_none(),
+            "blank {header:?} must be absent from raw JSON"
+        );
+    }
+}
+
+#[test]
+fn missing_station_kind_is_rejected_or_collected() {
+    let mut row = ROW_1.to_vec();
+    row[3] = "";
+    let bytes = archive_with_row(row);
+
+    let error = parse_archive(bytes.clone(), &context()).expect_err("blank kind must fail");
+    let IngestError::Parse(message) = error else {
+        panic!("expected parse error, got {error:?}");
+    };
+    assert!(
+        message.contains("missing rodz stacji"),
+        "message: {message}"
+    );
+
+    let ctx = ParseContext {
+        skip_invalid: true,
+        ..context()
+    };
+    let result = parse_archive(bytes, &ctx).expect("skip invalid row");
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.issues.len(), 1);
+    assert!(
+        result.issues[0].message.contains("missing rodz stacji"),
+        "issue: {:?}",
+        result.issues[0]
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert!(stations.is_empty());
+}
+
+#[test]
 fn rrl_missing_coordinates_are_unknown() {
     let bytes = zip_bytes(&[("rrl-missing.xlsx", &build_xlsx(&HEADERS, &[ROW_3.to_vec()]))]);
     let result = parse_archive(bytes, &context()).expect("parse RRL archive");
@@ -437,6 +538,26 @@ fn limit_stops_after_source_rows() {
 }
 
 #[test]
+fn limit_zero_reads_nothing() {
+    let ctx = ParseContext {
+        limit: Some(0),
+        ..context()
+    };
+    let result = parse_archive(two_workbook_archive(), &ctx).expect("parse zero-limited archive");
+
+    assert_eq!(result.rows_read, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert!(stations.is_empty());
+}
+
+#[test]
 fn skip_invalid_collects_issues() {
     let mut row = ROW_1.to_vec();
     row[3] = "ZZ";
@@ -462,6 +583,45 @@ fn skip_invalid_collects_issues() {
         panic!("expected stations, got {:?}", result.data);
     };
     assert!(stations.is_empty());
+}
+
+#[test]
+fn invalid_date_and_number_are_rejected_or_collected() {
+    for (column, value, needle) in [
+        (1usize, "not-a-date", "invalid date"),
+        (9usize, "not-a-number", "invalid number"),
+    ] {
+        let mut row = ROW_1.to_vec();
+        row[column] = value;
+        let bytes = archive_with_row(row);
+
+        let error =
+            parse_archive(bytes.clone(), &context()).expect_err("invalid value must fail strictly");
+        let IngestError::Parse(message) = error else {
+            panic!("expected parse error, got {error:?}");
+        };
+        assert!(
+            message.contains(needle),
+            "column {column}: unexpected message: {message}"
+        );
+
+        let ctx = ParseContext {
+            skip_invalid: true,
+            ..context()
+        };
+        let result = parse_archive(bytes, &ctx).expect("skip invalid row");
+        assert_eq!(result.rows_read, 1);
+        assert_eq!(result.issues.len(), 1);
+        assert!(
+            result.issues[0].message.contains(needle),
+            "column {column}: issue: {:?}",
+            result.issues[0]
+        );
+        let ParsedData::Stations(stations) = &result.data else {
+            panic!("expected stations, got {:?}", result.data);
+        };
+        assert!(stations.is_empty());
+    }
 }
 
 #[test]
@@ -850,4 +1010,49 @@ fn raw_json_preserves_numeric_and_date_cells() {
     assert_eq!(raw["h terenu"], json!(260.0));
     assert_eq!(raw["ch-ka poz"], json!(1.0));
     assert_eq!(raw["ch-ka pion"], json!(2.0));
+}
+
+#[test]
+fn extra_unknown_columns_are_parsed_and_preserved_in_raw_json() {
+    // A forward-compatible workbook: the real RRL contract is 24 columns, so
+    // four unknown trailing columns make the 28-column shape the deferred
+    // handoff called for.
+    let extras = [
+        "kolumna dodatkowa a",
+        "kolumna dodatkowa b",
+        "kolumna dodatkowa c",
+        "kolumna dodatkowa d",
+    ];
+    let mut headers = HEADERS.to_vec();
+    headers.extend(extras);
+    assert_eq!(headers.len(), 28);
+
+    let mut row = ROW_1.to_vec();
+    row.extend(extras);
+    let bytes = zip_bytes(&[("rrl-extra.xlsx", &build_xlsx(&headers, &[row]))]);
+    let result = parse_archive(bytes, &context()).expect("parse forward-compatible archive");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(station.station_name.as_deref(), Some("Starachowice 1"));
+    assert_eq!(station.station_kind, StationKind::Fb);
+    assert_eq!(station.channels.len(), 2);
+    assert_eq!(station.channels[0].freq_tx_hz, 448_687_500);
+
+    let raw = &stations[0].sources[0].raw;
+    for extra in extras {
+        assert_eq!(
+            raw[extra],
+            json!(extra),
+            "unknown columns stay in the sanitized raw payload"
+        );
+    }
 }

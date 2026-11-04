@@ -2,7 +2,7 @@
 
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -73,7 +73,11 @@ pub async fn get_tile(
     if if_none_match_matches(&headers, &etag) {
         return Ok((
             StatusCode::NOT_MODIFIED,
-            [(ETAG, etag.as_str()), (CACHE_CONTROL, cache_control)],
+            [
+                (ETAG, etag.as_str()),
+                (CACHE_CONTROL, cache_control),
+                (VARY, "Cookie"),
+            ],
         )
             .into_response());
     }
@@ -83,6 +87,7 @@ pub async fn get_tile(
             (CONTENT_TYPE, MVT_CONTENT_TYPE),
             (ETAG, etag.as_str()),
             (CACHE_CONTROL, cache_control),
+            (VARY, "Cookie"),
         ],
         tile,
     )
@@ -90,15 +95,18 @@ pub async fn get_tile(
 }
 
 /// Returns true when an `If-None-Match` header lists the given ETag or `*`.
+///
+/// Weak validators (`W/"..."`) compare equal to the strong validator for the
+/// same representation, so the `W/` prefix is ignored.
 fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     headers
         .get(IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
-            value
-                .split(',')
-                .map(str::trim)
-                .any(|candidate| candidate == etag || candidate == "*")
+            value.split(',').map(str::trim).any(|candidate| {
+                let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
+                candidate == etag || candidate == "*"
+            })
         })
 }
 

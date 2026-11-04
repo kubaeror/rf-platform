@@ -1,5 +1,5 @@
 import { Download, MapPin, Radar } from 'lucide-react'
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
@@ -62,46 +62,65 @@ export function ScannerPanel() {
   const scanLon = scanPoint?.lon
   const mapLat = mapView.lat
   const mapLon = mapView.lon
+  const [previousScanCoords, setPreviousScanCoords] = useState<{
+    lat: number | undefined
+    lon: number | undefined
+  }>({ lat: scanLat, lon: scanLon })
 
-  // Mirror a point picked on the map into the form.
-  useEffect(() => {
-    if (scanLat === undefined || scanLon === undefined) {
-      return
+  // Mirror a point picked on the map into the form. Adjusting during render
+  // avoids a frame where the form still shows the previous point.
+  if (
+    previousScanCoords.lat !== scanLat ||
+    previousScanCoords.lon !== scanLon
+  ) {
+    setPreviousScanCoords({ lat: scanLat, lon: scanLon })
+
+    if (scanLat !== undefined && scanLon !== undefined) {
+      setValues((previous) => {
+        const lat = String(scanLat)
+        const lon = String(scanLon)
+
+        if (previous.lat === lat && previous.lon === lon) {
+          return previous
+        }
+
+        return { ...previous, lat, lon }
+      })
     }
-
-    setValues((previous) => {
-      const lat = String(scanLat)
-      const lon = String(scanLon)
-
-      if (previous.lat === lat && previous.lon === lon) {
-        return previous
-      }
-
-      return { ...previous, lat, lon }
-    })
-  }, [scanLat, scanLon])
+  }
 
   // Until the user pins a point, follow the live map centre so a default-centre
   // scan uses where the map is now rather than where it was at mount time.
-  useEffect(() => {
-    if (scanLat !== undefined && scanLon !== undefined) {
-      return
-    }
-    if (pointEdited) {
-      return
-    }
+  const [previousFollow, setPreviousFollow] = useState({
+    mapLat,
+    mapLon,
+    pointEdited,
+    scanLat,
+    scanLon,
+  })
 
-    setValues((previous) => {
+  if (
+    previousFollow.mapLat !== mapLat ||
+    previousFollow.mapLon !== mapLon ||
+    previousFollow.pointEdited !== pointEdited ||
+    previousFollow.scanLat !== scanLat ||
+    previousFollow.scanLon !== scanLon
+  ) {
+    setPreviousFollow({ mapLat, mapLon, pointEdited, scanLat, scanLon })
+
+    if (scanLat === undefined && scanLon === undefined && !pointEdited) {
       const lat = String(mapLat)
       const lon = String(mapLon)
 
-      if (previous.lat === lat && previous.lon === lon) {
-        return previous
-      }
+      setValues((previous) => {
+        if (previous.lat === lat && previous.lon === lon) {
+          return previous
+        }
 
-      return { ...previous, lat, lon }
-    })
-  }, [mapLat, mapLon, pointEdited, scanLat, scanLon])
+        return { ...previous, lat, lon }
+      })
+    }
+  }
 
   function updateValues(next: Partial<ScanFormValues>) {
     if (next.lat !== undefined || next.lon !== undefined) {

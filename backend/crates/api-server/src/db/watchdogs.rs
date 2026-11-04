@@ -522,8 +522,12 @@ impl From<AlertEventRow> for AlertEventSummary {
 }
 
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
-    tracing::error!(%error, context = context, "watchdog query failed");
-    ApiError::internal("watchdog data unavailable")
+    super::query_error(
+        context,
+        "watchdog query failed",
+        "watchdog data unavailable",
+        error,
+    )
 }
 
 #[cfg(test)]

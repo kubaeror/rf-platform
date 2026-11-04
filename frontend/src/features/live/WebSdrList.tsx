@@ -54,13 +54,12 @@ export function WebSdrList() {
     isPlaceholderData,
     refetch,
   } = useLiveWebSdrs(params)
-  const { items, total } = useLivePagedList(
+  const { items, total, hasMore } = useLivePagedList(
     data,
     isPlaceholderData,
     filterKey,
     (receiver) => receiver.id,
   )
-  const hasMore = items.length < total
 
   function selectWebSdr(receiver: WebSdrSummary) {
     setPanelOpen(false)

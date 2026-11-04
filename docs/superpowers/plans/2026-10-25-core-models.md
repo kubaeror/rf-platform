@@ -1941,7 +1941,7 @@ After this plan, the next plans are:
 
 1. `uke-ingestor` — dane.gov.pl client, RRL/broadcast/amateur/airport/PWP/radiolink/GSM row parsers, diff engine, S3 archive.
 2. `api-server + rf-engine` — MVT, scanner, history, LOS, CHIRP.
-3. `frontend` — Next.js + MapLibre + OpenFreeMap `dark`, drawer, time-travel, export, admin.
+3. `frontend` — Vite 8 + React 19 + MapLibre 6 + OpenFreeMap `dark`, drawer, time-travel, export, admin.
 4. `live-workers + watchdog` — BrandMeister, FM Poland, SondeHub, WebSDR, alerts.
 
 Do not start Step 3 until `cargo test --workspace` is green and the `core-models` golden-key tests pass.

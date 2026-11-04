@@ -455,6 +455,12 @@ async fn send_admin_message(client: &Client, config: &Config, message: &str) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -629,5 +635,241 @@ mod tests {
         let message = worker_transition_message(&row, &observation);
         assert!(message.contains("sondehub"), "{message}");
         assert!(message.contains("300"), "{message}");
+    }
+
+    /// One local server serving both the API probes and the admin webhook.
+    struct HealthMock {
+        base_url: String,
+        api_status: Arc<AtomicU16>,
+        webhook_bodies: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl HealthMock {
+        fn webhook_bodies(&self) -> Vec<String> {
+            self.webhook_bodies.lock().expect("webhook bodies").clone()
+        }
+    }
+
+    /// Start a minimal HTTP/1.1 server for `run_health`.
+    ///
+    /// `/health` and `/ready` mirror `api_status`; every other path is treated
+    /// as the admin webhook and records its JSON body.
+    async fn spawn_health_mock() -> HealthMock {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind health mock");
+        let address = listener.local_addr().expect("health mock address");
+        let api_status = Arc::new(AtomicU16::new(200));
+        let webhook_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let server_api_status = Arc::clone(&api_status);
+        let server_webhook_bodies = Arc::clone(&webhook_bodies);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+
+                let (path, body) = read_http_request(&mut stream).await;
+                let (status, response_body) =
+                    if path.starts_with("/health") || path.starts_with("/ready") {
+                        let status = server_api_status.load(Ordering::SeqCst);
+                        (status, "{\"status\":\"ok\"}".to_string())
+                    } else if path.starts_with("/webhook") {
+                        server_webhook_bodies
+                            .lock()
+                            .expect("webhook bodies")
+                            .push(body);
+                        (204, String::new())
+                    } else {
+                        (404, String::new())
+                    };
+
+                let response = format!(
+                    "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    if status == 200 { "OK" } else { "Error" },
+                    response_body.len(),
+                    response_body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        HealthMock {
+            base_url: format!("http://{address}"),
+            api_status,
+            webhook_bodies,
+        }
+    }
+
+    /// Read one request, returning its path and body.
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> (String, String) {
+        let mut buffer = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0;
+
+        loop {
+            let read = stream.read(&mut chunk).await.unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+
+            if header_end.is_none()
+                && let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n")
+            {
+                let end = position + 4;
+                header_end = Some(end);
+                content_length = String::from_utf8_lossy(&buffer[..end])
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        if !name.eq_ignore_ascii_case("content-length") {
+                            return None;
+                        }
+                        value.trim().parse::<usize>().ok()
+                    })
+                    .unwrap_or(0);
+            }
+
+            if let Some(end) = header_end
+                && buffer.len() >= end + content_length
+            {
+                let path = String::from_utf8_lossy(&buffer[..end])
+                    .lines()
+                    .next()
+                    .and_then(|request_line| request_line.split_whitespace().nth(1))
+                    .unwrap_or_default()
+                    .to_string();
+                let body = String::from_utf8_lossy(&buffer[end..end + content_length]).to_string();
+                return (path, body);
+            }
+        }
+
+        (String::new(), String::new())
+    }
+
+    async fn seed_heartbeat(
+        pool: &PgPool,
+        worker: &str,
+        status: &str,
+        expected_interval_secs: i32,
+        last_success_at: Option<DateTime<Utc>>,
+    ) {
+        sqlx::query(
+            "INSERT INTO worker_heartbeats \
+             (worker, status, expected_interval_secs, last_success_at) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(worker)
+        .bind(status)
+        .bind(expected_interval_secs)
+        .bind(last_success_at)
+        .execute(pool)
+        .await
+        .expect("worker heartbeat is inserted");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn run_health_alerts_on_worker_and_api_transitions(pool: PgPool) {
+        let mock = spawn_health_mock().await;
+        let api_base_url = mock.base_url.clone();
+        let webhook_url = format!("{}/webhook", mock.base_url);
+        let config = Config::from_lookup(move |key| match key {
+            "API_BASE_URL" => Some(api_base_url.clone()),
+            "WATCHDOG_ADMIN_DISCORD_WEBHOOK" => Some(webhook_url.clone()),
+            _ => None,
+        })
+        .expect("health test config");
+
+        let now = Utc::now();
+        seed_heartbeat(&pool, "healthy-worker", "OK", 60, Some(now)).await;
+        seed_heartbeat(
+            &pool,
+            "stale-worker",
+            "OK",
+            60,
+            Some(now - chrono::Duration::hours(1)),
+        )
+        .await;
+        // A worker that never succeeded stays unknown and must not alert.
+        seed_heartbeat(&pool, "unknown-worker", "RUNNING", 60, None).await;
+
+        let client = Client::new();
+        let mut state = HealthState::default();
+
+        // Pass 1: only the stale worker transitions, so exactly one alert.
+        run_health(&pool, &client, &config, &mut state)
+            .await
+            .expect("first health pass");
+        let bodies = mock.webhook_bodies();
+        assert_eq!(bodies.len(), 1, "one worker transition: {bodies:?}");
+        assert!(bodies[0].contains("stale-worker"), "{}", bodies[0]);
+        assert!(bodies[0].contains("Alert zdrowia"), "{}", bodies[0]);
+        assert!(!bodies[0].contains("healthy-worker"), "{}", bodies[0]);
+        assert!(!bodies[0].contains("unknown-worker"), "{}", bodies[0]);
+
+        // Pass 2: identical inputs must not repeat the alert.
+        run_health(&pool, &client, &config, &mut state)
+            .await
+            .expect("repeat health pass");
+        assert_eq!(
+            mock.webhook_bodies().len(),
+            1,
+            "no alert without a state change"
+        );
+
+        // Pass 3: a fresh heartbeat recovers the worker.
+        sqlx::query(
+            "UPDATE worker_heartbeats SET last_success_at = now() WHERE worker = 'stale-worker'",
+        )
+        .execute(&pool)
+        .await
+        .expect("worker heartbeat is refreshed");
+        run_health(&pool, &client, &config, &mut state)
+            .await
+            .expect("worker recovery pass");
+        let bodies = mock.webhook_bodies();
+        assert_eq!(bodies.len(), 2, "worker recovery alert: {bodies:?}");
+        assert!(bodies[1].contains("stale-worker"), "{}", bodies[1]);
+        assert!(bodies[1].contains("Zdrowie przywrócone"), "{}", bodies[1]);
+
+        // Pass 4: both API probes fail, producing one API alert.
+        mock.api_status.store(503, Ordering::SeqCst);
+        run_health(&pool, &client, &config, &mut state)
+            .await
+            .expect("API failure pass");
+        let bodies = mock.webhook_bodies();
+        assert_eq!(bodies.len(), 3, "API failure alert: {bodies:?}");
+        assert!(bodies[2].contains("API nie odpowiada"), "{}", bodies[2]);
+        assert!(bodies[2].contains("/health: HTTP 503"), "{}", bodies[2]);
+        assert!(bodies[2].contains("/ready: HTTP 503"), "{}", bodies[2]);
+
+        // Pass 5: the API recovers.
+        mock.api_status.store(200, Ordering::SeqCst);
+        run_health(&pool, &client, &config, &mut state)
+            .await
+            .expect("API recovery pass");
+        let bodies = mock.webhook_bodies();
+        assert_eq!(bodies.len(), 4, "API recovery alert: {bodies:?}");
+        assert!(
+            bodies[3].contains("Zdrowie przywrócone: API"),
+            "{}",
+            bodies[3]
+        );
+
+        // A final steady-state pass stays quiet.
+        run_health(&pool, &client, &config, &mut state)
+            .await
+            .expect("steady-state health pass");
+        assert_eq!(
+            mock.webhook_bodies().len(),
+            4,
+            "steady state must not alert"
+        );
     }
 }

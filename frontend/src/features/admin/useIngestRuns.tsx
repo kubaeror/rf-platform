@@ -37,9 +37,10 @@ export function ingestStatusLabel(status: string): string {
 export function useIngestRuns(params: IngestRunsParams) {
   return useQuery<Page<IngestRunSummary>>({
     queryKey: ['ingest-runs', params],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       apiFetch<Page<IngestRunSummary>>('/api/v1/admin/ingest-runs', {
         query: params,
+        signal,
       }),
     refetchInterval: (query) =>
       query.state.data?.items.some((run) => run.status === 'RUNNING')

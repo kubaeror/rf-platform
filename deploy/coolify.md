@@ -196,9 +196,17 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0009`). Run the migration job manually and confirm it exits
+(migrations `0001`–`0010`). Run the migration job manually and confirm it exits
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
+
+`0010_watchdog_indexes.sql` adds two plain, non-concurrent `CREATE INDEX`
+statements on `alert_events`. They block writes (reads continue) while
+building, so apply them during a maintenance window on a large table.
+`CREATE INDEX CONCURRENTLY` cannot run inside the SQLx migration transaction; a
+future change would need a no-transaction migration and a retry after dropping
+any invalid index. The current dataset is expected to be small, so the blocking
+time is negligible today.
 
 The API resource then runs with only its `rf_app` `DATABASE_URL` and has no
 path to the owner credentials. Do not merge the two resources or copy the
@@ -306,6 +314,10 @@ build command to `npm ci && npm run build` and publish `dist`. You then lose
 the bundled Nginx proxy and must route `/api`, `/health`, and `/ready` to the
 API in Coolify/Traefik yourself. The Dockerfile is recommended because it keeps
 the SPA and API on one origin.
+
+Compression is gzip-only: brotli is an accepted risk because the pinned
+`nginx:alpine` (Nginx 1.31.x) is incompatible with Alpine's
+`nginx-mod-http-brotli` (Nginx 1.30.6); see the deferred register.
 
 ### Environment variables
 
@@ -538,7 +550,10 @@ is curated in the admin UI, not through environment variables.
 `WEBSDR_ALLOW_PRIVATE` must stay `false`. The worker validates receiver URLs and
 every redirect/DNS hop against loopback, private, link-local, and multicast
 addresses; enabling it would let a compromised admin entry reach the internal
-network. DNS rebinding remains a documented residual risk.
+network. DNS rebinding remains a documented residual risk: an allowed hostname
+can resolve differently between validation and the fetch, with network egress
+controls as the mitigation. See the
+[deferred register](../docs/superpowers/plans/2026-11-03-deferred-register.md).
 
 ### Deployment and first run
 
@@ -757,7 +772,9 @@ scheduled backups actually run by checking object timestamps.
 ## Upgrades and rollback
 
 1. Review the commit and any new migration locally.
-2. Run the migration job and confirm it exits `0`.
+2. Run the migration job and confirm it exits `0`; for the `0010`
+   `alert_events` indexes, see the maintenance-window note under
+   [Migrations](#migrations).
 3. Deploy the API in Coolify (manual only) and watch the `/health` healthcheck.
 4. Deploy the live workers (manual only) when the commit changes them or the
    live schema, then check `/admin/workers` and the container logs.

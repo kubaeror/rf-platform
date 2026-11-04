@@ -11,7 +11,7 @@
 mod common;
 
 use axum::Router;
-use axum::http::header::{CACHE_CONTROL, ETAG, IF_NONE_MATCH};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
@@ -25,6 +25,11 @@ const IP_TILE: &str = "203.0.113.90";
 const IP_HISTORY: &str = "203.0.113.91";
 const IP_CONDITIONAL: &str = "203.0.113.92";
 const IP_JSON: &str = "203.0.113.93";
+const IP_WEAK: &str = "203.0.113.94";
+const IP_MULTI: &str = "203.0.113.95";
+const IP_VARY: &str = "203.0.113.96";
+const IP_STALE: &str = "203.0.113.97";
+const IP_STAR: &str = "203.0.113.98";
 
 const TILE_URI: &str = "/api/v1/map/tiles/stations/0/0/0.mvt";
 const HISTORICAL_TILE_URI: &str = "/api/v1/map/tiles/stations/0/0/0.mvt?as_of=2026-09-30";
@@ -156,6 +161,222 @@ async fn conditional_tile_request_returns_304(pool: PgPool) {
     assert!(
         body_bytes(second).await.is_empty(),
         "304 responses must have an empty body"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn weak_etag_returns_304(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = common::login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEAK,
+        "cache-weak-admin",
+        "cache weak password",
+    )
+    .await;
+
+    let first = get(&app, TILE_URI, &jar, IP_WEAK, HeaderMap::new()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let etag = header(&first, ETAG)
+        .expect("first tile response must carry an ETag")
+        .to_string();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_NONE_MATCH,
+        format!("W/{etag}")
+            .parse()
+            .expect("valid weak If-None-Match header"),
+    );
+    let second = get(&app, TILE_URI, &jar, IP_WEAK, headers).await;
+
+    assert_eq!(
+        second.status(),
+        StatusCode::NOT_MODIFIED,
+        "a weak validator matching the current ETag must return 304"
+    );
+    assert_eq!(header(&second, ETAG), Some(etag.as_str()));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn multi_value_if_none_match_returns_304(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = common::login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_MULTI,
+        "cache-multi-admin",
+        "cache multi password",
+    )
+    .await;
+
+    let first = get(&app, TILE_URI, &jar, IP_MULTI, HeaderMap::new()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let etag = header(&first, ETAG)
+        .expect("first tile response must carry an ETag")
+        .to_string();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_NONE_MATCH,
+        format!("\"stale\", {etag}")
+            .parse()
+            .expect("valid multi-value If-None-Match header"),
+    );
+    let second = get(&app, TILE_URI, &jar, IP_MULTI, headers).await;
+    assert_eq!(
+        second.status(),
+        StatusCode::NOT_MODIFIED,
+        "a matching value in a comma-separated list must return 304"
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_NONE_MATCH,
+        format!("W/\"stale-weak\", W/{etag}")
+            .parse()
+            .expect("valid multi-value weak If-None-Match header"),
+    );
+    let third = get(&app, TILE_URI, &jar, IP_MULTI, headers).await;
+    assert_eq!(
+        third.status(),
+        StatusCode::NOT_MODIFIED,
+        "a weak matching value in a comma-separated list must return 304"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn vary_header_is_present_on_200_and_304(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = common::login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_VARY,
+        "cache-vary-admin",
+        "cache vary password",
+    )
+    .await;
+
+    let first = get(&app, TILE_URI, &jar, IP_VARY, HeaderMap::new()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(
+        header(&first, VARY),
+        Some("Cookie"),
+        "200 responses must carry Vary: Cookie"
+    );
+    let etag = header(&first, ETAG)
+        .expect("first tile response must carry an ETag")
+        .to_string();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_NONE_MATCH,
+        etag.parse().expect("valid If-None-Match header"),
+    );
+    let second = get(&app, TILE_URI, &jar, IP_VARY, headers).await;
+    assert_eq!(second.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        header(&second, VARY),
+        Some("Cookie"),
+        "304 responses must carry Vary: Cookie"
+    );
+    assert_eq!(
+        header(&second, CACHE_CONTROL),
+        Some("private, max-age=60"),
+        "304 responses must keep the cache policy"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn stale_etag_returns_200(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = common::login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_STALE,
+        "cache-stale-admin",
+        "cache stale password",
+    )
+    .await;
+
+    let baseline = get(&app, TILE_URI, &jar, IP_STALE, HeaderMap::new()).await;
+    assert_eq!(baseline.status(), StatusCode::OK);
+    let baseline_content_type = header(&baseline, CONTENT_TYPE).map(str::to_string);
+    let baseline_body = body_bytes(baseline).await;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_NONE_MATCH,
+        "\"definitely-not-the-current-etag\""
+            .parse()
+            .expect("valid stale If-None-Match header"),
+    );
+    let response = get(&app, TILE_URI, &jar, IP_STALE, headers).await;
+
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a non-matching ETag must return 200"
+    );
+    assert!(
+        header(&response, ETAG).is_some(),
+        "full responses must still carry an ETag"
+    );
+    assert_eq!(
+        header(&response, CACHE_CONTROL),
+        Some("private, max-age=60")
+    );
+    assert_eq!(
+        header(&response, CONTENT_TYPE).map(str::to_string),
+        baseline_content_type,
+        "a stale ETag must return the full tile response"
+    );
+    assert_eq!(
+        body_bytes(response).await,
+        baseline_body,
+        "a stale ETag must return the tile body"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn star_if_none_match_returns_304(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = common::login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_STAR,
+        "cache-star-admin",
+        "cache star password",
+    )
+    .await;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_NONE_MATCH,
+        "*".parse().expect("valid wildcard If-None-Match header"),
+    );
+    let response = get(&app, TILE_URI, &jar, IP_STAR, headers).await;
+
+    assert_eq!(
+        response.status(),
+        StatusCode::NOT_MODIFIED,
+        "* must match any current representation"
     );
 }
 

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use core_models::enums::StationStatus;
 use core_models::keys;
 use core_models::models::{ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, StationDraft};
@@ -181,7 +181,10 @@ impl DbWriter {
                 )
                 .await?;
                 write_sources(&mut tx, station_id, &effective.sources).await?;
-                let after = station_to_json(&business_key, &effective.station);
+                // Read the persisted row so history carries the values the
+                // state-history triggers would record (snapshot defaults for
+                // first/last seen, not the draft's parse-time values).
+                let after = load_station_state(&mut tx, station_id).await?;
                 insert_history(
                     &mut tx,
                     station_id,
@@ -231,7 +234,10 @@ impl DbWriter {
             write_sources(&mut tx, station_id, &effective.sources).await?;
 
             if let Some(before) = before {
-                let after = station_to_json(&business_key, &effective.station);
+                // `update_station` preserves `first_seen_snapshot`, and
+                // `update_station_seen` leaves provenance untouched, so the
+                // persisted row is the only correct source for this payload.
+                let after = load_station_state(&mut tx, station_id).await?;
                 let diff = station_diff(&before, &after);
                 let action = if same_row { "REACTIVATED" } else { "MODIFIED" };
                 insert_history(
@@ -1016,6 +1022,7 @@ struct ChannelState {
     status: String,
     valid_from: Option<NaiveDate>,
     valid_to: Option<NaiveDate>,
+    last_seen_snapshot: Option<NaiveDate>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1042,8 +1049,16 @@ struct StationState {
     status: String,
     valid_from: Option<NaiveDate>,
     valid_to: Option<NaiveDate>,
+    first_seen_snapshot: Option<NaiveDate>,
+    last_seen_snapshot: Option<NaiveDate>,
+    last_confirmed_at: Option<DateTime<Utc>>,
     data_quality: String,
     occurrence_count: i32,
+    source_dataset: Option<String>,
+    source_file: Option<String>,
+    source_url: Option<String>,
+    source_license: Option<String>,
+    retrieved_at: Option<DateTime<Utc>>,
     channels: Vec<ChannelState>,
 }
 
@@ -1063,7 +1078,10 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
                 s.link_length_km::float8 AS link_length_km, \
                 s.link_bearing_deg::float8 AS link_bearing_deg, s.callsign, \
                 s.status::text AS status, s.valid_from, s.valid_to, \
-                s.data_quality::text AS data_quality, s.occurrence_count \
+                s.first_seen_snapshot, s.last_seen_snapshot, s.last_confirmed_at, \
+                s.data_quality::text AS data_quality, s.occurrence_count, \
+                s.source_dataset, s.source_file, s.source_url, s.source_license, \
+                s.retrieved_at \
          FROM stations s LEFT JOIN operators o ON o.id = s.operator_id \
          WHERE s.id = $1",
     )
@@ -1085,7 +1103,8 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
                 azimuth_deg::float8 AS azimuth_deg, \
                 elevation_deg::float8 AS elevation_deg, \
                 antenna_gain_db::float8 AS antenna_gain_db, polarization, \
-                channel_role, status::text AS status, valid_from, valid_to \
+                channel_role, status::text AS status, valid_from, valid_to, \
+                last_seen_snapshot \
          FROM station_channels WHERE station_id = $1 ORDER BY channel_key",
     )
     .bind(station_id)
@@ -1115,6 +1134,7 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
             status: channel.try_get("status")?,
             valid_from: channel.try_get("valid_from")?,
             valid_to: channel.try_get("valid_to")?,
+            last_seen_snapshot: channel.try_get("last_seen_snapshot")?,
         });
     }
 
@@ -1143,84 +1163,20 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
         status: row.try_get("status")?,
         valid_from: row.try_get("valid_from")?,
         valid_to: row.try_get("valid_to")?,
+        first_seen_snapshot: row.try_get("first_seen_snapshot")?,
+        last_seen_snapshot: row.try_get("last_seen_snapshot")?,
+        last_confirmed_at: row.try_get("last_confirmed_at")?,
         data_quality: row.try_get("data_quality")?,
         occurrence_count: row.try_get("occurrence_count")?,
+        source_dataset: row.try_get("source_dataset")?,
+        source_file: row.try_get("source_file")?,
+        source_url: row.try_get("source_url")?,
+        source_license: row.try_get("source_license")?,
+        retrieved_at: row.try_get("retrieved_at")?,
         channels,
     };
 
     Ok(serde_json::to_value(state).expect("station state is serializable"))
-}
-
-fn station_to_json(business_key: &str, station: &StationDraft) -> Value {
-    let mut channels: Vec<(String, Value)> = station
-        .channels
-        .iter()
-        .map(|channel| {
-            let key = keys::channel_key(channel);
-            (key.clone(), channel_to_json(&key, channel))
-        })
-        .collect();
-    channels.sort_by(|left, right| left.0.cmp(&right.0));
-
-    // The database stores the trimmed operator name, or NULL for a blank one.
-    let operator_name = station
-        .operator_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty());
-
-    json!({
-        "business_key": business_key,
-        "source_type": station.source_type,
-        "source_record_id": &station.source_record_id,
-        "permit_number": &station.permit_number,
-        "permit_status": &station.permit_status,
-        "operator_name": operator_name,
-        "station_name": &station.station_name,
-        "station_kind": station.station_kind,
-        "network_type": &station.network_type,
-        "location": station.location,
-        "location_name": &station.location_name,
-        "location_precision": station.location_precision,
-        "teryt_code": &station.teryt_code,
-        "coverage_radius_km": station.coverage_radius_km,
-        "point_b_location": station.point_b_location,
-        "link_group_key": &station.link_group_key,
-        "link_length_km": station.link_length_km,
-        "link_bearing_deg": station.link_bearing_deg,
-        "callsign": &station.callsign,
-        "status": station.status,
-        "valid_from": station.valid_from,
-        "valid_to": station.valid_to,
-        "data_quality": station.data_quality,
-        "occurrence_count": station.occurrence_count,
-        "channels": channels.into_iter().map(|(_, channel)| channel).collect::<Vec<_>>(),
-    })
-}
-
-fn channel_to_json(channel_key: &str, channel: &ChannelDraft) -> Value {
-    json!({
-        "channel_key": channel_key,
-        "freq_tx_hz": channel.freq_tx_hz,
-        "freq_rx_hz": channel.freq_rx_hz,
-        "bandwidth_hz": channel.bandwidth_hz,
-        "emission_code": &channel.emission_code,
-        "modulation": channel.modulation,
-        "is_digital": channel.is_digital,
-        "modulation_source": channel.modulation_source,
-        "erp_dbw": channel.erp_dbw,
-        "erp_watts": channel.erp_watts,
-        "eirp_dbm": channel.eirp_dbm,
-        "antenna_height_agl": channel.antenna_height_agl,
-        "azimuth_deg": channel.azimuth_deg,
-        "elevation_deg": channel.elevation_deg,
-        "antenna_gain_db": channel.antenna_gain_db,
-        "polarization": channel.polarization,
-        "channel_role": channel.channel_role,
-        "status": channel.status,
-        "valid_from": channel.valid_from,
-        "valid_to": channel.valid_to,
-    })
 }
 
 fn station_diff(before: &Value, after: &Value) -> Value {
@@ -1498,13 +1454,15 @@ async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow
     sqlx::query(
         "INSERT INTO reference_channels (\
              channel_group, channel_name, freq_hz, bandwidth_hz, mode, description, \
-             line_ids, source, source_url, license, confidence, reviewed_at, \
+             geometry, line_ids, source, source_url, license, confidence, reviewed_at, \
              valid_from, valid_to\
          ) VALUES (\
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), $12, $13\
+             $1, $2, $3, $4, $5, $6, ST_GeomFromText($7::text, 4326), $8, $9, $10, \
+             $11, $12, now(), $13, $14\
          ) ON CONFLICT (channel_group, channel_name, freq_hz) DO UPDATE SET \
              bandwidth_hz = EXCLUDED.bandwidth_hz, mode = EXCLUDED.mode, \
-             description = EXCLUDED.description, line_ids = EXCLUDED.line_ids, \
+             description = EXCLUDED.description, geometry = EXCLUDED.geometry, \
+             line_ids = EXCLUDED.line_ids, \
              source = EXCLUDED.source, source_url = EXCLUDED.source_url, \
              license = EXCLUDED.license, confidence = EXCLUDED.confidence, \
              reviewed_at = now(), valid_from = EXCLUDED.valid_from, \
@@ -1516,6 +1474,7 @@ async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow
     .bind(channel.bandwidth_hz)
     .bind(&channel.mode)
     .bind(&channel.description)
+    .bind(&channel.geometry)
     .bind(&channel.line_ids)
     .bind(&channel.source)
     .bind(&channel.source_url)

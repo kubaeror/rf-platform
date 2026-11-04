@@ -22,8 +22,14 @@ async fn main() -> Result<()> {
 }
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = env_filter(std::env::var("RUST_LOG").ok().as_deref());
     tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+/// Parse `RUST_LOG`, falling back to `info` when it is unset or invalid.
+fn env_filter(raw: Option<&str>) -> EnvFilter {
+    raw.and_then(|directives| EnvFilter::try_new(directives).ok())
+        .unwrap_or_else(|| EnvFilter::new("info"))
 }
 
 async fn dispatch(command: Command, config: Config) -> Result<()> {
@@ -115,5 +121,32 @@ fn print_sources() {
             source.dane_dataset_id().unwrap_or("-"),
             source.format()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_filter_parses_valid_directives() {
+        assert_eq!(env_filter(Some("debug")).to_string(), "debug");
+        assert_eq!(
+            env_filter(Some("uke_ingestor=warn")).to_string(),
+            "uke_ingestor=warn"
+        );
+    }
+
+    #[test]
+    fn env_filter_falls_back_to_info_when_invalid() {
+        assert_eq!(
+            env_filter(Some("uke_ingestor=bogus-level")).to_string(),
+            "info"
+        );
+    }
+
+    #[test]
+    fn env_filter_falls_back_to_info_when_unset() {
+        assert_eq!(env_filter(None).to_string(), "info");
     }
 }

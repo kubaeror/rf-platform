@@ -34,6 +34,10 @@ fn parses_pkp_reference_channels() {
     assert_eq!(primary.source_url, None);
     assert_eq!(primary.license.as_deref(), Some("CC BY 4.0"));
     assert_eq!(primary.confidence, "MEDIUM");
+    assert_eq!(
+        primary.geometry, None,
+        "the seed CSV has no geometry column"
+    );
     assert_eq!(primary.valid_from, None);
     assert_eq!(primary.valid_to, None);
 
@@ -70,6 +74,24 @@ fn parses_quoted_line_ids_and_blank_optionals() {
     assert_eq!(row.source_url, None);
     assert_eq!(row.license, None);
     assert_eq!(row.confidence, "HIGH");
+}
+
+#[test]
+fn parses_optional_geometry() {
+    let wkt = "MULTILINESTRING((21 52,21.1 52.1),(21.2 52.2,21.3 52.3))";
+    let csv = format!(
+        "channel_group,channel_name,freq_hz,geometry,confidence\n\
+         PKP,R8,150500000,\"{wkt}\",HIGH\n\
+         PKP,R8,150125000,,LOW\n\
+         PKP,R8,150000000,-,LOW\n"
+    );
+
+    let rows = pkp::parse_reference_csv_bytes(csv.as_bytes()).expect("parse reference bytes");
+
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].geometry.as_deref(), Some(wkt));
+    assert_eq!(rows[1].geometry, None, "blank geometry is optional");
+    assert_eq!(rows[2].geometry, None, "dash marks a missing geometry");
 }
 
 #[test]
@@ -126,4 +148,59 @@ async fn seed_reference_channels_is_idempotent(pool: PgPool) {
     assert_eq!(rows[1].0, 150_500_000);
     assert_eq!(rows[1].1, "MEDIUM");
     assert_eq!(rows[1].2, vec!["1".to_string(), "2".to_string()]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn seed_reference_channels_updates_geometry(pool: PgPool) {
+    let directory = tempfile::tempdir().expect("create temporary directory");
+    let path = directory.path().join("pkp_channels_geometry.csv");
+    let first_wkt = "MULTILINESTRING((21 52,21.1 52.1),(21.2 52.2,21.3 52.3))";
+    let second_wkt = "MULTILINESTRING((22 53,22.1 53.1))";
+
+    let write_csv = |wkt: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                "channel_group,channel_name,freq_hz,geometry,confidence\n\
+                 PKP,R8,150500000,\"{wkt}\",HIGH\n"
+            ),
+        )
+        .expect("write temporary reference CSV");
+    };
+
+    let writer = DbWriter::new(pool.clone());
+
+    write_csv(first_wkt);
+    let first = pkp::seed_reference(&writer, &path)
+        .await
+        .expect("seed reference channels with geometry");
+    assert_eq!(first.inserted, 1);
+
+    let (text, kind): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT ST_AsText(geometry), ST_GeometryType(geometry) FROM reference_channels",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("reference channel geometry is readable");
+    assert_eq!(text.as_deref(), Some(first_wkt));
+    assert_eq!(kind.as_deref(), Some("ST_MultiLineString"));
+
+    write_csv(second_wkt);
+    let second = pkp::seed_reference(&writer, &path)
+        .await
+        .expect("re-seed reference channels with changed geometry");
+    assert_eq!(second.inserted, 0);
+    assert_eq!(second.updated, 1);
+
+    let text: Option<String> =
+        sqlx::query_scalar("SELECT ST_AsText(geometry) FROM reference_channels")
+            .fetch_one(&pool)
+            .await
+            .expect("reference channel geometry is readable");
+    assert_eq!(
+        text.as_deref(),
+        Some(second_wkt),
+        "conflict update replaces geometry"
+    );
 }

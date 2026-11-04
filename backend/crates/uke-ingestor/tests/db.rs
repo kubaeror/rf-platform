@@ -162,6 +162,14 @@ async fn inserts_new_station_and_created_history(pool: PgPool) {
     assert_eq!(action, "CREATED");
     assert!(before.is_none());
     assert_eq!(after["station_name"], json!("Alpha"));
+    assert_eq!(after["source_dataset"], json!("1070"));
+    assert_eq!(after["source_file"], json!("rrl.xlsx"));
+    assert_eq!(after["source_url"], json!("https://example.test/rrl.xlsx"));
+    assert_eq!(after["source_license"], json!("CC BY 4.0"));
+    assert!(
+        after["retrieved_at"].is_string(),
+        "the history payload keeps the retrieval timestamp"
+    );
     assert_eq!(after["channels"][0]["freq_tx_hz"], json!(448_687_500));
 
     let (status, inserted): (String, i64) =
@@ -311,6 +319,52 @@ async fn changed_station_writes_modified_history(pool: PgPool) {
     .await
     .expect("active channel row is readable");
     assert_eq!(channel_freq, 449_000_000);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn modified_history_keeps_the_persisted_first_seen(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let mut created = parsed_station("FirstSeen");
+    created.station.first_seen_snapshot = Some(date("2026-01-01"));
+    created.station.last_seen_snapshot = Some(date("2026-01-01"));
+    write_stations(&pool, &first, vec![created], false).await;
+
+    // A source parser stamps its own run date; the persisted row still holds
+    // the original first-seen date. History must not move it to day two.
+    let mut changed = parsed_station("FirstSeen");
+    changed.station.data_quality = DataQuality::Medium;
+    changed.station.first_seen_snapshot = Some(date("2026-01-02"));
+    changed.station.last_seen_snapshot = Some(date("2026-01-02"));
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations(&pool, &second, vec![changed], false).await;
+    assert_eq!(counts.updated, 1);
+
+    let after: Value =
+        sqlx::query_scalar("SELECT after FROM station_history WHERE action = 'MODIFIED'")
+            .fetch_one(&pool)
+            .await
+            .expect("modified history is readable");
+    assert_eq!(after["first_seen_snapshot"], json!("2026-01-01"));
+    assert_eq!(after["last_seen_snapshot"], json!("2026-01-02"));
+
+    let (first_seen, last_seen): (NaiveDate, NaiveDate) =
+        sqlx::query_as("SELECT first_seen_snapshot, last_seen_snapshot FROM stations")
+            .fetch_one(&pool)
+            .await
+            .expect("persisted station dates are readable");
+    assert_eq!(first_seen, date("2026-01-01"));
+    assert_eq!(last_seen, date("2026-01-02"));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -797,6 +851,7 @@ async fn reference_channels_upsert(pool: PgPool) {
         bandwidth_hz: Some(12_500),
         mode: Some("FM".to_string()),
         description: Some("PKP R8 primary channel".to_string()),
+        geometry: None,
         line_ids: vec!["1".to_string(), "2".to_string()],
         source: Some("PLK".to_string()),
         source_url: Some("https://example.test/pkp_channels.csv".to_string()),

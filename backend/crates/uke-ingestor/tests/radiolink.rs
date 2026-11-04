@@ -478,6 +478,11 @@ fn parses_radiolink_zip_into_canonical_link_groups() {
     }
     assert_eq!(ab.sources[0].raw["nr_pozw/dec"], json!(PERMIT_AB));
     assert_eq!(ab.sources[0].raw["f [ghz]"], json!(22.1165));
+    assert_eq!(
+        ab.sources[0].raw["nr_kan"],
+        json!("1"),
+        "numeric-looking text must stay a JSON string"
+    );
     assert_eq!(ab.sources[0].raw["miejscowość tx"], json!(A_CITY));
     assert_eq!(ab.sources[0].raw["miejscowość rx"], json!(B_CITY));
     assert_eq!(ab.sources[0].raw["data_wydania"], json!("2019-05-15"));

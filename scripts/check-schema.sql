@@ -1614,10 +1614,15 @@ $$;
 -- The 0009 migration seeds one cursor per history stream to the max id that
 -- existed at migration time. Assert that seed where it is still observable:
 -- the cursor must be at least the pre-migration max, may only advance up to the
--- current max, and must equal the max exactly when no rows were appended since.
--- `live_repeater_history` is pruned after 90 days, so a valid database can have
--- no history rows left; for that prunable stream the upper-bound/equality checks
--- are skipped when the current max is zero.
+-- newest id ever written, and must equal the pre-migration max exactly when no
+-- rows were appended since.
+--
+-- `live_repeater_history` is pruned after 90 days. Pruning can remove rows at or
+-- below the cursor, so `MAX(id)` is not a valid upper bound: after a partial
+-- prune a valid cursor may be greater than the retained max. The identity
+-- sequence watermark (`last_value`) never decreases when rows are deleted, so
+-- it remains a sound upper bound. Fall back to the row max only if the table
+-- somehow has no owned sequence.
 DO $$
 DECLARE
     spec text;
@@ -1632,6 +1637,8 @@ DECLARE
     migration_time timestamptz;
     pre_migration_max bigint;
     current_max bigint;
+    sequence_name text;
+    sequence_watermark bigint;
     last_id bigint;
 BEGIN
     SELECT installed_on INTO migration_time
@@ -1669,7 +1676,43 @@ BEGIN
                 stream_name, last_id, pre_migration_max;
         END IF;
 
-        IF NOT (prunable AND current_max = 0) THEN
+        IF prunable THEN
+            sequence_name := pg_get_serial_sequence('public.' || tbl, 'id');
+            IF sequence_name IS NULL THEN
+                -- No owned sequence to fall back on: use the row max, accepting
+                -- that a pruned stream can fail this check.
+                IF last_id > current_max THEN
+                    RAISE EXCEPTION
+                        'alert_scan_state.% cursor % is beyond the current max % (no sequence for public.%)',
+                        stream_name, last_id, current_max, tbl;
+                END IF;
+                IF current_max = pre_migration_max AND last_id <> pre_migration_max THEN
+                    RAISE EXCEPTION
+                        'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
+                        stream_name, last_id, pre_migration_max;
+                END IF;
+            ELSE
+                -- `pg_get_serial_sequence` returns a schema-qualified name;
+                -- quote both parts with `%I` instead of interpolating raw text.
+                EXECUTE format(
+                    'SELECT last_value FROM %I.%I',
+                    split_part(sequence_name, '.', 1),
+                    split_part(sequence_name, '.', 2)
+                )
+                INTO sequence_watermark;
+
+                IF last_id > sequence_watermark THEN
+                    RAISE EXCEPTION
+                        'alert_scan_state.% cursor % is beyond the retained watermark %',
+                        stream_name, last_id, sequence_watermark;
+                END IF;
+                IF sequence_watermark = pre_migration_max AND last_id <> pre_migration_max THEN
+                    RAISE EXCEPTION
+                        'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
+                        stream_name, last_id, pre_migration_max;
+                END IF;
+            END IF;
+        ELSE
             IF last_id > current_max THEN
                 RAISE EXCEPTION
                     'alert_scan_state.% cursor % is beyond the current max %',

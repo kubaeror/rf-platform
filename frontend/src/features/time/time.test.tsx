@@ -7,6 +7,7 @@ import {
 } from '@testing-library/react'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { http, HttpResponse } from 'msw'
+import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
@@ -61,6 +62,30 @@ function DeepLinkProbe() {
   useDeepLink()
 
   return <div data-testid="deep-link-probe" />
+}
+
+/**
+ * Mimics what MapView does with a view request: report it once, then consume
+ * it so a later duplicate URL application cannot replay the same camera.
+ */
+function MapViewRequestConsumer({
+  onRequest,
+}: {
+  onRequest: (seq: number) => void
+}) {
+  const request = useUiStore((state) => state.mapViewRequest)
+  const clearMapViewRequest = useUiStore((state) => state.clearMapViewRequest)
+
+  useEffect(() => {
+    if (!request) {
+      return
+    }
+
+    onRequest(request.seq)
+    clearMapViewRequest(request.seq)
+  }, [clearMapViewRequest, onRequest, request])
+
+  return null
 }
 
 beforeEach(() => {
@@ -636,6 +661,260 @@ describe('useDeepLink live param', () => {
 
     expect(useUiStore.getState().liveSelection).toBeNull()
     expect(useUiStore.getState().deepLinkLiveFocus).toBeNull()
+  })
+})
+
+describe('useDeepLink panel and map view params', () => {
+  beforeEach(() => {
+    resetStore()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('restores_panel_and_map_view_from_url', async () => {
+    const search = '?panel=scanner&lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${search}`)
+
+    renderWithProviders(<DeepLinkProbe />, { route: `/map${search}` })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.panel).toBe('scanner')
+      expect(state.panelOpen).toBe(true)
+      expect(state.mapView).toMatchObject({ lat: 50.1, lon: 19.9, zoom: 9 })
+      expect(state.mapViewRequest).toMatchObject({
+        lat: 50.1,
+        lon: 19.9,
+        zoom: 9,
+      })
+      expect(state.mapViewFromUrl).toBe(true)
+    })
+
+    const initialSeq = useUiStore.getState().mapViewRequest?.seq ?? 0
+
+    act(() => {
+      window.history.replaceState(
+        null,
+        '',
+        '/map?panel=live&lat=51.4&lon=20.7&z=7',
+      )
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.panel).toBe('live')
+      expect(state.mapView).toMatchObject({
+        lat: 51.4,
+        lon: 20.7,
+        zoom: 7,
+      })
+      expect(state.mapViewRequest).toMatchObject({
+        lat: 51.4,
+        lon: 20.7,
+        zoom: 7,
+      })
+      expect(state.mapViewRequest?.seq).toBe(initialSeq + 1)
+    })
+
+    const popstateSeq = initialSeq + 1
+
+    // A duplicate popstate for the same view must not issue another jump.
+    act(() => {
+      window.history.replaceState(
+        null,
+        '',
+        '/map?panel=live&lat=51.4&lon=20.7&z=7',
+      )
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.mapViewRequest?.seq).toBe(popstateSeq)
+    })
+  })
+
+  it('dedupes_duplicate_url_applications_after_consumption', async () => {
+    const initialSearch = '?lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${initialSearch}`)
+
+    const onRequest = vi.fn()
+    renderWithProviders(
+      <>
+        <DeepLinkProbe />
+        <MapViewRequestConsumer onRequest={onRequest} />
+      </>,
+      { route: `/map${initialSearch}` },
+    )
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(1)
+    })
+    const initialSeq = Number(onRequest.mock.calls.at(0)?.at(0))
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    // A genuine URL change applies once and is consumed by the consumer.
+    act(() => {
+      window.history.replaceState(null, '', '/map?lat=51.4&lon=20.7&z=7')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(2)
+    })
+    const changedSeq = Number(onRequest.mock.calls.at(1)?.at(0))
+    expect(changedSeq).toBe(initialSeq + 1)
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    // The same URL/search must not issue another request after consumption.
+    // This is the native popstate path; MemoryRouter does not replay the
+    // router's location effect, but both callers share `applySearch`.
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    expect(onRequest).toHaveBeenCalledTimes(2)
+  })
+
+  it('writes_panel_and_map_view_on_change', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+
+    act(() => {
+      useUiStore.getState().setPanel('scanner')
+      useUiStore
+        .getState()
+        .setMapView({ lat: 50.5, lon: 20.1, zoom: 8, bbox: '14,49,24,55' })
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('panel')).toBe('scanner')
+      expect(params.get('lat')).toBe('50.5')
+      expect(params.get('lon')).toBe('20.1')
+      expect(params.get('z')).toBe('8')
+    })
+
+    act(() => {
+      useUiStore.getState().setPanel('los')
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('panel')).toBe('los')
+      expect(params.get('lat')).toBe('50.5')
+      expect(params.get('lon')).toBe('20.1')
+      expect(params.get('z')).toBe('8')
+    })
+  })
+
+  it('invalid_map_params_are_ignored', async () => {
+    const invalidSearches = [
+      '?panel=bogus&lat=NaN&lon=19.9&z=9',
+      '?lat=91&lon=19.9&z=9',
+      '?lat=50.1&lon=181&z=9',
+      '?lat=50.1&lon=19.9&z=19',
+      '?lat=50.1&lon=19.9',
+    ]
+
+    for (const search of invalidSearches) {
+      resetStore()
+      window.history.replaceState(null, '', `/map${search}`)
+
+      const view = renderWithProviders(<DeepLinkProbe />, {
+        route: `/map${search}`,
+      })
+
+      expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+      await waitFor(() => {
+        const state = useUiStore.getState()
+        expect(state.panel).toBe('stations')
+        expect(state.mapView).toEqual({
+          lat: 52.0,
+          lon: 19.0,
+          zoom: 5,
+          bbox: '',
+        })
+        expect(state.mapViewFromUrl).toBe(false)
+      })
+
+      view.unmount()
+    }
+  })
+
+  it('as_of_station_and_live_survive_map_view_writes', async () => {
+    const stationSearch =
+      '?as_of=2026-09-30&station=station-1&lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${stationSearch}`)
+
+    const stationView = renderWithProviders(<DeepLinkProbe />, {
+      route: `/map${stationSearch}`,
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    act(() => {
+      useUiStore.getState().setPanel('los')
+      useUiStore
+        .getState()
+        .setMapView({ lat: 51.2, lon: 20.3, zoom: 7, bbox: '14,49,24,55' })
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('as_of')).toBe('2026-09-30')
+      expect(params.get('station')).toBe('station-1')
+      expect(params.get('lat')).toBe('51.2')
+      expect(params.get('lon')).toBe('20.3')
+      expect(params.get('z')).toBe('7')
+    })
+
+    stationView.unmount()
+
+    resetStore()
+    const liveSearch = '?live=repeater:repeater-1&lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${liveSearch}`)
+
+    renderWithProviders(<DeepLinkProbe />, { route: `/map${liveSearch}` })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setMapView({ lat: 49.5, lon: 18.2, zoom: 6, bbox: '14,49,24,55' })
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('live')).toBe('repeater:repeater-1')
+      expect(params.get('lat')).toBe('49.5')
+      expect(params.get('lon')).toBe('18.2')
+      expect(params.get('z')).toBe('6')
+    })
   })
 })
 

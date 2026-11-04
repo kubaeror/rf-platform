@@ -83,13 +83,18 @@ export function ScanResults({
 
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  // A new filter snapshot (including a new as-of date) starts at page zero.
-  // Derive the offset for the first render after the change so the old page
-  // offset never leaks into the new query while the reset effect catches up.
+  // A new filter snapshot (including a new as-of date) starts at page zero and
+  // at the top of the results. Derive the offset for the first render after the
+  // change so the old page offset never leaks into the new query while the
+  // reset effect catches up.
   const effectiveOffset = pagesState.key === filterKey ? offset : 0
 
   useEffect(() => {
     setOffset(0)
+
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0
+    }
   }, [filterKey])
 
   const params = useMemo<ScanParams | null>(
@@ -143,6 +148,10 @@ export function ScanResults({
   const total = data?.total ?? 0
   const hasMore = items.length < total
 
+  // TanStack Virtual returns functions that React Compiler cannot memoize;
+  // the library documents this incompatibility, and the list does not opt
+  // into the compiler.
+  // eslint-disable-next-line react-hooks/incompatible-library -- documented TanStack Virtual limitation
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollRef.current,

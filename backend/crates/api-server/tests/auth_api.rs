@@ -23,7 +23,11 @@ const IP_ME: &str = "198.51.100.5";
 const IP_LOGOUT: &str = "198.51.100.6";
 const IP_CHANGE_PASSWORD: &str = "198.51.100.7";
 const IP_CHANGE_PASSWORD_REVOKE: &str = "198.51.100.8";
+const IP_CHANGE_PASSWORD_WRONG: &str = "198.51.100.10";
 const IP_EXPIRED: &str = "198.51.100.9";
+const IP_UNKNOWN_USER: &str = "198.51.100.11";
+const IP_INACTIVE_USER: &str = "198.51.100.12";
+const IP_RATE_LIMIT_IP_ONLY: &str = "198.51.100.13";
 
 #[test]
 fn role_round_trips_between_string_and_enum() {
@@ -105,6 +109,64 @@ async fn login_with_wrong_password_returns_401_without_session_cookie(pool: PgPo
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn unknown_username_returns_generic_401_without_session(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    clear_rate_limit(&state, "nobody", IP_UNKNOWN_USER).await;
+
+    let mut jar = CookieJar::default();
+    let response = login(&app, &mut jar, IP_UNKNOWN_USER, "nobody", "whatever").await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(jar.get(SESSION_COOKIE).is_none());
+    assert!(jar.get(CSRF_COOKIE).is_none());
+    assert_eq!(
+        body_json(response).await,
+        json!({
+            "error": {
+                "code": "unauthorized",
+                "message": "invalid username or password"
+            }
+        }),
+        "an unknown username must not reveal that the account is missing"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn inactive_user_with_correct_password_returns_generic_401_without_session(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let user_id = seed_user(&state.db, "mallory", "correct horse", Role::User, false).await;
+    clear_rate_limit(&state, "mallory", IP_INACTIVE_USER).await;
+
+    let mut jar = CookieJar::default();
+    let response = login(&app, &mut jar, IP_INACTIVE_USER, "mallory", "correct horse").await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(jar.get(SESSION_COOKIE).is_none());
+    assert!(jar.get(CSRF_COOKIE).is_none());
+    assert_eq!(
+        body_json(response).await,
+        json!({
+            "error": {
+                "code": "unauthorized",
+                "message": "invalid username or password"
+            }
+        }),
+        "an inactive account must not reveal that it exists"
+    );
+
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("count sessions");
+    assert_eq!(sessions, 0, "an inactive account must not create a session");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn login_rate_limit_blocks_after_five_failures(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
@@ -165,6 +227,41 @@ async fn successful_login_clears_failed_attempt_counter(pool: PgPool) {
     let mut jar = CookieJar::default();
     let response = login(&app, &mut jar, IP_RATE_LIMIT_CLEAR, "carol", "wrong").await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn login_rate_limit_caps_random_usernames_per_ip(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    // The username key is irrelevant here; clearing deletes the IP counter too.
+    clear_rate_limit(&state, "ghost", IP_RATE_LIMIT_IP_ONLY).await;
+
+    for attempt in 1..=30 {
+        let username = format!("ghost-{attempt}");
+        let mut jar = CookieJar::default();
+        let response = login(&app, &mut jar, IP_RATE_LIMIT_IP_ONLY, &username, "wrong").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "attempt {attempt} should be a normal credential failure"
+        );
+    }
+
+    // Rotating the username must not reset the per-IP cap, and the rejected
+    // attempt must not perform another password verification.
+    let mut jar = CookieJar::default();
+    let response = login(&app, &mut jar, IP_RATE_LIMIT_IP_ONLY, "ghost-31", "wrong").await;
+    assert_eq!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "the 31st attempt from one IP must be rate limited"
+    );
+    assert_eq!(
+        body_json(response).await["error"]["code"],
+        "too_many_requests"
+    );
+    assert!(jar.get(SESSION_COOKIE).is_none());
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -261,6 +358,83 @@ async fn logout_deletes_session_clears_cookies_and_invalidates_old_cookie(pool: 
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn wrong_current_password_does_not_trigger_unauthorized(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    seed_user(&state.db, "ivan", "old password", Role::User, true).await;
+    let mut jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut jar,
+        IP_CHANGE_PASSWORD_WRONG,
+        "ivan",
+        "old password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // A missing session must still be an authentication failure.
+    let anonymous = CookieJar::default();
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/auth/change-password",
+            IP_CHANGE_PASSWORD_WRONG,
+            &anonymous,
+            false,
+            Some(json!({"current_password": "old password", "new_password": "new password"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "change-password without a session must still be unauthorized"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/auth/change-password",
+            IP_CHANGE_PASSWORD_WRONG,
+            &jar,
+            true,
+            Some(json!({"current_password": "not the password", "new_password": "new password"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a wrong current password is a validation error, not an authentication failure"
+    );
+    assert_eq!(body_json(response).await["error"]["code"], "unprocessable");
+
+    // The rejected attempt must not revoke the session cookie.
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/auth/me",
+            IP_CHANGE_PASSWORD_WRONG,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a wrong current password must not log the user out"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn change_password_requires_csrf_rejects_wrong_current_and_updates_hash(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
@@ -296,7 +470,7 @@ async fn change_password_requires_csrf_rejects_wrong_current_and_updates_hash(po
     );
 
     let response = send(&app, change("not the password", "new password", true)).await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     let response = send(&app, change("old password", "new password", true)).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);

@@ -18,7 +18,7 @@ use core_models::models::{ChannelDraft, SourceDraft, StationDraft};
 use core_models::units::dbm_to_watts;
 
 use crate::archive::{RawArchive, RawFile};
-use crate::common::{Cell, XlsxTable, read_xlsx_table, read_xlsx_table_named};
+use crate::common::{Cell, XlsxTable, cell_to_json, read_xlsx_table, read_xlsx_table_named};
 use crate::dane::{DaneClient, Snapshot};
 use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData, ParsedStation};
 use crate::error::{IngestError, Result};
@@ -441,25 +441,6 @@ fn raw_json(headers: &[String], row: &HashMap<String, Cell>) -> serde_json::Valu
         }
     }
     serde_json::Value::Object(values)
-}
-
-/// Converts a source cell to its JSON representation.
-///
-/// Numeric cells become JSON numbers and date cells become ISO date strings;
-/// text (including numeric-looking text) stays a string. Blank cells are
-/// omitted.
-fn cell_to_json(cell: &Cell) -> Option<serde_json::Value> {
-    if cell.is_blank() {
-        return None;
-    }
-    if let Some(number) = cell.as_number() {
-        return Some(serde_json::Value::from(number));
-    }
-    let value = cell.as_string()?;
-    if value.trim().is_empty() {
-        return None;
-    }
-    Some(serde_json::Value::String(value))
 }
 
 /// Converts a source cell to text without losing typed numeric or date cells.

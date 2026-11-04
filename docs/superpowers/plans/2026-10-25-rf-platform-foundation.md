@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 1.99.1 (edition 2024), Axum 0.8.9, SQLx 0.9.0, PostgreSQL 18 + PostGIS 3.6, Redis 8.10.2, SeaweedFS locally and in production (S3-compatible), Docker Compose, SQLx CLI, GitHub Actions validation only.
 
-**Spec:** Conversation decisions dated 2026-10-25. This plan implements the foundation subset only. Later plans cover core-models, UKE ingestor, API/RF engine, Next.js frontend, and live workers/watchdog.
+**Spec:** Conversation decisions dated 2026-10-25. This plan implements the foundation subset only. Later plans cover core-models, UKE ingestor, API/RF engine, Vite + React frontend, and live workers/watchdog.
 
 ## Global Constraints
 
@@ -57,7 +57,7 @@ These are the failure modes most likely to bite a person using this foundation. 
 
 - Any data ingestion or parsing.
 - MVT tiles, scanner, LOS, CHIRP export, auth endpoints, community report endpoints.
-- Frontend code. Step 5 will be a separate plan. Default stack: Next.js App Router + TypeScript + Tailwind + shadcn/ui + MapLibre + OpenFreeMap `dark`; Vite + React + MapLibre is the lighter alternative if chosen before Step 5.
+- Frontend code. Step 5 was a separate plan and shipped as a static SPA on **Vite 8 + React 19 + TypeScript 5.9 + Tailwind 4 + shadcn/ui + MapLibre GL JS 6** with the OpenFreeMap `dark` style; see `docs/superpowers/specs/2026-10-28-step5-frontend-design.md`.
 - Live workers, watchdog, APRS, Signal Wiki, Uniden, device registry.
 - Airband/PKP reference data loading; only the tables and indexes are created here.
 
@@ -1935,7 +1935,7 @@ After this plan, the next plans are:
 1. `core-models` — coordinate/ITU/frequency/date parsers and key/hash functions, tested against real UKE rows.
 2. `uke-ingestor` — dane.gov.pl client, RRL/broadcast/amateur/airport/PWP/radiolink/GSM parsers, diff engine, S3 archive.
 3. `api-server + rf-engine` — MVT, scanner, history, LOS, CHIRP.
-4. `frontend` — Next.js + MapLibre + OpenFreeMap `dark`, drawer, time-travel, export, admin.
+4. `frontend` — Vite 8 + React 19 + MapLibre 6 + OpenFreeMap `dark`, drawer, time-travel, export, admin.
 5. `live-workers + watchdog` — BrandMeister, FM Poland, SondeHub, WebSDR, alerts.
 
 Do not start Step 2 until this plan's smoke test passes and the schema checks are green.

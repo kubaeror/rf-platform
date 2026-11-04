@@ -109,6 +109,10 @@ fn push_filters(builder: &mut QueryBuilder<Postgres>, filters: &IngestRunFilters
 }
 
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
-    tracing::error!(%error, context = context, "ingest run query failed");
-    ApiError::internal("ingest run data unavailable")
+    super::query_error(
+        context,
+        "ingest run query failed",
+        "ingest run data unavailable",
+        error,
+    )
 }

@@ -1516,7 +1516,7 @@ This plan produces a complete Step 3 ingestor: all UKE dane.gov.pl datasets, UKE
 After this plan, the next plans are:
 
 1. `api-server + rf-engine` — MVT, scanner, history, LOS, CHIRP.
-2. `frontend` — Next.js + MapLibre + OpenFreeMap `dark`, drawer, time-travel, export, admin.
+2. `frontend` — Vite 8 + React 19 + MapLibre 6 + OpenFreeMap `dark`, drawer, time-travel, export, admin.
 3. `live-workers + watchdog` — BrandMeister, FM Poland, SondeHub, WebSDR, alerts.
 
 Do not start Step 4 until `cargo test --workspace` is green, the ingestor acceptance test passes against local PostGIS, and a dry-run of RRL/radiolink/GSM produces positive counts.

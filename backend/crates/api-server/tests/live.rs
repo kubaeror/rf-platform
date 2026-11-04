@@ -36,6 +36,9 @@ const IP_WEBSDR_UNAUTH: &str = "203.0.113.72";
 const IP_WEBSDR_PRIVATE: &str = "203.0.113.73";
 const IP_WEBSDR_FIELDS: &str = "203.0.113.74";
 const IP_WEBSDR_NORMALIZE: &str = "203.0.113.75";
+const IP_WEBSDR_DUPLICATE: &str = "203.0.113.76";
+const IP_WEBSDR_EMPTY_PATCH: &str = "203.0.113.77";
+const IP_WEBSDR_CASCADE: &str = "203.0.113.78";
 
 const RAW_SECRET: &str = "raw payload must not leak";
 const ROW_HASH: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
@@ -748,12 +751,24 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
          ) VALUES \
              ('brandmeister', 'OK', 60, now() - interval '1 minute', \
               now() - interval '30 seconds', now() - interval '30 seconds', NULL, 120, 4), \
+             ('degraded-fresh', 'DEGRADED', 60, now() - interval '1 minute', \
+              now() - interval '45 seconds', now() - interval '30 seconds', NULL, 8, 2), \
+             ('failed-first', 'FAILED', NULL, now() - interval '2 minutes', \
+              now() - interval '1 minute', NULL, 'invalid token', 0, 0), \
+             ('no-interval', 'OK', NULL, now() - interval '2 minutes', \
+              now() - interval '1 minute', now() - interval '30 seconds', NULL, 3, 1), \
+             ('running-first', 'RUNNING', 60, now() - interval '1 minute', \
+              NULL, NULL, NULL, 0, 0), \
              ('sondehub', 'FAILED', 60, now() - interval '10 minutes', \
               now() - interval '9 minutes', now() - interval '10 minutes', \
               'connection refused', 7, 0), \
+             ('unknown-first', 'UNKNOWN', 120, now() - interval '1 minute', \
+              NULL, NULL, NULL, 0, 0), \
              ('unknown-worker', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, 0, 0), \
              ('web-sdr', 'OK', 60, now() - interval '30 minutes', \
-              now() - interval '29 minutes', now() - interval '20 minutes', NULL, 10, 1)",
+              now() - interval '29 minutes', now() - interval '20 minutes', NULL, 10, 1), \
+             ('zero-interval', 'OK', 0, now() - interval '2 minutes', \
+              now() - interval '1 minute', now() - interval '30 seconds', NULL, 5, 1)",
     )
     .execute(&state.db)
     .await
@@ -777,7 +792,18 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
         .collect();
     assert_eq!(
         names,
-        vec!["brandmeister", "sondehub", "unknown-worker", "web-sdr"],
+        vec![
+            "brandmeister",
+            "degraded-fresh",
+            "failed-first",
+            "no-interval",
+            "running-first",
+            "sondehub",
+            "unknown-first",
+            "unknown-worker",
+            "web-sdr",
+            "zero-interval"
+        ],
         "workers must be ordered by worker name"
     );
 
@@ -794,20 +820,66 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
     assert!((20..=120).contains(&age), "unexpected age_seconds: {age}");
     assert_eq!(healthy["healthy"], true);
 
-    let failed = &workers[1];
+    // A recent success is fresh regardless of status, matching the health loop;
+    // a DEGRADED row with a recent success must not be reported unhealthy.
+    let degraded_fresh = &workers[1];
+    assert_eq!(degraded_fresh["status"], "DEGRADED");
+    assert_eq!(degraded_fresh["expected_interval_secs"], 60);
+    assert!(degraded_fresh["last_success_at"].is_string());
+    assert_eq!(
+        degraded_fresh["healthy"], true,
+        "a DEGRADED worker with a recent success is fresh"
+    );
+
+    // A failed first run is unhealthy even without a declared cadence, matching
+    // the health loop's permanent-failure exception.
+    let failed_first = &workers[2];
+    assert_eq!(failed_first["status"], "FAILED");
+    assert_eq!(failed_first["expected_interval_secs"], 0);
+    assert!(failed_first["last_success_at"].is_null());
+    assert!(failed_first["age_seconds"].is_null());
+    assert_eq!(failed_first["healthy"], false);
+    assert_eq!(failed_first["last_error"], "invalid token");
+
+    // A recent success with no declared cadence has unknown health, matching
+    // the health loop.
+    let no_interval = &workers[3];
+    assert_eq!(no_interval["status"], "OK");
+    assert_eq!(no_interval["expected_interval_secs"], 0);
+    assert!(no_interval["age_seconds"].as_i64().is_some());
+    assert_eq!(no_interval["healthy"], Value::Null);
+
+    // A first run that has not succeeded and has a declared cadence is unknown,
+    // not unhealthy, matching the health loop.
+    let running_first = &workers[4];
+    assert_eq!(running_first["status"], "RUNNING");
+    assert_eq!(running_first["expected_interval_secs"], 60);
+    assert!(running_first["last_success_at"].is_null());
+    assert!(running_first["age_seconds"].is_null());
+    assert_eq!(running_first["healthy"], Value::Null);
+
+    let failed = &workers[5];
     assert_eq!(failed["status"], "FAILED");
     assert_eq!(failed["last_error"], "connection refused");
     assert!(failed["age_seconds"].as_i64().is_some());
     assert_eq!(failed["healthy"], false);
 
-    let unknown = &workers[2];
+    // An UNKNOWN first run with a declared cadence is still unknown.
+    let unknown_first = &workers[6];
+    assert_eq!(unknown_first["status"], "UNKNOWN");
+    assert_eq!(unknown_first["expected_interval_secs"], 120);
+    assert!(unknown_first["last_success_at"].is_null());
+    assert!(unknown_first["age_seconds"].is_null());
+    assert_eq!(unknown_first["healthy"], Value::Null);
+
+    let unknown = &workers[7];
     assert_eq!(unknown["status"], "UNKNOWN");
     assert_eq!(unknown["expected_interval_secs"], 0);
     assert!(unknown["last_success_at"].is_null());
     assert!(unknown["age_seconds"].is_null());
-    assert_eq!(unknown["healthy"], false);
+    assert_eq!(unknown["healthy"], Value::Null);
 
-    let stale = &workers[3];
+    let stale = &workers[8];
     assert_eq!(stale["status"], "OK");
     let age = stale["age_seconds"].as_i64().expect("stale age_seconds");
     assert!(age >= 600, "unexpected stale age_seconds: {age}");
@@ -815,6 +887,13 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
         stale["healthy"], false,
         "an OK worker older than the freshness window is unhealthy"
     );
+
+    // A non-positive declared cadence is also unknown, not healthy.
+    let zero_interval = &workers[9];
+    assert_eq!(zero_interval["status"], "OK");
+    assert_eq!(zero_interval["expected_interval_secs"], 0);
+    assert!(zero_interval["age_seconds"].as_i64().is_some());
+    assert_eq!(zero_interval["healthy"], Value::Null);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -938,10 +1017,37 @@ async fn admin_web_sdr_crud_is_admin_only(pool: PgPool) {
     assert!((created["location"]["lat"].as_f64().expect("lat") - 52.2297).abs() < 1e-6);
     assert!((created["location"]["lon"].as_f64().expect("lon") - 21.0122).abs() < 1e-6);
     let created_id = created["id"].as_str().expect("created id").to_string();
+    let created_uuid = Uuid::parse_str(&created_id).expect("uuid");
+
+    // A normal user cannot update or delete a receiver either.
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{created_id}"),
+        &user_jar,
+        IP_WEBSDR_USER,
+        json!({"name": "Nope"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/admin/web-sdrs/{created_id}"),
+            IP_WEBSDR_USER,
+            &user_jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
     let stored: (Option<Uuid>, String) =
         sqlx::query_as("SELECT created_by, source FROM web_sdr_receivers WHERE id = $1")
-            .bind(Uuid::parse_str(&created_id).expect("uuid"))
+            .bind(created_uuid)
             .fetch_one(&state.db)
             .await
             .expect("created receiver row");
@@ -1001,6 +1107,27 @@ async fn admin_web_sdr_crud_is_admin_only(pool: PgPool) {
         "deactivated receivers remain visible to admins"
     );
 
+    // Reactivating flips both the response and the stored row.
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{created_id}"),
+        &jar,
+        IP_WEBSDR_ADMIN,
+        json!({"is_active": true}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let reactivated = body_json(response).await;
+    assert_eq!(reactivated["is_active"], true);
+    let stored_active: bool =
+        sqlx::query_scalar("SELECT is_active FROM web_sdr_receivers WHERE id = $1")
+            .bind(created_uuid)
+            .fetch_one(&state.db)
+            .await
+            .expect("stored active flag");
+    assert!(stored_active, "reactivation must be stored");
+
     let response = send(
         &app,
         request(
@@ -1055,6 +1182,163 @@ async fn admin_web_sdr_crud_is_admin_only(pool: PgPool) {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_web_sdr_rejects_duplicate_url(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEBSDR_DUPLICATE,
+        "websdr-duplicate-admin",
+        "websdr duplicate password",
+    )
+    .await;
+
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/web-sdrs",
+        &jar,
+        IP_WEBSDR_DUPLICATE,
+        json!({"name": "Pierwszy", "url": "https://sdr.example.test:8073/"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    // The duplicate differs only before normalization, which must still hit the
+    // unique constraint.
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/web-sdrs",
+        &jar,
+        IP_WEBSDR_DUPLICATE,
+        json!({"name": "Duplikat", "url": "HTTPS://SDR.EXAMPLE.TEST:8073"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "conflict", "{body}");
+    assert_eq!(
+        body["error"]["message"], "a receiver with this URL already exists",
+        "{body}"
+    );
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sdr_receivers")
+        .fetch_one(&state.db)
+        .await
+        .expect("receiver count");
+    assert_eq!(count, 1, "the duplicate must not be stored");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_web_sdr_rejects_empty_patch(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEBSDR_EMPTY_PATCH,
+        "websdr-empty-admin",
+        "websdr empty password",
+    )
+    .await;
+
+    let receiver_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO web_sdr_receivers (name, url, source, created_by) \
+         VALUES ('Bez zmian', 'https://empty.example.test/', 'MANUAL', $1) \
+         RETURNING id",
+    )
+    .bind(admin_id)
+    .fetch_one(&state.db)
+    .await
+    .expect("receiver is inserted");
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{receiver_id}"),
+        &jar,
+        IP_WEBSDR_EMPTY_PATCH,
+        json!({}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "bad_request", "{body}");
+    assert_eq!(
+        body["error"]["message"], "at least one receiver field must be provided",
+        "{body}"
+    );
+
+    let name: String = sqlx::query_scalar("SELECT name FROM web_sdr_receivers WHERE id = $1")
+        .bind(receiver_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("stored receiver");
+    assert_eq!(name, "Bez zmian");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_web_sdr_delete_cascades_checks(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEBSDR_CASCADE,
+        "websdr-cascade-admin",
+        "websdr cascade password",
+    )
+    .await;
+
+    let receiver_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO web_sdr_receivers (name, url, source, created_by) \
+         VALUES ('Kasowany', 'https://cascade.example.test/', 'MANUAL', $1) \
+         RETURNING id",
+    )
+    .bind(admin_id)
+    .fetch_one(&state.db)
+    .await
+    .expect("receiver is inserted");
+
+    sqlx::query(
+        "INSERT INTO web_sdr_checks (receiver_id, status, http_status, latency_ms, users) \
+         VALUES ($1, 'ONLINE', 200, 42, 3)",
+    )
+    .bind(receiver_id)
+    .execute(&state.db)
+    .await
+    .expect("receiver check is inserted");
+
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/admin/web-sdrs/{receiver_id}"),
+            IP_WEBSDR_CASCADE,
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let checks: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sdr_checks")
+        .fetch_one(&state.db)
+        .await
+        .expect("check count");
+    assert_eq!(checks, 0, "web_sdr_checks rows must cascade on delete");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -36,8 +36,11 @@ export function roleLabel(role: Role): string {
 export function useAdminUsers(params: AdminUsersParams) {
   return useQuery<UsersResponse>({
     queryKey: ['admin-users', params],
-    queryFn: () =>
-      apiFetch<UsersResponse>('/api/v1/admin/users', { query: params }),
+    queryFn: ({ signal }) =>
+      apiFetch<UsersResponse>('/api/v1/admin/users', {
+        query: params,
+        signal,
+      }),
   })
 }
 

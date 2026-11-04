@@ -2,9 +2,10 @@ import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
+import { useUiStore } from '@/stores/ui'
 import { server } from '../../test/msw'
 import { renderWithProviders } from '../../test/render'
 import { ME_QUERY_KEY } from './AuthProvider'
@@ -324,6 +325,49 @@ describe('ChangePasswordDialog', () => {
     )
     expect(requestCount).toBe(0)
   })
+
+  it('shows the current-password error and stays open when the API returns 422', async () => {
+    let unauthorizedEvents = 0
+    const onUnauthorized = () => {
+      unauthorizedEvents += 1
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+
+    try {
+      server.use(
+        http.post('/api/v1/auth/change-password', () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: 'unprocessable',
+                message: 'current password is incorrect',
+              },
+            },
+            { status: 422 },
+          ),
+        ),
+      )
+
+      renderWithProviders(<ChangePasswordDialog />)
+      const user = userEvent.setup()
+
+      await user.click(screen.getByRole('button', { name: 'Zmień hasło' }))
+      await user.type(screen.getByLabelText('Obecne hasło'), 'wrong-pass')
+      await user.type(screen.getByLabelText('Nowe hasło'), 'new-pass')
+      await user.type(screen.getByLabelText('Potwierdź nowe hasło'), 'new-pass')
+      await user.click(
+        screen.getByRole('button', { name: 'Zapisz nowe hasło' }),
+      )
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Obecne hasło jest nieprawidłowe',
+      )
+      expect(unauthorizedEvents).toBe(0)
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    }
+  })
 })
 
 describe('AuthProvider session cache', () => {
@@ -332,6 +376,47 @@ describe('AuthProvider session cache', () => {
     ['scan', { lat: 52.2, lon: 21 }],
     ['admin', 'users'],
   ] as const
+
+  const SEEDED_FILTERS = {
+    kinds: ['repeater'],
+    statuses: ['active'],
+    sourceTypes: ['community'],
+    showStations: false,
+    showLinks: false,
+    showNetworkSites: false,
+    showLiveRepeaters: false,
+    showSondes: false,
+    showWebSdrs: false,
+    showLabels: false,
+  }
+
+  const SEEDED_MAP_VIEW = {
+    lat: 50.0614,
+    lon: 19.9366,
+    zoom: 12,
+    bbox: '19.8,50.0,20.1,50.1',
+  }
+
+  const DEFAULT_FILTERS = {
+    kinds: [],
+    statuses: [],
+    sourceTypes: [],
+    showStations: true,
+    showLinks: true,
+    showNetworkSites: true,
+    showLiveRepeaters: true,
+    showSondes: true,
+    showWebSdrs: true,
+    showLabels: true,
+  }
+
+  const DEFAULT_MAP_VIEW = { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' }
+
+  beforeEach(() => {
+    // The UI store is module-global, so reset it before each test to keep the
+    // seeded state from one case out of the next.
+    useUiStore.setState(useUiStore.getInitialState(), true)
+  })
 
   function seedSessionCache(
     queryClient: ReturnType<typeof renderWithProviders>['queryClient'],
@@ -349,11 +434,79 @@ describe('AuthProvider session cache', () => {
     }
   }
 
-  it('clears cached app data on logout while keeping the auth state', async () => {
+  function seedUiState() {
+    useUiStore.setState({
+      asOf: '2026-01-02T03:04:05.000Z',
+      panel: 'scanner',
+      panelOpen: true,
+      selectedStationId: 'station-selected',
+      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      deepLinkLiveFocus: { kind: 'sonde', serial: 'S1234567' },
+      filters: SEEDED_FILTERS,
+      mapView: SEEDED_MAP_VIEW,
+      scanPoint: { lat: 52.2297, lon: 21.0122 },
+      scanRadiusKm: 120,
+      losTarget: { lat: 50.0647, lon: 19.945 },
+      losStationId: 'station-los',
+      losChannelKey: 'channel-1',
+      losLine: {
+        from: { lat: 52.2297, lon: 21.0122 },
+        to: { lat: 50.0647, lon: 19.945 },
+        clear: true,
+      },
+      mapTool: 'los',
+      searchFocusNonce: 4,
+      layersOpen: false,
+    })
+  }
+
+  function assertUiStateReset() {
+    const state = useUiStore.getState()
+
+    expect(state).toMatchObject({
+      asOf: null,
+      panel: 'stations',
+      panelOpen: false,
+      selectedStationId: null,
+      liveSelection: null,
+      deepLinkLiveFocus: null,
+      scanPoint: null,
+      scanRadiusKm: 50,
+      losTarget: null,
+      losStationId: null,
+      losChannelKey: null,
+      losLine: null,
+      mapTool: 'none',
+      searchFocusNonce: 0,
+      layersOpen: true,
+    })
+    expect(state.filters).toEqual(DEFAULT_FILTERS)
+    expect(state.mapView).toEqual(DEFAULT_MAP_VIEW)
+    expect(state.filters).not.toBe(SEEDED_FILTERS)
+    expect(state.filters.kinds).not.toBe(SEEDED_FILTERS.kinds)
+    expect(state.mapView).not.toBe(SEEDED_MAP_VIEW)
+
+    // Resetting again must hand out fresh nested objects; otherwise a caller
+    // that mutated the current defaults would poison the next session.
+    const currentFilters = state.filters
+    const currentMapView = state.mapView
+    currentFilters.kinds.push('leak')
+    currentMapView.zoom = 99
+    useUiStore.getState().resetUiState()
+
+    expect(useUiStore.getState().filters).not.toBe(currentFilters)
+    expect(useUiStore.getState().filters.kinds).not.toBe(currentFilters.kinds)
+    expect(useUiStore.getState().mapView).not.toBe(currentMapView)
+    expect(useUiStore.getState().filters.kinds).toEqual([])
+    expect(useUiStore.getState().mapView.zoom).toBe(5)
+  }
+
+  it('logout_resets_ui_state', async () => {
     const { queryClient } = renderWithProviders(<AuthProbe />)
 
     expect(await screen.findByText('tester')).toBeInTheDocument()
     seedSessionCache(queryClient)
+    seedUiState()
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))
@@ -361,13 +514,15 @@ describe('AuthProvider session cache', () => {
     expect(await screen.findByText('anonymous')).toBeInTheDocument()
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     assertSessionCacheCleared(queryClient)
+    assertUiStateReset()
   })
 
-  it('clears cached app data when the API reports a 401', async () => {
+  it('unauthorized_resets_ui_state', async () => {
     const { queryClient } = renderWithProviders(<AuthProbe />)
 
     expect(await screen.findByText('tester')).toBeInTheDocument()
     seedSessionCache(queryClient)
+    seedUiState()
 
     act(() => {
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
@@ -376,5 +531,6 @@ describe('AuthProvider session cache', () => {
     expect(await screen.findByText('anonymous')).toBeInTheDocument()
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     assertSessionCacheCleared(queryClient)
+    assertUiStateReset()
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { toast } from 'sonner'
 
@@ -72,33 +72,43 @@ export function WebSdrDialog({
   const isEdit = receiver !== null && receiver !== undefined
   const pending = createReceiver.isPending || updateReceiver.isPending
 
-  useEffect(() => {
+  const [previousSync, setPreviousSync] = useState<{
+    open: boolean
+    receiver: typeof receiver
+  } | null>(null)
+
+  // Populate the form when the dialog opens, during render so the first paint
+  // already shows the receiver being edited.
+  if (
+    !previousSync ||
+    previousSync.open !== open ||
+    previousSync.receiver !== receiver
+  ) {
+    setPreviousSync({ open, receiver })
     setError(null)
 
-    if (!open) {
-      return
+    if (open) {
+      if (receiver) {
+        setName(receiver.name)
+        setUrl(receiver.url)
+        setLat(receiver.location ? String(receiver.location.lat) : '')
+        setLon(receiver.location ? String(receiver.location.lon) : '')
+        setLocationName(receiver.location_name ?? '')
+        setBands(receiver.bands ?? '')
+        setNotes(receiver.notes ?? '')
+        setActive(receiver.is_active)
+      } else {
+        setName('')
+        setUrl('')
+        setLat('')
+        setLon('')
+        setLocationName('')
+        setBands('')
+        setNotes('')
+        setActive(true)
+      }
     }
-
-    if (receiver) {
-      setName(receiver.name)
-      setUrl(receiver.url)
-      setLat(receiver.location ? String(receiver.location.lat) : '')
-      setLon(receiver.location ? String(receiver.location.lon) : '')
-      setLocationName(receiver.location_name ?? '')
-      setBands(receiver.bands ?? '')
-      setNotes(receiver.notes ?? '')
-      setActive(receiver.is_active)
-    } else {
-      setName('')
-      setUrl('')
-      setLat('')
-      setLon('')
-      setLocationName('')
-      setBands('')
-      setNotes('')
-      setActive(true)
-    }
-  }, [open, receiver])
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

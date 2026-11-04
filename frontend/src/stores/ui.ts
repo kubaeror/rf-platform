@@ -65,6 +65,14 @@ export interface MapView {
   bbox: string
 }
 
+/** An explicit request to move the map camera, e.g. from a URL popstate. */
+export interface MapViewRequest {
+  lat: number
+  lon: number
+  zoom: number
+  seq: number
+}
+
 export interface UiState {
   asOf: string | null
   panel: PanelTab
@@ -75,6 +83,10 @@ export interface UiState {
   deepLinkLiveFocus: LiveSelection | null
   filters: MapFilters
   mapView: MapView
+  /** True when the first map view came from a valid `lat`/`lon`/`z` URL. */
+  mapViewFromUrl: boolean
+  /** The latest imperative camera request, distinguished by `seq`. */
+  mapViewRequest: MapViewRequest | null
   scanPoint: GeoPoint | null
   scanRadiusKm: number
   losTarget: GeoPoint | null
@@ -86,6 +98,8 @@ export interface UiState {
   searchFocusNonce: number
   /** Whether the map's layer toggles are expanded. */
   layersOpen: boolean
+  /** Restore every client-only UI field to its initial value. */
+  resetUiState: () => void
   setAsOf: (asOf: string | null) => void
   setPanel: (panel: PanelTab) => void
   setPanelOpen: (open: boolean) => void
@@ -94,6 +108,9 @@ export interface UiState {
   setDeepLinkLiveFocus: (selection: LiveSelection | null) => void
   setFilters: (filters: Partial<MapFilters>) => void
   setMapView: (mapView: MapView) => void
+  setMapViewFromUrl: (mapViewFromUrl: boolean) => void
+  requestMapView: (view: { lat: number; lon: number; zoom: number }) => void
+  clearMapViewRequest: (seq: number) => void
   setScanPoint: (point: GeoPoint | null) => void
   setScanRadiusKm: (radiusKm: number) => void
   setLosTarget: (target: GeoPoint | null) => void
@@ -125,6 +142,8 @@ const initialUiState = {
     showLabels: true,
   },
   mapView: { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' },
+  mapViewFromUrl: false,
+  mapViewRequest: null,
   scanPoint: null,
   scanRadiusKm: 50,
   losTarget: null,
@@ -136,6 +155,7 @@ const initialUiState = {
   layersOpen: true,
 } satisfies Omit<
   UiState,
+  | 'resetUiState'
   | 'setAsOf'
   | 'setPanel'
   | 'setPanelOpen'
@@ -144,6 +164,9 @@ const initialUiState = {
   | 'setDeepLinkLiveFocus'
   | 'setFilters'
   | 'setMapView'
+  | 'setMapViewFromUrl'
+  | 'requestMapView'
+  | 'clearMapViewRequest'
   | 'setScanPoint'
   | 'setScanRadiusKm'
   | 'setLosTarget'
@@ -155,10 +178,30 @@ const initialUiState = {
   | 'toggleLayers'
 >
 
+/**
+ * Build a fresh copy of the defaults. The nested objects are cloned so a reset
+ * cannot hand callers the shared literals, which they could then mutate.
+ */
+function createInitialUiState() {
+  return {
+    ...initialUiState,
+    filters: {
+      ...initialUiState.filters,
+      kinds: [...initialUiState.filters.kinds],
+      statuses: [...initialUiState.filters.statuses],
+      sourceTypes: [...initialUiState.filters.sourceTypes],
+    },
+    mapView: { ...initialUiState.mapView },
+  }
+}
+
+// A single monotonic counter keeps request ids unique across store resets and
+// component remounts, so an old map instance can never clear a newer request.
+let nextMapViewRequestSeq = 0
+
 export const useUiStore = create<UiState>()((set) => ({
-  ...initialUiState,
-  filters: { ...initialUiState.filters },
-  mapView: { ...initialUiState.mapView },
+  ...createInitialUiState(),
+  resetUiState: () => set(createInitialUiState()),
   // Live data has no historical view, so travelling in time drops the live
   // selection (and with it the detail popover and sonde track).
   setAsOf: (asOf) =>
@@ -194,6 +237,32 @@ export const useUiStore = create<UiState>()((set) => ({
   setFilters: (filters) =>
     set((state) => ({ filters: { ...state.filters, ...filters } })),
   setMapView: (mapView) => set({ mapView }),
+  setMapViewFromUrl: (mapViewFromUrl) => set({ mapViewFromUrl }),
+  requestMapView: (view) =>
+    set((state) => {
+      const current = state.mapViewRequest
+
+      // The router effect and the popstate listener can report the same URL
+      // view; keep one request (and one jump) for it.
+      if (
+        current &&
+        current.lat === view.lat &&
+        current.lon === view.lon &&
+        current.zoom === view.zoom
+      ) {
+        return {}
+      }
+
+      nextMapViewRequestSeq += 1
+
+      return {
+        mapViewRequest: { ...view, seq: nextMapViewRequestSeq },
+      }
+    }),
+  clearMapViewRequest: (seq) =>
+    set((state) =>
+      state.mapViewRequest?.seq === seq ? { mapViewRequest: null } : {},
+    ),
   setScanPoint: (scanPoint) => set({ scanPoint }),
   setScanRadiusKm: (scanRadiusKm) => set({ scanRadiusKm }),
   setLosTarget: (losTarget) => set({ losTarget }),

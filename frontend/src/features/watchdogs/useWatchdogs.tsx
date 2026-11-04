@@ -41,9 +41,10 @@ export function watchdogErrorMessage(error: unknown, fallback: string): string {
 export function useWatchdogs(all = false) {
   return useQuery<WatchdogsResponse>({
     queryKey: [...WATCHDOGS_QUERY_KEY, { all }],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       apiFetch<WatchdogsResponse>('/api/v1/watchdogs', {
         query: all ? { all: true } : undefined,
+        signal,
       }),
     placeholderData: keepPreviousData,
   })
@@ -53,11 +54,12 @@ export function useWatchdogs(all = false) {
 export function useWatchdogEvents(id?: string) {
   return useQuery<AlertEventsResponse>({
     queryKey: ['watchdog-events', id],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       apiFetch<AlertEventsResponse>(
         id
           ? `/api/v1/watchdogs/${id}/events`
           : '/api/v1/watchdogs/events',
+        { signal },
       ),
   })
 }

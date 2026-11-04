@@ -603,6 +603,70 @@ describe('StationDetailPanel', () => {
     expect(screen.queryByText(/raw/)).not.toBeInTheDocument()
   })
 
+  it('station_detail_never_links_unsafe_source_urls', async () => {
+    const unsafeUrls = [
+      'javascript:alert(1)',
+      'data:text/html,<p>x</p>',
+      '//evil.example',
+      'not a url',
+    ]
+
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({
+          sources: unsafeUrls.map((sourceUrl, index) =>
+            makeSource({
+              source_record_id: `RRL/${index + 1}`,
+              source_url: sourceUrl,
+            }),
+          ),
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+
+    const anchors = Array.from(document.querySelectorAll('a'))
+
+    for (const unsafeUrl of unsafeUrls) {
+      expect(
+        anchors.some((anchor) => anchor.getAttribute('href') === unsafeUrl),
+      ).toBe(false)
+      expect(
+        screen.queryByRole('link', { name: unsafeUrl }),
+      ).not.toBeInTheDocument()
+      expect(screen.getByText(unsafeUrl)).toBeInTheDocument()
+    }
+  })
+
+  it('station_detail_links_safe_https_source_urls', async () => {
+    const safeUrl = 'https://example.test/rrl.xlsx'
+
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({
+          sources: [makeSource({ source_url: safeUrl })],
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const link = await screen.findByRole('link', { name: safeUrl })
+
+    expect(link).toHaveAttribute('href', safeUrl)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noreferrer')
+  })
+
   it('emits fly, LOS and CHIRP actions', async () => {
     let exportRequest: URL | null = null
     server.use(

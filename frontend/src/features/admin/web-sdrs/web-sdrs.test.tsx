@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -12,6 +13,13 @@ import { AdminWebSdrsPage } from '@/routes/AdminWebSdrsPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { AdminWebSdrSummary, Role } from '@/types/api'
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}))
 
 const requests: URL[] = []
 
@@ -26,6 +34,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   requests.length = 0
+  vi.clearAllMocks()
 })
 
 afterEach(() => {
@@ -281,6 +290,49 @@ describe('AdminWebSdrsPage', () => {
     })
   })
 
+  it('shows the API conflict message and keeps the dialog open for a duplicate URL', async () => {
+    let posted = false
+
+    server.use(
+      receiversHandler([makeReceiver()]),
+      http.post('/api/v1/admin/web-sdrs', async () => {
+        posted = true
+
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'conflict',
+              message: 'a receiver with this URL already exists',
+            },
+          },
+          { status: 409 },
+        )
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Warszawa WebSDR')
+
+    await user.click(screen.getByRole('button', { name: 'Nowy odbiornik' }))
+    expect(
+      await screen.findByRole('dialog', { name: 'Nowy odbiornik WebSDR' }),
+    ).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Nazwa'), 'Duplikat')
+    await clearAndType(user, 'URL', 'https://sdr.example.test/')
+    await user.click(screen.getByRole('button', { name: 'Utwórz odbiornik' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'a receiver with this URL already exists',
+    )
+    expect(posted).toBe(true)
+    expect(
+      screen.getByRole('dialog', { name: 'Nowy odbiornik WebSDR' }),
+    ).toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
   it('edits a receiver with all fields and is_active', async () => {
     let patched: { id: string; body: unknown } | null = null
 
@@ -358,6 +410,42 @@ describe('AdminWebSdrsPage', () => {
     await waitFor(() => {
       expect(patched).toEqual({ is_active: false })
     })
+  })
+
+  it('activates an inactive receiver', async () => {
+    let patched: unknown = null
+    let active = false
+
+    server.use(
+      http.get('/api/v1/admin/web-sdrs', () =>
+        HttpResponse.json({
+          receivers: [makeReceiver({ is_active: active })],
+        }),
+      ),
+      http.patch(
+        '/api/v1/admin/web-sdrs/:id',
+        async ({ request }) => {
+          patched = await request.json()
+          active = true
+          return HttpResponse.json(makeReceiver({ is_active: true }))
+        },
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Warszawa WebSDR')
+    expect(screen.getByText('Nieaktywny')).toBeInTheDocument()
+
+    await openAction(user, 'Warszawa WebSDR', 'Aktywuj')
+
+    await waitFor(() => {
+      expect(patched).toEqual({ is_active: true })
+    })
+    expect(
+      await within(screen.getByTestId('web-sdr-row')).findByText('Aktywny'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Nieaktywny')).not.toBeInTheDocument()
   })
 
   it('confirms before deleting a receiver', async () => {

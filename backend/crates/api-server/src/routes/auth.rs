@@ -14,7 +14,7 @@ use crate::auth::cookie::{
     CSRF_COOKIE, SESSION_COOKIE, clear_cookie, cookie_value, csrf_cookie, session_cookie,
 };
 use crate::auth::csrf::new_csrf_token;
-use crate::auth::password::{hash_password, verify_password};
+use crate::auth::password::{DUMMY_PASSWORD_HASH, hash_password, verify_password};
 use crate::auth::rate_limit::{ClientIp, check_login_attempt, clear_login_attempts};
 use crate::auth::session::{hash_token, new_token};
 use crate::error::ApiError;
@@ -23,13 +23,30 @@ use crate::models::{
     Role,
 };
 
-#[derive(Debug, FromRow)]
+#[derive(Clone, Debug, FromRow)]
 struct LoginRow {
     id: Uuid,
     username: String,
     password_hash: String,
     role: String,
     is_active: bool,
+}
+
+/// Verify the supplied password against the real hash, or against the fixed
+/// dummy hash when the username does not exist.
+///
+/// Every login attempt must perform this Argon2 work so response timing does
+/// not reveal whether an account exists. A missing user still verifies the
+/// dummy hash, but it never authenticates.
+fn verify_login_password(user: Option<&LoginRow>, password: &str) -> bool {
+    let hash = user
+        .map(|user| user.password_hash.as_str())
+        .unwrap_or(DUMMY_PASSWORD_HASH);
+
+    // Verify first, then reject a missing user: short-circuiting would skip
+    // the dummy Argon2 work and reintroduce the timing signal.
+    let verified = verify_password(hash, password);
+    user.is_some() && verified
 }
 
 pub fn public_router() -> Router<AppState> {
@@ -73,11 +90,25 @@ pub async fn login(
         ApiError::internal("login unavailable")
     })?;
 
+    // Argon2 is CPU-bound; run it on the blocking pool so a burst of login
+    // attempts cannot stall the async worker. Missing users still verify the
+    // dummy hash to keep the timing comparable.
+    let password = payload.password.clone();
+    let verification_user = user.clone();
+    let password_ok = tokio::task::spawn_blocking(move || {
+        verify_login_password(verification_user.as_ref(), &password)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "password verification task failed");
+        ApiError::internal("login unavailable")
+    })?;
+
     let Some(user) = user else {
         return Err(ApiError::unauthorized("invalid username or password"));
     };
 
-    if !user.is_active || !verify_password(&user.password_hash, &payload.password) {
+    if !user.is_active || !password_ok {
         return Err(ApiError::unauthorized("invalid username or password"));
     }
 
@@ -213,7 +244,7 @@ pub async fn change_password(
     };
 
     if !verify_password(&stored_hash, &payload.current_password) {
-        return Err(ApiError::unauthorized("current password is incorrect"));
+        return Err(ApiError::unprocessable("current password is incorrect"));
     }
 
     let new_hash = hash_password(&payload.new_password)?;
@@ -283,4 +314,56 @@ fn append_cookie(headers: &mut HeaderMap, cookie: &str) -> Result<(), ApiError> 
         .map_err(|error| ApiError::internal(format!("invalid cookie header: {error}")))?;
     headers.append(SET_COOKIE, value);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::password::DUMMY_PASSWORD_HASH;
+
+    const DUMMY_PASSWORD: &str = "timing-equalization-dummy";
+
+    fn login_row(password_hash: String, is_active: bool) -> LoginRow {
+        LoginRow {
+            id: Uuid::nil(),
+            username: "timing-user".to_owned(),
+            password_hash,
+            role: "user".to_owned(),
+            is_active,
+        }
+    }
+
+    #[test]
+    fn login_timing_always_verifies_a_password_hash() {
+        assert!(
+            verify_password(DUMMY_PASSWORD_HASH, DUMMY_PASSWORD),
+            "the dummy hash must verify its sentinel password"
+        );
+        assert!(
+            !verify_password(DUMMY_PASSWORD_HASH, "not the dummy password"),
+            "the dummy hash must reject other passwords"
+        );
+
+        assert!(
+            !verify_login_password(None, DUMMY_PASSWORD),
+            "a missing user must never authenticate, even with the dummy sentinel"
+        );
+        assert!(
+            !verify_login_password(None, "not the dummy password"),
+            "a missing user with a wrong password must fail"
+        );
+
+        let real_hash = hash_password("correct horse").expect("hash password");
+        let inactive = login_row(real_hash.clone(), false);
+        assert!(
+            verify_login_password(Some(&inactive), "correct horse"),
+            "an inactive account must verify its real password hash"
+        );
+
+        let active = login_row(real_hash, true);
+        assert!(
+            !verify_login_password(Some(&active), "wrong"),
+            "an active account with a wrong password must fail"
+        );
+    }
 }

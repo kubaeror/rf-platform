@@ -1,14 +1,93 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 
+import { MAP_MAX_ZOOM } from '@/features/map/mapConfig'
 import {
   sameLiveSelection,
   useUiStore,
   type LiveSelection,
+  type MapView,
+  type PanelTab,
 } from '@/stores/ui'
 
 export const STATION_PARAM = 'station'
 export const LIVE_PARAM = 'live'
+export const PANEL_PARAM = 'panel'
+export const LAT_PARAM = 'lat'
+export const LON_PARAM = 'lon'
+export const ZOOM_PARAM = 'z'
+
+const PANEL_TABS: readonly PanelTab[] = ['stations', 'live', 'scanner', 'los']
+
+interface UrlMapView {
+  lat: number
+  lon: number
+  zoom: number
+}
+
+function parsePanelParam(value: string | null): PanelTab | null {
+  if (!value) {
+    return null
+  }
+
+  return PANEL_TABS.includes(value as PanelTab) ? (value as PanelTab) : null
+}
+
+function parseNumberParam(value: string | null): number | null {
+  if (value === null) {
+    return null
+  }
+
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return null
+  }
+
+  const parsed = Number(trimmed)
+
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+/**
+ * The map view is restored only when `lat`, `lon`, and `z` are all present and
+ * inside their valid ranges; a partial or malformed view is ignored entirely.
+ */
+function parseMapViewParam(search: string): UrlMapView | null {
+  const params = new URLSearchParams(search)
+  const lat = parseNumberParam(params.get(LAT_PARAM))
+  const lon = parseNumberParam(params.get(LON_PARAM))
+  const zoom = parseNumberParam(params.get(ZOOM_PARAM))
+
+  if (lat === null || lon === null || zoom === null) {
+    return null
+  }
+
+  if (lat < -90 || lat > 90) {
+    return null
+  }
+
+  if (lon < -180 || lon > 180) {
+    return null
+  }
+
+  if (zoom < 0 || zoom > MAP_MAX_ZOOM) {
+    return null
+  }
+
+  return { lat, lon, zoom }
+}
+
+function sameMapViewport(left: MapView, right: UrlMapView): boolean {
+  return (
+    left.lat === right.lat &&
+    left.lon === right.lon &&
+    left.zoom === right.zoom
+  )
+}
+
+function formatNumber(value: number): string {
+  return String(Number(value.toFixed(6)))
+}
 
 /**
  * Parse the `live` query parameter. The format is `repeater:<id>`,
@@ -113,22 +192,46 @@ function writeLiveToLocation(live: LiveSelection | null): void {
   })
 }
 
+function writePanelToLocation(panel: PanelTab): void {
+  updateLocation((params) => {
+    params.set(PANEL_PARAM, panel)
+  })
+}
+
 /**
- * Keep the `station` and `live` query parameters in sync with the selection
- * store without a router navigation. The URL is the entry point; store
- * changes are written back with `history.replaceState` so the back button is
- * not polluted.
+ * Only real viewports are persisted: the default store view never reached the
+ * map, so writing it on mount would add params for a map the user has not
+ * moved yet.
+ */
+function writeMapViewToLocation(mapView: MapView): void {
+  updateLocation((params) => {
+    params.set(LAT_PARAM, formatNumber(mapView.lat))
+    params.set(LON_PARAM, formatNumber(mapView.lon))
+    params.set(ZOOM_PARAM, formatNumber(mapView.zoom))
+  })
+}
+
+/**
+ * Keep the map query parameters (`station`, `live`, `panel`, `lat`, `lon`,
+ * `z`) in sync with the UI store without a router navigation. The URL is the
+ * entry point; store changes are written back with `history.replaceState` so
+ * the back button is not polluted.
  */
 export function useDeepLink(): void {
   const location = useLocation()
   const selectedStationId = useUiStore((state) => state.selectedStationId)
   const liveSelection = useUiStore((state) => state.liveSelection)
+  const panel = useUiStore((state) => state.panel)
+  const mapView = useUiStore((state) => state.mapView)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
   )
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
   const setPanel = useUiStore((state) => state.setPanel)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+  const setMapView = useUiStore((state) => state.setMapView)
+  const setMapViewFromUrl = useUiStore((state) => state.setMapViewFromUrl)
+  const requestMapView = useUiStore((state) => state.requestMapView)
   const setDeepLinkLiveFocus = useUiStore(
     (state) => state.setDeepLinkLiveFocus,
   )
@@ -137,15 +240,38 @@ export function useDeepLink(): void {
   // the stale store value must not be written back to the URL.
   const pendingStation = useRef<string | null | undefined>(undefined)
   const pendingLive = useRef<LiveSelection | null | undefined>(undefined)
+  const pendingPanel = useRef<PanelTab | undefined>(undefined)
+  const pendingMapView = useRef<UrlMapView | undefined>(undefined)
+  // Do not add the default panel to an otherwise clean URL on mount; only an
+  // actual tab change is persisted.
+  const writtenPanel = useRef(panel)
+  // The router location effect and the native popstate listener can report the
+  // same URL; applying it twice would issue a second map request after the
+  // first one was consumed. Deduplicate at this shared boundary.
+  const lastAppliedSearch = useRef<string | undefined>(undefined)
 
   const onMap = location.pathname.startsWith('/map')
 
   const applySearch = useCallback(
     (search: string) => {
+      if (lastAppliedSearch.current === search) {
+        return
+      }
+
+      lastAppliedSearch.current = search
+
       const next = readDeepLink(search)
+      const params = new URLSearchParams(search)
       const state = useUiStore.getState()
       const stationMatches = state.selectedStationId === next.station
       const liveMatches = sameLiveSelection(state.liveSelection, next.live)
+
+      // A selection owns the panel; a bare `panel` only applies without one.
+      const urlPanel =
+        next.live || next.station
+          ? null
+          : parsePanelParam(params.get(PANEL_PARAM))
+      const urlMapView = parseMapViewParam(search)
 
       if (stationMatches && liveMatches) {
         // No re-render will clear the pending values below, so clear them now;
@@ -175,18 +301,45 @@ export function useDeepLink(): void {
       setDeepLinkLiveFocus(next.live)
 
       if (next.live) {
+        pendingPanel.current = undefined
         setPanel('live')
         // On mobile and tablet the panel lives in a modal sheet, which stays
         // closed unless the deep link explicitly opens it.
         setPanelOpen(true)
       } else if (next.station) {
+        pendingPanel.current = undefined
         setPanel('stations')
         setPanelOpen(true)
+      } else if (urlPanel) {
+        const panelMatches = state.panel === urlPanel
+        pendingPanel.current = panelMatches ? undefined : urlPanel
+
+        if (!panelMatches) {
+          setPanel(urlPanel)
+        }
+
+        // A bare `?panel=` still needs to open the mobile/tablet sheet.
+        setPanelOpen(true)
+      }
+
+      if (urlMapView) {
+        const viewMatches = sameMapViewport(state.mapView, urlMapView)
+        // Preserve the bbox: it belongs to the live map, not to the URL.
+        pendingMapView.current = viewMatches ? undefined : urlMapView
+        setMapView({ ...urlMapView, bbox: state.mapView.bbox })
+
+        // The store update alone cannot move an already-mounted map, so an
+        // explicit request (with a fresh seq) drives `jumpTo` on popstate.
+        requestMapView(urlMapView)
+        setMapViewFromUrl(true)
       }
     },
     [
+      requestMapView,
       setDeepLinkLiveFocus,
       setLiveSelection,
+      setMapView,
+      setMapViewFromUrl,
       setPanel,
       setPanelOpen,
       setSelectedStationId,
@@ -252,4 +405,49 @@ export function useDeepLink(): void {
 
     writeLiveToLocation(liveSelection)
   }, [liveSelection, onMap])
+
+  useEffect(() => {
+    if (!onMap) {
+      return
+    }
+
+    if (pendingPanel.current !== undefined) {
+      if (panel !== pendingPanel.current) {
+        return
+      }
+
+      pendingPanel.current = undefined
+    }
+
+    if (panel === writtenPanel.current) {
+      return
+    }
+
+    writtenPanel.current = panel
+    writePanelToLocation(panel)
+  }, [onMap, panel])
+
+  useEffect(() => {
+    if (!onMap) {
+      return
+    }
+
+    const pending = pendingMapView.current
+    if (pending !== undefined) {
+      pendingMapView.current = undefined
+
+      // The map view that came from the URL is already in the address bar.
+      if (sameMapViewport(mapView, pending)) {
+        return
+      }
+    }
+
+    // Until the map reports a real viewport, the store still holds the default
+    // view and writing it would invent params the URL never had.
+    if (!mapView.bbox) {
+      return
+    }
+
+    writeMapViewToLocation(mapView)
+  }, [mapView, onMap])
 }

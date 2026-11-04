@@ -306,9 +306,14 @@ The runtime image:
 
 - serves the SPA with history fallback and marks `index.html` no-cache;
 - caches hashed `/assets/*` files for one year as immutable;
-- gzips text responses and sets a CSP that allows MapLibre blob workers and
-  OpenFreeMap tiles, with `frame-ancestors 'none'`;
+- gzips text responses (gzip only) and sets a CSP that allows MapLibre blob
+  workers and OpenFreeMap tiles, with `frame-ancestors 'none'`;
 - proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
+
+Brotli is not enabled. The current `nginx:alpine` image ships Nginx 1.31.x,
+while Alpine's `nginx-mod-http-brotli` package requires Nginx 1.30.6. Gzip is
+the supported compression; brotli is an accepted risk to revisit when a
+compatible package exists.
 
 If you point `VITE_MAP_STYLE_URL` at a different map host, add that host to the
 `connect-src`, `img-src`, and `style-src` directives in
@@ -520,7 +525,10 @@ The live dry-run reports row counts, not channel counts; channel counts are
 verified by the acceptance database test.
 
 PDF sources (Airport and Registries) require `pdftotext` from
-`poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. Amateur
+`poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. The
+`extracts_text_with_pdftotext` integration test is ignored by default because a
+local host may not have `poppler-utils`; CI installs it and runs the ignored
+ingestor suite, which includes that test (`.github/workflows/ci.yml`). Amateur
 data follows RODO minimisation: the parser reads only an allowlist of technical
 fields (callsign, city, frequencies, power, emission), and applicant/end-user
 names, street/house addresses, and station numbers are never parsed or kept in
@@ -529,6 +537,11 @@ RODO exception to the general raw-archive rule and is never persisted to S3;
 only sanitized parsed records and provenance remain. UKE datasets are **CC BY
 4.0** and must be attributed to UKE with a link to the dataset; PKP/PLK rows
 keep their own attribution.
+
+RRL one-time re-insert: a historical change to RRL raw-JSON/typed-cell handling
+altered `source_row_hash` for affected rows. The first successful RRL re-ingest
+after that change therefore re-inserts those `station_sources` rows once. This
+is expected, needs no manual migration, and later ingests are idempotent.
 
 For `make ingest-smoke`, `DATABASE_URL` must point to local Compose PostGIS
 (`localhost` or `127.0.0.1`, port `5432`, user `rf`) and must not contain a
@@ -608,6 +621,14 @@ The worker holds a Postgres advisory lock per source, so a second replica skips
 a source instead of double-ingesting it. Poll intervals below the documented
 minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
 `live-workers` exit at startup; there is no fast-poll override.
+
+The WebSDR receiver list is admin-curated, never scraped. `WEBSDR_ALLOW_PRIVATE`
+stays `false` in production, and the worker validates each receiver URL plus
+every redirect/DNS hop against loopback, private, link-local, and multicast
+ranges. DNS rebinding remains a residual risk: an allowed hostname can resolve
+differently between validation and the fetch, so restrict the worker's network
+egress as the mitigation. This is an accepted risk recorded in the
+[deferred register](docs/superpowers/plans/2026-11-03-deferred-register.md).
 
 Live worker environment variables:
 
