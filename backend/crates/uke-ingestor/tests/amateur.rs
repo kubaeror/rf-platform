@@ -589,3 +589,93 @@ fn rejects_missing_required_header() {
     };
     assert!(message.contains("station_location"), "{message}");
 }
+
+#[test]
+fn limit_zero_reads_nothing() {
+    let mut ctx = context();
+    ctx.limit = Some(0);
+
+    let result = parse_bytes(fixture_archive(), &ctx).expect("parse with zero limit");
+
+    assert_eq!(result.rows_read, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    assert!(stations(&result).is_empty());
+}
+
+#[test]
+fn blank_device_fields_are_absent() {
+    let bytes = cp1250(&csv(
+        &DEVICES_HEADERS,
+        &[vec!["BLANK/1", "", "SP9BLK", "", "", "", "", "", "", ""]],
+    ));
+    let result = parse_bytes(zip_bytes(&[("individual_devices.csv", &bytes)]), &context())
+        .expect("parse blank device row");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let station = &stations(&result)[0].station;
+    assert_eq!(station.station_kind, StationKind::Site);
+    assert_eq!(station.station_name.as_deref(), Some("SP9BLK"));
+    assert_eq!(station.callsign.as_deref(), Some("SP9BLK"));
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(station.location_name, None);
+    assert_eq!(station.valid_to, None);
+    assert_eq!(station.status, StationStatus::Active);
+    assert!(
+        station.channels.is_empty(),
+        "blank frequency lists must produce no channels"
+    );
+}
+
+#[test]
+fn invalid_numeric_and_date_values_are_rejected_or_collected() {
+    for (column, value, needle) in [
+        (4usize, "not-a-number", "transmitter_power"),
+        (1usize, "not-a-date", "valid_to"),
+    ] {
+        let mut row = vec![
+            "DEV/1",
+            "2030-01-01",
+            "SP9DEV",
+            "Kategoria1",
+            "10",
+            "Repeater",
+            "\"\"",
+            "145.0",
+            "145.6",
+            "Poznań",
+        ];
+        row[column] = value;
+        let csv_bytes = cp1250(&csv(&DEVICES_HEADERS, &[row]));
+        let bytes = zip_bytes(&[("individual_devices.csv", &csv_bytes)]);
+
+        let error = parse_bytes(bytes.clone(), &context()).expect_err("invalid value must fail");
+        let IngestError::Parse(message) = error else {
+            panic!("expected parse error, got {error:?}");
+        };
+        assert!(
+            message.contains(needle),
+            "column {column}: unexpected message: {message}"
+        );
+
+        let mut ctx = context();
+        ctx.skip_invalid = true;
+        let result = parse_bytes(bytes, &ctx).expect("skip invalid row");
+        assert_eq!(result.rows_read, 1);
+        assert_eq!(result.issues.len(), 1);
+        assert!(
+            result.issues[0].message.contains(needle),
+            "column {column}: issue: {:?}",
+            result.issues[0]
+        );
+        assert!(stations(&result).is_empty());
+    }
+}
