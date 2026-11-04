@@ -861,6 +861,9 @@ async fn write_channels(
     }
 
     if expire {
+        // The ingestor never physically deletes a channel. Channels absent from
+        // a complete snapshot are marked `EXPIRED`, so persisted state keeps
+        // the row and history records a status change instead of a removal.
         sqlx::query(
             "UPDATE station_channels SET status = 'EXPIRED' \
              WHERE station_id = $1 AND status = 'ACTIVE' \
@@ -1203,6 +1206,9 @@ fn station_diff(before: &Value, after: &Value) -> Value {
         .cloned()
         .collect();
     added.sort();
+    // `removed` is a defensive path for a persisted channel that vanishes
+    // between the reloads. The writer itself never deletes rows; an omitted
+    // channel is `EXPIRED` when `expire` is set and appears under `changed`.
     let mut removed: Vec<String> = before_channels
         .keys()
         .filter(|key| !after_channels.contains_key(*key))
@@ -1485,4 +1491,48 @@ async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn station_diff_reports_removed_channels() {
+        let before = json!({
+            "station_name": "Alpha",
+            "channels": [
+                {"channel_key": "channel-kept", "status": "ACTIVE"},
+                {"channel_key": "channel-removed", "status": "ACTIVE"}
+            ]
+        });
+        let after = json!({
+            "station_name": "Alpha",
+            "channels": [
+                {"channel_key": "channel-kept", "status": "ACTIVE"}
+            ]
+        });
+
+        let diff = station_diff(&before, &after);
+
+        assert_eq!(
+            diff["channels"]["removed"],
+            json!(["channel-removed"]),
+            "a channel absent from the after state must be reported as removed"
+        );
+        assert_eq!(
+            diff["channels"]["added"],
+            json!([]),
+            "a removed channel must not be reported as added"
+        );
+        assert_eq!(
+            diff["channels"]["changed"],
+            json!([]),
+            "a removed channel must not be reported as changed"
+        );
+        assert!(
+            diff.get("station_name").is_none(),
+            "unchanged station fields stay out of the diff"
+        );
+    }
 }

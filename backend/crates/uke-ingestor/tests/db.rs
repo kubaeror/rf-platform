@@ -323,6 +323,113 @@ async fn changed_station_writes_modified_history(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn station_update_expiry_marks_omitted_channel_as_changed(pool: PgPool) {
+    // The writer has no physical channel delete. An omitted channel remains in
+    // persisted state, so with `expire = false` it must still be present in the
+    // `after` payload rather than silently disappearing from the diff. Only a
+    // complete snapshot (`expire = true`) retires it, as a status change.
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let mut with_retired = parsed_station("ChannelDrop");
+    let mut retired = with_retired.station.channels[0].clone();
+    retired.freq_tx_hz = 449_000_000;
+    with_retired.station.channels.push(retired);
+    write_stations(&pool, &first, vec![with_retired], false).await;
+
+    let retired_key: String =
+        sqlx::query_scalar("SELECT channel_key::text FROM station_channels WHERE freq_tx_hz = $1")
+            .bind(449_000_000_i64)
+            .fetch_one(&pool)
+            .await
+            .expect("retired channel key is readable");
+
+    let mut without_retired = parsed_station("ChannelDrop");
+    without_retired.station.data_quality = DataQuality::Medium;
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations(&pool, &second, vec![without_retired], false).await;
+    assert_eq!(counts.updated, 1);
+
+    assert_eq!(count(&pool, "station_channels").await, 2);
+    let status: String =
+        sqlx::query_scalar("SELECT status::text FROM station_channels WHERE channel_key = $1")
+            .bind(&retired_key)
+            .fetch_one(&pool)
+            .await
+            .expect("retired channel status is readable");
+    assert_eq!(status, "ACTIVE");
+
+    let (after, diff): (Value, Value) = sqlx::query_as(
+        "SELECT after, diff FROM station_history \
+         WHERE action = 'MODIFIED' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("modified history is readable");
+    assert!(
+        after["channels"]
+            .as_array()
+            .expect("after channels")
+            .iter()
+            .any(|channel| {
+                channel["channel_key"].as_str() == Some(retired_key.as_str())
+                    && channel["status"] == json!("ACTIVE")
+            }),
+        "expire = false must keep the omitted channel in the persisted after state"
+    );
+    assert_eq!(diff["channels"]["removed"], json!([]));
+
+    let mut expired = parsed_station("ChannelDrop");
+    expired.station.data_quality = DataQuality::High;
+    let third = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-03",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations(&pool, &third, vec![expired], true).await;
+    assert_eq!(counts.updated, 1);
+
+    let (after, diff): (Value, Value) = sqlx::query_as(
+        "SELECT after, diff FROM station_history \
+         WHERE action = 'MODIFIED' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("expired modified history is readable");
+    let changed = diff["channels"]["changed"]
+        .as_array()
+        .expect("channel change set");
+    assert!(
+        changed
+            .iter()
+            .any(|key| key.as_str() == Some(retired_key.as_str())),
+        "the expiry path must report the omitted channel under changed: {changed:?}"
+    );
+    assert_eq!(
+        diff["channels"]["removed"],
+        json!([]),
+        "expiry-marking must not be reported as a physical removal"
+    );
+    let retired_after = after["channels"]
+        .as_array()
+        .expect("after channels")
+        .iter()
+        .find(|channel| channel["channel_key"].as_str() == Some(retired_key.as_str()))
+        .expect("omitted channel stays in the after payload");
+    assert_eq!(retired_after["status"], json!("EXPIRED"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn modified_history_keeps_the_persisted_first_seen(pool: PgPool) {
     let first = snapshot(
         Source::Rrl,
