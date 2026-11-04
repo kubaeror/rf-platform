@@ -10,6 +10,7 @@ use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
+use super::like_pattern;
 use crate::error::ApiError;
 use crate::models::{
     ChannelSummary, GeoPoint, HistoryItem, Page, SourceSummary, StationDetail, StationSummary,
@@ -323,22 +324,6 @@ impl From<HistoryRow> for HistoryItem {
     }
 }
 
-/// Escape a user query for a `LIKE`/`ILIKE` pattern.
-pub fn like_pattern(query: &str) -> String {
-    let mut pattern = String::with_capacity(query.len() + 2);
-    pattern.push('%');
-
-    for character in query.chars() {
-        if matches!(character, '\\' | '%' | '_') {
-            pattern.push('\\');
-        }
-        pattern.push(character);
-    }
-
-    pattern.push('%');
-    pattern
-}
-
 /// List stations from the live tables or the latest state at or before
 /// `filters.as_of`.
 pub async fn list_stations(
@@ -617,8 +602,12 @@ fn geo_point(lat: Option<f64>, lon: Option<f64>) -> Option<GeoPoint> {
 }
 
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
-    tracing::error!(%error, context = context, "station query failed");
-    ApiError::internal("station data unavailable")
+    super::query_error(
+        context,
+        "station query failed",
+        "station data unavailable",
+        error,
+    )
 }
 
 #[cfg(test)]

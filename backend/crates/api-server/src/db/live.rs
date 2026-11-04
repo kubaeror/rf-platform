@@ -8,7 +8,8 @@ use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
-use crate::db::stations::{Bbox, Pagination, like_pattern};
+use super::like_pattern;
+use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
     AdminWebSdrSummary, GeoPoint, LiveRepeaterDetail, LiveRepeaterSummary, LiveSondeDetail,
@@ -954,8 +955,7 @@ fn geo_point(lat: Option<f64>, lon: Option<f64>) -> Option<GeoPoint> {
 }
 
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
-    tracing::error!(%error, context = context, "live query failed");
-    ApiError::internal("live data unavailable")
+    super::query_error(context, "live query failed", "live data unavailable", error)
 }
 
 fn web_sdr_write_error(context: &'static str, error: sqlx::Error) -> ApiError {
