@@ -523,6 +523,31 @@ fn rejects_unknown_rrl_header() {
 }
 
 #[test]
+fn limit_zero_still_rejects_a_malformed_header() {
+    let headers: Vec<&str> = HEADERS
+        .iter()
+        .copied()
+        .filter(|header| *header != "Częstotliwości nadawcze")
+        .collect();
+    let bytes = zip_bytes(&[("rrl-bad-limit.xlsx", &build_xlsx(&headers, &[]))]);
+    let ctx = ParseContext {
+        limit: Some(0),
+        ..context()
+    };
+
+    let error = parse_archive(bytes, &ctx)
+        .expect_err("a zero limit must not hide a malformed archive header");
+    let IngestError::Parse(message) = error else {
+        panic!("expected parse error, got {error:?}");
+    };
+    assert!(message.contains("rrl-bad-limit.xlsx"), "message: {message}");
+    assert!(
+        message.to_lowercase().contains("częstotliwości nadawcze"),
+        "message: {message}"
+    );
+}
+
+#[test]
 fn limit_stops_after_source_rows() {
     let ctx = ParseContext {
         limit: Some(1),
@@ -587,9 +612,9 @@ fn skip_invalid_collects_issues() {
 
 #[test]
 fn invalid_date_and_number_are_rejected_or_collected() {
-    for (column, value, needle) in [
-        (1usize, "not-a-date", "invalid date"),
-        (9usize, "not-a-number", "invalid number"),
+    for (column, value, needle, field) in [
+        (1usize, "not-a-date", "invalid date", "ważna do"),
+        (9usize, "not-a-number", "invalid number", "erp"),
     ] {
         let mut row = ROW_1.to_vec();
         row[column] = value;
@@ -604,6 +629,10 @@ fn invalid_date_and_number_are_rejected_or_collected() {
             message.contains(needle),
             "column {column}: unexpected message: {message}"
         );
+        assert!(
+            message.contains(field),
+            "column {column}: message must name the field {field:?}: {message}"
+        );
 
         let ctx = ParseContext {
             skip_invalid: true,
@@ -617,11 +646,49 @@ fn invalid_date_and_number_are_rejected_or_collected() {
             "column {column}: issue: {:?}",
             result.issues[0]
         );
+        assert!(
+            result.issues[0].message.contains(field),
+            "column {column}: issue must name the field {field:?}: {:?}",
+            result.issues[0]
+        );
         let ParsedData::Stations(stations) = &result.data else {
             panic!("expected stations, got {:?}", result.data);
         };
         assert!(stations.is_empty());
     }
+}
+
+#[test]
+fn raw_json_distinguishes_numeric_cells_from_numeric_text() {
+    let mut row: Vec<FixtureCell> = ROW_1
+        .iter()
+        .map(|value| FixtureCell::Text((*value).to_string()))
+        .collect();
+    row[15] = FixtureCell::Number(260.0);
+    row[16] = FixtureCell::Text("1".to_string());
+    let bytes = zip_bytes(&[("rrl-cell-types.xlsx", &build_typed_xlsx(&HEADERS, &[row]))]);
+
+    let result = parse_archive(bytes, &context()).expect("parse mixed cell types");
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let ParsedData::Stations(stations) = &result.data else {
+        panic!("expected stations, got {:?}", result.data);
+    };
+    let raw = &stations[0].sources[0].raw;
+    assert_eq!(
+        raw["h terenu"],
+        json!(260.0),
+        "a real numeric cell must become a JSON number"
+    );
+    assert_eq!(
+        raw["ch-ka poz"],
+        json!("1"),
+        "a numeric-looking text cell must stay a JSON string"
+    );
 }
 
 #[test]
