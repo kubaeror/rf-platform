@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   act,
+  fireEvent,
   renderHook,
   screen,
   waitFor,
@@ -700,6 +701,75 @@ describe('LivePanel', () => {
     ).toHaveLength(firstBboxSecondPage)
   })
 
+  it('does not restart the search debounce when the bbox changes', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters', ({ request }) => {
+        const offset = Number(
+          new URL(request.url).searchParams.get('offset') ?? '0',
+        )
+
+        return HttpResponse.json({
+          items: [repeater],
+          total: 1,
+          limit: 50,
+          offset,
+        })
+      }),
+    )
+    useUiStore.setState({
+      mapView: {
+        ...useUiStore.getState().mapView,
+        bbox: '14,49,24,55',
+      },
+    })
+
+    renderWithProviders(<LivePanel />)
+
+    await screen.findByText('SP1ABC')
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(
+        screen.getByRole('searchbox', { name: 'Szukaj przemienników' }),
+        { target: { value: 'abc' } },
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+
+      // A bbox change recomputes the filter key and the paged offset. The
+      // search timer must keep running from the original keystroke.
+      act(() => {
+        useUiStore.getState().setMapView({
+          ...useUiStore.getState().mapView,
+          bbox: '15,50,23,54',
+        })
+      })
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+      })
+      // Let the debounced state update and the query it schedules flush before
+      // restoring real timers; the debounce itself ended at 250 ms.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (url) =>
+            url.pathname === '/api/v1/live/repeaters' &&
+            url.searchParams.get('q') === 'abc' &&
+            url.searchParams.get('offset') === '0',
+        ),
+      ).toBe(true)
+    })
+  })
+
   it('hides Wczytaj więcej when a duplicate second page reaches total', async () => {
     const firstPage = Array.from({ length: 50 }, (_, index) => ({
       ...repeater,
@@ -1030,6 +1100,34 @@ describe('LiveDetailPopover', () => {
     await user.keyboard('{Escape}')
 
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes with the latest onClose after a rerender', async () => {
+    installLiveHandlers()
+    const firstOnClose = vi.fn()
+    const secondOnClose = vi.fn()
+    const user = userEvent.setup()
+
+    const { rerender } = renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={firstOnClose}
+      />,
+    )
+
+    await screen.findByText('Przemiennik testowy')
+
+    rerender(
+      <LiveDetailPopover
+        selection={{ kind: 'repeater', id: 'repeater-1' }}
+        onClose={secondOnClose}
+      />,
+    )
+
+    await user.keyboard('{Escape}')
+
+    expect(firstOnClose).not.toHaveBeenCalled()
+    expect(secondOnClose).toHaveBeenCalledTimes(1)
   })
 
   it('restores focus to the most recent trigger', async () => {

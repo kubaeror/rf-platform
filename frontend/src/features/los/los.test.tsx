@@ -26,6 +26,7 @@ import type {
 import {
   initialLosFormValues,
   LosPanel,
+  resolveChannelKey,
   validateLosForm,
 } from './LosPanel'
 
@@ -253,6 +254,27 @@ describe('validateLosForm', () => {
       gain_dbi: 0,
       loss_db: 0,
     })
+  })
+})
+
+describe('resolveChannelKey', () => {
+  it('validates the current and store keys against a non-empty list', () => {
+    expect(resolveChannelKey(['chan-a', 'chan-b'], 'chan-b', 'chan-a')).toBe(
+      'chan-b',
+    )
+    expect(resolveChannelKey(['chan-a', 'chan-b'], 'gone', 'chan-a')).toBe(
+      'chan-a',
+    )
+    expect(
+      resolveChannelKey(['chan-a', 'chan-b'], 'gone', 'also-gone'),
+    ).toBe('chan-a')
+    expect(resolveChannelKey(['chan-a', 'chan-b'], '', null)).toBe('chan-a')
+  })
+
+  it('preserves the current or store key while the list is empty', () => {
+    expect(resolveChannelKey([], 'chan-a', 'chan-b')).toBe('chan-a')
+    expect(resolveChannelKey([], '', 'chan-b')).toBe('chan-b')
+    expect(resolveChannelKey([], '', null)).toBe('')
   })
 })
 

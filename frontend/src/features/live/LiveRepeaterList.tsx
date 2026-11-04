@@ -78,12 +78,11 @@ export function LiveRepeaterList() {
     }
 
     const timer = setTimeout(() => {
-      setOffset(0)
       setDebouncedSearch(search)
     }, LIVE_SEARCH_DEBOUNCE_MS)
 
     return () => clearTimeout(timer)
-  }, [debouncedSearch, search, setOffset])
+  }, [debouncedSearch, search])
 
   const params = useMemo<LiveRepeaterParams>(
     () => ({

@@ -1,5 +1,5 @@
 import { X } from 'lucide-react'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -302,7 +302,9 @@ export function LiveDetailPopover({
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
 
-  useEffect(() => {
+  // Sync before paint so the document Escape listener (installed in a later
+  // effect) always calls the callback from the most recent render.
+  useLayoutEffect(() => {
     onCloseRef.current = onClose
   }, [onClose])
 

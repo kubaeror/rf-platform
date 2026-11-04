@@ -183,6 +183,32 @@ function isEligibleChannel(channel: ChannelSummary): boolean {
   )
 }
 
+/**
+ * Pick the channel shown in the form. A non-empty list validates the current
+ * and store keys as before; while a detail refetch temporarily empties the
+ * list, keep the existing selection instead of collapsing the select to an
+ * empty value.
+ */
+export function resolveChannelKey(
+  channelKeys: readonly string[],
+  currentKey: string,
+  storeKey: string | null | undefined,
+): string {
+  if (channelKeys.length === 0) {
+    return currentKey || storeKey || ''
+  }
+
+  if (currentKey && channelKeys.includes(currentKey)) {
+    return currentKey
+  }
+
+  if (storeKey && channelKeys.includes(storeKey)) {
+    return storeKey
+  }
+
+  return channelKeys[0] ?? ''
+}
+
 function Field({
   id,
   label,
@@ -384,13 +410,11 @@ export function LosPanel() {
   // derived value is used for rendering and submission, and the effect only
   // publishes it to the shared store.
   const channelKeys = eligibleChannels.map((channel) => channel.channel_key)
-  const fallbackChannelKey = !channelKeys.length
-    ? ''
-    : values.channelKey && channelKeys.includes(values.channelKey)
-      ? values.channelKey
-      : losChannelKey && channelKeys.includes(losChannelKey)
-        ? losChannelKey
-        : (channelKeys[0] ?? '')
+  const fallbackChannelKey = resolveChannelKey(
+    channelKeys,
+    values.channelKey,
+    losChannelKey,
+  )
 
   const formValues: LosFormValues =
     fallbackChannelKey === values.channelKey
