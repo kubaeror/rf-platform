@@ -35,16 +35,15 @@ impl RawStore {
         let region = required(config.s3_region.as_deref(), "S3_REGION")?;
         let access_key = required(config.s3_access_key.as_deref(), "S3_ACCESS_KEY")?;
         let secret_key = required(config.s3_secret_key.as_deref(), "S3_SECRET_KEY")?;
-        let endpoint = required(config.s3_endpoint.as_deref(), "S3_ENDPOINT")?;
-        validate_endpoint(endpoint)?;
+        let endpoint = validate_endpoint(required(config.s3_endpoint.as_deref(), "S3_ENDPOINT")?)?;
 
         let store = AmazonS3Builder::new()
             .with_bucket_name(bucket)
             .with_region(region)
             .with_access_key_id(access_key)
             .with_secret_access_key(secret_key)
-            .with_endpoint(endpoint)
-            .with_allow_http(endpoint.starts_with("http://"))
+            .with_endpoint(endpoint.as_str())
+            .with_allow_http(endpoint.scheme() == "http")
             .build()
             .map_err(|error| IngestError::Storage(format!("failed to build S3 client: {error}")))?;
 
@@ -145,11 +144,16 @@ fn required<'a>(value: Option<&'a str>, key: &str) -> Result<&'a str> {
     value.ok_or_else(|| IngestError::Config(format!("{key} must be set to use the raw archive")))
 }
 
-/// Reject endpoints that `object_store` would defer to the first request.
+/// Parse and normalize an endpoint before it reaches `object_store`.
 ///
-/// Without this check a malformed endpoint such as `not a url` reaches
-/// `object_store`'s SigV4 signer, which panics instead of returning an error.
-fn validate_endpoint(endpoint: &str) -> Result<()> {
+/// `object_store` defers endpoint validation to the first request, where it
+/// converts the raw string to an `http::Uri` and panics if that fails. A
+/// `Url`-parsed endpoint is ASCII and percent-encoded/punycoded, so passing
+/// the normalized form keeps `url`-valid but `Uri`-invalid inputs (internal
+/// spaces, non-ASCII hosts) from reaching that panic.
+///
+/// Errors never include the raw endpoint so credentials cannot leak.
+fn validate_endpoint(endpoint: &str) -> Result<reqwest::Url> {
     let url = reqwest::Url::parse(endpoint).map_err(|error| {
         IngestError::Config(format!("S3_ENDPOINT must be a valid URL: {error}"))
     })?;
@@ -159,5 +163,27 @@ fn validate_endpoint(endpoint: &str) -> Result<()> {
             url.scheme()
         )));
     }
-    Ok(())
+    Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_endpoint_normalizes_url_valid_uri_invalid_values() {
+        let endpoint = validate_endpoint("http://example.com/a b").expect("internal space");
+        assert!(endpoint.as_str().is_ascii());
+        assert!(endpoint.as_str().contains("%20"));
+
+        let endpoint = validate_endpoint("http://exämple.com").expect("non-ASCII host");
+        assert!(endpoint.as_str().is_ascii());
+        assert!(endpoint.as_str().contains("xn--"));
+    }
+
+    #[test]
+    fn validate_endpoint_rejects_non_http_schemes() {
+        let error = validate_endpoint("ftp://example.com").expect_err("ftp is unsupported");
+        assert!(matches!(error, IngestError::Config(message) if message.contains("S3_ENDPOINT")));
+    }
 }

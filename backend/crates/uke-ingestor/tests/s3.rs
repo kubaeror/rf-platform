@@ -224,6 +224,23 @@ fn invalid_endpoint_is_rejected_without_panicking() {
     }
 }
 
+#[test]
+fn endpoint_normalization_builds_without_panicking() {
+    for endpoint in ["http://example.com/a b", "http://exämple.com"] {
+        let config = s3_config(Some("S3_ENDPOINT"), Some(endpoint));
+
+        RawStore::from_config(&config)
+            .unwrap_or_else(|error| panic!("endpoint {endpoint:?} failed to build: {error:?}"));
+    }
+}
+
+#[test]
+fn normal_endpoint_is_accepted() {
+    let config = s3_config(Some("S3_ENDPOINT"), Some("http://localhost:8333"));
+
+    RawStore::from_config(&config).expect("normal http endpoint should build");
+}
+
 #[tokio::test]
 async fn get_raw_reports_missing_keys() {
     let store = RawStore::new(Arc::new(InMemory::new()));
