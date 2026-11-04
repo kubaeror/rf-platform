@@ -317,6 +317,9 @@ export function useDeepLink(): void {
         if (!panelMatches) {
           setPanel(urlPanel)
         }
+
+        // A bare `?panel=` still needs to open the mobile/tablet sheet.
+        setPanelOpen(true)
       }
 
       if (urlMapView) {

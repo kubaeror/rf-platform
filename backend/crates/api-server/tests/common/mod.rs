@@ -180,12 +180,12 @@ pub async fn seed_user(
 
 pub async fn clear_rate_limit(state: &AppState, username: &str, ip: &str) {
     let mut connection = state.redis.get().await.expect("redis connection");
-    let key = format!("login:{username}:{ip}");
     deadpool_redis::redis::cmd("DEL")
-        .arg(key)
+        .arg(format!("login:{username}:{ip}"))
+        .arg(format!("login-ip:{ip}"))
         .query_async::<i64>(&mut connection)
         .await
-        .expect("delete rate-limit key");
+        .expect("delete rate-limit keys");
 }
 
 pub async fn login(

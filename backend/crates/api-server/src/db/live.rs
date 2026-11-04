@@ -101,8 +101,10 @@ const SONDE_POSITIONS_SQL: &str = "\
 /// `age_seconds` and `healthy` are derived by the database so every reader sees
 /// the same clock. A worker without a successful run is unknown, except when its
 /// first run already ended `FAILED` or `DEGRADED`, which is unhealthy and must
-/// alert. A NULL or non-positive `expected_interval_secs` otherwise means
-/// unknown health, matching the 6b health loop. `expected_interval_secs` is
+/// alert. A recent success is fresh regardless of the row's status, matching the
+/// 6b health loop, so a `DEGRADED` worker that just succeeded stays healthy.
+/// A NULL or non-positive `expected_interval_secs` otherwise means unknown
+/// health. `expected_interval_secs` is
 /// still coalesced to zero for display so the UI can render a missing cadence.
 const WORKER_HEARTBEATS_SQL: &str = "\
     SELECT worker, status, \
@@ -115,11 +117,11 @@ const WORKER_HEARTBEATS_SQL: &str = "\
            CASE \
                WHEN last_success_at IS NULL \
                     AND status IN ('FAILED', 'DEGRADED') THEN FALSE \
+               WHEN last_success_at IS NULL THEN NULL \
                WHEN expected_interval_secs IS NULL OR expected_interval_secs <= 0 \
                    THEN NULL \
-               WHEN status IN ('OK', 'RUNNING') AND last_success_at IS NOT NULL \
-                    AND floor(extract(epoch FROM now() - last_success_at)) \
-                        <= expected_interval_secs * 2 + 60 THEN TRUE \
+               WHEN floor(extract(epoch FROM now() - last_success_at)) \
+                    <= expected_interval_secs * 2 + 60 THEN TRUE \
                ELSE FALSE \
            END AS healthy \
     FROM worker_heartbeats \

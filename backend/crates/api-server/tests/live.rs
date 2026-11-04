@@ -751,13 +751,19 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
          ) VALUES \
              ('brandmeister', 'OK', 60, now() - interval '1 minute', \
               now() - interval '30 seconds', now() - interval '30 seconds', NULL, 120, 4), \
+             ('degraded-fresh', 'DEGRADED', 60, now() - interval '1 minute', \
+              now() - interval '45 seconds', now() - interval '30 seconds', NULL, 8, 2), \
              ('failed-first', 'FAILED', NULL, now() - interval '2 minutes', \
               now() - interval '1 minute', NULL, 'invalid token', 0, 0), \
              ('no-interval', 'OK', NULL, now() - interval '2 minutes', \
               now() - interval '1 minute', now() - interval '30 seconds', NULL, 3, 1), \
+             ('running-first', 'RUNNING', 60, now() - interval '1 minute', \
+              NULL, NULL, NULL, 0, 0), \
              ('sondehub', 'FAILED', 60, now() - interval '10 minutes', \
               now() - interval '9 minutes', now() - interval '10 minutes', \
               'connection refused', 7, 0), \
+             ('unknown-first', 'UNKNOWN', 120, now() - interval '1 minute', \
+              NULL, NULL, NULL, 0, 0), \
              ('unknown-worker', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, 0, 0), \
              ('web-sdr', 'OK', 60, now() - interval '30 minutes', \
               now() - interval '29 minutes', now() - interval '20 minutes', NULL, 10, 1), \
@@ -788,9 +794,12 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
         names,
         vec![
             "brandmeister",
+            "degraded-fresh",
             "failed-first",
             "no-interval",
+            "running-first",
             "sondehub",
+            "unknown-first",
             "unknown-worker",
             "web-sdr",
             "zero-interval"
@@ -811,9 +820,20 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
     assert!((20..=120).contains(&age), "unexpected age_seconds: {age}");
     assert_eq!(healthy["healthy"], true);
 
+    // A recent success is fresh regardless of status, matching the health loop;
+    // a DEGRADED row with a recent success must not be reported unhealthy.
+    let degraded_fresh = &workers[1];
+    assert_eq!(degraded_fresh["status"], "DEGRADED");
+    assert_eq!(degraded_fresh["expected_interval_secs"], 60);
+    assert!(degraded_fresh["last_success_at"].is_string());
+    assert_eq!(
+        degraded_fresh["healthy"], true,
+        "a DEGRADED worker with a recent success is fresh"
+    );
+
     // A failed first run is unhealthy even without a declared cadence, matching
     // the health loop's permanent-failure exception.
-    let failed_first = &workers[1];
+    let failed_first = &workers[2];
     assert_eq!(failed_first["status"], "FAILED");
     assert_eq!(failed_first["expected_interval_secs"], 0);
     assert!(failed_first["last_success_at"].is_null());
@@ -823,26 +843,43 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
 
     // A recent success with no declared cadence has unknown health, matching
     // the health loop.
-    let no_interval = &workers[2];
+    let no_interval = &workers[3];
     assert_eq!(no_interval["status"], "OK");
     assert_eq!(no_interval["expected_interval_secs"], 0);
     assert!(no_interval["age_seconds"].as_i64().is_some());
     assert_eq!(no_interval["healthy"], Value::Null);
 
-    let failed = &workers[3];
+    // A first run that has not succeeded and has a declared cadence is unknown,
+    // not unhealthy, matching the health loop.
+    let running_first = &workers[4];
+    assert_eq!(running_first["status"], "RUNNING");
+    assert_eq!(running_first["expected_interval_secs"], 60);
+    assert!(running_first["last_success_at"].is_null());
+    assert!(running_first["age_seconds"].is_null());
+    assert_eq!(running_first["healthy"], Value::Null);
+
+    let failed = &workers[5];
     assert_eq!(failed["status"], "FAILED");
     assert_eq!(failed["last_error"], "connection refused");
     assert!(failed["age_seconds"].as_i64().is_some());
     assert_eq!(failed["healthy"], false);
 
-    let unknown = &workers[4];
+    // An UNKNOWN first run with a declared cadence is still unknown.
+    let unknown_first = &workers[6];
+    assert_eq!(unknown_first["status"], "UNKNOWN");
+    assert_eq!(unknown_first["expected_interval_secs"], 120);
+    assert!(unknown_first["last_success_at"].is_null());
+    assert!(unknown_first["age_seconds"].is_null());
+    assert_eq!(unknown_first["healthy"], Value::Null);
+
+    let unknown = &workers[7];
     assert_eq!(unknown["status"], "UNKNOWN");
     assert_eq!(unknown["expected_interval_secs"], 0);
     assert!(unknown["last_success_at"].is_null());
     assert!(unknown["age_seconds"].is_null());
     assert_eq!(unknown["healthy"], Value::Null);
 
-    let stale = &workers[5];
+    let stale = &workers[8];
     assert_eq!(stale["status"], "OK");
     let age = stale["age_seconds"].as_i64().expect("stale age_seconds");
     assert!(age >= 600, "unexpected stale age_seconds: {age}");
@@ -852,7 +889,7 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
     );
 
     // A non-positive declared cadence is also unknown, not healthy.
-    let zero_interval = &workers[6];
+    let zero_interval = &workers[9];
     assert_eq!(zero_interval["status"], "OK");
     assert_eq!(zero_interval["expected_interval_secs"], 0);
     assert!(zero_interval["age_seconds"].as_i64().is_some());

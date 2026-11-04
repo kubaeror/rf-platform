@@ -27,6 +27,7 @@ const IP_CHANGE_PASSWORD_WRONG: &str = "198.51.100.10";
 const IP_EXPIRED: &str = "198.51.100.9";
 const IP_UNKNOWN_USER: &str = "198.51.100.11";
 const IP_INACTIVE_USER: &str = "198.51.100.12";
+const IP_RATE_LIMIT_IP_ONLY: &str = "198.51.100.13";
 
 #[test]
 fn role_round_trips_between_string_and_enum() {
@@ -226,6 +227,41 @@ async fn successful_login_clears_failed_attempt_counter(pool: PgPool) {
     let mut jar = CookieJar::default();
     let response = login(&app, &mut jar, IP_RATE_LIMIT_CLEAR, "carol", "wrong").await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn login_rate_limit_caps_random_usernames_per_ip(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    // The username key is irrelevant here; clearing deletes the IP counter too.
+    clear_rate_limit(&state, "ghost", IP_RATE_LIMIT_IP_ONLY).await;
+
+    for attempt in 1..=30 {
+        let username = format!("ghost-{attempt}");
+        let mut jar = CookieJar::default();
+        let response = login(&app, &mut jar, IP_RATE_LIMIT_IP_ONLY, &username, "wrong").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "attempt {attempt} should be a normal credential failure"
+        );
+    }
+
+    // Rotating the username must not reset the per-IP cap, and the rejected
+    // attempt must not perform another password verification.
+    let mut jar = CookieJar::default();
+    let response = login(&app, &mut jar, IP_RATE_LIMIT_IP_ONLY, "ghost-31", "wrong").await;
+    assert_eq!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "the 31st attempt from one IP must be rate limited"
+    );
+    assert_eq!(
+        body_json(response).await["error"]["code"],
+        "too_many_requests"
+    );
+    assert!(jar.get(SESSION_COOKIE).is_none());
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -679,6 +679,7 @@ describe('useDeepLink panel and map view params', () => {
     await waitFor(() => {
       const state = useUiStore.getState()
       expect(state.panel).toBe('scanner')
+      expect(state.panelOpen).toBe(true)
       expect(state.mapView).toMatchObject({ lat: 50.1, lon: 19.9, zoom: 9 })
       expect(state.mapViewRequest).toMatchObject({
         lat: 50.1,

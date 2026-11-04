@@ -44,7 +44,7 @@ final phase.
 | Harden ETag handling (weak, multi-value, `Vary`) | fixed | n/a | `dec37b3` accepts `W/"..."`, comma-separated validators, and `*`, and adds `Vary` to 200/304. Strong ETag/304 shipped in Step 5. |
 | Cancel admin/watchdog queries with `AbortSignal` | fixed | n/a | `e8e2657` passes `{ signal }` through every admin/watchdog query; mutations remain non-cancellable. |
 | Reset scanner scroll on `asOf`/filter change | fixed | n/a | `1574ed6` scrolls the results container to the top while preserving old rows until the new query settles. |
-| Brotli precompression decision | accepted risk | n/a | Pinned `nginx:alpine` is Nginx 1.31.8, while Alpine's `nginx-mod-http-brotli` requires Nginx 1.30.6; gzip remains enabled and is the supported compression. Revisit when a compatible package exists. |
+| Brotli precompression decision | accepted risk | n/a | The current `nginx:alpine` image is Nginx 1.31.8, while Alpine's `nginx-mod-http-brotli` requires Nginx 1.30.6; gzip remains enabled and is the supported compression. Revisit when a compatible package exists. |
 | Enable `eslint-plugin-react-hooks` | fixed | n/a | `e9d0316` adds the latest compatible plugin and fixes the real findings; narrow inline suppressions need a reason. |
 | Declare phantom map type dependencies | fixed | n/a | `52fc793` adds direct `@types/geojson` and `@maplibre/maplibre-gl-style-spec` dev dependencies compatible with MapLibre 6. |
 | Remove dead frontend config/deps | fixed | n/a | `dba6b9f` standardizes on `@/lib/utils`, removes direct `clsx`/`tailwind-merge` only where unused, and deletes the unreferenced `tsconfig.node.json`. |
@@ -77,11 +77,11 @@ final phase.
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a real 28-column fixture, and `limit=0`. |
+| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a synthetic 28-column fixture, and `limit=0`; the fixture's shape is tracked as an accepted risk below. |
 | Raw JSON and typed-cell fidelity | fixed | n/a | `09ad60c` normalizes raw JSON consistently and preserves typed-cell values where the schema permits. |
 | S3/config edge cases | fixed | n/a | `1da8457` and `3a4d47b` cover filename sanitization, empty env values, URL-resolver failures, and the invalid-`RUST_LOG` fallback. |
-| Network-site provenance and `ReferenceChannelRow.geometry` | fixed | n/a | `b7f8207` fixes provenance refresh/counts and reference-channel geometry handling. |
-| `run_snapshots` semantics | fixed | n/a | `4c936f5` respects `snapshot`/cutoff, reports partial counts on error, and fixes the `rows_read` maximum. |
+| Network-site provenance and `ReferenceChannelRow.geometry` | fixed | n/a | `b7f8207` changes the reference-channel geometry handling; network-site provenance refresh/counts were verified by the existing `network_sites_upsert_and_expire` test. |
+| `run_snapshots` semantics | fixed | n/a | `4c936f5` adds the test covering `rows_read`; the snapshot/cutoff handling and the max logic pre-existed. |
 | City-level geocoding decision | accepted risk | n/a | Task 4.6 decided not to geocode city-only amateur records; see `docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`. Residual: records stay `location NULL`/`UNKNOWN`, and implementation is not planned. |
 | `pdftotext` local skip and RRL one-time note | fixed | n/a | `README.md` (PDF sources and RRL one-time re-insert paragraphs) records that the ignored `extracts_text_with_pdftotext` test needs `poppler-utils`, which CI installs and exercises via `cargo test -p uke-ingestor -- --ignored` (`.github/workflows/ci.yml`), and that the first RRL re-ingest after the `source_row_hash` change re-inserts affected `station_sources` rows once, with later ingests idempotent. |
 
@@ -95,6 +95,16 @@ final phase.
 | WebPush delivery is deferred | accepted risk | n/a | Deferred feature, not planned in this remediation. The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
 | City-level geocoding implementation | accepted risk | n/a | Task 4.6 decided against it (`docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`): a city centroid is not a station location, and the license/maintenance cost is not justified. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`; any future `CITY`-precision feature needs a versioned dataset, attribution, and a separate migration/backfill task. |
 | Historical scans/tiles anchor on live station rows | accepted risk | n/a | Documented in `backend/crates/api-server/src/db/scan.rs` and `db/tiles.rs`. Residual: a station deleted from live disappears from historical scans/tiles while list/detail can still time-travel it; revisit with a deletion policy. |
+
+## Final review follow-ups
+
+| Item | Status | Owner | Evidence / residual risk |
+| --- | --- | --- | --- |
+| Backfill per-station `load_station_state` performance | accepted risk | n/a | Task 4.9 favored correctness: the backfill resolves each station's persisted state individually, which can be slower on large runs. Residual: backfill cost grows with station count; optimize only if production timings demand it. |
+| Medium-span geodesic bbox edge | accepted risk | n/a | Task 2.1's bbox predicate is geodesic, and the planar wide fallback remains for spans of 180° or more. Residual: a mid-sized bbox near the poles or the antimeridian can differ marginally from a planar interpretation; the geodesic semantics are intentional. |
+| Popstate to missing/malformed map params, logout URL map params, remaining Task 2.9 URL edges | accepted risk | n/a | Valid `panel`/`lat`/`lon`/`z` params are restored and written, and malformed map params are ignored (`time.test.tsx`). Residual: a popstate without a complete map view keeps the current view, and logout does not strip map query params. |
+| Synthetic 28-column fixture is not a real Radiolink shape | accepted risk | n/a | The fixture exercises the 28-column parser path. Residual: it does not prove compatibility with actual Radiolink output, so a real sample should be added if one becomes available. |
+| Pre-existing WebSDR English API message | accepted risk | n/a | The message predates this remediation and is unchanged. Residual: the API copy remains English-only; localization is outside this branch's scope. |
 
 ## Out of scope
 

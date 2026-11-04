@@ -1638,7 +1638,7 @@ DECLARE
     pre_migration_max bigint;
     current_max bigint;
     sequence_name text;
-    retained_max bigint;
+    sequence_watermark bigint;
     last_id bigint;
 BEGIN
     SELECT installed_on INTO migration_time
@@ -1692,15 +1692,21 @@ BEGIN
                         stream_name, last_id, pre_migration_max;
                 END IF;
             ELSE
-                EXECUTE format('SELECT last_value FROM %s', sequence_name)
-                INTO retained_max;
+                -- `pg_get_serial_sequence` returns a schema-qualified name;
+                -- quote both parts with `%I` instead of interpolating raw text.
+                EXECUTE format(
+                    'SELECT last_value FROM %I.%I',
+                    split_part(sequence_name, '.', 1),
+                    split_part(sequence_name, '.', 2)
+                )
+                INTO sequence_watermark;
 
-                IF last_id > retained_max THEN
+                IF last_id > sequence_watermark THEN
                     RAISE EXCEPTION
                         'alert_scan_state.% cursor % is beyond the retained watermark %',
-                        stream_name, last_id, retained_max;
+                        stream_name, last_id, sequence_watermark;
                 END IF;
-                IF retained_max = pre_migration_max AND last_id <> pre_migration_max THEN
+                IF sequence_watermark = pre_migration_max AND last_id <> pre_migration_max THEN
                     RAISE EXCEPTION
                         'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
                         stream_name, last_id, pre_migration_max;

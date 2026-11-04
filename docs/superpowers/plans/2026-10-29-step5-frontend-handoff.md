@@ -111,9 +111,9 @@ On the final Step 5 branch (same tree as the merge):
   when the date changes.
 - Auth logout/401 clears all non-`me` React Query cache.
 - Time-travel URL state is `?as_of=` (Step 5), plus `?station=` and `?live=`
-  (Step 6b, `useDeepLink.ts`). `panel`, `lat`, `lon`, and `z` remain
-  unimplemented; they are Task 2.9 in
-  `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`.
+  (Step 6b, `useDeepLink.ts`). `panel`, `lat`, `lon`, and `z` were implemented
+  in Task 2.9; the status is tracked in
+  `2026-11-03-deferred-register.md`.
 
 ## Deferred items / known debt
 
@@ -125,14 +125,14 @@ Full per-task list is in the archived ledger; every item now has one status in
 - **Fixed in Step 5:** `VITE_MAP_STYLE_URL` is a Docker build arg
   (`frontend/Dockerfile`); logout/401 clears the non-`me` React Query cache; MVT
   cache headers closed the Step 4 gap.
-- **Still planned:** 300 ms `moveend` debounce (Task 1.5); Zustand UI reset on
-  logout/401 (Task 1.4); `source_url` protocol validation (Task 1.1); scanner
-  scroll reset on `asOf` change (Task 2.4); `AbortSignal` for admin/watchdog
-  queries (Task 2.3); phantom map type imports (Task 2.7);
+- **Fixed during remediation:** 300 ms `moveend` debounce (Task 1.5); Zustand UI
+  reset on logout/401 (Task 1.4); `source_url` protocol validation (Task 1.1);
+  scanner scroll reset on `asOf` change (Task 2.4); `AbortSignal` for
+  admin/watchdog queries (Task 2.3); phantom map type imports (Task 2.7);
   `eslint-plugin-react-hooks` (Task 2.6); dead `clsx`/`tailwind-merge`/
-  `tsconfig.node.json` (Task 2.8); ETag edge cases
-  (Task 2.2); wrong-current-password 401 UX (Task 1.3); `?panel`/map-view URL
-  state (Task 2.9).
+  `tsconfig.node.json` (Task 2.8); ETag edge cases (Task 2.2);
+  wrong-current-password 401 UX (Task 1.3); `?panel`/map-view URL state
+  (Task 2.9). Evidence is in `2026-11-03-deferred-register.md`.
 - **Accepted risk:** historical source provenance is current-only; brotli
   accepted risk (Task 2.5) — gzip-only; city-level geocoding was decided
   against by Task 4.6, so city-only records stay `location NULL`/`UNKNOWN`

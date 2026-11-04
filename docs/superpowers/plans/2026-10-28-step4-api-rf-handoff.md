@@ -120,11 +120,15 @@ All deferred Step 4–6 findings are tracked with exactly one status in
 
 - **Auth timing/rate-limit hardening** — trusted-proxy IP handling and
   password-hash error detail were fixed in `a9c3723`; equalizing Argon2
-  verification for unknown/inactive accounts remains Task 1.6.
-- **Duplicated SQL helpers** — Task 4.8.
-- **Test-depth gaps** — Task 4.9; `a9c3723` added schema/constraint coverage but
-  did not close every named gap.
-- **Backfill metadata loss** — Task 4.9.
+  verification for unknown/inactive accounts was fixed in Task 1.6. See
+  `2026-11-03-deferred-register.md`.
+- **Duplicated SQL helpers** — fixed in Task 4.8; see
+  `2026-11-03-deferred-register.md`.
+- **Test-depth gaps** — `a9c3723` added schema/constraint coverage, and Task 4.9
+  closed the named gaps with the residual risk recorded as accepted in
+  `2026-11-03-deferred-register.md`.
+- **Backfill metadata loss** — fixed in Task 4.9; see
+  `2026-11-03-deferred-register.md`.
 - **Historical source provenance is current-only** — accepted risk. Station and
   channel state time-travel; `station_sources` metadata does not.
 - **MVT cache-header gaps** — fixed in Step 5 (strong ETag, per-layer

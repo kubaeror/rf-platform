@@ -310,7 +310,7 @@ The runtime image:
   workers and OpenFreeMap tiles, with `frame-ancestors 'none'`;
 - proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
 
-Brotli is not enabled. The pinned `nginx:alpine` image ships Nginx 1.31.x,
+Brotli is not enabled. The current `nginx:alpine` image ships Nginx 1.31.x,
 while Alpine's `nginx-mod-http-brotli` package requires Nginx 1.30.6. Gzip is
 the supported compression; brotli is an accepted risk to revisit when a
 compatible package exists.
