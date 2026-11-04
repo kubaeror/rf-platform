@@ -35,18 +35,48 @@ struct LoginRow {
 /// Verify the supplied password against the real hash, or against the fixed
 /// dummy hash when the username does not exist.
 ///
-/// Every login attempt must perform this Argon2 work so response timing does
-/// not reveal whether an account exists. A missing user still verifies the
-/// dummy hash, but it never authenticates.
-fn verify_login_password(user: Option<&LoginRow>, password: &str) -> bool {
+/// The verifier is a parameter so tests can observe that a missing user still
+/// performs exactly one verification, against the dummy hash.
+fn verify_login_password(
+    verifier: impl Fn(&str, &str) -> bool,
+    user: Option<&LoginRow>,
+    password: &str,
+) -> bool {
     let hash = user
         .map(|user| user.password_hash.as_str())
         .unwrap_or(DUMMY_PASSWORD_HASH);
 
     // Verify first, then reject a missing user: short-circuiting would skip
     // the dummy Argon2 work and reintroduce the timing signal.
-    let verified = verify_password(hash, password);
+    let verified = verifier(hash, password);
     user.is_some() && verified
+}
+
+/// Decide whether a login attempt authenticates.
+///
+/// Every attempt verifies a password hash before the missing-user and inactive
+/// checks so the Argon2 work does not reveal whether an account exists. All
+/// rejections return the same generic 401.
+fn authenticate_with(
+    verifier: impl Fn(&str, &str) -> bool,
+    user: Option<LoginRow>,
+    password: &str,
+) -> Result<LoginRow, ApiError> {
+    let verified = verify_login_password(verifier, user.as_ref(), password);
+
+    let Some(user) = user else {
+        return Err(ApiError::unauthorized("invalid username or password"));
+    };
+
+    if !user.is_active || !verified {
+        return Err(ApiError::unauthorized("invalid username or password"));
+    }
+
+    Ok(user)
+}
+
+fn authenticate(user: Option<LoginRow>, password: &str) -> Result<LoginRow, ApiError> {
+    authenticate_with(verify_password, user, password)
 }
 
 pub fn public_router() -> Router<AppState> {
@@ -90,27 +120,16 @@ pub async fn login(
         ApiError::internal("login unavailable")
     })?;
 
-    // Argon2 is CPU-bound; run it on the blocking pool so a burst of login
-    // attempts cannot stall the async worker. Missing users still verify the
-    // dummy hash to keep the timing comparable.
+    // Argon2 is CPU-bound; run the whole credential decision on the blocking
+    // pool so a burst of login attempts cannot stall the async worker. Missing
+    // users still verify the dummy hash to keep the timing comparable.
     let password = payload.password.clone();
-    let verification_user = user.clone();
-    let password_ok = tokio::task::spawn_blocking(move || {
-        verify_login_password(verification_user.as_ref(), &password)
-    })
-    .await
-    .map_err(|error| {
-        tracing::error!(%error, "password verification task failed");
-        ApiError::internal("login unavailable")
-    })?;
-
-    let Some(user) = user else {
-        return Err(ApiError::unauthorized("invalid username or password"));
-    };
-
-    if !user.is_active || !password_ok {
-        return Err(ApiError::unauthorized("invalid username or password"));
-    }
+    let user = tokio::task::spawn_blocking(move || authenticate(user, &password))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "password verification task failed");
+            ApiError::internal("login unavailable")
+        })??;
 
     let role = Role::from_str(&user.role).ok_or_else(|| {
         tracing::error!(role = %user.role, "user has an invalid role");
@@ -361,25 +380,65 @@ mod tests {
         );
 
         assert!(
-            !verify_login_password(None, DUMMY_PASSWORD),
+            !verify_login_password(verify_password, None, DUMMY_PASSWORD),
             "a missing user must never authenticate, even with the dummy sentinel"
         );
         assert!(
-            !verify_login_password(None, "not the dummy password"),
+            !verify_login_password(verify_password, None, "not the dummy password"),
             "a missing user with a wrong password must fail"
         );
 
         let real_hash = hash_password("correct horse").expect("hash password");
         let inactive = login_row(real_hash.clone(), false);
         assert!(
-            verify_login_password(Some(&inactive), "correct horse"),
+            verify_login_password(verify_password, Some(&inactive), "correct horse"),
             "an inactive account must verify its real password hash"
         );
 
         let active = login_row(real_hash, true);
         assert!(
-            !verify_login_password(Some(&active), "wrong"),
+            !verify_login_password(verify_password, Some(&active), "wrong"),
             "an active account with a wrong password must fail"
+        );
+    }
+
+    #[test]
+    fn missing_user_still_calls_the_verifier_once_with_the_dummy_hash() {
+        use std::cell::RefCell;
+
+        let calls = RefCell::new(Vec::new());
+        let error = authenticate_with(
+            |hash, password| {
+                calls
+                    .borrow_mut()
+                    .push((hash.to_owned(), password.to_owned()));
+                true
+            },
+            None,
+            DUMMY_PASSWORD,
+        )
+        .expect_err("a missing user must never authenticate");
+
+        assert_eq!(error.to_string(), "invalid username or password");
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::UNAUTHORIZED,
+            "a missing user must keep the generic 401 status"
+        );
+
+        let calls = calls.into_inner();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the missing-user path must verify a password hash exactly once"
+        );
+        assert_eq!(
+            calls[0].0, DUMMY_PASSWORD_HASH,
+            "a missing user must verify the dummy hash"
+        );
+        assert_eq!(
+            calls[0].1, DUMMY_PASSWORD,
+            "the verifier must receive the supplied password"
         );
     }
 }

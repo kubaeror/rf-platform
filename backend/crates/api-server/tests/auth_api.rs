@@ -131,6 +131,15 @@ async fn unknown_username_returns_generic_401_without_session(pool: PgPool) {
         }),
         "an unknown username must not reveal that the account is missing"
     );
+
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&state.db)
+        .await
+        .expect("count sessions");
+    assert_eq!(
+        sessions, 0,
+        "an unknown username must not create a session row"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

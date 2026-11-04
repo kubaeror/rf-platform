@@ -121,6 +121,21 @@ mod tests {
     #[test]
     fn api_config_debug_redacts_connection_secrets() {
         let config = ApiConfig::for_test_with_redis("redis://:redis_secret@127.0.0.1:6379");
+
+        // Compile-time drift guard: name every field so adding one to
+        // `ApiConfig` forces a decision about whether `Debug` must show or
+        // redact it. Do not replace these names with `..`.
+        let ApiConfig {
+            database_url: _,
+            redis_url: _,
+            bind: _,
+            cookie_secure: _,
+            session_ttl_days: _,
+            login_max_attempts: _,
+            login_window_secs: _,
+            websdr_allow_private: _,
+        } = &config;
+
         let debug = format!("{config:?}");
 
         // Never include `debug` in panic messages: that would print the secrets.
@@ -140,9 +155,25 @@ mod tests {
             !debug.contains("redis_secret"),
             "Debug output must not contain the Redis password"
         );
+        assert!(
+            !debug.contains("redis://"),
+            "Debug output must not contain the Redis URL"
+        );
 
         // Non-secret fields stay visible.
-        assert!(debug.contains("bind"));
+        for field in [
+            "bind",
+            "cookie_secure",
+            "session_ttl_days",
+            "login_max_attempts",
+            "login_window_secs",
+            "websdr_allow_private",
+        ] {
+            assert!(
+                debug.contains(field),
+                "Debug output must show the non-secret {field} field"
+            );
+        }
         assert!(debug.contains("0.0.0.0:8080"));
     }
 }
