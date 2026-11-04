@@ -751,6 +751,8 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
          ) VALUES \
              ('brandmeister', 'OK', 60, now() - interval '1 minute', \
               now() - interval '30 seconds', now() - interval '30 seconds', NULL, 120, 4), \
+             ('failed-first', 'FAILED', NULL, now() - interval '2 minutes', \
+              now() - interval '1 minute', NULL, 'invalid token', 0, 0), \
              ('no-interval', 'OK', NULL, now() - interval '2 minutes', \
               now() - interval '1 minute', now() - interval '30 seconds', NULL, 3, 1), \
              ('sondehub', 'FAILED', 60, now() - interval '10 minutes', \
@@ -758,7 +760,9 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
               'connection refused', 7, 0), \
              ('unknown-worker', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, 0, 0), \
              ('web-sdr', 'OK', 60, now() - interval '30 minutes', \
-              now() - interval '29 minutes', now() - interval '20 minutes', NULL, 10, 1)",
+              now() - interval '29 minutes', now() - interval '20 minutes', NULL, 10, 1), \
+             ('zero-interval', 'OK', 0, now() - interval '2 minutes', \
+              now() - interval '1 minute', now() - interval '30 seconds', NULL, 5, 1)",
     )
     .execute(&state.db)
     .await
@@ -784,10 +788,12 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
         names,
         vec![
             "brandmeister",
+            "failed-first",
             "no-interval",
             "sondehub",
             "unknown-worker",
-            "web-sdr"
+            "web-sdr",
+            "zero-interval"
         ],
         "workers must be ordered by worker name"
     );
@@ -805,28 +811,38 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
     assert!((20..=120).contains(&age), "unexpected age_seconds: {age}");
     assert_eq!(healthy["healthy"], true);
 
+    // A failed first run is unhealthy even without a declared cadence, matching
+    // the health loop's permanent-failure exception.
+    let failed_first = &workers[1];
+    assert_eq!(failed_first["status"], "FAILED");
+    assert_eq!(failed_first["expected_interval_secs"], 0);
+    assert!(failed_first["last_success_at"].is_null());
+    assert!(failed_first["age_seconds"].is_null());
+    assert_eq!(failed_first["healthy"], false);
+    assert_eq!(failed_first["last_error"], "invalid token");
+
     // A recent success with no declared cadence has unknown health, matching
     // the health loop.
-    let no_interval = &workers[1];
+    let no_interval = &workers[2];
     assert_eq!(no_interval["status"], "OK");
     assert_eq!(no_interval["expected_interval_secs"], 0);
     assert!(no_interval["age_seconds"].as_i64().is_some());
     assert_eq!(no_interval["healthy"], Value::Null);
 
-    let failed = &workers[2];
+    let failed = &workers[3];
     assert_eq!(failed["status"], "FAILED");
     assert_eq!(failed["last_error"], "connection refused");
     assert!(failed["age_seconds"].as_i64().is_some());
     assert_eq!(failed["healthy"], false);
 
-    let unknown = &workers[3];
+    let unknown = &workers[4];
     assert_eq!(unknown["status"], "UNKNOWN");
     assert_eq!(unknown["expected_interval_secs"], 0);
     assert!(unknown["last_success_at"].is_null());
     assert!(unknown["age_seconds"].is_null());
     assert_eq!(unknown["healthy"], Value::Null);
 
-    let stale = &workers[4];
+    let stale = &workers[5];
     assert_eq!(stale["status"], "OK");
     let age = stale["age_seconds"].as_i64().expect("stale age_seconds");
     assert!(age >= 600, "unexpected stale age_seconds: {age}");
@@ -834,6 +850,13 @@ async fn admin_workers_returns_derived_health(pool: PgPool) {
         stale["healthy"], false,
         "an OK worker older than the freshness window is unhealthy"
     );
+
+    // A non-positive declared cadence is also unknown, not healthy.
+    let zero_interval = &workers[6];
+    assert_eq!(zero_interval["status"], "OK");
+    assert_eq!(zero_interval["expected_interval_secs"], 0);
+    assert!(zero_interval["age_seconds"].as_i64().is_some());
+    assert_eq!(zero_interval["healthy"], Value::Null);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
