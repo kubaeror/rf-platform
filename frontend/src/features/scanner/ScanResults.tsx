@@ -1,5 +1,11 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import {
@@ -89,7 +95,10 @@ export function ScanResults({
   // reset effect catches up.
   const effectiveOffset = pagesState.key === filterKey ? offset : 0
 
-  useEffect(() => {
+  // Reset before paint so the first frame of a new filter/as-of snapshot does
+  // not show the old scroll position (a passive effect would let one frame
+  // through). The derived offset above already keeps the query on page zero.
+  useLayoutEffect(() => {
     setOffset(0)
 
     if (scrollRef.current) {
