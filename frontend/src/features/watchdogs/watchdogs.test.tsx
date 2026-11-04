@@ -585,8 +585,24 @@ describe('WatchdogsPage', () => {
       'Szerokość geograficzna',
       'Długość geograficzna',
     ]) {
-      expect(screen.getByLabelText(label)).not.toHaveAttribute('aria-invalid')
+      const field = screen.getByLabelText(label)
+      expect(field).not.toHaveAttribute('aria-invalid')
+      expect(field).not.toHaveAttribute(
+        'aria-describedby',
+        'watchdog-coordinates-error',
+      )
     }
+
+    // Validation is submit-scoped: clearing one half again does not re-add the
+    // shared error until the next submit.
+    await user.clear(screen.getByLabelText('Długość geograficzna'))
+
+    expect(
+      screen.queryByText(WATCHDOG_VALIDATION_MESSAGES.areaCoordinatesRequired),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByLabelText('Długość geograficzna'),
+    ).not.toHaveAttribute('aria-describedby', 'watchdog-coordinates-error')
   })
 
   it('clears a stale target error when the channel changes', async () => {

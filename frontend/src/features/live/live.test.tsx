@@ -700,6 +700,55 @@ describe('LivePanel', () => {
     ).toHaveLength(firstBboxSecondPage)
   })
 
+  it('hides Wczytaj więcej when a duplicate second page reaches total', async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index) => ({
+      ...repeater,
+      id: `repeater-${index}`,
+      callsign: `SP${index}ABC`,
+    }))
+
+    server.use(
+      http.get('/api/v1/live/repeaters', ({ request }) => {
+        const offset = Number(
+          new URL(request.url).searchParams.get('offset') ?? '0',
+        )
+
+        return HttpResponse.json({
+          // The second page is a shifted duplicate: the deduped list still has
+          // 50 rows while the raw accumulated count reaches the total.
+          items: offset === 0 ? firstPage : [firstPage[49]],
+          total: 51,
+          limit: 50,
+          offset,
+        })
+      }),
+    )
+    const user = userEvent.setup()
+
+    renderWithProviders(<LivePanel />)
+
+    expect(await screen.findByText('SP0ABC')).toBeInTheDocument()
+    const more = screen.getByRole('button', { name: 'Wczytaj więcej' })
+
+    await user.click(more)
+
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (url) =>
+            url.pathname === '/api/v1/live/repeaters' &&
+            url.searchParams.get('offset') === '50',
+        ),
+      ).toBe(true)
+    })
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: 'Wczytaj więcej' }),
+      ).not.toBeInTheDocument()
+    })
+  })
+
   it('selects a repeater, flies to it, and opens its detail', async () => {
     installLiveHandlers()
     const user = userEvent.setup()

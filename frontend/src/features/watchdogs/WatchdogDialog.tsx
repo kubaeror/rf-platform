@@ -350,22 +350,23 @@ export function WatchdogDialog({
 
   // The shared error only stops applying once both halves of the pair are
   // filled; clearing it on either edit would drop the association while it
-  // still describes an incomplete area.
-  function changeLatitude(value: string) {
-    setLatitude(value)
-    clearFieldErrors(
-      ...(value.trim() && longitude.trim()
-        ? (['latitude', 'coordinates'] as const)
-        : (['latitude'] as const)),
-    )
-  }
+  // still describes an incomplete area. Validation is submit-scoped: after the
+  // shared error clears, emptying a field again does not re-add it until the
+  // next submit.
+  function changeCoordinate(field: 'latitude' | 'longitude', value: string) {
+    const nextLatitude = field === 'latitude' ? value : latitude
+    const nextLongitude = field === 'longitude' ? value : longitude
 
-  function changeLongitude(value: string) {
-    setLongitude(value)
+    if (field === 'latitude') {
+      setLatitude(value)
+    } else {
+      setLongitude(value)
+    }
+
     clearFieldErrors(
-      ...(value.trim() && latitude.trim()
-        ? (['longitude', 'coordinates'] as const)
-        : (['longitude'] as const)),
+      ...(nextLatitude.trim() && nextLongitude.trim()
+        ? ([field, 'coordinates'] as const)
+        : ([field] as const)),
     )
   }
 
@@ -798,7 +799,7 @@ export function WatchdogDialog({
                             : undefined
                       }
                       onChange={(event) =>
-                        changeLatitude(event.target.value)
+                        changeCoordinate('latitude', event.target.value)
                       }
                       autoComplete="off"
                     />
@@ -827,7 +828,7 @@ export function WatchdogDialog({
                             : undefined
                       }
                       onChange={(event) =>
-                        changeLongitude(event.target.value)
+                        changeCoordinate('longitude', event.target.value)
                       }
                       autoComplete="off"
                     />
