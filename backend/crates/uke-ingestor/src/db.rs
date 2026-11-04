@@ -1498,13 +1498,15 @@ async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow
     sqlx::query(
         "INSERT INTO reference_channels (\
              channel_group, channel_name, freq_hz, bandwidth_hz, mode, description, \
-             line_ids, source, source_url, license, confidence, reviewed_at, \
+             geometry, line_ids, source, source_url, license, confidence, reviewed_at, \
              valid_from, valid_to\
          ) VALUES (\
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), $12, $13\
+             $1, $2, $3, $4, $5, $6, ST_GeomFromText($7::text, 4326), $8, $9, $10, \
+             $11, $12, now(), $13, $14\
          ) ON CONFLICT (channel_group, channel_name, freq_hz) DO UPDATE SET \
              bandwidth_hz = EXCLUDED.bandwidth_hz, mode = EXCLUDED.mode, \
-             description = EXCLUDED.description, line_ids = EXCLUDED.line_ids, \
+             description = EXCLUDED.description, geometry = EXCLUDED.geometry, \
+             line_ids = EXCLUDED.line_ids, \
              source = EXCLUDED.source, source_url = EXCLUDED.source_url, \
              license = EXCLUDED.license, confidence = EXCLUDED.confidence, \
              reviewed_at = now(), valid_from = EXCLUDED.valid_from, \
@@ -1516,6 +1518,7 @@ async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow
     .bind(channel.bandwidth_hz)
     .bind(&channel.mode)
     .bind(&channel.description)
+    .bind(&channel.geometry)
     .bind(&channel.line_ids)
     .bind(&channel.source)
     .bind(&channel.source_url)

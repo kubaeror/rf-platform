@@ -797,6 +797,7 @@ async fn reference_channels_upsert(pool: PgPool) {
         bandwidth_hz: Some(12_500),
         mode: Some("FM".to_string()),
         description: Some("PKP R8 primary channel".to_string()),
+        geometry: None,
         line_ids: vec!["1".to_string(), "2".to_string()],
         source: Some("PLK".to_string()),
         source_url: Some("https://example.test/pkp_channels.csv".to_string()),

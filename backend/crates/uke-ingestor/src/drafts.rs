@@ -176,6 +176,8 @@ pub struct ReferenceChannelRow {
     pub bandwidth_hz: Option<i32>,
     pub mode: Option<String>,
     pub description: Option<String>,
+    /// Optional WKT geometry in EPSG:4326, e.g. `MULTILINESTRING((...))`.
+    pub geometry: Option<String>,
     pub line_ids: Vec<String>,
     pub source: Option<String>,
     pub source_url: Option<String>,
@@ -194,6 +196,7 @@ impl Default for ReferenceChannelRow {
             bandwidth_hz: None,
             mode: None,
             description: None,
+            geometry: None,
             line_ids: Vec::new(),
             source: None,
             source_url: None,

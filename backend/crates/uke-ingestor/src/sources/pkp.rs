@@ -450,6 +450,7 @@ fn parse_reference_row(
         bandwidth_hz,
         mode: field("mode"),
         description: field("description"),
+        geometry: field("geometry").filter(|value| value != "-"),
         line_ids: field("line_ids")
             .map(|value| {
                 value
