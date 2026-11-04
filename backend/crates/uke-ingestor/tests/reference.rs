@@ -158,12 +158,17 @@ async fn seed_reference_channels_updates_geometry(pool: PgPool) {
     let first_wkt = "MULTILINESTRING((21 52,21.1 52.1),(21.2 52.2,21.3 52.3))";
     let second_wkt = "MULTILINESTRING((22 53,22.1 53.1))";
 
-    let write_csv = |wkt: &str| {
+    // The CSV geometry column must hold MULTILINESTRING WKT: the writer uses
+    // `ST_GeomFromText` without `ST_Multi`, so it makes no explicit promotion.
+    // (PostGIS still coerces a single LINESTRING through the column typmod
+    // today, but the CSV contract stays MULTILINESTRING.)
+    let write_csv = |primary_wkt: &str, variant_wkt: &str| {
         std::fs::write(
             &path,
             format!(
                 "channel_group,channel_name,freq_hz,geometry,confidence\n\
-                 PKP,R8,150500000,\"{wkt}\",HIGH\n"
+                 PKP,R8,150500000,\"{primary_wkt}\",HIGH\n\
+                 PKP,R8,150125000,\"{variant_wkt}\",LOW\n"
             ),
         )
         .expect("write temporary reference CSV");
@@ -171,36 +176,82 @@ async fn seed_reference_channels_updates_geometry(pool: PgPool) {
 
     let writer = DbWriter::new(pool.clone());
 
-    write_csv(first_wkt);
+    write_csv(first_wkt, "");
     let first = pkp::seed_reference(&writer, &path)
         .await
         .expect("seed reference channels with geometry");
-    assert_eq!(first.inserted, 1);
+    assert_eq!(first.inserted, 2);
 
-    let (text, kind): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT ST_AsText(geometry), ST_GeometryType(geometry) FROM reference_channels",
+    let (text, kind, srid): (Option<String>, Option<String>, Option<i32>) = sqlx::query_as(
+        "SELECT ST_AsText(geometry), ST_GeometryType(geometry), ST_SRID(geometry) \
+         FROM reference_channels WHERE freq_hz = 150500000",
     )
     .fetch_one(&pool)
     .await
     .expect("reference channel geometry is readable");
     assert_eq!(text.as_deref(), Some(first_wkt));
-    assert_eq!(kind.as_deref(), Some("ST_MultiLineString"));
+    assert_eq!(
+        kind.as_deref(),
+        Some("ST_MultiLineString"),
+        "the stored geometry must be a MULTILINESTRING"
+    );
+    assert_eq!(srid, Some(4326), "the stored geometry keeps SRID 4326");
 
-    write_csv(second_wkt);
+    let variant_geometry: Option<String> = sqlx::query_scalar(
+        "SELECT ST_AsText(geometry) FROM reference_channels WHERE freq_hz = 150125000",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("variant geometry is readable");
+    assert_eq!(
+        variant_geometry, None,
+        "a variant row with no geometry stores NULL"
+    );
+
+    write_csv(second_wkt, "");
     let second = pkp::seed_reference(&writer, &path)
         .await
         .expect("re-seed reference channels with changed geometry");
     assert_eq!(second.inserted, 0);
-    assert_eq!(second.updated, 1);
+    assert_eq!(second.updated, 2);
 
-    let text: Option<String> =
-        sqlx::query_scalar("SELECT ST_AsText(geometry) FROM reference_channels")
-            .fetch_one(&pool)
-            .await
-            .expect("reference channel geometry is readable");
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT ST_AsText(geometry) FROM reference_channels WHERE freq_hz = 150500000",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("reference channel geometry is readable");
     assert_eq!(
         text.as_deref(),
         Some(second_wkt),
         "conflict update replaces geometry"
+    );
+
+    let variant_still_null: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM reference_channels \
+         WHERE freq_hz = 150125000 AND geometry IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("variant geometry is readable");
+    assert_eq!(variant_still_null, 1, "the variant stays NULL");
+
+    // A conflict update also clears an existing geometry when the new CSV row
+    // leaves it blank.
+    write_csv("", "");
+    let third = pkp::seed_reference(&writer, &path)
+        .await
+        .expect("re-seed reference channels without geometry");
+    assert_eq!(third.inserted, 0);
+    assert_eq!(third.updated, 2);
+
+    let remaining_geometry: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM reference_channels WHERE geometry IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("reference channels are readable");
+    assert_eq!(
+        remaining_geometry, 0,
+        "a conflict update must replace a non-NULL geometry with NULL"
     );
 }
