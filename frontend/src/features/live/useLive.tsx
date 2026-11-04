@@ -179,8 +179,9 @@ interface PagedListState<T> {
 
 /**
  * Accumulate "load more" pages for a live list. A changed filter key starts a
- * fresh accumulation; the direct response is rendered until the merge effect
- * catches up, so a successful fetch never paints an empty state for a frame.
+ * fresh accumulation. Pages merge during render, so the fetched response is
+ * visible on that same render and a successful fetch never paints an empty
+ * state for a frame.
  *
  * Live rows can shift between offset pages while a poll replaces an earlier
  * page, so the accumulated rows are deduplicated by their stable key before
