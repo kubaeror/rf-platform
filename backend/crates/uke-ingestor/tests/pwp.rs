@@ -388,6 +388,11 @@ fn parses_grouped_pwp_rows() {
         assert_eq!(source.retrieved_at, Some(now()));
         assert_eq!(source.raw["ulica nr"], json!("Henryka 20"));
         assert_eq!(source.raw["symbol planu"], json!("L6T7"));
+        assert_eq!(
+            source.raw["kod gus gminy"],
+            json!("120303"),
+            "numeric-looking text must stay a JSON string"
+        );
         assert_eq!(source.raw["szer. głównej wiązki anteny [°]"], json!(90.0));
         assert_eq!(source.raw["moc_nad [dbm]"], json!(21.0));
         assert_eq!(

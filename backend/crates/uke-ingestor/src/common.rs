@@ -126,6 +126,25 @@ impl From<f64> for Cell {
     }
 }
 
+/// Converts a source cell to its JSON representation.
+///
+/// Numeric cells become JSON numbers and date cells become ISO date strings;
+/// text (including numeric-looking text) stays a string. Blank cells are
+/// omitted.
+pub(crate) fn cell_to_json(cell: &Cell) -> Option<serde_json::Value> {
+    if cell.is_blank() {
+        return None;
+    }
+    if let Some(number) = cell.as_number() {
+        return Some(serde_json::Value::from(number));
+    }
+    let value = cell.as_string()?;
+    if value.trim().is_empty() {
+        return None;
+    }
+    Some(serde_json::Value::String(value))
+}
+
 /// Decodes source bytes as UTF-8 (stripping a BOM) or a detected legacy
 /// encoding.
 ///
@@ -358,5 +377,81 @@ mod tests {
         assert_eq!(Cell::from(12.5).as_f64(), Some(12.5));
         assert_eq!(Cell::from("12.5").as_number(), None);
         assert_eq!(Cell::from("12.5").as_f64(), Some(12.5));
+    }
+
+    #[test]
+    fn cell_to_json_keeps_numeric_cells_as_numbers() {
+        use serde_json::json;
+
+        assert_eq!(
+            cell_to_json(&Cell::new(Data::Int(5))),
+            Some(json!(5.0)),
+            "integer cells must become JSON numbers"
+        );
+        assert_eq!(
+            cell_to_json(&Cell::new(Data::Float(12.5))),
+            Some(json!(12.5)),
+            "float cells must become JSON numbers"
+        );
+    }
+
+    #[test]
+    fn cell_to_json_keeps_numeric_text_as_string() {
+        use serde_json::json;
+
+        assert_eq!(
+            cell_to_json(&Cell::from("12.5")),
+            Some(json!("12.5")),
+            "numeric-looking text must stay a JSON string"
+        );
+        assert_eq!(
+            cell_to_json(&Cell::from("00123")),
+            Some(json!("00123")),
+            "leading zeros must survive because the cell is text"
+        );
+    }
+
+    #[test]
+    fn cell_to_json_renders_dates_as_iso_strings() {
+        use calamine::{ExcelDateTime, ExcelDateTimeType};
+        use serde_json::json;
+
+        // Excel serial 46397 is 2027-01-10 in the 1900 date system.
+        let datetime = ExcelDateTime::new(46397.0, ExcelDateTimeType::DateTime, false);
+        assert_eq!(
+            cell_to_json(&Cell::new(Data::DateTime(datetime))),
+            Some(json!("2027-01-10"))
+        );
+        assert_eq!(
+            cell_to_json(&Cell::new(Data::DateTimeIso("2027-01-10".to_string()))),
+            Some(json!("2027-01-10"))
+        );
+    }
+
+    #[test]
+    fn cell_to_json_renders_bools_as_strings() {
+        use serde_json::json;
+
+        assert_eq!(
+            cell_to_json(&Cell::new(Data::Bool(true))),
+            Some(json!("true"))
+        );
+        assert_eq!(
+            cell_to_json(&Cell::new(Data::Bool(false))),
+            Some(json!("false"))
+        );
+    }
+
+    #[test]
+    fn cell_to_json_omits_blank_and_error_cells() {
+        use calamine::CellErrorType;
+
+        assert_eq!(cell_to_json(&Cell::new(Data::Empty)), None);
+        assert_eq!(cell_to_json(&Cell::from("   ")), None);
+        assert_eq!(cell_to_json(&Cell::from("\t\n")), None);
+        assert_eq!(
+            cell_to_json(&Cell::new(Data::Error(CellErrorType::Div0))),
+            None
+        );
     }
 }
