@@ -809,6 +809,81 @@ describe('useDeepLink panel and map view params', () => {
     expect(onRequest).toHaveBeenCalledTimes(2)
   })
 
+  it('dedupes_the_router_and_native_popstate_paths_for_one_change', async () => {
+    const initialSearch = '?lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${initialSearch}`)
+    const onRequest = vi.fn()
+
+    function CrossPathProbe() {
+      const navigate = useNavigate()
+
+      const changeThroughBothPaths = (search: string) => {
+        window.history.replaceState(null, '', `/map${search}`)
+        window.dispatchEvent(new PopStateEvent('popstate'))
+        navigate(`/map${search}`)
+      }
+
+      return (
+        <>
+          <DeepLinkProbe />
+          <MapViewRequestConsumer onRequest={onRequest} />
+          <button
+            type="button"
+            onClick={() =>
+              changeThroughBothPaths('?lat=51.4&lon=20.7&z=7')
+            }
+          >
+            change-one
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              changeThroughBothPaths('?lat=49.5&lon=18.2&z=6')
+            }
+          >
+            change-two
+          </button>
+        </>
+      )
+    }
+
+    renderWithProviders(<CrossPathProbe />, {
+      route: `/map${initialSearch}`,
+    })
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(1)
+    })
+    const initialSeq = Number(onRequest.mock.calls.at(0)?.at(0))
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    // The same changed URL reaches the shared boundary twice: once through the
+    // native popstate listener and once through the router location effect.
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'change-one' }))
+    })
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(2)
+    })
+    expect(Number(onRequest.mock.calls.at(1)?.at(0))).toBe(initialSeq + 1)
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    // A genuinely different URL must apply again.
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'change-two' }))
+    })
+
+    await waitFor(() => {
+      expect(onRequest).toHaveBeenCalledTimes(3)
+    })
+    expect(Number(onRequest.mock.calls.at(2)?.at(0))).toBe(initialSeq + 2)
+  })
+
   it('reapplies_the_same_search_after_leaving_and_reentering_map', async () => {
     const search = '?lat=50.1&lon=19.9&z=9'
     window.history.replaceState(null, '', `/map${search}`)
