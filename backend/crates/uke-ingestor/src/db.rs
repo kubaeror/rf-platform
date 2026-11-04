@@ -181,7 +181,10 @@ impl DbWriter {
                 )
                 .await?;
                 write_sources(&mut tx, station_id, &effective.sources).await?;
-                let after = station_to_json(&business_key, &effective.station);
+                // Read the persisted row so history carries the values the
+                // state-history triggers would record (snapshot defaults for
+                // first/last seen, not the draft's parse-time values).
+                let after = load_station_state(&mut tx, station_id).await?;
                 insert_history(
                     &mut tx,
                     station_id,
@@ -231,7 +234,10 @@ impl DbWriter {
             write_sources(&mut tx, station_id, &effective.sources).await?;
 
             if let Some(before) = before {
-                let after = station_to_json(&business_key, &effective.station);
+                // `update_station` preserves `first_seen_snapshot`, and
+                // `update_station_seen` leaves provenance untouched, so the
+                // persisted row is the only correct source for this payload.
+                let after = load_station_state(&mut tx, station_id).await?;
                 let diff = station_diff(&before, &after);
                 let action = if same_row { "REACTIVATED" } else { "MODIFIED" };
                 insert_history(
@@ -1173,87 +1179,6 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
     Ok(serde_json::to_value(state).expect("station state is serializable"))
 }
 
-fn station_to_json(business_key: &str, station: &StationDraft) -> Value {
-    let mut channels: Vec<(String, Value)> = station
-        .channels
-        .iter()
-        .map(|channel| {
-            let key = keys::channel_key(channel);
-            (key.clone(), channel_to_json(&key, channel))
-        })
-        .collect();
-    channels.sort_by(|left, right| left.0.cmp(&right.0));
-
-    // The database stores the trimmed operator name, or NULL for a blank one.
-    let operator_name = station
-        .operator_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty());
-
-    json!({
-        "business_key": business_key,
-        "source_type": station.source_type,
-        "source_record_id": &station.source_record_id,
-        "permit_number": &station.permit_number,
-        "permit_status": &station.permit_status,
-        "operator_name": operator_name,
-        "station_name": &station.station_name,
-        "station_kind": station.station_kind,
-        "network_type": &station.network_type,
-        "location": station.location,
-        "location_name": &station.location_name,
-        "location_precision": station.location_precision,
-        "teryt_code": &station.teryt_code,
-        "coverage_radius_km": station.coverage_radius_km,
-        "point_b_location": station.point_b_location,
-        "link_group_key": &station.link_group_key,
-        "link_length_km": station.link_length_km,
-        "link_bearing_deg": station.link_bearing_deg,
-        "callsign": &station.callsign,
-        "status": station.status,
-        "valid_from": station.valid_from,
-        "valid_to": station.valid_to,
-        "first_seen_snapshot": station.first_seen_snapshot,
-        "last_seen_snapshot": station.last_seen_snapshot,
-        "last_confirmed_at": station.last_confirmed_at,
-        "data_quality": station.data_quality,
-        "occurrence_count": station.occurrence_count,
-        "source_dataset": &station.source_dataset,
-        "source_file": &station.source_file,
-        "source_url": &station.source_url,
-        "source_license": &station.source_license,
-        "retrieved_at": station.retrieved_at,
-        "channels": channels.into_iter().map(|(_, channel)| channel).collect::<Vec<_>>(),
-    })
-}
-
-fn channel_to_json(channel_key: &str, channel: &ChannelDraft) -> Value {
-    json!({
-        "channel_key": channel_key,
-        "freq_tx_hz": channel.freq_tx_hz,
-        "freq_rx_hz": channel.freq_rx_hz,
-        "bandwidth_hz": channel.bandwidth_hz,
-        "emission_code": &channel.emission_code,
-        "modulation": channel.modulation,
-        "is_digital": channel.is_digital,
-        "modulation_source": channel.modulation_source,
-        "erp_dbw": channel.erp_dbw,
-        "erp_watts": channel.erp_watts,
-        "eirp_dbm": channel.eirp_dbm,
-        "antenna_height_agl": channel.antenna_height_agl,
-        "azimuth_deg": channel.azimuth_deg,
-        "elevation_deg": channel.elevation_deg,
-        "antenna_gain_db": channel.antenna_gain_db,
-        "polarization": channel.polarization,
-        "channel_role": channel.channel_role,
-        "status": channel.status,
-        "valid_from": channel.valid_from,
-        "valid_to": channel.valid_to,
-        "last_seen_snapshot": channel.last_seen_snapshot,
-    })
-}
-
 fn station_diff(before: &Value, after: &Value) -> Value {
     let mut diff = serde_json::Map::new();
     let (Some(before_object), Some(after_object)) = (before.as_object(), after.as_object()) else {
@@ -1560,89 +1485,4 @@ async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow
     .execute(&mut **tx)
     .await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use chrono::TimeZone;
-    use core_models::enums::{SourceType, StationKind};
-
-    use super::*;
-
-    #[test]
-    fn station_json_carries_provenance_and_seen_metadata() {
-        let mut station = StationDraft::new(SourceType::Rrl, StationKind::Fb);
-        station.first_seen_snapshot =
-            Some(NaiveDate::from_ymd_opt(2026, 8, 1).expect("valid date"));
-        station.last_seen_snapshot =
-            Some(NaiveDate::from_ymd_opt(2026, 9, 12).expect("valid date"));
-        let confirmed_at = Utc
-            .with_ymd_and_hms(2026, 9, 12, 6, 30, 0)
-            .single()
-            .expect("valid timestamp");
-        station.last_confirmed_at = Some(confirmed_at);
-        station.source_dataset = Some("1070".to_string());
-        station.source_file = Some("rrl.xlsx".to_string());
-        station.source_url = Some("https://example.test/rrl.xlsx".to_string());
-        station.source_license = Some("CC BY 4.0".to_string());
-        let retrieved_at = Utc
-            .with_ymd_and_hms(2026, 9, 12, 7, 0, 0)
-            .single()
-            .expect("valid timestamp");
-        station.retrieved_at = Some(retrieved_at);
-
-        let mut channel = ChannelDraft::new(448_687_500);
-        channel.last_seen_snapshot =
-            Some(NaiveDate::from_ymd_opt(2026, 9, 12).expect("valid date"));
-        station.channels = vec![channel];
-
-        let payload = station_to_json("business-key", &station);
-
-        assert_eq!(payload["first_seen_snapshot"], json!("2026-08-01"));
-        assert_eq!(payload["last_seen_snapshot"], json!("2026-09-12"));
-        assert_eq!(
-            payload["last_confirmed_at"],
-            serde_json::to_value(confirmed_at).expect("timestamp is serializable")
-        );
-        assert_eq!(payload["source_dataset"], json!("1070"));
-        assert_eq!(payload["source_file"], json!("rrl.xlsx"));
-        assert_eq!(
-            payload["source_url"],
-            json!("https://example.test/rrl.xlsx")
-        );
-        assert_eq!(payload["source_license"], json!("CC BY 4.0"));
-        assert_eq!(
-            payload["retrieved_at"],
-            serde_json::to_value(retrieved_at).expect("timestamp is serializable")
-        );
-        assert_eq!(
-            payload["channels"][0]["last_seen_snapshot"],
-            json!("2026-09-12")
-        );
-    }
-
-    #[test]
-    fn station_json_without_metadata_serializes_null_fields() {
-        let mut station = StationDraft::new(SourceType::Rrl, StationKind::Fb);
-        station.channels = vec![ChannelDraft::new(448_687_500)];
-
-        let payload = station_to_json("business-key", &station);
-
-        for key in [
-            "first_seen_snapshot",
-            "last_seen_snapshot",
-            "last_confirmed_at",
-            "source_dataset",
-            "source_file",
-            "source_url",
-            "source_license",
-            "retrieved_at",
-        ] {
-            assert!(
-                payload[key].is_null(),
-                "{key} must serialize as null when the draft has no value"
-            );
-        }
-        assert!(payload["channels"][0]["last_seen_snapshot"].is_null());
-    }
 }
