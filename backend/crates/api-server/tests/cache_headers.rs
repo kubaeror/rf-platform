@@ -30,6 +30,9 @@ const IP_MULTI: &str = "203.0.113.95";
 const IP_VARY: &str = "203.0.113.96";
 const IP_STALE: &str = "203.0.113.97";
 const IP_STAR: &str = "203.0.113.98";
+const IP_WEAK_STALE: &str = "203.0.113.99";
+const IP_QUOTED: &str = "203.0.113.100";
+const IP_MULTI_LINES: &str = "203.0.113.101";
 
 const TILE_URI: &str = "/api/v1/map/tiles/stations/0/0/0.mvt";
 const HISTORICAL_TILE_URI: &str = "/api/v1/map/tiles/stations/0/0/0.mvt?as_of=2026-09-30";
@@ -200,6 +203,117 @@ async fn weak_etag_returns_304(pool: PgPool) {
         "a weak validator matching the current ETag must return 304"
     );
     assert_eq!(header(&second, ETAG), Some(etag.as_str()));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn weak_stale_etag_returns_200(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = common::login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEAK_STALE,
+        "cache-weak-stale-admin",
+        "cache weak stale password",
+    )
+    .await;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_NONE_MATCH,
+        "W/\"definitely-not-the-current-etag\""
+            .parse()
+            .expect("valid weak stale If-None-Match header"),
+    );
+    let response = get(&app, TILE_URI, &jar, IP_WEAK_STALE, headers).await;
+
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a weak validator that does not match the current ETag must return 200"
+    );
+    assert!(header(&response, ETAG).is_some());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn multiple_if_none_match_header_lines_return_304(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = common::login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_MULTI_LINES,
+        "cache-multi-lines-admin",
+        "cache multi lines password",
+    )
+    .await;
+
+    let first = get(&app, TILE_URI, &jar, IP_MULTI_LINES, HeaderMap::new()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let etag = header(&first, ETAG)
+        .expect("first tile response must carry an ETag")
+        .to_string();
+
+    let mut request = request(Method::GET, TILE_URI, IP_MULTI_LINES, &jar, false, None);
+    request
+        .headers_mut()
+        .append(IF_NONE_MATCH, "\"stale-one\"".parse().unwrap());
+    request
+        .headers_mut()
+        .append(IF_NONE_MATCH, "\"stale-two\"".parse().unwrap());
+    request
+        .headers_mut()
+        .append(IF_NONE_MATCH, etag.parse().unwrap());
+    let second = send(&app, request).await;
+
+    assert_eq!(
+        second.status(),
+        StatusCode::NOT_MODIFIED,
+        "every If-None-Match header line must be considered"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn quoted_candidate_containing_a_comma_is_not_split_into_a_match(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = common::login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_QUOTED,
+        "cache-quoted-admin",
+        "cache quoted password",
+    )
+    .await;
+
+    let first = get(&app, TILE_URI, &jar, IP_QUOTED, HeaderMap::new()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let etag = header(&first, ETAG)
+        .expect("first tile response must carry an ETag")
+        .to_string();
+
+    // The comma belongs to a single quoted candidate. A naive comma split
+    // would manufacture a matching `"..."` fragment and wrongly return 304.
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_NONE_MATCH,
+        format!("\"a, {etag}")
+            .parse()
+            .expect("valid quoted If-None-Match header"),
+    );
+    let second = get(&app, TILE_URI, &jar, IP_QUOTED, headers).await;
+
+    assert_eq!(
+        second.status(),
+        StatusCode::OK,
+        "a comma inside a quoted candidate must not split into a false match"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
