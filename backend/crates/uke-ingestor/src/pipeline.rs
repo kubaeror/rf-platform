@@ -332,19 +332,57 @@ pub async fn run_parsed(
     }
 }
 
+/// A source failure together with the counts accumulated before it.
+struct SourceFailure {
+    report: Box<SourceReport>,
+    error: IngestError,
+}
+
+impl SourceFailure {
+    fn new(report: SourceReport, error: IngestError) -> Self {
+        Self {
+            report: Box::new(report),
+            error,
+        }
+    }
+}
+
 /// Discovers and ingests every snapshot of one source.
 ///
 /// In fixture mode the local `manifest.json` replaces discovery, so no network
 /// call is made. The latest date per `(source, dataset_id)` is computed from
 /// the unfiltered discovery list before `--snapshot`/cutoff filtering, so an
 /// older backfill can never expire rows.
+///
+/// A fatal error is returned as `Err` for callers that need the failure type;
+/// [`run_source_report`] keeps the partial report instead.
 pub async fn run_source(ctx: &IngestContext, source: Source) -> Result<SourceReport> {
+    run_source_report(ctx, source)
+        .await
+        .map_err(|failure| failure.error)
+}
+
+/// Ingests one source and reports a failure with its partial counts.
+async fn run_source_report(
+    ctx: &IngestContext,
+    source: Source,
+) -> std::result::Result<SourceReport, SourceFailure> {
     let discovered = match &ctx.options.fixture_dir {
-        Some(directory) => load_fixture_snapshots(directory)?
-            .into_iter()
-            .filter(|snapshot| snapshot.source == source)
-            .collect::<Vec<_>>(),
-        None => source.discover(ctx).await?,
+        Some(directory) => match load_fixture_snapshots(directory) {
+            Ok(snapshots) => snapshots
+                .into_iter()
+                .filter(|snapshot| snapshot.source == source)
+                .collect::<Vec<_>>(),
+            Err(error) => {
+                return Err(SourceFailure::new(SourceReport::new(source), error));
+            }
+        },
+        None => match source.discover(ctx).await {
+            Ok(snapshots) => snapshots,
+            Err(error) => {
+                return Err(SourceFailure::new(SourceReport::new(source), error));
+            }
+        },
     };
 
     let latest = latest_snapshot_dates(&discovered);
@@ -403,16 +441,18 @@ async fn seed_reference(ctx: &IngestContext, reports: &mut [SourceReport]) {
 }
 
 /// Ingests the given sources in order, collecting per-source reports.
+///
+/// A failing source keeps the counts accumulated before the failure in its
+/// report and does not stop the other sources unless `fail_fast` is set.
 pub async fn run_selected(ctx: &IngestContext, sources: &[Source]) -> Vec<SourceReport> {
     let mut reports = Vec::with_capacity(sources.len());
 
     for &source in sources {
-        match run_source(ctx, source).await {
+        match run_source_report(ctx, source).await {
             Ok(report) => reports.push(report),
-            Err(error) => {
-                let mut report = SourceReport::new(source);
+            Err(SourceFailure { mut report, error }) => {
                 report.error = Some(error.to_string());
-                reports.push(report);
+                reports.push(*report);
                 if ctx.options.fail_fast {
                     break;
                 }
@@ -425,13 +465,18 @@ pub async fn run_selected(ctx: &IngestContext, sources: &[Source]) -> Vec<Source
 
 /// Processes a pre-built snapshot list without discovery.
 ///
-/// Snapshots are grouped by source and processed in date order. This is the
-/// acceptance-test entry point for fixture runs.
+/// Snapshots are filtered by `--snapshot`/cutoff, grouped by source, and
+/// processed in date order. This is the acceptance-test entry point for
+/// fixture runs. The latest date per `(source, dataset_id)` is computed from
+/// the full supplied list before filtering, so an older backfill can never
+/// expire rows. A source failure becomes an error report with its partial
+/// counts rather than a top-level `Err`.
 pub async fn run_snapshots(
     ctx: &IngestContext,
     snapshots: Vec<Snapshot>,
 ) -> Result<Vec<SourceReport>> {
     let latest = latest_snapshot_dates(&snapshots);
+    let snapshots = eligible_snapshots(snapshots, ctx.config.cutoff, ctx.options.snapshot);
     let mut groups: Vec<(Source, Vec<Snapshot>)> = Vec::new();
     let mut index: HashMap<Source, usize> = HashMap::new();
 
@@ -450,17 +495,30 @@ pub async fn run_snapshots(
 
     let mut reports = Vec::with_capacity(groups.len());
     for (source, snapshots) in groups {
-        reports.push(run_snapshot_group(ctx, source, snapshots, &latest).await?);
+        match run_snapshot_group(ctx, source, snapshots, &latest).await {
+            Ok(report) => reports.push(report),
+            Err(SourceFailure { mut report, error }) => {
+                report.error = Some(error.to_string());
+                reports.push(*report);
+                if ctx.options.fail_fast {
+                    break;
+                }
+            }
+        }
     }
     Ok(reports)
 }
 
+/// Processes one source's snapshots in date order.
+///
+/// On failure the returned [`SourceFailure`] carries the report built so far,
+/// so callers can keep counts from the snapshots that already succeeded.
 async fn run_snapshot_group(
     ctx: &IngestContext,
     source: Source,
     mut snapshots: Vec<Snapshot>,
     latest: &SnapshotDates,
-) -> Result<SourceReport> {
+) -> std::result::Result<SourceReport, SourceFailure> {
     snapshots.sort_by_key(|snapshot| snapshot.snapshot_date);
 
     let mut report = SourceReport::new(source);
@@ -468,19 +526,29 @@ async fn run_snapshot_group(
 
     for snapshot in &snapshots {
         if !ctx.options.dry_run && !ctx.options.force {
-            let writer = ctx.writer()?;
-            if writer.find_successful_run(snapshot).await?.is_some() {
-                tracing::info!(
-                    source = source.as_str(),
-                    snapshot = %snapshot.snapshot_date,
-                    "skipping snapshot that already succeeded"
-                );
-                continue;
+            let skipped = match ctx.writer() {
+                Ok(writer) => writer.find_successful_run(snapshot).await,
+                Err(error) => Err(error),
+            };
+            match skipped {
+                Ok(Some(_)) => {
+                    tracing::info!(
+                        source = source.as_str(),
+                        snapshot = %snapshot.snapshot_date,
+                        "skipping snapshot that already succeeded"
+                    );
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return Err(SourceFailure::new(report, error)),
             }
         }
 
         let latest_snapshot = is_latest_snapshot(latest, snapshot);
-        let (counts, issues) = run_snapshot(ctx, source, snapshot, latest_snapshot).await?;
+        let (counts, issues) = match run_snapshot(ctx, source, snapshot, latest_snapshot).await {
+            Ok(outcome) => outcome,
+            Err(error) => return Err(SourceFailure::new(report, error)),
+        };
 
         report.rows_read += counts.rows_read;
         report.inserted += counts.inserted;

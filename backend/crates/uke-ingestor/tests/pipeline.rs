@@ -1,6 +1,7 @@
 //! Tests for the shared pipeline seam (`run_parsed`) and source error reporting.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 use core_models::enums::{DataQuality, SourceType, StationKind};
@@ -14,7 +15,7 @@ use uke_ingestor::drafts::{ParseResult, ParsedData, ParsedStation};
 use uke_ingestor::error::IngestError;
 use uke_ingestor::pipeline::{
     BUNDLED_REFERENCE_CSV, IngestContext, RunOptions, load_fixture_snapshots, run_all, run_parsed,
-    run_source,
+    run_selected, run_snapshots, run_source,
 };
 use uke_ingestor::sources::Source;
 
@@ -48,6 +49,19 @@ fn snapshot() -> Snapshot {
         title: "RRL".to_string(),
         license: "CC BY 4.0".to_string(),
     }
+}
+
+fn rrl_snapshot(snapshot_date: NaiveDate, filename: &str) -> Snapshot {
+    Snapshot {
+        snapshot_date,
+        filename: filename.to_string(),
+        resource_url: format!("fixture://{filename}"),
+        ..snapshot()
+    }
+}
+
+fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
 fn context(options: RunOptions) -> IngestContext {
@@ -114,6 +128,37 @@ async fn limit_reads_one_row_and_disables_expiration() {
         ..RunOptions::default()
     };
     assert!(!limited.should_expire());
+}
+
+#[tokio::test]
+async fn rows_read_covers_zero_counters_and_never_exceeds_the_limit() {
+    // A parser that returns rows without incrementing `rows_read` still
+    // reports the parsed data length.
+    let zero_counter = ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha"), station("Beta")]),
+        rows_read: 0,
+        issues: Vec::new(),
+    };
+    let ctx = context(RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    });
+    let counts = run_parsed(&ctx, &snapshot(), zero_counter).await.unwrap();
+    assert_eq!(counts.rows_read, 2);
+
+    // A parser that over-reports rows read is still capped by `--limit`.
+    let over_reported = ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha"), station("Beta")]),
+        rows_read: 10,
+        issues: Vec::new(),
+    };
+    let ctx = context(RunOptions {
+        dry_run: true,
+        limit: Some(1),
+        ..RunOptions::default()
+    });
+    let counts = run_parsed(&ctx, &snapshot(), over_reported).await.unwrap();
+    assert_eq!(counts.rows_read, 1);
 }
 
 #[tokio::test]
@@ -193,6 +238,138 @@ async fn fail_fast_stops_after_the_first_source_error() {
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].source, Source::Rrl);
     assert!(reports[0].error.is_some());
+}
+
+#[tokio::test]
+async fn run_snapshots_respects_cutoff_and_snapshot_filter() {
+    let ctx = context(RunOptions {
+        dry_run: true,
+        snapshot: Some(date(2026, 10, 1)),
+        fixture_dir: Some(fixtures_dir()),
+        ..RunOptions::default()
+    });
+
+    // These two would fail if they were fetched: their files do not exist.
+    let before_cutoff = rrl_snapshot(date(2025, 12, 1), "missing-before-cutoff.zip");
+    let other_date = rrl_snapshot(date(2026, 9, 30), "missing-other-date.zip");
+    let selected = rrl_snapshot(date(2026, 10, 1), "rrl.zip");
+
+    let reports = run_snapshots(
+        &ctx,
+        vec![before_cutoff.clone(), other_date.clone(), selected],
+    )
+    .await
+    .expect("run supplied snapshots");
+
+    assert_eq!(reports.len(), 1, "only RRL has an eligible snapshot");
+    let report = &reports[0];
+    assert_eq!(report.source, Source::Rrl);
+    assert_eq!(
+        report.snapshots, 1,
+        "cutoff and --snapshot filtering happen before grouping"
+    );
+    assert!(report.error.is_none(), "{report:?}");
+    assert!(
+        report.rows_read > 0,
+        "the matching snapshot must be processed: {report:?}"
+    );
+
+    // With only filtered snapshots there is no group and no work.
+    let reports = run_snapshots(&ctx, vec![before_cutoff, other_date])
+        .await
+        .expect("run filtered snapshots");
+    assert!(reports.is_empty(), "{reports:?}");
+}
+
+#[tokio::test]
+async fn run_snapshots_keeps_partial_counts_when_a_later_snapshot_fails() {
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fixture_dir: Some(fixtures_dir()),
+        ..RunOptions::default()
+    });
+
+    let first = rrl_snapshot(date(2026, 10, 1), "rrl.zip");
+    let second = rrl_snapshot(date(2026, 10, 2), "missing-after-success.zip");
+
+    let baseline = run_snapshots(&ctx, vec![first.clone()])
+        .await
+        .expect("run the successful snapshot alone");
+    assert_eq!(baseline.len(), 1);
+    assert!(baseline[0].error.is_none(), "{baseline:?}");
+    assert!(baseline[0].rows_read > 0, "{baseline:?}");
+
+    let reports = run_snapshots(&ctx, vec![first, second])
+        .await
+        .expect("source failures are reported, not returned as Err");
+
+    assert_eq!(reports.len(), 1);
+    let report = &reports[0];
+    assert_eq!(report.source, Source::Rrl);
+    assert_eq!(report.snapshots, 2);
+    assert!(report.error.is_some(), "{report:?}");
+    assert_eq!(
+        report.rows_read, baseline[0].rows_read,
+        "counts from the snapshot that succeeded must survive the failure"
+    );
+    assert_eq!(report.inserted, baseline[0].inserted);
+    assert_eq!(report.updated, baseline[0].updated);
+    assert_eq!(report.expired, baseline[0].expired);
+}
+
+#[tokio::test]
+async fn run_selected_keeps_partial_counts_when_a_source_fails() {
+    let directory = tempdir().unwrap();
+    fs::copy(
+        fixtures_dir().join("rrl.zip"),
+        directory.path().join("first.zip"),
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("manifest.json"),
+        r#"{
+          "snapshots": [
+            {
+              "source": "RRL",
+              "dataset_id": "1070",
+              "snapshot_date": "2026-09-30",
+              "resource_url": "fixture://first.zip",
+              "filename": "first.zip",
+              "format": "zip",
+              "title": "RRL first",
+              "license": "CC BY 4.0"
+            },
+            {
+              "source": "RRL",
+              "dataset_id": "1070",
+              "snapshot_date": "2026-10-01",
+              "resource_url": "fixture://missing.zip",
+              "filename": "missing.zip",
+              "format": "zip",
+              "title": "RRL missing",
+              "license": "CC BY 4.0"
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fixture_dir: Some(directory.path().to_path_buf()),
+        ..RunOptions::default()
+    });
+
+    let reports = run_selected(&ctx, &[Source::Rrl]).await;
+
+    assert_eq!(reports.len(), 1);
+    let report = &reports[0];
+    assert!(report.error.is_some(), "{report:?}");
+    assert_eq!(report.snapshots, 2);
+    assert!(
+        report.rows_read > 0,
+        "counts from the successful snapshot must survive: {report:?}"
+    );
 }
 
 #[test]
