@@ -634,6 +634,10 @@ describe('StationDetailPanel', () => {
 
     const anchors = Array.from(document.querySelectorAll('a'))
 
+    for (const anchor of anchors) {
+      expect(['http:', 'https:']).toContain(new URL(anchor.href).protocol)
+    }
+
     for (const unsafeUrl of unsafeUrls) {
       expect(
         anchors.some((anchor) => anchor.getAttribute('href') === unsafeUrl),
@@ -660,11 +664,74 @@ describe('StationDetailPanel', () => {
 
     renderStationPanel()
 
-    const link = await screen.findByRole('link', { name: safeUrl })
+    const link = (await screen.findByRole('link', {
+      name: safeUrl,
+    })) as HTMLAnchorElement
 
     expect(link).toHaveAttribute('href', safeUrl)
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
+    expect(new URL(link.href).protocol).toBe('https:')
+  })
+
+  it('station_detail_links_safe_http_source_urls', async () => {
+    const safeUrl = 'http://example.test/rrl.xlsx'
+
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({
+          sources: [makeSource({ source_url: safeUrl })],
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const link = (await screen.findByRole('link', {
+      name: safeUrl,
+    })) as HTMLAnchorElement
+
+    expect(link).toHaveAttribute('href', safeUrl)
+    expect(new URL(link.href).protocol).toBe('http:')
+  })
+
+  it('station_detail_renders_nothing_for_whitespace_source_url', async () => {
+    const whitespaceUrl = '   '
+
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({
+          sources: [makeSource({ source_url: whitespaceUrl })],
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const heading = await screen.findByRole('heading', {
+      name: 'Źródła danych',
+    })
+    const sourceSection = heading.closest('section') as HTMLElement
+
+    expect(within(sourceSection).queryByRole('link')).not.toBeInTheDocument()
+
+    // Old rows rendered the raw whitespace as a text node; nothing should
+    // survive as visible source URL text now.
+    const whitespaceTextNodes = Array.from(
+      sourceSection.querySelectorAll('*'),
+    ).filter((element) =>
+      Array.from(element.childNodes).some(
+        (node) =>
+          node.nodeType === Node.TEXT_NODE &&
+          node.textContent === whitespaceUrl,
+      ),
+    )
+
+    expect(whitespaceTextNodes).toHaveLength(0)
   })
 
   it('emits fly, LOS and CHIRP actions', async () => {
