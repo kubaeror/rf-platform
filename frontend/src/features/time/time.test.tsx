@@ -670,6 +670,23 @@ describe('useDeepLink panel and map view params', () => {
     window.history.replaceState(null, '', '/')
   })
 
+  it('does_not_add_map_params_on_a_clean_mount', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().mapViewRequest).toBeNull()
+    })
+
+    const params = new URLSearchParams(window.location.search)
+    expect(params.has('panel')).toBe(false)
+    expect(params.has('lat')).toBe(false)
+    expect(params.has('lon')).toBe(false)
+    expect(params.has('z')).toBe(false)
+  })
+
   it('restores_panel_and_map_view_from_url', async () => {
     const search = '?panel=scanner&lat=50.1&lon=19.9&z=9'
     window.history.replaceState(null, '', `/map${search}`)
@@ -688,6 +705,7 @@ describe('useDeepLink panel and map view params', () => {
       })
       expect(state.mapViewFromUrl).toBe(true)
     })
+    expect(window.location.search).toBe(search)
 
     const initialSeq = useUiStore.getState().mapViewRequest?.seq ?? 0
 
@@ -824,7 +842,7 @@ describe('useDeepLink panel and map view params', () => {
     })
   })
 
-  it('invalid_map_params_are_ignored', async () => {
+  it('invalid_map_params_are_removed_and_not_applied', async () => {
     const invalidSearches = [
       '?panel=bogus&lat=NaN&lon=19.9&z=9',
       '?lat=91&lon=19.9&z=9',
@@ -852,10 +870,47 @@ describe('useDeepLink panel and map view params', () => {
           bbox: '',
         })
         expect(state.mapViewFromUrl).toBe(false)
+        expect(state.mapViewRequest).toBeNull()
       })
+      expect(window.location.search).toBe('')
 
       view.unmount()
     }
+  })
+
+  it('does_not_write_map_params_until_a_real_bbox_arrives', async () => {
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(<DeepLinkProbe />, { route: '/map' })
+    expect(await screen.findByTestId('deep-link-probe')).toBeInTheDocument()
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setMapView({ lat: 50.5, lon: 20.1, zoom: 8, bbox: '' })
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().mapView.zoom).toBe(8)
+    })
+
+    let params = new URLSearchParams(window.location.search)
+    expect(params.has('lat')).toBe(false)
+    expect(params.has('lon')).toBe(false)
+    expect(params.has('z')).toBe(false)
+
+    act(() => {
+      useUiStore
+        .getState()
+        .setMapView({ lat: 50.5, lon: 20.1, zoom: 8, bbox: '14,49,24,55' })
+    })
+
+    await waitFor(() => {
+      params = new URLSearchParams(window.location.search)
+      expect(params.get('lat')).toBe('50.5')
+      expect(params.get('lon')).toBe('20.1')
+      expect(params.get('z')).toBe('8')
+    })
   })
 
   it('as_of_station_and_live_survive_map_view_writes', async () => {

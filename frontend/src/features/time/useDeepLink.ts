@@ -85,6 +85,34 @@ function sameMapViewport(left: MapView, right: UrlMapView): boolean {
   )
 }
 
+/**
+ * Params that are present in the URL but cannot be applied. A malformed panel
+ * is dropped on its own; an incomplete or out-of-range `lat`/`lon`/`z` trio is
+ * dropped as a set so a half-restored camera never lingers in the address bar.
+ */
+function invalidUrlParams(search: string): string[] {
+  const params = new URLSearchParams(search)
+  const invalid: string[] = []
+  const panel = params.get(PANEL_PARAM)
+
+  if (panel !== null && parsePanelParam(panel) === null) {
+    invalid.push(PANEL_PARAM)
+  }
+
+  const hasMapParam =
+    params.has(LAT_PARAM) || params.has(LON_PARAM) || params.has(ZOOM_PARAM)
+
+  if (hasMapParam && parseMapViewParam(search) === null) {
+    for (const key of [LAT_PARAM, LON_PARAM, ZOOM_PARAM]) {
+      if (params.has(key)) {
+        invalid.push(key)
+      }
+    }
+  }
+
+  return invalid
+}
+
 function formatNumber(value: number): string {
   return String(Number(value.toFixed(6)))
 }
@@ -263,6 +291,19 @@ export function useDeepLink(): void {
       const next = readDeepLink(search)
       const params = new URLSearchParams(search)
       const state = useUiStore.getState()
+
+      // The address bar must not keep params the app cannot apply. Only the
+      // offending keys are removed; unrelated params (`as_of`, `station`,
+      // `live`) are preserved.
+      const invalid = invalidUrlParams(search)
+      if (invalid.length > 0) {
+        updateLocation((locationParams) => {
+          for (const key of invalid) {
+            locationParams.delete(key)
+          }
+        })
+      }
+
       const stationMatches = state.selectedStationId === next.station
       const liveMatches = sameLiveSelection(state.liveSelection, next.live)
 
