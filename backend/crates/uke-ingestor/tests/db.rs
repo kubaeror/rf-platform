@@ -162,6 +162,14 @@ async fn inserts_new_station_and_created_history(pool: PgPool) {
     assert_eq!(action, "CREATED");
     assert!(before.is_none());
     assert_eq!(after["station_name"], json!("Alpha"));
+    assert_eq!(after["source_dataset"], json!("1070"));
+    assert_eq!(after["source_file"], json!("rrl.xlsx"));
+    assert_eq!(after["source_url"], json!("https://example.test/rrl.xlsx"));
+    assert_eq!(after["source_license"], json!("CC BY 4.0"));
+    assert!(
+        after["retrieved_at"].is_string(),
+        "the history payload keeps the retrieval timestamp"
+    );
     assert_eq!(after["channels"][0]["freq_tx_hz"], json!(448_687_500));
 
     let (status, inserted): (String, i64) =

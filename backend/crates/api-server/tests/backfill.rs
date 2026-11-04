@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -354,6 +354,158 @@ async fn backfill_rebuilds_state_history_idempotently(pool: PgPool) {
         (2, 3, 1),
         "a second backfill does not duplicate rows"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backfill_preserves_provenance_and_seen_metadata(pool: PgPool) {
+    let mut tx = pool.begin().await.expect("transaction starts");
+    let station_id = insert_station(&mut tx, "station-metadata").await;
+    insert_channel(&mut tx, station_id, "chan-a").await;
+
+    let mut channel = channel_json("chan-a", "ACTIVE");
+    channel["last_seen_snapshot"] = json!("2026-09-12");
+
+    let mut after = station_after("station-metadata", "Alpha", "ACTIVE", vec![channel]);
+    after["first_seen_snapshot"] = json!("2026-08-01");
+    after["last_seen_snapshot"] = json!("2026-09-12");
+    after["last_confirmed_at"] = json!("2026-09-12T06:30:00Z");
+    after["source_dataset"] = json!("1070");
+    after["source_file"] = json!("rrl.xlsx");
+    after["source_url"] = json!("https://example.test/rrl.xlsx");
+    after["source_license"] = json!("CC BY 4.0");
+    after["retrieved_at"] = json!("2026-09-12T07:00:00+00:00");
+
+    insert_history(&mut tx, station_id, date("2026-09-12"), "CREATED", &after).await;
+    tx.commit().await.expect("transaction commits");
+
+    let counts = backfill_state_history(&pool)
+        .await
+        .expect("backfill succeeds");
+    assert_eq!(counts.stations, 1);
+    assert_eq!(counts.channels, 1);
+
+    let expected_confirmed = "2026-09-12T06:30:00Z"
+        .parse::<DateTime<Utc>>()
+        .expect("test timestamp is valid");
+    let expected_retrieved = "2026-09-12T07:00:00Z"
+        .parse::<DateTime<Utc>>()
+        .expect("test timestamp is valid");
+
+    type StationMetadata = (
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    );
+    let station_row: StationMetadata = sqlx::query_as(
+        "SELECT first_seen_snapshot, last_seen_snapshot, last_confirmed_at, \
+                source_dataset, source_file, source_url, source_license, retrieved_at \
+         FROM station_state_history",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("station metadata is readable");
+    assert_eq!(station_row.0, Some(date("2026-08-01")));
+    assert_eq!(station_row.1, Some(date("2026-09-12")));
+    assert_eq!(station_row.2, Some(expected_confirmed));
+    assert_eq!(station_row.3.as_deref(), Some("1070"));
+    assert_eq!(station_row.4.as_deref(), Some("rrl.xlsx"));
+    assert_eq!(
+        station_row.5.as_deref(),
+        Some("https://example.test/rrl.xlsx")
+    );
+    assert_eq!(station_row.6.as_deref(), Some("CC BY 4.0"));
+    assert_eq!(station_row.7, Some(expected_retrieved));
+
+    let channel_last_seen: Option<NaiveDate> =
+        sqlx::query_scalar("SELECT last_seen_snapshot FROM station_channel_state_history")
+            .fetch_one(&pool)
+            .await
+            .expect("channel last-seen metadata is readable");
+    assert_eq!(channel_last_seen, Some(date("2026-09-12")));
+
+    // A second rebuild must recover the same metadata, not drop it.
+    backfill_state_history(&pool)
+        .await
+        .expect("second backfill succeeds");
+    let (first_seen, dataset, confirmed): (
+        Option<NaiveDate>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    ) = sqlx::query_as(
+        "SELECT first_seen_snapshot, source_dataset, last_confirmed_at \
+         FROM station_state_history",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("rebuilt station metadata is readable");
+    assert_eq!(first_seen, Some(date("2026-08-01")));
+    assert_eq!(dataset.as_deref(), Some("1070"));
+    assert_eq!(confirmed, Some(expected_confirmed));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backfill_older_history_without_metadata_leaves_nulls(pool: PgPool) {
+    let mut tx = pool.begin().await.expect("transaction starts");
+    let station_id = insert_station(&mut tx, "station-legacy").await;
+    insert_channel(&mut tx, station_id, "chan-a").await;
+
+    // Payloads written before the producer carried provenance and first/last
+    // seen fields have none of these keys.
+    insert_history(
+        &mut tx,
+        station_id,
+        date("2026-09-01"),
+        "CREATED",
+        &station_after(
+            "station-legacy",
+            "Alpha",
+            "ACTIVE",
+            vec![channel_json("chan-a", "ACTIVE")],
+        ),
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    backfill_state_history(&pool)
+        .await
+        .expect("backfill succeeds for an older payload");
+
+    type StationMetadata = (
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    );
+    let station_row: StationMetadata = sqlx::query_as(
+        "SELECT first_seen_snapshot, last_seen_snapshot, last_confirmed_at, \
+                source_dataset, source_file, source_url, source_license, retrieved_at \
+         FROM station_state_history",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("station metadata is readable");
+    assert_eq!(
+        station_row,
+        (None, None, None, None, None, None, None, None)
+    );
+
+    let channel_last_seen: Option<NaiveDate> =
+        sqlx::query_scalar("SELECT last_seen_snapshot FROM station_channel_state_history")
+            .fetch_one(&pool)
+            .await
+            .expect("channel last-seen metadata is readable");
+    assert_eq!(channel_last_seen, None);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use core_models::enums::StationStatus;
 use core_models::keys;
 use core_models::models::{ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, StationDraft};
@@ -1016,6 +1016,7 @@ struct ChannelState {
     status: String,
     valid_from: Option<NaiveDate>,
     valid_to: Option<NaiveDate>,
+    last_seen_snapshot: Option<NaiveDate>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1042,8 +1043,16 @@ struct StationState {
     status: String,
     valid_from: Option<NaiveDate>,
     valid_to: Option<NaiveDate>,
+    first_seen_snapshot: Option<NaiveDate>,
+    last_seen_snapshot: Option<NaiveDate>,
+    last_confirmed_at: Option<DateTime<Utc>>,
     data_quality: String,
     occurrence_count: i32,
+    source_dataset: Option<String>,
+    source_file: Option<String>,
+    source_url: Option<String>,
+    source_license: Option<String>,
+    retrieved_at: Option<DateTime<Utc>>,
     channels: Vec<ChannelState>,
 }
 
@@ -1063,7 +1072,10 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
                 s.link_length_km::float8 AS link_length_km, \
                 s.link_bearing_deg::float8 AS link_bearing_deg, s.callsign, \
                 s.status::text AS status, s.valid_from, s.valid_to, \
-                s.data_quality::text AS data_quality, s.occurrence_count \
+                s.first_seen_snapshot, s.last_seen_snapshot, s.last_confirmed_at, \
+                s.data_quality::text AS data_quality, s.occurrence_count, \
+                s.source_dataset, s.source_file, s.source_url, s.source_license, \
+                s.retrieved_at \
          FROM stations s LEFT JOIN operators o ON o.id = s.operator_id \
          WHERE s.id = $1",
     )
@@ -1085,7 +1097,8 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
                 azimuth_deg::float8 AS azimuth_deg, \
                 elevation_deg::float8 AS elevation_deg, \
                 antenna_gain_db::float8 AS antenna_gain_db, polarization, \
-                channel_role, status::text AS status, valid_from, valid_to \
+                channel_role, status::text AS status, valid_from, valid_to, \
+                last_seen_snapshot \
          FROM station_channels WHERE station_id = $1 ORDER BY channel_key",
     )
     .bind(station_id)
@@ -1115,6 +1128,7 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
             status: channel.try_get("status")?,
             valid_from: channel.try_get("valid_from")?,
             valid_to: channel.try_get("valid_to")?,
+            last_seen_snapshot: channel.try_get("last_seen_snapshot")?,
         });
     }
 
@@ -1143,8 +1157,16 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
         status: row.try_get("status")?,
         valid_from: row.try_get("valid_from")?,
         valid_to: row.try_get("valid_to")?,
+        first_seen_snapshot: row.try_get("first_seen_snapshot")?,
+        last_seen_snapshot: row.try_get("last_seen_snapshot")?,
+        last_confirmed_at: row.try_get("last_confirmed_at")?,
         data_quality: row.try_get("data_quality")?,
         occurrence_count: row.try_get("occurrence_count")?,
+        source_dataset: row.try_get("source_dataset")?,
+        source_file: row.try_get("source_file")?,
+        source_url: row.try_get("source_url")?,
+        source_license: row.try_get("source_license")?,
+        retrieved_at: row.try_get("retrieved_at")?,
         channels,
     };
 
@@ -1192,8 +1214,16 @@ fn station_to_json(business_key: &str, station: &StationDraft) -> Value {
         "status": station.status,
         "valid_from": station.valid_from,
         "valid_to": station.valid_to,
+        "first_seen_snapshot": station.first_seen_snapshot,
+        "last_seen_snapshot": station.last_seen_snapshot,
+        "last_confirmed_at": station.last_confirmed_at,
         "data_quality": station.data_quality,
         "occurrence_count": station.occurrence_count,
+        "source_dataset": &station.source_dataset,
+        "source_file": &station.source_file,
+        "source_url": &station.source_url,
+        "source_license": &station.source_license,
+        "retrieved_at": station.retrieved_at,
         "channels": channels.into_iter().map(|(_, channel)| channel).collect::<Vec<_>>(),
     })
 }
@@ -1220,6 +1250,7 @@ fn channel_to_json(channel_key: &str, channel: &ChannelDraft) -> Value {
         "status": channel.status,
         "valid_from": channel.valid_from,
         "valid_to": channel.valid_to,
+        "last_seen_snapshot": channel.last_seen_snapshot,
     })
 }
 
@@ -1529,4 +1560,89 @@ async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use core_models::enums::{SourceType, StationKind};
+
+    use super::*;
+
+    #[test]
+    fn station_json_carries_provenance_and_seen_metadata() {
+        let mut station = StationDraft::new(SourceType::Rrl, StationKind::Fb);
+        station.first_seen_snapshot =
+            Some(NaiveDate::from_ymd_opt(2026, 8, 1).expect("valid date"));
+        station.last_seen_snapshot =
+            Some(NaiveDate::from_ymd_opt(2026, 9, 12).expect("valid date"));
+        let confirmed_at = Utc
+            .with_ymd_and_hms(2026, 9, 12, 6, 30, 0)
+            .single()
+            .expect("valid timestamp");
+        station.last_confirmed_at = Some(confirmed_at);
+        station.source_dataset = Some("1070".to_string());
+        station.source_file = Some("rrl.xlsx".to_string());
+        station.source_url = Some("https://example.test/rrl.xlsx".to_string());
+        station.source_license = Some("CC BY 4.0".to_string());
+        let retrieved_at = Utc
+            .with_ymd_and_hms(2026, 9, 12, 7, 0, 0)
+            .single()
+            .expect("valid timestamp");
+        station.retrieved_at = Some(retrieved_at);
+
+        let mut channel = ChannelDraft::new(448_687_500);
+        channel.last_seen_snapshot =
+            Some(NaiveDate::from_ymd_opt(2026, 9, 12).expect("valid date"));
+        station.channels = vec![channel];
+
+        let payload = station_to_json("business-key", &station);
+
+        assert_eq!(payload["first_seen_snapshot"], json!("2026-08-01"));
+        assert_eq!(payload["last_seen_snapshot"], json!("2026-09-12"));
+        assert_eq!(
+            payload["last_confirmed_at"],
+            serde_json::to_value(confirmed_at).expect("timestamp is serializable")
+        );
+        assert_eq!(payload["source_dataset"], json!("1070"));
+        assert_eq!(payload["source_file"], json!("rrl.xlsx"));
+        assert_eq!(
+            payload["source_url"],
+            json!("https://example.test/rrl.xlsx")
+        );
+        assert_eq!(payload["source_license"], json!("CC BY 4.0"));
+        assert_eq!(
+            payload["retrieved_at"],
+            serde_json::to_value(retrieved_at).expect("timestamp is serializable")
+        );
+        assert_eq!(
+            payload["channels"][0]["last_seen_snapshot"],
+            json!("2026-09-12")
+        );
+    }
+
+    #[test]
+    fn station_json_without_metadata_serializes_null_fields() {
+        let mut station = StationDraft::new(SourceType::Rrl, StationKind::Fb);
+        station.channels = vec![ChannelDraft::new(448_687_500)];
+
+        let payload = station_to_json("business-key", &station);
+
+        for key in [
+            "first_seen_snapshot",
+            "last_seen_snapshot",
+            "last_confirmed_at",
+            "source_dataset",
+            "source_file",
+            "source_url",
+            "source_license",
+            "retrieved_at",
+        ] {
+            assert!(
+                payload[key].is_null(),
+                "{key} must serialize as null when the draft has no value"
+            );
+        }
+        assert!(payload["channels"][0]["last_seen_snapshot"].is_null());
+    }
 }

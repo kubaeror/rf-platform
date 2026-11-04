@@ -232,14 +232,19 @@ fn db_error(context: &'static str) -> impl FnOnce(sqlx::Error) -> ApiError {
     }
 }
 
+// Older `station_history.after` payloads predate the provenance and
+// first/last-seen fields. `->>` yields NULL for an absent key, so those rows
+// backfill the metadata columns as NULL instead of failing.
 const INSERT_STATION_STATE: &str = "\
 INSERT INTO station_state_history (\
     station_id, snapshot_date, business_key, source_type, source_record_id, \
     permit_number, permit_status, operator_id, station_name, station_kind, \
     network_type, location, location_name, location_precision, teryt_code, \
     coverage_radius_km, point_b_location, link_group_key, link_length_km, \
-    link_bearing_deg, callsign, status, valid_from, valid_to, data_quality, \
-    occurrence_count\
+    link_bearing_deg, callsign, status, valid_from, valid_to, \
+    first_seen_snapshot, last_seen_snapshot, last_confirmed_at, data_quality, \
+    occurrence_count, source_dataset, source_file, source_url, source_license, \
+    retrieved_at\
 ) VALUES (\
     $1, $2, \
     $3::jsonb->>'business_key', \
@@ -280,8 +285,16 @@ INSERT INTO station_state_history (\
     COALESCE($3::jsonb->>'status', 'ACTIVE')::station_status, \
     ($3::jsonb->>'valid_from')::date, \
     ($3::jsonb->>'valid_to')::date, \
+    ($3::jsonb->>'first_seen_snapshot')::date, \
+    ($3::jsonb->>'last_seen_snapshot')::date, \
+    ($3::jsonb->>'last_confirmed_at')::timestamptz, \
     COALESCE($3::jsonb->>'data_quality', 'UNKNOWN')::data_quality, \
-    COALESCE(($3::jsonb->>'occurrence_count')::int, 1)\
+    COALESCE(($3::jsonb->>'occurrence_count')::int, 1), \
+    $3::jsonb->>'source_dataset', \
+    $3::jsonb->>'source_file', \
+    $3::jsonb->>'source_url', \
+    $3::jsonb->>'source_license', \
+    ($3::jsonb->>'retrieved_at')::timestamptz\
 )";
 
 const INSERT_CHANNEL_STATE: &str = "\
@@ -289,7 +302,7 @@ INSERT INTO station_channel_state_history (\
     station_id, snapshot_date, channel_key, freq_tx_hz, freq_rx_hz, bandwidth_hz, \
     emission_code, modulation, is_digital, modulation_source, erp_dbw, erp_watts, \
     eirp_dbm, antenna_height_agl, azimuth_deg, elevation_deg, antenna_gain_db, \
-    polarization, channel_role, status, valid_from, valid_to\
+    polarization, channel_role, status, valid_from, valid_to, last_seen_snapshot\
 ) VALUES (\
     $1, $2, \
     $3::jsonb->>'channel_key', \
@@ -311,7 +324,8 @@ INSERT INTO station_channel_state_history (\
     COALESCE($3::jsonb->>'channel_role', 'TX'), \
     COALESCE($3::jsonb->>'status', 'ACTIVE')::station_status, \
     ($3::jsonb->>'valid_from')::date, \
-    ($3::jsonb->>'valid_to')::date\
+    ($3::jsonb->>'valid_to')::date, \
+    ($3::jsonb->>'last_seen_snapshot')::date\
 )";
 
 const INSERT_NETWORK_SITE_STATE: &str = "\
