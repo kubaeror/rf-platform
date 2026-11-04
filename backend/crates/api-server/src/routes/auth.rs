@@ -243,11 +243,27 @@ pub async fn change_password(
         return Err(ApiError::unauthorized("authentication required"));
     };
 
-    if !verify_password(&stored_hash, &payload.current_password) {
-        return Err(ApiError::unprocessable("current password is incorrect"));
-    }
+    // Argon2 verification and hashing are CPU-bound. Run both on the blocking
+    // pool so a password change cannot stall the async worker. A wrong current
+    // password returns `None` without hashing the new password.
+    let current_password = payload.current_password;
+    let new_password = payload.new_password;
+    let new_hash = tokio::task::spawn_blocking(move || {
+        if !verify_password(&stored_hash, &current_password) {
+            return Ok(None);
+        }
+        hash_password(&new_password).map(Some)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "password change task failed");
+        ApiError::internal("password change unavailable")
+    })?;
 
-    let new_hash = hash_password(&payload.new_password)?;
+    let Some(new_hash) = new_hash? else {
+        return Err(ApiError::unprocessable("current password is incorrect"));
+    };
+
     let current_token_hash = cookie_value(&headers, SESSION_COOKIE).map(|token| hash_token(&token));
 
     let mut transaction = state.db.begin().await.map_err(|error| {

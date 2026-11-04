@@ -24,6 +24,7 @@ const IP_LOGOUT: &str = "198.51.100.6";
 const IP_CHANGE_PASSWORD: &str = "198.51.100.7";
 const IP_CHANGE_PASSWORD_REVOKE: &str = "198.51.100.8";
 const IP_CHANGE_PASSWORD_WRONG: &str = "198.51.100.10";
+const IP_CHANGE_PASSWORD_UNCHANGED: &str = "198.51.100.14";
 const IP_EXPIRED: &str = "198.51.100.9";
 const IP_UNKNOWN_USER: &str = "198.51.100.11";
 const IP_INACTIVE_USER: &str = "198.51.100.12";
@@ -430,6 +431,56 @@ async fn wrong_current_password_does_not_trigger_unauthorized(pool: PgPool) {
         response.status(),
         StatusCode::OK,
         "a wrong current password must not log the user out"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn wrong_current_password_leaves_stored_hash_unchanged(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let user_id = seed_user(&state.db, "henry", "old password", Role::User, true).await;
+    let mut jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut jar,
+        IP_CHANGE_PASSWORD_UNCHANGED,
+        "henry",
+        "old password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let hash_before: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("user hash before");
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/auth/change-password",
+            IP_CHANGE_PASSWORD_UNCHANGED,
+            &jar,
+            true,
+            Some(json!({"current_password": "not the password", "new_password": "new password"})),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let hash_after: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("user hash after");
+
+    assert_eq!(
+        hash_after, hash_before,
+        "a rejected current password must not rewrite the stored hash"
     );
 }
 
