@@ -501,6 +501,78 @@ describe('AuthProvider session cache', () => {
     expect(useUiStore.getState().mapView.zoom).toBe(5)
   }
 
+  it('login_does_not_reset_ui_state', async () => {
+    let authenticated = false
+
+    server.use(
+      http.get('/api/v1/auth/me', () =>
+        authenticated
+          ? HttpResponse.json({
+              user: { id: 'user-1', username: 'anna', role: 'admin' },
+            })
+          : HttpResponse.json(
+              {
+                error: {
+                  code: 'unauthorized',
+                  message: 'authentication required',
+                },
+              },
+              { status: 401 },
+            ),
+      ),
+      http.post('/api/v1/auth/login', () => {
+        authenticated = true
+        return HttpResponse.json({
+          user: { username: 'anna', role: 'admin' },
+        })
+      }),
+    )
+
+    const { queryClient } = renderApp('/login')
+    // Let the initial 401 fully settle (not just its unauthorized event)
+    // before logging in; otherwise its rejection can race the post-login
+    // refetch and clear the user again.
+    await waitFor(() => {
+      const state = queryClient.getQueryState(ME_QUERY_KEY)
+      expect(state?.fetchStatus).toBe('idle')
+      expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
+    })
+    await screen.findByRole('heading', { name: 'Zaloguj się' })
+    seedUiState()
+    const seeded = useUiStore.getState()
+
+    await submitLogin('anna', 'secret')
+
+    // Query fresh inside waitFor: the route transition replaces the node, so a
+    // captured element from findByText can be detached by assertion time.
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('/map')
+      expect(screen.getByText('Mapa')).toBeInTheDocument()
+    })
+
+    const state = useUiStore.getState()
+
+    expect(state.asOf).toBe(seeded.asOf)
+    expect(state.panel).toBe(seeded.panel)
+    expect(state.panelOpen).toBe(seeded.panelOpen)
+    expect(state.selectedStationId).toBe(seeded.selectedStationId)
+    expect(state.liveSelection).toBe(seeded.liveSelection)
+    expect(state.deepLinkLiveFocus).toBe(seeded.deepLinkLiveFocus)
+    expect(state.filters).toBe(seeded.filters)
+    expect(state.mapView).toBe(seeded.mapView)
+    expect(state.scanPoint).toBe(seeded.scanPoint)
+    expect(state.scanRadiusKm).toBe(seeded.scanRadiusKm)
+    expect(state.losTarget).toBe(seeded.losTarget)
+    expect(state.losStationId).toBe(seeded.losStationId)
+    expect(state.losChannelKey).toBe(seeded.losChannelKey)
+    expect(state.losLine).toBe(seeded.losLine)
+    expect(state.mapTool).toBe(seeded.mapTool)
+    expect(state.searchFocusNonce).toBe(seeded.searchFocusNonce)
+    expect(state.layersOpen).toBe(seeded.layersOpen)
+    expect(state.filters).toEqual(SEEDED_FILTERS)
+    expect(state.mapView).toEqual(SEEDED_MAP_VIEW)
+  })
+
   it('logout_resets_ui_state', async () => {
     const { queryClient } = renderWithProviders(<AuthProbe />)
 

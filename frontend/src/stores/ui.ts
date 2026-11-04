@@ -179,20 +179,12 @@ const initialUiState = {
 >
 
 /**
- * Build a fresh copy of the defaults. The nested objects are cloned so a reset
- * cannot hand callers the shared literals, which they could then mutate.
+ * Build a fresh copy of the defaults. The whole tree is deep-cloned so a reset
+ * cannot hand callers the shared literals (and any future nested filter/map
+ * field is cloned too), which they could then mutate.
  */
-function createInitialUiState() {
-  return {
-    ...initialUiState,
-    filters: {
-      ...initialUiState.filters,
-      kinds: [...initialUiState.filters.kinds],
-      statuses: [...initialUiState.filters.statuses],
-      sourceTypes: [...initialUiState.filters.sourceTypes],
-    },
-    mapView: { ...initialUiState.mapView },
-  }
+function createInitialUiState(): typeof initialUiState {
+  return structuredClone(initialUiState)
 }
 
 // A single monotonic counter keeps request ids unique across store resets and
