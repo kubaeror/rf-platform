@@ -1620,9 +1620,37 @@ $$;
 -- `live_repeater_history` is pruned after 90 days. Pruning can remove rows at or
 -- below the cursor, so `MAX(id)` is not a valid upper bound: after a partial
 -- prune a valid cursor may be greater than the retained max. The identity
--- sequence watermark (`last_value`) never decreases when rows are deleted, so
--- it remains a sound upper bound. Fall back to the row max only if the table
--- somehow has no owned sequence.
+-- sequence watermark never decreases when rows are deleted, so it remains a
+-- sound upper bound. An unused sequence (`is_called = false`) has not allocated
+-- its `last_value` yet, so its effective watermark is `last_value - 1`.
+-- Fall back to the row max only if the table somehow has no owned sequence.
+--
+-- Accepted risk (test gap): this script uses psql meta-commands and a seeded
+-- `_sqlx_migrations`, so the Rust DB suite cannot execute it end to end.
+-- Reproduce the watermark edges manually against a throwaway database:
+--
+--   BEGIN;
+--   -- Partial prune: three rows existed, the cursor advanced to 3, then the
+--   -- rows aged out. `MAX(id)` is 0 but the sequence watermark is 3.
+--   INSERT INTO live_repeater_history
+--       (repeater_id, source_type, source_id, observed_at, status, change_kind)
+--     SELECT gen_random_uuid(), 'BRANDMEISTER', 'manual-' || g, now(),
+--            'ONLINE', 'ADDED'
+--     FROM generate_series(1, 3) g;
+--   UPDATE alert_scan_state SET last_id = 3
+--   WHERE stream = 'live_repeater_history';
+--   DELETE FROM live_repeater_history;
+--   \i scripts/check-schema.sql   -- must print: schema checks passed
+--   ROLLBACK;
+--
+--   BEGIN;
+--   -- Unused sequence: after RESTART WITH 5, only ids through 4 are
+--   -- allocated (`is_called = false`), so a cursor of 5 must fail.
+--   ALTER SEQUENCE live_repeater_history_id_seq RESTART WITH 5;
+--   UPDATE alert_scan_state SET last_id = 5
+--   WHERE stream = 'live_repeater_history';
+--   \i scripts/check-schema.sql   -- must fail: beyond the retained watermark 4
+--   ROLLBACK;
 DO $$
 DECLARE
     spec text;
@@ -1639,6 +1667,9 @@ DECLARE
     current_max bigint;
     sequence_name text;
     sequence_watermark bigint;
+    sequence_called boolean;
+    retained_max bigint;
+    uses_sequence boolean;
     last_id bigint;
 BEGIN
     SELECT installed_on INTO migration_time
@@ -1676,53 +1707,50 @@ BEGIN
                 stream_name, last_id, pre_migration_max;
         END IF;
 
+        -- Compute one upper bound so the prunable and non-prunable branches
+        -- cannot drift: the sequence watermark when a sequence exists, else
+        -- the retained row max.
+        retained_max := current_max;
+        uses_sequence := false;
+
         IF prunable THEN
             sequence_name := pg_get_serial_sequence('public.' || tbl, 'id');
-            IF sequence_name IS NULL THEN
-                -- No owned sequence to fall back on: use the row max, accepting
-                -- that a pruned stream can fail this check.
-                IF last_id > current_max THEN
-                    RAISE EXCEPTION
-                        'alert_scan_state.% cursor % is beyond the current max % (no sequence for public.%)',
-                        stream_name, last_id, current_max, tbl;
-                END IF;
-                IF current_max = pre_migration_max AND last_id <> pre_migration_max THEN
-                    RAISE EXCEPTION
-                        'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
-                        stream_name, last_id, pre_migration_max;
-                END IF;
-            ELSE
+            IF sequence_name IS NOT NULL THEN
                 -- `pg_get_serial_sequence` returns a schema-qualified name;
                 -- quote both parts with `%I` instead of interpolating raw text.
                 EXECUTE format(
-                    'SELECT last_value FROM %I.%I',
+                    'SELECT last_value, is_called FROM %I.%I',
                     split_part(sequence_name, '.', 1),
                     split_part(sequence_name, '.', 2)
                 )
-                INTO sequence_watermark;
+                INTO sequence_watermark, sequence_called;
 
-                IF last_id > sequence_watermark THEN
-                    RAISE EXCEPTION
-                        'alert_scan_state.% cursor % is beyond the retained watermark %',
-                        stream_name, last_id, sequence_watermark;
-                END IF;
-                IF sequence_watermark = pre_migration_max AND last_id <> pre_migration_max THEN
-                    RAISE EXCEPTION
-                        'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
-                        stream_name, last_id, pre_migration_max;
-                END IF;
+                -- Before the first `nextval`, `last_value` has not been
+                -- allocated; the highest allocated id is one less.
+                retained_max := CASE
+                    WHEN sequence_called THEN sequence_watermark
+                    ELSE sequence_watermark - 1
+                END;
+                uses_sequence := true;
             END IF;
-        ELSE
-            IF last_id > current_max THEN
+        END IF;
+
+        IF last_id > retained_max THEN
+            IF uses_sequence THEN
+                RAISE EXCEPTION
+                    'alert_scan_state.% cursor % is beyond the retained watermark %',
+                    stream_name, last_id, retained_max;
+            ELSE
                 RAISE EXCEPTION
                     'alert_scan_state.% cursor % is beyond the current max %',
-                    stream_name, last_id, current_max;
+                    stream_name, last_id, retained_max;
             END IF;
-            IF current_max = pre_migration_max AND last_id <> pre_migration_max THEN
-                RAISE EXCEPTION
-                    'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
-                    stream_name, last_id, pre_migration_max;
-            END IF;
+        END IF;
+
+        IF retained_max = pre_migration_max AND last_id <> pre_migration_max THEN
+            RAISE EXCEPTION
+                'alert_scan_state.% cursor % must equal the seeded pre-migration max % when no rows were appended',
+                stream_name, last_id, pre_migration_max;
         END IF;
     END LOOP;
 END
