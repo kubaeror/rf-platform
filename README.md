@@ -539,9 +539,12 @@ only sanitized parsed records and provenance remain. UKE datasets are **CC BY
 keep their own attribution.
 
 RRL one-time re-insert: a historical change to RRL raw-JSON/typed-cell handling
-altered `source_row_hash` for affected rows. The first successful RRL re-ingest
-after that change therefore re-inserts those `station_sources` rows once. This
-is expected, needs no manual migration, and later ingests are idempotent.
+altered `source_row_hash` for affected rows. Affected rows are `station_sources`
+rows whose RRL raw JSON contains at least one typed XLSX cell (numeric or date),
+because the typed-cell serialization changed `source_row_hash`; rows with only
+text cells are unaffected. The first successful RRL re-ingest after that change
+therefore re-inserts the affected `station_sources` rows once. This is expected,
+needs no manual migration, and later ingests are idempotent.
 
 For `make ingest-smoke`, `DATABASE_URL` must point to local Compose PostGIS
 (`localhost` or `127.0.0.1`, port `5432`, user `rf`) and must not contain a
