@@ -83,7 +83,7 @@ final phase.
 | Network-site provenance and `ReferenceChannelRow.geometry` | planned | Task 4.4 | Fix provenance refresh/counts and reference-channel geometry handling. |
 | `run_snapshots` semantics | planned | Task 4.5 | Respect `snapshot`/cutoff, report partial counts on error, and fix the `rows_read` maximum. |
 | City-level geocoding decision | accepted risk | n/a | Task 4.6 decided not to geocode city-only amateur records; see `docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`. Residual: records stay `location NULL`/`UNKNOWN`, and implementation is not planned. |
-| `pdftotext` local skip and RRL one-time note | planned | Task 4.7 | Verify CI installs poppler; document the local skip and the one-time RRL `station_sources` re-insert after the hash change. |
+| `pdftotext` local skip and RRL one-time note | fixed | n/a | `README.md` (PDF sources and RRL one-time re-insert paragraphs) records that the ignored `extracts_text_with_pdftotext` test needs `poppler-utils`, which CI installs and exercises via `cargo test -p uke-ingestor -- --ignored` (`.github/workflows/ci.yml`), and that the first RRL re-ingest after the `source_row_hash` change re-inserts affected `station_sources` rows once, with later ingests idempotent. |
 
 ## Accepted risks
 

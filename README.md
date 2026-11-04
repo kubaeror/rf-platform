@@ -525,7 +525,10 @@ The live dry-run reports row counts, not channel counts; channel counts are
 verified by the acceptance database test.
 
 PDF sources (Airport and Registries) require `pdftotext` from
-`poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. Amateur
+`poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. The
+`extracts_text_with_pdftotext` integration test is ignored by default because a
+local host may not have `poppler-utils`; CI installs it and runs the ignored
+ingestor suite, which includes that test (`.github/workflows/ci.yml`). Amateur
 data follows RODO minimisation: the parser reads only an allowlist of technical
 fields (callsign, city, frequencies, power, emission), and applicant/end-user
 names, street/house addresses, and station numbers are never parsed or kept in
@@ -534,6 +537,11 @@ RODO exception to the general raw-archive rule and is never persisted to S3;
 only sanitized parsed records and provenance remain. UKE datasets are **CC BY
 4.0** and must be attributed to UKE with a link to the dataset; PKP/PLK rows
 keep their own attribution.
+
+RRL one-time re-insert: a historical change to RRL raw-JSON/typed-cell handling
+altered `source_row_hash` for affected rows. The first successful RRL re-ingest
+after that change therefore re-inserts those `station_sources` rows once. This
+is expected, needs no manual migration, and later ingests are idempotent.
 
 For `make ingest-smoke`, `DATABASE_URL` must point to local Compose PostGIS
 (`localhost` or `127.0.0.1`, port `5432`, user `rf`) and must not contain a

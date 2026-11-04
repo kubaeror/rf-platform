@@ -88,8 +88,8 @@ See the ledger's “Deferred minor findings” section for the full list. The ma
 - parser edge-case/test gaps (blank fields, invalid values, real 28-column fixtures, limit=0);
 - raw JSON normalization/typed-cell fidelity;
 - row numbers are data-relative;
-- `pdftotext` integration test not run on host;
-- RRL typed-cell change will re-insert RRL `station_sources` once on the first post-fix re-ingest because `source_row_hash` changes;
+- `pdftotext` integration test not run on host (documented in README, Task 4.7);
+- RRL typed-cell change will re-insert RRL `station_sources` once on the first post-fix re-ingest because `source_row_hash` changes (documented in README, Task 4.7);
 - `Config` secrets in `Debug`, invalid `RUST_LOG` fallback, non-Unicode env handling;
 - S3 filename sanitization/empty env/URL resolver edge cases;
 - network-site provenance refresh/counts, `ReferenceChannelRow.geometry`;
