@@ -1,8 +1,10 @@
 import { createContext, useCallback, useEffect, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLocation, useNavigate } from 'react-router-dom'
 
 import { apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
+import { stripDeepLinkParams } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
 import type { AuthUser, LoginResponse, MeResponse } from '@/types/api'
 
@@ -19,6 +21,8 @@ export const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
+  const location = useLocation()
+  const navigate = useNavigate()
 
   const meQuery = useQuery<MeResponse | null>({
     queryKey: ME_QUERY_KEY,
@@ -34,18 +38,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * the next session starts from the default date, panel, selection, overlays,
    * filters, map view, and tool state instead of the previous user's.
    */
-  const resetSessionCache = useCallback(() => {
-    void queryClient.cancelQueries()
-    queryClient.removeQueries({
-      predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
-    })
-    queryClient.setQueryData(ME_QUERY_KEY, null)
-    useUiStore.getState().resetUiState()
-  }, [queryClient])
+  const resetSessionCache = useCallback(
+    (clearDeepLink = true) => {
+      void queryClient.cancelQueries()
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
+      })
+      queryClient.setQueryData(ME_QUERY_KEY, null)
+      useUiStore.getState().resetUiState()
+
+      if (!clearDeepLink) {
+        return
+      }
+
+      // Drop the previous session's selection and camera from the URL as well,
+      // otherwise the login redirect's `returnTo` would reopen them. `as_of` is
+      // owned by its own hook and is left untouched.
+      const search = stripDeepLinkParams(location.search)
+      const nextLocation = `${location.pathname}${search ? `?${search}` : ''}${location.hash}`
+
+      if (
+        nextLocation !==
+        `${location.pathname}${location.search}${location.hash}`
+      ) {
+        navigate(nextLocation, { replace: true })
+      }
+    },
+    [location.hash, location.pathname, location.search, navigate, queryClient],
+  )
 
   useEffect(() => {
     const handleUnauthorized = () => {
-      resetSessionCache()
+      // An initial 401 is an anonymous visit, not an expired session: keeping
+      // the deep link in `returnTo` lets the user land on it after login. A
+      // 401 while a user was signed in is a real session end and must not
+      // resurrect that user's selection or camera.
+      const hadUser = Boolean(
+        queryClient.getQueryData<MeResponse | null>(ME_QUERY_KEY)?.user,
+      )
+
+      resetSessionCache(hadUser)
     }
 
     window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized)
@@ -53,7 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized)
     }
-  }, [resetSessionCache])
+  }, [queryClient, resetSessionCache])
 
   const login = useCallback(
     async (username: string, password: string) => {

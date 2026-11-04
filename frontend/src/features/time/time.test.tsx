@@ -878,6 +878,36 @@ describe('useDeepLink panel and map view params', () => {
     }
   })
 
+  it('resets_the_camera_when_a_popstate_url_has_no_map_view', async () => {
+    const search = '?lat=50.1&lon=19.9&z=9'
+    window.history.replaceState(null, '', `/map${search}`)
+
+    renderWithProviders(<DeepLinkProbe />, { route: `/map${search}` })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.mapViewFromUrl).toBe(true)
+      expect(state.mapView).toMatchObject({ lat: 50.1, lon: 19.9, zoom: 9 })
+    })
+
+    act(() => {
+      window.history.replaceState(null, '', '/map')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
+      expect(state.mapViewFromUrl).toBe(false)
+      expect(state.mapViewRequest).toMatchObject({
+        lat: 52.0,
+        lon: 19.0,
+        zoom: 5,
+      })
+    })
+    expect(window.location.search).toBe('')
+  })
+
   it('does_not_write_map_params_until_a_real_bbox_arrives', async () => {
     window.history.replaceState(null, '', '/map')
 

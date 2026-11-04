@@ -65,6 +65,14 @@ export interface MapView {
   bbox: string
 }
 
+/** The camera used before the map reports anything, and after a URL reset. */
+export const DEFAULT_MAP_VIEW: MapView = {
+  lat: 52.0,
+  lon: 19.0,
+  zoom: 5,
+  bbox: '',
+}
+
 /** An explicit request to move the map camera, e.g. from a URL popstate. */
 export interface MapViewRequest {
   lat: number
@@ -141,7 +149,7 @@ const initialUiState = {
     showWebSdrs: true,
     showLabels: true,
   },
-  mapView: { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' },
+  mapView: DEFAULT_MAP_VIEW,
   mapViewFromUrl: false,
   mapViewRequest: null,
   scanPoint: null,

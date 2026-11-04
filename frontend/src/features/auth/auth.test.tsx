@@ -5,6 +5,7 @@ import { Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
+import { useDeepLink } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
 import { server } from '../../test/msw'
 import { renderWithProviders } from '../../test/render'
@@ -33,6 +34,16 @@ function AuthProbe() {
       </button>
     </div>
   )
+}
+
+/**
+ * Exercises the real deep-link hook while authenticated so a logout can be
+ * followed by a fresh login without leaving the old selection in place.
+ */
+function SessionProbe() {
+  useDeepLink()
+
+  return <AuthProbe />
 }
 
 function meHandler(role: 'admin' | 'user') {
@@ -587,6 +598,66 @@ describe('AuthProvider session cache', () => {
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     assertSessionCacheCleared(queryClient)
     assertUiStateReset()
+  })
+
+  it('logout_clears_deep_link_params_and_login_does_not_restore_them', async () => {
+    server.use(meHandler('admin'))
+    const route =
+      '/map?as_of=2026-09-30&station=station-1&panel=los&lat=50.1&lon=19.9&z=9'
+
+    renderWithProviders(
+      <>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<ProtectedRoute />}>
+            <Route path="/map" element={<SessionProbe />} />
+          </Route>
+        </Routes>
+        <LocationDisplay />
+      </>,
+      { route },
+    )
+
+    expect(await screen.findByText('anna')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toMatch(
+        /^\/login\?returnTo=/,
+      )
+    })
+
+    const locationText = screen.getByTestId('location').textContent ?? ''
+    const returnTo = decodeURIComponent(
+      new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
+    )
+    const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
+
+    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z']) {
+      expect(returnToParams.has(key)).toBe(false)
+    }
+    expect(returnToParams.get('as_of')).toBe('2026-09-30')
+
+    await submitLogin('anna', 'secret')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).not.toContain(
+        '/login',
+      )
+    })
+
+    await waitFor(() => {
+      const state = useUiStore.getState()
+      expect(state.selectedStationId).toBeNull()
+      expect(state.liveSelection).toBeNull()
+      expect(state.panel).toBe('stations')
+      expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
+    })
   })
 
   it('unauthorized_resets_ui_state', async () => {
