@@ -31,6 +31,7 @@ require README.md "make watchdog-once"
 require README.md "WATCHDOG_POLL_SECS"
 require README.md "1 min, 5 min, 15 min, 1 h, 6 h"
 require README.md "Brotli is not enabled"
+require README.md "DNS rebinding"
 
 require deploy/coolify.md "Manual deployments only"
 require deploy/coolify.md "sqlx migrate run --source /app/migrations"

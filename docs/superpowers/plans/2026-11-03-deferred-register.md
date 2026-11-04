@@ -69,9 +69,9 @@ final phase.
 | Shared coordinate-error clearing | planned | Task 3.2 | Clear only when both lat/lon are empty or revalidate the pair on each change; keep `aria-invalid`/`aria-describedby` correct. |
 | Admin `/workers` NULL-interval alignment | planned | Task 3.3 | Align `healthy` with the health-loop fallback for NULL `expected_interval_secs`, or document the intentional difference. |
 | WebSDR admin test gaps | planned | Task 3.3 | Cover cascade delete, duplicate URL 409, empty PATCH 400, normal-user PATCH/DELETE, and activate/deactivate. |
-| `0010` non-concurrent index note | planned | Task 3.4 | Document the maintenance window for large `alert_events`, or split the index into a no-transaction `CREATE INDEX CONCURRENTLY` migration. |
-| DNS rebinding documentation | planned | Task 3.4 | Record the residual and the admin-curated-list/proxy controls in README/Coolify docs. The risk itself stays accepted below. |
-| Vitest 20/30 s timeout scoping | planned | Task 3.4 | Scope the cold-lazy-route timeout accommodation if practical; otherwise keep the comments and register the trade-off. |
+| `0010` non-concurrent index note | fixed | n/a | `backend/migrations/0010_watchdog_indexes.sql` documents that both indexes take a write lock while building, that a large `alert_events` needs a maintenance window (the current dataset is small), and that `CREATE INDEX CONCURRENTLY` cannot run inside the SQLx migration transaction. SQL is unchanged. |
+| DNS rebinding documentation | fixed | n/a | Documented in `README.md` (curated list, `WEBSDR_ALLOW_PRIVATE=false`, redirect/DNS validation, egress mitigation) and linked from `deploy/coolify.md`; the residual risk stays accepted below. |
+| Vitest 20/30 s timeout scoping | accepted risk | n/a | The global 30 s `testTimeout` (`frontend/vite.config.ts`) and 20 s `asyncUtilTimeout` (`frontend/src/test/setup.ts`) are kept intentionally: lazy-route tests span every feature file, so per-test scoping would be easy to miss. Comments point at this register and behavioral assertions are unchanged. |
 
 ## Ingestor debt (Phase 4)
 

@@ -58,7 +58,8 @@ export default defineConfig({
     // them through <App />, so a cold Vite transform under parallel workers can
     // exceed the default 5 s. The ceiling is intentionally global because the
     // affected tests are spread across every feature file; behavioral
-    // assertions are unchanged.
+    // assertions are unchanged. Keeping this accommodation is recorded as an
+    // accepted risk in docs/superpowers/plans/2026-11-03-deferred-register.md.
     testTimeout: 30000,
   },
 })

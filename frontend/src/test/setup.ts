@@ -10,7 +10,9 @@ import { server } from './msw'
 // dynamic import. Cold transforms under parallel workers can exceed the 1s
 // Testing Library default. This stays global because nearly every feature test
 // renders a lazy route through <App/>; individual find-by timeouts would be
-// easy to miss and would not change the behavioral assertions.
+// easy to miss and would not change the behavioral assertions. The trade-off is
+// recorded as an accepted risk in
+// docs/superpowers/plans/2026-11-03-deferred-register.md.
 configure({ asyncUtilTimeout: 20000 })
 
 beforeAll(() => {

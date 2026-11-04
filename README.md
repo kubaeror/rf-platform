@@ -614,6 +614,14 @@ a source instead of double-ingesting it. Poll intervals below the documented
 minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
 `live-workers` exit at startup; there is no fast-poll override.
 
+The WebSDR receiver list is admin-curated, never scraped. `WEBSDR_ALLOW_PRIVATE`
+stays `false` in production, and the worker validates each receiver URL plus
+every redirect/DNS hop against loopback, private, link-local, and multicast
+ranges. DNS rebinding remains a residual risk: an allowed hostname can resolve
+differently between validation and the fetch, so restrict the worker's network
+egress as the mitigation. This is an accepted risk recorded in the
+[deferred register](docs/superpowers/plans/2026-11-03-deferred-register.md).
+
 Live worker environment variables:
 
 | Key | Purpose |
