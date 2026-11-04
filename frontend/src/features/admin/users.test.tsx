@@ -1,12 +1,15 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { StrictMode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AdminUsersPage } from '@/routes/AdminUsersPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type { Role, UserSummary } from '@/types/api'
+
+import { UserDialog } from './UserDialog'
 
 const USER_PAGE_SIZE = 20
 
@@ -341,6 +344,71 @@ describe('AdminUsersPage', () => {
     const next = (await screen.findByLabelText('Nowe hasło')) as HTMLInputElement
     expect(next.value).toMatch(/^[0-9a-f]{48}$/)
     expect(next.value).not.toBe(password)
+  })
+
+  it('renders an explicit reset password without generating one in render', () => {
+    const randomSpy = vi.spyOn(crypto, 'getRandomValues')
+
+    renderWithProviders(
+      <UserDialog
+        open
+        mode="reset"
+        user={makeUser({ username: 'bob' })}
+        generatedPassword="deadbeef"
+        onOpenChange={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByLabelText('Nowe hasło')).toHaveValue('deadbeef')
+    expect(randomSpy).not.toHaveBeenCalled()
+  })
+
+  it('generates the reset password once and keeps it stable across rerenders', async () => {
+    let patched: unknown = null
+    const randomSpy = vi.spyOn(crypto, 'getRandomValues')
+
+    server.use(
+      usersHandler([
+        makeUser({ id: 'user-2', username: 'bob', role: 'user' }),
+      ]),
+      http.patch('/api/v1/admin/users/:id', async ({ request }) => {
+        patched = await request.json()
+        return HttpResponse.json({
+          user: makeUser({ id: 'user-2', username: 'bob', role: 'user' }),
+        })
+      }),
+    )
+
+    const user = userEvent.setup()
+    const { rerender } = renderWithProviders(
+      <StrictMode>
+        <AdminUsersPage />
+      </StrictMode>,
+      { route: '/admin/users' },
+    )
+    await screen.findByText('bob')
+    const callsBeforeOpen = randomSpy.mock.calls.length
+
+    await openUserAction(user, 'bob', 'Zresetuj hasło')
+
+    const field = (await screen.findByLabelText('Nowe hasło')) as HTMLInputElement
+    const password = field.value
+    expect(password).toMatch(/^[0-9a-f]{48}$/)
+    // Generation belongs to the event that opens the dialog, not to a render
+    // that StrictMode may replay.
+    expect(randomSpy.mock.calls.length).toBe(callsBeforeOpen + 1)
+
+    rerender(
+      <StrictMode>
+        <AdminUsersPage />
+      </StrictMode>,
+    )
+    expect(screen.getByLabelText('Nowe hasło')).toHaveValue(password)
+    expect(randomSpy.mock.calls.length).toBe(callsBeforeOpen + 1)
+
+    await user.click(screen.getByRole('button', { name: 'Zresetuj hasło' }))
+
+    await waitFor(() => expect(patched).toEqual({ password }))
   })
 
   it.each([

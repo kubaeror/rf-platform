@@ -6,7 +6,11 @@ import { Input } from '@/components/ui/input'
 import { formatCount } from '@/lib/format'
 import type { UserSummary } from '@/types/api'
 
-import { UserDialog, type UserDialogMode } from './UserDialog'
+import {
+  generatePassword,
+  UserDialog,
+  type UserDialogMode,
+} from './UserDialog'
 import { UserTable } from './UserTable'
 import { useAdminUsers, type AdminUsersParams } from './useAdminUsers'
 
@@ -16,6 +20,8 @@ export const ADMIN_USERS_SEARCH_DEBOUNCE_MS = 250
 interface DialogState {
   mode: UserDialogMode
   user: UserSummary | null
+  /** Prepared once when the reset dialog opens; cleared when it closes. */
+  generatedPassword?: string
 }
 
 export function UsersPage() {
@@ -67,7 +73,7 @@ export function UsersPage() {
   }
 
   function openResetPassword(user: UserSummary) {
-    setDialog({ mode: 'reset', user })
+    setDialog({ mode: 'reset', user, generatedPassword: generatePassword() })
   }
 
   return (
@@ -178,6 +184,7 @@ export function UsersPage() {
         open={dialog !== null}
         mode={dialog?.mode ?? 'create'}
         user={dialog?.user ?? null}
+        generatedPassword={dialog?.generatedPassword ?? ''}
         onOpenChange={(open) => {
           if (!open) {
             setDialog(null)
