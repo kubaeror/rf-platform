@@ -998,8 +998,9 @@ The platform follows RODO (GDPR) data minimisation:
 
 - No personal names, home addresses, or other identifying details from amateur
   club records are stored or published.
-- Amateur data is limited to **callsign, city, and technical parameters**
-  (frequency, band, mode, power, antenna data where already public).
+- Amateur data is limited to **callsign, city, published club coordinates, and
+  technical parameters** (frequency, band, mode, power, antenna data where
+  already public).
 - Raw community submissions are cached for provenance only, are not exposed
   publicly, and are removed on request.
 - Account data (`users`, `sessions`) is limited to what authentication needs

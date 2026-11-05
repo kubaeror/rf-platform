@@ -2,19 +2,16 @@
 
 This is the single status source for debt deferred by Steps 4, 5, and 6. It
 supersedes the deferred-item sections of the Step 4/5/6 handoffs and the ledger
-summaries. Every row has exactly one status:
+summaries. Every row has exactly one of the three final statuses:
 
 - **fixed** — already implemented in the repo; evidence is a commit or code path.
-- **planned** — owned by a task in
-  `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`; the owner is
-  `Task N.N`.
 - **accepted risk** — consciously not fixed; residual risk and mitigation are
   stated.
 - **out of scope** — explicitly excluded product scope; not planned here.
 
-No row is unclassified, and no `planned` row lacks an owner. Later tasks update
-their own rows; the register must not retain `planned` rows after the plan's
-final phase.
+No row is unclassified: every row uses one of the three final statuses, and the
+register has no open planned work. Later tasks update their own rows; the
+register must not retain `planned` rows after the plan's final phase.
 
 ## Already fixed
 
@@ -77,7 +74,7 @@ final phase.
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a synthetic 28-column fixture, and `limit=0`; the fixture's shape is tracked as an accepted risk below. |
+| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a synthetic 28-column RRL fixture, and `limit=0`; the missing real 28-column Radiolink workbook is tracked as an accepted risk below. |
 | Raw JSON and typed-cell fidelity | fixed | n/a | `09ad60c` normalizes raw JSON consistently and preserves typed-cell values where the schema permits. |
 | S3/config edge cases | fixed | n/a | `1da8457` and `3a4d47b` cover filename sanitization, empty env values, URL-resolver failures, and the invalid-`RUST_LOG` fallback. |
 | Network-site provenance and `ReferenceChannelRow.geometry` | fixed | n/a | `b7f8207` changes the reference-channel geometry handling; network-site provenance refresh/counts were verified by the existing `network_sites_upsert_and_expire` test. |
