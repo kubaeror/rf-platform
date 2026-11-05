@@ -301,6 +301,7 @@ export function StationDetailPanel({
         ) : (
           <ul className="flex flex-col gap-2">
             {station.sources.map((source, index) => {
+              const rawSourceUrl = source.source_url?.trim()
               const sourceUrl = safeExternalUrl(source.source_url)
 
               return (
@@ -332,9 +333,9 @@ export function StationDetailPanel({
                     >
                       {source.source_url}
                     </a>
-                  ) : source.source_url ? (
+                  ) : rawSourceUrl ? (
                     <span className="text-xs text-muted-foreground">
-                      {source.source_url}
+                      {rawSourceUrl}
                     </span>
                   ) : null}
                 </li>

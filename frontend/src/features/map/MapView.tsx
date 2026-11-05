@@ -483,6 +483,11 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               moveEndTimerRef.current = setTimeout(() => {
                 moveEndTimerRef.current = null
+                // The effect may have torn down between scheduling and firing
+                // (e.g. a no-op clearTimeout); never report from a dead map.
+                if (cancelled) {
+                  return
+                }
                 const center = instance.getCenter()
                 const [[west, south], [east, north]] = instance
                   .getBounds()

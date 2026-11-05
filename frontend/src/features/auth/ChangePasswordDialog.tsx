@@ -26,7 +26,7 @@ export interface ChangePasswordDialogProps {
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 401) {
-      return 'Obecne hasło jest nieprawidłowe'
+      return 'Sesja wygasła. Zaloguj się ponownie.'
     }
     if (error.status === 422) {
       return 'Obecne hasło jest nieprawidłowe'

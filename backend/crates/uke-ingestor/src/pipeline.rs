@@ -311,7 +311,7 @@ impl SourceReport {
 /// database. Expiration is enabled unless the run is dry or limited, the
 /// parsed data is empty, or any row was skipped with an issue; callers that
 /// process several snapshots of one source pass a latest-snapshot candidate
-/// through [`run_parsed_in_run`].
+/// through the shared inner run path.
 pub async fn run_parsed(
     ctx: &IngestContext,
     snapshot: &Snapshot,
@@ -355,7 +355,7 @@ impl SourceFailure {
 /// older backfill can never expire rows.
 ///
 /// A fatal error is returned as `Err` for callers that need the failure type;
-/// [`run_source_report`] keeps the partial report instead.
+/// `run_source_report` keeps the partial report instead.
 pub async fn run_source(ctx: &IngestContext, source: Source) -> Result<SourceReport> {
     run_source_report(ctx, source)
         .await
@@ -450,10 +450,8 @@ pub async fn run_selected(ctx: &IngestContext, sources: &[Source]) -> Vec<Source
     for &source in sources {
         match run_source_report(ctx, source).await {
             Ok(report) => reports.push(report),
-            Err(SourceFailure { mut report, error }) => {
-                report.error = Some(error.to_string());
-                reports.push(*report);
-                if ctx.options.fail_fast {
+            Err(failure) => {
+                if report_failure(&mut reports, failure, ctx.options.fail_fast) {
                     break;
                 }
             }
@@ -461,6 +459,19 @@ pub async fn run_selected(ctx: &IngestContext, sources: &[Source]) -> Vec<Source
     }
 
     reports
+}
+
+/// Records a source failure with its partial counts and reports whether the
+/// caller should stop because `fail_fast` is set.
+fn report_failure(
+    reports: &mut Vec<SourceReport>,
+    failure: SourceFailure,
+    fail_fast: bool,
+) -> bool {
+    let SourceFailure { mut report, error } = failure;
+    report.error = Some(error.to_string());
+    reports.push(*report);
+    fail_fast
 }
 
 /// Processes a pre-built snapshot list without discovery.
@@ -497,10 +508,8 @@ pub async fn run_snapshots(
     for (source, snapshots) in groups {
         match run_snapshot_group(ctx, source, snapshots, &latest).await {
             Ok(report) => reports.push(report),
-            Err(SourceFailure { mut report, error }) => {
-                report.error = Some(error.to_string());
-                reports.push(*report);
-                if ctx.options.fail_fast {
+            Err(failure) => {
+                if report_failure(&mut reports, failure, ctx.options.fail_fast) {
                     break;
                 }
             }

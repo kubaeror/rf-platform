@@ -57,6 +57,11 @@ export interface UserDialogProps {
   open: boolean
   mode: UserDialogMode
   user?: UserSummary | null
+  /**
+   * Password prepared by the caller when it opens the reset dialog. Generating
+   * it in the open handler keeps `crypto.getRandomValues` out of render.
+   */
+  generatedPassword?: string
   onOpenChange: (open: boolean) => void
 }
 
@@ -64,6 +69,7 @@ export function UserDialog({
   open,
   mode,
   user,
+  generatedPassword = '',
   onOpenChange,
 }: UserDialogProps) {
   const createUser = useCreateUser()
@@ -73,7 +79,6 @@ export function UserDialog({
   const [password, setPassword] = useState('')
   const [role, setRole] = useState<Role>('user')
   const [active, setActive] = useState(true)
-  const [generatedPassword, setGeneratedPassword] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const cancelDeactivateRef = useRef<HTMLButtonElement>(null)
@@ -102,17 +107,13 @@ export function UserDialog({
     setError(null)
     setConfirming(false)
 
-    if (!open) {
-      setGeneratedPassword('')
-    } else if (mode === 'create') {
+    if (open && mode === 'create') {
       setUsername('')
       setPassword('')
       setRole('user')
-    } else if (mode === 'edit' && user) {
+    } else if (open && mode === 'edit' && user) {
       setRole(user.role)
       setActive(user.is_active)
-    } else if (mode === 'reset' && user) {
-      setGeneratedPassword(generatePassword())
     }
   }
 
@@ -183,7 +184,6 @@ export function UserDialog({
         input: { password: generatedPassword },
       })
       toast.success('Hasło zostało zresetowane.')
-      setGeneratedPassword('')
       onOpenChange(false)
     } catch (submitError) {
       setError(errorMessage(submitError, 'Nie udało się zresetować hasła.'))

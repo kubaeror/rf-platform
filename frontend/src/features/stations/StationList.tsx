@@ -170,8 +170,9 @@ export function StationList({ asOf }: StationListProps) {
     pagesState.key === filterKey
       ? pagesState.pages.flatMap((item) => item.items)
       : []
-  // Render the fetched page directly until the merge effect catches up, so a
-  // successful response never paints the empty state for one frame.
+  // Render the fetched page directly until the page-merge effect runs after
+  // commit, so a successful response never paints the empty state for one
+  // frame.
   const items =
     accumulated.length > 0
       ? accumulated
@@ -182,10 +183,10 @@ export function StationList({ asOf }: StationListProps) {
   const total = data?.total ?? 0
   const hasMore = items.length < total
 
-  // TanStack Virtual returns functions that React Compiler cannot memoize;
-  // the library documents this incompatibility, and the list does not opt
-  // into the compiler.
-  // eslint-disable-next-line react-hooks/incompatible-library -- documented TanStack Virtual limitation
+  // TanStack Virtual returns functions that React Compiler cannot memoize.
+  // The `react-hooks/incompatible-library` exemption is scoped to this
+  // `useVirtualizer` call only; it does not disable the rule anywhere else.
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns functions React Compiler cannot memoize
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollRef.current,

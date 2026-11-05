@@ -94,20 +94,60 @@ pub async fn get_tile(
         .into_response())
 }
 
-/// Returns true when an `If-None-Match` header lists the given ETag or `*`.
+/// Returns true when any `If-None-Match` header lists the given ETag or `*`.
 ///
-/// Weak validators (`W/"..."`) compare equal to the strong validator for the
-/// same representation, so the `W/` prefix is ignored.
+/// The current validator and every candidate are compared weakly (`W/` is
+/// ignored on both sides), all header lines are considered, and commas inside
+/// a quoted opaque-tag are preserved instead of being treated as separators.
 fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let current = strip_weak_prefix(etag.trim());
+
     headers
-        .get(IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').map(str::trim).any(|candidate| {
-                let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
-                candidate == etag || candidate == "*"
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| {
+            split_etag_list(value).into_iter().any(|candidate| {
+                let candidate = trim_ows(candidate);
+                candidate == "*" || strip_weak_prefix(candidate) == current
             })
         })
+}
+
+fn strip_weak_prefix(etag: &str) -> &str {
+    etag.strip_prefix("W/").unwrap_or(etag)
+}
+
+fn trim_ows(value: &str) -> &str {
+    value.trim_matches(|character| character == ' ' || character == '\t')
+}
+
+/// Splits an `If-None-Match` value on commas outside quoted opaque-tags.
+fn split_etag_list(value: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+
+    for (index, character) in value.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+
+        match character {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                parts.push(&value[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+
+    parts.push(&value[start..]);
+    parts
 }
 
 fn parse_coordinate(name: &str, value: &str) -> Result<u32, ApiError> {
@@ -134,4 +174,77 @@ fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {
     }
 
     Ok(Some(date))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn if_none_match(values: &[&str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(IF_NONE_MATCH, value.parse().expect("valid header value"));
+        }
+        headers
+    }
+
+    #[test]
+    fn weak_current_validator_matches_strong_and_weak_candidates() {
+        assert!(if_none_match_matches(
+            &if_none_match(&["\"abc\""]),
+            "W/\"abc\""
+        ));
+        assert!(if_none_match_matches(
+            &if_none_match(&["W/\"abc\""]),
+            "W/\"abc\""
+        ));
+        assert!(if_none_match_matches(
+            &if_none_match(&["\"abc\""]),
+            "\"abc\""
+        ));
+        assert!(!if_none_match_matches(
+            &if_none_match(&["\"def\""]),
+            "W/\"abc\""
+        ));
+    }
+
+    #[test]
+    fn every_if_none_match_header_line_is_checked() {
+        assert!(if_none_match_matches(
+            &if_none_match(&["\"stale-one\"", "\"stale-two\"", "W/\"abc\""]),
+            "\"abc\""
+        ));
+        assert!(!if_none_match_matches(
+            &if_none_match(&["\"stale-one\"", "\"stale-two\""]),
+            "\"abc\""
+        ));
+    }
+
+    #[test]
+    fn commas_inside_quoted_candidates_are_not_separators() {
+        // A naive split would see `"abc"` after the comma and wrongly match.
+        assert!(!if_none_match_matches(
+            &if_none_match(&["\"a, \"abc\""]),
+            "\"abc\""
+        ));
+        // A real second candidate after the quoted one still matches.
+        assert!(if_none_match_matches(
+            &if_none_match(&["\"a,b\", \"abc\""]),
+            "\"abc\""
+        ));
+        assert!(if_none_match_matches(
+            &if_none_match(&["\"a,b\", W/\"abc\""]),
+            "\"abc\""
+        ));
+    }
+
+    #[test]
+    fn wildcard_matches_any_current_validator() {
+        assert!(if_none_match_matches(&if_none_match(&["*"]), "\"abc\""));
+        assert!(if_none_match_matches(&if_none_match(&[" \t* "]), "\"abc\""));
+        assert!(!if_none_match_matches(
+            &if_none_match(&["\"*\""]),
+            "\"abc\""
+        ));
+    }
 }

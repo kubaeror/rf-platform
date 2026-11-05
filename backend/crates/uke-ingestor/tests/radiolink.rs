@@ -1,8 +1,9 @@
 //! Radiolink snapshot parser tests.
 //!
 //! The fixtures are generated in memory so the tests stay hermetic: a ZIP with
-//! one XLSX workbook that uses the real radiolink column headers and sheet
-//! name.
+//! one XLSX workbook that uses the real 18-column radiolink headers and sheet
+//! name. A real 28-column Radiolink fixture is not available and is tracked as
+//! an accepted risk in `docs/superpowers/plans/2026-11-03-deferred-register.md`.
 
 use std::io::{Cursor, Write};
 

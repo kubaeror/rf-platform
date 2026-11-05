@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom'
 
 import { MAP_MAX_ZOOM } from '@/features/map/mapConfig'
 import {
+  DEFAULT_MAP_VIEW,
   sameLiveSelection,
   useUiStore,
   type LiveSelection,
@@ -16,6 +17,16 @@ export const PANEL_PARAM = 'panel'
 export const LAT_PARAM = 'lat'
 export const LON_PARAM = 'lon'
 export const ZOOM_PARAM = 'z'
+
+/** URL params owned by the map/deep-link state, cleared when a session ends. */
+export const DEEP_LINK_PARAMS = [
+  STATION_PARAM,
+  LIVE_PARAM,
+  PANEL_PARAM,
+  LAT_PARAM,
+  LON_PARAM,
+  ZOOM_PARAM,
+] as const
 
 const PANEL_TABS: readonly PanelTab[] = ['stations', 'live', 'scanner', 'los']
 
@@ -83,6 +94,34 @@ function sameMapViewport(left: MapView, right: UrlMapView): boolean {
     left.lon === right.lon &&
     left.zoom === right.zoom
   )
+}
+
+/**
+ * Params that are present in the URL but cannot be applied. A malformed panel
+ * is dropped on its own; an incomplete or out-of-range `lat`/`lon`/`z` trio is
+ * dropped as a set so a half-restored camera never lingers in the address bar.
+ */
+function invalidUrlParams(search: string): string[] {
+  const params = new URLSearchParams(search)
+  const invalid: string[] = []
+  const panel = params.get(PANEL_PARAM)
+
+  if (panel !== null && parsePanelParam(panel) === null) {
+    invalid.push(PANEL_PARAM)
+  }
+
+  const hasMapParam =
+    params.has(LAT_PARAM) || params.has(LON_PARAM) || params.has(ZOOM_PARAM)
+
+  if (hasMapParam && parseMapViewParam(search) === null) {
+    for (const key of [LAT_PARAM, LON_PARAM, ZOOM_PARAM]) {
+      if (params.has(key)) {
+        invalid.push(key)
+      }
+    }
+  }
+
+  return invalid
 }
 
 function formatNumber(value: number): string {
@@ -172,6 +211,21 @@ function updateLocation(mutate: (params: URLSearchParams) => void): void {
   )
 }
 
+/**
+ * The query string with every map/deep-link param removed. Used when a session
+ * ends so a later login cannot reopen the previous user's selection or camera.
+ * Unrelated params (`as_of`) are left to their own hook.
+ */
+export function stripDeepLinkParams(search: string): string {
+  const params = new URLSearchParams(search)
+
+  for (const key of DEEP_LINK_PARAMS) {
+    params.delete(key)
+  }
+
+  return params.toString()
+}
+
 function writeStationToLocation(station: string | null): void {
   updateLocation((params) => {
     if (station) {
@@ -222,7 +276,7 @@ export function useDeepLink(): void {
   const selectedStationId = useUiStore((state) => state.selectedStationId)
   const liveSelection = useUiStore((state) => state.liveSelection)
   const panel = useUiStore((state) => state.panel)
-  const mapView = useUiStore((state) => state.mapView)
+  const resetNonce = useUiStore((state) => state.resetNonce)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
   )
@@ -249,6 +303,17 @@ export function useDeepLink(): void {
   // same URL; applying it twice would issue a second map request after the
   // first one was consumed. Deduplicate at this shared boundary.
   const lastAppliedSearch = useRef<string | undefined>(undefined)
+  // A first application (initial `/map` entry) must not move the camera: the
+  // map constructs itself at the default view. Later URL applications without
+  // a map view reset an already-mounted map instead.
+  const hasAppliedSearch = useRef(false)
+  // While a URL without a map view is being applied, the store briefly reports
+  // the default camera and the map echoes it back. Neither may be written into
+  // the now-bare URL; the first genuinely different view re-enables writes.
+  const suppressedMapView = useRef<UrlMapView | undefined>(undefined)
+  const viewBeforeReset = useRef<UrlMapView | undefined>(undefined)
+  // Skip the reset handler's first run: mounting is not a session reset.
+  const lastResetNonce = useRef(resetNonce)
 
   const onMap = location.pathname.startsWith('/map')
 
@@ -259,10 +324,33 @@ export function useDeepLink(): void {
       }
 
       lastAppliedSearch.current = search
+      const firstApplication = !hasAppliedSearch.current
+      hasAppliedSearch.current = true
 
       const next = readDeepLink(search)
       const params = new URLSearchParams(search)
       const state = useUiStore.getState()
+
+      // The address bar must not keep params the app cannot apply. Only the
+      // offending keys are removed; unrelated params (`as_of`, `station`,
+      // `live`) are preserved.
+      const removals = new Set(invalidUrlParams(search))
+
+      // A selection owns the visible tab, so a `panel` beside `station`/`live`
+      // can never win. Drop it instead of leaving a conflicting value to be
+      // restored on the next visit.
+      if ((next.station || next.live) && params.has(PANEL_PARAM)) {
+        removals.add(PANEL_PARAM)
+      }
+
+      if (removals.size > 0) {
+        updateLocation((locationParams) => {
+          for (const key of removals) {
+            locationParams.delete(key)
+          }
+        })
+      }
+
       const stationMatches = state.selectedStationId === next.station
       const liveMatches = sameLiveSelection(state.liveSelection, next.live)
 
@@ -326,12 +414,38 @@ export function useDeepLink(): void {
         const viewMatches = sameMapViewport(state.mapView, urlMapView)
         // Preserve the bbox: it belongs to the live map, not to the URL.
         pendingMapView.current = viewMatches ? undefined : urlMapView
+        suppressedMapView.current = undefined
+        viewBeforeReset.current = undefined
         setMapView({ ...urlMapView, bbox: state.mapView.bbox })
 
         // The store update alone cannot move an already-mounted map, so an
         // explicit request (with a fresh seq) drives `jumpTo` on popstate.
         requestMapView(urlMapView)
         setMapViewFromUrl(true)
+      } else {
+        // The URL no longer describes a camera. Clear the "restored from URL"
+        // marker so a later map mount uses the default view again.
+        setMapViewFromUrl(false)
+
+        // The first application is the initial `/map` entry: the map is
+        // constructed at the default view, so requesting it would be a
+        // redundant jump. Every later application (a popstate, a re-entry,
+        // or a URL change) must move an already-mounted map back to default.
+        if (!firstApplication) {
+          pendingMapView.current = DEFAULT_MAP_VIEW
+          suppressedMapView.current = DEFAULT_MAP_VIEW
+          viewBeforeReset.current = {
+            lat: state.mapView.lat,
+            lon: state.mapView.lon,
+            zoom: state.mapView.zoom,
+          }
+          setMapView({ ...DEFAULT_MAP_VIEW, bbox: state.mapView.bbox })
+          requestMapView({
+            lat: DEFAULT_MAP_VIEW.lat,
+            lon: DEFAULT_MAP_VIEW.lon,
+            zoom: DEFAULT_MAP_VIEW.zoom,
+          })
+        }
       }
     },
     [
@@ -345,6 +459,90 @@ export function useDeepLink(): void {
       setSelectedStationId,
     ],
   )
+
+  // A session reset (logout / 401) replaces the store wholesale. Drop every
+  // ref that described the old URL state so the defaults cannot be written
+  // back as if they were user choices and the next URL application is not
+  // mistaken for one we already applied. The first run only records the
+  // current nonce: mounting is not a reset.
+  useEffect(() => {
+    if (lastResetNonce.current === resetNonce) {
+      return
+    }
+    lastResetNonce.current = resetNonce
+
+    const state = useUiStore.getState()
+
+    writtenPanel.current = state.panel
+    pendingStation.current = undefined
+    pendingLive.current = undefined
+    pendingPanel.current = undefined
+    pendingMapView.current = undefined
+    suppressedMapView.current = undefined
+    viewBeforeReset.current = undefined
+    lastAppliedSearch.current = undefined
+    hasAppliedSearch.current = false
+  }, [resetNonce])
+
+  // The map writes its own viewport through `setMapView` on every debounced
+  // pan. Subscribe outside React so the shell does not re-render for each one;
+  // `applySearch` still reads the latest store snapshot directly.
+  useEffect(() => {
+    if (!onMap) {
+      return
+    }
+
+    return useUiStore.subscribe((state, previousState) => {
+      if (state.mapView === previousState.mapView) {
+        return
+      }
+
+      const pending = pendingMapView.current
+      if (pending !== undefined) {
+        pendingMapView.current = undefined
+
+        // The map view that came from the URL is already in the address bar.
+        if (sameMapViewport(state.mapView, pending)) {
+          return
+        }
+      }
+
+      // Until the map reports a real viewport, the store still holds the
+      // default view and writing it would invent params the URL never had.
+      if (!state.mapView.bbox) {
+        return
+      }
+
+      // A URL without a map view just reset the camera; neither the default
+      // view nor a late echo of the previous URL view may be written back to
+      // the now-bare URL. The first genuinely different view re-enables
+      // writes.
+      const suppressed = suppressedMapView.current
+      if (
+        suppressed !== undefined &&
+        (sameMapViewport(state.mapView, suppressed) ||
+          (viewBeforeReset.current !== undefined &&
+            sameMapViewport(state.mapView, viewBeforeReset.current)))
+      ) {
+        return
+      }
+      suppressedMapView.current = undefined
+      viewBeforeReset.current = undefined
+
+      writeMapViewToLocation(state.mapView)
+    })
+  }, [onMap])
+
+  useEffect(() => {
+    if (onMap) {
+      return
+    }
+
+    // Leaving `/map` ends the URL's ownership of this view. Returning to the
+    // same search is a fresh entry and must apply again, otherwise the camera
+    // and panel from the previous visit would silently stay deduplicated.
+    lastAppliedSearch.current = undefined
+  }, [onMap])
 
   useEffect(() => {
     if (!onMap) {
@@ -411,6 +609,14 @@ export function useDeepLink(): void {
       return
     }
 
+    // A selection owns the panel: the tab it opens is derived, not a URL
+    // choice, so it must never be written into the address bar.
+    if (selectedStationId !== null || liveSelection !== null) {
+      writtenPanel.current = panel
+      pendingPanel.current = undefined
+      return
+    }
+
     if (pendingPanel.current !== undefined) {
       if (panel !== pendingPanel.current) {
         return
@@ -425,29 +631,5 @@ export function useDeepLink(): void {
 
     writtenPanel.current = panel
     writePanelToLocation(panel)
-  }, [onMap, panel])
-
-  useEffect(() => {
-    if (!onMap) {
-      return
-    }
-
-    const pending = pendingMapView.current
-    if (pending !== undefined) {
-      pendingMapView.current = undefined
-
-      // The map view that came from the URL is already in the address bar.
-      if (sameMapViewport(mapView, pending)) {
-        return
-      }
-    }
-
-    // Until the map reports a real viewport, the store still holds the default
-    // view and writing it would invent params the URL never had.
-    if (!mapView.bbox) {
-      return
-    }
-
-    writeMapViewToLocation(mapView)
-  }, [mapView, onMap])
+  }, [liveSelection, onMap, panel, selectedStationId])
 }

@@ -1090,6 +1090,77 @@ describe('MapView', () => {
     }
   })
 
+  it('moveend_restarts_the_debounce_window_and_reports_the_latest_view', async () => {
+    const onViewChange = vi.fn()
+
+    render(<MapView {...makeProps({ onViewChange })} />)
+    await waitForMap()
+
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      await vi.advanceTimersByTimeAsync(200)
+
+      // MOVEEND_DEBOUNCE_MS is 300ms; the second event restarts that window
+      // rather than riding the first one.
+      mocks.map.getCenter.mockReturnValueOnce({ lat: 50.0614, lng: 19.9366 })
+      mocks.map.getZoom.mockReturnValueOnce(12)
+      mocks.map.getBounds.mockReturnValueOnce({
+        toArray: () => [
+          [19.8, 50],
+          [20.1, 50.1],
+        ],
+      })
+      mocks.handlers.moveend({})
+
+      await vi.advanceTimersByTimeAsync(299)
+      expect(onViewChange).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onViewChange).toHaveBeenCalledTimes(1)
+      expect(onViewChange).toHaveBeenCalledWith({
+        lat: 50.0614,
+        lon: 19.9366,
+        zoom: 12,
+        bbox: '19.8,50,20.1,50.1',
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('moveend_uses_the_latest_on_view_change_callback', async () => {
+    const firstOnViewChange = vi.fn()
+    const secondOnViewChange = vi.fn()
+
+    const { rerender } = render(
+      <MapView {...makeProps({ onViewChange: firstOnViewChange })} />,
+    )
+    await waitForMap()
+
+    vi.useFakeTimers()
+    try {
+      mocks.handlers.moveend({})
+      await vi.advanceTimersByTimeAsync(200)
+
+      rerender(<MapView {...makeProps({ onViewChange: secondOnViewChange })} />)
+      mocks.handlers.moveend({})
+
+      await vi.advanceTimersByTimeAsync(300)
+
+      expect(firstOnViewChange).not.toHaveBeenCalled()
+      expect(secondOnViewChange).toHaveBeenCalledTimes(1)
+      expect(secondOnViewChange).toHaveBeenCalledWith({
+        lat: 52.2,
+        lon: 21.0,
+        zoom: 7,
+        bbox: '14,49,24.2,54.9',
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('clears the pending moveend update on unmount', async () => {
     const onViewChange = vi.fn()
 
@@ -1104,6 +1175,30 @@ describe('MapView', () => {
       await vi.advanceTimersByTimeAsync(300)
       expect(onViewChange).not.toHaveBeenCalled()
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not report a moveend update that fires during teardown', async () => {
+    const onViewChange = vi.fn()
+
+    const { unmount } = render(<MapView {...makeProps({ onViewChange })} />)
+    await waitForMap()
+
+    vi.useFakeTimers()
+    // Keep the cleanup's clearTimeout from cancelling the timer so the test
+    // exercises the callback's own cancelled guard.
+    const clearTimeoutSpy = vi
+      .spyOn(globalThis, 'clearTimeout')
+      .mockImplementation(() => {})
+    try {
+      mocks.handlers.moveend({})
+      unmount()
+
+      await vi.advanceTimersByTimeAsync(300)
+      expect(onViewChange).not.toHaveBeenCalled()
+    } finally {
+      clearTimeoutSpy.mockRestore()
       vi.useRealTimers()
     }
   })

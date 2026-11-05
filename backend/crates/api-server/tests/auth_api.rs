@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode, header};
 use serde_json::json;
 use sqlx::PgPool;
 
-use api_server::{CSRF_COOKIE, Role, SESSION_COOKIE, app, hash_token, verify_password};
+use api_server::{AppState, CSRF_COOKIE, Role, SESSION_COOKIE, app, hash_token, verify_password};
 
 use common::{
     CookieJar, body_json, clear_rate_limit, login, login_ok, request, seed_user, send, state,
@@ -24,6 +24,7 @@ const IP_LOGOUT: &str = "198.51.100.6";
 const IP_CHANGE_PASSWORD: &str = "198.51.100.7";
 const IP_CHANGE_PASSWORD_REVOKE: &str = "198.51.100.8";
 const IP_CHANGE_PASSWORD_WRONG: &str = "198.51.100.10";
+const IP_CHANGE_PASSWORD_UNCHANGED: &str = "198.51.100.14";
 const IP_EXPIRED: &str = "198.51.100.9";
 const IP_UNKNOWN_USER: &str = "198.51.100.11";
 const IP_INACTIVE_USER: &str = "198.51.100.12";
@@ -130,6 +131,15 @@ async fn unknown_username_returns_generic_401_without_session(pool: PgPool) {
         }),
         "an unknown username must not reveal that the account is missing"
     );
+
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&state.db)
+        .await
+        .expect("count sessions");
+    assert_eq!(
+        sessions, 0,
+        "an unknown username must not create a session row"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -234,11 +244,15 @@ async fn successful_login_clears_failed_attempt_counter(pool: PgPool) {
 async fn login_rate_limit_caps_random_usernames_per_ip(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
-    // The username key is irrelevant here; clearing deletes the IP counter too.
-    clear_rate_limit(&state, "ghost", IP_RATE_LIMIT_IP_ONLY).await;
+    // A run-unique prefix keeps failed attempts from a previous run out of this
+    // test even if that run panicked before its cleanup could run.
+    let prefix = format!("ghost-{}", uuid::Uuid::new_v4());
+    // The IP key is shared by every username; remove any counter left behind by
+    // an earlier run before the first attempt.
+    clear_rate_limit(&state, &format!("{prefix}-1"), IP_RATE_LIMIT_IP_ONLY).await;
 
     for attempt in 1..=30 {
-        let username = format!("ghost-{attempt}");
+        let username = format!("{prefix}-{attempt}");
         let mut jar = CookieJar::default();
         let response = login(&app, &mut jar, IP_RATE_LIMIT_IP_ONLY, &username, "wrong").await;
         assert_eq!(
@@ -251,7 +265,14 @@ async fn login_rate_limit_caps_random_usernames_per_ip(pool: PgPool) {
     // Rotating the username must not reset the per-IP cap, and the rejected
     // attempt must not perform another password verification.
     let mut jar = CookieJar::default();
-    let response = login(&app, &mut jar, IP_RATE_LIMIT_IP_ONLY, "ghost-31", "wrong").await;
+    let response = login(
+        &app,
+        &mut jar,
+        IP_RATE_LIMIT_IP_ONLY,
+        &format!("{prefix}-31"),
+        "wrong",
+    )
+    .await;
     assert_eq!(
         response.status(),
         StatusCode::TOO_MANY_REQUESTS,
@@ -262,6 +283,34 @@ async fn login_rate_limit_caps_random_usernames_per_ip(pool: PgPool) {
         "too_many_requests"
     );
     assert!(jar.get(SESSION_COOKIE).is_none());
+
+    cleanup_rate_limit_keys(&state, &prefix, IP_RATE_LIMIT_IP_ONLY).await;
+}
+
+/// Delete every Redis key created by the per-IP cap test and assert that the
+/// IP-only counter is gone. A failed assertion above skips this cleanup, but
+/// the run-unique prefix still prevents a rerun from inheriting its counters.
+async fn cleanup_rate_limit_keys(state: &AppState, prefix: &str, ip: &str) {
+    let mut connection = state.redis.get().await.expect("redis connection");
+    let mut delete = deadpool_redis::redis::cmd("DEL");
+    for attempt in 1..=31 {
+        delete.arg(format!("login:{prefix}-{attempt}:{ip}"));
+    }
+    delete
+        .arg(format!("login-ip:{ip}"))
+        .query_async::<i64>(&mut connection)
+        .await
+        .expect("delete rate-limit keys");
+
+    let exists: i64 = deadpool_redis::redis::cmd("EXISTS")
+        .arg(format!("login-ip:{ip}"))
+        .query_async(&mut connection)
+        .await
+        .expect("check IP rate-limit key");
+    assert_eq!(
+        exists, 0,
+        "the per-IP rate-limit key must be deleted after the test"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -430,6 +479,56 @@ async fn wrong_current_password_does_not_trigger_unauthorized(pool: PgPool) {
         response.status(),
         StatusCode::OK,
         "a wrong current password must not log the user out"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn wrong_current_password_leaves_stored_hash_unchanged(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let user_id = seed_user(&state.db, "henry", "old password", Role::User, true).await;
+    let mut jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut jar,
+        IP_CHANGE_PASSWORD_UNCHANGED,
+        "henry",
+        "old password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let hash_before: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("user hash before");
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/auth/change-password",
+            IP_CHANGE_PASSWORD_UNCHANGED,
+            &jar,
+            true,
+            Some(json!({"current_password": "not the password", "new_password": "new password"})),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let hash_after: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("user hash after");
+
+    assert_eq!(
+        hash_after, hash_before,
+        "a rejected current password must not rewrite the stored hash"
     );
 }
 

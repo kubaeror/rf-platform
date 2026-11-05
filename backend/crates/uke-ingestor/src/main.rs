@@ -22,13 +22,16 @@ async fn main() -> Result<()> {
 }
 
 fn init_tracing() {
-    let filter = env_filter(std::env::var("RUST_LOG").ok().as_deref());
+    let filter = env_filter(std::env::var("RUST_LOG"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
-/// Parse `RUST_LOG`, falling back to `info` when it is unset or invalid.
-fn env_filter(raw: Option<&str>) -> EnvFilter {
-    raw.and_then(|directives| EnvFilter::try_new(directives).ok())
+/// Parse `RUST_LOG`, falling back to `info` when it is unset, empty,
+/// whitespace-only, not Unicode, or contains invalid directives.
+fn env_filter(raw: std::result::Result<String, std::env::VarError>) -> EnvFilter {
+    raw.ok()
+        .filter(|directives| !directives.trim().is_empty())
+        .and_then(|directives| EnvFilter::try_new(directives).ok())
         .unwrap_or_else(|| EnvFilter::new("info"))
 }
 
@@ -130,9 +133,9 @@ mod tests {
 
     #[test]
     fn env_filter_parses_valid_directives() {
-        assert_eq!(env_filter(Some("debug")).to_string(), "debug");
+        assert_eq!(env_filter(Ok("debug".to_string())).to_string(), "debug");
         assert_eq!(
-            env_filter(Some("uke_ingestor=warn")).to_string(),
+            env_filter(Ok("uke_ingestor=warn".to_string())).to_string(),
             "uke_ingestor=warn"
         );
     }
@@ -140,13 +143,35 @@ mod tests {
     #[test]
     fn env_filter_falls_back_to_info_when_invalid() {
         assert_eq!(
-            env_filter(Some("uke_ingestor=bogus-level")).to_string(),
+            env_filter(Ok("uke_ingestor=bogus-level".to_string())).to_string(),
             "info"
         );
     }
 
     #[test]
-    fn env_filter_falls_back_to_info_when_unset() {
-        assert_eq!(env_filter(None).to_string(), "info");
+    fn env_filter_falls_back_to_info_when_empty() {
+        assert_eq!(env_filter(Ok(String::new())).to_string(), "info");
+        assert_eq!(env_filter(Ok("   ".to_string())).to_string(), "info");
+        assert_eq!(env_filter(Ok("\t\n".to_string())).to_string(), "info");
+    }
+
+    #[test]
+    fn env_filter_falls_back_to_info_when_not_present() {
+        assert_eq!(
+            env_filter(Err(std::env::VarError::NotPresent)).to_string(),
+            "info"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_filter_falls_back_to_info_when_not_unicode() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let raw = Err(std::env::VarError::NotUnicode(OsString::from_vec(vec![
+            0xff,
+        ])));
+        assert_eq!(env_filter(raw).to_string(), "info");
     }
 }

@@ -65,6 +65,14 @@ export interface MapView {
   bbox: string
 }
 
+/** The camera used before the map reports anything, and after a URL reset. */
+export const DEFAULT_MAP_VIEW: MapView = {
+  lat: 52.0,
+  lon: 19.0,
+  zoom: 5,
+  bbox: '',
+}
+
 /** An explicit request to move the map camera, e.g. from a URL popstate. */
 export interface MapViewRequest {
   lat: number
@@ -87,6 +95,8 @@ export interface UiState {
   mapViewFromUrl: boolean
   /** The latest imperative camera request, distinguished by `seq`. */
   mapViewRequest: MapViewRequest | null
+  /** Bumped on every UI reset so URL-sync hooks can drop stale bookkeeping. */
+  resetNonce: number
   scanPoint: GeoPoint | null
   scanRadiusKm: number
   losTarget: GeoPoint | null
@@ -141,9 +151,10 @@ const initialUiState = {
     showWebSdrs: true,
     showLabels: true,
   },
-  mapView: { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' },
+  mapView: DEFAULT_MAP_VIEW,
   mapViewFromUrl: false,
   mapViewRequest: null,
+  resetNonce: 0,
   scanPoint: null,
   scanRadiusKm: 50,
   losTarget: null,
@@ -179,20 +190,12 @@ const initialUiState = {
 >
 
 /**
- * Build a fresh copy of the defaults. The nested objects are cloned so a reset
- * cannot hand callers the shared literals, which they could then mutate.
+ * Build a fresh copy of the defaults. The whole tree is deep-cloned so a reset
+ * cannot hand callers the shared literals (and any future nested filter/map
+ * field is cloned too), which they could then mutate.
  */
-function createInitialUiState() {
-  return {
-    ...initialUiState,
-    filters: {
-      ...initialUiState.filters,
-      kinds: [...initialUiState.filters.kinds],
-      statuses: [...initialUiState.filters.statuses],
-      sourceTypes: [...initialUiState.filters.sourceTypes],
-    },
-    mapView: { ...initialUiState.mapView },
-  }
+function createInitialUiState(): typeof initialUiState {
+  return structuredClone(initialUiState)
 }
 
 // A single monotonic counter keeps request ids unique across store resets and
@@ -201,7 +204,11 @@ let nextMapViewRequestSeq = 0
 
 export const useUiStore = create<UiState>()((set) => ({
   ...createInitialUiState(),
-  resetUiState: () => set(createInitialUiState()),
+  resetUiState: () =>
+    set((state) => ({
+      ...createInitialUiState(),
+      resetNonce: state.resetNonce + 1,
+    })),
   // Live data has no historical view, so travelling in time drops the live
   // selection (and with it the detail popover and sonde track).
   setAsOf: (asOf) =>

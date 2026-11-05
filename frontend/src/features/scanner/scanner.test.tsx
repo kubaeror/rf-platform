@@ -35,6 +35,11 @@ const virtualizer = vi.hoisted(() => ({
   }>,
 }))
 
+// jsdom has no layout engine, so the real TanStack Virtual cannot measure rows
+// or maintain a scroll window here. The mock below renders every row, which
+// means a "real virtualizer" smoke test would only exercise the mock. The
+// scroll-reset test therefore covers the component's own scroll container
+// behaviour instead of virtualizer internals.
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: (options: { count: number }) => ({
     getTotalSize: () => options.count * 64,

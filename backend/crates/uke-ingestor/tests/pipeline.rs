@@ -241,7 +241,47 @@ async fn fail_fast_stops_after_the_first_source_error() {
 }
 
 #[tokio::test]
-async fn run_snapshots_respects_cutoff_and_snapshot_filter() {
+async fn run_snapshots_respects_cutoff() {
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fixture_dir: Some(fixtures_dir()),
+        ..RunOptions::default()
+    });
+
+    // This one would fail if it were fetched: its file does not exist.
+    let before_cutoff = rrl_snapshot(date(2025, 12, 1), "missing-before-cutoff.zip");
+    let selected = rrl_snapshot(date(2026, 10, 1), "rrl.zip");
+
+    let reports = run_snapshots(&ctx, vec![before_cutoff.clone(), selected])
+        .await
+        .expect("run supplied snapshots");
+
+    assert_eq!(
+        reports.len(),
+        1,
+        "only the post-cutoff snapshot is eligible"
+    );
+    let report = &reports[0];
+    assert_eq!(report.source, Source::Rrl);
+    assert_eq!(
+        report.snapshots, 1,
+        "the cutoff is applied before grouping and without --snapshot"
+    );
+    assert!(report.error.is_none(), "{report:?}");
+    assert!(
+        report.rows_read > 0,
+        "the post-cutoff snapshot must be processed: {report:?}"
+    );
+
+    // With only pre-cutoff snapshots there is no group and no work.
+    let reports = run_snapshots(&ctx, vec![before_cutoff])
+        .await
+        .expect("run filtered snapshots");
+    assert!(reports.is_empty(), "{reports:?}");
+}
+
+#[tokio::test]
+async fn run_snapshots_respects_snapshot_filter() {
     let ctx = context(RunOptions {
         dry_run: true,
         snapshot: Some(date(2026, 10, 1)),
@@ -249,24 +289,21 @@ async fn run_snapshots_respects_cutoff_and_snapshot_filter() {
         ..RunOptions::default()
     });
 
-    // These two would fail if they were fetched: their files do not exist.
-    let before_cutoff = rrl_snapshot(date(2025, 12, 1), "missing-before-cutoff.zip");
+    // This one is after the cutoff but on another date and its file does not
+    // exist, so it must be filtered out before fetching.
     let other_date = rrl_snapshot(date(2026, 9, 30), "missing-other-date.zip");
     let selected = rrl_snapshot(date(2026, 10, 1), "rrl.zip");
 
-    let reports = run_snapshots(
-        &ctx,
-        vec![before_cutoff.clone(), other_date.clone(), selected],
-    )
-    .await
-    .expect("run supplied snapshots");
+    let reports = run_snapshots(&ctx, vec![other_date.clone(), selected])
+        .await
+        .expect("run supplied snapshots");
 
-    assert_eq!(reports.len(), 1, "only RRL has an eligible snapshot");
+    assert_eq!(reports.len(), 1, "only the matching date is eligible");
     let report = &reports[0];
     assert_eq!(report.source, Source::Rrl);
     assert_eq!(
         report.snapshots, 1,
-        "cutoff and --snapshot filtering happen before grouping"
+        "--snapshot filtering happens before grouping"
     );
     assert!(report.error.is_none(), "{report:?}");
     assert!(
@@ -274,30 +311,27 @@ async fn run_snapshots_respects_cutoff_and_snapshot_filter() {
         "the matching snapshot must be processed: {report:?}"
     );
 
-    // With only filtered snapshots there is no group and no work.
-    let reports = run_snapshots(&ctx, vec![before_cutoff, other_date])
+    // With only other dates there is no group and no work.
+    let reports = run_snapshots(&ctx, vec![other_date])
         .await
         .expect("run filtered snapshots");
     assert!(reports.is_empty(), "{reports:?}");
 }
 
-#[tokio::test]
-async fn run_snapshots_keeps_partial_counts_when_a_later_snapshot_fails() {
-    let ctx = context(RunOptions {
-        dry_run: true,
-        fixture_dir: Some(fixtures_dir()),
-        ..RunOptions::default()
-    });
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn run_snapshots_keeps_partial_counts_when_a_later_snapshot_fails(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            fixture_dir: Some(fixtures_dir()),
+            ..RunOptions::default()
+        },
+    );
 
     let first = rrl_snapshot(date(2026, 10, 1), "rrl.zip");
     let second = rrl_snapshot(date(2026, 10, 2), "missing-after-success.zip");
-
-    let baseline = run_snapshots(&ctx, vec![first.clone()])
-        .await
-        .expect("run the successful snapshot alone");
-    assert_eq!(baseline.len(), 1);
-    assert!(baseline[0].error.is_none(), "{baseline:?}");
-    assert!(baseline[0].rows_read > 0, "{baseline:?}");
 
     let reports = run_snapshots(&ctx, vec![first, second])
         .await
@@ -308,13 +342,76 @@ async fn run_snapshots_keeps_partial_counts_when_a_later_snapshot_fails() {
     assert_eq!(report.source, Source::Rrl);
     assert_eq!(report.snapshots, 2);
     assert!(report.error.is_some(), "{report:?}");
-    assert_eq!(
-        report.rows_read, baseline[0].rows_read,
-        "counts from the snapshot that succeeded must survive the failure"
+    assert!(
+        report.rows_read > 0,
+        "the first snapshot must be parsed: {report:?}"
     );
-    assert_eq!(report.inserted, baseline[0].inserted);
-    assert_eq!(report.updated, baseline[0].updated);
-    assert_eq!(report.expired, baseline[0].expired);
+    assert!(
+        report.inserted > 0,
+        "real insert counts from the snapshot that succeeded must survive the failure: {report:?}"
+    );
+    assert_eq!(report.updated, 0);
+    assert_eq!(report.expired, 0);
+
+    let station_count: i64 = sqlx::query_scalar("SELECT count(*) FROM stations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(station_count as usize, report.inserted);
+
+    let runs: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status::text, count(*) FROM ingest_runs GROUP BY status ORDER BY status",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        runs,
+        vec![("FAILED".to_string(), 1), ("SUCCEEDED".to_string(), 1)],
+        "the successful snapshot and the failed fetch must both be recorded"
+    );
+}
+
+#[tokio::test]
+async fn run_snapshots_fail_fast_stops_after_the_first_failing_source() {
+    let ctx = context(RunOptions {
+        dry_run: true,
+        fail_fast: true,
+        fixture_dir: Some(fixtures_dir()),
+        ..RunOptions::default()
+    });
+
+    let successful = rrl_snapshot(date(2026, 10, 1), "rrl.zip");
+    let failing = rrl_snapshot(date(2026, 10, 2), "missing-after-success.zip");
+    let later_source = Snapshot {
+        source: Source::Radiolink,
+        dataset_id: "1066".to_string(),
+        ..rrl_snapshot(date(2026, 10, 1), "radiolink.zip")
+    };
+
+    let reports = run_snapshots(&ctx, vec![successful, failing, later_source])
+        .await
+        .expect("run supplied snapshots");
+
+    assert_eq!(
+        reports.len(),
+        1,
+        "fail_fast must stop before the second source"
+    );
+    let report = &reports[0];
+    assert_eq!(report.source, Source::Rrl);
+    assert_eq!(report.snapshots, 2);
+    assert!(report.error.is_some(), "{report:?}");
+    assert!(
+        report.rows_read > 0,
+        "the partial report keeps the rows read before the failure: {report:?}"
+    );
+    assert!(
+        reports
+            .iter()
+            .all(|report| report.source != Source::Radiolink),
+        "the second source must not be processed: {reports:?}"
+    );
 }
 
 #[tokio::test]

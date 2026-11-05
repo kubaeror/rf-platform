@@ -460,8 +460,14 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
 
     use super::*;
+
+    /// Longest wait for one mock socket read or write.
+    const MOCK_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
     #[test]
     fn quiet_sondehub_heartbeat_stays_healthy() {
@@ -609,6 +615,20 @@ mod tests {
     }
 
     #[test]
+    fn negative_expected_interval_is_unknown_not_stale() {
+        // A negative interval must not be cast to a huge unsigned value: the
+        // worker is unknown, so even an old success must not alert.
+        let now = Utc::now();
+        let row = WorkerHeartbeatRow {
+            worker: "brandmeister".to_string(),
+            status: "OK".to_string(),
+            expected_interval_secs: Some(-60),
+            last_success_at: Some(now - chrono::Duration::hours(1)),
+        };
+        assert!(observe_worker(&row, now).is_none());
+    }
+
+    #[test]
     fn failed_worker_without_interval_still_alerts() {
         let row = WorkerHeartbeatRow {
             worker: "brandmeister".to_string(),
@@ -642,18 +662,48 @@ mod tests {
         base_url: String,
         api_status: Arc<AtomicU16>,
         webhook_bodies: Arc<Mutex<Vec<String>>>,
+        shutdown: Option<oneshot::Sender<()>>,
+        server: Option<JoinHandle<()>>,
     }
 
     impl HealthMock {
         fn webhook_bodies(&self) -> Vec<String> {
             self.webhook_bodies.lock().expect("webhook bodies").clone()
         }
+
+        /// Discord JSON bodies parsed down to their `content` field.
+        fn webhook_contents(&self) -> Vec<String> {
+            self.webhook_bodies()
+                .iter()
+                .map(|body| {
+                    let payload: serde_json::Value =
+                        serde_json::from_str(body).expect("webhook body is JSON");
+                    payload["content"]
+                        .as_str()
+                        .expect("webhook body has string content")
+                        .to_string()
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for HealthMock {
+        fn drop(&mut self) {
+            if let Some(shutdown) = self.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            if let Some(server) = self.server.take() {
+                server.abort();
+            }
+        }
     }
 
     /// Start a minimal HTTP/1.1 server for `run_health`.
     ///
     /// `/health` and `/ready` mirror `api_status`; every other path is treated
-    /// as the admin webhook and records its JSON body.
+    /// as the admin webhook and records its JSON body. The accept loop stops
+    /// when the mock is dropped, and each connection has read/write timeouts so
+    /// a stuck client cannot leak the task or hang the test.
     async fn spawn_health_mock() -> HealthMock {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -663,14 +713,21 @@ mod tests {
         let webhook_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let server_api_status = Arc::clone(&api_status);
         let server_webhook_bodies = Arc::clone(&webhook_bodies);
+        let (shutdown, mut shutdown_rx) = oneshot::channel();
 
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    return;
+                let accepted = tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    accepted = listener.accept() => accepted,
+                };
+                let Ok((mut stream, _)) = accepted else {
+                    break;
                 };
 
-                let (path, body) = read_http_request(&mut stream).await;
+                let (path, body) = timeout(MOCK_IO_TIMEOUT, read_http_request(&mut stream))
+                    .await
+                    .unwrap_or_else(|_| (String::new(), String::new()));
                 let (status, response_body) =
                     if path.starts_with("/health") || path.starts_with("/ready") {
                         let status = server_api_status.load(Ordering::SeqCst);
@@ -692,8 +749,8 @@ mod tests {
                     response_body.len(),
                     response_body
                 );
-                let _ = stream.write_all(response.as_bytes()).await;
-                let _ = stream.flush().await;
+                let _ = timeout(MOCK_IO_TIMEOUT, stream.write_all(response.as_bytes())).await;
+                let _ = timeout(MOCK_IO_TIMEOUT, stream.flush()).await;
             }
         });
 
@@ -701,6 +758,8 @@ mod tests {
             base_url: format!("http://{address}"),
             api_status,
             webhook_bodies,
+            shutdown: Some(shutdown),
+            server: Some(server),
         }
     }
 
@@ -798,6 +857,16 @@ mod tests {
         .await;
         // A worker that never succeeded stays unknown and must not alert.
         seed_heartbeat(&pool, "unknown-worker", "RUNNING", 60, None).await;
+        // A non-positive interval is unknown in production `observe_worker`,
+        // so even an old success must not produce an alert.
+        seed_heartbeat(
+            &pool,
+            "negative-interval-worker",
+            "OK",
+            -60,
+            Some(now - chrono::Duration::hours(1)),
+        )
+        .await;
 
         let client = Client::new();
         let mut state = HealthState::default();
@@ -808,10 +877,24 @@ mod tests {
             .expect("first health pass");
         let bodies = mock.webhook_bodies();
         assert_eq!(bodies.len(), 1, "one worker transition: {bodies:?}");
-        assert!(bodies[0].contains("stale-worker"), "{}", bodies[0]);
-        assert!(bodies[0].contains("Alert zdrowia"), "{}", bodies[0]);
-        assert!(!bodies[0].contains("healthy-worker"), "{}", bodies[0]);
-        assert!(!bodies[0].contains("unknown-worker"), "{}", bodies[0]);
+        let payload: serde_json::Value =
+            serde_json::from_str(&bodies[0]).expect("webhook body is JSON");
+        assert_eq!(
+            payload["allowed_mentions"],
+            json!({"parse": []}),
+            "Discord payload disables mentions"
+        );
+        let contents = mock.webhook_contents();
+        assert_eq!(contents.len(), 1, "one parsed alert: {contents:?}");
+        assert!(contents[0].contains("stale-worker"), "{}", contents[0]);
+        assert!(contents[0].contains("Alert zdrowia"), "{}", contents[0]);
+        assert!(!contents[0].contains("healthy-worker"), "{}", contents[0]);
+        assert!(!contents[0].contains("unknown-worker"), "{}", contents[0]);
+        assert!(
+            !contents[0].contains("negative-interval-worker"),
+            "{}",
+            contents[0]
+        );
 
         // Pass 2: identical inputs must not repeat the alert.
         run_health(&pool, &client, &config, &mut state)
@@ -823,10 +906,13 @@ mod tests {
             "no alert without a state change"
         );
 
-        // Pass 3: a fresh heartbeat recovers the worker.
+        // Pass 3: a fresh heartbeat recovers the worker. Use the Rust clock,
+        // matching `run_health`, so the assertion does not depend on the
+        // database server's clock.
         sqlx::query(
-            "UPDATE worker_heartbeats SET last_success_at = now() WHERE worker = 'stale-worker'",
+            "UPDATE worker_heartbeats SET last_success_at = $1 WHERE worker = 'stale-worker'",
         )
+        .bind(Utc::now())
         .execute(&pool)
         .await
         .expect("worker heartbeat is refreshed");
@@ -835,8 +921,14 @@ mod tests {
             .expect("worker recovery pass");
         let bodies = mock.webhook_bodies();
         assert_eq!(bodies.len(), 2, "worker recovery alert: {bodies:?}");
-        assert!(bodies[1].contains("stale-worker"), "{}", bodies[1]);
-        assert!(bodies[1].contains("Zdrowie przywrócone"), "{}", bodies[1]);
+        let contents = mock.webhook_contents();
+        assert_eq!(contents.len(), 2, "two parsed alerts: {contents:?}");
+        assert!(contents[1].contains("stale-worker"), "{}", contents[1]);
+        assert!(
+            contents[1].contains("Zdrowie przywrócone"),
+            "{}",
+            contents[1]
+        );
 
         // Pass 4: both API probes fail, producing one API alert.
         mock.api_status.store(503, Ordering::SeqCst);
@@ -845,9 +937,11 @@ mod tests {
             .expect("API failure pass");
         let bodies = mock.webhook_bodies();
         assert_eq!(bodies.len(), 3, "API failure alert: {bodies:?}");
-        assert!(bodies[2].contains("API nie odpowiada"), "{}", bodies[2]);
-        assert!(bodies[2].contains("/health: HTTP 503"), "{}", bodies[2]);
-        assert!(bodies[2].contains("/ready: HTTP 503"), "{}", bodies[2]);
+        let contents = mock.webhook_contents();
+        assert_eq!(contents.len(), 3, "three parsed alerts: {contents:?}");
+        assert!(contents[2].contains("API nie odpowiada"), "{}", contents[2]);
+        assert!(contents[2].contains("/health: HTTP 503"), "{}", contents[2]);
+        assert!(contents[2].contains("/ready: HTTP 503"), "{}", contents[2]);
 
         // Pass 5: the API recovers.
         mock.api_status.store(200, Ordering::SeqCst);
@@ -856,10 +950,12 @@ mod tests {
             .expect("API recovery pass");
         let bodies = mock.webhook_bodies();
         assert_eq!(bodies.len(), 4, "API recovery alert: {bodies:?}");
+        let contents = mock.webhook_contents();
+        assert_eq!(contents.len(), 4, "four parsed alerts: {contents:?}");
         assert!(
-            bodies[3].contains("Zdrowie przywrócone: API"),
+            contents[3].contains("Zdrowie przywrócone: API"),
             "{}",
-            bodies[3]
+            contents[3]
         );
 
         // A final steady-state pass stays quiet.

@@ -9,7 +9,8 @@ pub mod watchdogs;
 
 use crate::error::ApiError;
 
-/// Escape a user query for a `LIKE`/`ILIKE` pattern.
+/// Escape user text and wrap it in `%` wildcards for a bound `LIKE`/`ILIKE`
+/// pattern used with `ESCAPE '\'`.
 pub(crate) fn like_pattern(query: &str) -> String {
     let mut pattern = String::with_capacity(query.len() + 2);
     pattern.push('%');
@@ -25,7 +26,7 @@ pub(crate) fn like_pattern(query: &str) -> String {
     pattern
 }
 
-/// Log a database failure and map it to the module's public error.
+/// Log a database failure and map it to the caller-supplied public message.
 pub(crate) fn query_error(
     context: &'static str,
     log_message: &'static str,

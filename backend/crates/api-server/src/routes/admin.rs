@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::password::hash_password;
-use crate::db::ingest;
+use crate::db::{ingest, like_pattern};
 use crate::error::ApiError;
 use crate::models::{
     CreateUserRequest, CurrentUser, IngestRunSummary, ListIngestRunsQuery, ListUsersQuery, Page,
@@ -269,21 +269,6 @@ fn validate_username(username: &str) -> Result<(), ApiError> {
     }
 
     Ok(())
-}
-
-fn like_pattern(query: &str) -> String {
-    let mut pattern = String::with_capacity(query.len() + 2);
-    pattern.push('%');
-
-    for character in query.chars() {
-        if matches!(character, '\\' | '%' | '_') {
-            pattern.push('\\');
-        }
-        pattern.push(character);
-    }
-
-    pattern.push('%');
-    pattern
 }
 
 fn is_unique_violation(error: &sqlx::Error) -> bool {

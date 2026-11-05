@@ -279,6 +279,11 @@ Git and must never be committed.
   requests echo the CSRF cookie in the `x-csrf-token` header.
 - `vite.config.ts` splits MapLibre and the React vendor code into separate
   chunks and enables the build manifest used by the size check.
+- `@maplibre/maplibre-gl-style-spec` (26.5.0) is declared directly as a dev
+  dependency at the version compatible with `maplibre-gl@6.16.0`. When MapLibre
+  is upgraded, update the style-spec dev dependency in lockstep and re-run
+  `npm run typecheck` and `npm run build`; this is a manual lockstep, not an
+  automated check (Task 2.7).
 
 ### Performance budgets
 
@@ -530,18 +535,22 @@ PDF sources (Airport and Registries) require `pdftotext` from
 local host may not have `poppler-utils`; CI installs it and runs the ignored
 ingestor suite, which includes that test (`.github/workflows/ci.yml`). Amateur
 data follows RODO minimisation: the parser reads only an allowlist of technical
-fields (callsign, city, frequencies, power, emission), and applicant/end-user
-names, street/house addresses, and station numbers are never parsed or kept in
-`station_sources.raw`. Since the source ZIP contains personal data, it is the
-RODO exception to the general raw-archive rule and is never persisted to S3;
-only sanitized parsed records and provenance remain. UKE datasets are **CC BY
-4.0** and must be attributed to UKE with a link to the dataset; PKP/PLK rows
-keep their own attribution.
+fields (callsign, city, club coordinates, frequencies, power, emission), and
+applicant/end-user names, street/house addresses, and station numbers are never
+parsed or kept in `station_sources.raw`. Club records carry their published
+coordinates; individual records have none. Since the source ZIP contains
+personal data, it is the RODO exception to the general raw-archive rule and is
+never persisted to S3; only sanitized parsed records and provenance remain. UKE
+datasets are **CC BY 4.0** and must be attributed to UKE with a link to the
+dataset; PKP/PLK rows keep their own attribution.
 
 RRL one-time re-insert: a historical change to RRL raw-JSON/typed-cell handling
-altered `source_row_hash` for affected rows. The first successful RRL re-ingest
-after that change therefore re-inserts those `station_sources` rows once. This
-is expected, needs no manual migration, and later ingests are idempotent.
+altered `source_row_hash` for affected rows. Affected rows are `station_sources`
+rows whose RRL raw JSON contains at least one typed XLSX cell (numeric or date),
+because the typed-cell serialization changed `source_row_hash`; rows with only
+text cells are unaffected. The first successful RRL re-ingest after that change
+therefore re-inserts the affected `station_sources` rows once. This is expected,
+needs no manual migration, and later ingests are idempotent.
 
 For `make ingest-smoke`, `DATABASE_URL` must point to local Compose PostGIS
 (`localhost` or `127.0.0.1`, port `5432`, user `rf`) and must not contain a
@@ -989,8 +998,9 @@ The platform follows RODO (GDPR) data minimisation:
 
 - No personal names, home addresses, or other identifying details from amateur
   club records are stored or published.
-- Amateur data is limited to **callsign, city, and technical parameters**
-  (frequency, band, mode, power, antenna data where already public).
+- Amateur data is limited to **callsign, city, published club coordinates, and
+  technical parameters** (frequency, band, mode, power, antenna data where
+  already public).
 - Raw community submissions are cached for provenance only, are not exposed
   publicly, and are removed on request.
 - Account data (`users`, `sessions`) is limited to what authentication needs

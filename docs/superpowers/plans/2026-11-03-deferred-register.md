@@ -2,19 +2,16 @@
 
 This is the single status source for debt deferred by Steps 4, 5, and 6. It
 supersedes the deferred-item sections of the Step 4/5/6 handoffs and the ledger
-summaries. Every row has exactly one status:
+summaries. Every row has exactly one of the three final statuses:
 
 - **fixed** — already implemented in the repo; evidence is a commit or code path.
-- **planned** — owned by a task in
-  `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`; the owner is
-  `Task N.N`.
 - **accepted risk** — consciously not fixed; residual risk and mitigation are
   stated.
 - **out of scope** — explicitly excluded product scope; not planned here.
 
-No row is unclassified, and no `planned` row lacks an owner. Later tasks update
-their own rows; the register must not retain `planned` rows after the plan's
-final phase.
+No row is unclassified: every row uses one of the three final statuses, and the
+register has no open planned work. Later tasks update their own rows; the
+register must not retain `planned` rows after the plan's final phase.
 
 ## Already fixed
 
@@ -48,7 +45,7 @@ final phase.
 | Enable `eslint-plugin-react-hooks` | fixed | n/a | `e9d0316` adds the latest compatible plugin and fixes the real findings; narrow inline suppressions need a reason. |
 | Declare phantom map type dependencies | fixed | n/a | `52fc793` adds direct `@types/geojson` and `@maplibre/maplibre-gl-style-spec` dev dependencies compatible with MapLibre 6. |
 | Remove dead frontend config/deps | fixed | n/a | `dba6b9f` standardizes on `@/lib/utils`, removes direct `clsx`/`tailwind-merge` only where unused, and deletes the unreferenced `tsconfig.node.json`. |
-| `?panel` / `?lat` / `?lon` / `?z` URL state | fixed | n/a | `dba6b9f..2b3fe7a` restores and writes panel/map view with `history.replaceState`, validates ranges, and preserves `as_of`/`station`/`live`; later fix rounds are included in the range. |
+| `?panel` / `?lat` / `?lon` / `?z` URL state | fixed | n/a | `dba6b9f..2b3fe7a` restores and writes panel/map view with `history.replaceState`, validates ranges, and preserves `as_of`/`station`/`live`; follow-ups `8735e96`, `006d7cf`, `a16b7eb`, `6cffcf9`, `01c3de3`, `4a9dd6f`, `aea5fb4`, `42d5af8` add invalid-param cleanup, popstate/logout resets, cross-route dedupe, live-location cleanup, and `returnTo` resync. |
 
 ## Step 4 follow-ups (amended tasks)
 
@@ -77,12 +74,11 @@ final phase.
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a synthetic 28-column fixture, and `limit=0`; the fixture's shape is tracked as an accepted risk below. |
+| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a synthetic 28-column RRL fixture, and `limit=0`; the missing real 28-column Radiolink workbook is tracked as an accepted risk below. |
 | Raw JSON and typed-cell fidelity | fixed | n/a | `09ad60c` normalizes raw JSON consistently and preserves typed-cell values where the schema permits. |
 | S3/config edge cases | fixed | n/a | `1da8457` and `3a4d47b` cover filename sanitization, empty env values, URL-resolver failures, and the invalid-`RUST_LOG` fallback. |
 | Network-site provenance and `ReferenceChannelRow.geometry` | fixed | n/a | `b7f8207` changes the reference-channel geometry handling; network-site provenance refresh/counts were verified by the existing `network_sites_upsert_and_expire` test. |
-| `run_snapshots` semantics | fixed | n/a | `4c936f5` adds the test covering `rows_read`; the snapshot/cutoff handling and the max logic pre-existed. |
-| City-level geocoding decision | accepted risk | n/a | Task 4.6 decided not to geocode city-only amateur records; see `docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`. Residual: records stay `location NULL`/`UNKNOWN`, and implementation is not planned. |
+| `run_snapshots` semantics | fixed | n/a | `4c936f5` adds cutoff/snapshot filtering and partial-count reporting, with tests for both; the `rows_read` max logic pre-existed and is now tested there. |
 | `pdftotext` local skip and RRL one-time note | fixed | n/a | `README.md` (PDF sources and RRL one-time re-insert paragraphs) records that the ignored `extracts_text_with_pdftotext` test needs `poppler-utils`, which CI installs and exercises via `cargo test -p uke-ingestor -- --ignored` (`.github/workflows/ci.yml`), and that the first RRL re-ingest after the `source_row_hash` change re-inserts affected `station_sources` rows once, with later ingests idempotent. |
 
 ## Accepted risks
@@ -95,15 +91,14 @@ final phase.
 | WebPush delivery is deferred | accepted risk | n/a | Deferred feature, not planned in this remediation. The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
 | City-level geocoding implementation | accepted risk | n/a | Task 4.6 decided against it (`docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`): a city centroid is not a station location, and the license/maintenance cost is not justified. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`; any future `CITY`-precision feature needs a versioned dataset, attribution, and a separate migration/backfill task. |
 | Historical scans/tiles anchor on live station rows | accepted risk | n/a | Documented in `backend/crates/api-server/src/db/scan.rs` and `db/tiles.rs`. Residual: a station deleted from live disappears from historical scans/tiles while list/detail can still time-travel it; revisit with a deletion policy. |
+| Real 28-column Radiolink fixture | accepted risk | n/a | No sanitized real 28-column Radiolink workbook is available. The 18-column fixture uses the real Radiolink headers (`backend/crates/uke-ingestor/tests/radiolink.rs`); the RRL extra-column test (`backend/crates/uke-ingestor/tests/rrl.rs`) covers the shared XLSX reader's handling of unknown trailing columns, not Radiolink's actual 28-column shape. Residual: a real 28-column Radiolink export and future schema drift are not covered. Revisit when a sanitized real workbook is available. |
 
 ## Final review follow-ups
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| Backfill per-station `load_station_state` performance | accepted risk | n/a | Task 4.9 favored correctness: the backfill resolves each station's persisted state individually, which can be slower on large runs. Residual: backfill cost grows with station count; optimize only if production timings demand it. |
-| Medium-span geodesic bbox edge | accepted risk | n/a | Task 2.1's bbox predicate is geodesic, and the planar wide fallback remains for spans of 180° or more. Residual: a mid-sized bbox near the poles or the antimeridian can differ marginally from a planar interpretation; the geodesic semantics are intentional. |
-| Popstate to missing/malformed map params, logout URL map params, remaining Task 2.9 URL edges | accepted risk | n/a | Valid `panel`/`lat`/`lon`/`z` params are restored and written, and malformed map params are ignored (`time.test.tsx`). Residual: a popstate without a complete map view keeps the current view, and logout does not strip map query params. |
-| Synthetic 28-column fixture is not a real Radiolink shape | accepted risk | n/a | The fixture exercises the 28-column parser path. Residual: it does not prove compatibility with actual Radiolink output, so a real sample should be added if one becomes available. |
+| Backfill/ingest per-station reload performance | accepted risk | n/a | Documented above `load_station_state` in `backend/crates/uke-ingestor/src/db.rs`: history payloads need the persisted first/last-seen snapshots, operator/source provenance, and channel last-seen values after each station's writes. Each reload is two queries, and a modified station costs up to five queries (one lookup plus two two-query reloads). Batching would have to correlate station and channel rows across the batch and risks changing history payloads. Residual: extra queries on large batches. Revisit when profiling shows the DB reload dominates ingest time. |
+| Medium-span geodesic bbox edge | accepted risk | n/a | The bbox predicate uses a geography envelope for spans under 180°, so its edges are geodesics, while spans of 180° or more keep the planar fallback. Residual: a medium-span box at high latitude can include points outside its planar corners (the geodesic bulge); the geodesic semantics are intentional and `db/stations.rs` pins the predicate with a high-latitude shape test. |
 | Pre-existing WebSDR English API message | accepted risk | n/a | The message predates this remediation and is unchanged. Residual: the API copy remains English-only; localization is outside this branch's scope. |
 
 ## Out of scope

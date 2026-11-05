@@ -19,10 +19,9 @@ merged. The final whole-branch review returned one Important scanner/time-travel
 defect, which was fixed and re-reviewed clean.
 
 **Post-Step 6 reconciliation (2026-11-03):** Step 6b implemented `?station=` and
-`?live=` URL state in `frontend/src/features/time/useDeepLink.ts`. Remaining
-Step 5 debt now lives in `2026-11-03-deferred-register.md`; `?panel`/`?lat`/
-`?lon`/`?z` is Task 2.9 of
-`/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`.
+`?live=` URL state in `frontend/src/features/time/useDeepLink.ts`, and Task 2.9
+fixed `?panel`/`?lat`/`?lon`/`?z`. Every Step 5 debt item now has one status in
+`2026-11-03-deferred-register.md`.
 
 ## What shipped
 
@@ -131,7 +130,7 @@ Full per-task list is in the archived ledger; every item now has one status in
   admin/watchdog queries (Task 2.3); phantom map type imports (Task 2.7);
   `eslint-plugin-react-hooks` (Task 2.6); dead `clsx`/`tailwind-merge`/
   `tsconfig.node.json` (Task 2.8); ETag edge cases (Task 2.2);
-  wrong-current-password 401 UX (Task 1.3); `?panel`/map-view URL state
+  wrong-current-password 422 UX (Task 1.3); `?panel`/map-view URL state
   (Task 2.9). Evidence is in `2026-11-03-deferred-register.md`.
 - **Accepted risk:** historical source provenance is current-only; brotli
   accepted risk (Task 2.5) — gzip-only; city-level geocoding was decided
@@ -148,9 +147,11 @@ work outside the register.
 1. **Step 6 is complete:** live feeds and watchdogs merged at `18e6cb9`
    (`merge: add live feeds and watchdogs`). This handoff stays as the Step 5
    record; do not reopen the Step 5 branch.
-2. Remaining frontend/backend debt is not tracked here. Use
-   `2026-11-03-deferred-register.md`; `?panel`/map-view URL state is Task 2.9 of
-   `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`.
+2. Step 5 debt is not tracked here. Use
+   `2026-11-03-deferred-register.md`; `?panel`/map-view URL state was fixed by
+   Task 2.9 of
+   `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`, and the
+   register records the evidence.
 3. The foundation, core-models, and uke-ingestor roadmaps now record Vite 8 +
    React 19 + MapLibre instead of Next.js (Task 0.1).
 
@@ -184,6 +185,7 @@ cd /home/ubuntu/rf-platform && SMOKE_SKIP_COMPOSE=1 make smoke
 1. Read this handoff and `2026-11-03-deferred-register.md`.
 2. Step 5 is merged at `1566ea3`; do not reopen the Step 5 branch.
 3. Step 6 is merged at `18e6cb9`; live/watchdog work is complete.
-4. Deferred items are owned by the tasks in
-   `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`; update their
-   register rows rather than this historical handoff.
+4. Deferred items map to tasks in
+   `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`; the
+   register rows carry their final status. Update the register rather than this
+   historical handoff.

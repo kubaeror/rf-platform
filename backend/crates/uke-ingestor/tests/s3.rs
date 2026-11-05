@@ -211,17 +211,34 @@ fn missing_or_blank_s3_fields_name_the_missing_key() {
 }
 
 #[test]
-fn invalid_endpoint_is_rejected_without_panicking() {
-    for endpoint in ["not a url", "ftp://example.com"] {
-        let config = s3_config(Some("S3_ENDPOINT"), Some(endpoint));
-        let error =
-            RawStore::from_config(&config).expect_err("invalid endpoint should not build a store");
+fn malformed_endpoint_fails_url_parsing() {
+    let config = s3_config(Some("S3_ENDPOINT"), Some("not a url"));
+    let error = RawStore::from_config(&config).expect_err("invalid URL should not build a store");
 
-        assert!(
-            matches!(error, IngestError::Config(ref message) if message.contains("S3_ENDPOINT")),
-            "endpoint {endpoint:?} produced {error:?}"
-        );
-    }
+    assert!(
+        matches!(
+            error,
+            IngestError::Config(ref message)
+                if message.contains("S3_ENDPOINT must be a valid URL")
+        ),
+        "malformed endpoint produced {error:?}"
+    );
+}
+
+#[test]
+fn non_http_endpoint_fails_scheme_check_and_names_the_scheme() {
+    let config = s3_config(Some("S3_ENDPOINT"), Some("ftp://example.com"));
+    let error =
+        RawStore::from_config(&config).expect_err("non-http endpoint should not build a store");
+
+    assert!(
+        matches!(
+            error,
+            IngestError::Config(ref message)
+                if message.contains("must use http or https") && message.contains("ftp")
+        ),
+        "ftp endpoint produced {error:?}"
+    );
 }
 
 #[test]
