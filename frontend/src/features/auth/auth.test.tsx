@@ -820,6 +820,55 @@ describe('AuthProvider session cache', () => {
     }
   })
 
+  it('clears_live_only_deep_link_params_when_the_router_is_already_clean', async () => {
+    server.use(meHandler('admin'))
+    window.history.replaceState(null, '', '/map')
+
+    renderWithProviders(
+      <>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<ProtectedRoute />}>
+            <Route path="/map" element={<AuthProbe />} />
+          </Route>
+        </Routes>
+        <LocationDisplay />
+      </>,
+      { route: '/map' },
+    )
+
+    expect(await screen.findByText('anna')).toBeInTheDocument()
+
+    // The live URL still has the previous session's selection and camera while
+    // the MemoryRouter snapshot is already the bare route.
+    window.history.replaceState(
+      null,
+      '',
+      '/map?station=station-1&panel=los&lat=50.1&lon=19.9&z=9',
+    )
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test logout' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toMatch(
+        /^\/login\?returnTo=/,
+      )
+    })
+
+    const locationText = screen.getByTestId('location').textContent ?? ''
+    const returnTo = decodeURIComponent(
+      new URLSearchParams(locationText.split('?')[1]).get('returnTo') ?? '',
+    )
+
+    expect(returnTo).toBe('/map')
+
+    const liveParams = new URLSearchParams(window.location.search)
+    for (const key of ['station', 'panel', 'lat', 'lon', 'z']) {
+      expect(liveParams.has(key)).toBe(false)
+    }
+  })
+
   it('preserves_as_of_when_a_direct_write_adds_it_to_the_live_url', async () => {
     server.use(meHandler('admin'))
     const route = '/map'

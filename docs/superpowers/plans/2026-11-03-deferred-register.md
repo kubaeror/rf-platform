@@ -45,7 +45,7 @@ register must not retain `planned` rows after the plan's final phase.
 | Enable `eslint-plugin-react-hooks` | fixed | n/a | `e9d0316` adds the latest compatible plugin and fixes the real findings; narrow inline suppressions need a reason. |
 | Declare phantom map type dependencies | fixed | n/a | `52fc793` adds direct `@types/geojson` and `@maplibre/maplibre-gl-style-spec` dev dependencies compatible with MapLibre 6. |
 | Remove dead frontend config/deps | fixed | n/a | `dba6b9f` standardizes on `@/lib/utils`, removes direct `clsx`/`tailwind-merge` only where unused, and deletes the unreferenced `tsconfig.node.json`. |
-| `?panel` / `?lat` / `?lon` / `?z` URL state | fixed | n/a | `dba6b9f..2b3fe7a` restores and writes panel/map view with `history.replaceState`, validates ranges, and preserves `as_of`/`station`/`live`; later fix rounds are included in the range. |
+| `?panel` / `?lat` / `?lon` / `?z` URL state | fixed | n/a | `dba6b9f..2b3fe7a` restores and writes panel/map view with `history.replaceState`, validates ranges, and preserves `as_of`/`station`/`live`; follow-ups `8735e96`, `006d7cf`, `a16b7eb`, `6cffcf9`, `01c3de3`, `4a9dd6f`, `aea5fb4`, `42d5af8` add invalid-param cleanup, popstate/logout resets, cross-route dedupe, live-location cleanup, and `returnTo` resync. |
 
 ## Step 4 follow-ups (amended tasks)
 

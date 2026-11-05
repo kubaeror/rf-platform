@@ -26,10 +26,11 @@ fn init_tracing() {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
-/// Parse `RUST_LOG`, falling back to `info` when it is unset, not Unicode, or
-/// contains invalid directives.
+/// Parse `RUST_LOG`, falling back to `info` when it is unset, empty,
+/// whitespace-only, not Unicode, or contains invalid directives.
 fn env_filter(raw: std::result::Result<String, std::env::VarError>) -> EnvFilter {
     raw.ok()
+        .filter(|directives| !directives.trim().is_empty())
         .and_then(|directives| EnvFilter::try_new(directives).ok())
         .unwrap_or_else(|| EnvFilter::new("info"))
 }
@@ -145,6 +146,13 @@ mod tests {
             env_filter(Ok("uke_ingestor=bogus-level".to_string())).to_string(),
             "info"
         );
+    }
+
+    #[test]
+    fn env_filter_falls_back_to_info_when_empty() {
+        assert_eq!(env_filter(Ok(String::new())).to_string(), "info");
+        assert_eq!(env_filter(Ok("   ".to_string())).to_string(), "info");
+        assert_eq!(env_filter(Ok("\t\n".to_string())).to_string(), "info");
     }
 
     #[test]

@@ -1075,9 +1075,9 @@ struct StationState {
 /// payloads.
 ///
 /// Cost: two queries per call (the station row and its channel rows). A
-/// modified station performs up to five such probes: one existing-row lookup
-/// plus before and after reloads at two queries each. Batching is deferred
-/// until profiling shows the reload dominates ingest time.
+/// modified station performs three calls (five queries): one existing-row
+/// lookup plus before and after reloads at two queries each. Batching is
+/// deferred until profiling shows the reload dominates ingest time.
 async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> {
     let row = sqlx::query(
         "SELECT s.business_key::text AS business_key, s.source_type, s.source_record_id, \
