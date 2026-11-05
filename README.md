@@ -530,13 +530,14 @@ PDF sources (Airport and Registries) require `pdftotext` from
 local host may not have `poppler-utils`; CI installs it and runs the ignored
 ingestor suite, which includes that test (`.github/workflows/ci.yml`). Amateur
 data follows RODO minimisation: the parser reads only an allowlist of technical
-fields (callsign, city, frequencies, power, emission), and applicant/end-user
-names, street/house addresses, and station numbers are never parsed or kept in
-`station_sources.raw`. Since the source ZIP contains personal data, it is the
-RODO exception to the general raw-archive rule and is never persisted to S3;
-only sanitized parsed records and provenance remain. UKE datasets are **CC BY
-4.0** and must be attributed to UKE with a link to the dataset; PKP/PLK rows
-keep their own attribution.
+fields (callsign, city, club coordinates, frequencies, power, emission), and
+applicant/end-user names, street/house addresses, and station numbers are never
+parsed or kept in `station_sources.raw`. Club records carry their published
+coordinates; individual records have none. Since the source ZIP contains
+personal data, it is the RODO exception to the general raw-archive rule and is
+never persisted to S3; only sanitized parsed records and provenance remain. UKE
+datasets are **CC BY 4.0** and must be attributed to UKE with a link to the
+dataset; PKP/PLK rows keep their own attribution.
 
 RRL one-time re-insert: a historical change to RRL raw-JSON/typed-cell handling
 altered `source_row_hash` for affected rows. Affected rows are `station_sources`
