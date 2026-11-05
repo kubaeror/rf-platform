@@ -93,18 +93,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           : null
       const needsLiveCleanup = liveHref !== null && liveHref !== nextLocation
       const needsRouterResync = nextLocation !== routerLocationHref
+      const needsCleanup = needsLiveCleanup || needsRouterResync
 
-      // The router snapshot can already be clean while the address bar still
-      // carries the previous session's deep-link params. Clean the live URL
-      // first so `ProtectedRoute` builds `returnTo` from it, then resync the
-      // router below. MemoryRouter's navigation does not update
-      // `window.location`, so this mirrors what BrowserRouter's
-      // `navigate(..., { replace: true })` would do.
-      if (needsLiveCleanup) {
+      // Clean the address bar synchronously before navigating. The auth-null
+      // redirect can render before a router navigation flushes, and
+      // `ProtectedRoute` builds `returnTo` from `effectiveLocation`, which
+      // prefers the live URL. This must not depend on the live pathname
+      // matching the router: MemoryRouter tests leave `window.location` on a
+      // different path, and gating the write on that match left the stale URL
+      // in place for the redirect to pick up. In production this is the same
+      // clean; when there is no window there is nothing to synchronize.
+      if (needsCleanup && typeof window !== 'undefined') {
         window.history.replaceState(window.history.state, '', nextLocation)
       }
 
-      if (needsLiveCleanup || needsRouterResync) {
+      if (needsCleanup) {
         navigate(nextLocation, { replace: true })
       }
     },
