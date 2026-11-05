@@ -133,9 +133,11 @@ All deferred Step 4–6 findings are tracked with exactly one status in
   channel state time-travel; `station_sources` metadata does not.
 - **MVT cache-header gaps** — fixed in Step 5 (strong ETag, per-layer
   `Cache-Control`, 304, JSON `no-store`). Weak/multi-value `If-None-Match` and
-  `Vary` are Task 2.2.
-- **`ApiConfig` secret Debug redaction** — Task 1.2.
-- **BBox geography/GiST predicate** — Task 2.1.
+  `Vary` were fixed by Task 2.2; see `2026-11-03-deferred-register.md`.
+- **`ApiConfig` secret Debug redaction** — fixed by Task 1.2; see
+  `2026-11-03-deferred-register.md`.
+- **BBox geography/GiST predicate** — fixed by Task 2.1; see
+  `2026-11-03-deferred-register.md`.
 - **Historical scan/tile live-row anchor** — accepted limitation pending a
   station-deletion policy; documented in code.
 
