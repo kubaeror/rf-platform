@@ -279,6 +279,11 @@ Git and must never be committed.
   requests echo the CSRF cookie in the `x-csrf-token` header.
 - `vite.config.ts` splits MapLibre and the React vendor code into separate
   chunks and enables the build manifest used by the size check.
+- `@maplibre/maplibre-gl-style-spec` (26.5.0) is declared directly as a dev
+  dependency at the version compatible with `maplibre-gl@6.16.0`. When MapLibre
+  is upgraded, update the style-spec dev dependency in lockstep and re-run
+  `npm run typecheck` and `npm run build`; this is a manual lockstep, not an
+  automated check (Task 2.7).
 
 ### Performance budgets
 
