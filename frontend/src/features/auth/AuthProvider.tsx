@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
+import { effectiveLocation } from '@/lib/url'
 import { stripDeepLinkParams } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
 import type { AuthUser, LoginResponse, MeResponse } from '@/types/api'
@@ -70,16 +71,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const routerLocation = locationRef.current
       const liveLocation =
         typeof window === 'undefined' ? null : window.location
-      const useLiveLocation =
+      const liveIsAuthoritative =
         liveLocation !== null &&
         liveLocation.pathname === routerLocation.pathname
-      const pathname = useLiveLocation
-        ? liveLocation.pathname
-        : routerLocation.pathname
-      const search = useLiveLocation
-        ? liveLocation.search
-        : routerLocation.search
-      const hash = useLiveLocation ? liveLocation.hash : routerLocation.hash
+      const { pathname, search, hash } = effectiveLocation(routerLocation)
 
       const nextSearch = stripDeepLinkParams(search)
       const nextLocation = `${pathname}${
@@ -94,6 +89,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const routerLocationHref = `${routerLocation.pathname}${routerLocation.search}${routerLocation.hash}`
 
       if (nextLocation !== routerLocationHref) {
+        // MemoryRouter's navigation does not update `window.location`, so keep
+        // the authoritative live URL in sync as well. This mirrors what
+        // BrowserRouter's `navigate(..., { replace: true })` already does and
+        // lets `ProtectedRoute` build `returnTo` from a clean URL even when
+        // the auth-null redirect renders before the router update flushes.
+        if (liveIsAuthoritative && liveLocation !== null) {
+          window.history.replaceState(
+            window.history.state,
+            '',
+            nextLocation,
+          )
+        }
+
         navigate(nextLocation, { replace: true })
       }
     },

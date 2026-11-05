@@ -1,7 +1,7 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { Route, Routes, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
@@ -10,7 +10,7 @@ import { useDeepLink } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
 import { server } from '../../test/msw'
 import { renderWithProviders } from '../../test/render'
-import { ME_QUERY_KEY } from './AuthProvider'
+import { AuthContext, ME_QUERY_KEY } from './AuthProvider'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { LoginPage } from './LoginPage'
 import { ProtectedRoute } from './ProtectedRoute'
@@ -103,6 +103,7 @@ async function submitLogin(username: string, password: string) {
 
 afterEach(() => {
   document.cookie = 'rf_csrf=; Max-Age=0; path=/'
+  window.history.replaceState(null, '', '/')
 })
 
 describe('ProtectedRoute', () => {
@@ -138,6 +139,33 @@ describe('ProtectedRoute', () => {
       'Brak dostępu',
     )
     expect(screen.queryByText('Panel administratora')).not.toBeInTheDocument()
+  })
+
+  it('builds returnTo from the live url when the router snapshot is stale', async () => {
+    // Live URL is clean; only the MemoryRouter snapshot still has params.
+    window.history.replaceState(null, '', '/map')
+    const noop = async () => {}
+
+    render(
+      <MemoryRouter initialEntries={['/map?as_of=2026-09-30&station=stale']}>
+        <AuthContext.Provider
+          value={{ user: null, isLoading: false, login: noop, logout: noop }}
+        >
+          <Routes>
+            <Route path="/login" element={<LocationDisplay />} />
+            <Route element={<ProtectedRoute />}>
+              <Route path="/map" element={<div>Mapa</div>} />
+            </Route>
+          </Routes>
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe(
+        '/login?returnTo=%2Fmap',
+      )
+    })
   })
 })
 

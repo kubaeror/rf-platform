@@ -1,6 +1,7 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 
 import { Skeleton } from '@/components/ui/skeleton'
+import { effectiveLocation } from '@/lib/url'
 import { useAuth } from './useAuth'
 
 export interface ProtectedRouteProps {
@@ -27,7 +28,11 @@ export function ProtectedRoute({ adminOnly = false }: ProtectedRouteProps) {
   }
 
   if (!user) {
-    const returnTo = encodeURIComponent(location.pathname + location.search)
+    // The router snapshot can lag behind direct `replaceState` writes made by
+    // the URL hooks. Build the login return target from the effective URL so
+    // the redirect cannot carry stale params.
+    const effective = effectiveLocation(location)
+    const returnTo = encodeURIComponent(effective.pathname + effective.search)
 
     return <Navigate to={`/login?returnTo=${returnTo}`} replace />
   }
