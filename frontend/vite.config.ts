@@ -54,12 +54,11 @@ export default defineConfig({
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
     globals: true,
-    // Route components are lazy-loaded and almost every feature test renders
-    // them through <App />, so a cold Vite transform under parallel workers can
-    // exceed the default 5 s. The ceiling is intentionally global because the
-    // affected tests are spread across every feature file; behavioral
-    // assertions are unchanged. Keeping this accommodation is recorded as an
-    // accepted risk in docs/superpowers/plans/2026-11-03-deferred-register.md.
-    testTimeout: 30000,
+    // The global ceiling is a safety net for lazy-route tests spread across
+    // feature files; genuine cold-transform cases carry explicit per-test
+    // overrides and behavioral assertions are unchanged. The remaining global
+    // accommodation is recorded as an accepted risk in
+    // docs/superpowers/plans/2026-11-03-deferred-register.md.
+    testTimeout: 10000,
   },
 })
