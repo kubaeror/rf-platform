@@ -2,7 +2,9 @@
 //!
 //! The receiver list is admin-curated; this module never scrapes `websdr.org`
 //! or a KiwiSDR directory. Every request is sent through the SSRF guard in
-//! [`crate::url_guard`], including each redirect hop and each DNS resolution.
+//! [`crate::url_guard`]: each redirect hop is resolved once, its addresses are
+//! validated, and the HTTP client pins them for that hop while preserving
+//! `Host` and TLS SNI.
 //!
 //! A check follows at most [`MAX_REDIRECTS`] redirects manually, reads at most
 //! [`MAX_BODY_BYTES`] of the response, and reports `ONLINE` only when a 2xx

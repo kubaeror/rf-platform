@@ -22,6 +22,9 @@ register must not retain `planned` rows after the plan's final phase.
 | Logout/401 React Query cache clearing | fixed | n/a | `frontend/src/features/auth/AuthProvider.tsx` cancels queries and removes every non-`me` cache entry on logout and the unauthorized event. Zustand UI state is reset by Task 1.4 (`394b3a8`). |
 | Step 4 MVT cache headers | fixed | n/a | Closed in Step 5: strong `ETag`, per-layer `Cache-Control`, conditional 304, and `no-store` for JSON. Weak/multi-value `If-None-Match` and `Vary` landed in Task 2.2 (`dec37b3`). |
 | Step 4 login hardening (trusted proxy IP, password-hash error detail) | fixed | n/a | `a9c3723` reads the last non-empty `X-Forwarded-For` hop and stops echoing password-hash internals; tests live in `auth/rate_limit.rs`. The single-trusted-proxy assumption is documented in `deploy/coolify.md`. |
+| DNS rebinding for admin-curated WebSDR URLs | fixed | n/a | `dcb84a7` (`fix: pin websdr dns resolution`) resolves each request hop once and pins the approved addresses in the HTTP client while preserving `Host` and TLS SNI. Residual: network egress controls remain the defence against a compromised receiver host. |
+| Historical LOS requires a live channel row | fixed | n/a | `86aa390` (`fix: resolve historical los from state history`) reads `channel_key` from state history, so a channel that exists only in history still resolves. Residual: a `channel_id`-only request still needs a live row to map the id to its key. |
+| Pre-existing WebSDR English API message | fixed | n/a | `4c2d657` (`fix: localize websdr api messages`) replaces the WebSDR admin/API messages with the existing Polish copy; error codes are unchanged. |
 
 ## P0 — security and correctness
 
@@ -67,7 +70,7 @@ register must not retain `planned` rows after the plan's final phase.
 | Admin `/workers` NULL-interval alignment | fixed | n/a | `3d0e2a9` aligns `healthy` with the health-loop fallback for NULL `expected_interval_secs`. |
 | WebSDR admin test gaps | fixed | n/a | `2983fba` covers cascade delete, duplicate URL 409, empty PATCH 400, normal-user PATCH/DELETE, and activate/deactivate. |
 | `0010` non-concurrent index note | fixed | n/a | `deploy/coolify.md` (Migrations section) documents the write-blocking `alert_events` indexes in `0010`, the maintenance window for a large table, and the no-transaction `CREATE INDEX CONCURRENTLY` constraint; the applied migration file is unchanged. |
-| DNS rebinding documentation | fixed | n/a | Documented in `README.md` (curated list, `WEBSDR_ALLOW_PRIVATE=false`, redirect/DNS validation, egress mitigation) and linked from `deploy/coolify.md`; the residual risk stays accepted below. |
+| DNS rebinding documentation | fixed | n/a | Documented in `README.md` (curated list, `WEBSDR_ALLOW_PRIVATE=false`, redirect/DNS validation, egress mitigation) and linked from `deploy/coolify.md`; pinned-address resolution landed in `dcb84a7` and the closed risk is recorded above. |
 | Vitest 20/30 s timeout scoping | accepted risk | n/a | The global 30 s `testTimeout` (`frontend/vite.config.ts`) and 20 s `asyncUtilTimeout` (`frontend/src/test/setup.ts`) are kept intentionally: lazy-route tests span every feature file, so per-test scoping would be easy to miss. Comments point at this register and behavioral assertions are unchanged. Residual cost: a hung test can take up to 30 s to fail, and cold transforms are still tolerated. |
 
 ## Ingestor debt (Phase 4)
@@ -85,9 +88,7 @@ register must not retain `planned` rows after the plan's final phase.
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| DNS rebinding for admin-curated WebSDR URLs | accepted risk | n/a | The worker revalidates DNS and redirects, and the receiver list is curated. Residual: an allowed hostname can still resolve differently between validation and fetch; network egress controls are the mitigation. |
 | Historical source provenance is current-only | accepted risk | n/a | Station/channel state is historical, but `station_sources` metadata is returned current-only. Residual: an old snapshot cannot show the provenance exactly as it stood then. |
-| Historical LOS requires a live channel row | accepted risk | n/a | LOS resolves `channel_key` against live rows even with `as_of`. Residual: a channel that exists only in state history cannot be used for historical LOS. |
 | WebPush delivery is deferred | accepted risk | n/a | Deferred feature, not planned in this remediation. The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
 | City-level geocoding implementation | accepted risk | n/a | Task 4.6 decided against it (`docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`): a city centroid is not a station location, and the license/maintenance cost is not justified. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`; any future `CITY`-precision feature needs a versioned dataset, attribution, and a separate migration/backfill task. |
 | Historical scans/tiles anchor on live station rows | accepted risk | n/a | Documented in `backend/crates/api-server/src/db/scan.rs` and `db/tiles.rs`. Residual: a station deleted from live disappears from historical scans/tiles while list/detail can still time-travel it; revisit with a deletion policy. |
@@ -99,7 +100,6 @@ register must not retain `planned` rows after the plan's final phase.
 | --- | --- | --- | --- |
 | Backfill/ingest per-station reload performance | accepted risk | n/a | Documented above `load_station_state` in `backend/crates/uke-ingestor/src/db.rs`: history payloads need the persisted first/last-seen snapshots, operator/source provenance, and channel last-seen values after each station's writes. Each reload is two queries, and a modified station costs up to five queries (one lookup plus two two-query reloads). Batching would have to correlate station and channel rows across the batch and risks changing history payloads. Residual: extra queries on large batches. Revisit when profiling shows the DB reload dominates ingest time. |
 | Medium-span geodesic bbox edge | accepted risk | n/a | The bbox predicate uses a geography envelope for spans under 180°, so its edges are geodesics, while spans of 180° or more keep the planar fallback. Residual: a medium-span box at high latitude can include points outside its planar corners (the geodesic bulge); the geodesic semantics are intentional and `db/stations.rs` pins the predicate with a high-latitude shape test. |
-| Pre-existing WebSDR English API message | accepted risk | n/a | The message predates this remediation and is unchanged. Residual: the API copy remains English-only; localization is outside this branch's scope. |
 
 ## Out of scope
 

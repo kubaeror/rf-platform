@@ -4,14 +4,14 @@
 //! leaves this platform (receiver checks, future Discord webhooks) must pass the
 //! same scheme and address checks.
 //!
-//! [`validate_receiver_url`] is the security entry point: it checks the scheme
+//! [`resolve_receiver_url`] is the security entry point: it checks the scheme
 //! and host, then resolves the hostname and rejects every blocked address. The
-//! synchronous structural helper is crate-private because it is not a complete
-//! SSRF check on its own.
-//!
-//! DNS rebinding remains a documented residual risk: the guard resolves a name
-//! and the HTTP client resolves it again when connecting. The admin-curated
-//! receiver list is the primary control.
+//! returned addresses are pinned by the HTTP client for that request hop, so a
+//! name cannot resolve differently between validation and fetch. Because the
+//! URL host is left unchanged, `Host` and TLS SNI still match the receiver
+//! name. The admin-curated receiver list and network egress controls remain
+//! defence in depth. The synchronous structural helper is crate-private because
+//! it is not a complete SSRF check on its own.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;

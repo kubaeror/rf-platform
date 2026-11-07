@@ -5,9 +5,10 @@
 //! with `rf_engine::propagation`, and the geometric visibility comes from the
 //! same crate's smooth-earth Fresnel check.
 //!
-//! For a historical read the live channel is resolved to its `channel_key`
-//! first, because `station_channel_state_history` has no live channel id. A
-//! channel that no longer exists in `station_channels` is therefore not found.
+//! For a historical read, a `channel_key` is used directly, so a channel that
+//! exists only in `station_channel_state_history` still resolves. A
+//! `channel_id`-only request still needs a live `station_channels` row to map
+//! the id to its key; without one the request is not found.
 //!
 //! Free-space path loss is undefined at zero distance. When the target sits
 //! exactly on the station, the budget uses a one-metre floor while
