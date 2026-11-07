@@ -120,14 +120,14 @@ pub async fn update_web_sdr(
 
     if changes.is_empty() {
         return Err(ApiError::bad_request(
-            "at least one receiver field must be provided",
+            "podaj co najmniej jedno pole odbiornika",
         ));
     }
 
     live::update_web_sdr(&state.db, id, &changes)
         .await?
         .map(Json)
-        .ok_or_else(|| ApiError::not_found("web sdr receiver not found"))
+        .ok_or_else(|| ApiError::not_found("nie znaleziono odbiornika WebSDR"))
 }
 
 pub async fn delete_web_sdr(
@@ -137,17 +137,17 @@ pub async fn delete_web_sdr(
     if live::delete_web_sdr(&state.db, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::not_found("web sdr receiver not found"))
+        Err(ApiError::not_found("nie znaleziono odbiornika WebSDR"))
     }
 }
 
 fn validate_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err(ApiError::bad_request("name must not be empty"));
+        return Err(ApiError::bad_request("nazwa nie może być pusta"));
     }
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(ApiError::bad_request("name is too long"));
+        return Err(ApiError::bad_request("nazwa jest za długa"));
     }
 
     Ok(name.to_string())
@@ -189,7 +189,7 @@ fn validate_location(lat: Option<f64>, lon: Option<f64>) -> Result<Option<GeoPoi
         (None, None) => Ok(None),
         (Some(lat), Some(lon)) => validate_point(lat, lon).map(Some),
         _ => Err(ApiError::bad_request(
-            "lat and lon must be provided together",
+            "szerokość i długość geograficzna muszą być podane razem",
         )),
     }
 }
@@ -203,7 +203,7 @@ fn validate_location_update(
         (Some(None), Some(None)) => Ok(Some(None)),
         (Some(Some(lat)), Some(Some(lon))) => validate_point(lat, lon).map(Some).map(Some),
         _ => Err(ApiError::bad_request(
-            "lat and lon must be provided together",
+            "szerokość i długość geograficzna muszą być podane razem",
         )),
     }
 }
@@ -233,30 +233,30 @@ fn validate_point(lat: f64, lon: f64) -> Result<GeoPoint, ApiError> {
 fn validate_receiver_url(raw: &str, allow_private: bool) -> Result<String, ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(ApiError::bad_request("url must not be empty"));
+        return Err(ApiError::bad_request("URL nie może być pusty"));
     }
 
     let url = Url::parse(trimmed)
-        .map_err(|_| ApiError::bad_request("url must be a valid http or https URL"))?;
+        .map_err(|_| ApiError::bad_request("URL musi być poprawnym adresem http lub https"))?;
 
     match url.scheme() {
         "http" | "https" => {}
         scheme => {
             return Err(ApiError::bad_request(format!(
-                "url scheme {scheme:?} is not allowed; use http or https"
+                "schemat URL {scheme:?} jest niedozwolony; użyj http lub https"
             )));
         }
     }
 
     if !url.username().is_empty() || url.password().is_some() {
         return Err(ApiError::bad_request(
-            "url must not include a username or password",
+            "URL nie może zawierać nazwy użytkownika ani hasła",
         ));
     }
 
     let host = url
         .host()
-        .ok_or_else(|| ApiError::bad_request("url must include a host"))?;
+        .ok_or_else(|| ApiError::bad_request("URL musi zawierać host"))?;
 
     if !allow_private {
         match host {
@@ -275,8 +275,8 @@ fn validate_receiver_url(raw: &str, allow_private: bool) -> Result<String, ApiEr
 fn ensure_allowed_ip(address: IpAddr) -> Result<(), ApiError> {
     if is_disallowed_ip(address) {
         return Err(ApiError::bad_request(format!(
-            "url host {address} is not allowed; \
-             loopback/private/link-local/multicast/unspecified hosts are rejected"
+            "host URL {address} jest niedozwolony; \
+             adresy pętli zwrotnej, prywatne, link-local, multicast i nieokreślone są odrzucane"
         )));
     }
 
@@ -289,7 +289,7 @@ fn ensure_not_localhost(domain: &str) -> Result<(), ApiError> {
         || domain.to_ascii_lowercase().ends_with(".localhost")
     {
         return Err(ApiError::bad_request(
-            "url host is local; localhost receivers are rejected",
+            "host URL jest lokalny; odbiorniki localhost są odrzucane",
         ));
     }
 

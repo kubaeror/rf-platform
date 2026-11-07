@@ -39,6 +39,7 @@ const IP_WEBSDR_NORMALIZE: &str = "203.0.113.75";
 const IP_WEBSDR_DUPLICATE: &str = "203.0.113.76";
 const IP_WEBSDR_EMPTY_PATCH: &str = "203.0.113.77";
 const IP_WEBSDR_CASCADE: &str = "203.0.113.78";
+const IP_WEBSDR_MISSING: &str = "203.0.113.79";
 
 const RAW_SECRET: &str = "raw payload must not leak";
 const ROW_HASH: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
@@ -1225,7 +1226,7 @@ async fn admin_web_sdr_rejects_duplicate_url(pool: PgPool) {
     let body = body_json(response).await;
     assert_eq!(body["error"]["code"], "conflict", "{body}");
     assert_eq!(
-        body["error"]["message"], "a receiver with this URL already exists",
+        body["error"]["message"], "odbiornik z tym URL już istnieje",
         "{body}"
     );
 
@@ -1274,7 +1275,7 @@ async fn admin_web_sdr_rejects_empty_patch(pool: PgPool) {
     let body = body_json(response).await;
     assert_eq!(body["error"]["code"], "bad_request", "{body}");
     assert_eq!(
-        body["error"]["message"], "at least one receiver field must be provided",
+        body["error"]["message"], "podaj co najmniej jedno pole odbiornika",
         "{body}"
     );
 
@@ -1284,6 +1285,45 @@ async fn admin_web_sdr_rejects_empty_patch(pool: PgPool) {
         .await
         .expect("stored receiver");
     assert_eq!(name, "Bez zmian");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_web_sdr_missing_receiver_is_localized(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_WEBSDR_MISSING,
+        "websdr-missing-admin",
+        "websdr missing password",
+    )
+    .await;
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/admin/web-sdrs/{}", Uuid::new_v4()),
+        &jar,
+        IP_WEBSDR_MISSING,
+        json!({"name": "x"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "not_found", "{body}");
+    assert_eq!(
+        body["error"]["message"], "nie znaleziono odbiornika WebSDR",
+        "{body}"
+    );
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sdr_receivers")
+        .fetch_one(&state.db)
+        .await
+        .expect("receiver count");
+    assert_eq!(count, 0, "a missing receiver must not be created");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
