@@ -18,15 +18,15 @@ use core_models::enums::{
     ChannelRole, DataQuality, LocationPrecision, Modulation, ModulationSource, Polarization,
     SourceType, StationKind, StationStatus,
 };
+use core_models::geocode::{
+    CityCentroidMeta, CityGeocoder, GEONAMES_DATASET, GEONAMES_FILE, GEONAMES_LICENSE,
+    GEONAMES_SOURCE_URL,
+};
 use core_models::keys;
 use core_models::models::{ChannelDraft, SourceDraft, StationDraft};
 use serde_json::json;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
-
-use uke_ingestor::geocode::{
-    CityCentroidMeta, CityGeocoder, GEONAMES_DATASET, GEONAMES_FILE, GEONAMES_LICENSE,
-};
 
 use crate::error::ApiError;
 
@@ -55,9 +55,7 @@ pub async fn backfill_city_centroids(
         return Err(ApiError::bad_request("batch size must be positive"));
     }
 
-    let geocoder = CityGeocoder::load(pool)
-        .await
-        .map_err(|error| ApiError::internal(format!("city centroid load failed: {error}")))?;
+    let geocoder = load_city_geocoder(pool).await?;
 
     let mut counts = CityCentroidBackfillCounts::default();
     let mut cursor: Option<Uuid> = None;
@@ -150,6 +148,36 @@ pub async fn backfill_city_centroids(
     }
 
     Ok(counts)
+}
+
+async fn load_city_geocoder(pool: &PgPool) -> Result<CityGeocoder, ApiError> {
+    let rows: Vec<(String, f64, f64)> =
+        sqlx::query_as("SELECT normalized_name, lat, lon FROM city_centroid_unique")
+            .fetch_all(pool)
+            .await
+            .map_err(db_error("loading city centroids"))?;
+
+    if rows.is_empty() {
+        return Ok(CityGeocoder::empty());
+    }
+
+    let metadata: Option<(String, String)> = sqlx::query_as(
+        "SELECT source_version, attribution FROM city_centroids ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error("loading city centroid metadata"))?;
+
+    let meta = match metadata {
+        Some((source_version, attribution)) => CityCentroidMeta {
+            source_version,
+            source_url: GEONAMES_SOURCE_URL.to_string(),
+            attribution,
+        },
+        None => CityCentroidMeta::pinned(),
+    };
+
+    Ok(CityGeocoder::from_unique_rows(rows, meta))
 }
 
 fn matches_city_centroid(geocoder: &CityGeocoder, mut station: StationDraft) -> bool {

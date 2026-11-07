@@ -1,9 +1,8 @@
 //! Deterministic city-centroid geocoding for city-only stations.
 //!
 //! The reference data is the pinned GeoNames Poland dump imported into
-//! `city_centroids`; this module performs no network or database I/O. The
-//! pipeline loads the unique view once per run and passes the geocoder to
-//! `prepare_data`.
+//! `city_centroids`; this module performs no network or database I/O. Each
+//! consuming crate loads the unique view and builds a [`CityGeocoder`].
 //!
 //! Geocoding is deliberately narrow: only a station with no coordinate,
 //! `location_precision = UNKNOWN`, and a non-empty `location_name` can receive
@@ -12,12 +11,9 @@
 
 use std::collections::HashMap;
 
-use core_models::coords::Coordinate;
-use core_models::enums::LocationPrecision;
-use core_models::models::StationDraft;
-use sqlx::PgPool;
-
-use crate::error::Result;
+use crate::coords::Coordinate;
+use crate::enums::LocationPrecision;
+use crate::models::StationDraft;
 
 /// Pinned GeoNames Poland dump URL recorded in station provenance.
 pub const GEONAMES_SOURCE_URL: &str = "https://download.geonames.org/export/dump/PL.zip";
@@ -101,35 +97,6 @@ impl CityGeocoder {
         Self::from_unique_rows(std::iter::empty(), CityCentroidMeta::pinned())
     }
 
-    /// Loads the unique city centroids once from the database.
-    pub async fn load(pool: &PgPool) -> Result<Self> {
-        let rows: Vec<(String, f64, f64)> =
-            sqlx::query_as("SELECT normalized_name, lat, lon FROM city_centroid_unique")
-                .fetch_all(pool)
-                .await?;
-
-        if rows.is_empty() {
-            return Ok(Self::empty());
-        }
-
-        let metadata: Option<(String, String)> = sqlx::query_as(
-            "SELECT source_version, attribution FROM city_centroids ORDER BY id LIMIT 1",
-        )
-        .fetch_optional(pool)
-        .await?;
-
-        let meta = match metadata {
-            Some((source_version, attribution)) => CityCentroidMeta {
-                source_version,
-                source_url: GEONAMES_SOURCE_URL.to_string(),
-                attribution,
-            },
-            None => CityCentroidMeta::pinned(),
-        };
-
-        Ok(Self::from_unique_rows(rows, meta))
-    }
-
     /// Metadata for provenance writes.
     pub fn meta(&self) -> &CityCentroidMeta {
         &self.meta
@@ -208,7 +175,7 @@ pub fn normalize_city(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_models::enums::{SourceType, StationKind};
+    use crate::enums::{SourceType, StationKind};
 
     fn station_with(
         location: Option<Coordinate>,
@@ -333,5 +300,40 @@ mod tests {
         assert_eq!(geocoder.meta(), &meta);
         assert_eq!(meta.source_url, GEONAMES_SOURCE_URL);
         assert_eq!(meta.attribution, GEONAMES_ATTRIBUTION);
+    }
+
+    #[test]
+    fn committed_dataset_covers_major_polish_cities() {
+        let tsv = include_str!("../../../../data/geonames-pl-cities.tsv");
+        let mut rows = Vec::new();
+
+        for line in tsv.lines().skip(1) {
+            let columns: Vec<&str> = line.split('\t').collect();
+            assert_eq!(columns.len(), 4, "unexpected TSV row: {line}");
+            let lat = columns[2].parse::<f64>().expect("valid latitude");
+            let lon = columns[3].parse::<f64>().expect("valid longitude");
+            rows.push((columns[1].to_string(), lat, lon));
+        }
+
+        assert!(
+            rows.len() > 40_000,
+            "committed dataset is unexpectedly small: {} rows",
+            rows.len()
+        );
+
+        let geocoder = CityGeocoder::from_unique_rows(rows, CityCentroidMeta::test());
+        for city in ["warszawa", "krakow", "lodz", "poznan", "wroclaw", "gdansk"] {
+            assert!(
+                geocoder.centroids.contains_key(city),
+                "committed dataset is missing {city}"
+            );
+        }
+
+        // The builder's rank policy must leave exactly one coordinate for
+        // Kraków even though synthetic tests alone cannot catch this.
+        assert_eq!(
+            geocoder.centroids.get("krakow"),
+            Some(&Coordinate::new(50.06143, 19.93658).unwrap())
+        );
     }
 }

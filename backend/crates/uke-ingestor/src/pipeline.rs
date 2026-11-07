@@ -19,6 +19,9 @@ use std::path::{Component, Path, PathBuf};
 use bytes::Bytes;
 use chrono::NaiveDate;
 use core_models::dedup::deduplicate_network_sites;
+use core_models::geocode::{
+    CityCentroidMeta, CityGeocoder, GEONAMES_DATASET, GEONAMES_FILE, GEONAMES_LICENSE,
+};
 use core_models::keys::registry_entry_business_key;
 use core_models::models::{RegistryEntryDraft, SourceDraft, StationDraft};
 use serde::Deserialize;
@@ -33,9 +36,6 @@ use crate::drafts::{
     ParseIssue, ParseResult, ParsedData, ParsedStation, RunCounts, StationAccumulator,
 };
 use crate::error::{IngestError, Result};
-use crate::geocode::{
-    CityCentroidMeta, CityGeocoder, GEONAMES_DATASET, GEONAMES_FILE, GEONAMES_LICENSE,
-};
 use crate::http::HttpClient;
 use crate::s3::RawStore;
 use crate::sources::{Source, pkp};
@@ -750,7 +750,7 @@ async fn run_parsed_in_run(
     let geocoder = if ctx.options.dry_run {
         CityGeocoder::empty()
     } else {
-        CityGeocoder::load(ctx.writer()?.pool()).await?
+        crate::db::load_city_geocoder(ctx.writer()?.pool()).await?
     };
     let (data, issues) = prepare_data(ctx, snapshot, parsed.data, parsed.issues, &geocoder)?;
     let expire = expire_allowed(&ctx.options, expire_candidate, &data, &issues);

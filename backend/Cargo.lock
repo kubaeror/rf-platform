@@ -141,7 +141,6 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
- "uke-ingestor",
  "url",
  "uuid",
  "watchdog-bot",

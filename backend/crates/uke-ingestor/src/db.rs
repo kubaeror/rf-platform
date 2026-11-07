@@ -22,6 +22,37 @@ use crate::error::Result;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+/// Loads the unique city centroids and their pinned metadata once per run.
+pub async fn load_city_geocoder(pool: &PgPool) -> Result<core_models::geocode::CityGeocoder> {
+    use core_models::geocode::{CityCentroidMeta, CityGeocoder, GEONAMES_SOURCE_URL};
+
+    let rows: Vec<(String, f64, f64)> =
+        sqlx::query_as("SELECT normalized_name, lat, lon FROM city_centroid_unique")
+            .fetch_all(pool)
+            .await?;
+
+    if rows.is_empty() {
+        return Ok(CityGeocoder::empty());
+    }
+
+    let metadata: Option<(String, String)> = sqlx::query_as(
+        "SELECT source_version, attribution FROM city_centroids ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    let meta = match metadata {
+        Some((source_version, attribution)) => CityCentroidMeta {
+            source_version,
+            source_url: GEONAMES_SOURCE_URL.to_string(),
+            attribution,
+        },
+        None => CityCentroidMeta::pinned(),
+    };
+
+    Ok(CityGeocoder::from_unique_rows(rows, meta))
+}
+
 /// Writes parsed source data into the foundation schema.
 ///
 /// Operator ids are cached within each write call so one run does not repeat
