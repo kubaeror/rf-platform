@@ -114,11 +114,13 @@ pub async fn backfill_city_centroids(
             let location = station
                 .location
                 .expect("a geocoded station always has a location");
-            sqlx::query(
+            let updated = sqlx::query(
                 "UPDATE stations SET \
                      location = ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, \
                      location_precision = 'CITY', row_hash = $4 \
-                 WHERE id = $1",
+                 WHERE id = $1 \
+                   AND location IS NULL \
+                   AND location_precision = 'UNKNOWN'",
             )
             .bind(id)
             .bind(location.lon())
@@ -127,6 +129,14 @@ pub async fn backfill_city_centroids(
             .execute(&mut *tx)
             .await
             .map_err(db_error("updating a city centroid station"))?;
+
+            // A concurrent ingest may have supplied a coordinate after the
+            // candidate read. The eligibility predicate makes that update a
+            // no-op; do not attach provenance in that case.
+            if updated.rows_affected() == 0 {
+                batch_skipped += 1;
+                continue;
+            }
 
             write_city_source(&mut tx, id, &station, geocoder.meta()).await?;
             batch_updated += 1;
