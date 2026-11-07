@@ -542,6 +542,7 @@ fn historical_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> 
              WHERE snapshot_date <= ",
     );
     builder.push_bind(as_of);
+    push_historical_bbox_prefilter(&mut builder, filters, as_of);
     builder.push(" ORDER BY station_id, snapshot_date DESC, id DESC) s WHERE TRUE");
     push_summary_filters(&mut builder, filters);
     builder
@@ -559,18 +560,62 @@ fn historical_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
              WHERE snapshot_date <= ",
     );
     builder.push_bind(as_of);
+    push_historical_bbox_prefilter(&mut builder, filters, as_of);
     builder.push(" ORDER BY station_id, snapshot_date DESC, id DESC) s WHERE TRUE");
     push_summary_filters(&mut builder, filters);
     builder
 }
 
+/// Narrows historical bbox candidates through the history geometry GiST
+/// before `DISTINCT ON` selects each station's latest state.
+///
+/// The predicate is a superset: a station whose latest state at `as_of` is
+/// inside the box may have moved, but the outer `s.location_geom` predicate
+/// still performs the exact final filter.
+fn push_historical_bbox_prefilter(
+    builder: &mut QueryBuilder<Postgres>,
+    filters: &StationFilters,
+    as_of: NaiveDate,
+) {
+    let Some(bbox) = filters.bbox else {
+        return;
+    };
+
+    builder.push(
+        " AND station_id IN ( \
+             SELECT DISTINCT h.station_id FROM station_state_history h \
+             WHERE h.snapshot_date <= ",
+    );
+    builder.push_bind(as_of);
+    builder.push(
+        " AND h.location_geom IS NOT NULL \
+          AND ST_Intersects(h.location_geom, ST_MakeEnvelope(",
+    );
+    push_envelope(builder, bbox);
+    builder.push("))");
+}
+
+/// Pushes the four envelope corners and the SRID, leaving the closing
+/// `ST_MakeEnvelope` parenthesis consumed.
+fn push_envelope(builder: &mut QueryBuilder<Postgres>, bbox: Bbox) {
+    builder.push_bind(bbox.min_lon);
+    builder.push(", ");
+    builder.push_bind(bbox.min_lat);
+    builder.push(", ");
+    builder.push_bind(bbox.max_lon);
+    builder.push(", ");
+    builder.push_bind(bbox.max_lat);
+    builder.push(", 4326)");
+}
+
 /// Pushes the filters shared by the current and historical station queries.
 ///
-/// A bbox is the visible planar rectangle of the map viewport. Both current and
-/// historical station lists intersect the generated `location_geom` column with
-/// a planar `ST_MakeEnvelope`, so high-latitude boxes do not gain the geodesic
-/// bulge of a geography envelope. The GiST indexes on `location_geom` back the
-/// predicate.
+/// A bbox is the visible planar rectangle of the map viewport. The current
+/// `stations.location_geom` predicate and the historical candidate prefilter
+/// both use the generated `location_geom` GiST indexes, so high-latitude boxes
+/// do not gain the geodesic bulge of a geography envelope. The outer historical
+/// bbox predicate runs after `DISTINCT ON` for exact final filtering and is not
+/// itself index-backed.
 fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationFilters) {
     if let Some(query) = filters.q.as_deref() {
         let pattern = like_pattern(query);
@@ -603,14 +648,8 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
             " AND s.location_geom IS NOT NULL \
               AND ST_Intersects(s.location_geom, ST_MakeEnvelope(",
         );
-        builder.push_bind(bbox.min_lon);
-        builder.push(", ");
-        builder.push_bind(bbox.min_lat);
-        builder.push(", ");
-        builder.push_bind(bbox.max_lon);
-        builder.push(", ");
-        builder.push_bind(bbox.max_lat);
-        builder.push(", 4326))");
+        push_envelope(builder, bbox);
+        builder.push(")");
     }
 }
 
@@ -749,6 +788,61 @@ mod tests {
             assert!(
                 subquery.contains("location_geom"),
                 "{query} must expose location_geom from the state-history subquery: {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_bbox_query_prefilters_with_history_geometry() {
+        let filters = bbox_filters();
+
+        for (query, sql) in [
+            (
+                "historical summary",
+                historical_summary_query(&filters)
+                    .sql()
+                    .as_str()
+                    .to_string(),
+            ),
+            (
+                "historical count",
+                historical_count_query(&filters).sql().as_str().to_string(),
+            ),
+        ] {
+            let subquery = &sql[..sql.find(") s WHERE TRUE").expect("subquery tail")];
+            assert!(
+                subquery.contains(
+                    "station_id IN ( SELECT DISTINCT h.station_id FROM station_state_history h"
+                ),
+                "{query} must prefilter history ids before DISTINCT ON: {sql}"
+            );
+            assert!(
+                subquery.contains("h.snapshot_date <= "),
+                "{query} must bound the history prefilter by as_of: {sql}"
+            );
+            assert!(
+                subquery.contains("h.location_geom IS NOT NULL"),
+                "{query} must require a history geometry: {sql}"
+            );
+            assert!(
+                subquery.contains("ST_Intersects(h.location_geom, ST_MakeEnvelope("),
+                "{query} must use the history geometry GiST candidate: {sql}"
+            );
+            assert!(
+                sql.contains("ST_Intersects(s.location_geom, ST_MakeEnvelope("),
+                "{query} must keep the outer exact bbox predicate: {sql}"
+            );
+            assert_eq!(
+                sql.matches("ST_MakeEnvelope(").count(),
+                2,
+                "{query} must have both the history candidate and outer predicates: {sql}"
+            );
+            let prefilter = &subquery[subquery
+                .find("ST_Intersects(h.location_geom")
+                .expect("history bbox predicate")..];
+            assert!(
+                !prefilter.contains("::geography"),
+                "{query} must not use a geography prefilter: {sql}"
             );
         }
     }
