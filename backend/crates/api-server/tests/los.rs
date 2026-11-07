@@ -32,6 +32,8 @@ const IP_KEY_HISTORY: &str = "203.0.113.98";
 const IP_KEY_BOTH: &str = "203.0.113.99";
 const IP_KEY_NEITHER: &str = "203.0.113.100";
 const IP_KEY_UNKNOWN: &str = "203.0.113.101";
+const IP_KEY_HISTORY_ONLY: &str = "203.0.113.102";
+const IP_KEY_HISTORY_ONLY_BY_ID: &str = "203.0.113.103";
 
 const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -173,6 +175,57 @@ async fn seed_link_fixture(pool: &PgPool) -> (Uuid, i64) {
     )
     .await;
     tx.commit().await.expect("transaction commits");
+
+    (station, channel)
+}
+
+/// Seed a station and channel at `2026-09-30`, then delete the live channel so
+/// only the state-history rows remain.
+async fn seed_history_only_fixture(
+    pool: &PgPool,
+    business_key: &str,
+    station_name: &str,
+    channel_key: &str,
+) -> (Uuid, i64) {
+    let mut tx = begin_snapshot(pool, "2026-09-30").await;
+    let station = insert_station(
+        &mut tx,
+        StationSeed {
+            business_key,
+            station_name,
+            source_type: "RRL",
+            lat: Some(WARSAW.0),
+            lon: Some(WARSAW.1),
+            status: "ACTIVE",
+            last_seen: "2026-09-30",
+            row_hash: HASH_A,
+        },
+    )
+    .await;
+    let channel = insert_channel(
+        &mut tx,
+        station,
+        ChannelSeed {
+            channel_key,
+            freq_tx_hz: FREQ_HZ,
+            modulation: "FM",
+            status: "ACTIVE",
+            erp_dbw: Some(20.0),
+            erp_watts: Some(100.0),
+            eirp_dbm: None,
+            antenna_height_agl: Some(ANTENNA_HEIGHT_M),
+            last_seen: "2026-09-30",
+            row_hash: HASH_A,
+        },
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    sqlx::query("DELETE FROM station_channels WHERE id = $1")
+        .bind(channel)
+        .execute(pool)
+        .await
+        .expect("live channel is deleted");
 
     (station, channel)
 }
@@ -965,6 +1018,106 @@ async fn los_accepts_channel_key_for_historical_state(pool: PgPool) {
         1e-9,
         "historical eirp_dbm",
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn los_as_of_uses_a_history_only_channel_by_key(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_KEY_HISTORY_ONLY,
+        "los-key-history-only-admin",
+        "los key history only password",
+    )
+    .await;
+    let (station, _) = seed_history_only_fixture(
+        &state.db,
+        "los-key-history-only",
+        "LOS Key History Only",
+        "chan-key-history-only",
+    )
+    .await;
+
+    let response = get(
+        &app,
+        &format!(
+            "{}&as_of=2026-09-30",
+            los_uri_by_key(station, "chan-key-history-only", TARGET, 100.0)
+        ),
+        &jar,
+        IP_KEY_HISTORY_ONLY,
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        body_json(response).await
+    );
+    let body = body_json(response).await;
+
+    assert!(
+        body["channel_id"].is_null(),
+        "a history-only channel has no live id: {body}"
+    );
+    approx(
+        body["eirp_dbm"].as_f64().expect("eirp_dbm"),
+        erp_dbw_to_eirp_dbm(20.0),
+        1e-9,
+        "historical eirp_dbm",
+    );
+    let historical_distance = haversine_km(
+        Coordinate::new(WARSAW.0, WARSAW.1).expect("historical station"),
+        Coordinate::new(TARGET.0, TARGET.1).expect("target"),
+    );
+    approx(
+        body["path_loss_db"].as_f64().expect("path_loss_db"),
+        fspl_db(historical_distance, FREQ_HZ),
+        1e-9,
+        "historical path_loss_db",
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn los_as_of_rejects_a_history_only_channel_by_id(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_KEY_HISTORY_ONLY_BY_ID,
+        "los-key-history-only-id-admin",
+        "los key history only id password",
+    )
+    .await;
+    let (station, channel) = seed_history_only_fixture(
+        &state.db,
+        "los-key-history-only-id",
+        "LOS Key History Only Id",
+        "chan-key-history-only-id",
+    )
+    .await;
+
+    // A channel_id-only request needs a live row to map the id to a key.
+    let response = get(
+        &app,
+        &format!(
+            "{}&as_of=2026-09-30",
+            los_uri(station, channel, TARGET, 100.0)
+        ),
+        &jar,
+        IP_KEY_HISTORY_ONLY_BY_ID,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "not_found");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

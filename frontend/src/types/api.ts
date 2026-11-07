@@ -160,7 +160,7 @@ export interface ScanItem {
 
 export interface LosResponse {
   station_id: string
-  channel_id: number
+  channel_id: number | null
   distance_km: number
   bearing_deg: number
   eirp_dbm: number

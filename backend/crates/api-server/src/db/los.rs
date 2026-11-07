@@ -44,7 +44,7 @@ pub struct LosRequest {
 /// The station/channel fields the computation needs.
 #[derive(Debug, sqlx::FromRow)]
 struct LosSourceRow {
-    channel_id: i64,
+    channel_id: Option<i64>,
     lat: Option<f64>,
     lon: Option<f64>,
     freq_tx_hz: Option<i64>,
@@ -150,25 +150,30 @@ const CURRENT_LOS_SQL: &str = "\
            OR ($3::text IS NOT NULL AND c.channel_key = $3))";
 
 const HISTORICAL_LOS_SQL: &str = "\
-    WITH live_channel AS ( \
-        SELECT id, channel_key FROM station_channels \
-        WHERE station_id = $1 \
-          AND (($2::bigint IS NOT NULL AND id = $2) \
-               OR ($3::text IS NOT NULL AND channel_key = $3)) \
+    WITH requested_key AS ( \
+        SELECT c.channel_key::text AS channel_key \
+        FROM station_channels c \
+        WHERE c.station_id = $1 AND $2::bigint IS NOT NULL AND c.id = $2 \
+        UNION ALL \
+        SELECT $3::text WHERE $3::text IS NOT NULL \
+        LIMIT 1 \
     ), \
     station_state AS ( \
         SELECT location FROM station_state_history \
         WHERE station_id = $1 AND snapshot_date <= $4 \
-        ORDER BY snapshot_date DESC, id DESC \
-        LIMIT 1 \
+        ORDER BY snapshot_date DESC, id DESC LIMIT 1 \
     ), \
     channel_state AS ( \
-        SELECT h.freq_tx_hz, h.eirp_dbm, h.erp_dbw, h.antenna_height_agl \
+        SELECT h.channel_key, h.freq_tx_hz, h.eirp_dbm, h.erp_dbw, h.antenna_height_agl \
         FROM station_channel_state_history h \
-        JOIN live_channel lc ON lc.channel_key = h.channel_key \
-        WHERE h.station_id = $1 AND h.snapshot_date <= $4 \
-        ORDER BY h.snapshot_date DESC, h.id DESC \
-        LIMIT 1 \
+        WHERE h.station_id = $1 \
+          AND h.channel_key = (SELECT channel_key FROM requested_key) \
+          AND h.snapshot_date <= $4 \
+        ORDER BY h.snapshot_date DESC, h.id DESC LIMIT 1 \
+    ), \
+    live_channel AS ( \
+        SELECT id FROM station_channels \
+        WHERE station_id = $1 AND channel_key = (SELECT channel_key FROM channel_state) \
     ) \
     SELECT lc.id AS channel_id, \
            ST_Y(st.location::geometry)::float8 AS lat, \
@@ -177,6 +182,6 @@ const HISTORICAL_LOS_SQL: &str = "\
            ch.eirp_dbm::float8 AS eirp_dbm, \
            ch.erp_dbw::float8 AS erp_dbw, \
            ch.antenna_height_agl::float8 AS antenna_height_agl \
-    FROM live_channel lc \
+    FROM channel_state ch \
     CROSS JOIN station_state st \
-    CROSS JOIN channel_state ch";
+    LEFT JOIN live_channel lc ON true";

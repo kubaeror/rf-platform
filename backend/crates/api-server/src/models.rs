@@ -378,7 +378,7 @@ pub struct LosQuery {
 #[derive(Debug, Clone, Serialize)]
 pub struct LosResponse {
     pub station_id: Uuid,
-    pub channel_id: i64,
+    pub channel_id: Option<i64>,
     pub distance_km: f64,
     pub bearing_deg: f64,
     pub eirp_dbm: f64,
