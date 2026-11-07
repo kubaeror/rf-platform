@@ -253,14 +253,15 @@ BEGIN
         WHERE idx.relname = 'station_sources_identity_uq'
           AND i.indrelid = to_regclass('public.station_sources')
           AND i.indisunique
-          AND i.indnkeyatts = 3
-          AND i.indnatts = 3
-          AND pg_get_indexdef(i.indexrelid, 1, true) = 'source_type'
-          AND pg_get_indexdef(i.indexrelid, 2, true) =
+          AND i.indnkeyatts = 4
+          AND i.indnatts = 4
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'station_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'source_type'
+          AND pg_get_indexdef(i.indexrelid, 3, true) =
               $idxdef$COALESCE(source_record_id, ''::character varying)$idxdef$
-          AND pg_get_indexdef(i.indexrelid, 3, true) = 'row_hash'
+          AND pg_get_indexdef(i.indexrelid, 4, true) = 'row_hash'
     ) THEN
-        RAISE EXCEPTION 'station_sources_identity_uq must be a unique index on station_sources (source_type, coalesce(source_record_id, ''''), row_hash)';
+        RAISE EXCEPTION 'station_sources_identity_uq must be a unique index on station_sources (station_id, source_type, coalesce(source_record_id, ''''), row_hash)';
     END IF;
 END
 $$;

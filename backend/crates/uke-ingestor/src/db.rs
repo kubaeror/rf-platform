@@ -912,11 +912,13 @@ async fn write_sources(
 
         sqlx::query(
             "UPDATE station_sources SET occurrence_count = $1, raw = $2, retrieved_at = $3 \
-             WHERE source_type = $4 AND COALESCE(source_record_id, '') = $5 AND row_hash = $6",
+             WHERE station_id = $4 AND source_type = $5 \
+               AND COALESCE(source_record_id, '') = $6 AND row_hash = $7",
         )
         .bind(source.occurrence_count as i32)
         .bind(&source.raw)
         .bind(source.retrieved_at)
+        .bind(station_id)
         .bind(source.source_type.as_str())
         .bind(source.source_record_id.as_deref().unwrap_or(""))
         .bind(&row_hash)

@@ -747,6 +747,7 @@ async fn city_only_station_gets_a_city_centroid(pool: PgPool) {
     );
 
     let city = city_station("City", "Warszawa");
+    let city_two = city_station("CityTwo", "Warszawa");
     let mut exact = station("Exact");
     exact.station.location = Some(Coordinate::new(52.1, 21.1).unwrap());
     exact.station.location_precision = LocationPrecision::Exact;
@@ -757,25 +758,26 @@ async fn city_only_station_gets_a_city_centroid(pool: PgPool) {
     let parsed = || ParseResult {
         data: ParsedData::Stations(vec![
             city.clone(),
+            city_two.clone(),
             exact.clone(),
             no_match.clone(),
             ambiguous.clone(),
         ]),
-        rows_read: 4,
+        rows_read: 5,
         issues: Vec::new(),
     };
 
-    // The first ingest has no reference rows yet, so the city-only station is
+    // The first ingest has no reference rows yet, so the city-only stations are
     // stored as UNKNOWN. Seeding afterwards proves the one-time MODIFIED path.
     let first = run_parsed(&ctx, &snapshot(), parsed()).await.unwrap();
-    assert_eq!(first.inserted, 4);
+    assert_eq!(first.inserted, 5);
 
     seed_city_centroid(&pool, "Warszawa", "warszawa", 52.2297, 21.0122).await;
     seed_city_centroid(&pool, "Łódź", "lodz", 51.7706, 19.4740).await;
     seed_city_centroid(&pool, "Łódź", "lodz", 52.2545, 16.7423).await;
 
     let second = run_parsed(&ctx, &snapshot(), parsed()).await.unwrap();
-    assert_eq!(second.updated, 1, "only the city-only station changes");
+    assert_eq!(second.updated, 2, "only the two city-only stations change");
 
     let city_row: (Option<f64>, Option<f64>, String) = sqlx::query_as(
         "SELECT ST_Y(location::geometry)::float8, ST_X(location::geometry)::float8, \
@@ -831,6 +833,27 @@ async fn city_only_station_gets_a_city_centroid(pool: PgPool) {
     assert_eq!(provenance.2.as_deref(), Some("CC BY 4.0"));
     assert_eq!(provenance.3["city_centroid"]["name"], "Warszawa");
     assert_eq!(provenance.3["city_centroid"]["version"], "2026-11-07");
+
+    // Both stations in the same city/source must get their own provenance row;
+    // the identity index is scoped by station_id.
+    let shared_city_provenance: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT s.station_name, ss.source_dataset, ss.source_license \
+         FROM station_sources ss \
+         JOIN stations s ON s.id = ss.station_id \
+         WHERE s.station_name IN ('City', 'CityTwo') \
+           AND ss.source_dataset = 'geonames-pl-cities' \
+         ORDER BY s.station_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(shared_city_provenance.len(), 2);
+    assert_eq!(shared_city_provenance[0].0, "City");
+    assert_eq!(shared_city_provenance[1].0, "CityTwo");
+    for (_, dataset, license) in shared_city_provenance {
+        assert_eq!(dataset.as_deref(), Some("geonames-pl-cities"));
+        assert_eq!(license.as_deref(), Some("CC BY 4.0"));
+    }
 
     let actions: Vec<String> = sqlx::query_scalar(
         "SELECT h.action::text FROM station_history h \
