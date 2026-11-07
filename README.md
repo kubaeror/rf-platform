@@ -473,6 +473,10 @@ make ingest-dry
 make ingest-test
 make ingest-test-db
 
+# The ignored pdftotext extraction test; needs `poppler-utils` locally.
+# CI installs `poppler-utils` and runs the ignored suite automatically.
+make ingest-test-pdf
+
 # End-to-end fixture run in a throwaway database. Needs `sqlx-cli` 0.9.0, a
 # running PostGIS container, and `poppler-utils` when the fixtures include
 # PDF sources. `.env` must use a local, query-free DATABASE_URL.
@@ -532,8 +536,10 @@ verified by the acceptance database test.
 PDF sources (Airport and Registries) require `pdftotext` from
 `poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. The
 `extracts_text_with_pdftotext` integration test is ignored by default because a
-local host may not have `poppler-utils`; CI installs it and runs the ignored
-ingestor suite, which includes that test (`.github/workflows/ci.yml`). Amateur
+local host may not have `poppler-utils`; run it with `make ingest-test-pdf`
+after installing `poppler-utils` on the host. CI installs it and runs the
+ignored ingestor suite, which includes that test
+(`.github/workflows/ci.yml`). Amateur
 data follows RODO minimisation: the parser reads only an allowlist of technical
 fields (callsign, city, club coordinates, frequencies, power, emission), and
 applicant/end-user names, street/house addresses, and station numbers are never
