@@ -78,6 +78,21 @@ fn business_key_is_stable_across_whitespace_and_case() {
 }
 
 #[test]
+fn city_centroid_does_not_split_the_business_key() {
+    let mut unknown = StationDraft::new(SourceType::Rrl, StationKind::Fb);
+    unknown.station_name = Some("City Only".into());
+    unknown.location_name = Some("Warszawa".into());
+    unknown.location_precision = LocationPrecision::Unknown;
+
+    let mut city = unknown.clone();
+    city.location = Some(Coordinate::new(52.2297, 21.0122).unwrap());
+    city.location_precision = LocationPrecision::City;
+
+    assert_eq!(business_key(&unknown), business_key(&city));
+    assert_ne!(station_row_hash(&unknown), station_row_hash(&city));
+}
+
+#[test]
 fn business_key_uses_callsign_for_amateur_stations() {
     let mut a = StationDraft::new(SourceType::Amateur, StationKind::Repeater);
     a.callsign = Some("SP5ABC".into());

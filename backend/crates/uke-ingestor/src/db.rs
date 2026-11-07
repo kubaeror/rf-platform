@@ -38,6 +38,11 @@ impl DbWriter {
         Self { pool }
     }
 
+    /// Borrows the underlying pool for read-only reference loads.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     /// Starts an ingest run and returns its id.
     pub async fn start_run(&self, snapshot: &Snapshot) -> Result<i64> {
         let id = sqlx::query_scalar::<_, i64>(

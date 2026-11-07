@@ -4,7 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
-use core_models::enums::{DataQuality, SourceType, StationKind};
+use core_models::coords::Coordinate;
+use core_models::enums::{DataQuality, LocationPrecision, SourceType, StationKind};
 use core_models::models::StationDraft;
 use sqlx::PgPool;
 use tempfile::tempdir;
@@ -710,6 +711,142 @@ async fn empty_and_invalid_parses_do_not_expire_stations(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(active, 2);
+}
+
+fn city_station(name: &str, city: &str) -> ParsedStation {
+    let mut parsed = station(name);
+    parsed.station.location_name = Some(city.to_string());
+    parsed.station.location_precision = LocationPrecision::Unknown;
+    parsed
+}
+
+async fn seed_city_centroid(pool: &PgPool, name: &str, normalized_name: &str, lat: f64, lon: f64) {
+    sqlx::query(
+        "INSERT INTO city_centroids \
+         (name, normalized_name, lat, lon, source_version, attribution) \
+         VALUES ($1, $2, $3, $4, '2026-11-07', 'GeoNames, CC BY 4.0')",
+    )
+    .bind(name)
+    .bind(normalized_name)
+    .bind(lat)
+    .bind(lon)
+    .execute(pool)
+    .await
+    .expect("city centroid is seeded");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn city_only_station_gets_a_city_centroid(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            ..RunOptions::default()
+        },
+    );
+
+    let city = city_station("City", "Warszawa");
+    let mut exact = station("Exact");
+    exact.station.location = Some(Coordinate::new(52.1, 21.1).unwrap());
+    exact.station.location_precision = LocationPrecision::Exact;
+    exact.station.location_name = Some("Warszawa".to_string());
+    let no_match = city_station("NoMatch", "Atlantyda");
+    let ambiguous = city_station("Ambiguous", "Łódź");
+
+    let parsed = || ParseResult {
+        data: ParsedData::Stations(vec![
+            city.clone(),
+            exact.clone(),
+            no_match.clone(),
+            ambiguous.clone(),
+        ]),
+        rows_read: 4,
+        issues: Vec::new(),
+    };
+
+    // The first ingest has no reference rows yet, so the city-only station is
+    // stored as UNKNOWN. Seeding afterwards proves the one-time MODIFIED path.
+    let first = run_parsed(&ctx, &snapshot(), parsed()).await.unwrap();
+    assert_eq!(first.inserted, 4);
+
+    seed_city_centroid(&pool, "Warszawa", "warszawa", 52.2297, 21.0122).await;
+    seed_city_centroid(&pool, "Łódź", "lodz", 51.7706, 19.4740).await;
+    seed_city_centroid(&pool, "Łódź", "lodz", 52.2545, 16.7423).await;
+
+    let second = run_parsed(&ctx, &snapshot(), parsed()).await.unwrap();
+    assert_eq!(second.updated, 1, "only the city-only station changes");
+
+    let city_row: (Option<f64>, Option<f64>, String) = sqlx::query_as(
+        "SELECT ST_Y(location::geometry)::float8, ST_X(location::geometry)::float8, \
+                location_precision::text \
+         FROM stations WHERE station_name = 'City'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(city_row.2, "CITY");
+    assert_eq!(city_row.0, Some(52.2297));
+    assert_eq!(city_row.1, Some(21.0122));
+
+    let exact_row: (Option<f64>, String) = sqlx::query_as(
+        "SELECT ST_Y(location::geometry)::float8, location_precision::text \
+         FROM stations WHERE station_name = 'Exact'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(exact_row.0, Some(52.1));
+    assert_eq!(exact_row.1, "EXACT");
+
+    let unmatched: Vec<(Option<f64>, String)> = sqlx::query_as(
+        "SELECT ST_Y(location::geometry)::float8, location_precision::text \
+         FROM stations WHERE station_name IN ('NoMatch', 'Ambiguous') ORDER BY station_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unmatched.len(), 2);
+    for (latitude, precision) in unmatched {
+        assert_eq!(latitude, None);
+        assert_eq!(precision, "UNKNOWN");
+    }
+
+    let provenance: (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        serde_json::Value,
+    ) = sqlx::query_as(
+        "SELECT ss.source_record_id, ss.source_dataset, ss.source_license, ss.raw \
+             FROM station_sources ss \
+             JOIN stations s ON s.id = ss.station_id \
+             WHERE s.station_name = 'City' AND ss.source_dataset = 'geonames-pl-cities'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(provenance.0, None);
+    assert_eq!(provenance.1.as_deref(), Some("geonames-pl-cities"));
+    assert_eq!(provenance.2.as_deref(), Some("CC BY 4.0"));
+    assert_eq!(provenance.3["city_centroid"]["name"], "Warszawa");
+    assert_eq!(provenance.3["city_centroid"]["version"], "2026-11-07");
+
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT h.action::text FROM station_history h \
+         JOIN stations s ON s.id = h.station_id \
+         WHERE s.station_name = 'City' ORDER BY h.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actions, vec!["CREATED", "MODIFIED"]);
+
+    let third = run_parsed(&ctx, &snapshot(), parsed()).await.unwrap();
+    assert_eq!(
+        third.updated, 0,
+        "geocoding is idempotent after the first run"
+    );
 }
 
 fn db_context(pool: &PgPool, options: RunOptions) -> IngestContext {

@@ -10,6 +10,7 @@ use chrono::NaiveDate;
 use sha2::{Digest, Sha256};
 
 use crate::coords::Coordinate;
+use crate::enums::LocationPrecision;
 use crate::models::{
     ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, SourceDraft, StationDraft,
 };
@@ -38,12 +39,16 @@ pub fn business_key(station: &StationDraft) -> String {
         None
     };
     // The link group identifies a radiolink station; endpoint coordinates only
-    // describe the direction of the row and would split reversed rows.
-    let (latitude_field, longitude_field) = if link_group.is_some() {
-        (None, None)
-    } else {
-        (latitude(station.location), longitude(station.location))
-    };
+    // describe the direction of the row and would split reversed rows. A city
+    // centroid is an area reference, not a station site: excluding it keeps the
+    // key stable when a previously unknown city-only row is geocoded, so the
+    // first ingest after loading centroids is a MODIFIED update, not a new row.
+    let (latitude_field, longitude_field) =
+        if link_group.is_some() || station.location_precision == LocationPrecision::City {
+            (None, None)
+        } else {
+            (latitude(station.location), longitude(station.location))
+        };
 
     hash_fields(&[
         Some(station.source_type.to_string()),

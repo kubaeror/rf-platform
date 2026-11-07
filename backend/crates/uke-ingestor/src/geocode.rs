@@ -15,6 +15,9 @@ use std::collections::HashMap;
 use core_models::coords::Coordinate;
 use core_models::enums::LocationPrecision;
 use core_models::models::StationDraft;
+use sqlx::PgPool;
+
+use crate::error::Result;
 
 /// Pinned GeoNames Poland dump URL recorded in station provenance.
 pub const GEONAMES_SOURCE_URL: &str = "https://download.geonames.org/export/dump/PL.zip";
@@ -91,6 +94,40 @@ impl CityGeocoder {
             .collect();
 
         Self { centroids, meta }
+    }
+
+    /// An empty geocoder for dry runs.
+    pub fn empty() -> Self {
+        Self::from_unique_rows(std::iter::empty(), CityCentroidMeta::pinned())
+    }
+
+    /// Loads the unique city centroids once from the database.
+    pub async fn load(pool: &PgPool) -> Result<Self> {
+        let rows: Vec<(String, f64, f64)> =
+            sqlx::query_as("SELECT normalized_name, lat, lon FROM city_centroid_unique")
+                .fetch_all(pool)
+                .await?;
+
+        if rows.is_empty() {
+            return Ok(Self::empty());
+        }
+
+        let metadata: Option<(String, String)> = sqlx::query_as(
+            "SELECT source_version, attribution FROM city_centroids ORDER BY id LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await?;
+
+        let meta = match metadata {
+            Some((source_version, attribution)) => CityCentroidMeta {
+                source_version,
+                source_url: GEONAMES_SOURCE_URL.to_string(),
+                attribution,
+            },
+            None => CityCentroidMeta::pinned(),
+        };
+
+        Ok(Self::from_unique_rows(rows, meta))
     }
 
     /// Metadata for provenance writes.
