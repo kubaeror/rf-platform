@@ -29,6 +29,7 @@ const IP_INVALID: &str = "203.0.113.73";
 const IP_CROSSING: &str = "203.0.113.74";
 const IP_DIAGONAL: &str = "203.0.113.75";
 const IP_MOVED: &str = "203.0.113.76";
+const IP_LAYER_DELETED: &str = "203.0.113.77";
 
 const ROW_HASH_STATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROW_HASH_LINK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -542,6 +543,104 @@ async fn as_of_tile_returns_historical_state(pool: PgPool) {
     .await;
     assert_eq!(sites.status(), StatusCode::OK);
     assert!(body_contains(&body_bytes(sites).await, "network_sites"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_station_and_link_tiles_survive_live_station_deletion(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LAYER_DELETED,
+        "tile-deleted-admin",
+        "tile deleted password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    let station = insert_station(
+        &mut tx,
+        "deleted-station",
+        "Deleted Site",
+        "FB",
+        21.0122,
+        52.2297,
+        ROW_HASH_STATION,
+    )
+    .await;
+    let link = insert_link(
+        &mut tx,
+        "deleted-link",
+        "Deleted Link",
+        (21.0122, 52.2297),
+        (19.9445, 50.0647),
+        ROW_HASH_LINK,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    for id in [station, link] {
+        sqlx::query("DELETE FROM stations WHERE id = $1")
+            .bind(id)
+            .execute(&state.db)
+            .await
+            .expect("live station is deleted");
+    }
+
+    let historical_stations = get(
+        &app,
+        "/api/v1/map/tiles/stations/0/0/0.mvt?as_of=2026-09-30",
+        &jar,
+        IP_LAYER_DELETED,
+    )
+    .await;
+    assert_eq!(historical_stations.status(), StatusCode::OK);
+    assert!(
+        body_contains(&body_bytes(historical_stations).await, "Deleted Site"),
+        "a station deleted from live must remain in historical station tiles"
+    );
+
+    let historical_links = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt?as_of=2026-09-30",
+        &jar,
+        IP_LAYER_DELETED,
+    )
+    .await;
+    assert_eq!(historical_links.status(), StatusCode::OK);
+    assert!(
+        body_contains(&body_bytes(historical_links).await, "Deleted Link"),
+        "a link deleted from live must remain in historical link tiles"
+    );
+
+    let current_stations = get(
+        &app,
+        "/api/v1/map/tiles/stations/0/0/0.mvt",
+        &jar,
+        IP_LAYER_DELETED,
+    )
+    .await;
+    assert_eq!(current_stations.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(current_stations).await, "Deleted Site"),
+        "a live station tile must not contain the deleted station"
+    );
+
+    let current_links = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt",
+        &jar,
+        IP_LAYER_DELETED,
+    )
+    .await;
+    assert_eq!(current_links.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(current_links).await, "Deleted Link"),
+        "a live link tile must not contain the deleted link"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
