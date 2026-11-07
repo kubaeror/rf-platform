@@ -401,8 +401,11 @@ asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
   such as `FB`, `LINK`, or `AIRPORT`, and `location` is a PostGIS
   `geography(Point, 4326)`. A null `location` is allowed only when
   `location_precision = 'UNKNOWN'`, enforced by the
-  `stations_location_precision_chk` constraint; coordinates are never guessed
-  to fill a missing location. `station_history` records every observed change.
+  `stations_location_precision_chk` constraint. Exact coordinates are never
+  fabricated; a city-only record may receive a labelled `CITY` centroid from
+  the pinned GeoNames table (see
+  [`data/geonames-pl-cities.README.md`](data/geonames-pl-cities.README.md)).
+  `station_history` records every observed change.
 - **`station_channels`** — one row per frequency or channel of a station.
   Frequencies are stored as integer hertz (`freq_tx_hz`, `freq_rx_hz`) with
   bandwidth, emission code, modulation, ERP/EIRP, antenna height, azimuth, and
@@ -861,6 +864,38 @@ The backfill only needs `DATABASE_URL`; it prints the number of station,
 channel, and network-site state rows written. It requires both migrations:
 `0009_watchdogs.sql` provides the `alert_scan_state` row it locks and advances
 so a backfill cannot replay rebuilt channel history as new alerts.
+
+City-only geocoding uses the pinned GeoNames reference table documented in
+[`data/geonames-pl-cities.README.md`](data/geonames-pl-cities.README.md).
+`0015_city_centroids.sql` intentionally seeds no rows: while the table is
+empty, city geocoding is inert and stations keep `UNKNOWN`. Import the TSV,
+then backfill existing city-only stations (`--dry-run` first):
+
+```bash
+docker compose cp data/geonames-pl-cities.tsv postgis:/tmp/geonames-pl-cities.tsv
+docker compose exec -T postgis psql -U rf -d rf_platform -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+TRUNCATE city_centroids;
+CREATE TEMP TABLE city_centroids_staging (
+    name text NOT NULL, normalized_name text NOT NULL,
+    lat double precision NOT NULL, lon double precision NOT NULL
+);
+\copy city_centroids_staging (name, normalized_name, lat, lon) \
+  FROM '/tmp/geonames-pl-cities.tsv' WITH (FORMAT csv, DELIMITER E'\t', HEADER true)
+INSERT INTO city_centroids (name, normalized_name, lat, lon, source_version, attribution)
+SELECT name, normalized_name, lat, lon, '2026-11-07', 'GeoNames, CC BY 4.0'
+FROM city_centroids_staging;
+COMMIT;
+SQL
+
+# Preview the number of existing rows that would receive a centroid, then apply.
+api-server admin backfill-city-centroids --dry-run
+api-server admin backfill-city-centroids
+```
+
+The import truncates and replaces `city_centroids` inside one transaction, so
+it is repeatable. The backfill only needs `DATABASE_URL`; it updates live
+station state and the GeoNames provenance row and is idempotent.
 
 ### Admin user management
 

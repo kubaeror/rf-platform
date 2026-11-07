@@ -48,7 +48,8 @@ The 2 MB `PL.zip` is not committed; this repository keeps only the derived TSV.
   4. if several distinct coordinates remain, choose the highest-population
      candidate only when its population is at least 10,000 and at least twice
      the next-highest population; otherwise omit the name as ambiguous.
-- Population comes from GeoNames column 14. The policy resolves large seats
+- Population comes from GeoNames field 15 (1-based), zero-based index 14. The
+  policy resolves large seats
   even when the same normalized name also exists as a small village or has a
   duplicate dump row.
 
@@ -66,6 +67,7 @@ are constants):
 docker cp data/geonames-pl-cities.tsv rf-postgis-test:/tmp/geonames-pl-cities.tsv
 docker exec -i rf-postgis-test psql -U rf -d rf_platform -v ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
+TRUNCATE city_centroids;
 CREATE TEMP TABLE city_centroids_staging (
     name text NOT NULL, normalized_name text NOT NULL,
     lat double precision NOT NULL, lon double precision NOT NULL
@@ -79,7 +81,10 @@ COMMIT;
 SQL
 ```
 
-For deployment run the same insert against the production `DATABASE_URL`.
+The transaction truncates `city_centroids` before loading, so the import is
+repeatable and replaces the dataset atomically. For deployment run the same
+transaction against the production `DATABASE_URL` with the owner/migration role
+(not the runtime `rf_app` role, which has no `TRUNCATE` privilege).
 
 Normalization (shared by the TypeScript builder and the Rust geocoder): trim,
 collapse whitespace, lowercase, NFD-decompose, strip combining marks, map
