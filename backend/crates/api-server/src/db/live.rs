@@ -965,9 +965,9 @@ fn web_sdr_write_error(context: &'static str, error: sqlx::Error) -> ApiError {
         .as_database_error()
         .is_some_and(|database_error| database_error.is_unique_violation())
     {
-        return ApiError::conflict("a receiver with this URL already exists");
+        return ApiError::conflict("odbiornik z tym URL już istnieje");
     }
 
     tracing::error!(%error, context = context, "web sdr write failed");
-    ApiError::internal("web sdr update unavailable")
+    ApiError::internal("aktualizacja odbiornika WebSDR jest niedostępna")
 }

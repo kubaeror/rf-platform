@@ -16,6 +16,15 @@ import { server } from './msw'
 configure({ asyncUtilTimeout: 20000 })
 
 beforeAll(() => {
+  // jsdom has no canvas implementation; stub it so components that probe a
+  // 2D context do not print "Not implemented" noise during the suite.
+  Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+    configurable: true,
+    value: () => null,
+  })
+})
+
+beforeAll(() => {
   server.listen({ onUnhandledFrame: 'error' })
 })
 

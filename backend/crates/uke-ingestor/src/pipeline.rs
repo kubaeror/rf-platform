@@ -5,6 +5,13 @@
 //! accumulation, deduplication, and the database writer. [`run_source`] adds
 //! discovery and fetching around it, while [`run_snapshots`] processes a
 //! pre-built snapshot list for acceptance tests.
+//!
+//! A non-dry station ingest loads the pinned city centroids once and applies a
+//! centroid only to a station with no coordinate, `UNKNOWN` precision, and a
+//! non-empty city name. The first ingest after the reference data is loaded
+//! therefore changes the station's row hash and records one `MODIFIED` history
+//! event; later ingests are idempotent. Exact and packed-DMS rows are never
+//! rewritten.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -12,9 +19,13 @@ use std::path::{Component, Path, PathBuf};
 use bytes::Bytes;
 use chrono::NaiveDate;
 use core_models::dedup::deduplicate_network_sites;
+use core_models::geocode::{
+    CityCentroidMeta, CityGeocoder, GEONAMES_DATASET, GEONAMES_FILE, GEONAMES_LICENSE,
+};
 use core_models::keys::registry_entry_business_key;
-use core_models::models::RegistryEntryDraft;
+use core_models::models::{RegistryEntryDraft, SourceDraft, StationDraft};
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::archive::{RawArchive, sha256_hex};
 use crate::cli::RunArgs;
@@ -736,7 +747,12 @@ async fn run_parsed_in_run(
         None => parsed.rows_read.max(data_len),
     };
 
-    let (data, issues) = prepare_data(ctx, snapshot, parsed.data, parsed.issues)?;
+    let geocoder = if ctx.options.dry_run {
+        CityGeocoder::empty()
+    } else {
+        crate::db::load_city_geocoder(ctx.writer()?.pool()).await?
+    };
+    let (data, issues) = prepare_data(ctx, snapshot, parsed.data, parsed.issues, &geocoder)?;
     let expire = expire_allowed(&ctx.options, expire_candidate, &data, &issues);
 
     if ctx.options.dry_run {
@@ -786,6 +802,7 @@ fn prepare_data(
     snapshot: &Snapshot,
     data: ParsedData,
     issues: Vec<ParseIssue>,
+    geocoder: &CityGeocoder,
 ) -> Result<(ParsedData, Vec<ParseIssue>)> {
     let file = snapshot.filename.clone();
     let limit = ctx.options.limit;
@@ -795,7 +812,12 @@ fn prepare_data(
     let data = match data {
         ParsedData::Stations(stations) => {
             let mut accumulator = StationAccumulator::new();
-            for (index, parsed) in truncate(stations, limit).into_iter().enumerate() {
+            for (index, mut parsed) in truncate(stations, limit).into_iter().enumerate() {
+                if geocoder.apply(&mut parsed.station) {
+                    parsed
+                        .sources
+                        .push(city_centroid_source(&parsed.station, geocoder.meta()));
+                }
                 match validate_station(&parsed) {
                     Ok(()) => accumulator.add(parsed),
                     Err(message) if skip_invalid => issues.push(ParseIssue {
@@ -853,6 +875,31 @@ fn prepare_data(
     }
 
     Ok((data, issues))
+}
+
+/// Provenance for a centroid applied during ingest.
+///
+/// The station's existing source type is kept so the geo source is attached to
+/// the same record family; `source_record_id` stays null because GeoNames has
+/// no station record. The raw payload carries only the matched name and the
+/// pinned reference version.
+fn city_centroid_source(station: &StationDraft, meta: &CityCentroidMeta) -> SourceDraft {
+    let mut source = SourceDraft::new(
+        station.source_type,
+        json!({
+            "city_centroid": {
+                "name": station.location_name,
+                "version": meta.source_version,
+            }
+        }),
+    );
+    source.source_record_id = None;
+    source.source_dataset = Some(GEONAMES_DATASET.to_string());
+    source.source_file = Some(GEONAMES_FILE.to_string());
+    source.source_url = Some(meta.source_url.clone());
+    source.source_license = Some(GEONAMES_LICENSE.to_string());
+    source.occurrence_count = 1;
+    source
 }
 
 fn validate_station(parsed: &ParsedStation) -> std::result::Result<(), String> {

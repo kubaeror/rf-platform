@@ -196,17 +196,34 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0010`). Run the migration job manually and confirm it exits
+(migrations `0001`–`0016`). Run the migration job manually and confirm it exits
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
 
-`0010_watchdog_indexes.sql` adds two plain, non-concurrent `CREATE INDEX`
-statements on `alert_events`. They block writes (reads continue) while
-building, so apply them during a maintenance window on a large table.
+Schedule the migration job in a maintenance window on a large database:
+
+- `0010_watchdog_indexes.sql` adds two plain, non-concurrent `CREATE INDEX`
+  statements on `alert_events`. They block writes (reads continue) while
+  building.
+- `0012_historical_link_geometry.sql` and
+  `0013_historical_link_geometry_3857.sql` add expression GiST indexes on
+  `station_state_history`; both are non-concurrent and block writes while
+  building.
+- `0014_station_bbox_geometry.sql` adds generated geometry columns to
+  `stations` and `station_state_history` (a table rewrite) and builds GiST
+  indexes non-concurrently, so both tables take write locks.
+- `0016_station_source_identity.sql` drops and recreates
+  `station_sources_identity_uq` non-concurrently; it takes a short write lock
+  on `station_sources`.
+- `0015_city_centroids.sql` creates an empty reference table. City geocoding
+  remains inert until the dataset import in
+  [City centroid reference data](#city-centroid-reference-data) runs.
+
 `CREATE INDEX CONCURRENTLY` cannot run inside the SQLx migration transaction; a
 future change would need a no-transaction migration and a retry after dropping
 any invalid index. The current dataset is expected to be small, so the blocking
-time is negligible today.
+time is negligible today, but plan the first migration of a populated database
+in a maintenance window.
 
 The API resource then runs with only its `rf_app` `DATABASE_URL` and has no
 path to the owner credentials. Do not merge the two resources or copy the
@@ -238,6 +255,50 @@ The backfill only needs `DATABASE_URL`; it prints the number of station,
 channel, and network-site state rows written. It requires migration
 `0009_watchdogs.sql` for the `alert_scan_state` row it locks and advances, so
 run the migration job before invoking it.
+
+### City centroid reference data
+
+`0015_city_centroids.sql` intentionally creates an empty table. Until the
+pinned TSV is imported, city-only records stay `UNKNOWN` and city geocoding is
+inert. The import truncates and replaces the table inside one transaction, so
+it is repeatable.
+
+Run the import in a psql-capable one-off container, not the migration image
+(which contains `sqlx` and the migrations but no `psql`). Copy the committed
+TSV into that container, or mount the repository checkout; the example uses
+`/tmp/geonames-pl-cities.tsv`. Use the owner connection exposed by the
+migration job as `$DATABASE_URL` because `rf_app` has no `TRUNCATE` privilege:
+
+```bash
+docker cp data/geonames-pl-cities.tsv <one-off-container>:/tmp/geonames-pl-cities.tsv
+docker exec -i <one-off-container> psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+TRUNCATE city_centroids;
+CREATE TEMP TABLE city_centroids_staging (
+    name text NOT NULL, normalized_name text NOT NULL,
+    lat double precision NOT NULL, lon double precision NOT NULL
+);
+\copy city_centroids_staging (name, normalized_name, lat, lon) \
+  FROM '/tmp/geonames-pl-cities.tsv' WITH (FORMAT csv, DELIMITER E'\t', HEADER true)
+INSERT INTO city_centroids (name, normalized_name, lat, lon, source_version, attribution)
+SELECT name, normalized_name, lat, lon, '2026-11-07', 'GeoNames, CC BY 4.0'
+FROM city_centroids_staging;
+COMMIT;
+SQL
+```
+
+Then run the backfill in the API container console (or a one-off command with
+the runtime `rf_app` `DATABASE_URL`). Preview first:
+
+```bash
+api-server admin backfill-city-centroids --dry-run
+api-server admin backfill-city-centroids
+```
+
+The backfill is idempotent and only touches rows with no coordinate,
+`location_precision = 'UNKNOWN'`, and a non-empty `location_name`. See
+[`data/geonames-pl-cities.README.md`](../data/geonames-pl-cities.README.md) for
+the dataset, license, checksum, and derivation policy.
 
 ### Deployment settings
 
@@ -315,9 +376,11 @@ the bundled Nginx proxy and must route `/api`, `/health`, and `/ready` to the
 API in Coolify/Traefik yourself. The Dockerfile is recommended because it keeps
 the SPA and API on one origin.
 
-Compression is gzip-only: brotli is an accepted risk because the current
-`nginx:alpine` image (Nginx 1.31.x) is incompatible with Alpine's
-`nginx-mod-http-brotli` (Nginx 1.30.6); see the deferred register.
+Compression is gzip-only: brotli is an accepted risk. The deployed
+`nginx:alpine` base is Nginx 1.31.8. The attempted `nginx:1.30.6-alpine` pin
+(Alpine 3.24.4) ships Nginx `1.30.6-r1`, while Alpine's
+`nginx-mod-http-brotli-1.30.6-r0` requires exactly `nginx=1.30.6-r0`; see the
+deferred register.
 
 ### Environment variables
 
@@ -550,9 +613,11 @@ is curated in the admin UI, not through environment variables.
 `WEBSDR_ALLOW_PRIVATE` must stay `false`. The worker validates receiver URLs and
 every redirect/DNS hop against loopback, private, link-local, and multicast
 addresses; enabling it would let a compromised admin entry reach the internal
-network. DNS rebinding remains a documented residual risk: an allowed hostname
-can resolve differently between validation and the fetch, with network egress
-controls as the mitigation. See the
+network. For every hop the worker resolves the hostname once, validates every
+answer, and pins the validated address with `resolve_to_addrs`; `Host` and TLS
+SNI stay on the receiver hostname. Pinned checks force direct egress with
+`.no_proxy()`, and network egress controls remain defense in depth. This closes
+DNS rebinding for the pinned path. See the
 [deferred register](../docs/superpowers/plans/2026-11-03-deferred-register.md).
 
 ### Deployment and first run

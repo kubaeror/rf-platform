@@ -25,6 +25,7 @@ const IP_FILTERS: &str = "203.0.113.82";
 const IP_HISTORY: &str = "203.0.113.83";
 const IP_PAGINATION: &str = "203.0.113.84";
 const IP_VALIDATION: &str = "203.0.113.85";
+const IP_HISTORY_DELETED: &str = "203.0.113.86";
 
 const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -710,6 +711,86 @@ async fn scan_as_of_uses_historical_station_and_channel_state(pool: PgPool) {
     let body = body_json(response).await;
     assert_eq!(body["total"], 0);
     assert!(items(&body).is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_scan_survives_live_station_deletion(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_HISTORY_DELETED,
+        "scan-deleted-admin",
+        "scan deleted password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    let station = insert_station(
+        &mut tx,
+        StationSeed {
+            business_key: "scan-deleted",
+            station_name: "Scan Deleted",
+            source_type: "RRL",
+            lat: WARSAW.0,
+            lon: WARSAW.1,
+            status: "ACTIVE",
+            last_seen: "2026-09-30",
+            row_hash: HASH_A,
+        },
+    )
+    .await;
+    insert_channel(
+        &mut tx,
+        station,
+        ChannelSeed {
+            channel_key: "chan-deleted",
+            freq_tx_hz: NEAR_FREQ,
+            modulation: "FM",
+            status: "ACTIVE",
+            erp_dbw: 20.0,
+            erp_watts: 100.0,
+            last_seen: "2026-09-30",
+            row_hash: HASH_A,
+        },
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    sqlx::query("DELETE FROM stations WHERE id = $1")
+        .bind(station)
+        .execute(&state.db)
+        .await
+        .expect("live station is deleted");
+
+    let base = format!(
+        "/api/v1/scan?lat={}&lon={}&radius_km=10&{SCAN_RANGE}",
+        WARSAW.0, WARSAW.1
+    );
+
+    // The live scan no longer sees the deleted station.
+    let response = get(&app, &base, &jar, IP_HISTORY_DELETED).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 0);
+    assert!(items(&body).is_empty());
+
+    // The historical scan reconstructs it from state history alone.
+    let response = get(
+        &app,
+        &format!("{base}&as_of=2026-09-30"),
+        &jar,
+        IP_HISTORY_DELETED,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(item_names(&body), vec!["Scan Deleted"]);
+    assert_eq!(items(&body)[0]["station"]["id"], station.to_string());
 }
 
 #[sqlx::test(migrations = "../../migrations")]

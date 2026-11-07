@@ -1,9 +1,11 @@
 //! Station read queries.
 //!
-//! Current reads use the live `stations`/`station_channels` tables; `as_of`
-//! reads use the append-only state-history mirrors. Provenance metadata is not
-//! versioned, so both paths return the current `station_sources` rows. The
-//! `station_sources.raw` column is never selected.
+//! Current reads use the live `stations`/`station_channels` and
+//! `station_sources` tables; `as_of` reads use the append-only state-history
+//! mirrors for station, channel, and source provenance state. Historical
+//! provenance is only available from snapshots recorded after the source
+//! history backfill; older dates return an empty source list. The
+//! `station_sources.raw` column is never selected or stored in history.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::postgres::Postgres;
@@ -131,6 +133,17 @@ const SOURCES_SQL: &str = "\
     FROM station_sources \
     WHERE station_id = $1 \
     ORDER BY source_type, id";
+
+// Latest provenance per source identity at or before `$2`. `row_hash` keeps
+// distinct payloads as distinct rows, matching `station_sources_identity_uq`.
+const HISTORICAL_SOURCES_SQL: &str = "\
+    SELECT DISTINCT ON (source_type, coalesce(source_record_id, ''), row_hash) \
+           source_type, source_record_id, source_dataset, source_file, \
+           source_url, source_license, retrieved_at \
+    FROM station_source_state_history \
+    WHERE station_id = $1 AND snapshot_date <= $2 \
+    ORDER BY source_type, coalesce(source_record_id, ''), row_hash, \
+             snapshot_date DESC, id DESC";
 
 #[derive(Debug, sqlx::FromRow)]
 struct StationSummaryRow {
@@ -386,6 +399,8 @@ pub async fn list_stations(
 
 /// Fetch one station with its channels and provenance metadata.
 ///
+/// Current reads use the live tables. Historical reads use the latest state at
+/// or before `as_of` for the station, channels, and source provenance.
 /// Returns `None` when the live station is absent, or when no state row exists
 /// at or before `as_of` for a historical read.
 pub async fn get_station(
@@ -435,11 +450,19 @@ pub async fn get_station(
             .map_err(|error| query_error("station channels", error))?,
     };
 
-    let sources = sqlx::query_as::<_, SourceRow>(SOURCES_SQL)
-        .bind(id)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| query_error("station sources", error))?;
+    let sources = match as_of {
+        Some(as_of) => sqlx::query_as::<_, SourceRow>(HISTORICAL_SOURCES_SQL)
+            .bind(id)
+            .bind(as_of)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| query_error("station sources", error))?,
+        None => sqlx::query_as::<_, SourceRow>(SOURCES_SQL)
+            .bind(id)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| query_error("station sources", error))?,
+    };
 
     Ok(Some(row.into_detail(channels, sources)))
 }
@@ -513,12 +536,13 @@ fn historical_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> 
         " FROM ( \
              SELECT DISTINCT ON (station_id) \
                     station_id, station_name, callsign, station_kind, network_type, \
-                    source_type, status, location, location_name, location_precision, \
-                    valid_to, data_quality \
+                    source_type, status, location, location_geom, location_name, \
+                    location_precision, valid_to, data_quality \
              FROM station_state_history \
              WHERE snapshot_date <= ",
     );
     builder.push_bind(as_of);
+    push_historical_bbox_prefilter(&mut builder, filters, as_of);
     builder.push(" ORDER BY station_id, snapshot_date DESC, id DESC) s WHERE TRUE");
     push_summary_filters(&mut builder, filters);
     builder
@@ -530,29 +554,68 @@ fn historical_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
         "SELECT count(*) FROM ( \
              SELECT DISTINCT ON (station_id) \
                     station_id, station_name, callsign, station_kind, network_type, \
-                    source_type, status, location, location_name, location_precision, \
-                    valid_to, data_quality \
+                    source_type, status, location, location_geom, location_name, \
+                    location_precision, valid_to, data_quality \
              FROM station_state_history \
              WHERE snapshot_date <= ",
     );
     builder.push_bind(as_of);
+    push_historical_bbox_prefilter(&mut builder, filters, as_of);
     builder.push(" ORDER BY station_id, snapshot_date DESC, id DESC) s WHERE TRUE");
     push_summary_filters(&mut builder, filters);
     builder
 }
 
+/// Narrows historical bbox candidates through the history geometry GiST
+/// before `DISTINCT ON` selects each station's latest state.
+///
+/// The predicate is a superset: a station whose latest state at `as_of` is
+/// inside the box may have moved, but the outer `s.location_geom` predicate
+/// still performs the exact final filter.
+fn push_historical_bbox_prefilter(
+    builder: &mut QueryBuilder<Postgres>,
+    filters: &StationFilters,
+    as_of: NaiveDate,
+) {
+    let Some(bbox) = filters.bbox else {
+        return;
+    };
+
+    builder.push(
+        " AND station_id IN ( \
+             SELECT DISTINCT h.station_id FROM station_state_history h \
+             WHERE h.snapshot_date <= ",
+    );
+    builder.push_bind(as_of);
+    builder.push(
+        " AND h.location_geom IS NOT NULL \
+          AND ST_Intersects(h.location_geom, ST_MakeEnvelope(",
+    );
+    push_envelope(builder, bbox);
+    builder.push("))");
+}
+
+/// Pushes the four envelope corners and the SRID, leaving the closing
+/// `ST_MakeEnvelope` parenthesis consumed.
+fn push_envelope(builder: &mut QueryBuilder<Postgres>, bbox: Bbox) {
+    builder.push_bind(bbox.min_lon);
+    builder.push(", ");
+    builder.push_bind(bbox.min_lat);
+    builder.push(", ");
+    builder.push_bind(bbox.max_lon);
+    builder.push(", ");
+    builder.push_bind(bbox.max_lat);
+    builder.push(", 4326)");
+}
+
 /// Pushes the filters shared by the current and historical station queries.
 ///
-/// Bounding boxes whose span is under 180 degrees use
-/// `ST_MakeEnvelope(...)::geography`, so the envelope edges are geodesics
-/// (great-circle arcs) rather than planar parallels and meridians. A
-/// medium-span box at high latitude can therefore include points outside the
-/// planar interpretation of the same corner coordinates.
-///
-/// Spans of 180 degrees or more keep the planar `geometry` predicate. A
-/// geography envelope of that width either wraps the short way or raises an
-/// antipodal error, and the planar path preserves the old complement/antipodal
-/// behavior.
+/// A bbox is the visible planar rectangle of the map viewport. The current
+/// `stations.location_geom` predicate and the historical candidate prefilter
+/// both use the generated `location_geom` GiST indexes, so high-latitude boxes
+/// do not gain the geodesic bulge of a geography envelope. The outer historical
+/// bbox predicate runs after `DISTINCT ON` for exact final filtering and is not
+/// itself index-backed.
 fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationFilters) {
     if let Some(query) = filters.q.as_deref() {
         let pattern = like_pattern(query);
@@ -581,27 +644,12 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
     }
 
     if let Some(bbox) = filters.bbox {
-        // Wide boxes keep the planar predicate; see the function docs for the
-        // geodesic envelope and antipodal caveats.
-        let wide = bbox.max_lon - bbox.min_lon >= 180.0 || bbox.max_lat - bbox.min_lat >= 180.0;
-        builder.push(if wide {
-            " AND s.location IS NOT NULL AND ST_Intersects(s.location::geometry, \
-             ST_MakeEnvelope("
-        } else {
-            " AND s.location IS NOT NULL AND ST_Intersects(s.location, ST_MakeEnvelope("
-        });
-        builder.push_bind(bbox.min_lon);
-        builder.push(", ");
-        builder.push_bind(bbox.min_lat);
-        builder.push(", ");
-        builder.push_bind(bbox.max_lon);
-        builder.push(", ");
-        builder.push_bind(bbox.max_lat);
-        builder.push(if wide {
-            ", 4326))"
-        } else {
-            ", 4326)::geography)"
-        });
+        builder.push(
+            " AND s.location_geom IS NOT NULL \
+              AND ST_Intersects(s.location_geom, ST_MakeEnvelope(",
+        );
+        push_envelope(builder, bbox);
+        builder.push(")");
     }
 }
 
@@ -646,91 +694,30 @@ mod tests {
         }
     }
 
-    fn assert_geography_bbox(query: &'static str, sql: &str) {
-        assert!(
-            sql.contains("ST_Intersects(s.location, ST_MakeEnvelope("),
-            "{query} must intersect the geography column directly: {sql}"
-        );
-        assert!(
-            sql.contains("::geography"),
-            "{query} must cast the envelope to geography: {sql}"
-        );
-        // The projection still extracts lat/lon through `s.location::geometry`, so
-        // scope the negative assertion to the bbox predicate itself.
-        let predicate = &sql[sql.find("ST_Intersects(").expect("bbox predicate")..];
-        assert!(
-            !predicate.contains("s.location::geometry"),
-            "{query} must not cast the indexed geography column to geometry: {sql}"
-        );
-    }
-
     fn assert_planar_bbox(query: &str, sql: &str) {
         assert!(
-            sql.contains("ST_Intersects(s.location::geometry, ST_MakeEnvelope("),
-            "{query} must keep the planar predicate for wide boxes: {sql}"
+            sql.contains("ST_Intersects(s.location_geom, ST_MakeEnvelope("),
+            "{query} must intersect the planar generated column: {sql}"
         );
         let predicate = &sql[sql.find("ST_Intersects(").expect("bbox predicate")..];
         assert!(
             !predicate.contains("::geography"),
-            "{query} must not use a geography envelope for wide boxes: {sql}"
+            "{query} must not use a geography envelope: {sql}"
         );
     }
 
     #[test]
-    fn station_bbox_query_uses_geography_predicate() {
-        let filters = bbox_filters();
-
-        assert_geography_bbox(
-            "current summary",
-            current_summary_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "current count",
-            current_count_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "historical summary",
-            historical_summary_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "historical count",
-            historical_count_query(&filters).sql().as_str(),
-        );
-    }
-
-    #[test]
-    fn station_medium_span_high_latitude_bbox_stays_geodesic() {
-        // lat 60-75, lon span 30: below the 180-degree fallback, but high
-        // enough that geodesic envelope edges visibly bow away from the planar
-        // box. Pin the geography predicate so the bulge stays intentional.
-        let filters = bbox_filters_with(Bbox {
-            min_lon: 10.0,
-            min_lat: 60.0,
-            max_lon: 40.0,
-            max_lat: 75.0,
-        });
-
-        assert_geography_bbox(
-            "medium-span high-latitude current summary",
-            current_summary_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "medium-span high-latitude current count",
-            current_count_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "medium-span high-latitude historical summary",
-            historical_summary_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "medium-span high-latitude historical count",
-            historical_count_query(&filters).sql().as_str(),
-        );
-    }
-
-    #[test]
-    fn station_wide_bbox_uses_planar_predicate() {
+    fn station_bbox_query_uses_planar_geometry_for_every_span() {
         let cases = [
+            (
+                "medium high-latitude span",
+                Bbox {
+                    min_lon: 10.0,
+                    min_lat: 60.0,
+                    max_lon: 40.0,
+                    max_lat: 75.0,
+                },
+            ),
             (
                 "wide longitude span",
                 Bbox {
@@ -754,21 +741,108 @@ mod tests {
         for (label, bbox) in cases {
             let filters = bbox_filters_with(bbox);
 
-            assert_planar_bbox(
-                &format!("{label} current summary"),
-                current_summary_query(&filters).sql().as_str(),
+            for (query, sql) in [
+                (
+                    "current summary",
+                    current_summary_query(&filters).sql().as_str().to_string(),
+                ),
+                (
+                    "current count",
+                    current_count_query(&filters).sql().as_str().to_string(),
+                ),
+                (
+                    "historical summary",
+                    historical_summary_query(&filters)
+                        .sql()
+                        .as_str()
+                        .to_string(),
+                ),
+                (
+                    "historical count",
+                    historical_count_query(&filters).sql().as_str().to_string(),
+                ),
+            ] {
+                assert_planar_bbox(&format!("{label} {query}"), &sql);
+            }
+        }
+    }
+
+    #[test]
+    fn historical_bbox_queries_select_location_geom() {
+        let filters = bbox_filters();
+
+        for (query, sql) in [
+            (
+                "historical summary",
+                historical_summary_query(&filters)
+                    .sql()
+                    .as_str()
+                    .to_string(),
+            ),
+            (
+                "historical count",
+                historical_count_query(&filters).sql().as_str().to_string(),
+            ),
+        ] {
+            let subquery = &sql[..sql.find(") s WHERE TRUE").expect("subquery tail")];
+            assert!(
+                subquery.contains("location_geom"),
+                "{query} must expose location_geom from the state-history subquery: {sql}"
             );
-            assert_planar_bbox(
-                &format!("{label} current count"),
-                current_count_query(&filters).sql().as_str(),
+        }
+    }
+
+    #[test]
+    fn historical_bbox_query_prefilters_with_history_geometry() {
+        let filters = bbox_filters();
+
+        for (query, sql) in [
+            (
+                "historical summary",
+                historical_summary_query(&filters)
+                    .sql()
+                    .as_str()
+                    .to_string(),
+            ),
+            (
+                "historical count",
+                historical_count_query(&filters).sql().as_str().to_string(),
+            ),
+        ] {
+            let subquery = &sql[..sql.find(") s WHERE TRUE").expect("subquery tail")];
+            assert!(
+                subquery.contains(
+                    "station_id IN ( SELECT DISTINCT h.station_id FROM station_state_history h"
+                ),
+                "{query} must prefilter history ids before DISTINCT ON: {sql}"
             );
-            assert_planar_bbox(
-                &format!("{label} historical summary"),
-                historical_summary_query(&filters).sql().as_str(),
+            assert!(
+                subquery.contains("h.snapshot_date <= "),
+                "{query} must bound the history prefilter by as_of: {sql}"
             );
-            assert_planar_bbox(
-                &format!("{label} historical count"),
-                historical_count_query(&filters).sql().as_str(),
+            assert!(
+                subquery.contains("h.location_geom IS NOT NULL"),
+                "{query} must require a history geometry: {sql}"
+            );
+            assert!(
+                subquery.contains("ST_Intersects(h.location_geom, ST_MakeEnvelope("),
+                "{query} must use the history geometry GiST candidate: {sql}"
+            );
+            assert!(
+                sql.contains("ST_Intersects(s.location_geom, ST_MakeEnvelope("),
+                "{query} must keep the outer exact bbox predicate: {sql}"
+            );
+            assert_eq!(
+                sql.matches("ST_MakeEnvelope(").count(),
+                2,
+                "{query} must have both the history candidate and outer predicates: {sql}"
+            );
+            let prefilter = &subquery[subquery
+                .find("ST_Intersects(h.location_geom")
+                .expect("history bbox predicate")..];
+            assert!(
+                !prefilter.contains("::geography"),
+                "{query} must not use a geography prefilter: {sql}"
             );
         }
     }

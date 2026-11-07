@@ -1,11 +1,11 @@
 //! Radiolink snapshot parser tests.
 //!
-//! The fixtures are generated in memory so the tests stay hermetic: a ZIP with
-//! one XLSX workbook that uses the real 18-column radiolink headers and sheet
-//! name. A real 28-column Radiolink fixture is not available and is tracked as
-//! an accepted risk in `docs/superpowers/plans/2026-11-03-deferred-register.md`.
+//! The synthetic fixtures are generated in memory so most tests stay hermetic:
+//! a ZIP with one XLSX workbook that uses the real 18-column radiolink headers
+//! and sheet name. `fixtures/radiolink_28.zip` is a sanitized real 28-column
+//! workbook from the dane.gov.pl export; see `parses_real_28_column_workbook`.
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 
 use bytes::Bytes;
 use chrono::{Datelike, NaiveDate, TimeZone, Utc};
@@ -19,6 +19,7 @@ use core_models::keys::{business_key, canonical_link_endpoints, link_group_key, 
 use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
 use serde_json::json;
 use uke_ingestor::archive::RawArchive;
+use uke_ingestor::common::read_xlsx_table_named;
 use uke_ingestor::dane::Snapshot;
 use uke_ingestor::drafts::{ParseContext, ParsedData, StationAccumulator};
 use uke_ingestor::sources::radiolink;
@@ -503,6 +504,144 @@ fn parses_radiolink_zip_into_canonical_link_groups() {
     assert_eq!(cd.channels[0].polarization, Some(Polarization::Horizontal));
     assert_eq!(cd.channels[0].eirp_dbm, Some(50.0));
     assert_eq!(cd.channels[0].antenna_height_agl, Some(20.0));
+}
+
+#[test]
+fn parses_real_28_column_workbook() {
+    // Source: dane.gov.pl dataset 1066, resource published 2026-09-30
+    // (`linie_radiowe_stan_na_2026-09-25.xlsx`). Sanitized on 2026-11-07:
+    // operator names, permit numbers, and street addresses were replaced with
+    // synthetic values; coordinates, frequencies, dates, cell types, the sheet
+    // name, and blank patterns are from the real export.
+    const REAL_HEADERS: [&str; 28] = [
+        "l.p.",
+        "dl_geo_tx",
+        "sz_geo_tx",
+        "h_t_tx [m npm]",
+        "miejscowość tx",
+        "województwo tx",
+        "ulica tx",
+        "opis położenia tx",
+        "dl_geo_rx",
+        "sz_geo_rx",
+        "h_t_rx [m npm]",
+        "miejscowość rx",
+        "województwo rx",
+        "ulica rx",
+        "opis położenia rx",
+        "f [ghz]",
+        "nr_kan",
+        "symbol_planu",
+        "szer_kan [mhz]",
+        "polaryzacja",
+        "eirp [dbm]",
+        "h_ant_tx [m npt]",
+        "h_ant_rx [m npt]",
+        "operator",
+        "nr_pozw/dec",
+        "rodz_dec",
+        "data_wydania",
+        "data_ważn_pozw/dec",
+    ];
+
+    let bytes = include_bytes!("fixtures/radiolink_28.zip");
+    let result = parse_archive(Bytes::copy_from_slice(bytes), &context())
+        .expect("real 28-column workbook parses");
+    assert_eq!(result.rows_read, 6);
+    assert_eq!(
+        result.issues,
+        Vec::new(),
+        "sanitized fixture must parse cleanly"
+    );
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 3, "AB/BA rows collapse into three links");
+
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("fixture is a ZIP");
+    let mut workbook = Vec::new();
+    zip.by_name("linie_radiowe_stan_na_2026-09-25.xlsx")
+        .expect("workbook entry")
+        .read_to_end(&mut workbook)
+        .expect("read workbook");
+    let table = read_xlsx_table_named(&workbook, SHEET).expect("named sheet parses");
+    let expected: Vec<String> = REAL_HEADERS
+        .iter()
+        .map(|header| header.to_string())
+        .collect();
+    assert_eq!(
+        table.headers, expected,
+        "the real 28 columns must keep their order"
+    );
+
+    let gdansk_tx = coordinate("54N20'45.3''", "18E43'49.2''");
+    let gdansk_rx = coordinate("54N23'57.5''", "18E41'18.7''");
+    let (first, second) = canonical_link_endpoints(gdansk_tx, gdansk_rx);
+
+    let first_station = &stations[0].station;
+    assert_eq!(
+        first_station.source_record_id.as_deref(),
+        Some("9001.2021.5")
+    );
+    assert_eq!(first_station.permit_number.as_deref(), Some("9001.2021.5"));
+    assert_eq!(first_station.permit_status.as_deref(), Some("zmP"));
+    assert_eq!(
+        first_station.operator_name.as_deref(),
+        Some("Operator Alpha Sp. z o.o.")
+    );
+    assert_eq!(
+        first_station.station_name.as_deref(),
+        Some("Gdańsk - Gdańsk")
+    );
+    assert_eq!(first_station.location, Some(first));
+    assert_eq!(first_station.point_b_location, Some(second));
+    assert_eq!(first_station.valid_from, Some(date(2021, 10, 18)));
+    assert_eq!(first_station.valid_to, Some(date(2030, 2, 7)));
+    assert_eq!(
+        first_station.source_file.as_deref(),
+        Some("linie_radiowe_stan_na_2026-09-25.xlsx")
+    );
+    assert_eq!(first_station.channels.len(), 2);
+    assert_eq!(first_station.channels[0].freq_tx_hz, 22_116_500_000);
+    assert_eq!(first_station.channels[1].freq_tx_hz, 23_124_500_000);
+    for channel in &first_station.channels {
+        assert_eq!(channel.bandwidth_hz, Some(3_500_000));
+        assert_eq!(channel.eirp_dbm, Some(55.0));
+        assert_eq!(channel.antenna_height_agl, Some(15.0));
+        assert_eq!(channel.polarization, Some(Polarization::Vertical));
+    }
+
+    // The extra columns beyond the 18 required headers must reach the raw
+    // source payload without a schema rewrite.
+    assert_eq!(stations[0].sources.len(), 2);
+    let raw = &stations[0].sources[0].raw;
+    assert_eq!(raw["l.p."], json!(1.0));
+    assert_eq!(raw["h_t_tx [m npm]"], json!(3.0));
+    assert_eq!(raw["województwo tx"], json!("pomorskie"));
+    assert_eq!(raw["ulica tx"], json!("ul. Przykładowa 135"));
+    assert_eq!(raw["symbol_planu"], json!("23A3.5"));
+    assert_eq!(raw["nr_pozw/dec"], json!("9001.2021.5"));
+    assert_eq!(raw["opis położenia tx"], json!(null));
+
+    let second_station = &stations[1].station;
+    assert_eq!(second_station.permit_number.as_deref(), Some("9002.2024.2"));
+    assert_eq!(
+        second_station.operator_name.as_deref(),
+        Some("Operator Beta Sp. z o.o.")
+    );
+    assert_eq!(second_station.channels.len(), 2);
+    assert_eq!(second_station.channels[0].freq_tx_hz, 12_807_000_000);
+    assert_eq!(second_station.channels[1].freq_tx_hz, 13_073_000_000);
+    assert_eq!(second_station.channels[0].bandwidth_hz, Some(7_000_000));
+
+    let third_station = &stations[2].station;
+    assert_eq!(third_station.permit_number.as_deref(), Some("9003.2017.4"));
+    assert_eq!(
+        third_station.operator_name.as_deref(),
+        Some("Operator Gamma S.C.")
+    );
+    assert_eq!(third_station.channels.len(), 2);
+    assert_eq!(third_station.channels[0].freq_tx_hz, 17_941_000_000);
+    assert_eq!(third_station.channels[1].freq_tx_hz, 18_949_000_000);
+    assert_eq!(third_station.valid_to, Some(date(2027, 9, 18)));
 }
 
 #[test]

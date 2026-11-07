@@ -44,9 +44,10 @@ server {
     resolver 127.0.0.11 valid=10s ipv6=off;
 
     # gzip is the supported compression. Brotli is intentionally not enabled:
-    # the current nginx:alpine image ships Nginx 1.31.x, while Alpine's
-    # nginx-mod-http-brotli package requires Nginx 1.30.6. Do not add a brotli
-    # directive until a compatible package exists.
+    # the deployed nginx:alpine base is Nginx 1.31.8, and the attempted
+    # nginx:1.30.6-alpine pin ships nginx-1.30.6-r1 while Alpine's
+    # nginx-mod-http-brotli-1.30.6-r0 requires exactly nginx=1.30.6-r0. Do not
+    # add a brotli directive until a compatible package exists.
     gzip on;
     gzip_vary on;
     gzip_proxied any;

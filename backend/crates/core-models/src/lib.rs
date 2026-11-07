@@ -10,6 +10,7 @@ pub mod enums;
 pub mod error;
 pub mod frequency;
 pub mod geo;
+pub mod geocode;
 pub mod itu;
 pub mod keys;
 pub mod models;

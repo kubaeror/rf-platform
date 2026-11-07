@@ -30,6 +30,17 @@ import type { ChannelSummary, GeoPoint, StationDetail } from '@/types/api'
 import { StationHistory } from './StationHistory'
 import { useStationDetail } from './useStations'
 
+const LOCATION_PRECISION_LABELS: Record<string, string> = {
+  EXACT: 'Dokładna',
+  PACKED_DMS: 'DMS',
+  CITY: 'Centroid miejscowości',
+  UNKNOWN: 'Nieznana',
+}
+
+function locationPrecisionLabel(precision: string): string {
+  return LOCATION_PRECISION_LABELS[precision] ?? precision
+}
+
 export interface StationDetailPanelProps {
   stationId: string
   asOf: string | null
@@ -208,7 +219,12 @@ export function StationDetailPanel({
         </Fact>
         <Fact label="Sieć">{station.network_type ?? EMPTY_VALUE}</Fact>
         <Fact label="Precyzja lokalizacji">
-          {station.location_precision}
+          {locationPrecisionLabel(station.location_precision)}
+          {station.location_precision === 'CITY' ? (
+            <span className="block text-xs text-muted-foreground">
+              Lokalizacja przybliżona — centroid miejscowości.
+            </span>
+          ) : null}
         </Fact>
         <Fact label="Lokalizacja">
           {station.location ? (

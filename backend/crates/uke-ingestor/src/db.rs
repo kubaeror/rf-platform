@@ -22,6 +22,37 @@ use crate::error::Result;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+/// Loads the unique city centroids and their pinned metadata once per run.
+pub async fn load_city_geocoder(pool: &PgPool) -> Result<core_models::geocode::CityGeocoder> {
+    use core_models::geocode::{CityCentroidMeta, CityGeocoder, GEONAMES_SOURCE_URL};
+
+    let rows: Vec<(String, f64, f64)> =
+        sqlx::query_as("SELECT normalized_name, lat, lon FROM city_centroid_unique")
+            .fetch_all(pool)
+            .await?;
+
+    if rows.is_empty() {
+        return Ok(CityGeocoder::empty());
+    }
+
+    let metadata: Option<(String, String)> = sqlx::query_as(
+        "SELECT source_version, attribution FROM city_centroids ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    let meta = match metadata {
+        Some((source_version, attribution)) => CityCentroidMeta {
+            source_version,
+            source_url: GEONAMES_SOURCE_URL.to_string(),
+            attribution,
+        },
+        None => CityCentroidMeta::pinned(),
+    };
+
+    Ok(CityGeocoder::from_unique_rows(rows, meta))
+}
+
 /// Writes parsed source data into the foundation schema.
 ///
 /// Operator ids are cached within each write call so one run does not repeat
@@ -36,6 +67,11 @@ impl DbWriter {
     /// Creates a writer over `pool`.
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    /// Borrows the underlying pool for read-only reference loads.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     /// Starts an ingest run and returns its id.
@@ -907,11 +943,13 @@ async fn write_sources(
 
         sqlx::query(
             "UPDATE station_sources SET occurrence_count = $1, raw = $2, retrieved_at = $3 \
-             WHERE source_type = $4 AND COALESCE(source_record_id, '') = $5 AND row_hash = $6",
+             WHERE station_id = $4 AND source_type = $5 \
+               AND COALESCE(source_record_id, '') = $6 AND row_hash = $7",
         )
         .bind(source.occurrence_count as i32)
         .bind(&source.raw)
         .bind(source.retrieved_at)
+        .bind(station_id)
         .bind(source.source_type.as_str())
         .bind(source.source_record_id.as_deref().unwrap_or(""))
         .bind(&row_hash)
@@ -1074,20 +1112,18 @@ struct StationState {
 /// preserving each station's before/after ordering, and could change history
 /// payloads.
 ///
-/// Cost: two queries per call (the station row and its channel rows). A
-/// modified station performs three calls (five queries): one existing-row
-/// lookup plus before and after reloads at two queries each. Batching is
-/// deferred until profiling shows the reload dominates ingest time.
+/// Cost: one query per call; a modified station performs three queries (one
+/// existing-row lookup plus before and after reloads). Batching is deferred
+/// until profiling shows the reload dominates ingest time.
 async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> {
-    let row = sqlx::query(
-        "SELECT s.business_key::text AS business_key, s.source_type, s.source_record_id, \
-                s.permit_number, s.permit_status, o.name AS operator_name, \
-                s.station_name, s.station_kind, s.network_type, \
+    let rows = sqlx::query(
+        "SELECT s.business_key::text AS business_key, \
+                s.source_type, s.source_record_id, s.permit_number, s.permit_status, \
+                o.name AS operator_name, s.station_name, s.station_kind, s.network_type, \
                 ST_Y(s.location::geometry)::float8 AS lat, \
                 ST_X(s.location::geometry)::float8 AS lon, \
-                s.location_name, \
-                s.location_precision::text AS location_precision, s.teryt_code, \
-                s.coverage_radius_km::float8 AS coverage_radius_km, \
+                s.location_name, s.location_precision::text AS location_precision, \
+                s.teryt_code, s.coverage_radius_km::float8 AS coverage_radius_km, \
                 ST_Y(s.point_b_location::geometry)::float8 AS point_b_lat, \
                 ST_X(s.point_b_location::geometry)::float8 AS point_b_lon, \
                 s.link_group_key::text AS link_group_key, \
@@ -1097,40 +1133,46 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
                 s.first_seen_snapshot, s.last_seen_snapshot, s.last_confirmed_at, \
                 s.data_quality::text AS data_quality, s.occurrence_count, \
                 s.source_dataset, s.source_file, s.source_url, s.source_license, \
-                s.retrieved_at \
-         FROM stations s LEFT JOIN operators o ON o.id = s.operator_id \
-         WHERE s.id = $1",
+                s.retrieved_at, \
+                c.channel_key::text AS channel_key, c.freq_tx_hz, c.freq_rx_hz, \
+                c.bandwidth_hz, c.emission_code, c.modulation, c.is_digital, \
+                c.modulation_source, c.erp_dbw::float8 AS erp_dbw, \
+                c.erp_watts::float8 AS erp_watts, c.eirp_dbm::float8 AS eirp_dbm, \
+                c.antenna_height_agl::float8 AS antenna_height_agl, \
+                c.azimuth_deg::float8 AS azimuth_deg, \
+                c.elevation_deg::float8 AS elevation_deg, \
+                c.antenna_gain_db::float8 AS antenna_gain_db, c.polarization, \
+                c.channel_role, c.status::text AS channel_status, \
+                c.valid_from AS channel_valid_from, c.valid_to AS channel_valid_to, \
+                c.last_seen_snapshot AS channel_last_seen_snapshot \
+         FROM stations s \
+         LEFT JOIN operators o ON o.id = s.operator_id \
+         LEFT JOIN station_channels c ON c.station_id = s.id \
+         WHERE s.id = $1 \
+         ORDER BY c.channel_key",
     )
     .bind(station_id)
-    .fetch_one(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+
+    // `fetch_one` used to report a missing station as `RowNotFound`; keep that
+    // error shape now that an empty result is also the no-channel case.
+    let Some(row) = rows.first() else {
+        return Err(sqlx::Error::RowNotFound.into());
+    };
 
     let lat: Option<f64> = row.try_get("lat")?;
     let lon: Option<f64> = row.try_get("lon")?;
     let point_b_lat: Option<f64> = row.try_get("point_b_lat")?;
     let point_b_lon: Option<f64> = row.try_get("point_b_lon")?;
 
-    let channel_rows = sqlx::query(
-        "SELECT channel_key::text AS channel_key, freq_tx_hz, freq_rx_hz, bandwidth_hz, \
-                emission_code, modulation, is_digital, modulation_source, \
-                erp_dbw::float8 AS erp_dbw, erp_watts::float8 AS erp_watts, \
-                eirp_dbm::float8 AS eirp_dbm, \
-                antenna_height_agl::float8 AS antenna_height_agl, \
-                azimuth_deg::float8 AS azimuth_deg, \
-                elevation_deg::float8 AS elevation_deg, \
-                antenna_gain_db::float8 AS antenna_gain_db, polarization, \
-                channel_role, status::text AS status, valid_from, valid_to, \
-                last_seen_snapshot \
-         FROM station_channels WHERE station_id = $1 ORDER BY channel_key",
-    )
-    .bind(station_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let mut channels = Vec::with_capacity(channel_rows.len());
-    for channel in channel_rows {
+    let mut channels = Vec::with_capacity(rows.len());
+    for channel in &rows {
+        let Some(channel_key) = channel.try_get::<Option<String>, _>("channel_key")? else {
+            continue;
+        };
         channels.push(ChannelState {
-            channel_key: channel.try_get("channel_key")?,
+            channel_key,
             freq_tx_hz: channel.try_get("freq_tx_hz")?,
             freq_rx_hz: channel.try_get("freq_rx_hz")?,
             bandwidth_hz: channel.try_get("bandwidth_hz")?,
@@ -1147,10 +1189,10 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
             antenna_gain_db: channel.try_get("antenna_gain_db")?,
             polarization: channel.try_get("polarization")?,
             channel_role: channel.try_get("channel_role")?,
-            status: channel.try_get("status")?,
-            valid_from: channel.try_get("valid_from")?,
-            valid_to: channel.try_get("valid_to")?,
-            last_seen_snapshot: channel.try_get("last_seen_snapshot")?,
+            status: channel.try_get("channel_status")?,
+            valid_from: channel.try_get("channel_valid_from")?,
+            valid_to: channel.try_get("channel_valid_to")?,
+            last_seen_snapshot: channel.try_get("channel_last_seen_snapshot")?,
         });
     }
 

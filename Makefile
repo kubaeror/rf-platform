@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: up down ps logs migrate test lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-smoke live-test live-once live-db-test watchdog-test watchdog-once watchdog-db-test frontend-dev frontend-test frontend-build frontend-size frontend-e2e
+.PHONY: up down ps logs migrate test lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-test-pdf ingest-smoke live-test live-once live-db-test watchdog-test watchdog-once watchdog-db-test frontend-dev frontend-test frontend-build frontend-size frontend-e2e
 
 up:
 	docker compose up -d --wait
@@ -51,6 +51,13 @@ ingest-test:
 
 ingest-test-db:
 	cd backend && cargo test -p uke-ingestor -- --ignored
+
+ingest-test-pdf:
+	@command -v pdftotext >/dev/null 2>&1 || { \
+		echo "pdftotext is missing; install poppler-utils (CI installs it automatically)" >&2; \
+		exit 1; \
+	}
+	cd backend && cargo test -p uke-ingestor --test common extracts_text_with_pdftotext -- --ignored
 
 ingest-smoke:
 	./scripts/ingest-smoke.sh

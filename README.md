@@ -315,10 +315,12 @@ The runtime image:
   workers and OpenFreeMap tiles, with `frame-ancestors 'none'`;
 - proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
 
-Brotli is not enabled. The current `nginx:alpine` image ships Nginx 1.31.x,
-while Alpine's `nginx-mod-http-brotli` package requires Nginx 1.30.6. Gzip is
-the supported compression; brotli is an accepted risk to revisit when a
-compatible package exists.
+Brotli is not enabled. The deployed `nginx:alpine` base is Nginx 1.31.8. An
+attempt to pin `nginx:1.30.6-alpine` found that Alpine 3.24.4's image ships
+Nginx `1.30.6-r1`, while Alpine's `nginx-mod-http-brotli-1.30.6-r0` requires
+exactly `nginx=1.30.6-r0`, so the module cannot be installed at that pin
+either. Gzip remains the supported compression; brotli is an accepted risk to
+revisit when Alpine publishes a module for a usable base image.
 
 If you point `VITE_MAP_STYLE_URL` at a different map host, add that host to the
 `connect-src`, `img-src`, and `style-src` directives in
@@ -399,8 +401,11 @@ asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
   such as `FB`, `LINK`, or `AIRPORT`, and `location` is a PostGIS
   `geography(Point, 4326)`. A null `location` is allowed only when
   `location_precision = 'UNKNOWN'`, enforced by the
-  `stations_location_precision_chk` constraint; coordinates are never guessed
-  to fill a missing location. `station_history` records every observed change.
+  `stations_location_precision_chk` constraint. Exact coordinates are never
+  fabricated; a city-only record may receive a labelled `CITY` centroid from
+  the pinned GeoNames table (see
+  [`data/geonames-pl-cities.README.md`](data/geonames-pl-cities.README.md)).
+  `station_history` records every observed change.
 - **`station_channels`** — one row per frequency or channel of a station.
   Frequencies are stored as integer hertz (`freq_tx_hz`, `freq_rx_hz`) with
   bandwidth, emission code, modulation, ERP/EIRP, antenna height, azimuth, and
@@ -473,6 +478,10 @@ make ingest-dry
 make ingest-test
 make ingest-test-db
 
+# The ignored pdftotext extraction test; needs `poppler-utils` locally.
+# CI installs `poppler-utils` and runs the ignored suite automatically.
+make ingest-test-pdf
+
 # End-to-end fixture run in a throwaway database. Needs `sqlx-cli` 0.9.0, a
 # running PostGIS container, and `poppler-utils` when the fixtures include
 # PDF sources. `.env` must use a local, query-free DATABASE_URL.
@@ -532,8 +541,10 @@ verified by the acceptance database test.
 PDF sources (Airport and Registries) require `pdftotext` from
 `poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. The
 `extracts_text_with_pdftotext` integration test is ignored by default because a
-local host may not have `poppler-utils`; CI installs it and runs the ignored
-ingestor suite, which includes that test (`.github/workflows/ci.yml`). Amateur
+local host may not have `poppler-utils`; run it with `make ingest-test-pdf`
+after installing `poppler-utils` on the host. CI installs it and runs the
+ignored ingestor suite, which includes that test
+(`.github/workflows/ci.yml`). Amateur
 data follows RODO minimisation: the parser reads only an allowlist of technical
 fields (callsign, city, club coordinates, frequencies, power, emission), and
 applicant/end-user names, street/house addresses, and station numbers are never
@@ -634,9 +645,12 @@ minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
 The WebSDR receiver list is admin-curated, never scraped. `WEBSDR_ALLOW_PRIVATE`
 stays `false` in production, and the worker validates each receiver URL plus
 every redirect/DNS hop against loopback, private, link-local, and multicast
-ranges. DNS rebinding remains a residual risk: an allowed hostname can resolve
-differently between validation and the fetch, so restrict the worker's network
-egress as the mitigation. This is an accepted risk recorded in the
+ranges. For every hop the worker resolves the hostname once, validates every
+answer, and pins the validated address in the request client with
+`resolve_to_addrs`; `Host` and TLS SNI stay on the receiver hostname. Pinned
+checks force direct egress with `.no_proxy()`, and network egress controls
+remain defense in depth. This closes DNS rebinding for the pinned path; the fix
+is recorded in the
 [deferred register](docs/superpowers/plans/2026-11-03-deferred-register.md).
 
 Live worker environment variables:
@@ -851,6 +865,38 @@ channel, and network-site state rows written. It requires both migrations:
 `0009_watchdogs.sql` provides the `alert_scan_state` row it locks and advances
 so a backfill cannot replay rebuilt channel history as new alerts.
 
+City-only geocoding uses the pinned GeoNames reference table documented in
+[`data/geonames-pl-cities.README.md`](data/geonames-pl-cities.README.md).
+`0015_city_centroids.sql` intentionally seeds no rows: while the table is
+empty, city geocoding is inert and city-only stations keep `UNKNOWN`. Import
+the TSV, then backfill existing city-only stations (`--dry-run` first):
+
+```bash
+docker compose cp data/geonames-pl-cities.tsv postgis:/tmp/geonames-pl-cities.tsv
+docker compose exec -T postgis psql -U rf -d rf_platform -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+TRUNCATE city_centroids;
+CREATE TEMP TABLE city_centroids_staging (
+    name text NOT NULL, normalized_name text NOT NULL,
+    lat double precision NOT NULL, lon double precision NOT NULL
+);
+\copy city_centroids_staging (name, normalized_name, lat, lon) \
+  FROM '/tmp/geonames-pl-cities.tsv' WITH (FORMAT csv, DELIMITER E'\t', HEADER true)
+INSERT INTO city_centroids (name, normalized_name, lat, lon, source_version, attribution)
+SELECT name, normalized_name, lat, lon, '2026-11-07', 'GeoNames, CC BY 4.0'
+FROM city_centroids_staging;
+COMMIT;
+SQL
+
+# Preview the number of existing rows that would receive a centroid, then apply.
+api-server admin backfill-city-centroids --dry-run
+api-server admin backfill-city-centroids
+```
+
+The import truncates and replaces `city_centroids` inside one transaction, so
+it is repeatable. The backfill only needs `DATABASE_URL`; it updates live
+station state and the GeoNames provenance row and is idempotent.
+
 ### Admin user management
 
 All admin routes require the `admin` role. They never return `password_hash`.
@@ -982,6 +1028,7 @@ output must preserve attribution.
 | UKE | Licensed station and frequency data | UKE open data, **CC BY 4.0** — attribute UKE and link the dataset. |
 | GUGiK | Administrative boundaries and TERYT codes | GUGiK open data; attribute GUGiK and link the source. |
 | OpenFreeMap / OpenStreetMap | Map tiles and basemap | © OpenStreetMap contributors, ODbL; attribution required on every map. |
+| GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (later step) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP. |
 | BrandMeister | Live DMR repeaters and hotspots | Public API; attribute BrandMeister and link to brandmeister.network. |
 | FM Poland | Live FM/DMR nodes | Attribute FM Poland and link to fm-poland.pl. |

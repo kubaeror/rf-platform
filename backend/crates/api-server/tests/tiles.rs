@@ -29,6 +29,10 @@ const IP_INVALID: &str = "203.0.113.73";
 const IP_CROSSING: &str = "203.0.113.74";
 const IP_DIAGONAL: &str = "203.0.113.75";
 const IP_MOVED: &str = "203.0.113.76";
+const IP_LAYER_DELETED: &str = "203.0.113.77";
+const IP_LINK_LATEST_STATE: &str = "203.0.113.78";
+const IP_LINK_NULL_ENDPOINT: &str = "203.0.113.79";
+const IP_HISTORICAL_DIAGONAL: &str = "203.0.113.90";
 
 const ROW_HASH_STATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROW_HASH_LINK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -386,6 +390,66 @@ async fn link_tiles_use_web_mercator_tile_space(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn historical_link_tiles_use_web_mercator_tile_space(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_HISTORICAL_DIAGONAL,
+        "tile-history-diagonal-admin",
+        "tile history diagonal password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    insert_link(
+        &mut tx,
+        "historical-diagonal-link",
+        "Historical Diagonal Link",
+        (0.0, 0.0),
+        (60.0, 60.0),
+        ROW_HASH_LINK,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    // Tile z=7/x=74/y=51 is crossed by the 3857 chord but not by the 4326
+    // straight segment. The historical candidate prefilter must use the same
+    // Mercator space as the exact predicate.
+    let mercator = get(
+        &app,
+        "/api/v1/map/tiles/links/7/74/51.mvt?as_of=2026-09-30",
+        &jar,
+        IP_HISTORICAL_DIAGONAL,
+    )
+    .await;
+    assert_eq!(mercator.status(), StatusCode::OK);
+    assert_content_type(&mercator, "historical mercator diagonal link tile");
+    assert!(
+        body_contains(&body_bytes(mercator).await, "Historical Diagonal Link"),
+        "a historical link crossing the tile in 3857 must not be dropped by a 4326 prefilter"
+    );
+
+    // Tile z=7/x=73/y=54 is crossed only by the 4326 segment; the exact 3857
+    // predicate must still reject it.
+    let lonlat = get(
+        &app,
+        "/api/v1/map/tiles/links/7/73/54.mvt?as_of=2026-09-30",
+        &jar,
+        IP_HISTORICAL_DIAGONAL,
+    )
+    .await;
+    assert_eq!(lonlat.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(lonlat).await, "Historical Diagonal Link"),
+        "a tile crossed only by the 4326 segment must not emit a historical link"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn historical_tile_uses_latest_state_even_after_station_moves_out(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
@@ -542,6 +606,224 @@ async fn as_of_tile_returns_historical_state(pool: PgPool) {
     .await;
     assert_eq!(sites.status(), StatusCode::OK);
     assert!(body_contains(&body_bytes(sites).await, "network_sites"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_station_and_link_tiles_survive_live_station_deletion(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LAYER_DELETED,
+        "tile-deleted-admin",
+        "tile deleted password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    let station = insert_station(
+        &mut tx,
+        "deleted-station",
+        "Deleted Site",
+        "FB",
+        21.0122,
+        52.2297,
+        ROW_HASH_STATION,
+    )
+    .await;
+    let link = insert_link(
+        &mut tx,
+        "deleted-link",
+        "Deleted Link",
+        (21.0122, 52.2297),
+        (19.9445, 50.0647),
+        ROW_HASH_LINK,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    for id in [station, link] {
+        sqlx::query("DELETE FROM stations WHERE id = $1")
+            .bind(id)
+            .execute(&state.db)
+            .await
+            .expect("live station is deleted");
+    }
+
+    let historical_stations = get(
+        &app,
+        "/api/v1/map/tiles/stations/0/0/0.mvt?as_of=2026-09-30",
+        &jar,
+        IP_LAYER_DELETED,
+    )
+    .await;
+    assert_eq!(historical_stations.status(), StatusCode::OK);
+    assert!(
+        body_contains(&body_bytes(historical_stations).await, "Deleted Site"),
+        "a station deleted from live must remain in historical station tiles"
+    );
+
+    let historical_links = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt?as_of=2026-09-30",
+        &jar,
+        IP_LAYER_DELETED,
+    )
+    .await;
+    assert_eq!(historical_links.status(), StatusCode::OK);
+    assert!(
+        body_contains(&body_bytes(historical_links).await, "Deleted Link"),
+        "a link deleted from live must remain in historical link tiles"
+    );
+
+    let current_stations = get(
+        &app,
+        "/api/v1/map/tiles/stations/0/0/0.mvt",
+        &jar,
+        IP_LAYER_DELETED,
+    )
+    .await;
+    assert_eq!(current_stations.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(current_stations).await, "Deleted Site"),
+        "a live station tile must not contain the deleted station"
+    );
+
+    let current_links = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt",
+        &jar,
+        IP_LAYER_DELETED,
+    )
+    .await;
+    assert_eq!(current_links.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(current_links).await, "Deleted Link"),
+        "a live link tile must not contain the deleted link"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_link_tiles_use_latest_state_with_null_endpoint(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LINK_LATEST_STATE,
+        "tile-link-latest-admin",
+        "tile link latest password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    let link = insert_link(
+        &mut tx,
+        "latest-link",
+        "Latest Link",
+        (21.0122, 52.2297),
+        (19.9445, 50.0647),
+        ROW_HASH_LINK,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(&state.db, "2026-10-05").await;
+    sqlx::query(
+        "UPDATE stations \
+         SET point_b_location = NULL, last_seen_snapshot = '2026-10-05' \
+         WHERE id = $1",
+    )
+    .bind(link)
+    .execute(&mut *tx)
+    .await
+    .expect("link endpoint is removed");
+    tx.commit().await.expect("transaction commits");
+
+    let before = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt?as_of=2026-09-30",
+        &jar,
+        IP_LINK_LATEST_STATE,
+    )
+    .await;
+    assert_eq!(before.status(), StatusCode::OK);
+    assert!(
+        body_contains(&body_bytes(before).await, "Latest Link"),
+        "the link must render at the snapshot where it still had both endpoints"
+    );
+
+    // The latest state at this snapshot has no second endpoint. The older
+    // in-tile segment must not be resurrected by the latest-row selection.
+    let after = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt?as_of=2026-10-05",
+        &jar,
+        IP_LINK_LATEST_STATE,
+    )
+    .await;
+    assert_eq!(after.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(after).await, "Latest Link"),
+        "a link whose latest state lost an endpoint must not return an older segment"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_link_candidates_require_both_endpoints(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LINK_NULL_ENDPOINT,
+        "tile-link-null-admin",
+        "tile link null password",
+    )
+    .await;
+
+    // This station only ever has a location; its second endpoint is always
+    // NULL, so it must never enter the historical link candidate set.
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    sqlx::query(
+        "INSERT INTO stations (\
+             business_key, source_type, source_record_id, station_name, station_kind, \
+             location, location_name, location_precision, status, valid_from, valid_to, \
+             first_seen_snapshot, last_seen_snapshot, data_quality, occurrence_count, \
+             source_dataset, source_file, source_url, source_license, retrieved_at, row_hash\
+         ) VALUES (\
+             $1, 'RRL', 'RRL/3', 'Null Endpoint Link', 'LINK', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, 'Warszawa', 'EXACT', \
+             'ACTIVE', '2026-01-01', '2027-01-01', '2026-09-01', '2026-09-30', 'HIGH', 1, \
+             '1070', 'rrl.xlsx', 'https://example.test/rrl.xlsx', 'CC BY 4.0', now(), $2\
+         )",
+    )
+    .bind("null-endpoint-link")
+    .bind(ROW_HASH_LINK)
+    .execute(&mut *tx)
+    .await
+    .expect("null-endpoint station is inserted");
+    tx.commit().await.expect("transaction commits");
+
+    let response = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt?as_of=2026-09-30",
+        &jar,
+        IP_LINK_NULL_ENDPOINT,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(response).await, "Null Endpoint Link"),
+        "a station without a second endpoint must not become a link candidate"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

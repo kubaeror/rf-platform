@@ -5,12 +5,9 @@
 //! geography, so they are transformed into the Web Mercator space used by
 //! `ST_TileEnvelope` before being clipped into tile coordinates.
 //!
-//! Historical station and network-site tiles deliberately anchor on the live
-//! rows. A row deleted from live therefore disappears from historical tiles
-//! even though its state-history rows survive, while the historical station
-//! list/detail (which reads state history alone) can still time-travel it.
-//! This asymmetry is plan-mandated; revisit it together with any live-row
-//! deletion policy instead of changing it silently.
+//! Historical station and link tiles read state history alone (decision G1),
+//! so rows deleted from live still render in the past. Current tiles read live
+//! tables only.
 
 use chrono::NaiveDate;
 use sqlx::PgPool;
@@ -179,8 +176,8 @@ const CURRENT_STATIONS_SQL: &str = tile_sql!(
 // candidate set is a superset of the stations whose latest state is in the
 // tile, so "latest state at or before as_of" semantics are preserved.
 //
-// The join to `stations` is the deliberate live-row anchor described in the
-// module docs: a station removed from live is not rendered historically.
+// Historical tiles read state history alone (decision G1), so a station deleted
+// from live still renders in the past.
 const HISTORICAL_STATIONS_SQL: &str = tile_sql!(
     "candidates AS ( \
         SELECT DISTINCT h.station_id \
@@ -191,10 +188,10 @@ const HISTORICAL_STATIONS_SQL: &str = tile_sql!(
           AND ST_Intersects(h.location::geometry, bounds.geom4326) \
     ), \
     latest AS ( \
-        SELECT s.id, h.station_name, h.callsign, h.station_kind, h.status, \
+        SELECT c.station_id AS id, \
+               h.station_name, h.callsign, h.station_kind, h.status, \
                h.source_type, h.location, h.location_name \
         FROM candidates c \
-        JOIN stations s ON s.id = c.station_id \
         CROSS JOIN LATERAL ( \
             SELECT * FROM station_state_history h \
             WHERE h.station_id = c.station_id AND h.snapshot_date <= $4 \
@@ -244,31 +241,48 @@ const CURRENT_LINKS_SQL: &str = tile_sql!(
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
 );
 
+// Historical links prefilter with a tile-local Mercator segment intersection
+// that matches the expression GiST index from migration 0013, then select the
+// latest state per candidate before applying the exact Web Mercator predicate.
 const HISTORICAL_LINKS_SQL: &str = tile_sql!(
-    "features AS ( \
-        SELECT s.id, h.station_name, h.callsign, h.station_kind, \
-               h.status::text AS status, h.source_type, \
-               ST_AsMVTGeom( \
-                   ST_Transform( \
-                       ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
-                   ), bounds.geom, 4096, 64, true \
-               ) AS geom \
-        FROM stations s \
-        CROSS JOIN LATERAL ( \
-            SELECT * FROM station_state_history h \
-            WHERE h.station_id = s.id AND h.snapshot_date <= $4 \
-            ORDER BY h.snapshot_date DESC, h.id DESC \
-            LIMIT 1 \
-        ) h \
-        CROSS JOIN bounds \
-        WHERE h.location IS NOT NULL \
+    "candidates AS ( \
+        SELECT DISTINCT h.station_id \
+        FROM station_state_history h, bounds \
+        WHERE h.snapshot_date <= $4 \
+          AND h.location IS NOT NULL \
           AND h.point_b_location IS NOT NULL \
           AND ST_Intersects( \
               ST_Transform( \
-                  ST_MakeLine(h.location::geometry, h.point_b_location::geometry), 3857 \
-              ), bounds.geom \
+                  ST_MakeLine(h.location::geometry, h.point_b_location::geometry), \
+                  3857 \
+              ), \
+              bounds.geom \
           ) \
-        ORDER BY s.id \
+    ), \
+    latest AS ( \
+        SELECT DISTINCT ON (h.station_id) \
+               h.station_id AS id, h.station_name, h.callsign, h.station_kind, \
+               h.status, h.source_type, h.location, h.point_b_location \
+        FROM station_state_history h \
+        JOIN candidates c ON c.station_id = h.station_id \
+        WHERE h.snapshot_date <= $4 \
+        ORDER BY h.station_id, h.snapshot_date DESC, h.id DESC \
+    ), \
+    features AS ( \
+        SELECT l.id, l.station_name, l.callsign, l.station_kind, \
+               l.status::text AS status, l.source_type, \
+               ST_AsMVTGeom( \
+                   ST_Transform(ST_MakeLine(l.location::geometry, l.point_b_location::geometry), 3857), \
+                   bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM latest l, bounds \
+        WHERE l.location IS NOT NULL \
+          AND l.point_b_location IS NOT NULL \
+          AND ST_Intersects( \
+              ST_Transform(ST_MakeLine(l.location::geometry, l.point_b_location::geometry), 3857), \
+              bounds.geom \
+          ) \
+        ORDER BY l.id \
     ) \
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
 );

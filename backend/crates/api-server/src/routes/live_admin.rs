@@ -65,11 +65,11 @@ pub async fn create_web_sdr(
     let location = validate_location(payload.lat, payload.lon)?;
     let location_name = normalize_optional_text(
         payload.location_name,
-        "location_name",
+        "nazwa lokalizacji jest za długa",
         MAX_LOCATION_NAME_CHARS,
     )?;
-    let bands = normalize_optional_text(payload.bands, "bands", usize::MAX)?;
-    let notes = normalize_optional_text(payload.notes, "notes", usize::MAX)?;
+    let bands = normalize_optional_text(payload.bands, "opis pasm jest za długi", usize::MAX)?;
+    let notes = normalize_optional_text(payload.notes, "notatki są za długie", usize::MAX)?;
 
     let receiver = NewWebSdr {
         name,
@@ -102,11 +102,12 @@ pub async fn update_web_sdr(
     let location = validate_location_update(payload.lat, payload.lon)?;
     let location_name = normalize_optional_text_update(
         payload.location_name,
-        "location_name",
+        "nazwa lokalizacji jest za długa",
         MAX_LOCATION_NAME_CHARS,
     )?;
-    let bands = normalize_optional_text_update(payload.bands, "bands", usize::MAX)?;
-    let notes = normalize_optional_text_update(payload.notes, "notes", usize::MAX)?;
+    let bands =
+        normalize_optional_text_update(payload.bands, "opis pasm jest za długi", usize::MAX)?;
+    let notes = normalize_optional_text_update(payload.notes, "notatki są za długie", usize::MAX)?;
 
     let changes = WebSdrChanges {
         name,
@@ -120,14 +121,14 @@ pub async fn update_web_sdr(
 
     if changes.is_empty() {
         return Err(ApiError::bad_request(
-            "at least one receiver field must be provided",
+            "podaj co najmniej jedno pole odbiornika",
         ));
     }
 
     live::update_web_sdr(&state.db, id, &changes)
         .await?
         .map(Json)
-        .ok_or_else(|| ApiError::not_found("web sdr receiver not found"))
+        .ok_or_else(|| ApiError::not_found("nie znaleziono odbiornika WebSDR"))
 }
 
 pub async fn delete_web_sdr(
@@ -137,17 +138,17 @@ pub async fn delete_web_sdr(
     if live::delete_web_sdr(&state.db, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::not_found("web sdr receiver not found"))
+        Err(ApiError::not_found("nie znaleziono odbiornika WebSDR"))
     }
 }
 
 fn validate_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err(ApiError::bad_request("name must not be empty"));
+        return Err(ApiError::bad_request("nazwa nie może być pusta"));
     }
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(ApiError::bad_request("name is too long"));
+        return Err(ApiError::bad_request("nazwa jest za długa"));
     }
 
     Ok(name.to_string())
@@ -155,7 +156,7 @@ fn validate_name(raw: &str) -> Result<String, ApiError> {
 
 fn normalize_optional_text(
     raw: Option<String>,
-    field: &'static str,
+    too_long_message: &'static str,
     max_chars: usize,
 ) -> Result<Option<String>, ApiError> {
     let Some(raw) = raw else {
@@ -166,7 +167,7 @@ fn normalize_optional_text(
         return Ok(None);
     }
     if value.chars().count() > max_chars {
-        return Err(ApiError::bad_request(format!("{field} is too long")));
+        return Err(ApiError::bad_request(too_long_message));
     }
 
     Ok(Some(value.to_string()))
@@ -174,13 +175,15 @@ fn normalize_optional_text(
 
 fn normalize_optional_text_update(
     raw: Option<Option<String>>,
-    field: &'static str,
+    too_long_message: &'static str,
     max_chars: usize,
 ) -> Result<Option<Option<String>>, ApiError> {
     match raw {
         None => Ok(None),
         Some(None) => Ok(Some(None)),
-        Some(Some(value)) => normalize_optional_text(Some(value), field, max_chars).map(Some),
+        Some(Some(value)) => {
+            normalize_optional_text(Some(value), too_long_message, max_chars).map(Some)
+        }
     }
 }
 
@@ -189,7 +192,7 @@ fn validate_location(lat: Option<f64>, lon: Option<f64>) -> Result<Option<GeoPoi
         (None, None) => Ok(None),
         (Some(lat), Some(lon)) => validate_point(lat, lon).map(Some),
         _ => Err(ApiError::bad_request(
-            "lat and lon must be provided together",
+            "szerokość i długość geograficzna muszą być podane razem",
         )),
     }
 }
@@ -203,7 +206,7 @@ fn validate_location_update(
         (Some(None), Some(None)) => Ok(Some(None)),
         (Some(Some(lat)), Some(Some(lon))) => validate_point(lat, lon).map(Some).map(Some),
         _ => Err(ApiError::bad_request(
-            "lat and lon must be provided together",
+            "szerokość i długość geograficzna muszą być podane razem",
         )),
     }
 }
@@ -211,12 +214,12 @@ fn validate_location_update(
 fn validate_point(lat: f64, lon: f64) -> Result<GeoPoint, ApiError> {
     if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
         return Err(ApiError::bad_request(
-            "lat must be a finite number between -90 and 90",
+            "szerokość geograficzna musi być liczbą skończoną z zakresu -90 do 90",
         ));
     }
     if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
         return Err(ApiError::bad_request(
-            "lon must be a finite number between -180 and 180",
+            "długość geograficzna musi być liczbą skończoną z zakresu -180 do 180",
         ));
     }
 
@@ -233,30 +236,30 @@ fn validate_point(lat: f64, lon: f64) -> Result<GeoPoint, ApiError> {
 fn validate_receiver_url(raw: &str, allow_private: bool) -> Result<String, ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(ApiError::bad_request("url must not be empty"));
+        return Err(ApiError::bad_request("URL nie może być pusty"));
     }
 
     let url = Url::parse(trimmed)
-        .map_err(|_| ApiError::bad_request("url must be a valid http or https URL"))?;
+        .map_err(|_| ApiError::bad_request("URL musi być poprawnym adresem http lub https"))?;
 
     match url.scheme() {
         "http" | "https" => {}
         scheme => {
             return Err(ApiError::bad_request(format!(
-                "url scheme {scheme:?} is not allowed; use http or https"
+                "schemat URL {scheme:?} jest niedozwolony; użyj http lub https"
             )));
         }
     }
 
     if !url.username().is_empty() || url.password().is_some() {
         return Err(ApiError::bad_request(
-            "url must not include a username or password",
+            "URL nie może zawierać nazwy użytkownika ani hasła",
         ));
     }
 
     let host = url
         .host()
-        .ok_or_else(|| ApiError::bad_request("url must include a host"))?;
+        .ok_or_else(|| ApiError::bad_request("URL musi zawierać host"))?;
 
     if !allow_private {
         match host {
@@ -275,8 +278,8 @@ fn validate_receiver_url(raw: &str, allow_private: bool) -> Result<String, ApiEr
 fn ensure_allowed_ip(address: IpAddr) -> Result<(), ApiError> {
     if is_disallowed_ip(address) {
         return Err(ApiError::bad_request(format!(
-            "url host {address} is not allowed; \
-             loopback/private/link-local/multicast/unspecified hosts are rejected"
+            "host URL {address} jest niedozwolony; \
+             adresy pętli zwrotnej, prywatne, link-local, multicast i nieokreślone są odrzucane"
         )));
     }
 
@@ -289,7 +292,7 @@ fn ensure_not_localhost(domain: &str) -> Result<(), ApiError> {
         || domain.to_ascii_lowercase().ends_with(".localhost")
     {
         return Err(ApiError::bad_request(
-            "url host is local; localhost receivers are rejected",
+            "host URL jest lokalny; odbiorniki localhost są odrzucane",
         ));
     }
 

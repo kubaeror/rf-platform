@@ -32,6 +32,8 @@ type NetworkSiteProvenance = (
     Option<chrono::DateTime<Utc>>,
 );
 
+type SourceHistoryRow = (NaiveDate, String, Option<String>, Option<String>, i32);
+
 fn date(value: &str) -> NaiveDate {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("test date is valid")
 }
@@ -118,6 +120,19 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .fetch_one(pool)
         .await
         .expect("count query succeeds")
+}
+
+async fn begin_snapshot<'a>(
+    pool: &'a PgPool,
+    snapshot_date: &'a str,
+) -> sqlx::Transaction<'a, sqlx::Postgres> {
+    let mut transaction = pool.begin().await.expect("transaction starts");
+    sqlx::query("SELECT set_config('app.snapshot_date', $1, true)")
+        .bind(snapshot_date)
+        .execute(&mut *transaction)
+        .await
+        .expect("snapshot GUC is set");
+    transaction
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -259,6 +274,91 @@ async fn rerun_is_idempotent(pool: PgPool) {
             .expect("source row is readable");
     assert_eq!(station_occurrences, 1);
     assert_eq!(source_occurrences, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn source_state_history_records_old_and_new_provenance_without_raw(pool: PgPool) {
+    const ROW_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    let mut tx = begin_snapshot(&pool, "2026-09-30").await;
+    let station_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO stations (\
+             business_key, source_type, station_name, station_kind, location, \
+             location_precision, status, last_seen_snapshot, row_hash\
+         ) VALUES (\
+             $1, 'RRL', 'Source History', 'FB', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, \
+             'EXACT', 'ACTIVE', '2026-09-30', $2\
+         ) RETURNING id",
+    )
+    .bind("source-history")
+    .bind(ROW_HASH)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("station is inserted");
+    sqlx::query(
+        "INSERT INTO station_sources (\
+             station_id, source_type, source_record_id, source_dataset, source_file, \
+             source_url, source_license, retrieved_at, raw, row_hash, occurrence_count\
+         ) VALUES (\
+             $1, 'RRL', 'RRL/1', '1070', 'rrl.xlsx', 'https://example.test/old.xlsx', \
+             'CC BY 4.0', '2026-09-30T00:00:00Z', '{\"payload\": \"old\"}'::jsonb, $2, 2\
+         )",
+    )
+    .bind(station_id)
+    .bind(ROW_HASH)
+    .execute(&mut *tx)
+    .await
+    .expect("source is inserted");
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(&pool, "2026-10-05").await;
+    sqlx::query(
+        "UPDATE station_sources \
+         SET source_url = 'https://example.test/new.xlsx', \
+             source_license = 'CC BY-SA 4.0' \
+         WHERE station_id = $1",
+    )
+    .bind(station_id)
+    .execute(&mut *tx)
+    .await
+    .expect("source is updated");
+    tx.commit().await.expect("transaction commits");
+
+    let rows: Vec<SourceHistoryRow> = sqlx::query_as(
+        "SELECT snapshot_date, source_type, source_url, source_license, occurrence_count \
+         FROM station_source_state_history ORDER BY snapshot_date, id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("source history is readable");
+
+    assert_eq!(rows.len(), 2, "one history row per snapshot: {rows:?}");
+    assert_eq!(rows[0].0, date("2026-09-30"));
+    assert_eq!(rows[0].1, "RRL");
+    assert_eq!(rows[0].2.as_deref(), Some("https://example.test/old.xlsx"));
+    assert_eq!(rows[0].3.as_deref(), Some("CC BY 4.0"));
+    assert_eq!(rows[0].4, 2);
+    assert_eq!(rows[1].0, date("2026-10-05"));
+    assert_eq!(rows[1].1, "RRL");
+    assert_eq!(rows[1].2.as_deref(), Some("https://example.test/new.xlsx"));
+    assert_eq!(rows[1].3.as_deref(), Some("CC BY-SA 4.0"));
+    assert_eq!(rows[1].4, 2);
+
+    let has_raw: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM information_schema.columns \
+             WHERE table_name = 'station_source_state_history' AND column_name = 'raw'\
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("column lookup succeeds");
+    assert!(
+        !has_raw,
+        "source state history must never store raw payloads"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -1384,4 +1484,88 @@ async fn network_site_state_history_uses_snapshot_date(pool: PgPool) {
     .await
     .expect("latest site state is readable");
     assert_eq!(status, "EXPIRED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn load_station_state_preserves_channels_and_empty_lists(pool: PgPool) {
+    // Characterization for the one-query `load_station_state` refactor: the
+    // history payload must keep both persisted channels, every channel field,
+    // and an explicit empty list for a station without channels.
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-09-30",
+        "https://example.test/1070.zip",
+    );
+
+    let mut with_channels = parsed_station("TwoChannels");
+    let mut first = with_channels.station.channels[0].clone();
+    first.erp_dbw = Some(10.0);
+    first.erp_watts = Some(10.0);
+    first.antenna_height_agl = Some(25.0);
+    first.azimuth_deg = Some(90.0);
+    let mut second = first.clone();
+    second.freq_tx_hz = 449_000_000;
+    second.erp_dbw = Some(10.0);
+    second.erp_watts = Some(10.0);
+    second.antenna_height_agl = Some(25.0);
+    second.azimuth_deg = Some(90.0);
+    second.status = core_models::enums::StationStatus::Active;
+    with_channels.station.channels = vec![first, second];
+
+    let mut keys = vec![
+        core_models::keys::channel_key(&with_channels.station.channels[0]),
+        core_models::keys::channel_key(&with_channels.station.channels[1]),
+    ];
+    keys.sort();
+
+    let mut without_channels = parsed_station("NoChannels");
+    without_channels.station.channels.clear();
+
+    write_stations(&pool, &snap, vec![with_channels, without_channels], false).await;
+
+    let after: Value = sqlx::query_scalar(
+        "SELECT h.after FROM station_history h \
+         JOIN stations s ON s.id = h.station_id \
+         WHERE s.station_name = $1 AND h.action = 'CREATED'",
+    )
+    .bind("TwoChannels")
+    .fetch_one(&pool)
+    .await
+    .expect("created history for the two-channel station is readable");
+
+    let channels = after["channels"]
+        .as_array()
+        .expect("after keeps a channels array");
+    assert_eq!(channels.len(), 2);
+    let actual_keys: Vec<&str> = channels
+        .iter()
+        .map(|channel| channel["channel_key"].as_str().expect("channel key"))
+        .collect();
+    assert_eq!(actual_keys, keys);
+
+    let first_payload = &channels[0];
+    assert_eq!(first_payload["freq_tx_hz"], json!(448_687_500_i64));
+    assert_eq!(first_payload["modulation"], json!("FM"));
+    assert_eq!(first_payload["erp_dbw"], json!(10.0));
+    assert_eq!(first_payload["erp_watts"], json!(10.0));
+    assert_eq!(first_payload["antenna_height_agl"], json!(25.0));
+    assert_eq!(first_payload["azimuth_deg"], json!(90.0));
+    assert_eq!(first_payload["status"], json!("ACTIVE"));
+
+    let second_payload = &channels[1];
+    assert_eq!(second_payload["freq_tx_hz"], json!(449_000_000_i64));
+    assert_eq!(second_payload["status"], json!("ACTIVE"));
+
+    let empty_after: Value = sqlx::query_scalar(
+        "SELECT h.after FROM station_history h \
+         JOIN stations s ON s.id = h.station_id \
+         WHERE s.station_name = $1 AND h.action = 'CREATED'",
+    )
+    .bind("NoChannels")
+    .fetch_one(&pool)
+    .await
+    .expect("created history for the channel-less station is readable");
+    assert_eq!(empty_after["channels"], json!([]));
 }
