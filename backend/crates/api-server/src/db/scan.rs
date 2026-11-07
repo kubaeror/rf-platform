@@ -281,19 +281,52 @@ const CURRENT_SCAN_SQL: &str = "\
     ORDER BY s.id, c.channel_key \
     LIMIT 5000";
 
-// Historical scans anchor on the live `stations` table: a station deleted from
-// live no longer appears in a historical scan even though its state rows
-// remain, while the historical station list/detail (which reads state history
-// alone) can still return it. This asymmetry is plan-mandated; revisit it
-// together with any station deletion policy instead of changing it silently.
+// Historical scans read state history alone. The candidate prefilter uses the
+// history location GiST index, and the latest station/channel state at or
+// before `$1` is then selected per candidate. A station deleted from live
+// therefore remains visible in a historical scan by design (decision G1).
 const HISTORICAL_SCAN_SQL: &str = "\
-    SELECT s.id, \
-           st.station_name, st.callsign, st.station_kind, st.network_type, st.source_type, \
-           st.status::text AS status, \
+    WITH candidates AS ( \
+        SELECT DISTINCT h.station_id \
+        FROM station_state_history h \
+        WHERE h.snapshot_date <= $1 \
+          AND h.location IS NOT NULL \
+          AND ST_DWithin( \
+              h.location, \
+              ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, \
+              $4 \
+          ) \
+    ), \
+    latest_station AS ( \
+        SELECT DISTINCT ON (h.station_id) \
+               h.station_id AS id, h.station_name, h.callsign, h.station_kind, \
+               h.network_type, h.source_type, h.status::text AS status, h.location, \
+               h.location_name, h.location_precision::text AS location_precision, \
+               h.valid_to, h.data_quality::text AS data_quality \
+        FROM station_state_history h \
+        JOIN candidates c ON c.station_id = h.station_id \
+        WHERE h.snapshot_date <= $1 \
+        ORDER BY h.station_id, h.snapshot_date DESC, h.id DESC \
+    ), \
+    latest_channel AS ( \
+        SELECT DISTINCT ON (h.station_id, h.channel_key) \
+               h.station_id, h.channel_key, h.freq_tx_hz, h.freq_rx_hz, \
+               h.bandwidth_hz, h.emission_code, h.modulation, h.is_digital, \
+               h.erp_dbw, h.erp_watts, h.eirp_dbm, h.antenna_height_agl, \
+               h.azimuth_deg, h.elevation_deg, h.antenna_gain_db, h.polarization, \
+               h.channel_role, h.status::text AS channel_status, \
+               h.valid_from AS channel_valid_from, h.valid_to AS channel_valid_to \
+        FROM station_channel_state_history h \
+        JOIN candidates c ON c.station_id = h.station_id \
+        WHERE h.snapshot_date <= $1 \
+        ORDER BY h.station_id, h.channel_key, h.snapshot_date DESC, h.id DESC \
+    ) \
+    SELECT st.id, st.station_name, st.callsign, st.station_kind, st.network_type, \
+           st.source_type, st.status, \
            ST_Y(st.location::geometry)::float8 AS lat, \
            ST_X(st.location::geometry)::float8 AS lon, \
-           st.location_name, st.location_precision::text AS location_precision, \
-           st.valid_to AS station_valid_to, st.data_quality::text AS data_quality, \
+           st.location_name, st.location_precision, \
+           st.valid_to AS station_valid_to, st.data_quality, \
            ch.channel_key::text AS channel_key, ch.freq_tx_hz, ch.freq_rx_hz, \
            ch.bandwidth_hz, ch.emission_code, ch.modulation, ch.is_digital, \
            ch.erp_dbw::float8 AS erp_dbw, ch.erp_watts::float8 AS erp_watts, \
@@ -302,21 +335,10 @@ const HISTORICAL_SCAN_SQL: &str = "\
            ch.azimuth_deg::float8 AS azimuth_deg, \
            ch.elevation_deg::float8 AS elevation_deg, \
            ch.antenna_gain_db::float8 AS antenna_gain_db, \
-           ch.polarization, ch.channel_role, ch.status::text AS channel_status, \
-           ch.valid_from AS channel_valid_from, ch.valid_to AS channel_valid_to \
-    FROM stations s \
-    CROSS JOIN LATERAL ( \
-        SELECT * FROM station_state_history h \
-        WHERE h.station_id = s.id AND h.snapshot_date <= $1 \
-        ORDER BY h.snapshot_date DESC, h.id DESC \
-        LIMIT 1 \
-    ) st \
-    JOIN LATERAL ( \
-        SELECT DISTINCT ON (channel_key) * \
-        FROM station_channel_state_history c \
-        WHERE c.station_id = s.id AND c.snapshot_date <= $1 \
-        ORDER BY channel_key, snapshot_date DESC, id DESC \
-    ) ch ON true \
+           ch.polarization, ch.channel_role, ch.channel_status, \
+           ch.channel_valid_from, ch.channel_valid_to \
+    FROM latest_station st \
+    JOIN latest_channel ch ON ch.station_id = st.id \
     WHERE st.location IS NOT NULL \
       AND ST_DWithin( \
           st.location, \
@@ -327,7 +349,7 @@ const HISTORICAL_SCAN_SQL: &str = "\
       AND ch.freq_tx_hz <= $6 \
       AND (ch.eirp_dbm IS NOT NULL OR ch.erp_dbw IS NOT NULL) \
       AND ($7::text IS NULL OR ch.modulation = $7) \
-      AND ($8::text IS NULL OR ch.status::text = $8) \
+      AND ($8::text IS NULL OR ch.channel_status = $8) \
       AND ($9::text IS NULL OR st.source_type = $9) \
-    ORDER BY s.id, ch.channel_key \
+    ORDER BY st.id, ch.channel_key \
     LIMIT 5000";
