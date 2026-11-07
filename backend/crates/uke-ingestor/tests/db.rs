@@ -1485,3 +1485,87 @@ async fn network_site_state_history_uses_snapshot_date(pool: PgPool) {
     .expect("latest site state is readable");
     assert_eq!(status, "EXPIRED");
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn load_station_state_preserves_channels_and_empty_lists(pool: PgPool) {
+    // Characterization for the one-query `load_station_state` refactor: the
+    // history payload must keep both persisted channels, every channel field,
+    // and an explicit empty list for a station without channels.
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-09-30",
+        "https://example.test/1070.zip",
+    );
+
+    let mut with_channels = parsed_station("TwoChannels");
+    let mut first = with_channels.station.channels[0].clone();
+    first.erp_dbw = Some(10.0);
+    first.erp_watts = Some(10.0);
+    first.antenna_height_agl = Some(25.0);
+    first.azimuth_deg = Some(90.0);
+    let mut second = first.clone();
+    second.freq_tx_hz = 449_000_000;
+    second.erp_dbw = Some(10.0);
+    second.erp_watts = Some(10.0);
+    second.antenna_height_agl = Some(25.0);
+    second.azimuth_deg = Some(90.0);
+    second.status = core_models::enums::StationStatus::Active;
+    with_channels.station.channels = vec![first, second];
+
+    let mut keys = vec![
+        core_models::keys::channel_key(&with_channels.station.channels[0]),
+        core_models::keys::channel_key(&with_channels.station.channels[1]),
+    ];
+    keys.sort();
+
+    let mut without_channels = parsed_station("NoChannels");
+    without_channels.station.channels.clear();
+
+    write_stations(&pool, &snap, vec![with_channels, without_channels], false).await;
+
+    let after: Value = sqlx::query_scalar(
+        "SELECT h.after FROM station_history h \
+         JOIN stations s ON s.id = h.station_id \
+         WHERE s.station_name = $1 AND h.action = 'CREATED'",
+    )
+    .bind("TwoChannels")
+    .fetch_one(&pool)
+    .await
+    .expect("created history for the two-channel station is readable");
+
+    let channels = after["channels"]
+        .as_array()
+        .expect("after keeps a channels array");
+    assert_eq!(channels.len(), 2);
+    let actual_keys: Vec<&str> = channels
+        .iter()
+        .map(|channel| channel["channel_key"].as_str().expect("channel key"))
+        .collect();
+    assert_eq!(actual_keys, keys);
+
+    let first_payload = &channels[0];
+    assert_eq!(first_payload["freq_tx_hz"], json!(448_687_500_i64));
+    assert_eq!(first_payload["modulation"], json!("FM"));
+    assert_eq!(first_payload["erp_dbw"], json!(10.0));
+    assert_eq!(first_payload["erp_watts"], json!(10.0));
+    assert_eq!(first_payload["antenna_height_agl"], json!(25.0));
+    assert_eq!(first_payload["azimuth_deg"], json!(90.0));
+    assert_eq!(first_payload["status"], json!("ACTIVE"));
+
+    let second_payload = &channels[1];
+    assert_eq!(second_payload["freq_tx_hz"], json!(449_000_000_i64));
+    assert_eq!(second_payload["status"], json!("ACTIVE"));
+
+    let empty_after: Value = sqlx::query_scalar(
+        "SELECT h.after FROM station_history h \
+         JOIN stations s ON s.id = h.station_id \
+         WHERE s.station_name = $1 AND h.action = 'CREATED'",
+    )
+    .bind("NoChannels")
+    .fetch_one(&pool)
+    .await
+    .expect("created history for the channel-less station is readable");
+    assert_eq!(empty_after["channels"], json!([]));
+}
