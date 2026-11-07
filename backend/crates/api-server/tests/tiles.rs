@@ -30,6 +30,7 @@ const IP_CROSSING: &str = "203.0.113.74";
 const IP_DIAGONAL: &str = "203.0.113.75";
 const IP_MOVED: &str = "203.0.113.76";
 const IP_LAYER_DELETED: &str = "203.0.113.77";
+const IP_LINK_LATEST_STATE: &str = "203.0.113.78";
 
 const ROW_HASH_STATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROW_HASH_LINK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -640,6 +641,74 @@ async fn historical_station_and_link_tiles_survive_live_station_deletion(pool: P
     assert!(
         !body_contains(&body_bytes(current_links).await, "Deleted Link"),
         "a live link tile must not contain the deleted link"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_link_tiles_use_latest_state_with_null_endpoint(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LINK_LATEST_STATE,
+        "tile-link-latest-admin",
+        "tile link latest password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    let link = insert_link(
+        &mut tx,
+        "latest-link",
+        "Latest Link",
+        (21.0122, 52.2297),
+        (19.9445, 50.0647),
+        ROW_HASH_LINK,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(&state.db, "2026-10-05").await;
+    sqlx::query(
+        "UPDATE stations \
+         SET point_b_location = NULL, last_seen_snapshot = '2026-10-05' \
+         WHERE id = $1",
+    )
+    .bind(link)
+    .execute(&mut *tx)
+    .await
+    .expect("link endpoint is removed");
+    tx.commit().await.expect("transaction commits");
+
+    let before = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt?as_of=2026-09-30",
+        &jar,
+        IP_LINK_LATEST_STATE,
+    )
+    .await;
+    assert_eq!(before.status(), StatusCode::OK);
+    assert!(
+        body_contains(&body_bytes(before).await, "Latest Link"),
+        "the link must render at the snapshot where it still had both endpoints"
+    );
+
+    // The latest state at this snapshot has no second endpoint. The older
+    // in-tile segment must not be resurrected by the latest-row selection.
+    let after = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt?as_of=2026-10-05",
+        &jar,
+        IP_LINK_LATEST_STATE,
+    )
+    .await;
+    assert_eq!(after.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(after).await, "Latest Link"),
+        "a link whose latest state lost an endpoint must not return an older segment"
     );
 }
 

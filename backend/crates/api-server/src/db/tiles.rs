@@ -248,8 +248,6 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
                status, source_type, location, point_b_location \
         FROM station_state_history \
         WHERE snapshot_date <= $4 \
-          AND location IS NOT NULL \
-          AND point_b_location IS NOT NULL \
         ORDER BY station_id, snapshot_date DESC, id DESC \
     ), \
     features AS ( \
@@ -260,10 +258,12 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
                    bounds.geom, 4096, 64, true \
                ) AS geom \
         FROM latest l, bounds \
-        WHERE ST_Intersects( \
-            ST_Transform(ST_MakeLine(l.location::geometry, l.point_b_location::geometry), 3857), \
-            bounds.geom \
-        ) \
+        WHERE l.location IS NOT NULL \
+          AND l.point_b_location IS NOT NULL \
+          AND ST_Intersects( \
+              ST_Transform(ST_MakeLine(l.location::geometry, l.point_b_location::geometry), 3857), \
+              bounds.geom \
+          ) \
         ORDER BY l.id \
     ) \
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
