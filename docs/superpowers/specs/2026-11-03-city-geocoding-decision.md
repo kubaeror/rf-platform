@@ -30,8 +30,10 @@ are addressed by these guardrails:
   miejscowości` with `Lokalizacja przybliżona — centroid miejscowości.`
 - Each geocoded row gets a `station_sources` row with
   `source_dataset = geonames-pl-cities`, the pinned URL, `CC BY 4.0`, and the
-  matched name/version in `raw`. The first ingest/backfill changes the row hash
-  and records one `MODIFIED` event; later runs are idempotent.
+  matched name/version in `raw`. The first ingest changes the row hash and
+  records one `MODIFIED` station-history event. The backfill updates only live
+  state (and the state-history trigger, not `station_history`); both paths are
+  idempotent after the first application.
 - `api-server admin backfill-city-centroids [--dry-run] [--batch-size N]`
   applies the same lookup to existing rows without touching a row that already
   has a coordinate. No-match and ambiguous cities stay `NULL`/`UNKNOWN`.
