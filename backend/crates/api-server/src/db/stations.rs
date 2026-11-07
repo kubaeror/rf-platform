@@ -536,8 +536,8 @@ fn historical_summary_query(filters: &StationFilters) -> QueryBuilder<Postgres> 
         " FROM ( \
              SELECT DISTINCT ON (station_id) \
                     station_id, station_name, callsign, station_kind, network_type, \
-                    source_type, status, location, location_name, location_precision, \
-                    valid_to, data_quality \
+                    source_type, status, location, location_geom, location_name, \
+                    location_precision, valid_to, data_quality \
              FROM station_state_history \
              WHERE snapshot_date <= ",
     );
@@ -553,8 +553,8 @@ fn historical_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
         "SELECT count(*) FROM ( \
              SELECT DISTINCT ON (station_id) \
                     station_id, station_name, callsign, station_kind, network_type, \
-                    source_type, status, location, location_name, location_precision, \
-                    valid_to, data_quality \
+                    source_type, status, location, location_geom, location_name, \
+                    location_precision, valid_to, data_quality \
              FROM station_state_history \
              WHERE snapshot_date <= ",
     );
@@ -566,16 +566,11 @@ fn historical_count_query(filters: &StationFilters) -> QueryBuilder<Postgres> {
 
 /// Pushes the filters shared by the current and historical station queries.
 ///
-/// Bounding boxes whose span is under 180 degrees use
-/// `ST_MakeEnvelope(...)::geography`, so the envelope edges are geodesics
-/// (great-circle arcs) rather than planar parallels and meridians. A
-/// medium-span box at high latitude can therefore include points outside the
-/// planar interpretation of the same corner coordinates.
-///
-/// Spans of 180 degrees or more keep the planar `geometry` predicate. A
-/// geography envelope of that width either wraps the short way or raises an
-/// antipodal error, and the planar path preserves the old complement/antipodal
-/// behavior.
+/// A bbox is the visible planar rectangle of the map viewport. Both current and
+/// historical station lists intersect the generated `location_geom` column with
+/// a planar `ST_MakeEnvelope`, so high-latitude boxes do not gain the geodesic
+/// bulge of a geography envelope. The GiST indexes on `location_geom` back the
+/// predicate.
 fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationFilters) {
     if let Some(query) = filters.q.as_deref() {
         let pattern = like_pattern(query);
@@ -604,15 +599,10 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
     }
 
     if let Some(bbox) = filters.bbox {
-        // Wide boxes keep the planar predicate; see the function docs for the
-        // geodesic envelope and antipodal caveats.
-        let wide = bbox.max_lon - bbox.min_lon >= 180.0 || bbox.max_lat - bbox.min_lat >= 180.0;
-        builder.push(if wide {
-            " AND s.location IS NOT NULL AND ST_Intersects(s.location::geometry, \
-             ST_MakeEnvelope("
-        } else {
-            " AND s.location IS NOT NULL AND ST_Intersects(s.location, ST_MakeEnvelope("
-        });
+        builder.push(
+            " AND s.location_geom IS NOT NULL \
+              AND ST_Intersects(s.location_geom, ST_MakeEnvelope(",
+        );
         builder.push_bind(bbox.min_lon);
         builder.push(", ");
         builder.push_bind(bbox.min_lat);
@@ -620,11 +610,7 @@ fn push_summary_filters(builder: &mut QueryBuilder<Postgres>, filters: &StationF
         builder.push_bind(bbox.max_lon);
         builder.push(", ");
         builder.push_bind(bbox.max_lat);
-        builder.push(if wide {
-            ", 4326))"
-        } else {
-            ", 4326)::geography)"
-        });
+        builder.push(", 4326))");
     }
 }
 
@@ -669,91 +655,30 @@ mod tests {
         }
     }
 
-    fn assert_geography_bbox(query: &'static str, sql: &str) {
-        assert!(
-            sql.contains("ST_Intersects(s.location, ST_MakeEnvelope("),
-            "{query} must intersect the geography column directly: {sql}"
-        );
-        assert!(
-            sql.contains("::geography"),
-            "{query} must cast the envelope to geography: {sql}"
-        );
-        // The projection still extracts lat/lon through `s.location::geometry`, so
-        // scope the negative assertion to the bbox predicate itself.
-        let predicate = &sql[sql.find("ST_Intersects(").expect("bbox predicate")..];
-        assert!(
-            !predicate.contains("s.location::geometry"),
-            "{query} must not cast the indexed geography column to geometry: {sql}"
-        );
-    }
-
     fn assert_planar_bbox(query: &str, sql: &str) {
         assert!(
-            sql.contains("ST_Intersects(s.location::geometry, ST_MakeEnvelope("),
-            "{query} must keep the planar predicate for wide boxes: {sql}"
+            sql.contains("ST_Intersects(s.location_geom, ST_MakeEnvelope("),
+            "{query} must intersect the planar generated column: {sql}"
         );
         let predicate = &sql[sql.find("ST_Intersects(").expect("bbox predicate")..];
         assert!(
             !predicate.contains("::geography"),
-            "{query} must not use a geography envelope for wide boxes: {sql}"
+            "{query} must not use a geography envelope: {sql}"
         );
     }
 
     #[test]
-    fn station_bbox_query_uses_geography_predicate() {
-        let filters = bbox_filters();
-
-        assert_geography_bbox(
-            "current summary",
-            current_summary_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "current count",
-            current_count_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "historical summary",
-            historical_summary_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "historical count",
-            historical_count_query(&filters).sql().as_str(),
-        );
-    }
-
-    #[test]
-    fn station_medium_span_high_latitude_bbox_stays_geodesic() {
-        // lat 60-75, lon span 30: below the 180-degree fallback, but high
-        // enough that geodesic envelope edges visibly bow away from the planar
-        // box. Pin the geography predicate so the bulge stays intentional.
-        let filters = bbox_filters_with(Bbox {
-            min_lon: 10.0,
-            min_lat: 60.0,
-            max_lon: 40.0,
-            max_lat: 75.0,
-        });
-
-        assert_geography_bbox(
-            "medium-span high-latitude current summary",
-            current_summary_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "medium-span high-latitude current count",
-            current_count_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "medium-span high-latitude historical summary",
-            historical_summary_query(&filters).sql().as_str(),
-        );
-        assert_geography_bbox(
-            "medium-span high-latitude historical count",
-            historical_count_query(&filters).sql().as_str(),
-        );
-    }
-
-    #[test]
-    fn station_wide_bbox_uses_planar_predicate() {
+    fn station_bbox_query_uses_planar_geometry_for_every_span() {
         let cases = [
+            (
+                "medium high-latitude span",
+                Bbox {
+                    min_lon: 10.0,
+                    min_lat: 60.0,
+                    max_lon: 40.0,
+                    max_lat: 75.0,
+                },
+            ),
             (
                 "wide longitude span",
                 Bbox {
@@ -777,21 +702,53 @@ mod tests {
         for (label, bbox) in cases {
             let filters = bbox_filters_with(bbox);
 
-            assert_planar_bbox(
-                &format!("{label} current summary"),
-                current_summary_query(&filters).sql().as_str(),
-            );
-            assert_planar_bbox(
-                &format!("{label} current count"),
-                current_count_query(&filters).sql().as_str(),
-            );
-            assert_planar_bbox(
-                &format!("{label} historical summary"),
-                historical_summary_query(&filters).sql().as_str(),
-            );
-            assert_planar_bbox(
-                &format!("{label} historical count"),
-                historical_count_query(&filters).sql().as_str(),
+            for (query, sql) in [
+                (
+                    "current summary",
+                    current_summary_query(&filters).sql().as_str().to_string(),
+                ),
+                (
+                    "current count",
+                    current_count_query(&filters).sql().as_str().to_string(),
+                ),
+                (
+                    "historical summary",
+                    historical_summary_query(&filters)
+                        .sql()
+                        .as_str()
+                        .to_string(),
+                ),
+                (
+                    "historical count",
+                    historical_count_query(&filters).sql().as_str().to_string(),
+                ),
+            ] {
+                assert_planar_bbox(&format!("{label} {query}"), &sql);
+            }
+        }
+    }
+
+    #[test]
+    fn historical_bbox_queries_select_location_geom() {
+        let filters = bbox_filters();
+
+        for (query, sql) in [
+            (
+                "historical summary",
+                historical_summary_query(&filters)
+                    .sql()
+                    .as_str()
+                    .to_string(),
+            ),
+            (
+                "historical count",
+                historical_count_query(&filters).sql().as_str().to_string(),
+            ),
+        ] {
+            let subquery = &sql[..sql.find(") s WHERE TRUE").expect("subquery tail")];
+            assert!(
+                subquery.contains("location_geom"),
+                "{query} must expose location_geom from the state-history subquery: {sql}"
             );
         }
     }
