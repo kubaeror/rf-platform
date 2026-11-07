@@ -65,11 +65,11 @@ pub async fn create_web_sdr(
     let location = validate_location(payload.lat, payload.lon)?;
     let location_name = normalize_optional_text(
         payload.location_name,
-        "location_name",
+        "nazwa lokalizacji jest za długa",
         MAX_LOCATION_NAME_CHARS,
     )?;
-    let bands = normalize_optional_text(payload.bands, "bands", usize::MAX)?;
-    let notes = normalize_optional_text(payload.notes, "notes", usize::MAX)?;
+    let bands = normalize_optional_text(payload.bands, "opis pasm jest za długi", usize::MAX)?;
+    let notes = normalize_optional_text(payload.notes, "notatki są za długie", usize::MAX)?;
 
     let receiver = NewWebSdr {
         name,
@@ -102,11 +102,12 @@ pub async fn update_web_sdr(
     let location = validate_location_update(payload.lat, payload.lon)?;
     let location_name = normalize_optional_text_update(
         payload.location_name,
-        "location_name",
+        "nazwa lokalizacji jest za długa",
         MAX_LOCATION_NAME_CHARS,
     )?;
-    let bands = normalize_optional_text_update(payload.bands, "bands", usize::MAX)?;
-    let notes = normalize_optional_text_update(payload.notes, "notes", usize::MAX)?;
+    let bands =
+        normalize_optional_text_update(payload.bands, "opis pasm jest za długi", usize::MAX)?;
+    let notes = normalize_optional_text_update(payload.notes, "notatki są za długie", usize::MAX)?;
 
     let changes = WebSdrChanges {
         name,
@@ -155,7 +156,7 @@ fn validate_name(raw: &str) -> Result<String, ApiError> {
 
 fn normalize_optional_text(
     raw: Option<String>,
-    field: &'static str,
+    too_long_message: &'static str,
     max_chars: usize,
 ) -> Result<Option<String>, ApiError> {
     let Some(raw) = raw else {
@@ -166,7 +167,7 @@ fn normalize_optional_text(
         return Ok(None);
     }
     if value.chars().count() > max_chars {
-        return Err(ApiError::bad_request(format!("{field} is too long")));
+        return Err(ApiError::bad_request(too_long_message));
     }
 
     Ok(Some(value.to_string()))
@@ -174,13 +175,15 @@ fn normalize_optional_text(
 
 fn normalize_optional_text_update(
     raw: Option<Option<String>>,
-    field: &'static str,
+    too_long_message: &'static str,
     max_chars: usize,
 ) -> Result<Option<Option<String>>, ApiError> {
     match raw {
         None => Ok(None),
         Some(None) => Ok(Some(None)),
-        Some(Some(value)) => normalize_optional_text(Some(value), field, max_chars).map(Some),
+        Some(Some(value)) => {
+            normalize_optional_text(Some(value), too_long_message, max_chars).map(Some)
+        }
     }
 }
 
@@ -211,12 +214,12 @@ fn validate_location_update(
 fn validate_point(lat: f64, lon: f64) -> Result<GeoPoint, ApiError> {
     if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
         return Err(ApiError::bad_request(
-            "lat must be a finite number between -90 and 90",
+            "szerokość geograficzna musi być liczbą skończoną z zakresu -90 do 90",
         ));
     }
     if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
         return Err(ApiError::bad_request(
-            "lon must be a finite number between -180 and 180",
+            "długość geograficzna musi być liczbą skończoną z zakresu -180 do 180",
         ));
     }
 
