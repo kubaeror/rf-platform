@@ -315,8 +315,9 @@ the bundled Nginx proxy and must route `/api`, `/health`, and `/ready` to the
 API in Coolify/Traefik yourself. The Dockerfile is recommended because it keeps
 the SPA and API on one origin.
 
-Compression is gzip-only: brotli is an accepted risk because
-`nginx:1.30.6-alpine` (Alpine 3.24.4) ships Nginx `1.30.6-r1`, while Alpine's
+Compression is gzip-only: brotli is an accepted risk. The deployed
+`nginx:alpine` base is Nginx 1.31.8. The attempted `nginx:1.30.6-alpine` pin
+(Alpine 3.24.4) ships Nginx `1.30.6-r1`, while Alpine's
 `nginx-mod-http-brotli-1.30.6-r0` requires exactly `nginx=1.30.6-r0`; see the
 deferred register.
 
