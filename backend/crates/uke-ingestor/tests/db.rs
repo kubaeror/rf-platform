@@ -32,6 +32,8 @@ type NetworkSiteProvenance = (
     Option<chrono::DateTime<Utc>>,
 );
 
+type SourceHistoryRow = (NaiveDate, String, Option<String>, Option<String>, i32);
+
 fn date(value: &str) -> NaiveDate {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("test date is valid")
 }
@@ -118,6 +120,19 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .fetch_one(pool)
         .await
         .expect("count query succeeds")
+}
+
+async fn begin_snapshot<'a>(
+    pool: &'a PgPool,
+    snapshot_date: &'a str,
+) -> sqlx::Transaction<'a, sqlx::Postgres> {
+    let mut transaction = pool.begin().await.expect("transaction starts");
+    sqlx::query("SELECT set_config('app.snapshot_date', $1, true)")
+        .bind(snapshot_date)
+        .execute(&mut *transaction)
+        .await
+        .expect("snapshot GUC is set");
+    transaction
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -259,6 +274,91 @@ async fn rerun_is_idempotent(pool: PgPool) {
             .expect("source row is readable");
     assert_eq!(station_occurrences, 1);
     assert_eq!(source_occurrences, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn source_state_history_records_old_and_new_provenance_without_raw(pool: PgPool) {
+    const ROW_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    let mut tx = begin_snapshot(&pool, "2026-09-30").await;
+    let station_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO stations (\
+             business_key, source_type, station_name, station_kind, location, \
+             location_precision, status, last_seen_snapshot, row_hash\
+         ) VALUES (\
+             $1, 'RRL', 'Source History', 'FB', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, \
+             'EXACT', 'ACTIVE', '2026-09-30', $2\
+         ) RETURNING id",
+    )
+    .bind("source-history")
+    .bind(ROW_HASH)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("station is inserted");
+    sqlx::query(
+        "INSERT INTO station_sources (\
+             station_id, source_type, source_record_id, source_dataset, source_file, \
+             source_url, source_license, retrieved_at, raw, row_hash, occurrence_count\
+         ) VALUES (\
+             $1, 'RRL', 'RRL/1', '1070', 'rrl.xlsx', 'https://example.test/old.xlsx', \
+             'CC BY 4.0', '2026-09-30T00:00:00Z', '{\"payload\": \"old\"}'::jsonb, $2, 2\
+         )",
+    )
+    .bind(station_id)
+    .bind(ROW_HASH)
+    .execute(&mut *tx)
+    .await
+    .expect("source is inserted");
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(&pool, "2026-10-05").await;
+    sqlx::query(
+        "UPDATE station_sources \
+         SET source_url = 'https://example.test/new.xlsx', \
+             source_license = 'CC BY-SA 4.0' \
+         WHERE station_id = $1",
+    )
+    .bind(station_id)
+    .execute(&mut *tx)
+    .await
+    .expect("source is updated");
+    tx.commit().await.expect("transaction commits");
+
+    let rows: Vec<SourceHistoryRow> = sqlx::query_as(
+        "SELECT snapshot_date, source_type, source_url, source_license, occurrence_count \
+         FROM station_source_state_history ORDER BY snapshot_date, id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("source history is readable");
+
+    assert_eq!(rows.len(), 2, "one history row per snapshot: {rows:?}");
+    assert_eq!(rows[0].0, date("2026-09-30"));
+    assert_eq!(rows[0].1, "RRL");
+    assert_eq!(rows[0].2.as_deref(), Some("https://example.test/old.xlsx"));
+    assert_eq!(rows[0].3.as_deref(), Some("CC BY 4.0"));
+    assert_eq!(rows[0].4, 2);
+    assert_eq!(rows[1].0, date("2026-10-05"));
+    assert_eq!(rows[1].1, "RRL");
+    assert_eq!(rows[1].2.as_deref(), Some("https://example.test/new.xlsx"));
+    assert_eq!(rows[1].3.as_deref(), Some("CC BY-SA 4.0"));
+    assert_eq!(rows[1].4, 2);
+
+    let has_raw: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM information_schema.columns \
+             WHERE table_name = 'station_source_state_history' AND column_name = 'raw'\
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("column lookup succeeds");
+    assert!(
+        !has_raw,
+        "source state history must never store raw payloads"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
