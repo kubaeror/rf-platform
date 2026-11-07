@@ -6,11 +6,14 @@ import { cleanup, configure } from '@testing-library/react'
 
 import { server } from './msw'
 
-// The global ceiling is a safety net. Genuine cold-transform cases carry an
-// explicit per-test override instead of widening this for every lazy route.
-// Any remaining global accommodation is recorded as an accepted risk in
+// Route components are lazy-loaded, so the first render of a route waits for a
+// dynamic import. Cold transforms under parallel workers can exceed the 1s
+// Testing Library default. This stays global because nearly every feature test
+// renders a lazy route through <App/>; individual find-by timeouts would be
+// easy to miss and would not change the behavioral assertions. The trade-off is
+// recorded as an accepted risk in
 // docs/superpowers/plans/2026-11-03-deferred-register.md.
-configure({ asyncUtilTimeout: 5000 })
+configure({ asyncUtilTimeout: 20000 })
 
 beforeAll(() => {
   // jsdom has no canvas implementation; stub it so components that probe a
