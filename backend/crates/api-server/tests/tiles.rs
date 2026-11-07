@@ -31,6 +31,7 @@ const IP_DIAGONAL: &str = "203.0.113.75";
 const IP_MOVED: &str = "203.0.113.76";
 const IP_LAYER_DELETED: &str = "203.0.113.77";
 const IP_LINK_LATEST_STATE: &str = "203.0.113.78";
+const IP_LINK_NULL_ENDPOINT: &str = "203.0.113.79";
 
 const ROW_HASH_STATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROW_HASH_LINK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -709,6 +710,58 @@ async fn historical_link_tiles_use_latest_state_with_null_endpoint(pool: PgPool)
     assert!(
         !body_contains(&body_bytes(after).await, "Latest Link"),
         "a link whose latest state lost an endpoint must not return an older segment"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_link_candidates_require_both_endpoints(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LINK_NULL_ENDPOINT,
+        "tile-link-null-admin",
+        "tile link null password",
+    )
+    .await;
+
+    // This station only ever has a location; its second endpoint is always
+    // NULL, so it must never enter the historical link candidate set.
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    sqlx::query(
+        "INSERT INTO stations (\
+             business_key, source_type, source_record_id, station_name, station_kind, \
+             location, location_name, location_precision, status, valid_from, valid_to, \
+             first_seen_snapshot, last_seen_snapshot, data_quality, occurrence_count, \
+             source_dataset, source_file, source_url, source_license, retrieved_at, row_hash\
+         ) VALUES (\
+             $1, 'RRL', 'RRL/3', 'Null Endpoint Link', 'LINK', \
+             ST_SetSRID(ST_MakePoint(21.0122, 52.2297), 4326)::geography, 'Warszawa', 'EXACT', \
+             'ACTIVE', '2026-01-01', '2027-01-01', '2026-09-01', '2026-09-30', 'HIGH', 1, \
+             '1070', 'rrl.xlsx', 'https://example.test/rrl.xlsx', 'CC BY 4.0', now(), $2\
+         )",
+    )
+    .bind("null-endpoint-link")
+    .bind(ROW_HASH_LINK)
+    .execute(&mut *tx)
+    .await
+    .expect("null-endpoint station is inserted");
+    tx.commit().await.expect("transaction commits");
+
+    let response = get(
+        &app,
+        "/api/v1/map/tiles/links/0/0/0.mvt?as_of=2026-09-30",
+        &jar,
+        IP_LINK_NULL_ENDPOINT,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(response).await, "Null Endpoint Link"),
+        "a station without a second endpoint must not become a link candidate"
     );
 }
 
