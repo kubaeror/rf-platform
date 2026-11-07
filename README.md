@@ -315,10 +315,11 @@ The runtime image:
   workers and OpenFreeMap tiles, with `frame-ancestors 'none'`;
 - proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
 
-Brotli is not enabled. The current `nginx:alpine` image ships Nginx 1.31.x,
-while Alpine's `nginx-mod-http-brotli` package requires Nginx 1.30.6. Gzip is
-the supported compression; brotli is an accepted risk to revisit when a
-compatible package exists.
+Brotli is not enabled. `nginx:1.30.6-alpine` (Alpine 3.24.4) ships
+Nginx `1.30.6-r1`, while Alpine's `nginx-mod-http-brotli-1.30.6-r0` requires
+exactly `nginx=1.30.6-r0`, so the module cannot be installed alongside the
+image's Nginx. Gzip remains the supported compression; brotli is an accepted
+risk to revisit when Alpine rebuilds the module for the image's nginx revision.
 
 If you point `VITE_MAP_STYLE_URL` at a different map host, add that host to the
 `connect-src`, `img-src`, and `style-src` directives in
