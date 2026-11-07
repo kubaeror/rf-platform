@@ -634,9 +634,12 @@ minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
 The WebSDR receiver list is admin-curated, never scraped. `WEBSDR_ALLOW_PRIVATE`
 stays `false` in production, and the worker validates each receiver URL plus
 every redirect/DNS hop against loopback, private, link-local, and multicast
-ranges. DNS rebinding remains a residual risk: an allowed hostname can resolve
-differently between validation and the fetch, so restrict the worker's network
-egress as the mitigation. This is an accepted risk recorded in the
+ranges. For every hop the worker resolves the hostname once, validates every
+answer, and pins the validated address in the request client with
+`resolve_to_addrs`; `Host` and TLS SNI stay on the receiver hostname. Pinned
+checks force direct egress with `.no_proxy()`, and network egress controls
+remain defense in depth. This closes DNS rebinding for the pinned path; the fix
+is recorded in the
 [deferred register](docs/superpowers/plans/2026-11-03-deferred-register.md).
 
 Live worker environment variables:

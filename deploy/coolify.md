@@ -550,9 +550,11 @@ is curated in the admin UI, not through environment variables.
 `WEBSDR_ALLOW_PRIVATE` must stay `false`. The worker validates receiver URLs and
 every redirect/DNS hop against loopback, private, link-local, and multicast
 addresses; enabling it would let a compromised admin entry reach the internal
-network. DNS rebinding remains a documented residual risk: an allowed hostname
-can resolve differently between validation and the fetch, with network egress
-controls as the mitigation. See the
+network. For every hop the worker resolves the hostname once, validates every
+answer, and pins the validated address with `resolve_to_addrs`; `Host` and TLS
+SNI stay on the receiver hostname. Pinned checks force direct egress with
+`.no_proxy()`, and network egress controls remain defense in depth. This closes
+DNS rebinding for the pinned path. See the
 [deferred register](../docs/superpowers/plans/2026-11-03-deferred-register.md).
 
 ### Deployment and first run

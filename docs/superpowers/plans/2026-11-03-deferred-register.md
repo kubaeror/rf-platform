@@ -24,7 +24,7 @@ register must not retain `planned` rows after the plan's final phase.
 | Step 4 login hardening (trusted proxy IP, password-hash error detail) | fixed | n/a | `a9c3723` reads the last non-empty `X-Forwarded-For` hop and stops echoing password-hash internals; tests live in `auth/rate_limit.rs`. The single-trusted-proxy assumption is documented in `deploy/coolify.md`. |
 | DNS rebinding for admin-curated WebSDR URLs | fixed | n/a | `dcb84a7` (`fix: pin websdr dns resolution`) resolves each request hop once and pins the approved addresses in the HTTP client while preserving `Host` and TLS SNI. Residual: network egress controls remain the defence against a compromised receiver host. |
 | Historical LOS requires a live channel row | fixed | n/a | `86aa390` (`fix: resolve historical los from state history`) reads `channel_key` from state history, so a channel that exists only in history still resolves. Residual: a `channel_id`-only request still needs a live row to map the id to its key. |
-| Pre-existing WebSDR English API message | fixed | n/a | `4c2d657` (`fix: localize websdr api messages`) replaces the WebSDR admin/API messages with the existing Polish copy; error codes are unchanged. |
+| Pre-existing WebSDR English API message | fixed | n/a | `4c2d657` (`fix: localize websdr api messages`) localized the WebSDR admin/API messages and `b4a608c` (`fix: localize remaining websdr validation`) finished the field-validation copy; error codes are unchanged. |
 
 ## P0 — security and correctness
 

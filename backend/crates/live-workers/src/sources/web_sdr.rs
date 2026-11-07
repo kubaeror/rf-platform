@@ -64,9 +64,14 @@ impl CheckedClient {
     /// addresses. The URL host itself is left unchanged, so `Host` and TLS SNI
     /// still match the receiver name.
     pub fn pinned(&self, target: &ResolvedReceiverUrl) -> anyhow::Result<reqwest::Client> {
+        // `resolve_to_addrs` only overrides the direct resolver. A system proxy
+        // would resolve the host itself and bypass the pinned address, so
+        // pinned checks always egress directly. A deployment that requires a
+        // proxy must treat that proxy as the egress control instead.
         let mut builder = reqwest::Client::builder()
             .user_agent(&self.user_agent)
-            .redirect(reqwest::redirect::Policy::none());
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy();
 
         if !target.addresses.is_empty() {
             let host = target.url.host_str().context("receiver URL has no host")?;
