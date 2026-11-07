@@ -868,8 +868,8 @@ so a backfill cannot replay rebuilt channel history as new alerts.
 City-only geocoding uses the pinned GeoNames reference table documented in
 [`data/geonames-pl-cities.README.md`](data/geonames-pl-cities.README.md).
 `0015_city_centroids.sql` intentionally seeds no rows: while the table is
-empty, city geocoding is inert and stations keep `UNKNOWN`. Import the TSV,
-then backfill existing city-only stations (`--dry-run` first):
+empty, city geocoding is inert and city-only stations keep `UNKNOWN`. Import
+the TSV, then backfill existing city-only stations (`--dry-run` first):
 
 ```bash
 docker compose cp data/geonames-pl-cities.tsv postgis:/tmp/geonames-pl-cities.tsv

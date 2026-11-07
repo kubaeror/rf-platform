@@ -263,14 +263,15 @@ pinned TSV is imported, city-only records stay `UNKNOWN` and city geocoding is
 inert. The import truncates and replaces the table inside one transaction, so
 it is repeatable.
 
-The TSV must be available inside the one-off `psql` container or migration job:
-copy `data/geonames-pl-cities.tsv` into it (or mount the repository checkout).
-Import with the owner/migration role because `rf_app` has no `TRUNCATE`
-privilege:
+Run the import in a psql-capable one-off container, not the migration image
+(which contains `sqlx` and the migrations but no `psql`). Copy the committed
+TSV into that container, or mount the repository checkout; the example uses
+`/tmp/geonames-pl-cities.tsv`. Use the owner connection exposed by the
+migration job as `$DATABASE_URL` because `rf_app` has no `TRUNCATE` privilege:
 
 ```bash
 docker cp data/geonames-pl-cities.tsv <one-off-container>:/tmp/geonames-pl-cities.tsv
-docker exec -i <one-off-container> psql "$DATABASE_URL_OWNER" -v ON_ERROR_STOP=1 <<'SQL'
+docker exec -i <one-off-container> psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
 TRUNCATE city_centroids;
 CREATE TEMP TABLE city_centroids_staging (

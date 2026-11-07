@@ -16,12 +16,14 @@ are addressed by these guardrails:
 - The reference data is the pinned GeoNames Poland dump
   `https://download.geonames.org/export/dump/PL.zip` (downloaded 2026-11-07,
   SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`),
-  imported explicitly into `city_centroids` by `0015_city_centroids.sql`. No
-  live geocoder is called at ingest or request time.
+  imported explicitly into `city_centroids` after `0015_city_centroids.sql`
+  creates the empty table. No live geocoder is called at ingest or request
+  time.
 - `scripts/build-geonames-pl.mjs` derives `data/geonames-pl-cities.tsv` from
-  populated places with valid coordinates. It uses GeoNames primary names and
-  invents no aliases. Ambiguous names (one normalized name at different
-  coordinates) are omitted by the `city_centroid_unique` view.
+  populated places with valid coordinates. It considers GeoNames primary names
+  and the dump's real `alternatenames`; it invents no aliases. Ambiguous names
+  (one normalized name at different coordinates) are omitted by the
+  `city_centroid_unique` view.
 - Only a station with no coordinate, `location_precision = 'UNKNOWN'`, and a
   non-empty `location_name` is geocoded. Exact and packed-DMS rows are never
   rewritten.
