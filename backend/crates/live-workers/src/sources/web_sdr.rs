@@ -24,7 +24,8 @@ use crate::context::WorkerContext;
 use crate::db::{self, GeoPoint, WebSdrReceiverDraft};
 use crate::receiver_check::ReceiverCheck;
 use crate::url_guard::{
-    validate_receiver_url, validate_receiver_url_syntax, validate_redirect_target,
+    ResolvedReceiverUrl, resolve_receiver_url, resolve_redirect_target, validate_receiver_url,
+    validate_receiver_url_syntax,
 };
 
 /// Maximum number of redirects followed for one check.
@@ -36,28 +37,44 @@ pub const MAX_CONCURRENT_CHECKS: usize = 4;
 
 const MARKERS: [&str; 4] = ["WebSDR", "KiwiSDR", "OpenWebRX", "PhantomSDR"];
 
-/// An HTTP client that is guaranteed to have automatic redirects disabled.
+/// An HTTP client factory that always disables automatic redirects and pins the
+/// approved DNS addresses for a single request hop.
 ///
-/// The inner client is private, so [`check_receiver`] cannot be handed a
-/// default `reqwest::Client` that silently follows redirects before the SSRF
-/// guard sees the hop.
+/// The stored user agent is reapplied to every pinned client, so the worker's
+/// outbound identity does not change between hops.
 #[derive(Clone)]
 pub struct CheckedClient {
-    inner: reqwest::Client,
+    user_agent: String,
 }
 
-/// Build a checked HTTP client with automatic redirects disabled.
+/// Build a checked-client factory with automatic redirects disabled.
 ///
 /// Redirects are followed by [`check_receiver`] so every hop can be re-validated
-/// against the SSRF guard.
+/// and pinned against the SSRF guard.
 pub fn build_client(user_agent: &str) -> anyhow::Result<CheckedClient> {
-    let inner = reqwest::Client::builder()
-        .user_agent(user_agent)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .context("building the WebSDR HTTP client")?;
+    Ok(CheckedClient {
+        user_agent: user_agent.to_string(),
+    })
+}
 
-    Ok(CheckedClient { inner })
+impl CheckedClient {
+    /// Build a client that resolves `target.url`'s host to the approved
+    /// addresses. The URL host itself is left unchanged, so `Host` and TLS SNI
+    /// still match the receiver name.
+    pub fn pinned(&self, target: &ResolvedReceiverUrl) -> anyhow::Result<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .user_agent(&self.user_agent)
+            .redirect(reqwest::redirect::Policy::none());
+
+        if !target.addresses.is_empty() {
+            let host = target.url.host_str().context("receiver URL has no host")?;
+            builder = builder.resolve_to_addrs(host, &target.addresses);
+        }
+
+        builder
+            .build()
+            .context("building the pinned WebSDR HTTP client")
+    }
 }
 
 /// Check one receiver.
@@ -87,8 +104,8 @@ async fn check_receiver_inner(
     url: &Url,
     allow_private: bool,
 ) -> ReceiverCheck {
-    let mut current = match validate_receiver_url(url.as_str(), allow_private).await {
-        Ok(url) => url,
+    let mut current = match resolve_receiver_url(url.as_str(), allow_private).await {
+        Ok(target) => target,
         Err(error) => {
             return ReceiverCheck::offline(
                 None,
@@ -103,7 +120,19 @@ async fn check_receiver_inner(
     let mut redirects = 0_usize;
 
     loop {
-        let response = match client.inner.get(current.clone()).send().await {
+        let request_client = match client.pinned(&current) {
+            Ok(request_client) => request_client,
+            Err(error) => {
+                return ReceiverCheck::offline(
+                    None,
+                    Some(elapsed_ms(started)),
+                    None,
+                    format!("building the pinned request failed: {error:#}"),
+                );
+            }
+        };
+
+        let response = match request_client.get(current.url.clone()).send().await {
             Ok(response) => response,
             Err(error) => {
                 return ReceiverCheck::offline(
@@ -163,7 +192,7 @@ async fn check_receiver_inner(
                 }
             };
 
-            let next = match current.join(location) {
+            let next = match current.url.join(location) {
                 Ok(next) => next,
                 Err(error) => {
                     return ReceiverCheck::offline(
@@ -175,7 +204,7 @@ async fn check_receiver_inner(
                 }
             };
 
-            let next = match validate_redirect_target(next.as_str(), allow_private).await {
+            let next = match resolve_redirect_target(next.as_str(), allow_private).await {
                 Ok(next) => next,
                 Err(error) => {
                     return ReceiverCheck::offline(
@@ -828,6 +857,26 @@ mod tests {
     ) -> ReceiverCheck {
         let url = validate_receiver_url_syntax(raw, allow_private).expect("test URL");
         check_receiver(client, &url, timeout, allow_private).await
+    }
+
+    #[tokio::test]
+    async fn pinned_client_reaches_a_host_without_dns() {
+        let base = spawn_server(vec![("/websdr", MockResponse::new("200 OK", "WebSDR"))], 1);
+        let address: std::net::SocketAddr = base
+            .strip_prefix("http://")
+            .expect("http base")
+            .parse()
+            .expect("mock server address");
+        let url = Url::parse(&format!("http://pinned.invalid:{}/websdr", address.port()))
+            .expect("pinned URL");
+        let target = crate::url_guard::ResolvedReceiverUrl {
+            url: url.clone(),
+            addresses: vec![address],
+        };
+        let pinned = test_client().pinned(&target).expect("pinned client");
+        let response = pinned.get(url).send().await.expect("pinned request");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.url().host_str(), Some("pinned.invalid"));
     }
 
     #[tokio::test]

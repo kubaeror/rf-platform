@@ -13,7 +13,7 @@
 //! and the HTTP client resolves it again when connecting. The admin-curated
 //! receiver list is the primary control.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -22,6 +22,16 @@ use url::{Host, Url};
 
 /// Upper bound for a DNS resolution triggered by the guard.
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A receiver URL together with the addresses the guard approved for it.
+///
+/// The HTTP client pins these addresses for the URL host, so the name is
+/// resolved exactly once per request hop.
+#[derive(Debug, Clone)]
+pub struct ResolvedReceiverUrl {
+    pub url: Url,
+    pub addresses: Vec<SocketAddr>,
+}
 
 /// Parse and structurally validate a receiver URL.
 ///
@@ -68,57 +78,81 @@ pub(crate) fn validate_receiver_url_syntax(raw: &str, allow_private: bool) -> an
     Ok(url)
 }
 
-/// Validate a redirect target with the same rules as the initial receiver URL.
+/// Resolve a redirect target with the same rules as the initial receiver URL.
 ///
 /// The hostname is resolved and every answer is checked, so a redirect to a
 /// name that points at a private address is rejected before the next request.
-pub async fn validate_redirect_target(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
-    validate_receiver_url(raw, allow_private)
+pub async fn resolve_redirect_target(
+    raw: &str,
+    allow_private: bool,
+) -> anyhow::Result<ResolvedReceiverUrl> {
+    resolve_receiver_url(raw, allow_private)
         .await
         .context("redirect target is not allowed")
 }
 
-/// Validate a URL and resolve its hostname, rejecting any blocked address.
-///
-/// This is the full check used before a receiver is stored and before every
-/// request hop.
-pub async fn validate_receiver_url(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
-    let url = validate_receiver_url_syntax(raw, allow_private)?;
-    resolve_receiver_host(&url, allow_private).await?;
-    Ok(url)
+/// Validate a redirect target and return only its URL.
+pub async fn validate_redirect_target(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
+    Ok(resolve_redirect_target(raw, allow_private).await?.url)
 }
 
-/// Resolve the URL host and reject the URL if any answer is a blocked address.
+/// Validate a URL and resolve its hostname, rejecting any blocked address.
+///
+/// This is the full check used before a receiver is stored. The returned
+/// addresses are pinned by the HTTP client at each request hop.
+pub async fn resolve_receiver_url(
+    raw: &str,
+    allow_private: bool,
+) -> anyhow::Result<ResolvedReceiverUrl> {
+    let url = validate_receiver_url_syntax(raw, allow_private)?;
+    let addresses = resolve_receiver_addresses(&url, allow_private).await?;
+    Ok(ResolvedReceiverUrl { url, addresses })
+}
+
+/// Validate a URL and return only its normalized form.
+pub async fn validate_receiver_url(raw: &str, allow_private: bool) -> anyhow::Result<Url> {
+    Ok(resolve_receiver_url(raw, allow_private).await?.url)
+}
+
+/// Resolve the URL host and reject it if any answer is a blocked address.
 ///
 /// A hostname is rejected when it is `localhost`, when resolution fails, or when
 /// any resolved address is loopback/private/CGNAT/link-local/multicast/
-/// reserved/unspecified.
-/// Literal IP hosts are checked without DNS. When `allow_private` is true the
-/// check is a no-op, which is intended for local development only.
-async fn resolve_receiver_host(url: &Url, allow_private: bool) -> anyhow::Result<()> {
-    if allow_private {
-        return Ok(());
-    }
-
+/// reserved/unspecified. Literal IP hosts are checked without DNS.
+///
+/// When `allow_private` is true, a domain is not resolved here and an empty
+/// address list is returned, which preserves local development behavior. A
+/// literal IP still returns its address so the client can pin it.
+async fn resolve_receiver_addresses(
+    url: &Url,
+    allow_private: bool,
+) -> anyhow::Result<Vec<SocketAddr>> {
     let host = url
         .host()
         .with_context(|| format!("receiver URL {url} has no host"))?;
+    let port = url
+        .port_or_known_default()
+        .context("receiver URL has no usable port")?;
 
     match host {
-        Host::Ipv4(address) => ensure_allowed(IpAddr::V4(address)),
-        Host::Ipv6(address) => ensure_allowed(IpAddr::V6(address)),
+        Host::Ipv4(address) => Ok(vec![SocketAddr::new(IpAddr::V4(address), port)]),
+        Host::Ipv6(address) => Ok(vec![SocketAddr::new(IpAddr::V6(address), port)]),
         Host::Domain(domain) => {
+            if allow_private {
+                return Ok(Vec::new());
+            }
+
             ensure_not_localhost(domain)?;
 
-            let port = url
-                .port_or_known_default()
-                .context("receiver URL has no usable port")?;
-            let addresses = tokio::time::timeout(DNS_TIMEOUT, lookup_host((domain, port)))
-                .await
-                .with_context(|| format!("resolving {domain:?} timed out"))?
-                .with_context(|| format!("resolving {domain:?}"))?;
+            let addresses: Vec<SocketAddr> =
+                tokio::time::timeout(DNS_TIMEOUT, lookup_host((domain, port)))
+                    .await
+                    .with_context(|| format!("resolving {domain:?} timed out"))?
+                    .with_context(|| format!("resolving {domain:?}"))?
+                    .collect();
 
-            ensure_resolved_addresses_allowed(domain, addresses)
+            ensure_resolved_addresses_allowed(domain, addresses.iter().copied())?;
+            Ok(addresses)
         }
     }
 }
@@ -459,14 +493,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_receiver_url_returns_the_literal_ip_address() {
+        let target = resolve_receiver_url("http://127.0.0.1:8073/", true)
+            .await
+            .expect("literal IP is allowed in dev mode");
+        assert_eq!(
+            target.addresses,
+            vec!["127.0.0.1:8073".parse().expect("socket address")]
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_receiver_url_still_rejects_private_literal_ips() {
+        assert!(
+            resolve_receiver_url("http://127.0.0.1:8073/", false)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn resolve_host_rechecks_a_parsed_url() {
         let public = Url::parse("http://8.8.8.8/").expect("url");
-        assert!(resolve_receiver_host(&public, false).await.is_ok());
+        assert!(resolve_receiver_url(public.as_str(), false).await.is_ok());
 
         let private = Url::parse("http://10.1.2.3/").expect("url");
-        assert!(resolve_receiver_host(&private, false).await.is_err());
+        assert!(resolve_receiver_url(private.as_str(), false).await.is_err());
 
         let allowed_private = Url::parse("http://10.1.2.3/").expect("url");
-        assert!(resolve_receiver_host(&allowed_private, true).await.is_ok());
+        assert!(
+            resolve_receiver_url(allowed_private.as_str(), true)
+                .await
+                .is_ok()
+        );
     }
 }
