@@ -1,9 +1,11 @@
 //! Station read queries.
 //!
-//! Current reads use the live `stations`/`station_channels` tables; `as_of`
-//! reads use the append-only state-history mirrors. Provenance metadata is not
-//! versioned, so both paths return the current `station_sources` rows. The
-//! `station_sources.raw` column is never selected.
+//! Current reads use the live `stations`/`station_channels` and
+//! `station_sources` tables; `as_of` reads use the append-only state-history
+//! mirrors for station, channel, and source provenance state. Historical
+//! provenance is only available from snapshots recorded after the source
+//! history backfill; older dates return an empty source list. The
+//! `station_sources.raw` column is never selected or stored in history.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::postgres::Postgres;
@@ -131,6 +133,17 @@ const SOURCES_SQL: &str = "\
     FROM station_sources \
     WHERE station_id = $1 \
     ORDER BY source_type, id";
+
+// Latest provenance per source identity at or before `$2`. `row_hash` keeps
+// distinct payloads as distinct rows, matching `station_sources_identity_uq`.
+const HISTORICAL_SOURCES_SQL: &str = "\
+    SELECT DISTINCT ON (source_type, coalesce(source_record_id, ''), row_hash) \
+           source_type, source_record_id, source_dataset, source_file, \
+           source_url, source_license, retrieved_at \
+    FROM station_source_state_history \
+    WHERE station_id = $1 AND snapshot_date <= $2 \
+    ORDER BY source_type, coalesce(source_record_id, ''), row_hash, \
+             snapshot_date DESC, id DESC";
 
 #[derive(Debug, sqlx::FromRow)]
 struct StationSummaryRow {
@@ -386,6 +399,8 @@ pub async fn list_stations(
 
 /// Fetch one station with its channels and provenance metadata.
 ///
+/// Current reads use the live tables. Historical reads use the latest state at
+/// or before `as_of` for the station, channels, and source provenance.
 /// Returns `None` when the live station is absent, or when no state row exists
 /// at or before `as_of` for a historical read.
 pub async fn get_station(
@@ -435,11 +450,19 @@ pub async fn get_station(
             .map_err(|error| query_error("station channels", error))?,
     };
 
-    let sources = sqlx::query_as::<_, SourceRow>(SOURCES_SQL)
-        .bind(id)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| query_error("station sources", error))?;
+    let sources = match as_of {
+        Some(as_of) => sqlx::query_as::<_, SourceRow>(HISTORICAL_SOURCES_SQL)
+            .bind(id)
+            .bind(as_of)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| query_error("station sources", error))?,
+        None => sqlx::query_as::<_, SourceRow>(SOURCES_SQL)
+            .bind(id)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| query_error("station sources", error))?,
+    };
 
     Ok(Some(row.into_detail(channels, sources)))
 }

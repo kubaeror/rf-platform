@@ -19,6 +19,7 @@ const IP_UNAUTH: &str = "203.0.113.40";
 const IP_LIST: &str = "203.0.113.41";
 const IP_DETAIL: &str = "203.0.113.42";
 const IP_HISTORY: &str = "203.0.113.43";
+const IP_SOURCE_HISTORY: &str = "203.0.113.44";
 
 const ROW_HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROW_HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -561,6 +562,122 @@ async fn station_detail_returns_channels_and_source_metadata_without_raw(pool: P
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn station_detail_returns_historical_source_provenance(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SOURCE_HISTORY,
+        "station-source-history-admin",
+        "station source history password",
+    )
+    .await;
+
+    // Keep the station state available from 2026-01-01 so an early as_of can
+    // still resolve the detail while having no source history yet.
+    let operator_id: i32 = sqlx::query_scalar(
+        "INSERT INTO operators (name, normalized_name) VALUES ('Operator A', 'operator a') \
+         RETURNING id",
+    )
+    .fetch_one(&state.db)
+    .await
+    .expect("operator is inserted");
+
+    let mut tx = begin_snapshot(&state.db, "2026-01-01").await;
+    let alpha = insert_alpha(&mut tx, operator_id).await;
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    insert_source(&mut tx, alpha).await;
+    tx.commit().await.expect("transaction commits");
+
+    let mut tx = begin_snapshot(&state.db, "2026-10-05").await;
+    sqlx::query(
+        "UPDATE station_sources \
+         SET source_url = 'https://example.test/rrl-new.xlsx', \
+             source_license = 'CC BY-SA 4.0' \
+         WHERE station_id = $1",
+    )
+    .bind(alpha)
+    .execute(&mut *tx)
+    .await
+    .expect("source is updated");
+    tx.commit().await.expect("transaction commits");
+
+    let detail = |as_of: &'static str| {
+        let app = app.clone();
+        let jar = jar.clone();
+        async move {
+            let response = get(
+                &app,
+                &format!("/api/v1/stations/{alpha}?as_of={as_of}"),
+                &jar,
+                IP_SOURCE_HISTORY,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK, "as_of={as_of}");
+            body_json(response).await
+        }
+    };
+
+    let old = detail("2026-09-30").await;
+    let sources = old["sources"].as_array().expect("sources array");
+    assert_eq!(sources.len(), 1, "as_of=2026-09-30: {old}");
+    assert_eq!(sources[0]["source_url"], "https://example.test/rrl.xlsx");
+    assert_eq!(sources[0]["source_license"], "CC BY 4.0");
+
+    let new = detail("2026-10-05").await;
+    let sources = new["sources"].as_array().expect("sources array");
+    assert_eq!(sources.len(), 1, "as_of=2026-10-05: {new}");
+    assert_eq!(
+        sources[0]["source_url"],
+        "https://example.test/rrl-new.xlsx"
+    );
+    assert_eq!(sources[0]["source_license"], "CC BY-SA 4.0");
+
+    let response = get(
+        &app,
+        &format!("/api/v1/stations/{alpha}"),
+        &jar,
+        IP_SOURCE_HISTORY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let current = body_json(response).await;
+    let sources = current["sources"].as_array().expect("sources array");
+    assert_eq!(
+        sources.len(),
+        1,
+        "current detail must return the latest provenance: {current}"
+    );
+    assert_eq!(
+        sources[0]["source_url"],
+        "https://example.test/rrl-new.xlsx"
+    );
+    assert_eq!(sources[0]["source_license"], "CC BY-SA 4.0");
+
+    let early = detail("2026-01-01").await;
+    assert_eq!(
+        early["sources"].as_array().expect("sources array").len(),
+        0,
+        "a snapshot before the backfill returns an empty source list: {early}"
+    );
+
+    let serialized = old.to_string();
+    assert!(
+        !serialized.contains("raw"),
+        "historical provenance must never expose raw data: {serialized}"
+    );
+    assert!(
+        !serialized.contains("raw payload must not leak"),
+        "historical provenance raw contents leaked: {serialized}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn historical_reads_use_latest_state_not_after_as_of(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
@@ -601,7 +718,7 @@ async fn historical_reads_use_latest_state_not_after_as_of(pool: PgPool) {
     assert_eq!(
         sources.len(),
         1,
-        "source provenance is not versioned and stays current"
+        "source provenance is read at the as_of snapshot"
     );
 
     let response = get(
