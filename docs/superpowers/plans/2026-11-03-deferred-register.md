@@ -80,7 +80,7 @@ register must not retain `planned` rows after the plan's final phase.
 
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
-| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a synthetic 28-column RRL fixture, and `limit=0`; the missing real 28-column Radiolink workbook is tracked as an accepted risk below. |
+| Parser edge cases and fixtures | fixed | n/a | `3f708c1` covers blank fields, invalid values, a synthetic 28-column RRL fixture, and `limit=0`; the real 28-column Radiolink workbook is covered by the fixture row below. |
 | Raw JSON and typed-cell fidelity | fixed | n/a | `09ad60c` normalizes raw JSON consistently and preserves typed-cell values where the schema permits. |
 | S3/config edge cases | fixed | n/a | `1da8457` and `3a4d47b` cover filename sanitization, empty env values, URL-resolver failures, and the invalid-`RUST_LOG` fallback. |
 | Network-site provenance and `ReferenceChannelRow.geometry` | fixed | n/a | `b7f8207` changes the reference-channel geometry handling; network-site provenance refresh/counts were verified by the existing `network_sites_upsert_and_expire` test. |
@@ -93,7 +93,7 @@ register must not retain `planned` rows after the plan's final phase.
 | --- | --- | --- | --- |
 | WebPush delivery is deferred | accepted risk | n/a | Deferred feature, not planned in this remediation. The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
 | City-level geocoding implementation | accepted risk | n/a | Task 4.6 decided against it (`docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`): a city centroid is not a station location, and the license/maintenance cost is not justified. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`; any future `CITY`-precision feature needs a versioned dataset, attribution, and a separate migration/backfill task. |
-| Real 28-column Radiolink fixture | accepted risk | n/a | No sanitized real 28-column Radiolink workbook is available. The 18-column fixture uses the real Radiolink headers (`backend/crates/uke-ingestor/tests/radiolink.rs`); the RRL extra-column test (`backend/crates/uke-ingestor/tests/rrl.rs`) covers the shared XLSX reader's handling of unknown trailing columns, not Radiolink's actual 28-column shape. Residual: a real 28-column Radiolink export and future schema drift are not covered. Revisit when a sanitized real workbook is available. |
+| Real 28-column Radiolink fixture | fixed | n/a | `backend/crates/uke-ingestor/tests/fixtures/radiolink_28.zip` is a sanitized real 28-column workbook from dane.gov.pl dataset `1066` (resource published 2026-09-30, `linie_radiowe_stan_na_2026-09-25.xlsx`, sheet `wykaz_pozwolen_na_strone_intern`). Operator names, permit numbers, and street addresses were replaced with synthetic values; column order, sheet name, coordinates, frequencies, date/number cell types, and blank patterns are preserved. `parses_real_28_column_workbook` asserts all 28 headers in order, a clean parse, canonical AB/BA grouping, representative fields, and the extra-column raw payload. Residual: future schema drift is not covered until the fixture is refreshed. |
 
 ## Final review follow-ups
 
