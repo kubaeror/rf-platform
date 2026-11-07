@@ -58,7 +58,7 @@ register must not retain `planned` rows after the plan's final phase.
 | --- | --- | --- | --- |
 | Auth timing and rate-limit hardening | fixed | n/a | `e689296` always verifies an Argon2 hash for unknown and inactive accounts; Redis login rate limiting was already present in `auth/rate_limit.rs`, and trusted-proxy IP/password-hash detail landed in `a9c3723`. |
 | Duplicated SQL helpers | fixed | n/a | `2e1900d` extracts the shared filter predicates and error mapping for current/historical station summary and count queries in `db/stations.rs` while keeping SQL semantics, bind order, and query plans identical. |
-| Test-depth gaps | fixed | n/a | Phases 1–3 map the named gaps to passing tests: DNS `pinned_client_reaches_a_host_without_dns` plus `websdr_checker_follows_redirects_and_revalidates_every_hop`/`websdr_guard_rechecks_redirect_hops`; historical LOS `los_as_of_uses_a_history_only_channel_by_key` and `los_as_of_rejects_a_history_only_channel_by_id`; WebSDR localization `admin_web_sdr_missing_receiver_is_localized`/`admin_web_sdr_localizes_field_validation` and the `frontend/src/features/admin/web-sdrs` suite; scans `historical_scan_survives_live_station_deletion`; tiles `historical_station_and_link_tiles_survive_live_station_deletion`; provenance `station_detail_returns_historical_source_provenance`/`source_state_history_records_old_and_new_provenance_without_raw`; reload payload `load_station_state_preserves_channels_and_empty_lists`. The Brotli and city-geocoding rows keep their own accepted-risk status until a compatible package or Phase 5 decision exists. |
+| Test-depth gaps | fixed | n/a | Phases 1–3 map the named gaps to passing tests: DNS `pinned_client_reaches_a_host_without_dns` plus `websdr_checker_follows_redirects_and_revalidates_every_hop`/`websdr_guard_rechecks_redirect_hops`; historical LOS `los_as_of_uses_a_history_only_channel_by_key` and `los_as_of_rejects_a_history_only_channel_by_id`; WebSDR localization `admin_web_sdr_missing_receiver_is_localized`/`admin_web_sdr_localizes_field_validation` and the `frontend/src/features/admin/web-sdrs` suite; scans `historical_scan_survives_live_station_deletion`; tiles `historical_station_and_link_tiles_survive_live_station_deletion`; provenance `station_detail_returns_historical_source_provenance`/`source_state_history_records_old_and_new_provenance_without_raw`; reload payload `load_station_state_preserves_channels_and_empty_lists`. The Brotli row keeps its accepted-risk status until a compatible package exists; city geocoding was fixed in Phase 5. |
 | Backfill metadata loss | fixed | n/a | `a4be6c8` and `e7502c7` source history from persisted `station_history.after` state and assert the recovered source/provenance metadata. |
 
 ## Step 6 minors
@@ -92,7 +92,7 @@ register must not retain `planned` rows after the plan's final phase.
 | Item | Status | Owner | Evidence / residual risk |
 | --- | --- | --- | --- |
 | WebPush delivery is deferred | accepted risk | n/a | Deferred feature, not planned in this remediation. The schema keeps `WEBPUSH` as a future channel type, while watchdog validation rejects it with 422. Residual: no push delivery path exists yet. |
-| City-level geocoding implementation | accepted risk | n/a | Task 4.6 decided against it (`docs/superpowers/specs/2026-11-03-city-geocoding-decision.md`): a city centroid is not a station location, and the license/maintenance cost is not justified. Residual: city-only amateur records stay `location NULL`/`UNKNOWN`; any future `CITY`-precision feature needs a versioned dataset, attribution, and a separate migration/backfill task. |
+| City-level geocoding implementation | fixed | n/a | Gate G4 reversed the 2026-11-04 decision. `7cbdb6d` adds the pinned GeoNames `PL.zip` dump (CC BY 4.0, SHA-256 in `data/geonames-pl-cities.README.md`), derived `data/geonames-pl-cities.tsv`, and `0015_city_centroids.sql`; `5a72535` geocodes only no-coordinate `UNKNOWN` rows during ingest and records the GeoNames provenance; `da0df72` adds `api-server admin backfill-city-centroids [--dry-run] [--batch-size N]`; `a5818eb` labels `CITY` as `Centroid miejscowości` with the approximate note. Exact rows are untouched. Residual: ambiguous or unmatched cities stay `UNKNOWN`, and a centroid is area-level, not an exact station location. |
 | Real 28-column Radiolink fixture | fixed | n/a | `backend/crates/uke-ingestor/tests/fixtures/radiolink_28.zip` is a sanitized real 28-column workbook from dane.gov.pl dataset `1066` (resource published 2026-09-30, `linie_radiowe_stan_na_2026-09-25.xlsx`, sheet `wykaz_pozwolen_na_strone_intern`). Operator names, permit numbers, and street addresses were replaced with synthetic values; column order, sheet name, coordinates, frequencies, date/number cell types, and blank patterns are preserved. `parses_real_28_column_workbook` asserts all 28 headers in order, a clean parse, canonical AB/BA grouping, representative fields, and the extra-column raw payload. Residual: future schema drift is not covered until the fixture is refreshed. |
 
 ## Final review follow-ups
@@ -119,8 +119,9 @@ register must not retain `planned` rows after the plan's final phase.
 
 ## Closing note
 
-Closed on 2026-11-04 after the remediation branch's Phase 4. Each later task
-updates its own rows with the evidence from its commit. At the end of
+Closed on 2026-11-04 after the remediation branch's Phase 4 and updated on
+2026-11-07 for the Phase 5 city-geocoding reversal. Each later task updates its
+own rows with the evidence from its commit. At the end of
 `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`, no `planned`
 row may remain: every item must be `fixed`, `accepted risk`, or `out of scope`,
 with the residual risk or exclusion still explicit.
