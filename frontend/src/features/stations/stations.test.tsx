@@ -603,6 +603,46 @@ describe('StationDetailPanel', () => {
     expect(screen.queryByText(/raw/)).not.toBeInTheDocument()
   })
 
+  it('city_precision_is_labelled_as_an_approximate_centroid', async () => {
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({ location_precision: 'CITY' }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Centroid miejscowości')).toBeInTheDocument()
+    expect(
+      screen.getByText('Lokalizacja przybliżona — centroid miejscowości.'),
+    ).toBeInTheDocument()
+  })
+
+  it('exact_precision_does_not_show_the_approximate_note', async () => {
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({ location_precision: 'EXACT' }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    useUiStore.setState({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Dokładna')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Lokalizacja przybliżona — centroid miejscowości.'),
+    ).not.toBeInTheDocument()
+  })
+
   it('station_detail_never_links_unsafe_source_urls', async () => {
     const unsafeUrls = [
       'javascript:alert(1)',

@@ -1,8 +1,47 @@
 # City-level geocoding decision
 
-**Status:** decided 2026-11-04 (Task 4.6); no implementation is planned.
-**Scope:** amateur records whose source exposes a city/locality but no
-coordinate.
+**Status:** reversed 2026-11-07 by the owner's execution instruction (Gate
+G4); city centroids from GeoNames CC BY 4.0 are implemented. The original
+2026-11-04 decision and rationale are kept below as history.
+**Scope:** amateur and other station records whose source exposes a
+city/locality but no coordinate.
+
+## Reversal — 2026-11-07 (Gate G4)
+
+The owner approved the previously rejected option: a city centroid may fill a
+city-only record with `location_precision = 'CITY'`, using GeoNames under CC BY
+4.0 with attribution. The original accuracy, privacy, and maintenance concerns
+are addressed by these guardrails:
+
+- The reference data is the pinned GeoNames Poland dump
+  `https://download.geonames.org/export/dump/PL.zip` (downloaded 2026-11-07,
+  SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`),
+  imported explicitly into `city_centroids` by `0015_city_centroids.sql`. No
+  live geocoder is called at ingest or request time.
+- `scripts/build-geonames-pl.mjs` derives `data/geonames-pl-cities.tsv` from
+  populated places with valid coordinates. It uses GeoNames primary names and
+  invents no aliases. Ambiguous names (one normalized name at different
+  coordinates) are omitted by the `city_centroid_unique` view.
+- Only a station with no coordinate, `location_precision = 'UNKNOWN'`, and a
+  non-empty `location_name` is geocoded. Exact and packed-DMS rows are never
+  rewritten.
+- The station keeps its source city in `location_name`; `CITY` means an
+  area-level approximation, not an address. The UI labels it `Centroid
+  miejscowości` with `Lokalizacja przybliżona — centroid miejscowości.`
+- Each geocoded row gets a `station_sources` row with
+  `source_dataset = geonames-pl-cities`, the pinned URL, `CC BY 4.0`, and the
+  matched name/version in `raw`. The first ingest/backfill changes the row hash
+  and records one `MODIFIED` event; later runs are idempotent.
+- `api-server admin backfill-city-centroids [--dry-run] [--batch-size N]`
+  applies the same lookup to existing rows without touching a row that already
+  has a coordinate. No-match and ambiguous cities stay `NULL`/`UNKNOWN`.
+- Residual risk: ambiguous or unmatched cities remain `UNKNOWN`, and a city
+  centroid is area-level, not an exact station location.
+
+## Original decision (2026-11-04, superseded)
+
+The following context, options, recommendation, and decision are retained as
+the rationale that the reversal above replaces.
 
 ## Context
 
