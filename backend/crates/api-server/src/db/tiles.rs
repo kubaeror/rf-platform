@@ -241,9 +241,9 @@ const CURRENT_LINKS_SQL: &str = tile_sql!(
     SELECT ST_AsMVT(features.*, 'links', 4096, 'geom') FROM features"
 );
 
-// Historical links prefilter with a tile-local 4326 segment intersection that
-// matches the expression GiST index from migration 0012, then select the latest
-// state per candidate before applying the exact Web Mercator predicate.
+// Historical links prefilter with a tile-local Mercator segment intersection
+// that matches the expression GiST index from migration 0013, then select the
+// latest state per candidate before applying the exact Web Mercator predicate.
 const HISTORICAL_LINKS_SQL: &str = tile_sql!(
     "candidates AS ( \
         SELECT DISTINCT h.station_id \
@@ -252,8 +252,11 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
           AND h.location IS NOT NULL \
           AND h.point_b_location IS NOT NULL \
           AND ST_Intersects( \
-              ST_MakeLine(h.location::geometry, h.point_b_location::geometry), \
-              bounds.geom4326 \
+              ST_Transform( \
+                  ST_MakeLine(h.location::geometry, h.point_b_location::geometry), \
+                  3857 \
+              ), \
+              bounds.geom \
           ) \
     ), \
     latest AS ( \

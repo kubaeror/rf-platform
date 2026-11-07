@@ -32,6 +32,7 @@ const IP_MOVED: &str = "203.0.113.76";
 const IP_LAYER_DELETED: &str = "203.0.113.77";
 const IP_LINK_LATEST_STATE: &str = "203.0.113.78";
 const IP_LINK_NULL_ENDPOINT: &str = "203.0.113.79";
+const IP_HISTORICAL_DIAGONAL: &str = "203.0.113.90";
 
 const ROW_HASH_STATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ROW_HASH_LINK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -384,6 +385,66 @@ async fn link_tiles_use_web_mercator_tile_space(pool: PgPool) {
     assert!(
         !body_contains(&body_bytes(lonlat).await, "Diagonal Link"),
         "a tile crossed only by the 4326 segment must not emit a Mercator-rendered link"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn historical_link_tiles_use_web_mercator_tile_space(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_HISTORICAL_DIAGONAL,
+        "tile-history-diagonal-admin",
+        "tile history diagonal password",
+    )
+    .await;
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    insert_link(
+        &mut tx,
+        "historical-diagonal-link",
+        "Historical Diagonal Link",
+        (0.0, 0.0),
+        (60.0, 60.0),
+        ROW_HASH_LINK,
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    // Tile z=7/x=74/y=51 is crossed by the 3857 chord but not by the 4326
+    // straight segment. The historical candidate prefilter must use the same
+    // Mercator space as the exact predicate.
+    let mercator = get(
+        &app,
+        "/api/v1/map/tiles/links/7/74/51.mvt?as_of=2026-09-30",
+        &jar,
+        IP_HISTORICAL_DIAGONAL,
+    )
+    .await;
+    assert_eq!(mercator.status(), StatusCode::OK);
+    assert_content_type(&mercator, "historical mercator diagonal link tile");
+    assert!(
+        body_contains(&body_bytes(mercator).await, "Historical Diagonal Link"),
+        "a historical link crossing the tile in 3857 must not be dropped by a 4326 prefilter"
+    );
+
+    // Tile z=7/x=73/y=54 is crossed only by the 4326 segment; the exact 3857
+    // predicate must still reject it.
+    let lonlat = get(
+        &app,
+        "/api/v1/map/tiles/links/7/73/54.mvt?as_of=2026-09-30",
+        &jar,
+        IP_HISTORICAL_DIAGONAL,
+    )
+    .await;
+    assert_eq!(lonlat.status(), StatusCode::OK);
+    assert!(
+        !body_contains(&body_bytes(lonlat).await, "Historical Diagonal Link"),
+        "a tile crossed only by the 4326 segment must not emit a historical link"
     );
 }
 
