@@ -37,6 +37,15 @@ enum AdminCommand {
     },
     /// Rebuild the derived state-history tables from station history.
     BackfillState,
+    /// Apply pinned city centroids to existing city-only stations.
+    BackfillCityCentroids {
+        /// Report what would change without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Candidate rows read per transaction.
+        #[arg(long, default_value_t = 500)]
+        batch_size: i64,
+    },
 }
 
 #[tokio::main]
@@ -59,6 +68,13 @@ async fn main() -> anyhow::Result<()> {
         Command::Admin {
             command: AdminCommand::BackfillState,
         } => backfill_state().await,
+        Command::Admin {
+            command:
+                AdminCommand::BackfillCityCentroids {
+                    dry_run,
+                    batch_size,
+                },
+        } => backfill_city_centroids(dry_run, batch_size).await,
     }
 }
 
@@ -154,6 +170,40 @@ async fn backfill_state() -> anyhow::Result<()> {
     println!(
         "backfilled state history: {} station rows, {} channel rows, {} network-site rows",
         counts.stations, counts.channels, counts.network_sites
+    );
+
+    Ok(())
+}
+
+async fn backfill_city_centroids(dry_run: bool, batch_size: i64) -> anyhow::Result<()> {
+    // The backfill only needs Postgres; do not require Redis or bind settings
+    // for a DB-only maintenance job.
+    let database_url =
+        std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL must be set"))?;
+
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&database_url)
+        .await?;
+
+    let counts =
+        api_server::admin::city_centroids::backfill_city_centroids(&pool, dry_run, batch_size)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+
+    println!(
+        "city centroid backfill{}: {} candidates, {} updated, {} skipped",
+        if dry_run { " (dry run)" } else { "" },
+        counts.candidates,
+        counts.updated,
+        counts.skipped
+    );
+    tracing::info!(
+        dry_run,
+        candidates = counts.candidates,
+        updated = counts.updated,
+        skipped = counts.skipped,
+        "city centroid backfill finished"
     );
 
     Ok(())

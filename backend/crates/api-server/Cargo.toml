@@ -37,6 +37,7 @@ uuid = { version = "1.29.0", features = ["v4", "serde"] }
 url = "2.5.8"
 core-models = { path = "../core-models" }
 rf-engine = { path = "../rf-engine" }
+uke-ingestor = { path = "../uke-ingestor" }
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }

@@ -8,7 +8,9 @@ mod common;
 use axum::http::{Method, StatusCode};
 use serde_json::Value;
 use sqlx::PgPool;
+use uuid::Uuid;
 
+use api_server::admin::city_centroids::backfill_city_centroids;
 use api_server::{Role, app};
 
 use common::{CookieJar, body_json, login_as_admin, login_ok, request, seed_user, send, state};
@@ -348,4 +350,167 @@ async fn ingest_runs_require_admin_and_authentication(pool: PgPool) {
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn seed_city_centroid(pool: &PgPool, name: &str, normalized_name: &str, lat: f64, lon: f64) {
+    sqlx::query(
+        "INSERT INTO city_centroids \
+         (name, normalized_name, lat, lon, source_version, attribution) \
+         VALUES ($1, $2, $3, $4, '2026-11-07', 'GeoNames, CC BY 4.0')",
+    )
+    .bind(name)
+    .bind(normalized_name)
+    .bind(lat)
+    .bind(lon)
+    .execute(pool)
+    .await
+    .expect("city centroid is seeded");
+}
+
+async fn seed_station(
+    pool: &PgPool,
+    station_name: &str,
+    location_name: &str,
+    location: Option<(f64, f64)>,
+    precision: &str,
+) -> Uuid {
+    let business_key = Uuid::new_v4().simple().to_string();
+    let row_hash = "a".repeat(64);
+    sqlx::query_scalar(
+        "INSERT INTO stations \
+         (business_key, source_type, station_name, station_kind, location, \
+          location_name, location_precision, row_hash) \
+         VALUES ($1, 'RRL', $2, 'FB', \
+                 CASE WHEN $3::float8 IS NULL THEN NULL \
+                      ELSE ST_SetSRID(ST_MakePoint($4::float8, $3::float8), 4326)::geography END, \
+                 $5, $6::location_precision, $7) \
+         RETURNING id",
+    )
+    .bind(business_key)
+    .bind(station_name)
+    .bind(location.map(|(lat, _)| lat))
+    .bind(location.map(|(_, lon)| lon))
+    .bind(location_name)
+    .bind(precision)
+    .bind(row_hash)
+    .fetch_one(pool)
+    .await
+    .expect("station is seeded")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn city_centroid_backfill_updates_only_city_only_rows(pool: PgPool) {
+    seed_city_centroid(&pool, "Warszawa", "warszawa", 52.2297, 21.0122).await;
+    seed_city_centroid(&pool, "Łódź", "lodz", 51.7706, 19.4740).await;
+    seed_city_centroid(&pool, "Łódź", "lodz", 52.2545, 16.7423).await;
+
+    let matching = seed_station(&pool, "Matching", "Warszawa", None, "UNKNOWN").await;
+    let no_match = seed_station(&pool, "NoMatch", "Atlantyda", None, "UNKNOWN").await;
+    let ambiguous = seed_station(&pool, "Ambiguous", "Łódź", None, "UNKNOWN").await;
+    let exact = seed_station(&pool, "Exact", "Warszawa", Some((52.1, 21.1)), "EXACT").await;
+    let unknown_with_location = seed_station(
+        &pool,
+        "UnknownWithLocation",
+        "Warszawa",
+        Some((52.2, 21.2)),
+        "UNKNOWN",
+    )
+    .await;
+
+    let counts = backfill_city_centroids(&pool, false, 2)
+        .await
+        .expect("backfill succeeds");
+    assert_eq!(counts.candidates, 3);
+    assert_eq!(counts.updated, 1);
+    assert_eq!(counts.skipped, 2);
+
+    let row: (Option<f64>, Option<f64>, String, String) = sqlx::query_as(
+        "SELECT ST_Y(location::geometry)::float8, ST_X(location::geometry)::float8, \
+                location_precision::text, row_hash \
+         FROM stations WHERE id = $1",
+    )
+    .bind(matching)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, Some(52.2297));
+    assert_eq!(row.1, Some(21.0122));
+    assert_eq!(row.2, "CITY");
+    assert_ne!(row.3, "a".repeat(64));
+
+    let skipped: Vec<(Option<f64>, String)> = sqlx::query_as(
+        "SELECT ST_Y(location::geometry)::float8, location_precision::text \
+         FROM stations WHERE id = ANY($1) ORDER BY station_name",
+    )
+    .bind(vec![no_match, ambiguous])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for (latitude, precision) in skipped {
+        assert_eq!(latitude, None);
+        assert_eq!(precision, "UNKNOWN");
+    }
+
+    for untouched in [exact, unknown_with_location] {
+        let (latitude, precision, row_hash): (Option<f64>, String, String) = sqlx::query_as(
+            "SELECT ST_Y(location::geometry)::float8, location_precision::text, row_hash \
+             FROM stations WHERE id = $1",
+        )
+        .bind(untouched)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(latitude.is_some());
+        assert_ne!(precision, "CITY");
+        assert_eq!(row_hash, "a".repeat(64));
+    }
+
+    let provenance: (Option<String>, Option<String>, Option<String>, Value) = sqlx::query_as(
+        "SELECT source_record_id, source_dataset, source_license, raw \
+         FROM station_sources WHERE station_id = $1",
+    )
+    .bind(matching)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(provenance.0, None);
+    assert_eq!(provenance.1.as_deref(), Some("geonames-pl-cities"));
+    assert_eq!(provenance.2.as_deref(), Some("CC BY 4.0"));
+    assert_eq!(provenance.3["city_centroid"]["name"], "Warszawa");
+    assert_eq!(provenance.3["city_centroid"]["version"], "2026-11-07");
+
+    let second = backfill_city_centroids(&pool, false, 2)
+        .await
+        .expect("second backfill succeeds");
+    // The two unmatched rows stay candidates by design; geocoding is
+    // idempotent because no row is updated twice.
+    assert_eq!(second.candidates, 2);
+    assert_eq!(second.updated, 0);
+    assert_eq!(second.skipped, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn city_centroid_backfill_dry_run_does_not_write(pool: PgPool) {
+    seed_city_centroid(&pool, "Kraków", "krakow", 50.0614, 19.9366).await;
+    let station = seed_station(&pool, "DryRun", "Kraków", None, "UNKNOWN").await;
+
+    let counts = backfill_city_centroids(&pool, true, 100)
+        .await
+        .expect("dry run succeeds");
+    assert_eq!(counts.candidates, 1);
+    assert_eq!(counts.updated, 1);
+    assert_eq!(counts.skipped, 0);
+
+    let (latitude, precision): (Option<f64>, String) = sqlx::query_as(
+        "SELECT ST_Y(location::geometry)::float8, location_precision::text \
+         FROM stations WHERE id = $1",
+    )
+    .bind(station)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(latitude, None);
+    assert_eq!(precision, "UNKNOWN");
 }
