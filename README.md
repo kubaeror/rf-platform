@@ -34,6 +34,7 @@ see [`deploy/coolify.md`](deploy/coolify.md).
 rf-platform/
 ├── .env.example
 ├── .github/
+│   ├── dependabot.yml
 │   └── workflows/
 │       └── ci.yml
 ├── .gitignore
@@ -121,13 +122,13 @@ Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 
 ## CI and release gates
 
-`.github/workflows/ci.yml` runs on every push and pull request. The required
-release gates are:
+`.github/workflows/ci.yml` runs on every push and pull request. The jobs are:
 
 | Job | What it enforces |
 | --- | --- |
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, and `scripts/check-docs.sh`. |
 | `frontend` | `npm ci`, lint, type-check, unit tests, production build, and bundle budgets. |
+| `lighthouse` | Production build, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for the login page. |
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
@@ -136,7 +137,18 @@ release gates are:
 The `backup-restore` job also runs the PostGIS backup/restore smoke on every
 push but is not part of the required branch-protection set.
 
-Protect `Master` so a pull request cannot merge unless the six checks above pass
+The `lighthouse` job runs on every push and uploads
+`frontend/lighthouse-report`. It is not a required check yet: promote it to
+the branch-protection set only after two green runs.
+
+Dependabot opens weekly update pull requests for Cargo (`/backend`), npm
+(`/frontend`), GitHub Actions (repository root), and the backend and frontend
+Dockerfiles. Patch and minor Cargo/npm updates are grouped into one PR per
+ecosystem. MapLibre GL and `@maplibre/maplibre-gl-style-spec` majors are
+ignored because they must be bumped together in a manual, reviewed change.
+
+Protect `Master` so a pull request cannot merge unless the six required checks
+(`test`, `frontend`, `migrations`, `docker`, `e2e`, `audit`) pass
 on an up-to-date branch, force pushes and deletions are blocked, and
 administrators keep an emergency override:
 
