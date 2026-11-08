@@ -2,8 +2,10 @@
 # End-to-end backup/restore smoke: create a migrated source database, seed one
 # station, dump it as rf_backup, restore into a second scratch database, run
 # the schema and constraint checks, assert the seeded row survived, then drop
-# both databases. No S3 endpoint is required; the local target stands in for
-# the object store.
+# all scratch databases. A third empty database proves that a dump without the
+# required tables fails before upload, and a second restore into the non-empty
+# target proves the RESTORE_ALLOW_NONEMPTY guard. No S3 endpoint is required;
+# the local target stands in for the object store.
 #
 # Required environment:
 #   OWNER_DATABASE_URL  owner/migration connection string (CREATE DATABASE, DDL)

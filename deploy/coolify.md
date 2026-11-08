@@ -1405,9 +1405,10 @@ SeaweedFS. The RTO target is under 4 h for each, including the schema and
 constraint checks; verify the measured time in the quarterly drill. A quarterly
 drill that has not run is a finding, not a pass.
 
-Store backup credentials in Coolify, not in the repository. Do not reuse the
-ingestor's S3 credentials, the owner database URL, or the local development
-values from `.env.example`.
+Store backup credentials in the host scheduler's mode-0600
+`/etc/rf/backup-*.env` files (or an injected secret manager), never in the
+repository. Do not reuse the ingestor's S3 credentials, the owner database URL,
+or the local development values from `.env.example`.
 
 ## Staging
 
@@ -1577,6 +1578,16 @@ the staging database.
    export RESTORE_CONFIRM=restore
    export RESTORE_CHECK_DIR="$PWD/scripts"
 
+   # bootstrap-db-roles.sh and check-db-roles.sh read the six role passwords
+   # from the environment. These must be the staging-only secrets, never the
+   # production values.
+   export RF_API_PASSWORD='<staging-rf_api-password>'
+   export RF_INGESTOR_PASSWORD='<staging-rf_ingestor-password>'
+   export RF_LIVE_PASSWORD='<staging-rf_live-password>'
+   export RF_WATCHDOG_PASSWORD='<staging-rf_watchdog-password>'
+   export RF_BACKUP_PASSWORD='<staging-rf_backup-password>'
+   export RF_MAINT_PASSWORD='<staging-rf_maint-password>'
+
    ./deploy/backup/restore-postgis.sh
    ./scripts/bootstrap-db-roles.sh
    ./scripts/check-db-roles.sh
@@ -1585,17 +1596,23 @@ the staging database.
    Both URLs now name `rf_staging`, not `rf_sanitize_src`. Point the staging
    API, live-workers, ingestor, and watchdog `DATABASE_URL` values at the same
    staging database (each with its own runtime role). Create the staging-only
-   admin with the staging `rf_api` URL:
+   admin with the staging `rf_api` URL. `api-server admin create` reads
+   `DATABASE_URL`, not `RF_API_DATABASE_URL`, so export both to the same
+   staging `rf_api` URL:
 
    ```bash
    export RF_API_DATABASE_URL="postgres://rf_api:$(cat /run/secrets/rf-api-staging-password)@<staging-postgis-service>:5432/$STAGING_DB"
+   # The CLI reads DATABASE_URL; keep it identical to the staging rf_api URL.
+   export DATABASE_URL="$RF_API_DATABASE_URL"
    printf '%s\n' "$STAGING_ADMIN_PASSWORD" | \
      api-server admin create --username <staging-admin> --password-stdin
    ```
 
    The password in `/run/secrets/rf-api-staging-password` must be the same
-   staging secret exported as `RF_API_PASSWORD` for `bootstrap-db-roles.sh`.
-   Never reuse the production `rf_api` password or production admin account.
+   staging secret exported as `RF_API_PASSWORD` for `bootstrap-db-roles.sh`;
+   `RF_API_DATABASE_URL` and `DATABASE_URL` must therefore be the same staging
+   `rf_api` URL. Never reuse the production `rf_api` password or production
+   admin account.
 5. **Destroy the raw copy.** Drop `rf_sanitize_src` with `WITH (FORCE)`,
    delete `/tmp/rf-staging-sanitized.dump` after the staging restore succeeds,
    and confirm no raw dump was copied to object storage or a shared drive.

@@ -456,8 +456,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `BACKUP_S3_PREFIX` | Object prefix; `postgis` for the database job, `seaweedfs` for the volume job. |
 | `BACKUP_LOCAL_DIR` | Optional local directory instead of S3; used by the smoke and CI. Unset in production. |
 | `BACKUP_HEALTHCHECK_URL` | Optional healthcheck ping sent after a successful backup; an external monitor alerts when pings stop. |
-| `AWS_ACCESS_KEY_ID` | Access key for the off-host backup bucket, read by the AWS CLI; Coolify only. |
-| `AWS_SECRET_ACCESS_KEY` | Secret key for the off-host backup bucket; Coolify only. |
+| `AWS_ACCESS_KEY_ID` | Access key for the off-host backup bucket, read by the AWS CLI; stored in the host scheduler's mode-0600 `/etc/rf/backup-*.env` file, never committed. |
+| `AWS_SECRET_ACCESS_KEY` | Secret key for the off-host backup bucket; stored in the host scheduler's mode-0600 `/etc/rf/backup-*.env` file, never committed. |
 | `AWS_DEFAULT_REGION` | Fallback region for the AWS CLI when `BACKUP_S3_REGION` is unset. |
 | `RESTORE_DATABASE_URL` | Empty scratch database with DDL/owner rights for a restore drill; never a runtime role. |
 | `RESTORE_SOURCE` | Local dump path or `s3://` object passed to `restore-postgis.sh`. |
@@ -635,8 +635,9 @@ The backup image lives in `deploy/backup/` and is based on the pinned
 ```bash
 docker build -t rf-backup deploy/backup
 
-# Local/CI smoke: two scratch databases, a seeded station, dump as rf_backup,
-# restore, schema/constraints, seeded-row assertion, cleanup.
+# Local/CI smoke: three scratch databases (source, restore target, empty
+# negative control), a seeded station, dump as rf_backup, restore,
+# schema/constraints, seeded-row assertion, cleanup.
 OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
   RF_BACKUP_PASSWORD="$RF_BACKUP_PASSWORD" \
   ./scripts/backup-restore-smoke.sh
