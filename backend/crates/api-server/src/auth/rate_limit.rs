@@ -58,6 +58,19 @@ pub fn client_ip(headers: &HeaderMap, connect_info: Option<&ConnectInfo<SocketAd
 /// can trigger from one address.
 pub const LOGIN_IP_MAX_ATTEMPTS: u32 = 30;
 
+/// Atomically increments a login counter and guarantees it expires.
+///
+/// `INCR` and `EXPIRE` run in one script, so a crash cannot leave a counter
+/// without a TTL. The `TTL < 0` branch also repairs counters written by an
+/// older process, which used a separate `EXPIRE` that could be lost.
+const LOGIN_COUNTER_LUA: &str = r"
+local count = redis.call('INCR', KEYS[1])
+if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count
+";
+
 /// Count a login attempt and reject it when either window is exhausted.
 ///
 /// `INCR` runs before password verification, so the next attempt after the
@@ -84,20 +97,12 @@ pub async fn check_login_attempt(
 async fn check_counter(state: &AppState, key: &str, max: i64) -> Result<(), ApiError> {
     let mut connection = state.redis.get().await.map_err(rate_limiter_unavailable)?;
 
-    let count: i64 = deadpool_redis::redis::cmd("INCR")
-        .arg(key)
-        .query_async(&mut connection)
+    let count: i64 = deadpool_redis::redis::Script::new(LOGIN_COUNTER_LUA)
+        .key(key)
+        .arg(state.config.login_window_secs)
+        .invoke_async(&mut connection)
         .await
         .map_err(rate_limiter_unavailable)?;
-
-    if count == 1 {
-        deadpool_redis::redis::cmd("EXPIRE")
-            .arg(key)
-            .arg(state.config.login_window_secs)
-            .query_async::<i64>(&mut connection)
-            .await
-            .map_err(rate_limiter_unavailable)?;
-    }
 
     if count > max {
         return Err(ApiError::too_many_requests("too many login attempts"));
@@ -203,5 +208,54 @@ mod tests {
     #[test]
     fn client_ip_is_unknown_without_xff_or_socket() {
         assert_eq!(client_ip(&HeaderMap::new(), None), "unknown");
+    }
+
+    /// A counter left without a TTL models a crash between `INCR` and
+    /// `EXPIRE`. The next attempt must repair the expiry instead of leaving
+    /// the login permanently blocked. Needs a reachable Redis:
+    /// `REDIS_URL=redis://127.0.0.1:6379 cargo test -p api-server
+    /// check_counter_repairs_missing_ttl -- --ignored`.
+    #[tokio::test]
+    #[ignore = "requires a reachable Redis instance"]
+    async fn check_counter_repairs_missing_ttl() {
+        let redis_url = std::env::var("REDIS_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| crate::ApiConfig::for_test().redis_url);
+        let state = crate::AppState::from_config(std::sync::Arc::new(
+            crate::ApiConfig::for_test_with_redis(redis_url),
+        ));
+
+        let key = format!("rate-limit-test:{}", uuid::Uuid::new_v4());
+        let mut connection = state.redis.get().await.expect("redis connection");
+
+        // Seed a value above one so the old `count == 1` branch cannot mask
+        // the missing TTL.
+        deadpool_redis::redis::cmd("SET")
+            .arg(&key)
+            .arg(1)
+            .query_async::<()>(&mut connection)
+            .await
+            .expect("seed counter without ttl");
+
+        let result = check_counter(&state, &key, 5).await;
+        let ttl: i64 = deadpool_redis::redis::cmd("TTL")
+            .arg(&key)
+            .query_async(&mut connection)
+            .await
+            .expect("read counter ttl");
+
+        deadpool_redis::redis::cmd("DEL")
+            .arg(&key)
+            .query_async::<i64>(&mut connection)
+            .await
+            .expect("clean up counter");
+
+        assert!(result.is_ok(), "an attempt under the limit must pass");
+        let window = i64::try_from(state.config.login_window_secs).expect("window fits i64");
+        assert!(
+            (1..=window).contains(&ttl),
+            "expected a repaired ttl within 1..={window}, got {ttl}"
+        );
     }
 }
