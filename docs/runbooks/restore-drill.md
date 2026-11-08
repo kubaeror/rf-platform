@@ -22,8 +22,9 @@ In scope:
 - SeaweedFS: quiesce or snapshot the data volume, restore the archive into a
   scratch directory, start a disposable SeaweedFS instance, and compare one
   raw object's checksum with the source.
-- Staging: confirm the same images, migrations, roles, and sanitized data shape
-  are used before a production deploy.
+- Staging: confirm the same source commit (or promoted image digest), the same
+  migrations, the same roles, and sanitized data are used before a production
+  deploy.
 
 Out of scope:
 
@@ -69,7 +70,10 @@ after the drill.
 | `REDIS_URL` | Staging Redis used by `role-smoke.sh`. |
 | `API_SERVER_BIN` | Optional path to a built `api-server`; otherwise the smoke finds the workspace target. |
 | `SEAWEEDFS_DATA_DIR` | Scratch data directory for the extracted SeaweedFS archive. |
-| `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` (or `AWS_*`) | Scratch SeaweedFS endpoint and credentials, used only to read one object through the restored instance. |
+| `DRILL_S3_ENDPOINT` | Loopback endpoint of the disposable SeaweedFS instance, for example `http://127.0.0.1:18333`. |
+| `DRILL_S3_ACCESS_KEY` / `DRILL_S3_SECRET_KEY` | Staging-only throwaway credentials created for the disposable instance; never the production `S3_ACCESS_KEY`/`S3_SECRET_KEY`. |
+| `DRILL_SOURCE_S3_ENDPOINT` | Endpoint of a separate read-only copy of `rf-raw`, or the production endpoint when using a read-only one-object/prefix key. |
+| `DRILL_SOURCE_S3_ACCESS_KEY` / `DRILL_SOURCE_S3_SECRET_KEY` | Read-only source credentials. Prefer a staging-only copy; if production is the only copy, scope the key to the sample object/prefix, grant read/list only, and revoke it after the drill. |
 | `PGPASSFILE` | Optional mode-0600 file for direct `psql` scratch-database creation. |
 
 The drill must not use production `TELEGRAM_BOT_TOKEN`,
@@ -84,8 +88,9 @@ the restored data came from production.
       RPO target; an older object is a finding even if the restore succeeds.
 - [ ] The staging Coolify project (or another isolated PostgreSQL 18 cluster)
       is available. Never run `bootstrap-db-roles.sh` against the production
-      cluster with drill passwords: it converges roles and grants
-      cluster-wide and would overwrite production role passwords.
+      cluster with drill passwords: it sets role passwords cluster-wide (the
+      grants it applies are scoped to the current database) and would overwrite
+      production role passwords.
 - [ ] The scratch volume has free space for at least twice the compressed dump
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
@@ -173,7 +178,11 @@ Run the checks independently of the restore script so the drill has its own
 evidence. Use the owner role for these read-only queries.
 
 ```bash
-psql "$RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+# Use PG* variables and PGPASSFILE; do not put the owner password in argv.
+PGHOST='<staging-postgis-service>' PGPORT=5432 \
+PGDATABASE=rf_restore_drill_2026q4 PGUSER=rf_owner \
+PGPASSFILE=/run/secrets/rf-owner.pgpass \
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
 SELECT postgis_full_version();
 
 SELECT version, description, success
@@ -237,6 +246,11 @@ start_utc="$(date -u +%FT%TZ)"
 end_utc="$(date -u +%FT%TZ)"
 ```
 
+`RF_API_PASSWORD` and the password in `/run/secrets/rf-api-drill-password`
+must be the same staging secret: the bootstrap sets the `rf_api` role password
+from the former, and `role-smoke.sh` authenticates with the URL built from the
+latter.
+
 `role-smoke.sh` starts `api-server serve` on a loopback port, waits for
 `/ready`, creates a throwaway admin, logs in, and requires `200` from
 `/api/v1/auth/me`, a station MVT tile, `/api/v1/scan`, and
@@ -259,9 +273,43 @@ consistent when the writer is quiesced or the underlying volume/filesystem
 snapshot was taken atomically. Never tar a live volume and never unpack over a
 live data directory.
 
-### 5a. Quiesce or snapshot
+### 5a. Pick the sample object, then quiesce or snapshot
 
-Choose one method and record it in the drill log:
+Record `seaweed_start_utc` at the start of this step. The SeaweedFS RTO includes
+quiesce/snapshot, extraction, and scratch startup. If the archive snapshot was
+taken outside the drill window, record its age separately and state that the
+RTO excludes the snapshot wait.
+
+Choose one known object in `rf-raw` and record its key, size, and SHA-256
+**before** quiescing. This is the object checked in Step 5d. Prefer a separate
+read-only copy of `rf-raw`; if production is the only copy, use a read-only key
+scoped to the sample object/prefix and revoke it after the drill.
+
+```bash
+export DRILL_DIR="$PWD/scratch/seaweedfs-drill"
+mkdir -p "$DRILL_DIR"
+export DRILL_SAMPLE_KEY='<source>/<snapshot>/<object>'
+export DRILL_SOURCE_S3_ENDPOINT='https://<read-only-rf-raw-copy>'
+export DRILL_SOURCE_S3_ACCESS_KEY='<staging-read-only-key>'
+export DRILL_SOURCE_S3_SECRET_KEY='<staging-read-only-secret>'
+
+AWS_ACCESS_KEY_ID="$DRILL_SOURCE_S3_ACCESS_KEY" \
+AWS_SECRET_ACCESS_KEY="$DRILL_SOURCE_S3_SECRET_KEY" \
+  aws --endpoint-url "$DRILL_SOURCE_S3_ENDPOINT" \
+    s3api head-object --bucket rf-raw --key "$DRILL_SAMPLE_KEY"
+
+AWS_ACCESS_KEY_ID="$DRILL_SOURCE_S3_ACCESS_KEY" \
+AWS_SECRET_ACCESS_KEY="$DRILL_SOURCE_S3_SECRET_KEY" \
+  aws --endpoint-url "$DRILL_SOURCE_S3_ENDPOINT" \
+    s3 cp "s3://rf-raw/$DRILL_SAMPLE_KEY" - |
+  sha256sum | awk '{print $1}' | tee "$DRILL_DIR/sample-object.sha256"
+```
+
+Record the output in the drill record. If no read-only source is available, record
+that the object checksum cannot be verified, mark Step 5d as **NOT VERIFIED**
+(a finding), and do not claim a checksum pass.
+
+Then choose one archive method and record it:
 
 - **Stop the service:** stop the staging SeaweedFS service (or its writer),
   confirm no process is writing the data directory, then archive the directory.
@@ -317,43 +365,104 @@ stores objects inside volume files.
 
 ### 5d. Verify one raw object checksum
 
-Start a **disposable** SeaweedFS instance from the same image with the extracted
-directory as its data root, on an isolated network with no public port. Do not
-point it at the production `rf-raw` bucket or the production S3 gateway.
+Start a **disposable** SeaweedFS instance from the same image reference as the
+deployed service. Do not use a floating `:latest` tag unless that is exactly
+what the service runs.
 
-1. List the restored buckets and choose one known archived object in `rf-raw`.
-2. Read that object through the scratch S3 endpoint into a hash, without saving
-   the body:
+```bash
+SEAWEEDFS_IMAGE="$(docker inspect -f '{{.Config.Image}}' <seaweedfs-container>)"
+echo "$SEAWEEDFS_IMAGE"
+```
 
-   ```bash
-   aws --endpoint-url "http://127.0.0.1:<scratch-s3-port>" \
-     --region us-east-1 \
-     s3 cp "s3://rf-raw/<source>/<snapshot>/<object>" - |
-     sha256sum
-   ```
+Create a scratch S3 identity file with throwaway credentials and start the
+instance. Publish only on loopback; never on `0.0.0.0` or the production
+network.
 
-3. Read the same object from the source the archive was taken from, read-only,
-   and hash it the same way. When the object still exists in production
-   `rf-raw`, use the production endpoint read-only; otherwise hash it from a
-   second backup copy. Do not write to production.
+```bash
+export DRILL_S3_ENDPOINT='http://127.0.0.1:18333'
+export DRILL_S3_ACCESS_KEY="drill-$(openssl rand -hex 8)"
+export DRILL_S3_SECRET_KEY="$(openssl rand -hex 24)"
 
-   ```bash
-   aws --endpoint-url "$S3_ENDPOINT" \
-     s3 cp "s3://rf-raw/<source>/<snapshot>/<object>" - |
-     sha256sum
-   ```
+cat > "$DRILL_DIR/s3.json" <<JSON
+{
+  "identities": [
+    {
+      "name": "restore-drill",
+      "credentials": [
+        {
+          "accessKey": "$DRILL_S3_ACCESS_KEY",
+          "secretKey": "$DRILL_S3_SECRET_KEY"
+        }
+      ],
+      "actions": ["Read", "List"]
+    }
+  ]
+}
+JSON
 
-4. The two SHA-256 digests must match. Record the object key, both digests,
-   and the scratch endpoint. If they do not match, stop: treat the archive as
-   corrupt, discard the scratch instance, and try the previous archive.
+docker run --rm -d --name rf-seaweedfs-drill \
+  --entrypoint weed \
+  -p 127.0.0.1:18333:8333 \
+  -v "$SEAWEEDFS_DATA_DIR:/data" \
+  -v "$DRILL_DIR/s3.json:/etc/seaweedfs/s3.json:ro" \
+  "$SEAWEEDFS_IMAGE" \
+  server -dir=/data -s3 -s3.port=8333 \
+    -s3.config=/etc/seaweedfs/s3.json
 
-Also compare the restored object count with the backup job's source volume
-inventory or the previous drill's count. A small drift is expected if the
-backup was taken at a different time; a large drop is a finding.
+aws_drill() {
+  AWS_ACCESS_KEY_ID="$DRILL_S3_ACCESS_KEY" \
+  AWS_SECRET_ACCESS_KEY="$DRILL_S3_SECRET_KEY" \
+    aws --endpoint-url "$DRILL_S3_ENDPOINT" --region us-east-1 "$@"
+}
 
-Stop and remove the scratch SeaweedFS instance when the checksum is recorded.
-Never leave the scratch S3 endpoint reachable from production or the public
-internet.
+for _ in $(seq 1 60); do
+  aws_drill s3 ls >/dev/null 2>&1 && break
+  sleep 1
+done
+aws_drill s3 ls
+```
+
+If the extracted archive was produced with separate `-master.dir`/`-volume.dir`
+paths, start the instance with those same paths instead of `-dir=/data`; use the
+service's own entrypoint and args from `docker inspect` as the source of truth.
+The official image's default entrypoint is `/entrypoint.sh` with `mini`;
+`--entrypoint weed` above runs `server` directly so the scratch data directory
+is used. If a deployed image lacks `weed`, use its own entrypoint with the
+equivalent server flags.
+
+Hash the sample object through the scratch gateway and compare it with the
+digest recorded in Step 5a:
+
+```bash
+aws_drill s3 cp "s3://rf-raw/$DRILL_SAMPLE_KEY" - |
+  sha256sum | awk '{print $1}'
+```
+
+The digest must equal the value in `"$DRILL_DIR/sample-object.sha256"`. A
+mismatch means the archive is corrupt or the sample key is wrong; stop and try
+the previous archive. If the scratch instance cannot list `rf-raw`, check the
+S3 identity/config, the data directory layout, and the volume logs
+(`docker logs rf-seaweedfs-drill`).
+
+Also count the restored objects and compare with the source inventory or the
+previous drill's count. A small drift is expected if the archive was taken at a
+different time; a large drop is a finding. The count is a sanity check, not a
+substitute for the sample-object digest.
+
+```bash
+aws_drill s3 ls s3://rf-raw | wc -l
+```
+
+Clean up:
+
+```bash
+docker rm -f rf-seaweedfs-drill
+rm -rf "$DRILL_DIR"
+```
+
+Record the image reference, scratch endpoint, object key, both digests, and the
+result. The only source of truth for the source digest is the value recorded in
+Step 5a; if that was not available, record **NOT VERIFIED** rather than a pass.
 
 ## RPO and RTO
 
@@ -366,7 +475,7 @@ schema/constraint checks, API readiness, and `role-smoke.sh`.
 | Data set | RPO target | RTO target | Basis and measurement |
 | --- | --- | --- | --- |
 | PostGIS | 24 h | < 4 h | Daily `pg_dump` at 02:00 UTC; measure from `start_utc` in Step 2 to the end of Step 4. |
-| SeaweedFS | 24 h | < 4 h | Daily archive after quiesce/snapshot; measure from Step 5b start to the checksum match in Step 5d. |
+| SeaweedFS | 24 h | < 4 h | Daily archive after quiesce/snapshot; record `seaweed_start_utc` at the start of Step 5a and measure to the checksum match in Step 5d. If the snapshot was taken outside the drill window, record its age separately and state that RTO excludes the snapshot wait. |
 | Redis | None (cache only) | Minutes | No backup; a restart repopulates caches. Record the observed warm-up only if it affects the API. |
 
 Targets are not guarantees. The measured value is what the drill reports. An

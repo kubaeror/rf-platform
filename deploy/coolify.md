@@ -1230,9 +1230,10 @@ Keep **14 daily copies plus one monthly copy** per data set:
 
 Run this **quarterly** and after any backup tooling change. Do it in the
 [staging project](#staging) or another isolated PostgreSQL 18 cluster, never
-on the production cluster: `bootstrap-db-roles.sh` converges roles and grants
-cluster-wide, so drill passwords would overwrite the production role
-passwords. Restore into an empty scratch database, never over production, and
+on the production cluster: `bootstrap-db-roles.sh` sets role passwords
+cluster-wide (grants are scoped to the current database), so drill passwords
+would overwrite the production role passwords. Restore into an empty scratch
+database, never over production, and
 keep `rf_owner` (or another DDL/owner role) out of runtime resources. The full
 checklist, roles, evidence, SeaweedFS procedure, and failure handling are in
 [`docs/runbooks/restore-drill.md`](../docs/runbooks/restore-drill.md); the
@@ -1316,38 +1317,28 @@ traffic.
   separate volumes, networks, database names, and credentials; still keep it a
   separate project. Never point staging at the production database, Redis,
   `rf-raw` bucket, or production backup prefix.
-- **Same images and migrations:** deploy the exact commit SHA that passed CI on
-  `Master`. Use the same Dockerfiles, digest-pinned base images, migration job
-  (`sqlx migrate run --source /app/migrations`), and
+- **Same source and migrations:** deploy the exact commit SHA that passed CI
+  on `Master`. Use the same source tree, Dockerfiles, pinned base images,
+  migration job (`sqlx migrate run --source /app/migrations`), and
   `scripts/bootstrap-db-roles.sh` + `scripts/check-db-roles.sh` sequence as
-  production. Do not build a staging-only image, hand-edit schema, use
-  `:latest`, or skip the migration job. Staging may be ahead of production only
-  by the one commit being promoted.
+  production. A staging build is independently built from the same source; if
+  you need a byte-identical image, promote the same image digest rather than
+  rebuilding. Record the commit SHA and image digest for the release. Do not
+  build a staging-only image, hand-edit schema, use `:latest`, or skip the
+  migration job. Staging may be ahead of production only by the one commit
+  being promoted.
 - **Manual deployments only:** configure **Manual deployments only**, with no
   auto-deploy, no Git webhooks, and no preview deployments. Deploy the exact
   reviewed SHA, never a branch head that moved after review.
-- **Sanitized recent backup:** seed staging from a recent production PostGIS
-  dump (within the 24 h RPO). Drop and recreate the staging database, then
-  restore with `deploy/backup/restore-postgis.sh`. Sanitize it **in staging**
-  before starting the API:
-
-  ```sql
-  BEGIN;
-  TRUNCATE sessions, alert_events, watchdogs, report_votes,
-           community_reports, users
-    RESTART IDENTITY CASCADE;
-  COMMIT;
-  ```
-
-  Create a staging-only admin with
-  `api-server admin create --username <staging-admin> --password-stdin`. Review
-  free-text columns such as `community_reports`, `alert_events.body`,
-  `web_sdr_receivers.notes`, and `ingest_runs.error` for personal data before
-  exposing the UI. Never copy production users, sessions, watchdog targets,
-  community reports, or alert payloads. Do not copy `rf-raw`; use an empty
-  staging bucket or synthetic fixtures. Rotate every staging credential and
-  never reuse production passwords, Discord webhooks, Telegram bot tokens, or
-  S3 keys.
+- **Sanitized recent backup:** never restore a raw production dump directly
+  into staging. Restore it into a restricted, owner-only scratch database,
+  sanitize it there, dump that sanitized database, and restore only the
+  sanitized dump into staging. The raw-PII window is limited to the scratch
+  database and the operator's local dump; see
+  [Sanitizing the staging seed](#sanitizing-the-staging-seed). Do not copy
+  `rf-raw`; use an empty staging bucket or synthetic fixtures. Rotate every
+  staging credential and never reuse production passwords, Discord webhooks,
+  Telegram bot tokens, or S3 keys.
 - **Non-public access:** do not attach a public production domain. Reach
   staging through a VPN/Tailscale/allowlist, or put Traefik Basic Auth in front
   of the whole staging host. Basic Auth must sit behind TLS: use
@@ -1368,16 +1359,88 @@ traffic.
      [Post-deploy checks](#post-deploy-checks) pass: login, station tile,
      scan, live summary, watchdog list, and a staging test alert delivered to a
      staging-only channel.
-  5. `make frontend-e2e` passes for the same commit. The harness deliberately
-     refuses non-local databases, so run it on a workstation or in CI against a
-     local restore of the sanitized dump; do not weaken that guard or point it
-     at production. If the harness is later extended to accept a staging
-     origin, run the Playwright suite there as well.
+  5. `make frontend-e2e` passes for the same commit. This is a **local**
+     end-to-end run, not an end-to-end run against the remote staging
+     deployment: the harness deliberately refuses non-local databases, so run
+     it on a workstation or in CI against a local restore of the sanitized
+     dump. Do not weaken that guard or point it at production. If the harness
+     is later extended to accept a staging origin, run the Playwright suite
+     there as well.
   6. The staging frontend loads, logs in, and shows the map and live sections
      over HTTPS.
 - **Reset:** staging data is disposable. Re-seed from a newer sanitized dump
   before each release or at least monthly; never treat staging as a backup or
   as a source for production recovery.
+
+### Sanitizing the staging seed
+
+The raw production dump contains users, password hashes, sessions, watchdog
+targets, community reports, alert bodies, and IP/audit data. Treat it as
+production data until it has been sanitized. Never restore it directly into
+the staging database.
+
+1. **Restore into a restricted scratch database.** Create a separate database
+   such as `rf_sanitize_src` on the staging cluster (or an isolated host). Do
+   not deploy an API, live worker, watchdog, or backup resource against it; do
+   not grant runtime roles; do not publish a port. Only the drill operator
+   connects, over the staging network/VPN. Restore the production dump with
+   `deploy/backup/restore-postgis.sh` exactly as in the restore drill, with
+   `RESTORE_DATABASE_URL` pointing at `rf_sanitize_src`.
+2. **Sanitize in the scratch database.** Use the owner role, `PG*` variables,
+   and a mode-0600 `PGPASSFILE`; do not put the owner password in `psql` argv:
+
+   ```sql
+   BEGIN;
+   TRUNCATE sessions, alert_events, watchdogs, report_votes,
+            community_reports, users
+     RESTART IDENTITY CASCADE;
+   UPDATE ingest_runs SET error = NULL WHERE error IS NOT NULL;
+   COMMIT;
+   ```
+
+   `TRUNCATE users ... CASCADE` follows every foreign key that references
+   `users`. That reaches `sessions`, `watchdogs`, `alert_events`,
+   `report_votes`, `community_reports`, and `web_sdr_receivers.created_by`;
+   `web_sdr_checks` is then emptied through its reference to
+   `web_sdr_receivers`. The `web_sdr_receivers.notes` field therefore ceases to
+   exist as a separate review item. This is intentional: receiver notes and
+   ownership, user accounts, sessions, watchdog endpoints, community reports,
+   and alert bodies are operator data. Re-seed synthetic or staging-only WebSDR
+   rows if the staging test needs a non-empty receiver list. The only remaining
+   operational free-text field was `ingest_runs.error`; it is nulled above.
+3. **Dump only the sanitized database.** Use the pinned PostgreSQL 18 client
+   (`postgres:18.6`, as in `deploy/backup`) and `PG*` variables:
+
+   ```bash
+   PGHOST='<staging-postgis-service>' PGPORT=5432 \
+   PGDATABASE=rf_sanitize_src PGUSER=rf_owner \
+   PGPASSFILE=/run/secrets/rf-owner.pgpass \
+     pg_dump --format=custom --no-owner --schema=public \
+       --file=/tmp/rf-staging-sanitized.dump
+   ```
+
+   Do not use an older `pg_dump` against PostgreSQL 18. The sanitized dump has
+   no users, sessions, watchdog targets, reports, alert bodies, or WebSDR
+   ownership.
+4. **Restore only the sanitized dump into staging.** Run
+   `restore-postgis.sh` with `RESTORE_SOURCE=/tmp/rf-staging-sanitized.dump`,
+   `RESTORE_CONFIRM=restore`, and `RESTORE_CHECK_DIR="$PWD/scripts"`. Then run
+   `scripts/bootstrap-db-roles.sh` and `scripts/check-db-roles.sh`, and create
+   the staging-only admin with
+   `api-server admin create --username <staging-admin> --password-stdin`.
+5. **Destroy the raw copy.** Drop `rf_sanitize_src` with `WITH (FORCE)`,
+   delete `/tmp/rf-staging-sanitized.dump` after the staging restore succeeds,
+   and confirm no raw dump was copied to object storage or a shared drive.
+   Record the sanitization timestamp and the counts of users, sessions,
+   watchdogs, reports, alert events, WebSDR receivers, and WebSDR checks
+   before and after (the expected counts after are zero).
+
+If an operator cannot use a separate scratch database, the only acceptable
+alternative is to document the raw-PII window explicitly: restrict the staging
+database to the drill operator and VPN/Basic Auth, disable the API and workers,
+keep the raw dump only for the sanitization window, and still run the same
+truncation and verification before enabling traffic. Never leave raw
+production user data in staging overnight.
 
 ## Release gates
 

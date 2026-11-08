@@ -687,7 +687,8 @@ procedure, roles, evidence template, checksum verification, and failure
 handling are in
 [`docs/runbooks/restore-drill.md`](docs/runbooks/restore-drill.md). Rehearse a
 release in the separate [staging project](deploy/coolify.md#staging) before
-promoting the same commit to production.
+promoting the same commit to production; staging is seeded from a sanitized
+dump, never a raw production copy.
 
 ## Data ingestion
 
