@@ -211,8 +211,11 @@ done
 
 # --- pg_dump as rf_backup --------------------------------------------------
 dump_file="$tmp_dir/rf-public.dump"
+# The ARC/Ubuntu runner may ship PostgreSQL 16 client tools, which cannot dump
+# a PostgreSQL 18 server. Prefer the pinned PostGIS image when Docker is
+# available; only fall back to a host pg_dump that is version 18+.
 dump_with_docker=0
-if docker image inspect postgis/postgis:18-3.6 >/dev/null 2>&1; then
+if command -v docker >/dev/null 2>&1; then
   dump_with_docker=1
 fi
 
@@ -235,7 +238,13 @@ if [[ "$dump_with_docker" == "1" ]]; then
         --file=/dump/rf-public.dump
 else
   if ! command -v pg_dump >/dev/null 2>&1; then
-    echo "pg_dump not found and postgis/postgis:18-3.6 is unavailable" >&2
+    echo "pg_dump not found and Docker is unavailable" >&2
+    exit 1
+  fi
+  pg_dump_version="$(pg_dump --version | awk '{print $NF}')"
+  pg_dump_major="${pg_dump_version%%.*}"
+  if [[ ! "$pg_dump_major" =~ ^[0-9]+$ ]] || (( pg_dump_major < 18 )); then
+    echo "pg_dump $pg_dump_version cannot dump a PostgreSQL 18 server; install Docker or PostgreSQL 18 client tools" >&2
     exit 1
   fi
   PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \

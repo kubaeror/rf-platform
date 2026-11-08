@@ -361,7 +361,7 @@ jobs:
 
       - name: Verify systemd units
         run: |
-          if command -v systemd-analyze >/dev/null 2>&1; then
+          if command -v systemd-analyze >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
             # The failure template references /usr/local/bin/rf-job-failure.sh,
             # which only exists after install.sh runs on the host; verify the
             # job units and timers in CI and syntax-check the template there.
@@ -373,7 +373,7 @@ jobs:
               deploy/scheduler/rf-ingest-monthly.service \
               deploy/scheduler/rf-ingest-monthly.timer
           else
-            echo "systemd-analyze not installed; skipping unit verification"
+            echo "systemd-analyze or a running systemd host is unavailable; skipping unit verification"
           fi
 
       - name: Run PostGIS backup/restore smoke
