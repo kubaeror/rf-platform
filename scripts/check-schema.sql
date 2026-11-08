@@ -1840,7 +1840,7 @@ BEGIN
         WHERE conname = 'station_source_state_history_occurrence_count_chk'
           AND conrelid = to_regclass('public.station_source_state_history')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) LIKE '%occurrence_count > 0%'
+          AND pg_get_constraintdef(oid) = 'CHECK ((occurrence_count > 0))'
     ) THEN
         RAISE EXCEPTION 'station_source_state_history_occurrence_count_chk must CHECK (occurrence_count > 0)';
     END IF;
@@ -1965,6 +1965,7 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
+        'id:bigint:NO',
         'name:text:NO',
         'normalized_name:text:NO',
         'lat:double precision:NO',
@@ -2011,11 +2012,22 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1
         FROM pg_constraint
+        WHERE conname = 'city_centroids_pkey'
+          AND conrelid = to_regclass('public.city_centroids')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'missing primary key city_centroids_pkey on (id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
         WHERE conname = 'city_centroids_lat_check'
           AND conrelid = to_regclass('public.city_centroids')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) LIKE '%lat >= %-90%'
-          AND pg_get_constraintdef(oid) LIKE '%lat <= %90%'
+          AND pg_get_constraintdef(oid) =
+              $def$CHECK (((lat >= ('-90'::integer)::double precision) AND (lat <= (90)::double precision)))$def$
     ) THEN
         RAISE EXCEPTION 'city_centroids_lat_check must bound lat to [-90, 90]';
     END IF;
@@ -2026,8 +2038,8 @@ BEGIN
         WHERE conname = 'city_centroids_lon_check'
           AND conrelid = to_regclass('public.city_centroids')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) LIKE '%lon >= %-180%'
-          AND pg_get_constraintdef(oid) LIKE '%lon <= %180%'
+          AND pg_get_constraintdef(oid) =
+              $def$CHECK (((lon >= ('-180'::integer)::double precision) AND (lon <= (180)::double precision)))$def$
     ) THEN
         RAISE EXCEPTION 'city_centroids_lon_check must bound lon to [-180, 180]';
     END IF;
@@ -2060,13 +2072,13 @@ BEGIN
         RAISE EXCEPTION 'missing view city_centroid_unique';
     END IF;
 
-    -- Compare the deparsed definition with whitespace collapsed so formatting
-    -- changes between psql sessions do not matter.
-    IF regexp_replace(
+    -- Compare the complete deparsed definition (whitespace-collapsed) so the
+    -- view cannot drift to a different select list or to `= 10`.
+    IF btrim(regexp_replace(
            pg_get_viewdef('public.city_centroid_unique'::regclass, true),
            '\s+', ' ', 'g'
-       ) NOT ILIKE '%GROUP BY normalized_name HAVING count(DISTINCT ROW(lat, lon)) = 1%' THEN
-        RAISE EXCEPTION 'city_centroid_unique must group by normalized_name and keep only single-coordinate names';
+       )) <> $def$SELECT normalized_name, min(name) AS name, min(lat) AS lat, min(lon) AS lon FROM city_centroids GROUP BY normalized_name HAVING count(DISTINCT ROW(lat, lon)) = 1;$def$ THEN
+        RAISE EXCEPTION 'city_centroid_unique must select normalized_name/name/lat/lon from city_centroids and keep only single-coordinate names';
     END IF;
 END
 $$;
@@ -2095,8 +2107,9 @@ BEGIN
               AND a.attname = 'location_geom'
               AND a.attgenerated = 's'
               AND format_type(a.atttypid, a.atttypmod) = 'geometry(Point,4326)'
-              AND pg_get_expr(d.adbin, d.adrelid) LIKE '%location%'
-              AND pg_get_expr(d.adbin, d.adrelid) LIKE '%geometry%'
+              AND regexp_replace(
+                      pg_get_expr(d.adbin, d.adrelid), '\s+', ' ', 'g'
+                  ) = '(location)::geometry'
         ) THEN
             RAISE EXCEPTION 'public.%.location_geom must be a stored generated geometry(Point,4326) column derived from location', tbl;
         END IF;
@@ -2151,11 +2164,11 @@ BEGIN
           AND i.indisvalid
           AND i.indnkeyatts = 1
           AND i.indpred IS NOT NULL
-          AND lower(pg_get_indexdef(i.indexrelid, 1, true)) LIKE 'st_makeline(%'
-          AND pg_get_indexdef(i.indexrelid, 1, true) LIKE '%location::geometry%'
-          AND pg_get_indexdef(i.indexrelid, 1, true) LIKE '%point_b_location::geometry%'
-          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%location IS NOT NULL%'
-          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%point_b_location IS NOT NULL%'
+          AND pg_get_indexdef(i.indexrelid, 1, true) =
+              'st_makeline(location::geometry, point_b_location::geometry)'
+          AND regexp_replace(
+                  pg_get_expr(i.indpred, i.indrelid), '\s+', ' ', 'g'
+              ) = '((location IS NOT NULL) AND (point_b_location IS NOT NULL))'
     ) THEN
         RAISE EXCEPTION 'station_state_history_link_geom_gist must be a partial GiST index on ST_MakeLine(location::geometry, point_b_location::geometry) WHERE both endpoints are non-null';
     END IF;
@@ -2177,10 +2190,11 @@ BEGIN
           AND i.indisvalid
           AND i.indnkeyatts = 1
           AND i.indpred IS NOT NULL
-          AND lower(pg_get_indexdef(i.indexrelid, 1, true)) LIKE 'st_transform(%st_makeline(%'
-          AND pg_get_indexdef(i.indexrelid, 1, true) LIKE '%3857%'
-          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%location IS NOT NULL%'
-          AND pg_get_expr(i.indpred, i.indrelid) ILIKE '%point_b_location IS NOT NULL%'
+          AND pg_get_indexdef(i.indexrelid, 1, true) =
+              'st_transform(st_makeline(location::geometry, point_b_location::geometry), 3857)'
+          AND regexp_replace(
+                  pg_get_expr(i.indpred, i.indrelid), '\s+', ' ', 'g'
+              ) = '((location IS NOT NULL) AND (point_b_location IS NOT NULL))'
     ) THEN
         RAISE EXCEPTION 'station_state_history_link_geom_3857_gist must be a partial GiST index on ST_Transform(ST_MakeLine(...), 3857) WHERE both endpoints are non-null';
     END IF;

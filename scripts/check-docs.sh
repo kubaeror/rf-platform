@@ -217,6 +217,19 @@ require .env.example "INGEST_PDF_TIMEOUT_SECS="
 require frontend/.env.example "VITE_MAP_STYLE_URL="
 require README.md "VITE_MAP_STYLE_URL"
 
+# SESSION_SECRET and MAP_STYLE_URL were never read by the backend and were
+# removed. Keep them out of live docs; VITE_MAP_STYLE_URL is the only allowed
+# map-style variable because Vite bakes it into the frontend bundle.
+live_env_docs=(README.md deploy/coolify.md .env.example frontend/.env.example frontend/README.md)
+if grep -nE '(^|[^_A-Za-z0-9])SESSION_SECRET' "${live_env_docs[@]}"; then
+  echo "SESSION_SECRET must not appear in live docs" >&2
+  exit 1
+fi
+if grep -nE '(^|[^_A-Za-z0-9])MAP_STYLE_URL' "${live_env_docs[@]}"; then
+  echo "MAP_STYLE_URL must not appear in live docs; use VITE_MAP_STYLE_URL" >&2
+  exit 1
+fi
+
 # The backup image is built with deploy/backup as its Docker context, so it
 # carries a copy of the shared URL parser. Keep the copy byte-identical.
 if ! cmp -s scripts/lib-db.sh deploy/backup/lib-db.sh; then
