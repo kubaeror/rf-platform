@@ -143,12 +143,37 @@ struct WorkerHeartbeatRow {
     last_success_at: Option<DateTime<Utc>>,
 }
 
+/// Classification of one source's newest ingest run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IngestHealth {
+    /// Newest successful run is within the staleness window.
+    Healthy,
+    /// Newest run is `RUNNING` and still within the running limit.
+    Running,
+    /// The source has no ingest run at all.
+    Missing,
+    /// Newest run is `RUNNING` past the running limit.
+    RunningTooLong,
+    /// Newest run has a status other than `SUCCEEDED` or `RUNNING`.
+    NotSucceeded,
+    /// Newest run succeeded but is older than the staleness window.
+    Stale,
+}
+
+impl IngestHealth {
+    /// A run in progress is healthy until it exceeds the running limit.
+    fn is_healthy(self) -> bool {
+        matches!(self, Self::Healthy | Self::Running)
+    }
+}
+
 /// One ingest run's derived health for a single pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct IngestObservation {
-    healthy: bool,
+    health: IngestHealth,
     age_secs: Option<u64>,
     stale_after_secs: u64,
+    running_max_secs: u64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -238,19 +263,25 @@ pub async fn run_health(
 
     for source in &config.ingest_sources {
         let row = ingest_runs.iter().find(|row| row.source_type == *source);
-        let observation = observe_ingest(row, now, config.ingest_stale_after);
+        let observation = observe_ingest(
+            row,
+            now,
+            config.ingest_stale_after,
+            config.ingest_running_max,
+        );
         tracing::debug!(
             source = %source,
             status = row.map_or("MISSING", |row| row.status.as_str()),
             age_secs = ?observation.age_secs,
             finished_at = ?row.and_then(|row| row.finished_at),
-            healthy = observation.healthy,
+            state = ?observation.health,
+            healthy = observation.health.is_healthy(),
             "ingest health observation"
         );
         if should_alert(
             state,
             &format!("{INGEST_STATE_PREFIX}{source}"),
-            observation.healthy,
+            observation.health.is_healthy(),
         ) {
             transitions.push(ingest_transition_message(source, row, &observation));
         }
@@ -447,21 +478,26 @@ fn worker_transition_message(row: &WorkerHeartbeatRow, observation: &WorkerObser
 
 /// Derive ingest health from the newest run for a source.
 ///
-/// A missing run, a non-`SUCCEEDED` status, or a run older than
-/// `stale_after` is unhealthy. A successful run within the window is healthy.
+/// A missing run is unhealthy. A `RUNNING` run is healthy while it is younger
+/// than `running_max` and unhealthy once it exceeds that limit, so a normal
+/// long ingest does not alert while a stuck one does. Any other non-`SUCCEEDED`
+/// status is unhealthy, and a successful run older than `stale_after` is stale.
 /// Only the run's source, status, and age are logged; no resource URL or
 /// ingest error text (which may contain source credentials) is read or logged.
 fn observe_ingest(
     row: Option<&IngestRunRow>,
     now: DateTime<Utc>,
     stale_after: Duration,
+    running_max: Duration,
 ) -> IngestObservation {
     let stale_after_secs = stale_after.as_secs();
+    let running_max_secs = running_max.as_secs();
     let Some(row) = row else {
         return IngestObservation {
-            healthy: false,
+            health: IngestHealth::Missing,
             age_secs: None,
             stale_after_secs,
+            running_max_secs,
         };
     };
 
@@ -472,10 +508,19 @@ fn observe_ingest(
     )
     .unwrap_or(0);
 
+    let health = match row.status.as_str() {
+        "SUCCEEDED" if age_secs <= stale_after_secs => IngestHealth::Healthy,
+        "SUCCEEDED" => IngestHealth::Stale,
+        "RUNNING" if age_secs <= running_max_secs => IngestHealth::Running,
+        "RUNNING" => IngestHealth::RunningTooLong,
+        _ => IngestHealth::NotSucceeded,
+    };
+
     IngestObservation {
-        healthy: row.status == "SUCCEEDED" && age_secs <= stale_after_secs,
+        health,
         age_secs: Some(age_secs),
         stale_after_secs,
+        running_max_secs,
     }
 }
 
@@ -484,30 +529,39 @@ fn ingest_transition_message(
     row: Option<&IngestRunRow>,
     observation: &IngestObservation,
 ) -> String {
-    if observation.healthy {
-        return format!("✅ Zdrowie przywrócone: ingest {source} zakończył się sukcesem.");
+    match observation.health {
+        IngestHealth::Healthy => {
+            format!("✅ Zdrowie przywrócone: ingest {source} zakończył się sukcesem.")
+        }
+        IngestHealth::Running => {
+            format!("✅ Zdrowie przywrócone: ingest {source} jest w toku (RUNNING).")
+        }
+        IngestHealth::Missing => {
+            format!("🚨 Alert zdrowia: ingest {source} nie ma żadnego przebiegu.")
+        }
+        IngestHealth::RunningTooLong => format!(
+            "🚨 Alert zdrowia: ingest {source} jest w toku od {} s \
+             (limit {} s, status RUNNING).",
+            observation.age_secs.unwrap_or(0),
+            observation.running_max_secs
+        ),
+        IngestHealth::NotSucceeded => {
+            let status = row.map_or("UNKNOWN", |row| row.status.as_str());
+            let started_at = row
+                .map(|row| row.started_at.to_rfc3339())
+                .unwrap_or_else(|| "unknown".to_string());
+            format!(
+                "🚨 Alert zdrowia: ingest {source} zakończył się statusem {status} \
+                 (started_at: {started_at})."
+            )
+        }
+        IngestHealth::Stale => format!(
+            "🚨 Alert zdrowia: ingest {source} nie ma sukcesu od {} s \
+             (limit {} s).",
+            observation.age_secs.unwrap_or(0),
+            observation.stale_after_secs
+        ),
     }
-
-    let Some(row) = row else {
-        return format!("🚨 Alert zdrowia: ingest {source} nie ma żadnego przebiegu.");
-    };
-
-    if row.status != "SUCCEEDED" {
-        return format!(
-            "🚨 Alert zdrowia: ingest {source} zakończył się statusem {} \
-             (started_at: {}).",
-            row.status,
-            row.started_at.to_rfc3339()
-        );
-    }
-
-    format!(
-        "🚨 Alert zdrowia: ingest {source} nie ma sukcesu od {} s \
-         (limit {} s, status {}).",
-        observation.age_secs.unwrap_or(0),
-        observation.stale_after_secs,
-        row.status
-    )
 }
 
 fn admin_channel_configured(config: &Config) -> bool {
@@ -651,9 +705,10 @@ mod tests {
     }
 
     #[test]
-    fn ingest_health_is_missing_failed_stale_or_fresh() {
+    fn ingest_health_classifies_missing_failed_stale_and_running() {
         let now = Utc::now();
         let stale_after = Duration::from_secs(35 * 24 * 60 * 60);
+        let running_max = Duration::from_secs(24 * 60 * 60);
         let run = |status: &str, age: chrono::Duration| IngestRunRow {
             source_type: "RRL".to_string(),
             status: status.to_string(),
@@ -661,36 +716,92 @@ mod tests {
             finished_at: Some(now),
         };
 
-        let missing = observe_ingest(None, now, stale_after);
-        assert!(!missing.healthy);
+        let missing = observe_ingest(None, now, stale_after, running_max);
+        assert_eq!(missing.health, IngestHealth::Missing);
+        assert!(!missing.health.is_healthy());
         assert_eq!(missing.age_secs, None);
 
         let fresh = observe_ingest(
             Some(&run("SUCCEEDED", chrono::Duration::hours(1))),
             now,
             stale_after,
+            running_max,
         );
-        assert!(fresh.healthy);
+        assert_eq!(fresh.health, IngestHealth::Healthy);
         assert_eq!(fresh.age_secs, Some(3600));
 
         let failed = observe_ingest(
             Some(&run("FAILED", chrono::Duration::seconds(5))),
             now,
             stale_after,
+            running_max,
         );
-        assert!(!failed.healthy);
+        assert_eq!(failed.health, IngestHealth::NotSucceeded);
 
         let stale = observe_ingest(
             Some(&run("SUCCEEDED", chrono::Duration::days(40))),
             now,
             stale_after,
+            running_max,
         );
-        assert!(!stale.healthy);
+        assert_eq!(stale.health, IngestHealth::Stale);
 
         let boundary = run("SUCCEEDED", chrono::Duration::seconds(86_400 * 35));
-        assert!(observe_ingest(Some(&boundary), now, stale_after).healthy);
+        assert_eq!(
+            observe_ingest(Some(&boundary), now, stale_after, running_max).health,
+            IngestHealth::Healthy
+        );
         let just_over = run("SUCCEEDED", chrono::Duration::seconds(86_400 * 35 + 1));
-        assert!(!observe_ingest(Some(&just_over), now, stale_after).healthy);
+        assert_eq!(
+            observe_ingest(Some(&just_over), now, stale_after, running_max).health,
+            IngestHealth::Stale
+        );
+
+        let recent_running = observe_ingest(
+            Some(&run("RUNNING", chrono::Duration::hours(1))),
+            now,
+            stale_after,
+            running_max,
+        );
+        assert_eq!(recent_running.health, IngestHealth::Running);
+        assert!(recent_running.health.is_healthy());
+
+        let running_boundary = run("RUNNING", chrono::Duration::seconds(86_400));
+        assert_eq!(
+            observe_ingest(Some(&running_boundary), now, stale_after, running_max).health,
+            IngestHealth::Running
+        );
+
+        let stale_running = observe_ingest(
+            Some(&run("RUNNING", chrono::Duration::hours(25))),
+            now,
+            stale_after,
+            running_max,
+        );
+        assert_eq!(stale_running.health, IngestHealth::RunningTooLong);
+        assert!(!stale_running.health.is_healthy());
+    }
+
+    #[test]
+    fn running_too_long_message_does_not_say_finished() {
+        let now = Utc::now();
+        let row = IngestRunRow {
+            source_type: "AIRPORT".to_string(),
+            status: "RUNNING".to_string(),
+            started_at: now - chrono::Duration::hours(25),
+            finished_at: None,
+        };
+        let observation = observe_ingest(
+            Some(&row),
+            now,
+            Duration::from_secs(35 * 24 * 60 * 60),
+            Duration::from_secs(24 * 60 * 60),
+        );
+        let message = ingest_transition_message("AIRPORT", Some(&row), &observation);
+        assert!(message.contains("AIRPORT"), "{message}");
+        assert!(message.contains("jest w toku"), "{message}");
+        assert!(message.contains("RUNNING"), "{message}");
+        assert!(!message.contains("zakończył"), "{message}");
     }
 
     #[test]
@@ -1047,15 +1158,16 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore]
-    async fn ingest_health_alerts_on_missing_or_failed_or_stale_run(pool: PgPool) {
+    async fn ingest_health_alerts_on_missing_failed_stale_or_running_run(pool: PgPool) {
         let mock = spawn_health_mock().await;
         let api_base_url = mock.base_url.clone();
         let webhook_url = format!("{}/webhook", mock.base_url);
         let config = Config::from_lookup(move |key| match key {
             "API_BASE_URL" => Some(api_base_url.clone()),
             "WATCHDOG_ADMIN_DISCORD_WEBHOOK" => Some(webhook_url.clone()),
-            "WATCHDOG_INGEST_SOURCES" => Some("RRL,BROADCAST_TV,PWP".to_string()),
+            "WATCHDOG_INGEST_SOURCES" => Some("RRL,BROADCAST_TV,PWP,GSM,AIRPORT".to_string()),
             "WATCHDOG_INGEST_STALE_SECS" => Some("3024000".to_string()),
+            "WATCHDOG_INGEST_RUNNING_MAX_SECS" => Some("86400".to_string()),
             _ => None,
         })
         .expect("ingest health test config");
@@ -1065,12 +1177,23 @@ mod tests {
         seed_ingest_run(&pool, "RRL", "SUCCEEDED", now - chrono::Duration::hours(1)).await;
         // A successful run older than 35 days is stale.
         seed_ingest_run(&pool, "PWP", "SUCCEEDED", now - chrono::Duration::days(40)).await;
+        // A recent RUNNING run is in progress and must not alert.
+        seed_ingest_run(&pool, "GSM", "RUNNING", now - chrono::Duration::hours(1)).await;
+        // A RUNNING run past the 24 h limit is stuck and must alert.
+        seed_ingest_run(
+            &pool,
+            "AIRPORT",
+            "RUNNING",
+            now - chrono::Duration::hours(25),
+        )
+        .await;
         // BROADCAST_TV has no ingest run at all.
 
         let client = Client::new();
         let mut state = HealthState::default();
 
-        // Pass 1: missing BROADCAST_TV and stale PWP alert; fresh RRL stays quiet.
+        // Pass 1: missing BROADCAST_TV, stale PWP, and stuck AIRPORT alert;
+        // fresh RRL and in-progress GSM stay quiet.
         run_health(&pool, &client, &config, &mut state)
             .await
             .expect("first ingest health pass");
@@ -1078,8 +1201,15 @@ mod tests {
         assert_eq!(contents.len(), 1, "one combined alert: {contents:?}");
         assert!(contents[0].contains("BROADCAST_TV"), "{}", contents[0]);
         assert!(contents[0].contains("PWP"), "{}", contents[0]);
-        assert!(contents[0].contains("Alert zdrowia"), "{}", contents[0]);
+        assert!(contents[0].contains("AIRPORT"), "{}", contents[0]);
+        assert!(contents[0].contains("jest w toku"), "{}", contents[0]);
         assert!(!contents[0].contains("RRL"), "{}", contents[0]);
+        assert!(!contents[0].contains("GSM"), "{}", contents[0]);
+        assert!(
+            !contents[0].contains("zakończył"),
+            "a running-too-long alert must not say the run finished: {}",
+            contents[0]
+        );
 
         // Pass 2: identical inputs must not repeat the alert.
         run_health(&pool, &client, &config, &mut state)
@@ -1091,8 +1221,20 @@ mod tests {
             "no alert without an ingest state change"
         );
 
-        // Pass 3: a newer failed RRL run makes the healthy source unhealthy.
-        seed_ingest_run(&pool, "RRL", "FAILED", now).await;
+        // Pass 3: a fresh RUNNING RRL run keeps the source healthy.
+        let running_at = Utc::now() - chrono::Duration::minutes(30);
+        seed_ingest_run(&pool, "RRL", "RUNNING", running_at).await;
+        run_health(&pool, &client, &config, &mut state)
+            .await
+            .expect("running ingest health pass");
+        assert_eq!(
+            mock.webhook_bodies().len(),
+            1,
+            "a recent RUNNING run is in progress, not unhealthy"
+        );
+
+        // Pass 4: that RUNNING run becomes FAILED and must alert.
+        seed_ingest_run(&pool, "RRL", "FAILED", Utc::now()).await;
         run_health(&pool, &client, &config, &mut state)
             .await
             .expect("failed ingest head pass");
@@ -1100,12 +1242,14 @@ mod tests {
         assert_eq!(contents.len(), 2, "one failed-ingest alert: {contents:?}");
         assert!(contents[1].contains("RRL"), "{}", contents[1]);
         assert!(contents[1].contains("FAILED"), "{}", contents[1]);
+        assert!(contents[1].contains("Alert zdrowia"), "{}", contents[1]);
 
-        // Pass 4: fresh successful runs recover every unhealthy source.
+        // Pass 5: fresh successful runs recover every unhealthy source.
         let recovered_at = Utc::now();
         seed_ingest_run(&pool, "RRL", "SUCCEEDED", recovered_at).await;
         seed_ingest_run(&pool, "BROADCAST_TV", "SUCCEEDED", recovered_at).await;
         seed_ingest_run(&pool, "PWP", "SUCCEEDED", recovered_at).await;
+        seed_ingest_run(&pool, "AIRPORT", "SUCCEEDED", recovered_at).await;
         run_health(&pool, &client, &config, &mut state)
             .await
             .expect("ingest recovery pass");
@@ -1116,7 +1260,7 @@ mod tests {
             "{}",
             contents[2]
         );
-        for source in ["RRL", "BROADCAST_TV", "PWP"] {
+        for source in ["RRL", "BROADCAST_TV", "PWP", "AIRPORT"] {
             assert!(contents[2].contains(source), "{}", contents[2]);
         }
 
@@ -1137,12 +1281,15 @@ mod tests {
         let mock = spawn_health_mock().await;
         let api_base_url = mock.base_url.clone();
         let webhook_url = format!("{}/webhook", mock.base_url);
-        let config = Config::from_lookup(move |key| match key {
+        let mut config = Config::from_lookup(move |key| match key {
             "API_BASE_URL" => Some(api_base_url.clone()),
             "WATCHDOG_ADMIN_DISCORD_WEBHOOK" => Some(webhook_url.clone()),
             _ => None,
         })
         .expect("health test config");
+        // This test is worker/API-scoped; an empty list keeps the default
+        // missing-ingest alerts out of its webhook body count.
+        config.ingest_sources.clear();
 
         let now = Utc::now();
         seed_heartbeat(&pool, "healthy-worker", "OK", 60, Some(now)).await;

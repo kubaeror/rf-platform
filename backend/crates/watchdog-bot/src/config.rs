@@ -26,6 +26,8 @@ pub const DEFAULT_HEALTH_SECS: u64 = 60;
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
 /// Default `WATCHDOG_INGEST_STALE_SECS` (35 days).
 pub const DEFAULT_INGEST_STALE_SECS: u64 = 3_024_000;
+/// Default `WATCHDOG_INGEST_RUNNING_MAX_SECS` (24 hours).
+pub const DEFAULT_INGEST_RUNNING_MAX_SECS: u64 = 86_400;
 /// Default `WATCHDOG_INGEST_SOURCES`, in `Source::as_str()` terms.
 pub const DEFAULT_INGEST_SOURCES: &str =
     "RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP";
@@ -56,6 +58,9 @@ pub struct Config {
     /// Maximum age of the newest successful ingest run
     /// (`WATCHDOG_INGEST_STALE_SECS`).
     pub ingest_stale_after: Duration,
+    /// Maximum time a `RUNNING` ingest is treated as in progress
+    /// (`WATCHDOG_INGEST_RUNNING_MAX_SECS`).
+    pub ingest_running_max: Duration,
     /// Ingest sources monitored for staleness (`WATCHDOG_INGEST_SOURCES`).
     pub ingest_sources: Vec<String>,
 }
@@ -81,6 +86,7 @@ impl fmt::Debug for Config {
             .field("health_interval", &self.health_interval)
             .field("max_attempts", &self.max_attempts)
             .field("ingest_stale_after", &self.ingest_stale_after)
+            .field("ingest_running_max", &self.ingest_running_max)
             .field("ingest_sources", &self.ingest_sources)
             .finish()
     }
@@ -147,6 +153,11 @@ impl Config {
             "WATCHDOG_INGEST_STALE_SECS",
             DEFAULT_INGEST_STALE_SECS,
         )?;
+        let ingest_running_max = parse_duration(
+            lookup("WATCHDOG_INGEST_RUNNING_MAX_SECS"),
+            "WATCHDOG_INGEST_RUNNING_MAX_SECS",
+            DEFAULT_INGEST_RUNNING_MAX_SECS,
+        )?;
         let ingest_sources = parse_sources(lookup("WATCHDOG_INGEST_SOURCES"))?;
 
         Ok(Self {
@@ -161,6 +172,7 @@ impl Config {
             health_interval,
             max_attempts,
             ingest_stale_after,
+            ingest_running_max,
             ingest_sources,
         })
     }
@@ -212,6 +224,9 @@ fn parse_sources(raw: Option<String>) -> anyhow::Result<Vec<String>> {
         let source: SourceType = entry
             .parse()
             .map_err(|_| anyhow::anyhow!("WATCHDOG_INGEST_SOURCES has unknown source {entry:?}"))?;
+        if matches!(source, SourceType::Community | SourceType::Manual) {
+            bail!("WATCHDOG_INGEST_SOURCES has unsupported source {entry:?}");
+        }
         let name = source.as_str().to_string();
         if !sources.contains(&name) {
             sources.push(name);
@@ -254,6 +269,10 @@ mod tests {
             Duration::from_secs(DEFAULT_INGEST_STALE_SECS)
         );
         assert_eq!(
+            config.ingest_running_max,
+            Duration::from_secs(DEFAULT_INGEST_RUNNING_MAX_SECS)
+        );
+        assert_eq!(
             config.ingest_sources,
             [
                 "RRL",
@@ -287,6 +306,7 @@ mod tests {
             ("WATCHDOG_HEALTH_SECS", "120"),
             ("WATCHDOG_MAX_ATTEMPTS", "3"),
             ("WATCHDOG_INGEST_STALE_SECS", "3600"),
+            ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "1800"),
             ("WATCHDOG_INGEST_SOURCES", "rrl, broadcast_tv ,PWP,RRL"),
         ]))
         .expect("overrides");
@@ -305,6 +325,7 @@ mod tests {
         assert_eq!(config.health_interval, Duration::from_secs(120));
         assert_eq!(config.max_attempts, 3);
         assert_eq!(config.ingest_stale_after, Duration::from_secs(3600));
+        assert_eq!(config.ingest_running_max, Duration::from_secs(1800));
         assert_eq!(config.ingest_sources, ["RRL", "BROADCAST_TV", "PWP"]);
     }
 
@@ -336,6 +357,10 @@ mod tests {
             ("WATCHDOG_HEALTH_SECS", "-1"),
             ("WATCHDOG_MAX_ATTEMPTS", "0"),
             ("WATCHDOG_MAX_ATTEMPTS", "many"),
+            ("WATCHDOG_INGEST_STALE_SECS", "0"),
+            ("WATCHDOG_INGEST_STALE_SECS", "soon"),
+            ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "0"),
+            ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "soon"),
         ] {
             let error = Config::from_lookup(lookup_from(&[(key, value)]))
                 .expect_err("invalid value must be rejected");
@@ -347,8 +372,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_or_empty_ingest_sources() {
-        for value in ["RRL,NOPE", "RRL,,PWP", ","] {
+    fn rejects_unknown_empty_or_unsupported_ingest_sources() {
+        for value in ["RRL,NOPE", "RRL,,PWP", ",", "COMMUNITY", "RRL,MANUAL"] {
             let error = Config::from_lookup(lookup_from(&[("WATCHDOG_INGEST_SOURCES", value)]))
                 .expect_err("invalid ingest sources must be rejected");
             assert!(
@@ -362,6 +387,7 @@ mod tests {
     fn blank_ingest_settings_fall_back_to_defaults() {
         let config = Config::from_lookup(lookup_from(&[
             ("WATCHDOG_INGEST_STALE_SECS", " "),
+            ("WATCHDOG_INGEST_RUNNING_MAX_SECS", " "),
             ("WATCHDOG_INGEST_SOURCES", ""),
         ]))
         .expect("blank ingest settings");
@@ -369,6 +395,10 @@ mod tests {
         assert_eq!(
             config.ingest_stale_after,
             Duration::from_secs(DEFAULT_INGEST_STALE_SECS)
+        );
+        assert_eq!(
+            config.ingest_running_max,
+            Duration::from_secs(DEFAULT_INGEST_RUNNING_MAX_SECS)
         );
         assert_eq!(config.ingest_sources.len(), 10);
     }

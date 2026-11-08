@@ -474,6 +474,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_HEALTH_SECS` | Watchdog health-check interval, default `60`. |
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before an alert is marked `FAILED`, default `5`. |
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run before the watchdog alerts, default `3024000` (35 days). |
+| `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours); longer runs alert as stuck. |
 | `WATCHDOG_INGEST_SOURCES` | Comma-separated ingest sources monitored for staleness, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` (the `Source::as_str()` values). |
 
 Production values belong in Coolify environment variables, not in the
@@ -997,14 +998,17 @@ Watchdog environment variables:
 | `WATCHDOG_HEALTH_SECS` | Health-loop interval, default `60`. |
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before `FAILED`, default `5`. |
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run, default `3024000` (35 days). |
+| `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours). |
 | `WATCHDOG_INGEST_SOURCES` | Monitored ingest sources, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP`. |
 
 The health loop also reads the newest `ingest_runs` row per configured source.
-It sends an admin alert when a source has no run at all, its newest run is not
-`SUCCEEDED`, or its newest successful run is older than
-`WATCHDOG_INGEST_STALE_SECS`. Like API and worker alerts, ingest alerts fire
-only on a healthy/unhealthy transition, so a persistently stale source is
-reported once rather than every pass.
+It sends an admin alert when a source has no run at all, its newest run is
+`FAILED`, its newest successful run is older than `WATCHDOG_INGEST_STALE_SECS`,
+or a `RUNNING` run has been in progress longer than
+`WATCHDOG_INGEST_RUNNING_MAX_SECS`. A `RUNNING` run within that limit is treated
+as healthy, so a normal long ingest does not alert. Like API and worker alerts,
+ingest alerts fire only on a healthy/unhealthy transition, so a persistently
+stale or stuck source is reported once rather than every pass.
 
 Retention: `SENT` alerts older than 30 days and `FAILED`/`SKIPPED` alerts older
 than 90 days are pruned daily; `PENDING` alerts are never pruned.

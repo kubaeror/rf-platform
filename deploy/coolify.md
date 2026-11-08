@@ -810,6 +810,7 @@ every 60 s; these are configurable below.
 | `WATCHDOG_HEALTH_SECS` | `60` |
 | `WATCHDOG_MAX_ATTEMPTS` | `5` |
 | `WATCHDOG_INGEST_STALE_SECS` | `3024000` (35 days) |
+| `WATCHDOG_INGEST_RUNNING_MAX_SECS` | `86400` (24 hours); longer `RUNNING` ingests alert as stuck |
 | `WATCHDOG_INGEST_SOURCES` | `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` |
 | `RUST_LOG` | `info` |
 
@@ -826,10 +827,13 @@ needs both `TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog.
 
 The health loop checks the newest `ingest_runs` row for every source in
 `WATCHDOG_INGEST_SOURCES`. It alerts the admin channel when a source has no run,
-its newest run is `FAILED`/`RUNNING`, or its newest successful run is older
-than `WATCHDOG_INGEST_STALE_SECS` (35 days by default). Ingest alerts use the
-same transition semantics as API and worker alerts, so a source that stays
-failed or stale is reported once, and recovery is reported once.
+its newest run is `FAILED`, its newest successful run is older than
+`WATCHDOG_INGEST_STALE_SECS` (35 days by default), or a `RUNNING` run has been
+in progress longer than `WATCHDOG_INGEST_RUNNING_MAX_SECS` (24 hours by
+default). A `RUNNING` run within that limit is treated as healthy, so a normal
+long ingest does not alert. Ingest alerts use the same transition semantics as
+API and worker alerts, so a source that stays failed, stale, or stuck is
+reported once, and recovery is reported once.
 
 The dispatcher retries transient delivery failures on the **1 min, 5 min,
 15 min, 1 h, 6 h** schedule, makes up to 5 retries, and marks an alert `FAILED`
