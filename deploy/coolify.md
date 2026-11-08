@@ -149,21 +149,30 @@ contains no Rust toolchain.
 | `REDIS_URL` | `redis://<redis-service>:6379` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
+| `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup |
 | `S3_ENDPOINT` | `http://<seaweedfs-service>:8333` |
 | `S3_REGION` | `us-east-1` |
 | `S3_ACCESS_KEY` | SeaweedFS access key generated for production |
 | `S3_SECRET_KEY` | SeaweedFS secret generated for production |
 | `S3_BUCKET` | `rf-raw` |
 | `SESSION_SECRET` | Long random value generated for production |
-| `COOKIE_SECURE` | `true` — auth cookies must be `Secure` behind the HTTPS proxy |
-| `SESSION_TTL_DAYS` | `30` |
-| `LOGIN_MAX_ATTEMPTS` | `5` |
-| `LOGIN_WINDOW_SECS` | `900` |
+| `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
+| `SESSION_TTL_DAYS` | `30` (must be 1–365) |
+| `LOGIN_MAX_ATTEMPTS` | `5` (must be 1–100) |
+| `LOGIN_WINDOW_SECS` | `900` (must be 60–86400) |
+| `WEBSDR_ALLOW_PRIVATE` | `false` — required when `RF_ENV=production`; never enable in production |
 | `MAP_STYLE_URL` | `https://tiles.openfreemap.org/styles/dark` |
 | `APRS_ENABLED` | `false`; reserved flag, APRS is out of scope for Step 6 |
 
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
+
+Set `RF_ENV=production` on the API resource. This is required: with that value
+the API validates its configuration at startup and exits with an error when
+`COOKIE_SECURE` is not `true`, `WEBSDR_ALLOW_PRIVATE` is not `false`, or a
+session/login limit is out of range. The default is `development`, which keeps
+the local insecure values allowed, so omitting `RF_ENV` in production skips
+these guards.
 
 For database access, the API runtime environment contains only the limited
 `rf_app` `DATABASE_URL`. Never add the `rf_owner` URL or any migration
@@ -406,6 +415,12 @@ Attach the public domain to the frontend resource, not the API:
 - `https://<host>/api/...` proxies to `API_UPSTREAM`.
 - `https://<host>/health` and `https://<host>/ready` proxy to the API.
 
+The frontend sends `Strict-Transport-Security: max-age=31536000;
+includeSubDomains` when Coolify's proxy forwards `X-Forwarded-Proto: https`,
+and omits the header for plain HTTP so local and direct checks are not pinned
+to HTTPS. Keep the TLS-terminating proxy in front of the frontend; it supplies
+that header.
+
 Because the browser only talks to the frontend origin, the `SameSite=Lax`
 session cookie and the CSRF cookie work without CORS. The API resource does not
 need a public domain; keep it internal so the only path to it is through the
@@ -440,6 +455,9 @@ curl -fsS https://<host>/ | grep -F '<div id="root">'
 asset=$(curl -fsS https://<host>/ | grep -o '/assets/[^"]*\.js' | head -n1)
 curl -sSI "https://<host>${asset}" | grep -i 'cache-control: public, max-age=31536000, immutable'
 curl -sSI https://<host>/index.html | grep -i 'cache-control: no-cache'
+
+# HSTS is present on HTTPS responses.
+curl -sSI https://<host>/ | grep -i 'strict-transport-security: max-age=31536000; includeSubDomains'
 ```
 
 The API health, login, tile, and scan checks are in

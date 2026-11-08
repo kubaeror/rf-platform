@@ -8,6 +8,13 @@ map $http_x_forwarded_proto $rf_forwarded_proto {
     ""      $scheme;
 }
 
+# HSTS only when the TLS-terminating proxy saw HTTPS. `add_header` skips an
+# empty value, so plain-HTTP responses do not advertise HSTS.
+map $rf_forwarded_proto $rf_hsts {
+    "https" "max-age=31536000; includeSubDomains";
+    default "";
+}
+
 # Cache policy by request URI. Hashed build output is immutable; the SPA shell
 # must be revalidated so a deploy is picked up. `add_header` skips empty values,
 # so proxied and unhashed responses get no Cache-Control from this map.
@@ -64,6 +71,7 @@ server {
         application/manifest+json;
 
     add_header X-Content-Type-Options "nosniff" always;
+    add_header Strict-Transport-Security $rf_hsts always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header X-Frame-Options "DENY" always;
     add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://tiles.openfreemap.org https://*.openfreemap.org; img-src 'self' data: blob: https://tiles.openfreemap.org https://*.openfreemap.org; font-src 'self' data:; connect-src 'self' https://tiles.openfreemap.org https://*.openfreemap.org; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;

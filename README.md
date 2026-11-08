@@ -313,6 +313,9 @@ The runtime image:
 - caches hashed `/assets/*` files for one year as immutable;
 - gzips text responses (gzip only) and sets a CSP that allows MapLibre blob
   workers and OpenFreeMap tiles, with `frame-ancestors 'none'`;
+- sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` when
+  the request arrived over HTTPS (`X-Forwarded-Proto: https`) and omits it for
+  plain HTTP;
 - proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
 
 Brotli is not enabled. The deployed `nginx:alpine` base is Nginx 1.31.8. An
@@ -357,6 +360,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `S3_BUCKET` | Bucket for raw source files (`rf-raw`). |
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
+| `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: startup fails unless `COOKIE_SECURE=true` and `WEBSDR_ALLOW_PRIVATE=false`, and session/login limits must be in range. |
 | `SESSION_SECRET` | Signing secret for authenticated sessions. Generate a unique production value. |
 | `COOKIE_SECURE` | Marks auth cookies `Secure`; `false` locally, `true` behind HTTPS in production. |
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
@@ -817,6 +821,10 @@ state-changing request must echo the CSRF cookie in the `x-csrf-token` header;
 `GET`/`HEAD`/`OPTIONS` are exempt, and the public `POST /api/v1/auth/login` is
 the only state-changing exception. Send both cookies back on every request.
 `COOKIE_SECURE=true` adds the `Secure` flag and is required behind HTTPS.
+Set `RF_ENV=production` for production deployments: the API refuses to start
+when `COOKIE_SECURE` is not `true` or `WEBSDR_ALLOW_PRIVATE` is not `false`.
+Unknown `RF_ENV` values also fail startup; `SESSION_TTL_DAYS` must be 1–365,
+`LOGIN_MAX_ATTEMPTS` 1–100, and `LOGIN_WINDOW_SECS` 60–86400.
 
 Sessions expire after `SESSION_TTL_DAYS`. Failed logins are rate-limited per
 username and client IP (the last `X-Forwarded-For` hop appended by the trusted
