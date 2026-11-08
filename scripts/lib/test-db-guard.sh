@@ -22,18 +22,20 @@
 # Accept only the local development database:
 #   scheme postgres/postgresql, host localhost/127.0.0.1, port 5432 or 5433,
 #   user rf, and no query string.
-# The optional second argument is the pre-`.env` ALLOW_REMOTE_TESTS snapshot.
+# The second argument is mandatory: the caller's pre-`.env`
+# ALLOW_REMOTE_TESTS snapshot. Omitting it is a caller bug and fails closed
+# instead of silently trusting a value that `.env` may have set.
 # Returns non-zero (rather than exiting) so callers under `set -e` exit and
 # tests can assert the rejection directly.
 require_local_test_database() {
-  local url="${1:-}" problem allow_remote
-
-  if (( $# >= 2 )); then
-    local -r captured_override="${2-}"
-    allow_remote="$captured_override"
-  else
-    allow_remote="${ALLOW_REMOTE_TESTS:-}"
+  if (( $# < 2 )); then
+    echo "refusing to run: internal error: require_local_test_database needs the pre-.env ALLOW_REMOTE_TESTS snapshot as its second argument" >&2
+    return 1
   fi
+
+  local url="${1:-}" problem allow_remote
+  local -r captured_override="${2-}"
+  allow_remote="$captured_override"
 
   if [[ -z "$url" ]]; then
     echo "refusing to run: DATABASE_URL is empty; destructive smoke/e2e tests require the local PostGIS URL" >&2

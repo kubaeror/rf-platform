@@ -281,8 +281,9 @@ they run only when `DATABASE_URL` points at the local development database:
 message before touching the database. `ALLOW_REMOTE_TESTS=1` bypasses the guard
 with a warning; set it only for a deliberate throwaway remote database, never
 for production. The scripts snapshot this variable from the shell before they
-source `.env`, so setting `ALLOW_REMOTE_TESTS=1` inside `.env` cannot enable the
-override. Run `make test-db-guard` to exercise the guard without a database.
+source `.env` (and `make` snapshots it before including `.env`), so setting
+`ALLOW_REMOTE_TESTS=1` inside `.env` cannot enable the override. Run
+`make test-db-guard` to exercise the guard without a database.
 
 ## Frontend
 

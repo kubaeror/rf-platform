@@ -1,8 +1,9 @@
 # Snapshot the destructive-test override before `.env` is read. `.env` is a
 # checked-out template, not an operator: it must never be able to enable remote
-# tests on its own.
-RF_ALLOW_REMOTE_TESTS_BEFORE_ENV := $(ALLOW_REMOTE_TESTS)
-RF_ALLOW_REMOTE_TESTS_ORIGIN := $(origin ALLOW_REMOTE_TESTS)
+# tests on its own, and `override` keeps an included `.env` from replacing
+# these snapshots with forged values.
+override RF_ALLOW_REMOTE_TESTS_BEFORE_ENV := $(ALLOW_REMOTE_TESTS)
+override RF_ALLOW_REMOTE_TESTS_ORIGIN := $(origin ALLOW_REMOTE_TESTS)
 
 -include .env
 export
