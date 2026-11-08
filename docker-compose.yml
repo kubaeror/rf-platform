@@ -1,6 +1,9 @@
+# Database images are pinned by digest (multi-arch index, confirmed 2026-11-08
+# with `docker buildx imagetools inspect`). Keep these digests in sync with
+# deploy/coolify.md; do not rely on the mutable tags.
 services:
   postgis:
-    image: postgis/postgis:18-3.6
+    image: postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4
     environment:
       POSTGRES_USER: rf
       POSTGRES_PASSWORD: rf_dev_password
@@ -16,7 +19,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:8.10.2-alpine
+    image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
     ports:
       - "127.0.0.1:6379:6379"
     volumes:

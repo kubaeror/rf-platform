@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 
-# Build the static bundle with the pinned Node major version used in CI.
-FROM node:24-bookworm-slim AS build
+# Build the static bundle with the pinned Node major version used in CI. The
+# digest pins the exact multi-arch index image; do not replace it with a
+# floating tag.
+FROM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9 AS build
 
 WORKDIR /app
 
@@ -19,7 +21,8 @@ ENV VITE_MAP_STYLE_URL=$VITE_MAP_STYLE_URL
 RUN npm run build
 
 # Runtime: static files behind Nginx, with the API paths proxied to one origin.
-FROM nginx:alpine
+# Digest-pinned for the same reason as the build stage (Nginx 1.31.8 on Alpine).
+FROM nginx:alpine@sha256:713fc2ebfd92e8217db451477182ee91944b123d2b1ee9fd5a8c6e91ca6c3a11
 
 ENV API_UPSTREAM=http://api:8080
 

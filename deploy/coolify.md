@@ -9,8 +9,8 @@ the live workers, the watchdog, and the frontend.
 
 | Resource | Coolify type | Image / source | Purpose |
 | --- | --- | --- | --- |
-| PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.6` | System of record for all station data. |
-| Redis | Database (Redis) | `redis:8.10.2-alpine` | Cache and ephemeral coordination only. |
+| PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4` | System of record for all station data. |
+| Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
 | Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role, then the role bootstrap. |
 | API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
@@ -22,9 +22,15 @@ the live workers, the watchdog, and the frontend.
 Create the resources in that order so the API can reach its dependencies on
 first boot.
 
+Both database images are digest-pinned above. The multi-arch index digests were
+confirmed on 2026-11-08 with `docker buildx imagetools inspect`; configure the
+production Coolify resources with the same digest-qualified references, not the
+floating tags. The tag stays in front of the digest only for readability, and
+the digest is what Docker resolves.
+
 ## 1. PostGIS
 
-- **Image:** `postgis/postgis:18-3.6`
+- **Image:** `postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4`
 - **Environment:**
   - `POSTGRES_USER` — owner and migration role, for example `rf_owner`. The
     official image creates this role as a cluster superuser, which the
@@ -128,7 +134,7 @@ which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
 
 ## 2. Redis
 
-- **Image:** `redis:8.10.2-alpine`
+- **Image:** `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b`
 - **Purpose:** cache only. No station data, sessions of record, or queues that
   must survive a restart.
 - **Persistence:** no volume is required.
@@ -145,9 +151,9 @@ which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
 - **S3 credentials:** generate a dedicated access key and secret in the
   SeaweedFS configuration. Do not reuse the local development credentials.
 - **Bucket:** create `rf-raw` after the service is running.
-- **Internal endpoint:** `http://<seaweedfs-service>:8333` for the API and
-  workers. Do not expose the S3 API publicly unless a specific source requires
-  it.
+- **Internal endpoint:** `http://<seaweedfs-service>:8333` for the ingestor and
+  the backup jobs. The API does not use S3. Do not expose the S3 API publicly
+  unless a specific source requires it.
 - **Backups:** snapshot or copy the data volume (see [Backups](#backups)).
 
 Archived raw files are immutable source snapshots. Losing them means
@@ -167,7 +173,9 @@ sanitized parsed records and provenance are stored for Amateur.
 
 The Dockerfile builds `api-server` in release mode, installs the pinned
 `sqlx` binary, and copies migrations to `/app/migrations`. The runtime image
-contains no Rust toolchain.
+contains no Rust toolchain. It runs as the unprivileged `rf` user (uid 10001);
+`/app` holds only the migrations, and the API keeps no on-disk state, using
+`/tmp` (`TMPDIR=/tmp`) for any scratch files.
 
 ### Environment variables
 
@@ -178,11 +186,6 @@ contains no Rust toolchain.
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup |
-| `S3_ENDPOINT` | `http://<seaweedfs-service>:8333` |
-| `S3_REGION` | `us-east-1` |
-| `S3_ACCESS_KEY` | SeaweedFS access key generated for production |
-| `S3_SECRET_KEY` | SeaweedFS secret generated for production |
-| `S3_BUCKET` | `rf-raw` |
 | `SESSION_SECRET` | Long random value generated for production |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
 | `SESSION_TTL_DAYS` | `30` (must be 1–365) |
@@ -195,6 +198,11 @@ contains no Rust toolchain.
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
 
+The API does **not** use S3: it has no `S3_*` variables and no access to the
+raw-snapshot bucket. Only the ingestor (which reads and writes `rf-raw`) and
+the backup jobs (off-host backup bucket) hold S3 credentials, and each uses its
+own keys.
+
 Set `RF_ENV=production` on the API resource. This is required: with that value
 the API validates its configuration at startup and exits with an error when
 `COOKIE_SECURE` is not `true`, `WEBSDR_ALLOW_PRIVATE` is not `false`, or a
@@ -206,8 +214,8 @@ For database access, the API runtime environment contains only the limited
 `rf_api` `DATABASE_URL`. Never add the `rf_owner` URL or any migration
 credential here: Coolify exposes runtime environment variables to the running
 API container, so the API process could otherwise connect as the cluster
-superuser. The S3 and session secrets above are the API's own and grant no
-PostGIS ownership. Migrations use a separate job with its own environment (see
+superuser. The session secret above is the API's own and grants no PostGIS
+ownership. Migrations use a separate job with its own environment (see
 [Migrations](#migrations)).
 
 ### Migrations
@@ -413,7 +421,11 @@ This policy depends on the proxy assumption, so preserve it:
 - **Restart policy:** unless stopped.
 
 The Dockerfile builds the static bundle with Node 24 (`npm ci` and
-`npm run build`) and copies `dist/` into `nginx:alpine`. Do not add a separate
+`npm run build`) and copies `dist/` into Nginx. Both base images are
+digest-pinned: `node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9`
+for the build stage and
+`nginx:alpine@sha256:713fc2ebfd92e8217db451477182ee91944b123d2b1ee9fd5a8c6e91ca6c3a11`
+for the runtime (digests confirmed on 2026-11-08). Do not add a separate
 build command when using the Dockerfile; the image build already runs it.
 
 If you prefer Coolify's static-site build instead of the Dockerfile, set the
@@ -423,7 +435,8 @@ API in Coolify/Traefik yourself. The Dockerfile is recommended because it keeps
 the SPA and API on one origin.
 
 Compression is gzip-only: brotli is an accepted risk. The deployed
-`nginx:alpine` base is Nginx 1.31.8. The attempted `nginx:1.30.6-alpine` pin
+`nginx:alpine` base (digest-pinned in `frontend/Dockerfile`) is Nginx 1.31.8.
+The attempted `nginx:1.30.6-alpine` pin
 (Alpine 3.24.4) ships Nginx `1.30.6-r1`, while Alpine's
 `nginx-mod-http-brotli-1.30.6-r0` requires exactly `nginx=1.30.6-r0`; see the
 deferred register.
@@ -551,7 +564,8 @@ The ingestor only needs DML rights on the data tables plus the ability to write
 `sessions`, or `watchdogs`. The four history triggers stay `SECURITY INVOKER`,
 so `rf_ingestor` has direct `INSERT` on the four `*_state_history` tables and
 no `SELECT`/`UPDATE`/`DELETE`/`TRUNCATE` there. The S3 credentials are its own
-and must not be shared with the API resource.
+and must not be shared with any other resource, in particular not with the API
+or the backup jobs.
 
 ### Scheduled task
 
@@ -1024,8 +1038,8 @@ constraint checks; verify the measured time in the quarterly drill. A quarterly
 drill that has not run is a finding, not a pass.
 
 Store backup credentials in Coolify, not in the repository. Do not reuse the
-API's S3 credentials, the owner database URL, or the local development values
-from `.env.example`.
+ingestor's S3 credentials, the owner database URL, or the local development
+values from `.env.example`.
 
 ## Upgrades and rollback
 
