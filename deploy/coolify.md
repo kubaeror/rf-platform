@@ -12,7 +12,7 @@ the live workers, the watchdog, and the frontend.
 | PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.6` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
-| Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role. |
+| Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role, then the role bootstrap. |
 | API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
 | Ingestor | Git application (scheduled) | `backend/Dockerfile.ingestor` | Scheduled UKE/PLK ingestion; no public port. |
 | Live workers | Git application | `backend/Dockerfile.live-workers` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
@@ -28,8 +28,8 @@ first boot.
 - **Environment:**
   - `POSTGRES_USER` — owner and migration role, for example `rf_owner`. The
     official image creates this role as a cluster superuser, which the
-    migrations need for `CREATE EXTENSION`. It is not a least-privilege
-    application role; the API gets a separate `rf_app` role below.
+    migrations need for `CREATE EXTENSION`. It is not a runtime application
+    role; the services get their own roles below.
   - `POSTGRES_PASSWORD` — generated long random value; store it in Coolify only.
   - `POSTGRES_DB` — `rf_platform`.
 - **Persistent volume:** mount at `/var/lib/postgresql`. PostgreSQL 18 keeps
@@ -49,54 +49,55 @@ SELECT postgis_full_version();
 The migration job (see [Migrations](#migrations)) creates the extensions, so
 an empty database is expected before the first deploy.
 
-### Runtime role
+### Database roles
 
-Do not let the API connect as the owner/superuser role. Before the first API
-deploy, connect to `rf_platform` as `rf_owner` and create a limited login role
-for runtime traffic:
+Do not let any runtime resource connect as the owner/superuser role. The
+migration job creates the schema; immediately afterwards run
+`scripts/bootstrap-db-roles.sh` as the owner to create and converge six login
+roles. The complete grant matrix is in
+[`deploy/db/README.md`](../db/README.md).
 
-```sql
-CREATE ROLE rf_app LOGIN PASSWORD '<generated>';
-GRANT CONNECT ON DATABASE rf_platform TO rf_app;
-GRANT USAGE ON SCHEMA public TO rf_app;
+| Resource | Role |
+| --- | --- |
+| API | `rf_api` |
+| Ingestor | `rf_ingestor` |
+| Live workers | `rf_live` |
+| Watchdog | `rf_watchdog` |
+| Backup job | `rf_backup` |
+| State-history backfill | `rf_maint` |
 
--- Apply to tables the owner creates during and after migrations.
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO rf_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT USAGE, SELECT ON SEQUENCES TO rf_app;
+Generate six long random passwords and set them only in Coolify's secret store
+as `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`,
+`RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, and `RF_MAINT_PASSWORD`. The
+one-off bootstrap job needs `OWNER_DATABASE_URL` plus those six variables in
+its own environment. Run it from a psql-capable one-off container (the
+migration image contains `sqlx` but not `psql`) or from a Coolify terminal on
+the PostGIS service:
+
+```bash
+# The repository checkout and env file are mounted or copied into the job.
+export OWNER_DATABASE_URL='postgres://rf_owner:<password>@<postgis-service>:5432/rf_platform'
+# RF_API_PASSWORD, RF_INGESTOR_PASSWORD, ... come from the job environment.
+./scripts/bootstrap-db-roles.sh
+./scripts/check-db-roles.sh
 ```
 
-Run this as `rf_owner` so the default privileges apply to objects that the
-migrations create. If the role is added after migrations have already run,
-also grant on the existing objects:
+The script is idempotent and runs in one transaction. It creates roles with
+`\gexec`, sets passwords through psql variables read from the environment, and
+applies the least-privilege grants. It also makes the four `*_state_history`
+trigger functions `SECURITY DEFINER` so the least-privilege ingestor can write
+through the triggers without direct DML on the history tables.
 
-```sql
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO rf_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO rf_app;
-```
+The owner URL belongs only to the migration job and the one-off bootstrap. It
+must never be added to a runtime resource: Coolify exposes runtime environment
+variables to the running container, so the process could otherwise connect as
+the cluster superuser. `rf_api` has DML access only, no `CREATE`, no
+`TRUNCATE`, and no superuser rights. It can read `spatial_ref_sys` for PostGIS
+functions but cannot modify spatial reference data or the migration history.
 
-Either way, once the migrations have created their tables, tighten the two
-tables the API must not write. The blanket grants above also cover bookkeeping
-and reference data, so revoke access explicitly:
-
-```sql
-REVOKE ALL ON TABLE _sqlx_migrations FROM rf_app;
-REVOKE ALL ON TABLE spatial_ref_sys FROM rf_app;
-GRANT SELECT ON TABLE spatial_ref_sys TO rf_app;
-```
-
-The API's `DATABASE_URL` then uses `rf_app`. The owner URL belongs only to the
-separate migration job (see [Migrations](#migrations)) and must never be added
-to the API resource's environment. `rf_app` has DML access only: no `CREATE`,
-no extension management, and no superuser rights. It can read
-`spatial_ref_sys` for PostGIS functions but cannot modify spatial reference
-data or the migration history.
-
-If you deliberately keep a single owner role for the foundation, the API runs
-with superuser database access. That is acceptable only for a private,
-non-exposed deployment and must be hardened with the split above before public
-exposure.
+Re-run `bootstrap-db-roles.sh` after **every** migration job, because new
+tables need grants. The explicit per-service grants do not apply to future
+tables automatically.
 
 ## 2. Redis
 
@@ -145,7 +146,7 @@ contains no Rust toolchain.
 
 | Key | Value |
 | --- | --- |
-| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `DATABASE_URL` | `postgres://rf_api:<password>@<postgis-service>:5432/rf_platform` |
 | `REDIS_URL` | `redis://<redis-service>:6379` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
@@ -175,7 +176,7 @@ the local insecure values allowed, so omitting `RF_ENV` in production skips
 these guards.
 
 For database access, the API runtime environment contains only the limited
-`rf_app` `DATABASE_URL`. Never add the `rf_owner` URL or any migration
+`rf_api` `DATABASE_URL`. Never add the `rf_owner` URL or any migration
 credential here: Coolify exposes runtime environment variables to the running
 API container, so the API process could otherwise connect as the cluster
 superuser. The S3 and session secrets above are the API's own and grant no
@@ -209,6 +210,12 @@ The image already contains the pinned `sqlx` binary and `/app/migrations`
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
 
+After every successful migration run, run `scripts/bootstrap-db-roles.sh` as
+the owner from a psql-capable one-off job (see
+[Database roles](#database-roles)). It is idempotent and refreshes the grants so
+new tables are covered before any service starts. Confirm the result with
+`scripts/check-db-roles.sh`.
+
 Schedule the migration job in a maintenance window on a large database:
 
 - `0010_watchdog_indexes.sql` adds two plain, non-concurrent `CREATE INDEX`
@@ -234,7 +241,7 @@ any invalid index. The current dataset is expected to be small, so the blocking
 time is negligible today, but plan the first migration of a populated database
 in a maintenance window.
 
-The API resource then runs with only its `rf_app` `DATABASE_URL` and has no
+The API resource then runs with only its `rf_api` `DATABASE_URL` and has no
 path to the owner credentials. Do not merge the two resources or copy the
 migration job's environment into the API.
 
@@ -242,7 +249,7 @@ migration job's environment into the API.
 
 The API has no public sign-up, so create the first admin once after the
 migration job succeeds. Run this in the API container console (or a one-off
-command with the same `rf_app` `DATABASE_URL`):
+command with the same `rf_api` `DATABASE_URL`):
 
 ```bash
 # The password is read from stdin. Keep it in the secret manager and never put
@@ -254,16 +261,18 @@ api-server admin create --username <admin-username> --password-stdin
 already exists. Create additional accounts through `/api/v1/admin/users`
 (admin role required). For a database that already held station data before
 migrations `0007_state_history.sql` and `0009_watchdogs.sql`, rebuild the
-derived history once:
+derived history once. Run this one-off command with `RF_MAINT_DATABASE_URL`
+(role `rf_maint`) or the owner role, **not** with the API's `rf_api` URL: the
+backfill truncates the three state-history tables and `rf_api` has no
+`TRUNCATE` privilege.
 
 ```bash
-api-server admin backfill-state
+DATABASE_URL="$RF_MAINT_DATABASE_URL" api-server admin backfill-state
 ```
 
-The backfill only needs `DATABASE_URL`; it prints the number of station,
-channel, and network-site state rows written. It requires migration
-`0009_watchdogs.sql` for the `alert_scan_state` row it locks and advances, so
-run the migration job before invoking it.
+The backfill prints the number of station, channel, and network-site state rows
+written. It requires migration `0009_watchdogs.sql` for the `alert_scan_state`
+row it locks and advances, so run the migration job before invoking it.
 
 ### City centroid reference data
 
@@ -276,7 +285,8 @@ Run the import in a psql-capable one-off container, not the migration image
 (which contains `sqlx` and the migrations but no `psql`). Copy the committed
 TSV into that container, or mount the repository checkout; the example uses
 `/tmp/geonames-pl-cities.tsv`. Use the owner connection exposed by the
-migration job as `$DATABASE_URL` because `rf_app` has no `TRUNCATE` privilege:
+migration job as `$DATABASE_URL` because the runtime roles have no `TRUNCATE`
+privilege on `city_centroids`:
 
 ```bash
 docker cp data/geonames-pl-cities.tsv <one-off-container>:/tmp/geonames-pl-cities.tsv
@@ -297,7 +307,7 @@ SQL
 ```
 
 Then run the backfill in the API container console (or a one-off command with
-the runtime `rf_app` `DATABASE_URL`). Preview first:
+the runtime `rf_api` `DATABASE_URL`). Preview first:
 
 ```bash
 api-server admin backfill-city-centroids --dry-run
@@ -489,7 +499,7 @@ bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
 
 | Key | Value |
 | --- | --- |
-| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `DATABASE_URL` | `postgres://rf_ingestor:<password>@<postgis-service>:5432/rf_platform` |
 | `S3_ENDPOINT` | `http://<seaweedfs-service>:8333` |
 | `S3_REGION` | `us-east-1` |
 | `S3_ACCESS_KEY` | SeaweedFS access key generated for production |
@@ -498,10 +508,12 @@ bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
 | `RUST_LOG` | `info` |
 | `INGEST_USER_AGENT` | Contactable value, for example `rf-platform-uke-ingestor/0.1 (+https://<host>)` |
 
-Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
-ingestor only needs DML rights on the data tables plus the ability to write
-`ingest_runs`; it does not create schema objects. The S3 credentials are its
-own and must not be shared with the API resource.
+Use the limited `rf_ingestor` URL, never the `rf_owner` migration credentials.
+The ingestor only needs DML rights on the data tables plus the ability to write
+`ingest_runs`; it does not create schema objects. It has no access to `users`,
+`sessions`, or `watchdogs` and no direct DML on the `*_state_history` tables:
+the history triggers write those as a `SECURITY DEFINER` function. The S3
+credentials are its own and must not be shared with the API resource.
 
 ### Scheduled task
 
@@ -608,7 +620,7 @@ is `run`, which starts every enabled source and the maintenance loop.
 
 | Key | Value |
 | --- | --- |
-| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `DATABASE_URL` | `postgres://rf_live:<password>@<postgis-service>:5432/rf_platform` |
 | `LIVE_USER_AGENT` | Contactable value, for example `"rf-platform-live-workers/0.1 (+https://example.org/contact)"`; quote it in the environment UI because it contains spaces |
 | `LIVE_HTTP_TIMEOUT_SECS` | `30` |
 | `LIVE_BRANDMEISTER_INTERVAL_SECS` | `900`; do not poll faster than 15 minutes |
@@ -622,7 +634,7 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `SONDEHUB_MAX_RECONNECT_SECS` | `60` |
 | `RUST_LOG` | `info` |
 
-Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
+Use the limited `rf_live` URL, never the `rf_owner` migration credentials. The
 live workers need DML access to the live tables and `worker_heartbeats`, but no
 schema ownership. Apart from `DATABASE_URL`, none of these variables is a
 secret; keep `DATABASE_URL` in Coolify's secret store. The WebSDR receiver list
@@ -719,7 +731,7 @@ every 60 s; these are configurable below.
 
 | Key | Value |
 | --- | --- |
-| `DATABASE_URL` | `postgres://rf_app:<password>@<postgis-service>:5432/rf_platform` |
+| `DATABASE_URL` | `postgres://rf_watchdog:<password>@<postgis-service>:5432/rf_platform` |
 | `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
 | `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links |
 | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
@@ -731,9 +743,10 @@ every 60 s; these are configurable below.
 | `WATCHDOG_MAX_ATTEMPTS` | `5` |
 | `RUST_LOG` | `info` |
 
-Use the limited `rf_app` URL, never the `rf_owner` migration credentials. The
-watchdog needs DML access to `watchdogs`, `alert_events`, `alert_scan_state`,
-`worker_heartbeats`, and the history tables, but no schema ownership.
+Use the limited `rf_watchdog` URL, never the `rf_owner` migration credentials.
+The watchdog needs DML access to `watchdogs`, `alert_events`, `alert_scan_state`,
+`worker_heartbeats`, and the history tables, but no schema ownership. It has no
+write access to `users` or `sessions`.
 `TELEGRAM_BOT_TOKEN` and `WATCHDOG_ADMIN_DISCORD_WEBHOOK` are secrets; keep them
 in Coolify and never in the repository or build logs. If no admin channel is
 configured, the health loop logs a warning and continues. Telegram delivery
@@ -812,13 +825,12 @@ Three different durability rules apply:
     aws --endpoint-url "$S3_ENDPOINT" --region "$S3_REGION" s3 cp /tmp/rf.dump "s3://rf-backups/postgis/$(date +%F).dump"
     ```
 
-    Give this job its own environment: `BACKUP_DATABASE_URL` for a read-only
-    backup role (or the owner role if no dedicated role exists), plus
-    `S3_ENDPOINT`, `S3_REGION`, and the S3 credentials. `S3_REGION` may also be
-    supplied as `AWS_DEFAULT_REGION`. Coolify environment variables are
-    per resource, so the backup job must not reuse the API resource's
-    environment and must not expect the migration job's variables to be
-    present.
+    Give this job its own environment: `BACKUP_DATABASE_URL` pointing at the
+    read-only `rf_backup` role, plus `S3_ENDPOINT`, `S3_REGION`, and the S3
+    credentials. `S3_REGION` may also be supplied as `AWS_DEFAULT_REGION`.
+    Coolify environment variables are per resource, so the backup job must not
+    reuse the API resource's environment and must not expect the migration
+    job's variables to be present.
 
   - **Split job.** Run `pg_dump` inside the PostGIS container, writing the dump
     to a mounted backup volume, then upload that file from a separate job
@@ -838,9 +850,9 @@ Three different durability rules apply:
   ```
 
   Use a separate bucket or prefix from `rf-raw` so raw snapshots and database
-  dumps have independent retention. `BACKUP_DATABASE_URL` should point at a
-  role with read access to every table and sequence; a dedicated read-only
-  backup role is better hardening than the owner role.
+  dumps have independent retention. `BACKUP_DATABASE_URL` must point at
+  `rf_backup`, which has read access to every table and sequence and no write
+  access. Never use the owner role for the backup job.
 
 - **SeaweedFS — back up.** Snapshot or copy the data volume on the same
   schedule as PostGIS. Raw snapshots cannot always be re-downloaded from the

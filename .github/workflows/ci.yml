@@ -139,6 +139,34 @@ jobs:
       - name: Check constraints
         run: psql "$DATABASE_URL" -f scripts/check-constraints.sql
 
+      - name: Bootstrap least-privilege database roles
+        run: ./scripts/bootstrap-db-roles.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+          RF_API_PASSWORD: rf_api_ci_password
+          RF_INGESTOR_PASSWORD: rf_ingestor_ci_password
+          RF_LIVE_PASSWORD: rf_live_ci_password
+          RF_WATCHDOG_PASSWORD: rf_watchdog_ci_password
+          RF_BACKUP_PASSWORD: rf_backup_ci_password
+          RF_MAINT_PASSWORD: rf_maint_ci_password
+
+      - name: Check database role privileges
+        run: ./scripts/check-db-roles.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
+      - name: Build API server for role smoke
+        run: (cd backend && cargo build -p api-server)
+
+      - name: API runtime role smoke
+        run: ./scripts/role-smoke.sh
+        env:
+          RF_API_DATABASE_URL: postgres://rf_api:rf_api_ci_password@localhost:5432/rf_platform
+          REDIS_URL: redis://localhost:6379
+          API_SERVER_BIN: backend/target/debug/api-server
+
+      # The DB test suites below deliberately keep DATABASE_URL on the owner
+      # role. They create and drop fixtures and must not run as rf_api.
       - name: API DB tests
         run: (cd backend && cargo test -p api-server -- --ignored)
         env:

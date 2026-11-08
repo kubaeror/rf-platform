@@ -41,7 +41,9 @@ rf-platform/
 ├── README.md
 ├── docker-compose.yml
 ├── deploy/
-│   └── coolify.md
+│   ├── coolify.md
+│   └── db/
+│       └── README.md       # per-service roles and grant matrix
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
 │   ├── nginx.conf.template # SPA fallback, API proxy, cache, CSP
@@ -50,11 +52,14 @@ rf-platform/
 │   │   └── check-frontend-size.mjs
 │   └── src/
 ├── scripts/
+│   ├── bootstrap-db-roles.sh # create/converge per-service DB roles
+│   ├── check-db-roles.sh     # assert the least-privilege grant matrix
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
 │   ├── check-docs.sh
 │   ├── frontend-e2e.sh     # Playwright harness (API + preview build)
 │   ├── ingest-smoke.sh     # ingestor fixture smoke test
+│   ├── role-smoke.sh       # API runtime smoke as rf_api
 │   ├── seed-admin.sh       # one-off admin bootstrap
 │   └── smoke.sh            # end-to-end foundation and API smoke test
 └── backend/
@@ -351,7 +356,16 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 
 | Key | Purpose |
 | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection string used by the API, `sqlx`, and scripts. |
+| `DATABASE_URL` | PostgreSQL connection string used by the API, `sqlx`, and scripts. In production each service uses its own role URL. |
+| `OWNER_DATABASE_URL` | Owner/migration connection string; used only by migrations and `scripts/bootstrap-db-roles.sh`. |
+| `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
+| `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
+| `RF_API_PASSWORD` | Password assigned to `rf_api` by `scripts/bootstrap-db-roles.sh`; never commit a production value. |
+| `RF_INGESTOR_PASSWORD` | Password assigned to `rf_ingestor`; never commit a production value. |
+| `RF_LIVE_PASSWORD` | Password assigned to `rf_live`; never commit a production value. |
+| `RF_WATCHDOG_PASSWORD` | Password assigned to `rf_watchdog`; never commit a production value. |
+| `RF_BACKUP_PASSWORD` | Password assigned to `rf_backup`; never commit a production value. |
+| `RF_MAINT_PASSWORD` | Password assigned to `rf_maint`; never commit a production value. |
 | `REDIS_URL` | Redis connection string for caching and readiness checks. |
 | `S3_ENDPOINT` | S3-compatible endpoint for raw snapshot storage. |
 | `S3_REGION` | S3 region; SeaweedFS accepts `us-east-1`. |
@@ -434,6 +448,52 @@ set -a && . ./.env && set +a
 psql "$DATABASE_URL" -c '\dt'              # list tables
 psql "$DATABASE_URL" -f scripts/check-schema.sql
 ```
+
+### Database roles
+
+Migrations and one-off maintenance jobs use the owner role. Runtime processes
+never do. `scripts/bootstrap-db-roles.sh` creates the six service roles and
+applies the least-privilege grants documented in
+[`deploy/db/README.md`](deploy/db/README.md). It is idempotent, uses
+`CREATE ROLE ... \gexec` and `ALTER ROLE ... PASSWORD :'var'`, runs in one
+transaction, and must be re-run after every migration job so new tables are
+covered.
+
+| Role | Used by |
+| --- | --- |
+| `rf_api` | API server (`DATABASE_URL`). |
+| `rf_ingestor` | Scheduled UKE/PLK ingestor. |
+| `rf_live` | Live workers. |
+| `rf_watchdog` | Watchdog matcher and dispatcher. |
+| `rf_backup` | Read-only `pg_dump` job (`BACKUP_DATABASE_URL`). |
+| `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
+
+Export the owner URL and six role passwords, then bootstrap and assert the
+matrix:
+
+```bash
+set -a && . ./.env && set +a
+./scripts/bootstrap-db-roles.sh
+./scripts/check-db-roles.sh
+
+# Start the API as rf_api and exercise login, /auth/me, a station tile, the
+# scanner, and the live summary on 127.0.0.1:18080.
+RF_API_DATABASE_URL="$RF_API_DATABASE_URL" REDIS_URL="$REDIS_URL" \
+  ./scripts/role-smoke.sh
+```
+
+The API role has DML on application tables but only `SELECT` on
+`_sqlx_migrations` and `spatial_ref_sys`, and no `TRUNCATE`. The ingestor has
+no access to `users`, `sessions`, or `watchdogs` and no direct DML on the
+`*_state_history` tables: those are written by trigger functions that the
+bootstrap makes `SECURITY DEFINER` with a fixed search path. If `psql` is not
+installed, the scripts use a one-off `postgis/postgis:18-3.6` client container
+on the host network.
+
+`api-server admin backfill-state` truncates and rebuilds the derived history
+tables, so run it with `RF_MAINT_DATABASE_URL` (the `rf_maint` role) or the
+owner role in a one-off job, never with `rf_api`. Creating an admin only needs
+`users` DML, so `api-server admin create` works with `rf_api`.
 
 ## Data ingestion
 
@@ -865,13 +925,15 @@ migrations `0007_state_history.sql` and `0009_watchdogs.sql` to a database that
 already holds stations, rebuild the derived state-history tables once:
 
 ```bash
-api-server admin backfill-state
+DATABASE_URL="$RF_MAINT_DATABASE_URL" api-server admin backfill-state
 ```
 
-The backfill only needs `DATABASE_URL`; it prints the number of station,
-channel, and network-site state rows written. It requires both migrations:
-`0009_watchdogs.sql` provides the `alert_scan_state` row it locks and advances
-so a backfill cannot replay rebuilt channel history as new alerts.
+The backfill truncates the derived state-history tables, so use the `rf_maint`
+role (`RF_MAINT_DATABASE_URL`) or the owner role in a one-off job, never
+`rf_api`. It prints the number of station, channel, and network-site state rows
+written. It requires both migrations: `0009_watchdogs.sql` provides the
+`alert_scan_state` row it locks and advances so a backfill cannot replay
+rebuilt channel history as new alerts.
 
 City-only geocoding uses the pinned GeoNames reference table documented in
 [`data/geonames-pl-cities.README.md`](data/geonames-pl-cities.README.md).
