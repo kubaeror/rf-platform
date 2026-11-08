@@ -9,12 +9,12 @@ permissions:
 
 # Repository-scoped ARC runner scale set. Do not copy this label into other
 # repositories; each repo has its own runner group/labels.
-# runs-on: [self-hosted, arc-web]
+# runs-on: arc-projekt2
 
 jobs:
   test:
     name: test
-    runs-on: [self-hosted, arc-web]
+    runs-on: arc-projekt2
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -50,7 +50,7 @@ jobs:
 
   frontend:
     name: frontend
-    runs-on: [self-hosted, arc-web]
+    runs-on: arc-projekt2
     defaults:
       run:
         working-directory: frontend
@@ -85,7 +85,7 @@ jobs:
 
   lighthouse:
     name: lighthouse
-    runs-on: [self-hosted, arc-web]
+    runs-on: arc-projekt2
     defaults:
       run:
         working-directory: frontend
@@ -128,7 +128,7 @@ jobs:
 
   migrations:
     name: migrations
-    runs-on: [self-hosted, arc-web]
+    runs-on: arc-projekt2
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
@@ -271,7 +271,7 @@ jobs:
 
   backup-restore:
     name: backup-restore
-    runs-on: [self-hosted, arc-web]
+    runs-on: arc-projekt2
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
@@ -376,7 +376,7 @@ jobs:
 
   docker:
     name: docker
-    runs-on: [self-hosted, arc-web]
+    runs-on: arc-projekt2
     # Five cold image builds take roughly 18 minutes on a hosted runner. The
     # cap keeps a hung build or registry stall from consuming the default
     # six-hour job budget.
@@ -440,7 +440,7 @@ jobs:
 
   e2e:
     name: e2e
-    runs-on: [self-hosted, arc-web]
+    runs-on: arc-projekt2
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
@@ -542,7 +542,7 @@ jobs:
 
   audit:
     name: audit
-    runs-on: [self-hosted, arc-web]
+    runs-on: arc-projekt2
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
