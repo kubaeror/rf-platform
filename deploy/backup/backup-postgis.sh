@@ -10,7 +10,9 @@
 # With BACKUP_LOCAL_DIR set the dump is copied there (local/CI smoke); otherwise
 # it is uploaded to the S3-compatible bucket at
 # s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump and
-# verified with head-object. BACKUP_HEALTHCHECK_URL is pinged last.
+# verified with head-object. BACKUP_HEALTHCHECK_URL is pinged last with a
+# separate URL from the SeaweedFS job; a failed ping only warns because the
+# backup itself already succeeded.
 # shellcheck disable=SC1091,SC2086,SC2154
 set -euo pipefail
 umask 077
@@ -133,7 +135,7 @@ fi
 
 if [[ -n "${BACKUP_HEALTHCHECK_URL:-}" ]]; then
   curl -fsS --max-time 10 "$BACKUP_HEALTHCHECK_URL" >/dev/null ||
-    fail "backup healthcheck ping failed"
+    echo "backup healthcheck ping failed (postgis backup succeeded)" >&2
 fi
 
 echo "postgis backup completed"

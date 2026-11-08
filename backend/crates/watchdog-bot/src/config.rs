@@ -32,6 +32,33 @@ pub const DEFAULT_INGEST_RUNNING_MAX_SECS: u64 = 86_400;
 pub const DEFAULT_INGEST_SOURCES: &str =
     "RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP";
 
+/// Deployment environment selected by `RF_ENV`.
+///
+/// Production turns the public deep-link origin into a fail-closed setting: a
+/// localhost default or a non-HTTPS URL stops the watchdog at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Environment {
+    Development,
+    Production,
+}
+
+impl Environment {
+    /// Parse `RF_ENV`. The value is case-insensitive; anything other than
+    /// `development` or `production` is a startup error.
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "development" => Ok(Self::Development),
+            "production" => Ok(Self::Production),
+            other => anyhow::bail!("RF_ENV must be development or production, got {other:?}"),
+        }
+    }
+
+    /// Whether production-only validation applies.
+    pub fn is_production(self) -> bool {
+        matches!(self, Self::Production)
+    }
+}
+
 /// Runtime configuration for the matcher, dispatcher, and health loops.
 #[derive(Clone)]
 pub struct Config {
@@ -41,6 +68,11 @@ pub struct Config {
     pub api_base_url: String,
     /// Public frontend origin used in deep links (`PUBLIC_BASE_URL`).
     pub public_base_url: String,
+    /// Deployment environment (`RF_ENV`).
+    pub environment: Environment,
+    /// Optional external dead-man switch pinged after every health pass
+    /// (`WATCHDOG_HEALTHCHECK_URL`).
+    pub healthcheck_url: Option<String>,
     /// Telegram bot token (`TELEGRAM_BOT_TOKEN`, secret).
     pub telegram_bot_token: Option<String>,
     /// Admin Discord webhook (`WATCHDOG_ADMIN_DISCORD_WEBHOOK`, secret).
@@ -72,6 +104,10 @@ impl fmt::Debug for Config {
             .field("database_url", &"<redacted>")
             .field("api_base_url", &self.api_base_url)
             .field("public_base_url", &self.public_base_url)
+            .field("environment", &self.environment)
+            // The healthcheck URL may embed a monitor token, so only its
+            // presence is shown.
+            .field("healthcheck_url", &self.healthcheck_url.is_some())
             .field("telegram_bot_token", &self.telegram_bot_token.is_some())
             .field(
                 "admin_discord_webhook",
@@ -111,6 +147,25 @@ impl Config {
         self.public_base_url.trim_end_matches('/') == DEFAULT_PUBLIC_BASE_URL
     }
 
+    /// Reject settings that are unsafe for the selected environment.
+    ///
+    /// A production watchdog that keeps the localhost default would send
+    /// unusable deep links, and a plain-HTTP origin would leak alert links
+    /// over the network. Both fail startup instead of warning.
+    pub fn validate_for_environment(&self) -> anyhow::Result<()> {
+        if self.environment.is_production() {
+            if self.uses_default_public_base_url() {
+                anyhow::bail!(
+                    "PUBLIC_BASE_URL must not be the localhost default {DEFAULT_PUBLIC_BASE_URL:?} when RF_ENV=production"
+                );
+            }
+            if !self.public_base_url.starts_with("https://") {
+                anyhow::bail!("PUBLIC_BASE_URL must start with https:// when RF_ENV=production");
+            }
+        }
+        Ok(())
+    }
+
     /// Build a configuration from a caller-provided lookup function.
     ///
     /// `lookup` is called once per known key and may return `None` when the
@@ -124,6 +179,11 @@ impl Config {
             non_empty(lookup("API_BASE_URL")).unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
         let public_base_url = non_empty(lookup("PUBLIC_BASE_URL"))
             .unwrap_or_else(|| DEFAULT_PUBLIC_BASE_URL.to_string());
+        let environment = match non_empty(lookup("RF_ENV")) {
+            Some(raw) => Environment::parse(&raw)?,
+            None => Environment::Development,
+        };
+        let healthcheck_url = non_empty(lookup("WATCHDOG_HEALTHCHECK_URL"));
         let telegram_bot_token = non_empty(lookup("TELEGRAM_BOT_TOKEN"));
         let admin_discord_webhook = non_empty(lookup("WATCHDOG_ADMIN_DISCORD_WEBHOOK"));
         let admin_telegram_chat_id = non_empty(lookup("WATCHDOG_ADMIN_TELEGRAM_CHAT_ID"));
@@ -160,10 +220,12 @@ impl Config {
         )?;
         let ingest_sources = parse_sources(lookup("WATCHDOG_INGEST_SOURCES"))?;
 
-        Ok(Self {
+        let config = Self {
             database_url,
             api_base_url,
             public_base_url,
+            environment,
+            healthcheck_url,
             telegram_bot_token,
             admin_discord_webhook,
             admin_telegram_chat_id,
@@ -174,7 +236,9 @@ impl Config {
             ingest_stale_after,
             ingest_running_max,
             ingest_sources,
-        })
+        };
+        config.validate_for_environment()?;
+        Ok(config)
     }
 }
 
@@ -257,6 +321,8 @@ mod tests {
         assert!(config.database_url.is_empty());
         assert_eq!(config.api_base_url, "http://api:8080");
         assert_eq!(config.public_base_url, DEFAULT_PUBLIC_BASE_URL);
+        assert_eq!(config.environment, Environment::Development);
+        assert!(config.healthcheck_url.is_none());
         assert!(config.telegram_bot_token.is_none());
         assert!(config.admin_discord_webhook.is_none());
         assert!(config.admin_telegram_chat_id.is_none());
@@ -295,6 +361,11 @@ mod tests {
             ("DATABASE_URL", "postgres://example/db"),
             ("API_BASE_URL", "http://api.internal:9000"),
             ("PUBLIC_BASE_URL", "https://rf.example"),
+            ("RF_ENV", "production"),
+            (
+                "WATCHDOG_HEALTHCHECK_URL",
+                "https://hc.example.com/ping/secret-token",
+            ),
             ("TELEGRAM_BOT_TOKEN", "token"),
             (
                 "WATCHDOG_ADMIN_DISCORD_WEBHOOK",
@@ -314,6 +385,11 @@ mod tests {
         assert_eq!(config.database_url, "postgres://example/db");
         assert_eq!(config.api_base_url, "http://api.internal:9000");
         assert_eq!(config.public_base_url, "https://rf.example");
+        assert_eq!(config.environment, Environment::Production);
+        assert_eq!(
+            config.healthcheck_url.as_deref(),
+            Some("https://hc.example.com/ping/secret-token")
+        );
         assert_eq!(config.telegram_bot_token.as_deref(), Some("token"));
         assert_eq!(
             config.admin_discord_webhook.as_deref(),
@@ -440,11 +516,86 @@ mod tests {
     }
 
     #[test]
+    fn production_rejects_default_public_base_url() {
+        for value in ["http://localhost:5173", "http://localhost:5173/"] {
+            let error = Config::from_lookup(lookup_from(&[
+                ("RF_ENV", "production"),
+                ("PUBLIC_BASE_URL", value),
+            ]))
+            .expect_err("the localhost default must be rejected in production");
+            assert!(
+                error.to_string().contains("PUBLIC_BASE_URL"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn production_requires_https_public_base_url() {
+        for value in ["http://rf.example", "ftp://rf.example", "rf.example"] {
+            let error = Config::from_lookup(lookup_from(&[
+                ("RF_ENV", "production"),
+                ("PUBLIC_BASE_URL", value),
+            ]))
+            .expect_err("a non-HTTPS PUBLIC_BASE_URL must be rejected in production");
+            assert!(
+                error.to_string().contains("PUBLIC_BASE_URL"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+
+        let config = Config::from_lookup(lookup_from(&[
+            ("RF_ENV", "production"),
+            ("PUBLIC_BASE_URL", "https://rf.example"),
+        ]))
+        .expect("an HTTPS production origin is accepted");
+        assert_eq!(config.environment, Environment::Production);
+    }
+
+    #[test]
+    fn development_allows_the_default_public_base_url() {
+        let config = Config::from_lookup(lookup_from(&[("RF_ENV", "development")]))
+            .expect("development defaults");
+        assert_eq!(config.environment, Environment::Development);
+        assert!(config.uses_default_public_base_url());
+    }
+
+    #[test]
+    fn rejects_unknown_environment() {
+        for value in ["staging", "prod"] {
+            let error = Config::from_lookup(lookup_from(&[("RF_ENV", value)]))
+                .expect_err("an unknown RF_ENV must be rejected");
+            assert!(
+                error.to_string().contains("RF_ENV"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_environment_case_insensitively() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("RF_ENV", " PRODUCTION "),
+            ("PUBLIC_BASE_URL", "https://rf.example"),
+        ]))
+        .expect("case-insensitive production");
+        assert_eq!(config.environment, Environment::Production);
+
+        let blank = Config::from_lookup(lookup_from(&[("RF_ENV", "  ")]))
+            .expect("blank RF_ENV falls back to development");
+        assert_eq!(blank.environment, Environment::Development);
+    }
+
+    #[test]
     fn debug_redacts_secrets() {
         let config = Config::from_lookup(lookup_from(&[
             (
                 "DATABASE_URL",
                 "postgres://db-user:db-password@localhost/rf",
+            ),
+            (
+                "WATCHDOG_HEALTHCHECK_URL",
+                "https://hc.example.com/ping/secret-healthcheck-token",
             ),
             ("TELEGRAM_BOT_TOKEN", "secret-token"),
             (
@@ -459,5 +610,6 @@ mod tests {
         assert!(!debug.contains("db-password"));
         assert!(!debug.contains("secret-token"));
         assert!(!debug.contains("secret-webhook"));
+        assert!(!debug.contains("secret-healthcheck-token"));
     }
 }

@@ -442,7 +442,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
 | `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
-| `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: startup fails unless `COOKIE_SECURE=true` and `WEBSDR_ALLOW_PRIVATE=false`, and session/login limits must be in range. |
+| `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: the API fails startup unless `COOKIE_SECURE=true` and `WEBSDR_ALLOW_PRIVATE=false`; the watchdog fails startup unless `PUBLIC_BASE_URL` is a non-local `https://` origin. Session/login limits must be in range. |
 | `SESSION_SECRET` | Signing secret for authenticated sessions. Generate a unique production value. |
 | `COOKIE_SECURE` | Marks auth cookies `Secure`; `false` locally, `true` behind HTTPS in production. |
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
@@ -465,7 +465,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SONDEHUB_MAX_RECONNECT_SECS` | SondeHub reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
 | `API_BASE_URL` | API base URL used by the watchdog health loop, default `http://api:8080`. |
-| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. |
+| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. In production it must be a non-local `https://` origin. |
+| `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch. The watchdog sends a `GET` after every completed health pass (5 s timeout); a failed ping only logs a warning. |
 | `TELEGRAM_BOT_TOKEN` | Telegram bot token for watchdog delivery; empty locally, Coolify secret in production. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Discord webhook for watchdog health alerts; empty locally, Coolify secret in production. |
 | `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional Telegram chat id for watchdog health alerts. |
@@ -608,7 +609,11 @@ OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
 `deploy/backup/backup-postgis.sh` runs
 `pg_dump --format=custom --no-owner --schema=public` as `rf_backup`, verifies
 the local copy or the S3 `head-object` result, and optionally pings
-`BACKUP_HEALTHCHECK_URL`. `BACKUP_LOCAL_DIR` selects a local target; otherwise
+`BACKUP_HEALTHCHECK_URL`. A failed ping only prints a warning; it never fails
+the backup, because the verified backup already completed. Give the PostGIS and
+SeaweedFS jobs **separate** healthcheck URLs, one per backup resource, so an
+external monitor can tell which job stopped. `BACKUP_LOCAL_DIR` selects a local
+target; otherwise
 the archive is written to
 `s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump`.
 `deploy/backup/restore-postgis.sh` requires `RESTORE_CONFIRM=restore`, creates
@@ -949,6 +954,22 @@ does not page operators. The loop sends an admin alert to
 `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` on failure and recovery. Without an admin
 channel it logs a warning and continues.
 
+The watchdog cannot alert anyone about its own death: if the process, its
+database connection, or the whole host is down, no health transition runs. Set
+`WATCHDOG_HEALTHCHECK_URL` to an external dead-man switch (Healthchecks.io,
+self-hosted Uptime Kuma, or an equivalent) that expects a ping every
+`WATCHDOG_HEALTH_SECS`. The watchdog sends one `GET` with a 5 s timeout after
+every completed health pass, including a pass that failed on a database error
+while the process stayed alive. A failed ping only logs a warning with a
+generic reason or HTTP status; the URL itself is never logged because it may
+contain a monitor token. Configure the external monitor to alert when pings are
+missing for longer than two intervals plus a grace period.
+
+Set `RF_ENV=production` on the watchdog resource. In production the process
+refuses to start when `PUBLIC_BASE_URL` is still `http://localhost:5173` or is
+not an `https://` origin, so alert deep links cannot silently point at a
+developer machine or leak over plain HTTP.
+
 ### Ownership and limits
 
 Owners manage their own watchdogs. Admins may list all watchdogs with
@@ -989,7 +1010,9 @@ Watchdog environment variables:
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string; required. |
 | `API_BASE_URL` | API base URL for health probes, default `http://api:8080`. |
-| `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`. |
+| `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`; in production it must be a non-local `https://` origin. |
+| `RF_ENV` | `development` (default) or `production`. With `production`, the watchdog refuses to start if `PUBLIC_BASE_URL` is the localhost default or not `https://`. |
+| `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch URL pinged after every completed health pass; a failed ping only warns. |
 | `TELEGRAM_BOT_TOKEN` | Bot token for Telegram delivery; secret, Coolify only. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only. |
 | `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional admin Telegram chat id for health alerts. |

@@ -10,7 +10,8 @@
 # s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/seaweedfs-YYYY-MM-DD.tgz and verified
 # with head-object. Set BACKUP_HEALTHCHECK_URL to a separate healthcheck URL for
 # this job (one per backup job) so an external monitor alerts when either backup
-# stops running.
+# stops running. A failed ping only warns because the backup itself already
+# succeeded.
 # shellcheck disable=SC2086
 set -euo pipefail
 umask 077
@@ -70,7 +71,7 @@ fi
 
 if [[ -n "${BACKUP_HEALTHCHECK_URL:-}" ]]; then
   curl -fsS --max-time 10 "$BACKUP_HEALTHCHECK_URL" >/dev/null ||
-    fail "backup healthcheck ping failed"
+    echo "backup healthcheck ping failed (seaweedfs backup succeeded)" >&2
 fi
 
 echo "seaweedfs backup completed"

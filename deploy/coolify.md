@@ -802,6 +802,8 @@ every 60 s; these are configurable below.
 | `DATABASE_URL` | `postgres://rf_watchdog:<password>@<postgis-service>:5432/rf_platform` |
 | `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
 | `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links |
+| `RF_ENV` | `production`; the watchdog refuses to start if `PUBLIC_BASE_URL` is the localhost default or not `https://` |
+| `WATCHDOG_HEALTHCHECK_URL` | External dead-man switch ping URL; one healthcheck per watchdog, separate from the backup jobs |
 | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only |
 | `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional numeric chat id or `@channel` for admin health alerts |
@@ -834,6 +836,37 @@ default). A `RUNNING` run within that limit is treated as healthy, so a normal
 long ingest does not alert. Ingest alerts use the same transition semantics as
 API and worker alerts, so a source that stays failed, stale, or stuck is
 reported once, and recovery is reported once.
+
+Set `RF_ENV=production` on this resource. Startup then rejects the
+`http://localhost:5173` default and any non-`https://` `PUBLIC_BASE_URL`, so
+alert deep links always point at the public HTTPS frontend.
+
+#### Dead-man switch and external monitoring
+
+The watchdog **cannot alert anyone about its own death**. If the process
+crashes, loses its database connection and cannot recover, or the whole Coolify
+host disappears, no health transition or admin alert is sent, so the external
+dead-man switch is the only signal that the watchdog itself stopped. Use an external
+monitor that is independent of the watchdog process and the host:
+
+1. Create one check per watchdog, for example in hosted
+   [Healthchecks.io](https://healthchecks.io/) or a self-hosted
+   [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor.
+2. Set its period to `WATCHDOG_HEALTH_SECS` (60 s by default) and its grace to
+   at least two intervals plus a minute.
+3. Put the ping URL in the watchdog's `WATCHDOG_HEALTHCHECK_URL` (a Coolify
+   secret if the URL embeds a token). The watchdog sends a `GET` with a 5 s
+   timeout after every completed health pass, including a pass that hit a
+   handled database error; ping failures only log a warning.
+4. Point the monitor's alert channel at a human who is not the watchdog's own
+   Discord/Telegram channel. Verify the runbook by stopping the watchdog
+   briefly during a maintenance window and confirming the monitor alerts.
+5. The watchdog never logs the healthcheck URL, so a token in that URL stays
+   out of logs.
+
+Do not reuse the watchdog healthcheck for backups: each backup job has its own
+ping URL (see [Backups](#backups)), so one monitor alerts when the watchdog
+stops and another when a backup stops running.
 
 The dispatcher retries transient delivery failures on the **1 min, 5 min,
 15 min, 1 h, 6 h** schedule, makes up to 5 retries, and marks an alert `FAILED`
@@ -931,7 +964,7 @@ from the API and migration jobs:
 | `BACKUP_S3_REGION` | Region for the backup bucket; `AWS_DEFAULT_REGION` also works |
 | `BACKUP_S3_BUCKET` | `rf-backups` (a bucket separate from `rf-raw`) |
 | `BACKUP_S3_PREFIX` | `postgis` for this resource |
-| `BACKUP_HEALTHCHECK_URL` | Healthcheck ping URL for the external monitor |
+| `BACKUP_HEALTHCHECK_URL` | PostGIS job healthcheck URL for the external monitor; distinct from the SeaweedFS job |
 | `AWS_ACCESS_KEY_ID` | Dedicated access key limited to the backup bucket |
 | `AWS_SECRET_ACCESS_KEY` | Dedicated secret for the backup bucket; Coolify only |
 | `BACKUP_LOCAL_DIR` | Leave unset in production; local/CI only |
@@ -961,6 +994,13 @@ Create a second scheduled resource from the same image for SeaweedFS:
 snapshot: stop the SeaweedFS service or take a volume/filesystem snapshot
 (quiesce the writer) before archiving. Document in the maintenance calendar
 which of the two methods is used; do not rely on tar alone on a live volume.
+
+Create **one healthcheck per backup resource** — a PostGIS URL and a separate
+SeaweedFS URL — so the external monitor names the job that stopped. Both
+scripts ping only after a verified upload. A failed ping is warning-only: the
+script logs `backup healthcheck ping failed` and still exits successfully,
+because the backup itself already succeeded. The monitor, not the backup job,
+decides whether a missing ping is an alert.
 
 ### Retention and monitoring
 
@@ -1000,9 +1040,10 @@ Keep **14 daily copies plus one monthly copy** per data set:
     --lifecycle-configuration file:///tmp/rf-backups-lifecycle.json
   ```
 
-- Alert on missed backups through `BACKUP_HEALTHCHECK_URL`: the script pings
-  only after a verified upload, and the external monitor alerts when the ping
-  stops. Also spot-check object timestamps after deploy or schedule changes.
+- Alert on missed backups through the **separate** `BACKUP_HEALTHCHECK_URL` on
+  each resource: the scripts ping only after a verified upload, and each
+  external monitor alerts when its own ping stops. Also spot-check object
+  timestamps after deploy or schedule changes.
 
 ### Restore drill
 

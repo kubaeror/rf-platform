@@ -22,6 +22,8 @@ use crate::delivery::{DISCORD_MESSAGE_LIMIT, TELEGRAM_MESSAGE_LIMIT, truncate_ut
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Timeout for one admin health alert request.
 pub const ADMIN_ALERT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Timeout for the external dead-man switch ping.
+pub const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Grace added beyond two expected worker intervals before a heartbeat is stale.
 pub const HEALTH_GRACE_SECS: u64 = 60;
 /// Reserved state key for the API probes.
@@ -184,7 +186,7 @@ struct IngestRunRow {
     finished_at: Option<DateTime<Utc>>,
 }
 
-/// Run one health check and send a transition alert when needed.
+/// Run one health check, then ping the external dead-man switch.
 ///
 /// API failures are observations, not errors: an unreachable API produces an
 /// unhealthy state and a transition alert, while a database error aborts the
@@ -192,7 +194,24 @@ struct IngestRunRow {
 /// reported before the heartbeat query, so a database failure cannot discard
 /// an API transition. If no admin channel is configured the transition is
 /// logged and the pass still succeeds.
+///
+/// The dead-man ping is sent after every completed pass, including a pass that
+/// returned an error, because the process is still alive and its liveness is
+/// exactly what the external monitor tracks. A ping failure only logs a
+/// warning and never changes the pass result.
 pub async fn run_health(
+    pool: &PgPool,
+    client: &Client,
+    config: &Config,
+    state: &mut HealthState,
+) -> anyhow::Result<()> {
+    let result = run_health_pass(pool, client, config, state).await;
+    ping_dead_man_switch(client, config).await;
+    result
+}
+
+/// Run one health pass and return its result.
+async fn run_health_pass(
     pool: &PgPool,
     client: &Client,
     config: &Config,
@@ -302,6 +321,36 @@ pub async fn run_health(
 
     deliver_transitions(client, config, &transitions).await;
     Ok(())
+}
+
+/// Ping the external dead-man switch, if configured.
+///
+/// The URL may embed a monitor token, so failures are logged by reason or HTTP
+/// status only; the URL is never part of a log line. A failed ping must not
+/// fail the health pass: the local process is still alive, and the external
+/// monitor intentionally alerts when pings stop arriving.
+async fn ping_dead_man_switch(client: &Client, config: &Config) {
+    let Some(url) = config.healthcheck_url.as_deref() else {
+        return;
+    };
+
+    match client.get(url).timeout(HEALTHCHECK_TIMEOUT).send().await {
+        Ok(response) if response.status().is_success() => {
+            tracing::debug!("watchdog healthcheck ping delivered");
+        }
+        Ok(response) => {
+            tracing::warn!(
+                status = response.status().as_u16(),
+                "watchdog healthcheck ping failed"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                reason = request_failure(&error),
+                "watchdog healthcheck ping failed"
+            );
+        }
+    }
 }
 
 /// Warn once when a Telegram admin chat is configured without a bot token.
@@ -649,9 +698,10 @@ async fn send_admin_message(client: &Client, config: &Config, message: &str) -> 
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use sqlx::postgres::PgPoolOptions;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
@@ -852,6 +902,86 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn health_loop_pings_dead_man_switch() {
+        let mock = spawn_health_mock().await;
+        let api_base_url = mock.base_url.clone();
+        let healthcheck_url = format!("{}/healthcheck", mock.base_url);
+        let config = Config::from_lookup(move |key| match key {
+            "API_BASE_URL" => Some(api_base_url.clone()),
+            "WATCHDOG_HEALTHCHECK_URL" => Some(healthcheck_url.clone()),
+            _ => None,
+        })
+        .expect("dead-man switch config");
+
+        // A lazy pool fails the heartbeat query without a real database, which
+        // exercises the "handled error" path: the pass returns an error but the
+        // process is still alive, so the dead-man ping must still be sent.
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(100))
+            .connect_lazy("postgres://rf:rf@127.0.0.1:1/rf_platform")
+            .expect("lazy test pool");
+
+        let mut state = HealthState::default();
+        let result = run_health(&pool, &Client::new(), &config, &mut state).await;
+        assert!(
+            result.is_err(),
+            "the lazy pool cannot serve the heartbeat query"
+        );
+        assert_eq!(
+            mock.healthcheck_hits(),
+            1,
+            "every completed health pass must ping the dead-man switch"
+        );
+    }
+
+    #[tokio::test]
+    async fn dead_man_ping_failure_is_warning_only() {
+        let config = Config::from_lookup(|key| match key {
+            "WATCHDOG_HEALTHCHECK_URL" => {
+                Some("http://127.0.0.1:1/unreachable-healthcheck".to_string())
+            }
+            _ => None,
+        })
+        .expect("dead-man switch config");
+
+        // A refused connection only logs a warning; the helper returns `()`
+        // and must never panic or fail the health pass.
+        ping_dead_man_switch(&Client::new(), &config).await;
+    }
+
+    #[tokio::test]
+    async fn dead_man_ping_is_skipped_when_unset() {
+        let config = Config::from_lookup(|_| None).expect("defaults");
+        assert!(config.healthcheck_url.is_none());
+        ping_dead_man_switch(&Client::new(), &config).await;
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn health_pass_pings_dead_man_switch_after_success(pool: PgPool) {
+        let mock = spawn_health_mock().await;
+        let api_base_url = mock.base_url.clone();
+        let healthcheck_url = format!("{}/healthcheck", mock.base_url);
+        let mut config = Config::from_lookup(move |key| match key {
+            "API_BASE_URL" => Some(api_base_url.clone()),
+            "WATCHDOG_HEALTHCHECK_URL" => Some(healthcheck_url.clone()),
+            _ => None,
+        })
+        .expect("dead-man switch config");
+        config.ingest_sources.clear();
+
+        let mut state = HealthState::default();
+        run_health(&pool, &Client::new(), &config, &mut state)
+            .await
+            .expect("successful health pass");
+        assert_eq!(
+            mock.healthcheck_hits(),
+            1,
+            "a successful health pass must ping the dead-man switch"
+        );
+    }
+
     #[test]
     fn worker_without_success_is_unknown_not_unhealthy() {
         let row = WorkerHeartbeatRow {
@@ -967,6 +1097,7 @@ mod tests {
         base_url: String,
         api_status: Arc<AtomicU16>,
         webhook_bodies: Arc<Mutex<Vec<String>>>,
+        healthcheck_hits: Arc<AtomicUsize>,
         shutdown: Option<oneshot::Sender<()>>,
         server: Option<JoinHandle<()>>,
     }
@@ -974,6 +1105,10 @@ mod tests {
     impl HealthMock {
         fn webhook_bodies(&self) -> Vec<String> {
             self.webhook_bodies.lock().expect("webhook bodies").clone()
+        }
+
+        fn healthcheck_hits(&self) -> usize {
+            self.healthcheck_hits.load(Ordering::SeqCst)
         }
 
         /// Discord JSON bodies parsed down to their `content` field.
@@ -1016,8 +1151,10 @@ mod tests {
         let address = listener.local_addr().expect("health mock address");
         let api_status = Arc::new(AtomicU16::new(200));
         let webhook_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let healthcheck_hits = Arc::new(AtomicUsize::new(0));
         let server_api_status = Arc::clone(&api_status);
         let server_webhook_bodies = Arc::clone(&webhook_bodies);
+        let server_healthcheck_hits = Arc::clone(&healthcheck_hits);
         let (shutdown, mut shutdown_rx) = oneshot::channel();
 
         let server = tokio::spawn(async move {
@@ -1033,19 +1170,21 @@ mod tests {
                 let (path, body) = timeout(MOCK_IO_TIMEOUT, read_http_request(&mut stream))
                     .await
                     .unwrap_or_else(|_| (String::new(), String::new()));
-                let (status, response_body) =
-                    if path.starts_with("/health") || path.starts_with("/ready") {
-                        let status = server_api_status.load(Ordering::SeqCst);
-                        (status, "{\"status\":\"ok\"}".to_string())
-                    } else if path.starts_with("/webhook") {
-                        server_webhook_bodies
-                            .lock()
-                            .expect("webhook bodies")
-                            .push(body);
-                        (204, String::new())
-                    } else {
-                        (404, String::new())
-                    };
+                let (status, response_body) = if path.starts_with("/healthcheck") {
+                    server_healthcheck_hits.fetch_add(1, Ordering::SeqCst);
+                    (200, String::new())
+                } else if path.starts_with("/health") || path.starts_with("/ready") {
+                    let status = server_api_status.load(Ordering::SeqCst);
+                    (status, "{\"status\":\"ok\"}".to_string())
+                } else if path.starts_with("/webhook") {
+                    server_webhook_bodies
+                        .lock()
+                        .expect("webhook bodies")
+                        .push(body);
+                    (204, String::new())
+                } else {
+                    (404, String::new())
+                };
 
                 let response = format!(
                     "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\n\
@@ -1063,6 +1202,7 @@ mod tests {
             base_url: format!("http://{address}"),
             api_status,
             webhook_bodies,
+            healthcheck_hits,
             shutdown: Some(shutdown),
             server: Some(server),
         }
