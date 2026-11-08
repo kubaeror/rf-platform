@@ -162,7 +162,7 @@ async fn http_rejects_content_length_over_limit() {
     }])
     .await;
 
-    let client = HttpClient::new(&config_with_download_limit(0, 1024)).expect("client");
+    let client = HttpClient::new(&config_with_download_limit(3, 1024)).expect("client");
     let error = client
         .get_bytes(&url)
         .await
@@ -182,7 +182,7 @@ async fn http_rejects_streamed_body_over_limit_without_content_length() {
     }])
     .await;
 
-    let client = HttpClient::new(&config_with_download_limit(0, 16)).expect("client");
+    let client = HttpClient::new(&config_with_download_limit(3, 16)).expect("client");
     let error = client
         .get_bytes(&url)
         .await
