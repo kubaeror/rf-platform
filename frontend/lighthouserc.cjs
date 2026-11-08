@@ -4,7 +4,10 @@ module.exports = {
       startServerCommand: 'npm run preview -- --port 4173',
       startServerReadyPattern: 'Local:',
       url: ['http://127.0.0.1:4173/login'],
-      numberOfRuns: 1,
+      // Three runs suppress single-run noise on shared CI runners. The
+      // assertions below aggregate with the median, so one slow or unlucky run
+      // does not fail the budget by itself.
+      numberOfRuns: 3,
       settings: {
         // GitHub-hosted runners do not allow Chrome's sandbox. These flags
         // keep LHCI working there and in the local containerized runner.
@@ -13,8 +16,14 @@ module.exports = {
     },
     assert: {
       assertions: {
-        'categories:performance': ['error', { minScore: 0.95 }],
-        'categories:accessibility': ['error', { minScore: 0.95 }],
+        'categories:performance': [
+          'error',
+          { minScore: 0.95, aggregationMethod: 'median' },
+        ],
+        'categories:accessibility': [
+          'error',
+          { minScore: 0.95, aggregationMethod: 'median' },
+        ],
       },
     },
     upload: { target: 'filesystem', outputDir: './lighthouse-report' },

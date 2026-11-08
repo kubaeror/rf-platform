@@ -127,7 +127,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgis/postgis:18-3.6
+        # Same digest as docker-compose.yml and deploy/coolify.md.
+        image: postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4
         env:
           POSTGRES_USER: rf
           POSTGRES_PASSWORD: rf_dev_password
@@ -141,7 +142,8 @@ jobs:
           --health-retries 10
           --health-start-period 10s
       redis:
-        image: redis:8.10.2-alpine
+        # Same digest as docker-compose.yml and deploy/coolify.md.
+        image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
         ports:
           - 6379:6379
         options: >-
@@ -268,7 +270,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgis/postgis:18-3.6
+        # Same digest as docker-compose.yml and deploy/coolify.md.
+        image: postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4
         env:
           POSTGRES_USER: rf
           POSTGRES_PASSWORD: rf_dev_password
@@ -370,9 +373,28 @@ jobs:
   docker:
     name: docker
     runs-on: ubuntu-latest
+    # Five cold image builds take roughly 18 minutes on a hosted runner. The
+    # cap keeps a hung build or registry stall from consuming the default
+    # six-hour job budget.
+    timeout-minutes: 30
+    env:
+      # BuildKit reuses layers between the five builds below (they share the
+      # same backend context and base images), so keep the daemon cache for the
+      # whole job instead of running legacy `docker build` without it.
+      DOCKER_BUILDKIT: '1'
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Report and reclaim runner disk
+        run: |
+          df -h /
+          # Hosted runners start with a large preinstalled tool cache but no
+          # image or build cache. Drop only builder records older than 24h so a
+          # self-hosted runner keeps recent layers, then log the space that is
+          # available before the five Rust builds start writing layers.
+          docker builder prune --force --filter until=24h
+          df -h /
 
       - name: Build API image
         run: docker build -t rf-api-audit backend
@@ -395,12 +417,30 @@ jobs:
       - name: Build watchdog image
         run: docker build -t rf-watchdog-audit -f backend/Dockerfile.watchdog backend
 
+      - name: Clean up images and build cache
+        if: always()
+        run: |
+          # Removing the five tagged audit images and the builder cache keeps a
+          # self-hosted runner from accumulating multi-GB layers. This prune is
+          # deliberately `--all`: the job does not claim that its build cache
+          # survives into a later run. Hosted runners are discarded anyway.
+          docker image rm \
+            rf-api-audit \
+            rf-frontend-audit \
+            rf-ingestor-audit \
+            rf-live-workers-audit \
+            rf-watchdog-audit || true
+          docker image prune --force || true
+          docker builder prune --all --force || true
+          df -h /
+
   e2e:
     name: e2e
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgis/postgis:18-3.6
+        # Same digest as docker-compose.yml and deploy/coolify.md.
+        image: postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4
         env:
           POSTGRES_USER: rf
           POSTGRES_PASSWORD: rf_dev_password
@@ -414,7 +454,8 @@ jobs:
           --health-retries 10
           --health-start-period 10s
       redis:
-        image: redis:8.10.2-alpine
+        # Same digest as docker-compose.yml and deploy/coolify.md.
+        image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
         ports:
           - 6379:6379
         options: >-
@@ -465,10 +506,15 @@ jobs:
 
       - name: Create CI environment file
         run: |
-          cp .env.example .env
-          cat >> .env <<'EOF'
+          # List every value the e2e harness consumes instead of copying
+          # .env.example and appending duplicates. The API defaults API_BIND and
+          # RF_ENV, and the frontend preview needs no other variables.
+          umask 077
+          cat > .env <<'EOF'
           DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform
           REDIS_URL=redis://localhost:6379
+          API_BIND=127.0.0.1:8080
+          RF_ENV=development
           EOF
           chmod 600 .env
 
@@ -502,14 +548,22 @@ jobs:
         with:
           toolchain: 1.99.1
 
+      - name: Cache cargo-audit binary
+        id: cargo-audit-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.22.2-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-audit 0.22.2
+        if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-audit --version 0.22.2 --locked
 
       # rumqttc pulls rustls-webpki 0.102.8 only for an unused TLS error
       # variant; the TLS stack that actually runs is rustls 0.23 backed by
       # rustls-webpki 0.103.16. These five advisories therefore have no
       # reachable path. Drop the ignores once rumqttc stops depending on
-      # rustls-webpki 0.102. Any other advisory fails the job.
+      # rustls-webpki 0.102. Any other vulnerability fails the job.
       - name: Audit Rust dependencies
         run: |
           cd backend

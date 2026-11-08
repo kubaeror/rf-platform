@@ -270,6 +270,9 @@ require .env.example "INGEST_PDF_TIMEOUT_SECS="
 
 require frontend/.env.example "VITE_MAP_STYLE_URL="
 require README.md "VITE_MAP_STYLE_URL"
+require README.md "make test-db-guard"
+require README.md "snapshot this variable from the shell"
+require README.md "three runs, median assertions"
 
 # SESSION_SECRET and MAP_STYLE_URL were never read by the backend and were
 # removed. Keep them out of live docs; VITE_MAP_STYLE_URL is the only allowed

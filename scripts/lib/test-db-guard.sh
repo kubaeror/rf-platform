@@ -9,23 +9,38 @@
 # ALLOW_REMOTE_TESTS=1 bypasses the guard with a warning. Use it only for a
 # deliberate throwaway database that is not the local Compose instance.
 #
+# Callers that source `.env` capture ALLOW_REMOTE_TESTS before doing so and
+# pass it as the second argument: the override is part of the operator's shell
+# environment, and a checked-out `.env` must never be able to enable remote
+# destructive tests on its own. When the second argument is supplied it is
+# authoritative, even if ALLOW_REMOTE_TESTS is set later by `.env`.
+#
 # The URL is handed to Python through the environment, never as an argument, so
-# a password cannot appear in `ps` output.
+# a password cannot appear in `ps` output. The refusal message likewise reports
+# only the parsed scheme/host/port/user, never the URL or password.
 
 # Accept only the local development database:
 #   scheme postgres/postgresql, host localhost/127.0.0.1, port 5432 or 5433,
 #   user rf, and no query string.
+# The optional second argument is the pre-`.env` ALLOW_REMOTE_TESTS snapshot.
 # Returns non-zero (rather than exiting) so callers under `set -e` exit and
 # tests can assert the rejection directly.
 require_local_test_database() {
-  local url="${1:-}" problem
+  local url="${1:-}" problem allow_remote
+
+  if (( $# >= 2 )); then
+    local -r captured_override="${2-}"
+    allow_remote="$captured_override"
+  else
+    allow_remote="${ALLOW_REMOTE_TESTS:-}"
+  fi
 
   if [[ -z "$url" ]]; then
     echo "refusing to run: DATABASE_URL is empty; destructive smoke/e2e tests require the local PostGIS URL" >&2
     return 1
   fi
 
-  if [[ "${ALLOW_REMOTE_TESTS:-}" == "1" ]]; then
+  if [[ "$allow_remote" == "1" ]]; then
     echo "warning: ALLOW_REMOTE_TESTS=1; skipping the local-database guard. Destructive smoke/e2e SQL may run against a remote database." >&2
     return 0
   fi
@@ -48,7 +63,9 @@ if "?" in url:
 
 try:
     parts = urlsplit(url)
-    port = parts.port or 5432
+    # Distinguish an omitted port from an explicit "0"; `parts.port or 5432`
+    # would silently rewrite an explicit port 0 to the default.
+    port = parts.port if parts.port is not None else 5432
 except ValueError as exc:
     print(f"DATABASE_URL is not a valid postgres URL ({exc})")
     sys.exit(1)

@@ -1,7 +1,28 @@
+# Snapshot the destructive-test override before `.env` is read. `.env` is a
+# checked-out template, not an operator: it must never be able to enable remote
+# tests on its own.
+RF_ALLOW_REMOTE_TESTS_BEFORE_ENV := $(ALLOW_REMOTE_TESTS)
+RF_ALLOW_REMOTE_TESTS_ORIGIN := $(origin ALLOW_REMOTE_TESTS)
+
 -include .env
 export
 
-.PHONY: up down ps logs migrate test lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-test-pdf ingest-smoke live-test live-once live-db-test watchdog-test watchdog-once watchdog-db-test frontend-dev frontend-test frontend-build frontend-size frontend-e2e
+# Restore an environment or command-line value that `.env` tried to shadow,
+# and remove a file-only value from recipe environments. The scripts snapshot
+# this value before sourcing `.env` and pass it to the database guard.
+ifneq ($(filter $(RF_ALLOW_REMOTE_TESTS_ORIGIN),environment command line),)
+override ALLOW_REMOTE_TESTS := $(RF_ALLOW_REMOTE_TESTS_BEFORE_ENV)
+else ifeq ($(origin ALLOW_REMOTE_TESTS),file)
+unexport ALLOW_REMOTE_TESTS
+endif
+unexport RF_ALLOW_REMOTE_TESTS_BEFORE_ENV RF_ALLOW_REMOTE_TESTS_ORIGIN
+
+# These were internal to the previous guard implementation. Never let a
+# checked-out `.env` pass them to a recipe.
+unexport RF_TEST_DB_GUARD_ALLOW_REMOTE
+unexport RF_TEST_DB_GUARD_CAPTURED
+
+.PHONY: up down ps logs migrate test test-db-guard lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-test-pdf ingest-smoke live-test live-once live-db-test watchdog-test watchdog-once watchdog-db-test frontend-dev frontend-test frontend-build frontend-size frontend-e2e
 
 up:
 	docker compose up -d --wait
@@ -20,6 +41,10 @@ migrate:
 
 test:
 	cd backend && cargo test --workspace
+
+# Regression test for the shared local-database guard; no database connection.
+test-db-guard:
+	./scripts/tests/test-db-guard.sh
 
 lint:
 	cd backend && cargo fmt --all --check

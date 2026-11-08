@@ -135,7 +135,7 @@ Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 | --- | --- |
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, and `scripts/check-docs.sh`. |
 | `frontend` | `npm ci`, lint, type-check, unit tests, production build, and bundle budgets. |
-| `lighthouse` | Production build, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for the login page. |
+| `lighthouse` | Production build, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for the login page (three runs, median assertions). |
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
@@ -146,12 +146,21 @@ push but is not part of the required branch-protection set.
 
 The `lighthouse` job runs on every push and uploads
 `frontend/lighthouse-report`. It is not a required check yet: promote it to
-the branch-protection set only after two green runs.
+the branch-protection set only after two green runs. It collects three runs per
+URL and asserts on the median score, so one noisy run cannot fail the budget.
+
+The `docker` job is capped at 30 minutes. It keeps BuildKit enabled so the five
+image builds reuse layers from the shared backend context, prunes stale build
+cache before starting, and prunes the cache again when the job ends. The
+`audit` job caches the `cargo-audit` binary per tool version, OS, and
+architecture so it is compiled only when the cache misses.
 
 Dependabot opens weekly update pull requests for Cargo (`/backend`), npm
 (`/frontend`), GitHub Actions (repository root), and the backend and frontend
 Dockerfiles. Patch and minor Cargo/npm updates are grouped into one PR per
-ecosystem. MapLibre GL and `@maplibre/maplibre-gl-style-spec` majors are
+ecosystem, except `@lhci/cli`: it is excluded from the npm group because its
+0.x minor releases have shipped breaking changes and deserve their own PR and
+Lighthouse run. MapLibre GL and `@maplibre/maplibre-gl-style-spec` majors are
 ignored because they must be bumped together in a manual, reviewed change.
 
 Protect `Master` so a pull request cannot merge unless the six required checks
@@ -271,7 +280,9 @@ they run only when `DATABASE_URL` points at the local development database:
 `5433`, user `rf`, and no query string. Otherwise they exit with a "refusing"
 message before touching the database. `ALLOW_REMOTE_TESTS=1` bypasses the guard
 with a warning; set it only for a deliberate throwaway remote database, never
-for production.
+for production. The scripts snapshot this variable from the shell before they
+source `.env`, so setting `ALLOW_REMOTE_TESTS=1` inside `.env` cannot enable the
+override. Run `make test-db-guard` to exercise the guard without a database.
 
 ## Frontend
 
@@ -301,6 +312,7 @@ still renders but API requests return `502`.
 | `make frontend-test` | Vitest once in jsdom. |
 | `make frontend-size` | Enforce gzip bundle budgets from the Vite manifest. |
 | `make frontend-e2e` | Playwright end-to-end tests against the real API and a preview build. |
+| `make test-db-guard` | Regression tests for the local-database guard (no database connection). |
 | `cd frontend && npm run lint` | ESLint. |
 | `cd frontend && npm run typecheck` | `tsc --noEmit`. |
 | `cd frontend && npm run lighthouse` | Lighthouse CI against the built login page. |
@@ -391,7 +403,8 @@ Git and must never be committed.
 | Total JS | 700 KB |
 
 Lighthouse CI enforces a performance and accessibility score of at least
-`0.95` on `/login`.
+`0.95` on `/login`. It collects three runs and uses the median score for each
+assertion.
 
 ### Deployment
 
