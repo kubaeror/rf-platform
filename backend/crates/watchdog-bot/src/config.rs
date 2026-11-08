@@ -6,6 +6,7 @@
 //! lookup-based constructor usable for default and parser tests.
 
 use std::fmt::{self, Display, Formatter};
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -144,23 +145,39 @@ impl Config {
 
     /// Whether alert deep links still point at the localhost development UI.
     pub fn uses_default_public_base_url(&self) -> bool {
-        self.public_base_url.trim_end_matches('/') == DEFAULT_PUBLIC_BASE_URL
+        let default = url::Url::parse(DEFAULT_PUBLIC_BASE_URL).expect("default URL is valid");
+        match url::Url::parse(&self.public_base_url) {
+            Ok(actual) => actual == default,
+            Err(_) => self.public_base_url.trim_end_matches('/') == DEFAULT_PUBLIC_BASE_URL,
+        }
     }
 
     /// Reject settings that are unsafe for the selected environment.
     ///
     /// A production watchdog that keeps the localhost default would send
     /// unusable deep links, and a plain-HTTP origin would leak alert links
-    /// over the network. Both fail startup instead of warning.
+    /// over the network. Local, loopback, and private hosts are rejected too,
+    /// including explicitly empty values. All of them fail startup instead of
+    /// warning.
     pub fn validate_for_environment(&self) -> anyhow::Result<()> {
         if self.environment.is_production() {
-            if self.uses_default_public_base_url() {
-                anyhow::bail!(
-                    "PUBLIC_BASE_URL must not be the localhost default {DEFAULT_PUBLIC_BASE_URL:?} when RF_ENV=production"
-                );
+            let parsed = url::Url::parse(&self.public_base_url).map_err(|error| {
+                anyhow::anyhow!(
+                    "PUBLIC_BASE_URL must be a valid absolute URL when RF_ENV=production: {error}"
+                )
+            })?;
+
+            if parsed.scheme() != "https" {
+                anyhow::bail!("PUBLIC_BASE_URL must be an https:// origin when RF_ENV=production");
             }
-            if !self.public_base_url.starts_with("https://") {
-                anyhow::bail!("PUBLIC_BASE_URL must start with https:// when RF_ENV=production");
+
+            let Some(host) = parsed.host_str() else {
+                anyhow::bail!("PUBLIC_BASE_URL must include a host when RF_ENV=production");
+            };
+            if is_local_or_private_host(host) {
+                anyhow::bail!(
+                    "PUBLIC_BASE_URL must not point at a localhost, loopback, or private host when RF_ENV=production"
+                );
             }
         }
         Ok(())
@@ -177,9 +194,13 @@ impl Config {
         let database_url = non_empty(lookup("DATABASE_URL")).unwrap_or_default();
         let api_base_url =
             non_empty(lookup("API_BASE_URL")).unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
-        let public_base_url = non_empty(lookup("PUBLIC_BASE_URL"))
-            .unwrap_or_else(|| DEFAULT_PUBLIC_BASE_URL.to_string());
-        let environment = match non_empty(lookup("RF_ENV")) {
+        let public_base_url = normalize_public_base_url(
+            &non_empty(lookup("PUBLIC_BASE_URL"))
+                .unwrap_or_else(|| DEFAULT_PUBLIC_BASE_URL.to_string()),
+        );
+        // An explicitly present but empty `RF_ENV=` is invalid. Only an
+        // absent variable selects the development default.
+        let environment = match lookup("RF_ENV") {
             Some(raw) => Environment::parse(&raw)?,
             None => Environment::Development,
         };
@@ -247,6 +268,60 @@ fn non_empty(raw: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Lowercase the URL scheme without otherwise rewriting the origin.
+///
+/// `Url::parse` is case-insensitive about schemes, but keeping the configured
+/// spelling would make deep links inconsistent (`HTTPS://host` vs
+/// `https://host`). Only the scheme prefix is normalized so paths and ports
+/// stay exactly as configured.
+fn normalize_public_base_url(raw: &str) -> String {
+    match raw.split_once("://") {
+        Some((scheme, rest)) => format!("{}://{rest}", scheme.to_ascii_lowercase()),
+        None => raw.to_string(),
+    }
+}
+
+/// Whether a host is localhost, loopback, or in a private/local address range.
+///
+/// Production deep links must be reachable by the public internet, so these
+/// hosts would either break for users or point at an internal service.
+fn is_local_or_private_host(host: &str) -> bool {
+    let host = host
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.ends_with(".home.arpa")
+    {
+        return true;
+    }
+
+    let Ok(address) = host.parse::<IpAddr>() else {
+        return false;
+    };
+
+    match address {
+        IpAddr::V4(address) => {
+            address.is_loopback()
+                || address.is_private()
+                || address.is_link_local()
+                || address.is_unspecified()
+                || address.is_broadcast()
+        }
+        IpAddr::V6(address) => {
+            address.is_loopback()
+                || address.is_unspecified()
+                || address.is_unique_local()
+                || address.is_unicast_link_local()
+        }
+    }
+}
+
 fn parse_env<T>(raw: Option<String>, key: &str) -> anyhow::Result<Option<T>>
 where
     T: FromStr,
@@ -278,7 +353,11 @@ fn parse_duration(raw: Option<String>, key: &str, default_secs: u64) -> anyhow::
 /// Rejecting unknown names avoids silently monitoring a typo that would then
 /// look permanently missing. Duplicates are dropped, keeping the first order.
 fn parse_sources(raw: Option<String>) -> anyhow::Result<Vec<String>> {
-    let raw = non_empty(raw).unwrap_or_else(|| DEFAULT_INGEST_SOURCES.to_string());
+    let raw = match non_empty(raw) {
+        Some(raw) if raw.eq_ignore_ascii_case("none") => return Ok(Vec::new()),
+        Some(raw) => raw,
+        None => DEFAULT_INGEST_SOURCES.to_string(),
+    };
     let mut sources: Vec<String> = Vec::new();
     for entry in raw.split(',') {
         let entry = entry.trim();
@@ -480,6 +559,19 @@ mod tests {
     }
 
     #[test]
+    fn explicit_none_disables_ingest_monitoring() {
+        for value in ["none", "NONE", " None "] {
+            let config = Config::from_lookup(lookup_from(&[("WATCHDOG_INGEST_SOURCES", value)]))
+                .unwrap_or_else(|error| panic!("{value:?} must disable monitoring: {error}"));
+            assert!(
+                config.ingest_sources.is_empty(),
+                "{value:?} must disable ingest monitoring, got {:?}",
+                config.ingest_sources
+            );
+        }
+    }
+
+    #[test]
     fn from_lookup_allows_an_empty_database_url_for_parser_tests() {
         // `from_lookup` deliberately allows an empty URL for parser tests;
         // only the runtime validation used by `from_env` enforces the
@@ -553,6 +645,65 @@ mod tests {
     }
 
     #[test]
+    fn production_normalizes_scheme_case() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("RF_ENV", "production"),
+            ("PUBLIC_BASE_URL", "HTTPS://rf.example/path"),
+        ]))
+        .expect("an uppercase HTTPS scheme must be accepted");
+        assert_eq!(config.public_base_url, "https://rf.example/path");
+    }
+
+    #[test]
+    fn production_rejects_local_loopback_and_private_public_base_urls() {
+        for value in [
+            "https://localhost",
+            "https://LOCALHOST:5173",
+            "https://api.localhost",
+            "https://127.0.0.1",
+            "https://127.12.34.56",
+            "https://[::1]",
+            "https://10.0.0.5",
+            "https://172.16.1.5",
+            "https://192.168.1.5",
+            "https://169.254.1.5",
+            "https://0.0.0.0",
+            "https://[fd00::1]",
+            "https://[fe80::1]",
+            "https://rf.internal",
+            "https://rf.local",
+            "https://rf.home.arpa",
+        ] {
+            let error = Config::from_lookup(lookup_from(&[
+                ("RF_ENV", "production"),
+                ("PUBLIC_BASE_URL", value),
+            ]))
+            .expect_err("a local or private PUBLIC_BASE_URL must be rejected");
+            assert!(
+                error.to_string().contains("PUBLIC_BASE_URL"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn production_rejects_empty_public_base_url() {
+        // An explicit empty value falls back to the localhost default, which
+        // production rejects instead of treating it as unset.
+        for value in ["", "   "] {
+            let error = Config::from_lookup(lookup_from(&[
+                ("RF_ENV", "production"),
+                ("PUBLIC_BASE_URL", value),
+            ]))
+            .expect_err("an empty PUBLIC_BASE_URL must be rejected in production");
+            assert!(
+                error.to_string().contains("PUBLIC_BASE_URL"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn development_allows_the_default_public_base_url() {
         let config = Config::from_lookup(lookup_from(&[("RF_ENV", "development")]))
             .expect("development defaults");
@@ -562,14 +713,20 @@ mod tests {
 
     #[test]
     fn rejects_unknown_environment() {
-        for value in ["staging", "prod"] {
+        for value in ["", " ", "staging", "prod"] {
             let error = Config::from_lookup(lookup_from(&[("RF_ENV", value)]))
-                .expect_err("an unknown RF_ENV must be rejected");
+                .expect_err("an unknown or empty RF_ENV must be rejected");
             assert!(
                 error.to_string().contains("RF_ENV"),
                 "{value:?} produced an unrelated error: {error}"
             );
         }
+    }
+
+    #[test]
+    fn absent_environment_defaults_to_development() {
+        let config = Config::from_lookup(|_| None).expect("defaults");
+        assert_eq!(config.environment, Environment::Development);
     }
 
     #[test]
@@ -580,10 +737,6 @@ mod tests {
         ]))
         .expect("case-insensitive production");
         assert_eq!(config.environment, Environment::Production);
-
-        let blank = Config::from_lookup(lookup_from(&[("RF_ENV", "  ")]))
-            .expect("blank RF_ENV falls back to development");
-        assert_eq!(blank.environment, Environment::Development);
     }
 
     #[test]

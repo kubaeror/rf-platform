@@ -363,7 +363,10 @@ sanitized parsed records and provenance are stored for Amateur.
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
 version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 16), and that
-Redis answers `PING`, all within a 2 second timeout. Coolify should gate
+Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
+must be bumped in the same change that adds a migration under
+`backend/migrations/`; if it is not bumped, `/ready` can report ready while the
+database is missing the newest migration. Coolify should gate
 traffic on `/ready`; a `503` means the API is up but must not receive requests.
 
 The Dockerfile builds `api-server` in release mode, installs the pinned
@@ -380,7 +383,7 @@ contains no Rust toolchain. It runs as the unprivileged `rf` user (uid 10001);
 | `REDIS_URL` | `redis://<redis-service>:6379` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
-| `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup |
+| `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
 | `SESSION_TTL_DAYS` | `30` (must be 1–365) |
 | `LOGIN_MAX_ATTEMPTS` | `5` (must be 1–100) |
@@ -437,6 +440,13 @@ The image already contains the pinned `sqlx` binary and `/app/migrations`
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
 
+`EXPECTED_SCHEMA_VERSION` in
+`backend/crates/api-server/src/lib.rs` must be bumped in the same change that
+adds a migration under `backend/migrations/`. Deploy the migration job before
+the API image that expects the new version. If the constant is not bumped,
+`/ready` can report ready while the database is missing the newest migration;
+if the migration job is skipped, `/ready` stays `503` until it runs.
+
 After every successful migration run, run `scripts/bootstrap-db-roles.sh` as
 the owner from a psql-capable one-off job (see
 [Database roles](#database-roles)). It is idempotent and refreshes the grants so
@@ -486,7 +496,7 @@ api-server admin create --username <admin-username> --password-stdin
 
 `admin create` requires a unique username and exits non-zero if the account
 already exists. Passwords must be **12–128 characters**, must not be blank, and
-must not equal the username (case-insensitive); the same policy is enforced by
+must not equal the username (Unicode-aware, case-insensitive); the same policy is enforced by
 the admin user API, admin password resets, and self-service password changes.
 Create additional accounts through `/api/v1/admin/users`
 (admin role required). For a database that already held station data before
@@ -1027,8 +1037,8 @@ every 60 s; these are configurable below.
 | --- | --- |
 | `DATABASE_URL` | `postgres://rf_watchdog:<password>@<postgis-service>:5432/rf_platform` |
 | `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
-| `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links |
-| `RF_ENV` | `production`; the watchdog refuses to start if `PUBLIC_BASE_URL` is the localhost default or not `https://` |
+| `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links. Production rejects empty, localhost, loopback, private, and plain-HTTP origins. |
+| `RF_ENV` | `production`; an explicitly empty `RF_ENV=` is rejected, and the watchdog refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin |
 | `WATCHDOG_HEALTHCHECK_URL` | External dead-man switch ping URL; one healthcheck per watchdog, separate from the backup jobs |
 | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only |
@@ -1039,7 +1049,7 @@ every 60 s; these are configurable below.
 | `WATCHDOG_MAX_ATTEMPTS` | `5` |
 | `WATCHDOG_INGEST_STALE_SECS` | `3024000` (35 days) |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | `86400` (24 hours); longer `RUNNING` ingests alert as stuck |
-| `WATCHDOG_INGEST_SOURCES` | `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` |
+| `WATCHDOG_INGEST_SOURCES` | `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP`; set `WATCHDOG_INGEST_SOURCES=none` to disable ingest monitoring |
 | `RUST_LOG` | `info` |
 
 Use the limited `rf_watchdog` URL, never the `rf_owner` migration credentials.
@@ -1061,18 +1071,28 @@ in progress longer than `WATCHDOG_INGEST_RUNNING_MAX_SECS` (24 hours by
 default). A `RUNNING` run within that limit is treated as healthy, so a normal
 long ingest does not alert. Ingest alerts use the same transition semantics as
 API and worker alerts, so a source that stays failed, stale, or stuck is
-reported once, and recovery is reported once.
+reported once, and recovery is reported once. Set
+`WATCHDOG_INGEST_SOURCES=none` to disable ingest staleness monitoring; the
+health pass then skips the `ingest_runs` query. Health state is in memory, so a
+watchdog restart re-alerts once for every source that is still unhealthy when
+the new process starts.
 
-Set `RF_ENV=production` on this resource. Startup then rejects the
-`http://localhost:5173` default and any non-`https://` `PUBLIC_BASE_URL`, so
-alert deep links always point at the public HTTPS frontend.
+Set `RF_ENV=production` on this resource. Startup then rejects an empty
+`PUBLIC_BASE_URL`, the `http://localhost:5173` default, any non-`https://`
+origin, and any localhost, loopback, or private host, so alert deep links
+always point at the public HTTPS frontend. An explicitly empty `RF_ENV=` is
+rejected instead of silently selecting development defaults.
 
 #### Dead-man switch and external monitoring
 
 The watchdog **cannot alert anyone about its own death**. If the process
-crashes, loses its database connection and cannot recover, or the whole Coolify
-host disappears, no health transition or admin alert is sent, so the external
-dead-man switch is the only signal that the watchdog itself stopped. Use an external
+crashes or the whole Coolify host disappears, no health transition or dead-man
+ping is sent, so the external dead-man switch is the only signal that the
+watchdog itself stopped. A database outage inside a still-running watchdog is
+different: the health pass returns an error and admin delivery may fail while
+the database is unreachable, but the process still pings the dead-man switch
+because it is alive. Do not describe a database outage as a dead-man failure;
+the two need different operator responses. Use an external
 monitor that is independent of the watchdog process and the host:
 
 1. Create one check per watchdog, for example in hosted
@@ -1087,7 +1107,12 @@ monitor that is independent of the watchdog process and the host:
 4. Point the monitor's alert channel at a human who is not the watchdog's own
    Discord/Telegram channel. Verify the runbook by stopping the watchdog
    briefly during a maintenance window and confirming the monitor alerts.
-5. The watchdog never logs the healthcheck URL, so a token in that URL stays
+5. Pause or silence the monitor during a planned shutdown or deploy, then
+   re-enable it when the new process is running; otherwise the monitor alerts
+   on the expected gap. Health transition state is in memory, so after a
+   restart the first unhealthy observation (and the later recovery) alerts
+   again even if the previous process already reported it.
+6. The watchdog never logs the healthcheck URL, so a token in that URL stays
    out of logs.
 
 Do not reuse the watchdog healthcheck for backups: each backup job has its own

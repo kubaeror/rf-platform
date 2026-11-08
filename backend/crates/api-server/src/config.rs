@@ -70,10 +70,7 @@ impl ApiConfig {
             .parse()
             .with_context(|| format!("API_BIND must be a socket address, got {bind_raw:?}"))?;
 
-        let environment = match env_string("RF_ENV") {
-            Some(raw) => Environment::parse(&raw)?,
-            None => Environment::Development,
-        };
+        let environment = environment_from_env()?;
 
         let config = Self {
             database_url,
@@ -148,6 +145,27 @@ impl ApiConfig {
             redis_url: redis_url.into(),
             ..Self::for_test()
         }
+    }
+}
+
+/// Read `RF_ENV`, distinguishing an unset variable from an explicitly empty
+/// value. An empty `RF_ENV=` is an invalid deployment value, not "unset": a
+/// blank assignment must fail startup instead of silently selecting
+/// development defaults in production.
+fn environment_from_env() -> Result<Environment> {
+    match std::env::var("RF_ENV") {
+        Ok(raw) => parse_environment(Some(raw)),
+        Err(std::env::VarError::NotPresent) => parse_environment(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("RF_ENV must be valid Unicode")
+        }
+    }
+}
+
+fn parse_environment(raw: Option<String>) -> Result<Environment> {
+    match raw {
+        Some(raw) => Environment::parse(&raw),
+        None => Ok(Environment::Development),
     }
 }
 
@@ -376,6 +394,26 @@ mod tests {
 
         for raw in ["", "staging", "prod", "production2"] {
             Environment::parse(raw).expect_err("unknown environment must be rejected");
+        }
+    }
+
+    #[test]
+    fn absent_environment_defaults_to_development() {
+        assert_eq!(
+            parse_environment(None).expect("an unset RF_ENV uses development"),
+            Environment::Development
+        );
+    }
+
+    #[test]
+    fn explicitly_empty_environment_is_invalid() {
+        for raw in ["", " ", "\t", "\n"] {
+            let error = parse_environment(Some(raw.to_string()))
+                .expect_err("an explicitly present but empty RF_ENV must be rejected");
+            assert!(
+                error.to_string().contains("RF_ENV"),
+                "the error must name RF_ENV for {raw:?}: {error}"
+            );
         }
     }
 

@@ -133,12 +133,16 @@ pub async fn create_user(
 ) -> Result<(StatusCode, Json<UserResponse>), ApiError> {
     let username = payload.username.trim();
     validate_username(username)?;
-    if payload.password.is_empty() {
-        return Err(ApiError::bad_request("password must not be empty"));
-    }
     validate_password(username, &payload.password)?;
 
-    let password_hash = hash_password(&payload.password)?;
+    // Argon2 is CPU-bound; keep it off the async runtime worker.
+    let password = payload.password.clone();
+    let password_hash = tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "admin password hash task failed");
+            ApiError::internal("user create unavailable")
+        })??;
 
     let row = sqlx::query_as::<_, UserRow>(
         "INSERT INTO users (username, password_hash, role)
@@ -173,12 +177,6 @@ pub async fn update_user(
         return Err(ApiError::bad_request("no fields to update"));
     }
 
-    if let Some(password) = payload.password.as_deref()
-        && password.is_empty()
-    {
-        return Err(ApiError::bad_request("password must not be empty"));
-    }
-
     if id == current.id && payload.is_active == Some(false) {
         return Err(ApiError::unprocessable(
             "cannot deactivate your own account",
@@ -194,17 +192,12 @@ pub async fn update_user(
     // resets always revoke.
     let revoke_sessions = payload.password.is_some() || payload.is_active == Some(false);
 
-    let mut transaction = state.db.begin().await.map_err(|error| {
-        tracing::error!(%error, "admin user update transaction failed");
-        ApiError::internal("user update unavailable")
-    })?;
-
     // The password policy compares against the target's username, so read it
-    // before validating and hashing the reset password.
+    // and do the expensive Argon2 work before opening the write transaction.
     let target_username: Option<String> =
         sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
             .bind(id)
-            .fetch_optional(&mut *transaction)
+            .fetch_optional(&state.db)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "admin user lookup failed");
@@ -218,10 +211,25 @@ pub async fn update_user(
     let password_hash = match payload.password.as_deref() {
         Some(password) => {
             validate_password(&target_username, password)?;
-            Some(hash_password(password)?)
+            let password = password.to_owned();
+            // Argon2 is CPU-bound; keep it off the async runtime worker and
+            // outside the transaction that holds a database connection.
+            Some(
+                tokio::task::spawn_blocking(move || hash_password(&password))
+                    .await
+                    .map_err(|error| {
+                        tracing::error!(%error, "admin password hash task failed");
+                        ApiError::internal("user update unavailable")
+                    })??,
+            )
         }
         None => None,
     };
+
+    let mut transaction = state.db.begin().await.map_err(|error| {
+        tracing::error!(%error, "admin user update transaction failed");
+        ApiError::internal("user update unavailable")
+    })?;
 
     let row = sqlx::query_as::<_, UserRow>(
         "UPDATE users
@@ -238,6 +246,9 @@ pub async fn update_user(
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| {
+        if matches!(&error, sqlx::Error::RowNotFound) {
+            return ApiError::not_found("user not found");
+        }
         tracing::error!(%error, "admin user update failed");
         ApiError::internal("user update unavailable")
     })?;

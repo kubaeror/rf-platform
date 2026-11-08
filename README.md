@@ -480,7 +480,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
 | `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
-| `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: the API and live-workers fail startup unless `WEBSDR_ALLOW_PRIVATE=false` (the API also requires `COOKIE_SECURE=true`); the watchdog fails startup unless `PUBLIC_BASE_URL` is a non-local `https://` origin. Session/login limits must be in range. |
+| `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: the API and live-workers fail startup unless `WEBSDR_ALLOW_PRIVATE=false` (the API also requires `COOKIE_SECURE=true`); the watchdog fails startup unless `PUBLIC_BASE_URL` is a public `https://` origin. An explicitly empty `RF_ENV=` is rejected by the API, live-workers, and watchdog; omit the variable to use `development`. Session/login limits must be in range. |
 | `COOKIE_SECURE` | Marks auth cookies `Secure`; `false` locally, `true` behind HTTPS in production. |
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
 | `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
@@ -501,7 +501,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `SONDEHUB_MAX_RECONNECT_SECS` | SondeHub reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
 | `API_BASE_URL` | API base URL used by the watchdog health loop, default `http://api:8080`. |
-| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. In production it must be a non-local `https://` origin. |
+| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. In production it must be a public `https://` origin; empty, localhost, loopback, and private addresses are rejected. |
 | `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch. The watchdog sends a `GET` after every completed health pass (5 s timeout); a failed ping only logs a warning. |
 | `TELEGRAM_BOT_TOKEN` | Telegram bot token for watchdog delivery; empty locally, Coolify secret in production. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Discord webhook for watchdog health alerts; empty locally, Coolify secret in production. |
@@ -512,7 +512,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before an alert is marked `FAILED`, default `5`. |
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run before the watchdog alerts, default `3024000` (35 days). |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours); longer runs alert as stuck. |
-| `WATCHDOG_INGEST_SOURCES` | Comma-separated ingest sources monitored for staleness, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` (the `Source::as_str()` values). |
+| `WATCHDOG_INGEST_SOURCES` | Comma-separated ingest sources monitored for staleness, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` (the `Source::as_str()` values). Set `WATCHDOG_INGEST_SOURCES=none` to disable ingest staleness monitoring. |
 
 Production values belong in Coolify environment variables, not in the
 repository. See [`deploy/coolify.md`](deploy/coolify.md).
@@ -1013,8 +1013,11 @@ does not page operators. The loop sends an admin alert to
 `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` on failure and recovery. Without an admin
 channel it logs a warning and continues.
 
-The watchdog cannot alert anyone about its own death: if the process, its
-database connection, or the whole host is down, no health transition runs. Set
+The watchdog cannot alert anyone about its own death: if the process crashes or
+the whole host disappears, no health transition or dead-man ping runs. A
+database outage inside a still-running process is different: the health pass
+returns an error, admin delivery may fail while the database is unreachable,
+but the process still pings the dead-man switch because it is alive. Set
 `WATCHDOG_HEALTHCHECK_URL` to an external dead-man switch (Healthchecks.io,
 self-hosted Uptime Kuma, or an equivalent) that expects a ping every
 `WATCHDOG_HEALTH_SECS`. The watchdog sends one `GET` with a 5 s timeout after
@@ -1022,12 +1025,17 @@ every completed health pass, including a pass that failed on a database error
 while the process stayed alive. A failed ping only logs a warning with a
 generic reason or HTTP status; the URL itself is never logged because it may
 contain a monitor token. Configure the external monitor to alert when pings are
-missing for longer than two intervals plus a grace period.
+missing for longer than two intervals plus a grace period. Pause or silence the
+external monitor during a planned shutdown; otherwise it alerts on the expected
+gap. Health state is in memory, so after a restart the first unhealthy
+observation (and the later recovery) alerts again even if the pre-restart
+process had already reported it.
 
 Set `RF_ENV=production` on the watchdog resource. In production the process
-refuses to start when `PUBLIC_BASE_URL` is still `http://localhost:5173` or is
-not an `https://` origin, so alert deep links cannot silently point at a
-developer machine or leak over plain HTTP.
+refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin; empty,
+localhost, loopback, private, and plain-HTTP origins are rejected, so alert
+deep links cannot silently point at a developer machine or leak over plain
+HTTP.
 
 ### Ownership and limits
 
@@ -1069,8 +1077,8 @@ Watchdog environment variables:
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string; required. |
 | `API_BASE_URL` | API base URL for health probes, default `http://api:8080`. |
-| `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`; in production it must be a non-local `https://` origin. |
-| `RF_ENV` | `development` (default) or `production`. With `production`, the watchdog refuses to start if `PUBLIC_BASE_URL` is the localhost default or not `https://`. |
+| `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`; in production it must be a public `https://` origin, and empty, localhost, loopback, or private addresses are rejected. |
+| `RF_ENV` | `development` (default) or `production`. With `production`, the watchdog refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin. An explicitly empty `RF_ENV=` is rejected. |
 | `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch URL pinged after every completed health pass; a failed ping only warns. |
 | `TELEGRAM_BOT_TOKEN` | Bot token for Telegram delivery; secret, Coolify only. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only. |
@@ -1081,7 +1089,7 @@ Watchdog environment variables:
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before `FAILED`, default `5`. |
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run, default `3024000` (35 days). |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours). |
-| `WATCHDOG_INGEST_SOURCES` | Monitored ingest sources, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP`. |
+| `WATCHDOG_INGEST_SOURCES` | Monitored ingest sources, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP`; set `WATCHDOG_INGEST_SOURCES=none` to disable ingest monitoring. |
 
 The health loop also reads the newest `ingest_runs` row per configured source.
 It sends an admin alert when a source has no run at all, its newest run is
@@ -1090,7 +1098,11 @@ or a `RUNNING` run has been in progress longer than
 `WATCHDOG_INGEST_RUNNING_MAX_SECS`. A `RUNNING` run within that limit is treated
 as healthy, so a normal long ingest does not alert. Like API and worker alerts,
 ingest alerts fire only on a healthy/unhealthy transition, so a persistently
-stale or stuck source is reported once rather than every pass.
+stale or stuck source is reported once rather than every pass. Set
+`WATCHDOG_INGEST_SOURCES=none` to disable ingest staleness monitoring
+entirely; the health pass then skips the `ingest_runs` query. The transition
+state is in memory, so a watchdog restart re-alerts once for every source that
+is still failing or stale when the new process starts.
 
 Retention: `SENT` alerts older than 30 days and `FAILED`/`SKIPPED` alerts older
 than 90 days are pruned daily; `PENDING` alerts are never pruned.
@@ -1125,6 +1137,9 @@ data endpoint.
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
   behind the binary. The response never includes the found version; the
   mismatch is logged at error level. Use it as the traffic-gating probe.
+  `EXPECTED_SCHEMA_VERSION` must be bumped in the same change that adds a
+  migration under `backend/migrations/`; if it is not bumped, `/ready` can
+  report ready for a database that is missing the newest migration.
 
 Both endpoints are unauthenticated so Coolify and uptime checks can reach them.
 
@@ -1145,7 +1160,7 @@ the only state-changing exception. Send both cookies back on every request.
 `COOKIE_SECURE=true` adds the `Secure` flag and is required behind HTTPS.
 Set `RF_ENV=production` for production deployments: the API refuses to start
 when `COOKIE_SECURE` is not `true` or `WEBSDR_ALLOW_PRIVATE` is not `false`.
-Unknown `RF_ENV` values also fail startup; `SESSION_TTL_DAYS` must be 1–365,
+Unknown or explicitly empty `RF_ENV` values also fail startup; `SESSION_TTL_DAYS` must be 1–365,
 `LOGIN_MAX_ATTEMPTS` 1–100, and `LOGIN_WINDOW_SECS` 60–86400.
 
 Sessions expire after `SESSION_TTL_DAYS`. Failed logins are rate-limited per
@@ -1183,7 +1198,7 @@ printf '%s\n' '<password>' | \
 
 `scripts/seed-admin.sh` refuses a duplicate username, so it is a one-off
 bootstrap. Passwords must be **12–128 characters**, must not be blank, and must
-not equal the username (case-insensitive). The same policy applies to admin
+not equal the username (Unicode-aware, case-insensitive). The same policy applies to admin
 user creation, admin password resets, and self-service password changes. Create
 additional accounts through the admin API. After deploying
 migrations `0007_state_history.sql` and `0009_watchdogs.sql` to a database that
@@ -1252,8 +1267,8 @@ All admin routes require the `admin` role. They never return `password_hash`.
 An admin cannot deactivate or demote their own account.
 
 Password create/update/reset paths enforce 12–128 characters, reject a blank
-password, and reject a password equal to the target username. A rejected request
-returns `400` and no account or session is changed.
+password, and reject a password equal to the target username (Unicode-aware,
+case-insensitive). A rejected request returns `400` and no account or session is changed.
 
 ### Stations and time travel
 

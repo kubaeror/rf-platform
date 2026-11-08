@@ -275,7 +275,9 @@ impl Config {
             DEFAULT_SONDEHUB_ONCE_SECS,
             1,
         )?;
-        let environment = match non_empty(lookup("RF_ENV")) {
+        // An explicitly present but empty `RF_ENV=` is invalid. Only an
+        // absent variable selects the development default.
+        let environment = match lookup("RF_ENV") {
             Some(raw) => Environment::parse(&raw)?,
             None => Environment::Development,
         };
@@ -603,9 +605,17 @@ mod tests {
 
     #[test]
     fn unknown_environment_is_rejected() {
-        let error = Config::from_lookup(lookup_from(&[("RF_ENV", "staging")]))
-            .expect_err("unknown environment must be rejected");
-        assert!(error.to_string().contains("RF_ENV"));
+        for raw in ["", " ", "staging"] {
+            let error = Config::from_lookup(lookup_from(&[("RF_ENV", raw)]))
+                .expect_err("unknown or empty RF_ENV must be rejected");
+            assert!(error.to_string().contains("RF_ENV"));
+        }
+    }
+
+    #[test]
+    fn absent_environment_defaults_to_development() {
+        let config = Config::from_lookup(|_| None).expect("defaults");
+        assert_eq!(config.environment, Environment::Development);
     }
 
     #[test]

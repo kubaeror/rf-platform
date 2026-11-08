@@ -271,12 +271,17 @@ async fn run_health_pass(
         .unknown_workers
         .retain(|worker| current_workers.contains(worker.as_str()));
 
-    let ingest_runs: Vec<IngestRunRow> = match sqlx::query_as(INGEST_RUNS_SQL).fetch_all(pool).await
-    {
-        Ok(runs) => runs,
-        Err(error) => {
-            deliver_transitions(client, config, &transitions).await;
-            return Err(error).context("loading ingest runs");
+    let ingest_runs: Vec<IngestRunRow> = if config.ingest_sources.is_empty() {
+        // `WATCHDOG_INGEST_SOURCES=none` disables ingest monitoring without
+        // reading ingest_runs at all.
+        Vec::new()
+    } else {
+        match sqlx::query_as(INGEST_RUNS_SQL).fetch_all(pool).await {
+            Ok(runs) => runs,
+            Err(error) => {
+                deliver_transitions(client, config, &transitions).await;
+                return Err(error).context("loading ingest runs");
+            }
         }
     };
 
@@ -713,6 +718,39 @@ mod tests {
     /// Longest wait for one mock socket read or write.
     const MOCK_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+    /// In-memory writer used to assert that a warning was actually emitted.
+    #[derive(Clone, Default)]
+    struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLogs {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("captured logs")
+                .extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::writer::MakeWriter<'a> for CapturedLogs {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl CapturedLogs {
+        fn contents(&self) -> String {
+            String::from_utf8(self.0.lock().expect("captured logs").clone())
+                .expect("captured logs are UTF-8")
+        }
+    }
+
     #[test]
     fn quiet_sondehub_heartbeat_stays_healthy() {
         // last_success_at 30 s ago, expected_interval_secs 120 -> healthy
@@ -833,6 +871,35 @@ mod tests {
     }
 
     #[test]
+    fn ingest_staleness_depends_on_the_observing_time() {
+        // The same successful run is healthy when observed inside the window
+        // and stale only because time passed when observed later. This covers
+        // the age threshold independently of any new ingest run.
+        let started_at = Utc::now() - chrono::Duration::days(34);
+        let row = IngestRunRow {
+            source_type: "RRL".to_string(),
+            status: "SUCCEEDED".to_string(),
+            started_at,
+            finished_at: Some(started_at + chrono::Duration::minutes(5)),
+        };
+        let stale_after = Duration::from_secs(35 * 24 * 60 * 60);
+        let running_max = Duration::from_secs(24 * 60 * 60);
+
+        let early = observe_ingest(Some(&row), Utc::now(), stale_after, running_max);
+        assert_eq!(early.health, IngestHealth::Healthy);
+        assert_eq!(early.age_secs, Some(34 * 24 * 60 * 60));
+
+        let later = observe_ingest(
+            Some(&row),
+            Utc::now() + chrono::Duration::days(2),
+            stale_after,
+            running_max,
+        );
+        assert_eq!(later.health, IngestHealth::Stale);
+        assert_eq!(later.age_secs, Some(36 * 24 * 60 * 60));
+    }
+
+    #[test]
     fn running_too_long_message_does_not_say_finished() {
         let now = Utc::now();
         let row = IngestRunRow {
@@ -945,9 +1012,26 @@ mod tests {
         })
         .expect("dead-man switch config");
 
+        let logs = CapturedLogs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
         // A refused connection only logs a warning; the helper returns `()`
         // and must never panic or fail the health pass.
         ping_dead_man_switch(&Client::new(), &config).await;
+
+        let output = logs.contents();
+        assert!(
+            output.contains("watchdog healthcheck ping failed"),
+            "a failed dead-man ping must emit a warning: {output}"
+        );
+        assert!(
+            output.contains("reason"),
+            "the warning must carry a generic failure reason: {output}"
+        );
     }
 
     #[tokio::test]

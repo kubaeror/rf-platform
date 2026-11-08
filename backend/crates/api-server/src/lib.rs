@@ -143,10 +143,16 @@ async fn ready(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode
 
         // Readiness includes the schema version: traffic must never reach an
         // API whose binary expects migrations the database has not applied.
+        // Log the query error separately (never the DSN) so an operator can
+        // distinguish a migration-table problem from an unreachable database.
         let version: Option<i64> =
             sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
                 .fetch_one(&state.db)
-                .await?;
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "database schema version query failed");
+                    error
+                })?;
         if !matches!(version, Some(version) if version >= EXPECTED_SCHEMA_VERSION) {
             tracing::error!(
                 expected = EXPECTED_SCHEMA_VERSION,

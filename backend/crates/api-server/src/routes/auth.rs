@@ -246,9 +246,6 @@ pub async fn change_password(
     headers: HeaderMap,
     Json(payload): Json<ChangePasswordRequest>,
 ) -> Result<StatusCode, ApiError> {
-    if payload.new_password.is_empty() {
-        return Err(ApiError::bad_request("new password must not be empty"));
-    }
     validate_password(&user.username, &payload.new_password)?;
 
     let stored_hash: Option<String> =
