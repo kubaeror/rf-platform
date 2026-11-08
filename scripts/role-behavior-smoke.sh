@@ -211,18 +211,28 @@ done
 
 # --- pg_dump as rf_backup --------------------------------------------------
 dump_file="$tmp_dir/rf-public.dump"
-# The ARC/Ubuntu runner may ship PostgreSQL 16 client tools, which cannot dump
-# a PostgreSQL 18 server. Prefer the pinned PostGIS image when Docker is
-# available; only fall back to a host pg_dump that is version 18+.
-dump_with_docker=0
-if command -v docker >/dev/null 2>&1; then
-  dump_with_docker=1
+# The server is PostgreSQL 18, so a 16 client cannot dump it. Prefer the host
+# client when it is version 18+; otherwise fall back to the pinned PostGIS
+# image. The Docker fallback streams the archive to stdout instead of using a
+# bind mount because self-hosted ARC Docker daemons may not share the runner's
+# filesystem.
+host_dump=0
+if command -v pg_dump >/dev/null 2>&1; then
+  pg_dump_version="$(pg_dump --version | awk '{print $NF}')"
+  pg_dump_major="${pg_dump_version%%.*}"
+  if [[ "$pg_dump_major" =~ ^[0-9]+$ ]] && (( pg_dump_major >= 18 )); then
+    host_dump=1
+  fi
 fi
 
-if [[ "$dump_with_docker" == "1" ]]; then
+if [[ "$host_dump" == "1" ]]; then
   PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
   PGUSER=rf_backup PGPASSWORD="$RF_BACKUP_PASSWORD" \
-    docker run --rm --network host -v "$tmp_dir:/dump" \
+    pg_dump --schema=public --format=custom --no-owner --file="$dump_file"
+elif command -v docker >/dev/null 2>&1; then
+  PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
+  PGUSER=rf_backup PGPASSWORD="$RF_BACKUP_PASSWORD" \
+    docker run --rm --network host \
       -e PGHOST \
       -e PGPORT \
       -e PGDATABASE \
@@ -234,22 +244,10 @@ if [[ "$dump_with_docker" == "1" ]]; then
       ${PGSSLCERT:+-e PGSSLCERT} \
       ${PGSSLKEY:+-e PGSSLKEY} \
       postgis/postgis:18-3.6 \
-      pg_dump --schema=public --format=custom --no-owner \
-        --file=/dump/rf-public.dump
+      pg_dump --schema=public --format=custom --no-owner >"$dump_file"
 else
-  if ! command -v pg_dump >/dev/null 2>&1; then
-    echo "pg_dump not found and Docker is unavailable" >&2
-    exit 1
-  fi
-  pg_dump_version="$(pg_dump --version | awk '{print $NF}')"
-  pg_dump_major="${pg_dump_version%%.*}"
-  if [[ ! "$pg_dump_major" =~ ^[0-9]+$ ]] || (( pg_dump_major < 18 )); then
-    echo "pg_dump $pg_dump_version cannot dump a PostgreSQL 18 server; install Docker or PostgreSQL 18 client tools" >&2
-    exit 1
-  fi
-  PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
-  PGUSER=rf_backup PGPASSWORD="$RF_BACKUP_PASSWORD" \
-    pg_dump --schema=public --format=custom --no-owner --file="$dump_file"
+  echo "PostgreSQL 18 pg_dump is not installed and Docker is unavailable" >&2
+  exit 1
 fi
 
 dump_bytes="$(stat -c %s "$dump_file" 2>/dev/null || echo 0)"

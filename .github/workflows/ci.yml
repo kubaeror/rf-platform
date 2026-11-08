@@ -179,11 +179,14 @@ jobs:
         with:
           workspaces: backend
 
-      - name: Install PostgreSQL client and native build dependencies
+      - name: Install native build dependencies and poppler
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            postgresql-client poppler-utils build-essential cmake clang pkg-config libssl-dev
+            poppler-utils build-essential cmake clang pkg-config libssl-dev
+
+      - name: Install PostgreSQL 18 client tools
+        run: ./scripts/install-pg18-client.sh
 
       - name: Install sqlx-cli 0.9.0
         run: cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls
@@ -310,6 +313,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake clang pkg-config libssl-dev
+
+      - name: Install PostgreSQL 18 client tools
+        run: ./scripts/install-pg18-client.sh
 
       - name: Install Rust 1.99.1
         uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
