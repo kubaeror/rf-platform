@@ -154,6 +154,7 @@ impl Source {
             now: Utc::now(),
             limit: ctx.options.limit,
             skip_invalid: ctx.options.skip_invalid,
+            pdf_limits: ctx.config.pdf_limits(),
         };
 
         match self {

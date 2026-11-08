@@ -215,7 +215,7 @@ fn zip_bytes(entries: &[(&str, &[u8])]) -> Bytes {
 }
 
 fn parse_archive(bytes: Bytes, ctx: &ParseContext) -> Result<ParseResult, IngestError> {
-    let archive = RawArchive::from_bytes(&ctx.snapshot, bytes).expect("build archive");
+    let archive = RawArchive::from_bytes(&ctx.snapshot, bytes, u64::MAX).expect("build archive");
     tv::parse(&archive, ctx)
 }
 

@@ -22,9 +22,19 @@ fn config(max_retries: u32) -> Config {
     .expect("test configuration")
 }
 
+fn config_with_download_limit(max_retries: u32, max_download_bytes: u64) -> Config {
+    Config::from_lookup(|key| match key {
+        "INGEST_MAX_RETRIES" => Some(max_retries.to_string()),
+        "INGEST_HTTP_TIMEOUT_SECS" => Some("5".to_string()),
+        "INGEST_MAX_DOWNLOAD_BYTES" => Some(max_download_bytes.to_string()),
+        _ => None,
+    })
+    .expect("test configuration")
+}
+
 struct MockResponse {
     status: &'static str,
-    declared_len: usize,
+    declared_len: Option<usize>,
     body: &'static [u8],
 }
 
@@ -67,10 +77,16 @@ async fn start_server(responses: Vec<MockResponse>) -> (String, Arc<AtomicUsize>
                 .expect("at least one mock response");
             index += 1;
 
-            let head = format!(
-                "HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
-                response.status, response.declared_len
-            );
+            let head = match response.declared_len {
+                Some(declared_len) => format!(
+                    "HTTP/1.1 {}\r\nContent-Length: {declared_len}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+                    response.status
+                ),
+                None => format!(
+                    "HTTP/1.1 {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+                    response.status
+                ),
+            };
             if socket.write_all(head.as_bytes()).await.is_err() {
                 continue;
             }
@@ -98,12 +114,12 @@ async fn retries_when_body_read_fails() {
     let (url, connections, server) = start_server(vec![
         MockResponse {
             status: "200 OK",
-            declared_len: 128,
+            declared_len: Some(128),
             body: b"truncated",
         },
         MockResponse {
             status: "200 OK",
-            declared_len: 13,
+            declared_len: Some(13),
             body: b"complete body",
         },
     ])
@@ -121,7 +137,7 @@ async fn retries_when_body_read_fails() {
 async fn returns_error_after_body_read_retries_are_exhausted() {
     let (url, connections, server) = start_server(vec![MockResponse {
         status: "200 OK",
-        declared_len: 128,
+        declared_len: Some(128),
         body: b"truncated",
     }])
     .await;
@@ -134,5 +150,45 @@ async fn returns_error_after_body_read_retries_are_exhausted() {
 
     assert!(matches!(error, IngestError::Http(message) if message.contains("failed to read body")));
     assert_eq!(connections.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn http_rejects_content_length_over_limit() {
+    let (url, connections, server) = start_server(vec![MockResponse {
+        status: "200 OK",
+        declared_len: Some(2048),
+        body: b"small body",
+    }])
+    .await;
+
+    let client = HttpClient::new(&config_with_download_limit(3, 1024)).expect("client");
+    let error = client
+        .get_bytes(&url)
+        .await
+        .expect_err("declared length over the limit must fail");
+
+    assert!(matches!(error, IngestError::Http(message) if message.contains("limit")));
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn http_rejects_streamed_body_over_limit_without_content_length() {
+    let (url, connections, server) = start_server(vec![MockResponse {
+        status: "200 OK",
+        declared_len: None,
+        body: b"this body is longer than the configured download limit",
+    }])
+    .await;
+
+    let client = HttpClient::new(&config_with_download_limit(3, 16)).expect("client");
+    let error = client
+        .get_bytes(&url)
+        .await
+        .expect_err("streamed body over the limit must fail");
+
+    assert!(matches!(error, IngestError::Http(message) if message.contains("limit")));
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
     server.abort();
 }

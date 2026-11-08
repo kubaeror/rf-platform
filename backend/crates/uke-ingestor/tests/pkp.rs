@@ -65,7 +65,7 @@ fn context(dataset: &str) -> ParseContext {
 
 /// Builds an archive the way the pipeline does for a downloaded snapshot.
 fn archive_for(dataset: &str, bytes: Vec<u8>) -> RawArchive {
-    RawArchive::from_bytes(&snapshot(dataset), Bytes::from(bytes)).expect("build archive")
+    RawArchive::from_bytes(&snapshot(dataset), Bytes::from(bytes), u64::MAX).expect("build archive")
 }
 
 /// Builds a single-file archive, as a bare XLSX snapshot may be stored.

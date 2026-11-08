@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 
 use crate::config::Config;
 use crate::error::{IngestError, Result};
@@ -10,11 +10,13 @@ use crate::error::{IngestError, Result};
 /// HTTP client shared by the discovery clients.
 ///
 /// Requests are retried with exponential backoff (1s, 2s, 4s) and every
-/// request carries the configured user agent.
+/// request carries the configured user agent. Response bodies are streamed and
+/// bounded by the configured download limit.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
     client: reqwest::Client,
     max_retries: u32,
+    max_download_bytes: u64,
 }
 
 impl HttpClient {
@@ -29,10 +31,15 @@ impl HttpClient {
         Ok(Self {
             client,
             max_retries: config.max_retries,
+            max_download_bytes: config.max_download_bytes,
         })
     }
 
     /// Download a URL and return the response body.
+    ///
+    /// The declared `Content-Length` is checked before reading, and the body
+    /// is streamed so a missing or lying header cannot exceed the configured
+    /// download limit. Limit violations are not retried.
     pub async fn get_bytes(&self, url: &str) -> Result<Bytes> {
         let mut attempt = 0;
 
@@ -43,11 +50,36 @@ impl HttpClient {
                     if !status.is_success() {
                         IngestError::Http(format!("request to {url} returned HTTP {status}"))
                     } else {
-                        match response.bytes().await {
-                            Ok(bytes) => return Ok(bytes),
-                            Err(error) => IngestError::Http(format!(
-                                "failed to read body from {url}: {error}"
-                            )),
+                        if let Some(length) = response.content_length()
+                            && length > self.max_download_bytes
+                        {
+                            return Err(IngestError::Http(format!(
+                                "response from {url} declares {length} bytes, over the {} byte download limit",
+                                self.max_download_bytes
+                            )));
+                        }
+
+                        let mut response = response;
+                        let mut body = BytesMut::new();
+                        loop {
+                            match response.chunk().await {
+                                Ok(Some(chunk)) => {
+                                    let new_length = body.len() as u64 + chunk.len() as u64;
+                                    if new_length > self.max_download_bytes {
+                                        return Err(IngestError::Http(format!(
+                                            "response from {url} exceeded the {} byte download limit",
+                                            self.max_download_bytes
+                                        )));
+                                    }
+                                    body.extend_from_slice(&chunk);
+                                }
+                                Ok(None) => return Ok(body.freeze()),
+                                Err(error) => {
+                                    break IngestError::Http(format!(
+                                        "failed to read body from {url}: {error}"
+                                    ));
+                                }
+                            }
                         }
                     }
                 }

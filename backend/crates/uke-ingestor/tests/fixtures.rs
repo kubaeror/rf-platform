@@ -465,8 +465,8 @@ fn fixture_context() -> IngestContext {
 
 fn parse_snapshot(snapshot: &Snapshot) -> ParseResult {
     let bytes = fs::read(fixture_path(snapshot)).expect("read fixture");
-    let archive =
-        RawArchive::from_bytes(snapshot, Bytes::from(bytes)).expect("build fixture archive");
+    let archive = RawArchive::from_bytes(snapshot, Bytes::from(bytes), u64::MAX)
+        .expect("build fixture archive");
     snapshot
         .source
         .parse(&archive, &fixture_context())

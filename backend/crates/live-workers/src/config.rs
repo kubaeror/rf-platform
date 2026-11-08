@@ -11,6 +11,30 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 
+/// Deployment environment selected by `RF_ENV`. Production enables fail-closed
+/// validation so an unsafe configuration stops the worker at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Environment {
+    Development,
+    Production,
+}
+
+impl Environment {
+    /// Parse `RF_ENV`. The value is case-insensitive; anything other than
+    /// `development` or `production` is a startup error.
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "development" => Ok(Self::Development),
+            "production" => Ok(Self::Production),
+            other => bail!("RF_ENV must be development or production, got {other:?}"),
+        }
+    }
+
+    pub fn is_production(self) -> bool {
+        matches!(self, Self::Production)
+    }
+}
+
 /// Default `LIVE_USER_AGENT`.
 pub const DEFAULT_USER_AGENT: &str = "rf-platform-live-workers/0.1 (+https://<host>)";
 /// Default `LIVE_HTTP_TIMEOUT_SECS`.
@@ -151,6 +175,8 @@ pub struct Config {
     pub sondehub_max_reconnect: Duration,
     /// How long `--once` streams from SondeHub (`SONDEHUB_ONCE_SECS`).
     pub sondehub_once: Duration,
+    /// Deployment environment (`RF_ENV`, default `development`).
+    pub environment: Environment,
 }
 
 impl fmt::Debug for Config {
@@ -170,6 +196,7 @@ impl fmt::Debug for Config {
             .field("sondehub_topic", &self.sondehub_topic)
             .field("sondehub_max_reconnect", &self.sondehub_max_reconnect)
             .field("sondehub_once", &self.sondehub_once)
+            .field("environment", &self.environment)
             .finish()
     }
 }
@@ -181,6 +208,7 @@ impl Config {
         if config.database_url.is_empty() {
             bail!("DATABASE_URL must be set");
         }
+        config.validate_for_environment()?;
         Ok(config)
     }
 
@@ -247,6 +275,10 @@ impl Config {
             DEFAULT_SONDEHUB_ONCE_SECS,
             1,
         )?;
+        let environment = match non_empty(lookup("RF_ENV")) {
+            Some(raw) => Environment::parse(&raw)?,
+            None => Environment::Development,
+        };
 
         Ok(Self {
             database_url,
@@ -262,7 +294,21 @@ impl Config {
             sondehub_topic,
             sondehub_max_reconnect,
             sondehub_once,
+            environment,
         })
+    }
+
+    /// Reject configurations that are unsafe for the selected environment.
+    /// `from_env` calls this after building the config so a production worker
+    /// never starts with the WebSDR private-address escape hatch enabled.
+    pub fn validate_for_environment(&self) -> anyhow::Result<()> {
+        if self.environment.is_production() {
+            anyhow::ensure!(
+                !self.websdr_allow_private,
+                "WEBSDR_ALLOW_PRIVATE must be false when RF_ENV=production"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -510,5 +556,62 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("db-password"));
+    }
+
+    #[test]
+    fn production_rejects_private_websdr() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("RF_ENV", "production"),
+            ("WEBSDR_ALLOW_PRIVATE", "true"),
+        ]))
+        .expect("config parses");
+
+        let error = config
+            .validate_for_environment()
+            .expect_err("production must reject private WebSDR URLs");
+        assert!(
+            error.to_string().contains("WEBSDR_ALLOW_PRIVATE"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn production_allows_public_websdr() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("RF_ENV", "production"),
+            ("WEBSDR_ALLOW_PRIVATE", "false"),
+        ]))
+        .expect("config parses");
+
+        config
+            .validate_for_environment()
+            .expect("production with private WebSDR URLs disabled is valid");
+    }
+
+    #[test]
+    fn development_allows_private_websdr() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("RF_ENV", "development"),
+            ("WEBSDR_ALLOW_PRIVATE", "true"),
+        ]))
+        .expect("config parses");
+
+        config
+            .validate_for_environment()
+            .expect("development keeps the private WebSDR escape hatch");
+    }
+
+    #[test]
+    fn unknown_environment_is_rejected() {
+        let error = Config::from_lookup(lookup_from(&[("RF_ENV", "staging")]))
+            .expect_err("unknown environment must be rejected");
+        assert!(error.to_string().contains("RF_ENV"));
+    }
+
+    #[test]
+    fn environment_is_case_insensitive() {
+        let config =
+            Config::from_lookup(lookup_from(&[("RF_ENV", "  Production ")])).expect("config");
+        assert_eq!(config.environment, Environment::Production);
     }
 }

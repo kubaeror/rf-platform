@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use api_server::auth::password::validate_password;
 use api_server::{ApiConfig, AppState, app, hash_password};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
@@ -118,6 +119,7 @@ async fn create_admin(username: &str, password_stdin: bool) -> anyhow::Result<()
     if password.is_empty() {
         anyhow::bail!("password must not be empty");
     }
+    validate_password(username, &password).map_err(|error| anyhow::anyhow!("{error}"))?;
 
     // Account creation only needs Postgres; do not require Redis or bind
     // settings for a DB-only seed job.

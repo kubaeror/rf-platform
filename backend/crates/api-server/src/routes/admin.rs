@@ -7,7 +7,7 @@ use axum::routing::{get, patch};
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::password::hash_password;
+use crate::auth::password::{hash_password, validate_password};
 use crate::db::{ingest, like_pattern};
 use crate::error::ApiError;
 use crate::models::{
@@ -136,6 +136,7 @@ pub async fn create_user(
     if payload.password.is_empty() {
         return Err(ApiError::bad_request("password must not be empty"));
     }
+    validate_password(username, &payload.password)?;
 
     let password_hash = hash_password(&payload.password)?;
 
@@ -188,32 +189,39 @@ pub async fn update_user(
         return Err(ApiError::unprocessable("cannot demote your own account"));
     }
 
-    let password_hash = match payload.password.as_deref() {
-        Some(password) => Some(hash_password(password)?),
-        None => None,
-    };
     // Deactivation must revoke live sessions too, otherwise a session that was
     // valid before deactivation would work again after reactivation. Password
     // resets always revoke.
-    let revoke_sessions = password_hash.is_some() || payload.is_active == Some(false);
+    let revoke_sessions = payload.password.is_some() || payload.is_active == Some(false);
 
     let mut transaction = state.db.begin().await.map_err(|error| {
         tracing::error!(%error, "admin user update transaction failed");
         ApiError::internal("user update unavailable")
     })?;
 
-    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "admin user lookup failed");
-            ApiError::internal("user update unavailable")
-        })?;
+    // The password policy compares against the target's username, so read it
+    // before validating and hashing the reset password.
+    let target_username: Option<String> =
+        sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "admin user lookup failed");
+                ApiError::internal("user update unavailable")
+            })?;
 
-    if exists.is_none() {
+    let Some(target_username) = target_username else {
         return Err(ApiError::not_found("user not found"));
-    }
+    };
+
+    let password_hash = match payload.password.as_deref() {
+        Some(password) => {
+            validate_password(&target_username, password)?;
+            Some(hash_password(password)?)
+        }
+        None => None,
+    };
 
     let row = sqlx::query_as::<_, UserRow>(
         "UPDATE users

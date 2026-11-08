@@ -36,3 +36,44 @@ async fn ready_returns_503_when_dependencies_are_down() {
 
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// Readiness must fail when the database schema is behind the binary, even
+/// though PostgreSQL and Redis are reachable.
+///
+/// `#[sqlx::test]` creates an isolated database, migrates it to the current
+/// version, and drops it afterwards, so the deleted migration row never leaks
+/// into another test or the shared development database.
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ready_rejects_old_schema(pool: sqlx::PgPool) {
+    let version: Option<i64> =
+        sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&pool)
+            .await
+            .expect("read applied migration version");
+    assert_eq!(
+        version,
+        Some(api_server::EXPECTED_SCHEMA_VERSION),
+        "the test database must be migrated to the expected schema version"
+    );
+
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(api_server::EXPECTED_SCHEMA_VERSION)
+        .execute(&pool)
+        .await
+        .expect("delete the latest migration row");
+
+    let response = app(AppState::for_test_with_db(pool))
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], br#"{"status":"not_ready"}"#);
+}

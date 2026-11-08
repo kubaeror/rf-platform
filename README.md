@@ -26,7 +26,11 @@ data dump, and no third-party analytics.
   origin through `/api`.
 
 Local infrastructure runs through Docker Compose. Production runs on Coolify;
-see [`deploy/coolify.md`](deploy/coolify.md).
+see [`deploy/coolify.md`](deploy/coolify.md), including the separate
+[staging project](deploy/coolify.md#staging),
+[resource limits and log rotation](deploy/coolify.md#resource-limits-log-rotation-and-disk-alerts),
+and the quarterly
+[restore drill runbook](docs/runbooks/restore-drill.md).
 
 ## Repository layout
 
@@ -34,6 +38,7 @@ see [`deploy/coolify.md`](deploy/coolify.md).
 rf-platform/
 ├── .env.example
 ├── .github/
+│   ├── dependabot.yml
 │   └── workflows/
 │       └── ci.yml
 ├── .gitignore
@@ -41,7 +46,18 @@ rf-platform/
 ├── README.md
 ├── docker-compose.yml
 ├── deploy/
-│   └── coolify.md
+│   ├── coolify.md
+│   ├── backup/             # PostGIS/SeaweedFS backup image and scripts
+│   │   ├── Dockerfile
+│   │   ├── backup-postgis.sh
+│   │   ├── restore-postgis.sh
+│   │   ├── backup-seaweedfs.sh
+│   │   └── lib-db.sh       # synced copy of scripts/lib-db.sh
+│   └── db/
+│       └── README.md       # per-service roles and grant matrix
+├── docs/
+│   └── runbooks/
+│       └── restore-drill.md # quarterly PostGIS/SeaweedFS restore drill
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
 │   ├── nginx.conf.template # SPA fallback, API proxy, cache, CSP
@@ -50,13 +66,26 @@ rf-platform/
 │   │   └── check-frontend-size.mjs
 │   └── src/
 ├── scripts/
+│   ├── backfill-role-smoke.sh # rf_maint backfill in a scratch database
+│   ├── backup-restore-smoke.sh # dump/restore/schema round-trip smoke
+│   ├── bootstrap-db-roles.sh # create/converge per-service DB roles
+│   ├── check-db-roles.sh     # assert the least-privilege grant matrix
+│   ├── check-db-url.sh       # URL option parsing regression check
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
 │   ├── check-docs.sh
 │   ├── frontend-e2e.sh     # Playwright harness (API + preview build)
 │   ├── ingest-smoke.sh     # ingestor fixture smoke test
+│   ├── lib/
+│   │   └── test-db-guard.sh # local-database guard for destructive scripts
+│   ├── lib-db.sh           # shared URL parsing / PG* helpers
+│   ├── role-behavior-smoke.sh # trigger path, negative writes, pg_dump
+│   ├── role-smoke.sh       # API runtime smoke as rf_api
 │   ├── seed-admin.sh       # one-off admin bootstrap
-│   └── smoke.sh            # end-to-end foundation and API smoke test
+│   ├── setup-branch-protection.sh # required CI checks on Master
+│   ├── smoke.sh            # end-to-end foundation and API smoke test
+│   └── tests/
+│       └── test-db-guard.sh # regression test for the database guard
 └── backend/
     ├── .dockerignore
     ├── Cargo.toml
@@ -79,7 +108,13 @@ rf-platform/
     │   ├── 0007_state_history.sql
     │   ├── 0008_live.sql
     │   ├── 0009_watchdogs.sql
-    │   └── 0010_watchdog_indexes.sql
+    │   ├── 0010_watchdog_indexes.sql
+    │   ├── 0011_source_state_history.sql
+    │   ├── 0012_historical_link_geometry.sql
+    │   ├── 0013_historical_link_geometry_3857.sql
+    │   ├── 0014_station_bbox_geometry.sql
+    │   ├── 0015_city_centroids.sql
+    │   └── 0016_station_source_identity.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types
@@ -92,12 +127,61 @@ rf-platform/
 `docker-compose.yml` is local infrastructure only; the API is not part of the
 Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 
+## CI and release gates
+
+`.github/workflows/ci.yml` runs on every push and pull request. The jobs are:
+
+| Job | What it enforces |
+| --- | --- |
+| `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, and `scripts/check-docs.sh`. |
+| `frontend` | `npm ci`, lint, type-check, unit tests, production build, and bundle budgets. |
+| `lighthouse` | Production build, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for the login page. |
+| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
+| `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
+| `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
+| `audit` | `cargo audit` with only the five documented `rustls-webpki` ignores, plus `npm audit --omit=dev`. |
+
+The `backup-restore` job also runs the PostGIS backup/restore smoke on every
+push but is not part of the required branch-protection set.
+
+The `lighthouse` job runs on every push and uploads
+`frontend/lighthouse-report`. It is not a required check yet: promote it to
+the branch-protection set only after two green runs.
+
+Dependabot opens weekly update pull requests for Cargo (`/backend`), npm
+(`/frontend`), GitHub Actions (repository root), and the backend and frontend
+Dockerfiles. Patch and minor Cargo/npm updates are grouped into one PR per
+ecosystem. MapLibre GL and `@maplibre/maplibre-gl-style-spec` majors are
+ignored because they must be bumped together in a manual, reviewed change.
+
+Protect `Master` so a pull request cannot merge unless the six required checks
+(`test`, `frontend`, `migrations`, `docker`, `e2e`, `audit`) pass
+on an up-to-date branch, force pushes and deletions are blocked, and
+administrators keep an emergency override:
+
+```bash
+# Preview the exact JSON; makes no API call.
+./scripts/setup-branch-protection.sh --dry-run
+
+# Requires gh authenticated with admin rights on the repository.
+./scripts/setup-branch-protection.sh --apply
+```
+
+Set `BRANCH=<name>` if the protected branch is not `Master`.
+
+A green CI run never deploys anything. Production remains a manual Coolify
+action; see [`deploy/coolify.md`](deploy/coolify.md).
+
 ## Prerequisites
 
 - Docker Engine with Docker Compose v2
 - Rust 1.99.1 (pinned by `backend/rust-toolchain.toml`)
 - `sqlx-cli` 0.9.0 with the `postgres` and `rustls` features
 - `psql` (PostgreSQL 18 client) for manual database inspection
+- Python 3 for the role bootstrap/check/smoke URL and JSON helpers; the
+  PostGIS container terminal alone is not sufficient unless `python3` is
+  installed there. The scripts fall back to a Docker `psql` client when the
+  host has no `psql`, but still need host `python3`.
 - Node.js 24.20.0 and npm 11.19.0 for the frontend
 
 ## Quickstart
@@ -128,8 +212,10 @@ API_SERVER_BIN=backend/target/debug/api-server ./scripts/seed-admin.sh
 # 6. Run the API.
 (cd backend && cargo run -p api-server)
 
-# 7. Verify liveness.
+# 7. Verify liveness and readiness. Readiness also checks PostgreSQL, Redis,
+#    and that the applied migration version is current.
 curl http://localhost:8080/health
+curl http://localhost:8080/ready
 ```
 
 `make up` waits for all three containers to report healthy. If it exits
@@ -178,6 +264,14 @@ SMOKE_SKIP_COMPOSE=1 make smoke
 The external database and Redis must already be reachable at the URLs in
 `.env`; the smoke script still applies migrations and validates the schema
 itself.
+
+Both `scripts/smoke.sh` and `scripts/frontend-e2e.sh` seed and delete rows, so
+they run only when `DATABASE_URL` points at the local development database:
+`postgres`/`postgresql` scheme, host `localhost` or `127.0.0.1`, port `5432` or
+`5433`, user `rf`, and no query string. Otherwise they exit with a "refusing"
+message before touching the database. `ALLOW_REMOTE_TESTS=1` bypasses the guard
+with a warning; set it only for a deliberate throwaway remote database, never
+for production.
 
 ## Frontend
 
@@ -313,6 +407,9 @@ The runtime image:
 - caches hashed `/assets/*` files for one year as immutable;
 - gzips text responses (gzip only) and sets a CSP that allows MapLibre blob
   workers and OpenFreeMap tiles, with `frame-ancestors 'none'`;
+- sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` when
+  the request arrived over HTTPS (`X-Forwarded-Proto: https`) and omits it for
+  plain HTTP;
 - proxies `/api/`, `/health`, and `/ready` to `API_UPSTREAM`.
 
 Brotli is not enabled. The deployed `nginx:alpine` base is Nginx 1.31.8. An
@@ -348,7 +445,32 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 
 | Key | Purpose |
 | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection string used by the API, `sqlx`, and scripts. |
+| `DATABASE_URL` | PostgreSQL connection string used by the API, `sqlx`, and scripts. In production each service uses its own role URL. |
+| `OWNER_DATABASE_URL` | Owner/migration connection string; used only by migrations, `scripts/bootstrap-db-roles.sh`, and `scripts/check-db-roles.sh`. |
+| `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
+| `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
+| `BACKUP_DATABASE_URL` | `rf_backup` connection string for the automated `pg_dump` backup job; the script refuses any other role. |
+| `BACKUP_S3_ENDPOINT` | S3-compatible endpoint for PostGIS and SeaweedFS backups (separate bucket/prefix from `rf-raw`). |
+| `BACKUP_S3_REGION` | S3 region for backups; falls back to `AWS_DEFAULT_REGION`. |
+| `BACKUP_S3_BUCKET` | Off-host bucket for backups, for example `rf-backups`. |
+| `BACKUP_S3_PREFIX` | Object prefix; `postgis` for the database job, `seaweedfs` for the volume job. |
+| `BACKUP_LOCAL_DIR` | Optional local directory instead of S3; used by the smoke and CI. Unset in production. |
+| `BACKUP_HEALTHCHECK_URL` | Optional healthcheck ping sent after a successful backup; an external monitor alerts when pings stop. |
+| `AWS_ACCESS_KEY_ID` | Access key for the off-host backup bucket, read by the AWS CLI; stored in the host scheduler's mode-0600 `/etc/rf/backup-*.env` file, never committed. |
+| `AWS_SECRET_ACCESS_KEY` | Secret key for the off-host backup bucket; stored in the host scheduler's mode-0600 `/etc/rf/backup-*.env` file, never committed. |
+| `AWS_DEFAULT_REGION` | Fallback region for the AWS CLI when `BACKUP_S3_REGION` is unset. |
+| `RESTORE_DATABASE_URL` | Empty scratch database with DDL/owner rights for a restore drill; never a runtime role. |
+| `RESTORE_SOURCE` | Local dump path or `s3://` object passed to `restore-postgis.sh`. |
+| `RESTORE_CONFIRM` | Must equal `restore`; a safety interlock that prevents accidental overwrites. |
+| `RESTORE_CHECK_DIR` | Directory containing `check-schema.sql` and `check-constraints.sql`; defaults to the repository `scripts/` or `/app/scripts` in the image. |
+| `RESTORE_ALLOW_NONEMPTY` | Set to `1` only to let `restore-postgis.sh` run `pg_restore --clean` into a database that already has user tables. Leave unset for normal empty-scratch restores. |
+| `SEAWEEDFS_DATA_DIR` | SeaweedFS data root for the tar backup, default `/data`. |
+| `RF_API_PASSWORD` | Password assigned to `rf_api` by `scripts/bootstrap-db-roles.sh`; never commit a production value. |
+| `RF_INGESTOR_PASSWORD` | Password assigned to `rf_ingestor`; never commit a production value. |
+| `RF_LIVE_PASSWORD` | Password assigned to `rf_live`; never commit a production value. |
+| `RF_WATCHDOG_PASSWORD` | Password assigned to `rf_watchdog`; never commit a production value. |
+| `RF_BACKUP_PASSWORD` | Password assigned to `rf_backup`; never commit a production value. |
+| `RF_MAINT_PASSWORD` | Password assigned to `rf_maint`; never commit a production value. |
 | `REDIS_URL` | Redis connection string for caching and readiness checks. |
 | `S3_ENDPOINT` | S3-compatible endpoint for raw snapshot storage. |
 | `S3_REGION` | S3 region; SeaweedFS accepts `us-east-1`. |
@@ -356,13 +478,13 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `S3_SECRET_KEY` | S3 secret access key; generate a unique production value. |
 | `S3_BUCKET` | Bucket for raw source files (`rf-raw`). |
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
+| `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
-| `SESSION_SECRET` | Signing secret for authenticated sessions. Generate a unique production value. |
+| `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: the API and live-workers fail startup unless `WEBSDR_ALLOW_PRIVATE=false` (the API also requires `COOKIE_SECURE=true`); the watchdog fails startup unless `PUBLIC_BASE_URL` is a non-local `https://` origin. Session/login limits must be in range. |
 | `COOKIE_SECURE` | Marks auth cookies `Secure`; `false` locally, `true` behind HTTPS in production. |
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
 | `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
 | `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
-| `MAP_STYLE_URL` | Map style URL returned by the API (OpenFreeMap dark style by default). |
 | `VITE_MAP_STYLE_URL` | Build-time map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
 | `APRS_ENABLED` | Reserved flag; APRS is out of scope for Step 6 and this value has no live-worker effect. |
@@ -372,14 +494,15 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `LIVE_FM_POLAND_INTERVAL_SECS` | FM Poland poll interval, default `600`. |
 | `LIVE_WEBSDR_INTERVAL_SECS` | WebSDR health-check interval, default `300`. |
 | `LIVE_WEBSDR_TIMEOUT_SECS` | Per-receiver WebSDR timeout, default `10`. |
-| `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback WebSDR URLs; development only, `false` by default. |
+| `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback WebSDR URLs; development only, `false` by default. When `RF_ENV=production` the live-workers service refuses to start with this set to `true`. |
 | `SONDEHUB_ENABLED` | Enable the SondeHub stream, default `true`. |
 | `SONDEHUB_BBOX` | `min_lon,min_lat,max_lon,max_lat` acceptance box for new sondes, default `10,45,28,58`. |
 | `SONDEHUB_TOPIC` | MQTT topic, default `sondes/#`; set it in the process environment when it contains `#`. |
 | `SONDEHUB_MAX_RECONNECT_SECS` | SondeHub reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | Duration of a `--once` SondeHub stream, default `30`. |
 | `API_BASE_URL` | API base URL used by the watchdog health loop, default `http://api:8080`. |
-| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. |
+| `PUBLIC_BASE_URL` | Public frontend origin used in watchdog alert deep links, default `http://localhost:5173`. In production it must be a non-local `https://` origin. |
+| `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch. The watchdog sends a `GET` after every completed health pass (5 s timeout); a failed ping only logs a warning. |
 | `TELEGRAM_BOT_TOKEN` | Telegram bot token for watchdog delivery; empty locally, Coolify secret in production. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Discord webhook for watchdog health alerts; empty locally, Coolify secret in production. |
 | `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional Telegram chat id for watchdog health alerts. |
@@ -387,6 +510,9 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_DISPATCH_SECS` | Watchdog dispatcher interval, default `10`. |
 | `WATCHDOG_HEALTH_SECS` | Watchdog health-check interval, default `60`. |
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before an alert is marked `FAILED`, default `5`. |
+| `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run before the watchdog alerts, default `3024000` (35 days). |
+| `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours); longer runs alert as stuck. |
+| `WATCHDOG_INGEST_SOURCES` | Comma-separated ingest sources monitored for staleness, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` (the `Source::as_str()` values). |
 
 Production values belong in Coolify environment variables, not in the
 repository. See [`deploy/coolify.md`](deploy/coolify.md).
@@ -430,6 +556,155 @@ set -a && . ./.env && set +a
 psql "$DATABASE_URL" -c '\dt'              # list tables
 psql "$DATABASE_URL" -f scripts/check-schema.sql
 ```
+
+### Database roles
+
+Migrations use the owner role. One-off maintenance jobs use `rf_maint` (or the
+owner role in a separate job); runtime processes never connect as the owner.
+`scripts/bootstrap-db-roles.sh` creates the six service roles and applies the
+least-privilege grants documented in
+[`deploy/db/README.md`](deploy/db/README.md). It is idempotent, converges role
+attributes (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
+and removes role memberships, uses `CREATE ROLE ... \gexec` and
+`ALTER ROLE ... PASSWORD :'var'`, runs in one transaction, and must be re-run
+after every migration job so new tables are covered. `rf_ingestor` is the only
+service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
+
+| Role | Used by |
+| --- | --- |
+| `rf_api` | API server (`DATABASE_URL`). |
+| `rf_ingestor` | Scheduled UKE/PLK ingestor. |
+| `rf_live` | Live workers. |
+| `rf_watchdog` | Watchdog matcher and dispatcher. |
+| `rf_backup` | Read-only `pg_dump` job (`BACKUP_DATABASE_URL`). |
+| `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
+
+Export the owner URL and six role passwords, then bootstrap and assert the
+matrix:
+
+```bash
+set -a && . ./.env && set +a
+./scripts/check-db-url.sh
+./scripts/bootstrap-db-roles.sh
+./scripts/check-db-roles.sh
+
+# Trigger path, negative history writes, and pg_dump as rf_backup.
+./scripts/role-behavior-smoke.sh
+
+# rf_maint backfill against a scratch database that is dropped afterwards.
+# Requires sqlx-cli on PATH and a built api-server.
+API_SERVER_BIN=backend/target/debug/api-server \
+  ./scripts/backfill-role-smoke.sh
+
+# Start the API as rf_api and exercise login, /auth/me, a station tile, the
+# scanner, and the live summary. The default is a dynamic free loopback port;
+# set ROLE_SMOKE_BIND to pin one, which must then be free.
+RF_API_DATABASE_URL="$RF_API_DATABASE_URL" REDIS_URL="$REDIS_URL" \
+  ./scripts/role-smoke.sh
+```
+
+The API role has DML on application tables but only `SELECT` on
+`_sqlx_migrations` and `spatial_ref_sys`, and no `TRUNCATE`. The ingestor has
+no access to `users`, `sessions`, or `watchdogs`. It has direct `INSERT` on the
+four `*_state_history` tables because the triggers are `SECURITY INVOKER`;
+runtime trigger functions stay exactly as migrations 0007/0011 define them.
+The watchdog only reads `worker_heartbeats`, history streams, and current
+station rows; it writes only `watchdogs`, `alert_events`, and
+`alert_scan_state`. If `psql` is not installed, the scripts use a one-off
+`postgis/postgis:18-3.6` client container on the host network.
+
+Connection strings are supplied in child environments. psql and pg_dump use
+scoped `PG*`/`PGPASSWORD` variables, and the role-smoke login body is a
+mode-0600 file passed with `curl --data-binary @file`; no password appears in
+psql, docker, or curl arguments. The API process necessarily reads
+`DATABASE_URL` from its environment.
+
+`api-server admin backfill-state` truncates and rebuilds the derived history
+tables, so run it with `RF_MAINT_DATABASE_URL` (the `rf_maint` role) or the
+owner role in a one-off job, never with `rf_api`. Creating an admin only needs
+`users` DML, so `api-server admin create` works with `rf_api`.
+
+## Backups
+
+PostGIS is the system of record and SeaweedFS holds raw snapshots that may not
+be re-downloadable, so both have automated backups. PostGIS has an automated
+restore round-trip smoke; SeaweedFS has a documented manual restore drill.
+The backup image lives in `deploy/backup/` and is based on the pinned
+`postgres:18.6` client, so `pg_dump`/`pg_restore` match the production server.
+
+```bash
+docker build -t rf-backup deploy/backup
+
+# Local/CI smoke: three scratch databases (source, restore target, empty
+# negative control), a seeded station, dump as rf_backup, restore,
+# schema/constraints, seeded-row assertion, cleanup.
+OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
+  RF_BACKUP_PASSWORD="$RF_BACKUP_PASSWORD" \
+  ./scripts/backup-restore-smoke.sh
+
+# SeaweedFS volume validation: an empty/mis-mounted directory must fail before
+# upload; a directory with one regular file must produce an archive.
+./scripts/backup-seaweedfs-smoke.sh
+```
+
+`deploy/backup/backup-postgis.sh` runs
+`pg_dump --format=custom --no-owner --schema=public` as `rf_backup`, verifies
+the local copy or the S3 `head-object` result, and optionally pings
+`BACKUP_HEALTHCHECK_URL`. Before uploading it reads the archive's table of
+contents and refuses a dump that lacks `public._sqlx_migrations` or
+`public.stations`, so an empty or wrong-database target fails at backup time
+rather than at restore time. A failed ping only prints a warning; it never
+fails the backup, because the verified backup already completed. Give the
+PostGIS and SeaweedFS jobs **separate** healthcheck URLs, one per backup
+resource, so an external monitor can tell which job stopped.
+`BACKUP_LOCAL_DIR` selects a local target; otherwise the archive is written to
+`s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump`.
+`deploy/backup/restore-postgis.sh` requires `RESTORE_CONFIRM=restore`, creates
+the three extensions in an empty scratch database, restores with
+`pg_restore --clean --if-exists --no-owner --no-acl`, and runs
+`scripts/check-schema.sql` and `scripts/check-constraints.sql`. It refuses a
+target with existing user tables unless `RESTORE_ALLOW_NONEMPTY=1` is set, and
+rejects `rf_maint` and every other runtime role as the restore user. The
+restore skips ACLs so a disaster-recovery cluster does not need the roles
+before the restore; run `scripts/bootstrap-db-roles.sh` afterwards. Never point
+a backup or restore at a runtime role: backups use `rf_backup`, restores use an
+owner/DDL role.
+
+`deploy/backup/backup-seaweedfs.sh` archives `SEAWEEDFS_DATA_DIR` (default
+`/data`) to `seaweedfs-YYYY-MM-DD.tgz` and uploads it under the
+`BACKUP_S3_PREFIX` (default `seaweedfs`). It refuses an empty or mis-mounted
+data directory before creating the archive or pinging the healthcheck. A tar of
+a live volume is **not** a consistent snapshot: stop the SeaweedFS service or
+take a volume/filesystem snapshot first, then archive the quiesced data.
+
+Production schedules these one-shot images from **host systemd timers**, not
+from Coolify scheduled tasks: a Coolify task execs into a running container,
+but the backup and ingestor containers exit after each run. The units, timers,
+mode-0600 env files, UTC schedule, journal logs, failure webhook, and release
+checks are in [`deploy/scheduler/`](deploy/scheduler/README.md).
+
+Operational rules:
+
+- Keep backups in an off-host bucket or prefix separate from `rf-raw`; do not
+  share the raw-snapshot credentials or lifecycle policy.
+- Retain 14 daily copies plus one monthly copy per data set. The monthly
+  archive is a copy of the first-of-month object under a `*-monthly/` prefix
+  with a longer lifecycle rule.
+- Run a restore drill every quarter into an empty scratch database and require
+  both schema/constraint scripts to pass.
+- RPO is 24 h for PostGIS and 24 h for SeaweedFS (daily schedule). The RTO
+  target is under 4 h for PostGIS and under 4 h for SeaweedFS, measured in the
+  drill.
+- An external monitor alerts when the healthcheck ping stops; also verify
+  object timestamps after deploy changes.
+
+See [`deploy/coolify.md`](deploy/coolify.md#backups) for the host scheduler,
+S3 lifecycle rules, and the short quarterly drill. The step-by-step procedure,
+roles, evidence template, checksum verification, and failure handling are in
+[`docs/runbooks/restore-drill.md`](docs/runbooks/restore-drill.md). Rehearse a
+release in the separate [staging project](deploy/coolify.md#staging) before
+promoting the same commit to production; staging is seeded from a sanitized
+dump, never a raw production copy.
 
 ## Data ingestion
 
@@ -569,7 +844,8 @@ query string. The script rejects query parameters so they cannot override its
 validated throwaway database target.
 
 There is no scheduler inside the binary. Run it from an external scheduler —
-for example the monthly Coolify scheduled task described in
+for example the monthly host systemd timer described in
+[`deploy/scheduler/`](deploy/scheduler/README.md) and
 [`deploy/coolify.md`](deploy/coolify.md) — and inspect `ingest_runs` plus the
 container logs for failures. Out of scope: APRS, Signal Wiki, Uniden exports,
 and device registry 53.
@@ -583,6 +859,19 @@ Ingestion-specific environment variables:
 | `INGEST_TEMP_DIR` | Scratch directory for downloads and extraction, default under the system temp directory. |
 | `INGEST_HTTP_TIMEOUT_SECS` | Per-request HTTP timeout, default `60`. |
 | `INGEST_MAX_RETRIES` | Retries for transient HTTP failures, default `3`. |
+| `INGEST_MAX_DOWNLOAD_BYTES` | Maximum size of one downloaded payload, default `268435456` (256 MiB). |
+| `INGEST_MAX_UNCOMPRESSED_BYTES` | Maximum combined uncompressed size of ZIP entries, default `536870912` (512 MiB). |
+| `INGEST_MAX_PDF_BYTES` | Maximum PDF input size, default `67108864` (64 MiB). |
+| `INGEST_MAX_PDF_OUTPUT_BYTES` | Maximum extracted PDF text size, default `33554432` (32 MiB). |
+| `INGEST_PDF_TIMEOUT_SECS` | Per-document `pdftotext` timeout, default `60`. |
+
+The five size/time limits protect the ingestor from OOM and runaway extraction
+when a publisher serves an unexpectedly large or hostile file. A snapshot that
+exceeds any limit fails with an error before its derived rows are written, so
+the run is never left with a partial snapshot. ZIP limits are enforced per
+entry and on the running uncompressed total before memory is allocated, and
+downloads are streamed and checked against `Content-Length` as well as the
+actual number of bytes received.
 
 ## Live feeds
 
@@ -642,15 +931,16 @@ a source instead of double-ingesting it. Poll intervals below the documented
 minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
 `live-workers` exit at startup; there is no fast-poll override.
 
-The WebSDR receiver list is admin-curated, never scraped. `WEBSDR_ALLOW_PRIVATE`
-stays `false` in production, and the worker validates each receiver URL plus
-every redirect/DNS hop against loopback, private, link-local, and multicast
-ranges. For every hop the worker resolves the hostname once, validates every
-answer, and pins the validated address in the request client with
-`resolve_to_addrs`; `Host` and TLS SNI stay on the receiver hostname. Pinned
-checks force direct egress with `.no_proxy()`, and network egress controls
-remain defense in depth. This closes DNS rebinding for the pinned path; the fix
-is recorded in the
+The WebSDR receiver list is admin-curated, never scraped. Set
+`RF_ENV=production` on the live-workers resource: startup then refuses
+`WEBSDR_ALLOW_PRIVATE=true`, so `WEBSDR_ALLOW_PRIVATE` stays `false` in
+production. The worker validates each receiver URL plus every redirect/DNS hop
+against loopback, private, link-local, and multicast ranges. For every hop the
+worker resolves the hostname once, validates every answer, and pins the
+validated address in the request client with `resolve_to_addrs`; `Host` and TLS
+SNI stay on the receiver hostname. Pinned checks force direct egress with
+`.no_proxy()`, and network egress controls remain defense in depth. This closes
+DNS rebinding for the pinned path; the fix is recorded in the
 [deferred register](docs/superpowers/plans/2026-11-03-deferred-register.md).
 
 Live worker environment variables:
@@ -723,6 +1013,22 @@ does not page operators. The loop sends an admin alert to
 `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` on failure and recovery. Without an admin
 channel it logs a warning and continues.
 
+The watchdog cannot alert anyone about its own death: if the process, its
+database connection, or the whole host is down, no health transition runs. Set
+`WATCHDOG_HEALTHCHECK_URL` to an external dead-man switch (Healthchecks.io,
+self-hosted Uptime Kuma, or an equivalent) that expects a ping every
+`WATCHDOG_HEALTH_SECS`. The watchdog sends one `GET` with a 5 s timeout after
+every completed health pass, including a pass that failed on a database error
+while the process stayed alive. A failed ping only logs a warning with a
+generic reason or HTTP status; the URL itself is never logged because it may
+contain a monitor token. Configure the external monitor to alert when pings are
+missing for longer than two intervals plus a grace period.
+
+Set `RF_ENV=production` on the watchdog resource. In production the process
+refuses to start when `PUBLIC_BASE_URL` is still `http://localhost:5173` or is
+not an `https://` origin, so alert deep links cannot silently point at a
+developer machine or leak over plain HTTP.
+
 ### Ownership and limits
 
 Owners manage their own watchdogs. Admins may list all watchdogs with
@@ -763,7 +1069,9 @@ Watchdog environment variables:
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string; required. |
 | `API_BASE_URL` | API base URL for health probes, default `http://api:8080`. |
-| `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`. |
+| `PUBLIC_BASE_URL` | Public frontend origin used in alert deep links, default `http://localhost:5173`; in production it must be a non-local `https://` origin. |
+| `RF_ENV` | `development` (default) or `production`. With `production`, the watchdog refuses to start if `PUBLIC_BASE_URL` is the localhost default or not `https://`. |
+| `WATCHDOG_HEALTHCHECK_URL` | Optional external dead-man switch URL pinged after every completed health pass; a failed ping only warns. |
 | `TELEGRAM_BOT_TOKEN` | Bot token for Telegram delivery; secret, Coolify only. |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only. |
 | `WATCHDOG_ADMIN_TELEGRAM_CHAT_ID` | Optional admin Telegram chat id for health alerts. |
@@ -771,6 +1079,18 @@ Watchdog environment variables:
 | `WATCHDOG_DISPATCH_SECS` | Dispatcher interval, default `10`. |
 | `WATCHDOG_HEALTH_SECS` | Health-loop interval, default `60`. |
 | `WATCHDOG_MAX_ATTEMPTS` | Delivery retries before `FAILED`, default `5`. |
+| `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run, default `3024000` (35 days). |
+| `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours). |
+| `WATCHDOG_INGEST_SOURCES` | Monitored ingest sources, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP`. |
+
+The health loop also reads the newest `ingest_runs` row per configured source.
+It sends an admin alert when a source has no run at all, its newest run is
+`FAILED`, its newest successful run is older than `WATCHDOG_INGEST_STALE_SECS`,
+or a `RUNNING` run has been in progress longer than
+`WATCHDOG_INGEST_RUNNING_MAX_SECS`. A `RUNNING` run within that limit is treated
+as healthy, so a normal long ingest does not alert. Like API and worker alerts,
+ingest alerts fire only on a healthy/unhealthy transition, so a persistently
+stale or stuck source is reported once rather than every pass.
 
 Retention: `SENT` alerts older than 30 days and `FAILED`/`SKIPPED` alerts older
 than 90 days are pruned daily; `PENDING` alerts are never pruned.
@@ -794,11 +1114,17 @@ data endpoint.
 ### Health and readiness
 
 - `GET /health` — liveness. Always returns `200` with `{"status":"ok"}` while
-  the process is running; it does not touch dependencies.
-- `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`) and Redis (`PING`)
+  the process is running; it does not touch dependencies. Use it as the
+  process-liveness probe and for restart decisions.
+- `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
+  version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
+  least `EXPECTED_SCHEMA_VERSION` in
+  `backend/crates/api-server/src/lib.rs`, currently `16`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
-  `{"status":"not_ready"}` when a dependency is unavailable.
+  `{"status":"not_ready"}` when a dependency is unavailable or the schema is
+  behind the binary. The response never includes the found version; the
+  mismatch is logged at error level. Use it as the traffic-gating probe.
 
 Both endpoints are unauthenticated so Coolify and uptime checks can reach them.
 
@@ -817,6 +1143,10 @@ state-changing request must echo the CSRF cookie in the `x-csrf-token` header;
 `GET`/`HEAD`/`OPTIONS` are exempt, and the public `POST /api/v1/auth/login` is
 the only state-changing exception. Send both cookies back on every request.
 `COOKIE_SECURE=true` adds the `Secure` flag and is required behind HTTPS.
+Set `RF_ENV=production` for production deployments: the API refuses to start
+when `COOKIE_SECURE` is not `true` or `WEBSDR_ALLOW_PRIVATE` is not `false`.
+Unknown `RF_ENV` values also fail startup; `SESSION_TTL_DAYS` must be 1–365,
+`LOGIN_MAX_ATTEMPTS` 1–100, and `LOGIN_WINDOW_SECS` 60–86400.
 
 Sessions expire after `SESSION_TTL_DAYS`. Failed logins are rate-limited per
 username and client IP (the last `X-Forwarded-For` hop appended by the trusted
@@ -852,18 +1182,23 @@ printf '%s\n' '<password>' | \
 ```
 
 `scripts/seed-admin.sh` refuses a duplicate username, so it is a one-off
-bootstrap. Create additional accounts through the admin API. After deploying
+bootstrap. Passwords must be **12–128 characters**, must not be blank, and must
+not equal the username (case-insensitive). The same policy applies to admin
+user creation, admin password resets, and self-service password changes. Create
+additional accounts through the admin API. After deploying
 migrations `0007_state_history.sql` and `0009_watchdogs.sql` to a database that
 already holds stations, rebuild the derived state-history tables once:
 
 ```bash
-api-server admin backfill-state
+DATABASE_URL="$RF_MAINT_DATABASE_URL" api-server admin backfill-state
 ```
 
-The backfill only needs `DATABASE_URL`; it prints the number of station,
-channel, and network-site state rows written. It requires both migrations:
-`0009_watchdogs.sql` provides the `alert_scan_state` row it locks and advances
-so a backfill cannot replay rebuilt channel history as new alerts.
+The backfill truncates the derived state-history tables, so use the `rf_maint`
+role (`RF_MAINT_DATABASE_URL`) or the owner role in a one-off job, never
+`rf_api`. It prints the number of station, channel, and network-site state rows
+written. It requires both migrations: `0009_watchdogs.sql` provides the
+`alert_scan_state` row it locks and advances so a backfill cannot replay
+rebuilt channel history as new alerts.
 
 City-only geocoding uses the pinned GeoNames reference table documented in
 [`data/geonames-pl-cities.README.md`](data/geonames-pl-cities.README.md).
@@ -915,6 +1250,10 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `GET` | `/api/v1/admin/alert-events` | Alert outbox with status filter; no endpoints, payloads, or dedupe keys. |
 
 An admin cannot deactivate or demote their own account.
+
+Password create/update/reset paths enforce 12–128 characters, reject a blank
+password, and reject a password equal to the target username. A rejected request
+returns `400` and no account or session is changed.
 
 ### Stations and time travel
 
@@ -1089,10 +1428,13 @@ set -a && . ./.env && set +a
 (cd backend && sqlx migrate run)
 ```
 
-**API starts but `/ready` returns 503.** PostgreSQL or Redis is unreachable.
-Confirm `docker compose ps` shows both healthy and that `DATABASE_URL` and
-`REDIS_URL` point at the running containers. `/health` returning 200 with
-`/ready` returning 503 means the process is fine but a dependency is not.
+**API starts but `/ready` returns 503.** PostgreSQL or Redis is unreachable, or
+the schema is older than the deployed binary. Confirm `docker compose ps` shows
+both healthy and that `DATABASE_URL` and `REDIS_URL` point at the running
+containers, then run `(cd backend && sqlx migrate run)`. The API logs an
+`expected`/`found` schema version at error level when the database is behind.
+`/health` returning 200 with `/ready` returning 503 means the process is fine
+but a dependency or the schema is not.
 
 **S3 uploads fail locally.** Confirm SeaweedFS is healthy on port 8333 and that
 `S3_ENDPOINT`, `S3_ACCESS_KEY`, and `S3_SECRET_KEY` in `.env` match the

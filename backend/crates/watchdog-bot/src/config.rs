@@ -10,6 +10,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::bail;
+use core_models::enums::SourceType;
 
 /// Default `API_BASE_URL`.
 pub const DEFAULT_API_BASE_URL: &str = "http://api:8080";
@@ -23,6 +24,40 @@ pub const DEFAULT_DISPATCH_SECS: u64 = 10;
 pub const DEFAULT_HEALTH_SECS: u64 = 60;
 /// Default `WATCHDOG_MAX_ATTEMPTS`.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
+/// Default `WATCHDOG_INGEST_STALE_SECS` (35 days).
+pub const DEFAULT_INGEST_STALE_SECS: u64 = 3_024_000;
+/// Default `WATCHDOG_INGEST_RUNNING_MAX_SECS` (24 hours).
+pub const DEFAULT_INGEST_RUNNING_MAX_SECS: u64 = 86_400;
+/// Default `WATCHDOG_INGEST_SOURCES`, in `Source::as_str()` terms.
+pub const DEFAULT_INGEST_SOURCES: &str =
+    "RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP";
+
+/// Deployment environment selected by `RF_ENV`.
+///
+/// Production turns the public deep-link origin into a fail-closed setting: a
+/// localhost default or a non-HTTPS URL stops the watchdog at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Environment {
+    Development,
+    Production,
+}
+
+impl Environment {
+    /// Parse `RF_ENV`. The value is case-insensitive; anything other than
+    /// `development` or `production` is a startup error.
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "development" => Ok(Self::Development),
+            "production" => Ok(Self::Production),
+            other => anyhow::bail!("RF_ENV must be development or production, got {other:?}"),
+        }
+    }
+
+    /// Whether production-only validation applies.
+    pub fn is_production(self) -> bool {
+        matches!(self, Self::Production)
+    }
+}
 
 /// Runtime configuration for the matcher, dispatcher, and health loops.
 #[derive(Clone)]
@@ -33,6 +68,11 @@ pub struct Config {
     pub api_base_url: String,
     /// Public frontend origin used in deep links (`PUBLIC_BASE_URL`).
     pub public_base_url: String,
+    /// Deployment environment (`RF_ENV`).
+    pub environment: Environment,
+    /// Optional external dead-man switch pinged after every health pass
+    /// (`WATCHDOG_HEALTHCHECK_URL`).
+    pub healthcheck_url: Option<String>,
     /// Telegram bot token (`TELEGRAM_BOT_TOKEN`, secret).
     pub telegram_bot_token: Option<String>,
     /// Admin Discord webhook (`WATCHDOG_ADMIN_DISCORD_WEBHOOK`, secret).
@@ -47,6 +87,14 @@ pub struct Config {
     pub health_interval: Duration,
     /// Delivery retries before an alert is marked failed (`WATCHDOG_MAX_ATTEMPTS`).
     pub max_attempts: u32,
+    /// Maximum age of the newest successful ingest run
+    /// (`WATCHDOG_INGEST_STALE_SECS`).
+    pub ingest_stale_after: Duration,
+    /// Maximum time a `RUNNING` ingest is treated as in progress
+    /// (`WATCHDOG_INGEST_RUNNING_MAX_SECS`).
+    pub ingest_running_max: Duration,
+    /// Ingest sources monitored for staleness (`WATCHDOG_INGEST_SOURCES`).
+    pub ingest_sources: Vec<String>,
 }
 
 impl fmt::Debug for Config {
@@ -56,6 +104,10 @@ impl fmt::Debug for Config {
             .field("database_url", &"<redacted>")
             .field("api_base_url", &self.api_base_url)
             .field("public_base_url", &self.public_base_url)
+            .field("environment", &self.environment)
+            // The healthcheck URL may embed a monitor token, so only its
+            // presence is shown.
+            .field("healthcheck_url", &self.healthcheck_url.is_some())
             .field("telegram_bot_token", &self.telegram_bot_token.is_some())
             .field(
                 "admin_discord_webhook",
@@ -69,6 +121,9 @@ impl fmt::Debug for Config {
             .field("dispatch_interval", &self.dispatch_interval)
             .field("health_interval", &self.health_interval)
             .field("max_attempts", &self.max_attempts)
+            .field("ingest_stale_after", &self.ingest_stale_after)
+            .field("ingest_running_max", &self.ingest_running_max)
+            .field("ingest_sources", &self.ingest_sources)
             .finish()
     }
 }
@@ -92,6 +147,25 @@ impl Config {
         self.public_base_url.trim_end_matches('/') == DEFAULT_PUBLIC_BASE_URL
     }
 
+    /// Reject settings that are unsafe for the selected environment.
+    ///
+    /// A production watchdog that keeps the localhost default would send
+    /// unusable deep links, and a plain-HTTP origin would leak alert links
+    /// over the network. Both fail startup instead of warning.
+    pub fn validate_for_environment(&self) -> anyhow::Result<()> {
+        if self.environment.is_production() {
+            if self.uses_default_public_base_url() {
+                anyhow::bail!(
+                    "PUBLIC_BASE_URL must not be the localhost default {DEFAULT_PUBLIC_BASE_URL:?} when RF_ENV=production"
+                );
+            }
+            if !self.public_base_url.starts_with("https://") {
+                anyhow::bail!("PUBLIC_BASE_URL must start with https:// when RF_ENV=production");
+            }
+        }
+        Ok(())
+    }
+
     /// Build a configuration from a caller-provided lookup function.
     ///
     /// `lookup` is called once per known key and may return `None` when the
@@ -105,6 +179,11 @@ impl Config {
             non_empty(lookup("API_BASE_URL")).unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
         let public_base_url = non_empty(lookup("PUBLIC_BASE_URL"))
             .unwrap_or_else(|| DEFAULT_PUBLIC_BASE_URL.to_string());
+        let environment = match non_empty(lookup("RF_ENV")) {
+            Some(raw) => Environment::parse(&raw)?,
+            None => Environment::Development,
+        };
+        let healthcheck_url = non_empty(lookup("WATCHDOG_HEALTHCHECK_URL"));
         let telegram_bot_token = non_empty(lookup("TELEGRAM_BOT_TOKEN"));
         let admin_discord_webhook = non_empty(lookup("WATCHDOG_ADMIN_DISCORD_WEBHOOK"));
         let admin_telegram_chat_id = non_empty(lookup("WATCHDOG_ADMIN_TELEGRAM_CHAT_ID"));
@@ -129,11 +208,24 @@ impl Config {
         if max_attempts == 0 {
             bail!("WATCHDOG_MAX_ATTEMPTS must be at least 1");
         }
+        let ingest_stale_after = parse_duration(
+            lookup("WATCHDOG_INGEST_STALE_SECS"),
+            "WATCHDOG_INGEST_STALE_SECS",
+            DEFAULT_INGEST_STALE_SECS,
+        )?;
+        let ingest_running_max = parse_duration(
+            lookup("WATCHDOG_INGEST_RUNNING_MAX_SECS"),
+            "WATCHDOG_INGEST_RUNNING_MAX_SECS",
+            DEFAULT_INGEST_RUNNING_MAX_SECS,
+        )?;
+        let ingest_sources = parse_sources(lookup("WATCHDOG_INGEST_SOURCES"))?;
 
-        Ok(Self {
+        let config = Self {
             database_url,
             api_base_url,
             public_base_url,
+            environment,
+            healthcheck_url,
             telegram_bot_token,
             admin_discord_webhook,
             admin_telegram_chat_id,
@@ -141,7 +233,12 @@ impl Config {
             dispatch_interval,
             health_interval,
             max_attempts,
-        })
+            ingest_stale_after,
+            ingest_running_max,
+            ingest_sources,
+        };
+        config.validate_for_environment()?;
+        Ok(config)
     }
 }
 
@@ -176,6 +273,35 @@ fn parse_duration(raw: Option<String>, key: &str, default_secs: u64) -> anyhow::
     Ok(Duration::from_secs(secs))
 }
 
+/// Parse a comma-separated source list and normalize it to `Source::as_str()`.
+///
+/// Rejecting unknown names avoids silently monitoring a typo that would then
+/// look permanently missing. Duplicates are dropped, keeping the first order.
+fn parse_sources(raw: Option<String>) -> anyhow::Result<Vec<String>> {
+    let raw = non_empty(raw).unwrap_or_else(|| DEFAULT_INGEST_SOURCES.to_string());
+    let mut sources: Vec<String> = Vec::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            bail!("WATCHDOG_INGEST_SOURCES must not contain an empty source");
+        }
+        let source: SourceType = entry
+            .parse()
+            .map_err(|_| anyhow::anyhow!("WATCHDOG_INGEST_SOURCES has unknown source {entry:?}"))?;
+        if matches!(source, SourceType::Community | SourceType::Manual) {
+            bail!("WATCHDOG_INGEST_SOURCES has unsupported source {entry:?}");
+        }
+        let name = source.as_str().to_string();
+        if !sources.contains(&name) {
+            sources.push(name);
+        }
+    }
+    if sources.is_empty() {
+        bail!("WATCHDOG_INGEST_SOURCES must list at least one source");
+    }
+    Ok(sources)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +321,8 @@ mod tests {
         assert!(config.database_url.is_empty());
         assert_eq!(config.api_base_url, "http://api:8080");
         assert_eq!(config.public_base_url, DEFAULT_PUBLIC_BASE_URL);
+        assert_eq!(config.environment, Environment::Development);
+        assert!(config.healthcheck_url.is_none());
         assert!(config.telegram_bot_token.is_none());
         assert!(config.admin_discord_webhook.is_none());
         assert!(config.admin_telegram_chat_id.is_none());
@@ -202,6 +330,29 @@ mod tests {
         assert_eq!(config.dispatch_interval, Duration::from_secs(10));
         assert_eq!(config.health_interval, Duration::from_secs(60));
         assert_eq!(config.max_attempts, 5);
+        assert_eq!(
+            config.ingest_stale_after,
+            Duration::from_secs(DEFAULT_INGEST_STALE_SECS)
+        );
+        assert_eq!(
+            config.ingest_running_max,
+            Duration::from_secs(DEFAULT_INGEST_RUNNING_MAX_SECS)
+        );
+        assert_eq!(
+            config.ingest_sources,
+            [
+                "RRL",
+                "RADIOLINK",
+                "PWP",
+                "BROADCAST_RADIO",
+                "BROADCAST_TV",
+                "AMATEUR",
+                "GSM",
+                "AIRPORT",
+                "REGISTRY",
+                "PKP",
+            ]
+        );
     }
 
     #[test]
@@ -210,6 +361,11 @@ mod tests {
             ("DATABASE_URL", "postgres://example/db"),
             ("API_BASE_URL", "http://api.internal:9000"),
             ("PUBLIC_BASE_URL", "https://rf.example"),
+            ("RF_ENV", "production"),
+            (
+                "WATCHDOG_HEALTHCHECK_URL",
+                "https://hc.example.com/ping/secret-token",
+            ),
             ("TELEGRAM_BOT_TOKEN", "token"),
             (
                 "WATCHDOG_ADMIN_DISCORD_WEBHOOK",
@@ -220,12 +376,20 @@ mod tests {
             ("WATCHDOG_DISPATCH_SECS", "5"),
             ("WATCHDOG_HEALTH_SECS", "120"),
             ("WATCHDOG_MAX_ATTEMPTS", "3"),
+            ("WATCHDOG_INGEST_STALE_SECS", "3600"),
+            ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "1800"),
+            ("WATCHDOG_INGEST_SOURCES", "rrl, broadcast_tv ,PWP,RRL"),
         ]))
         .expect("overrides");
 
         assert_eq!(config.database_url, "postgres://example/db");
         assert_eq!(config.api_base_url, "http://api.internal:9000");
         assert_eq!(config.public_base_url, "https://rf.example");
+        assert_eq!(config.environment, Environment::Production);
+        assert_eq!(
+            config.healthcheck_url.as_deref(),
+            Some("https://hc.example.com/ping/secret-token")
+        );
         assert_eq!(config.telegram_bot_token.as_deref(), Some("token"));
         assert_eq!(
             config.admin_discord_webhook.as_deref(),
@@ -236,6 +400,9 @@ mod tests {
         assert_eq!(config.dispatch_interval, Duration::from_secs(5));
         assert_eq!(config.health_interval, Duration::from_secs(120));
         assert_eq!(config.max_attempts, 3);
+        assert_eq!(config.ingest_stale_after, Duration::from_secs(3600));
+        assert_eq!(config.ingest_running_max, Duration::from_secs(1800));
+        assert_eq!(config.ingest_sources, ["RRL", "BROADCAST_TV", "PWP"]);
     }
 
     #[test]
@@ -266,6 +433,10 @@ mod tests {
             ("WATCHDOG_HEALTH_SECS", "-1"),
             ("WATCHDOG_MAX_ATTEMPTS", "0"),
             ("WATCHDOG_MAX_ATTEMPTS", "many"),
+            ("WATCHDOG_INGEST_STALE_SECS", "0"),
+            ("WATCHDOG_INGEST_STALE_SECS", "soon"),
+            ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "0"),
+            ("WATCHDOG_INGEST_RUNNING_MAX_SECS", "soon"),
         ] {
             let error = Config::from_lookup(lookup_from(&[(key, value)]))
                 .expect_err("invalid value must be rejected");
@@ -274,6 +445,38 @@ mod tests {
                 "{key}={value:?} produced an unrelated error: {error}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_unknown_empty_or_unsupported_ingest_sources() {
+        for value in ["RRL,NOPE", "RRL,,PWP", ",", "COMMUNITY", "RRL,MANUAL"] {
+            let error = Config::from_lookup(lookup_from(&[("WATCHDOG_INGEST_SOURCES", value)]))
+                .expect_err("invalid ingest sources must be rejected");
+            assert!(
+                error.to_string().contains("WATCHDOG_INGEST_SOURCES"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_ingest_settings_fall_back_to_defaults() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("WATCHDOG_INGEST_STALE_SECS", " "),
+            ("WATCHDOG_INGEST_RUNNING_MAX_SECS", " "),
+            ("WATCHDOG_INGEST_SOURCES", ""),
+        ]))
+        .expect("blank ingest settings");
+
+        assert_eq!(
+            config.ingest_stale_after,
+            Duration::from_secs(DEFAULT_INGEST_STALE_SECS)
+        );
+        assert_eq!(
+            config.ingest_running_max,
+            Duration::from_secs(DEFAULT_INGEST_RUNNING_MAX_SECS)
+        );
+        assert_eq!(config.ingest_sources.len(), 10);
     }
 
     #[test]
@@ -313,11 +516,86 @@ mod tests {
     }
 
     #[test]
+    fn production_rejects_default_public_base_url() {
+        for value in ["http://localhost:5173", "http://localhost:5173/"] {
+            let error = Config::from_lookup(lookup_from(&[
+                ("RF_ENV", "production"),
+                ("PUBLIC_BASE_URL", value),
+            ]))
+            .expect_err("the localhost default must be rejected in production");
+            assert!(
+                error.to_string().contains("PUBLIC_BASE_URL"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn production_requires_https_public_base_url() {
+        for value in ["http://rf.example", "ftp://rf.example", "rf.example"] {
+            let error = Config::from_lookup(lookup_from(&[
+                ("RF_ENV", "production"),
+                ("PUBLIC_BASE_URL", value),
+            ]))
+            .expect_err("a non-HTTPS PUBLIC_BASE_URL must be rejected in production");
+            assert!(
+                error.to_string().contains("PUBLIC_BASE_URL"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+
+        let config = Config::from_lookup(lookup_from(&[
+            ("RF_ENV", "production"),
+            ("PUBLIC_BASE_URL", "https://rf.example"),
+        ]))
+        .expect("an HTTPS production origin is accepted");
+        assert_eq!(config.environment, Environment::Production);
+    }
+
+    #[test]
+    fn development_allows_the_default_public_base_url() {
+        let config = Config::from_lookup(lookup_from(&[("RF_ENV", "development")]))
+            .expect("development defaults");
+        assert_eq!(config.environment, Environment::Development);
+        assert!(config.uses_default_public_base_url());
+    }
+
+    #[test]
+    fn rejects_unknown_environment() {
+        for value in ["staging", "prod"] {
+            let error = Config::from_lookup(lookup_from(&[("RF_ENV", value)]))
+                .expect_err("an unknown RF_ENV must be rejected");
+            assert!(
+                error.to_string().contains("RF_ENV"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_environment_case_insensitively() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("RF_ENV", " PRODUCTION "),
+            ("PUBLIC_BASE_URL", "https://rf.example"),
+        ]))
+        .expect("case-insensitive production");
+        assert_eq!(config.environment, Environment::Production);
+
+        let blank = Config::from_lookup(lookup_from(&[("RF_ENV", "  ")]))
+            .expect("blank RF_ENV falls back to development");
+        assert_eq!(blank.environment, Environment::Development);
+    }
+
+    #[test]
     fn debug_redacts_secrets() {
         let config = Config::from_lookup(lookup_from(&[
             (
                 "DATABASE_URL",
                 "postgres://db-user:db-password@localhost/rf",
+            ),
+            (
+                "WATCHDOG_HEALTHCHECK_URL",
+                "https://hc.example.com/ping/secret-healthcheck-token",
             ),
             ("TELEGRAM_BOT_TOKEN", "secret-token"),
             (
@@ -332,5 +610,6 @@ mod tests {
         assert!(!debug.contains("db-password"));
         assert!(!debug.contains("secret-token"));
         assert!(!debug.contains("secret-webhook"));
+        assert!(!debug.contains("secret-healthcheck-token"));
     }
 }

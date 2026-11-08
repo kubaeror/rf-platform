@@ -1,0 +1,11 @@
+[Unit]
+Description=Report failure of RF scheduled job %i
+Documentation=file:///opt/rf-platform/deploy/scheduler/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+SyslogIdentifier=rf-job-failure
+EnvironmentFile=/etc/rf/alert.env
+ExecStart=/usr/local/bin/rf-job-failure.sh %i

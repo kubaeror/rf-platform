@@ -4,6 +4,30 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result};
 
+/// Deployment environment selected by `RF_ENV`. Production enables fail-closed
+/// validation so an unsafe configuration stops the process at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Environment {
+    Development,
+    Production,
+}
+
+impl Environment {
+    /// Parse `RF_ENV`. The value is case-insensitive; anything other than
+    /// `development` or `production` is a startup error.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "development" => Ok(Self::Development),
+            "production" => Ok(Self::Production),
+            other => anyhow::bail!("RF_ENV must be development or production, got {other:?}"),
+        }
+    }
+
+    pub fn is_production(self) -> bool {
+        matches!(self, Self::Production)
+    }
+}
+
 /// Runtime configuration for the API server, loaded from the environment.
 #[derive(Clone)]
 pub struct ApiConfig {
@@ -17,6 +41,7 @@ pub struct ApiConfig {
     /// Dev-only escape hatch for private WebSDR receiver URLs. The worker
     /// re-validates every DNS answer and redirect hop with the same flag.
     pub websdr_allow_private: bool,
+    pub environment: Environment,
 }
 
 impl std::fmt::Debug for ApiConfig {
@@ -30,6 +55,7 @@ impl std::fmt::Debug for ApiConfig {
             .field("login_max_attempts", &self.login_max_attempts)
             .field("login_window_secs", &self.login_window_secs)
             .field("websdr_allow_private", &self.websdr_allow_private)
+            .field("environment", &self.environment)
             .finish()
     }
 }
@@ -44,7 +70,12 @@ impl ApiConfig {
             .parse()
             .with_context(|| format!("API_BIND must be a socket address, got {bind_raw:?}"))?;
 
-        Ok(Self {
+        let environment = match env_string("RF_ENV") {
+            Some(raw) => Environment::parse(&raw)?,
+            None => Environment::Development,
+        };
+
+        let config = Self {
             database_url,
             redis_url,
             bind,
@@ -53,7 +84,44 @@ impl ApiConfig {
             login_max_attempts: env_parse("LOGIN_MAX_ATTEMPTS")?.unwrap_or(5),
             login_window_secs: env_parse("LOGIN_WINDOW_SECS")?.unwrap_or(900),
             websdr_allow_private: env_bool("WEBSDR_ALLOW_PRIVATE")?.unwrap_or(false),
-        })
+            environment,
+        };
+        config.validate_for_environment()?;
+        Ok(config)
+    }
+
+    /// Reject configurations that are unsafe for the selected environment and
+    /// numeric limits that are out of range. `from_env` calls this after
+    /// building the config so an invalid deployment never starts.
+    pub fn validate_for_environment(&self) -> Result<()> {
+        if self.environment.is_production() {
+            anyhow::ensure!(
+                self.cookie_secure,
+                "COOKIE_SECURE must be true when RF_ENV=production"
+            );
+            anyhow::ensure!(
+                !self.websdr_allow_private,
+                "WEBSDR_ALLOW_PRIVATE must be false when RF_ENV=production"
+            );
+        }
+
+        anyhow::ensure!(
+            (1..=365).contains(&self.session_ttl_days),
+            "SESSION_TTL_DAYS must be between 1 and 365, got {}",
+            self.session_ttl_days
+        );
+        anyhow::ensure!(
+            (1..=100).contains(&self.login_max_attempts),
+            "LOGIN_MAX_ATTEMPTS must be between 1 and 100, got {}",
+            self.login_max_attempts
+        );
+        anyhow::ensure!(
+            (60..=86400).contains(&self.login_window_secs),
+            "LOGIN_WINDOW_SECS must be between 60 and 86400, got {}",
+            self.login_window_secs
+        );
+
+        Ok(())
     }
 
     /// Configuration for tests: never reads process environment variables.
@@ -67,6 +135,7 @@ impl ApiConfig {
             login_max_attempts: 5,
             login_window_secs: 900,
             websdr_allow_private: false,
+            environment: Environment::Development,
         }
     }
 
@@ -134,6 +203,7 @@ mod tests {
             login_max_attempts: _,
             login_window_secs: _,
             websdr_allow_private: _,
+            environment: _,
         } = &config;
 
         let debug = format!("{config:?}");
@@ -168,6 +238,7 @@ mod tests {
             "login_max_attempts",
             "login_window_secs",
             "websdr_allow_private",
+            "environment",
         ] {
             assert!(
                 debug.contains(field),
@@ -175,5 +246,150 @@ mod tests {
             );
         }
         assert!(debug.contains("0.0.0.0:8080"));
+    }
+
+    fn production_config() -> ApiConfig {
+        ApiConfig {
+            environment: Environment::Production,
+            cookie_secure: true,
+            ..ApiConfig::for_test()
+        }
+    }
+
+    #[test]
+    fn production_requires_secure_cookies() {
+        let mut config = production_config();
+        config.cookie_secure = false;
+
+        let error = config
+            .validate_for_environment()
+            .expect_err("production must reject insecure cookies");
+        assert!(
+            error.to_string().contains("COOKIE_SECURE"),
+            "error must name COOKIE_SECURE: {error}"
+        );
+
+        config.cookie_secure = true;
+        config
+            .validate_for_environment()
+            .expect("production with secure cookies is valid");
+    }
+
+    #[test]
+    fn production_rejects_private_websdr() {
+        let mut config = production_config();
+        config.websdr_allow_private = true;
+
+        let error = config
+            .validate_for_environment()
+            .expect_err("production must reject private WebSDR access");
+        assert!(
+            error.to_string().contains("WEBSDR_ALLOW_PRIVATE"),
+            "error must name WEBSDR_ALLOW_PRIVATE: {error}"
+        );
+    }
+
+    #[test]
+    fn production_rejects_invalid_ttl_and_limits() {
+        let base = production_config();
+
+        for ttl in [0, -1, 366] {
+            let config = ApiConfig {
+                session_ttl_days: ttl,
+                ..base.clone()
+            };
+            let error = config
+                .validate_for_environment()
+                .expect_err("invalid session TTL must be rejected");
+            assert!(
+                error.to_string().contains("SESSION_TTL_DAYS"),
+                "error must name SESSION_TTL_DAYS: {error}"
+            );
+        }
+        for ttl in [1, 365] {
+            let config = ApiConfig {
+                session_ttl_days: ttl,
+                ..base.clone()
+            };
+            config
+                .validate_for_environment()
+                .expect("boundary session TTL is valid");
+        }
+
+        for attempts in [0, 101] {
+            let config = ApiConfig {
+                login_max_attempts: attempts,
+                ..base.clone()
+            };
+            let error = config
+                .validate_for_environment()
+                .expect_err("invalid login attempt limit must be rejected");
+            assert!(
+                error.to_string().contains("LOGIN_MAX_ATTEMPTS"),
+                "error must name LOGIN_MAX_ATTEMPTS: {error}"
+            );
+        }
+        for attempts in [1, 100] {
+            let config = ApiConfig {
+                login_max_attempts: attempts,
+                ..base.clone()
+            };
+            config
+                .validate_for_environment()
+                .expect("boundary login attempt limit is valid");
+        }
+
+        for window in [59, 86401] {
+            let config = ApiConfig {
+                login_window_secs: window,
+                ..base.clone()
+            };
+            let error = config
+                .validate_for_environment()
+                .expect_err("invalid login window must be rejected");
+            assert!(
+                error.to_string().contains("LOGIN_WINDOW_SECS"),
+                "error must name LOGIN_WINDOW_SECS: {error}"
+            );
+        }
+        for window in [60, 86400] {
+            let config = ApiConfig {
+                login_window_secs: window,
+                ..base.clone()
+            };
+            config
+                .validate_for_environment()
+                .expect("boundary login window is valid");
+        }
+    }
+
+    #[test]
+    fn unknown_environment_is_rejected() {
+        assert_eq!(
+            Environment::parse("Production").expect("case-insensitive production"),
+            Environment::Production
+        );
+        assert_eq!(
+            Environment::parse("DEVELOPMENT").expect("case-insensitive development"),
+            Environment::Development
+        );
+
+        for raw in ["", "staging", "prod", "production2"] {
+            Environment::parse(raw).expect_err("unknown environment must be rejected");
+        }
+    }
+
+    #[test]
+    fn development_allows_insecure_cookies() {
+        let config = ApiConfig {
+            environment: Environment::Development,
+            cookie_secure: false,
+            websdr_allow_private: true,
+            ..ApiConfig::for_test()
+        };
+
+        config
+            .validate_for_environment()
+            .expect("development keeps allowing local insecure values");
     }
 }

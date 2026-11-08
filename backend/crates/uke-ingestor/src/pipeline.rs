@@ -620,7 +620,7 @@ async fn run_snapshot_body(
         archive_snapshot(ctx, snapshot, &bytes, &sha256).await?;
     }
 
-    let archive = RawArchive::from_bytes(snapshot, bytes)?;
+    let archive = RawArchive::from_bytes(snapshot, bytes, ctx.config.max_uncompressed_bytes)?;
     let parsed = source.parse(&archive, ctx)?;
     run_parsed_in_run(ctx, snapshot, run_id, parsed, expire_candidate).await
 }

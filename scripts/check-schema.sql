@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0010_watchdog_indexes.sql.
+-- 0016_station_source_identity.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -1408,26 +1408,36 @@ BEGIN
         RAISE EXCEPTION 'alert_events_dedupe_uq must be UNIQUE (watchdog_id, dedupe_key)';
     END IF;
 
+    -- Compare the allowed label set instead of the deparsed expression text:
+    -- a pg_dump/pg_restore round trip of a varchar IN (...) check re-renders
+    -- the array-element casts, and the text differs even though the constraint
+    -- is semantically identical. The set of quoted uppercase labels is stable.
     IF NOT EXISTS (
         SELECT 1
-        FROM pg_constraint
-        WHERE conname = 'alert_events_status_chk'
-          AND conrelid = to_regclass('public.alert_events')
-          AND contype = 'c'
-          AND pg_get_constraintdef(oid) =
-              $def$CHECK (((status)::text = ANY ((ARRAY['PENDING'::character varying, 'SENT'::character varying, 'FAILED'::character varying, 'SKIPPED'::character varying])::text[])))$def$
+        FROM pg_constraint c
+        WHERE c.conname = 'alert_events_status_chk'
+          AND c.conrelid = to_regclass('public.alert_events')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%(status)::text%'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['FAILED', 'PENDING', 'SENT', 'SKIPPED']
     ) THEN
         RAISE EXCEPTION 'alert_events_status_chk must allow PENDING, SENT, FAILED, and SKIPPED only';
     END IF;
 
     IF NOT EXISTS (
         SELECT 1
-        FROM pg_constraint
-        WHERE conname = 'alert_events_entity_chk'
-          AND conrelid = to_regclass('public.alert_events')
-          AND contype = 'c'
-          AND pg_get_constraintdef(oid) =
-              $def$CHECK (((entity_type)::text = ANY ((ARRAY['STATION'::character varying, 'CHANNEL'::character varying, 'REPEATER'::character varying, 'TEST'::character varying])::text[])))$def$
+        FROM pg_constraint c
+        WHERE c.conname = 'alert_events_entity_chk'
+          AND c.conrelid = to_regclass('public.alert_events')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%(entity_type)::text%'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['CHANNEL', 'REPEATER', 'STATION', 'TEST']
     ) THEN
         RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, and TEST only';
     END IF;
@@ -1754,6 +1764,440 @@ BEGIN
                 stream_name, last_id, pre_migration_max;
         END IF;
     END LOOP;
+END
+$$;
+
+-- Provenance state history (0011). The history mirror copies every metadata
+-- column the migration's trigger writes, except the deliberately omitted raw
+-- payload.
+DO $$
+BEGIN
+    IF to_regclass('public.station_source_state_history') IS NULL THEN
+        RAISE EXCEPTION 'missing table station_source_state_history';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'station_id:uuid:NO:NULL',
+        'snapshot_date:date:NO:NULL',
+        'source_type:character varying:NO:30',
+        'source_record_id:character varying:YES:100',
+        'source_dataset:character varying:YES:100',
+        'source_file:character varying:YES:255',
+        'source_url:text:YES:NULL',
+        'source_license:character varying:YES:50',
+        'retrieved_at:timestamp with time zone:YES:NULL',
+        'row_hash:character:NO:64',
+        'occurrence_count:integer:NO:NULL',
+        'created_at:timestamp with time zone:NO:NULL'
+    ];
+    col text;
+    typ text;
+    nullable text;
+    max_len text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        typ := split_part(spec, ':', 2);
+        nullable := split_part(spec, ':', 3);
+        max_len := split_part(spec, ':', 4);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'station_source_state_history'
+              AND column_name = col
+              AND data_type = typ
+              AND is_nullable = nullable
+              AND (
+                  max_len = 'NULL'
+                  OR character_maximum_length = max_len::integer
+              )
+        ) THEN
+            RAISE EXCEPTION 'station_source_state_history.% must be % % (length %)', col, typ, nullable, max_len;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'station_source_state_history_pkey'
+          AND conrelid = to_regclass('public.station_source_state_history')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'missing primary key station_source_state_history_pkey on (id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'station_source_state_history_occurrence_count_chk'
+          AND conrelid = to_regclass('public.station_source_state_history')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) = 'CHECK ((occurrence_count > 0))'
+    ) THEN
+        RAISE EXCEPTION 'station_source_state_history_occurrence_count_chk must CHECK (occurrence_count > 0)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'station_source_state_history'
+          AND column_name = 'occurrence_count'
+          AND column_default = '1'
+    ) THEN
+        RAISE EXCEPTION 'station_source_state_history.occurrence_count must default to 1';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        JOIN pg_am am ON am.oid = ic.relam
+        WHERE ic.relname = 'station_source_state_history_station_date_idx'
+          AND tc.relname = 'station_source_state_history'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND am.amname = 'btree'
+          AND i.indisvalid
+          AND i.indnkeyatts = 3
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'station_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'snapshot_date'
+          AND pg_get_indexdef(i.indexrelid, 3, true) = 'id'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%snapshot_date DESC%'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%id DESC%'
+    ) THEN
+        RAISE EXCEPTION 'station_source_state_history_station_date_idx must be (station_id, snapshot_date DESC, id DESC)';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        JOIN pg_am am ON am.oid = ic.relam
+        WHERE ic.relname = 'station_source_state_history_identity_idx'
+          AND tc.relname = 'station_source_state_history'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND am.amname = 'btree'
+          AND i.indisvalid
+          AND i.indnkeyatts = 5
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'station_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'source_type'
+          AND pg_get_indexdef(i.indexrelid, 3, true) =
+              $idxdef$COALESCE(source_record_id, ''::character varying)$idxdef$
+          AND pg_get_indexdef(i.indexrelid, 4, true) = 'row_hash'
+          AND pg_get_indexdef(i.indexrelid, 5, true) = 'snapshot_date'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%snapshot_date DESC%'
+    ) THEN
+        RAISE EXCEPTION 'station_source_state_history_identity_idx must be (station_id, source_type, coalesce(source_record_id, ''''), row_hash, snapshot_date DESC)';
+    END IF;
+END
+$$;
+
+-- 0011: the AFTER INSERT OR UPDATE mirror trigger on station_sources.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.proname = 'record_station_source_state'
+          AND p.prorettype = 'trigger'::regtype
+    ) THEN
+        RAISE EXCEPTION 'missing function record_station_source_state()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'station_sources_record_state'
+          AND t.tgrelid = to_regclass('public.station_sources')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = 'public.record_station_source_state()'::regprocedure
+          AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+          AND (t.tgtype & 2) = 0   -- AFTER
+          AND (t.tgtype & 4) = 4   -- INSERT
+          AND (t.tgtype & 16) = 16 -- UPDATE
+    ) THEN
+        RAISE EXCEPTION 'missing AFTER INSERT OR UPDATE trigger station_sources_record_state on public.station_sources';
+    END IF;
+
+    IF pg_get_functiondef('public.record_station_source_state()'::regprocedure)
+           NOT LIKE '%station_source_state_history%'
+       OR pg_get_functiondef('public.record_station_source_state()'::regprocedure)
+           NOT LIKE '%snapshot_date%'
+       OR pg_get_functiondef('public.record_station_source_state()'::regprocedure)
+           NOT LIKE '%occurrence_count%'
+    THEN
+        RAISE EXCEPTION 'record_station_source_state() must insert snapshot_date and occurrence_count into station_source_state_history';
+    END IF;
+END
+$$;
+
+-- City centroids (0015). The unique key prevents duplicate coordinate rows and
+-- the view only exposes names that resolve to one coordinate.
+DO $$
+BEGIN
+    IF to_regclass('public.city_centroids') IS NULL THEN
+        RAISE EXCEPTION 'missing table city_centroids';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'id:bigint:NO',
+        'name:text:NO',
+        'normalized_name:text:NO',
+        'lat:double precision:NO',
+        'lon:double precision:NO',
+        'source_version:text:NO',
+        'attribution:text:NO'
+    ];
+    col text;
+    typ text;
+    nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        typ := split_part(spec, ':', 2);
+        nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'city_centroids'
+              AND column_name = col
+              AND data_type = typ
+              AND is_nullable = nullable
+        ) THEN
+            RAISE EXCEPTION 'city_centroids.% must be % %', col, typ, nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conrelid = to_regclass('public.city_centroids')
+          AND c.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY k.ord)
+              FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+          ) = ARRAY['normalized_name', 'lat', 'lon']
+    ) THEN
+        RAISE EXCEPTION 'city_centroids must have a unique constraint on (normalized_name, lat, lon)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'city_centroids_pkey'
+          AND conrelid = to_regclass('public.city_centroids')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'missing primary key city_centroids_pkey on (id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'city_centroids_lat_check'
+          AND conrelid = to_regclass('public.city_centroids')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) =
+              $def$CHECK (((lat >= ('-90'::integer)::double precision) AND (lat <= (90)::double precision)))$def$
+    ) THEN
+        RAISE EXCEPTION 'city_centroids_lat_check must bound lat to [-90, 90]';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'city_centroids_lon_check'
+          AND conrelid = to_regclass('public.city_centroids')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) =
+              $def$CHECK (((lon >= ('-180'::integer)::double precision) AND (lon <= (180)::double precision)))$def$
+    ) THEN
+        RAISE EXCEPTION 'city_centroids_lon_check must bound lon to [-180, 180]';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        JOIN pg_am am ON am.oid = ic.relam
+        WHERE ic.relname = 'city_centroids_normalized_idx'
+          AND tc.relname = 'city_centroids'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND am.amname = 'btree'
+          AND i.indisvalid
+          AND i.indnkeyatts = 1
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'normalized_name'
+    ) THEN
+        RAISE EXCEPTION 'city_centroids_normalized_idx must be a btree index on (normalized_name)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relname = 'city_centroid_unique'
+          AND c.relkind = 'v'
+    ) THEN
+        RAISE EXCEPTION 'missing view city_centroid_unique';
+    END IF;
+
+    -- Compare the complete deparsed definition (whitespace-collapsed) so the
+    -- view cannot drift to a different select list or to `= 10`.
+    IF btrim(regexp_replace(
+           pg_get_viewdef('public.city_centroid_unique'::regclass, true),
+           '\s+', ' ', 'g'
+       )) <> $def$SELECT normalized_name, min(name) AS name, min(lat) AS lat, min(lon) AS lon FROM city_centroids GROUP BY normalized_name HAVING count(DISTINCT ROW(lat, lon)) = 1;$def$ THEN
+        RAISE EXCEPTION 'city_centroid_unique must select normalized_name/name/lat/lon from city_centroids and keep only single-coordinate names';
+    END IF;
+END
+$$;
+
+-- 0014: generated planar Point columns and their GiST indexes.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'stations:stations_location_geom_gist',
+        'station_state_history:station_state_history_location_geom_gist'
+    ];
+    tbl text;
+    idx text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_attribute a
+            JOIN pg_attrdef d
+              ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            WHERE a.attrelid = to_regclass(format('public.%I', tbl))
+              AND a.attname = 'location_geom'
+              AND a.attgenerated = 's'
+              AND format_type(a.atttypid, a.atttypmod) = 'geometry(Point,4326)'
+              AND regexp_replace(
+                      pg_get_expr(d.adbin, d.adrelid), '\s+', ' ', 'g'
+                  ) = '(location)::geometry'
+        ) THEN
+            RAISE EXCEPTION 'public.%.location_geom must be a stored generated geometry(Point,4326) column derived from location', tbl;
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM geometry_columns
+            WHERE f_table_schema = 'public'
+              AND f_table_name = tbl
+              AND f_geometry_column = 'location_geom'
+              AND srid = 4326
+              AND upper(type) = 'POINT'
+        ) THEN
+            RAISE EXCEPTION 'missing geometry(Point,4326) column public.%.location_geom', tbl;
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = 'gist'
+              AND i.indisvalid
+              AND i.indnkeyatts = 1
+              AND pg_get_indexdef(i.indexrelid, 1, true) = 'location_geom'
+        ) THEN
+            RAISE EXCEPTION 'missing GiST index % on public.% (location_geom)', idx, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- 0012/0013: expression GiST indexes for the historical link prefilter. Both
+-- must build the segment in geometry space (not geography) and keep the
+-- partial predicate that matches the candidate query.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        JOIN pg_am am ON am.oid = ic.relam
+        WHERE ic.relname = 'station_state_history_link_geom_gist'
+          AND tc.relname = 'station_state_history'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND am.amname = 'gist'
+          AND i.indisvalid
+          AND i.indnkeyatts = 1
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) =
+              'st_makeline(location::geometry, point_b_location::geometry)'
+          AND regexp_replace(
+                  pg_get_expr(i.indpred, i.indrelid), '\s+', ' ', 'g'
+              ) = '((location IS NOT NULL) AND (point_b_location IS NOT NULL))'
+    ) THEN
+        RAISE EXCEPTION 'station_state_history_link_geom_gist must be a partial GiST index on ST_MakeLine(location::geometry, point_b_location::geometry) WHERE both endpoints are non-null';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        JOIN pg_am am ON am.oid = ic.relam
+        WHERE ic.relname = 'station_state_history_link_geom_3857_gist'
+          AND tc.relname = 'station_state_history'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND am.amname = 'gist'
+          AND i.indisvalid
+          AND i.indnkeyatts = 1
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) =
+              'st_transform(st_makeline(location::geometry, point_b_location::geometry), 3857)'
+          AND regexp_replace(
+                  pg_get_expr(i.indpred, i.indrelid), '\s+', ' ', 'g'
+              ) = '((location IS NOT NULL) AND (point_b_location IS NOT NULL))'
+    ) THEN
+        RAISE EXCEPTION 'station_state_history_link_geom_3857_gist must be a partial GiST index on ST_Transform(ST_MakeLine(...), 3857) WHERE both endpoints are non-null';
+    END IF;
 END
 $$;
 

@@ -63,7 +63,7 @@ pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
 pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let file = select_document(archive)?;
     let text = if is_pdf(&file.name) {
-        pdf::extract_text(&file.bytes)?
+        pdf::extract_text(&file.bytes, &ctx.pdf_limits)?
     } else {
         decode_text(&file.bytes)
     };
