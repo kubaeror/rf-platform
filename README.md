@@ -26,7 +26,11 @@ data dump, and no third-party analytics.
   origin through `/api`.
 
 Local infrastructure runs through Docker Compose. Production runs on Coolify;
-see [`deploy/coolify.md`](deploy/coolify.md).
+see [`deploy/coolify.md`](deploy/coolify.md), including the separate
+[staging project](deploy/coolify.md#staging),
+[resource limits and log rotation](deploy/coolify.md#resource-limits-log-rotation-and-disk-alerts),
+and the quarterly
+[restore drill runbook](docs/runbooks/restore-drill.md).
 
 ## Repository layout
 
@@ -51,6 +55,9 @@ rf-platform/
 │   │   └── lib-db.sh       # synced copy of scripts/lib-db.sh
 │   └── db/
 │       └── README.md       # per-service roles and grant matrix
+├── docs/
+│   └── runbooks/
+│       └── restore-drill.md # quarterly PostGIS/SeaweedFS restore drill
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
 │   ├── nginx.conf.template # SPA fallback, API proxy, cache, CSP
@@ -675,7 +682,12 @@ Operational rules:
   object timestamps after deploy changes.
 
 See [`deploy/coolify.md`](deploy/coolify.md#backups) for the scheduled
-resources, S3 lifecycle rules, and the exact quarterly drill.
+resources, S3 lifecycle rules, and the short quarterly drill. The step-by-step
+procedure, roles, evidence template, checksum verification, and failure
+handling are in
+[`docs/runbooks/restore-drill.md`](docs/runbooks/restore-drill.md). Rehearse a
+release in the separate [staging project](deploy/coolify.md#staging) before
+promoting the same commit to production.
 
 ## Data ingestion
 

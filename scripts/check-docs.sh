@@ -153,6 +153,10 @@ require deploy/coolify.md "quarterly"
 require deploy/coolify.md "quiesce"
 require deploy/coolify.md "RPO"
 require deploy/coolify.md "RTO"
+require deploy/coolify.md "staging"
+
+require docs/runbooks/restore-drill.md "RPO"
+require docs/runbooks/restore-drill.md "RTO"
 
 require deploy/db/README.md "bootstrap-db-roles.sh"
 require deploy/db/README.md "check-db-roles.sh"

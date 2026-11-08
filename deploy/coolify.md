@@ -28,6 +28,190 @@ production Coolify resources with the same digest-qualified references, not the
 floating tags. The tag stays in front of the digest only for readability, and
 the digest is what Docker resolves.
 
+## Resource limits, log rotation, and disk alerts
+
+Do not copy CPU/RAM limits from another deployment, a blog post, or this guide.
+A memory ceiling below real peak is an OOM kill; a CPU ceiling below real peak
+is latency and failed healthchecks. Set limits only after collecting **seven
+days** of metrics from staging and production, including at least one monthly
+`uke-ingestor run --all`, one PostGIS backup, one SeaweedFS archive, and one
+normal traffic peak. Until then, leave the limit unset and rely on the host
+memory and disk alerts below: an unlimited container is visible; a wrong limit
+looks like an application bug.
+
+The only numeric starting points in this section are the log-rotation floor
+(10 MiB × 5 files per container) and the 80%/90% disk thresholds. CPU and RAM
+ceilings deliberately have no numeric default: measure first.
+
+### Measure first
+
+Sample every container regularly and keep the peak, not just the average:
+
+```bash
+# Run from cron every 15 minutes for seven days; keep the CSV.
+docker stats --no-stream --format \
+  '{{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.MemPerc}}' \
+  >> /var/log/rf-resource-samples.csv
+
+# Per-container cgroup peak in bytes (cgroup v2 path; use docker inspect to
+# find the exact scope on older hosts). On cgroup v1 use
+# memory.max_usage_in_bytes; if the peak file is absent, use the docker stats
+# samples instead.
+cat /sys/fs/cgroup/system.slice/docker-<container-id>.scope/memory.peak
+cat /sys/fs/cgroup/system.slice/docker-<container-id>.scope/cpu.stat
+
+# PostGIS needs its own view: the container limit must cover backends and
+# maintenance memory, not only shared buffers.
+psql "$DATABASE_URL" -c \
+  'SELECT * FROM pg_stat_database WHERE datname = current_database();'
+psql "$DATABASE_URL" -c \
+  'SHOW shared_buffers; SHOW work_mem; SHOW maintenance_work_mem; SHOW max_connections;'
+```
+
+Coolify's resource graphs are acceptable instead of `docker stats` when they
+cover the same seven-day window. Record the p95 and the maximum; the maximum is
+what drives the memory limit.
+
+Set the values as follows:
+
+- **Memory:** `limit = ceil(peak RSS × 1.5)`, rounded up to the next 128 MiB.
+  Never set a limit below the observed peak. Keep at least the same headroom
+  for a monthly ingest and a restore/backup run.
+- **CPU:** `limit = ceil(p95 CPU × 2)`, never below the CPU needed at peak. If
+  p95 is very small and latency is healthy, prefer no CPU limit; CPU throttling
+  is harder to diagnose than an unbounded batch job.
+- **Swap:** set `--memory-swap` equal to `--memory` so the container cannot
+  swap. Swapping a database or the API turns an OOM into minutes of latency
+  and host-wide I/O. If swap is deliberately enabled, document the size and
+  why; never set `--memory-swap` smaller than `--memory`.
+- **Recheck after changes:** a new migration, a larger dataset, a new ingest
+  limit, or a SeaweedFS volume growth invalidates the measurement. Re-measure
+  and raise the limit before deploying the change.
+
+Do not set a CPU or memory limit that is lower than the measured need to
+"reserve capacity". Reserve capacity with host sizing and alerts, not by
+starving a running service.
+
+| Resource | What drives the peak | Sizing note |
+| --- | --- | --- |
+| API | Concurrent tile/scan requests, response buffers, connection pool | Measure under a tile/scan burst and during login traffic. Leave enough memory for the pool and in-flight responses; the API keeps no on-disk state and uses `/tmp` only for scratch. |
+| Ingestor | ZIP/PDF decompression and `pdftotext` children | The `INGEST_MAX_*` limits bound inputs, not peak RSS. Measure the largest source and the parent-plus-child peak; a CPU limit only lengthens the batch, so keep the scheduled window large enough. |
+| Live workers | Steady TLS/MQTT/WebSocket buffers and reconnect bursts | Measure a full 24 h, including a SondeHub reconnect. One replica only; no CPU limit may be preferable if reconnect latency matters. |
+| Watchdog | Matcher query plans and Discord/Telegram delivery bursts | Measure a full 24 h and one alert backlog drain. It is small but must not be OOM-killed while holding `alert_scan_state` progress. |
+| Frontend | Static Nginx workers and per-connection buffers | Measure an asset burst; the peak is small and mostly connection-count driven. Do not confuse the frontend limit with the API limit. |
+| PostGIS | `shared_buffers`, `maintenance_work_mem`, `max_connections × work_mem`, autovacuum, index builds | Size the container above `shared_buffers + maintenance_work_mem + (max_connections × work_mem) + measured backend RSS + OS overhead`, then add headroom. Never set the container limit at or below `shared_buffers` alone. Do not CPU-throttle a migration window or an index build. |
+| Redis | `used_memory_peak`; login-limiter and cache keys | Measure `INFO memory`. Redis is cache only, but do not enable eviction blindly: losing rate-limit keys weakens login throttling. Size above peak and keep persistence disabled. |
+| SeaweedFS | Volume-server index memory and open volumes | Measure the volume server's RSS after a full volume scan. The real constraint is disk, not RAM; size the volume with growth headroom and alert on disk before it fills. |
+
+Apply both the memory and CPU rules to every resource in the table; a row note
+calls out only the exception (for example, no CPU limit when batch duration or
+reconnect latency matters more than throttling).
+
+Apply the limits in Coolify's resource configuration fields, or with the
+equivalent Docker flags on a one-off/one-click service:
+
+```bash
+# Use the measured values, not these placeholders. --memory-swap equal to
+# --memory disables swap for this container.
+docker update \
+  --memory "<measured-memory-limit>" \
+  --memory-swap "<same-as-memory>" \
+  --cpus "<measured-cpu-limit>" \
+  <container>
+
+docker inspect -f \
+  'memory={{.HostConfig.Memory}} swap={{.HostConfig.MemorySwap}} nano_cpus={{.HostConfig.NanoCpus}}' \
+  <container>
+```
+
+Coolify recreates containers on deploy, so a `docker update` on a Coolify
+application is temporary. Set the values in the Coolify UI or in the
+application's custom Docker options so they survive the next deploy. For
+one-click services that do not expose resource fields, use the service's
+compose/override or re-apply the `docker update` after every upgrade and
+record that in the maintenance calendar.
+
+### Log rotation
+
+Docker's default `json-file` driver has **no size limit**. A chatty ingestor or
+an API in a retry loop can fill the host disk. Configure rotation at the Docker
+daemon so every new container inherits it. Merge these keys into the existing
+`/etc/docker/daemon.json`; do not overwrite a file that already sets
+`data-root`, DNS, storage options, or other log settings:
+
+```json
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "5"
+  }
+}
+```
+
+```bash
+# Merge, do not replace, the existing file. Keep a copy before editing.
+[ -f /etc/docker/daemon.json ] && sudo cp /etc/docker/daemon.json /etc/docker/daemon.json.bak
+sudoedit /etc/docker/daemon.json
+
+# Restart Docker in a maintenance window. Without live-restore this stops
+# every running container, including the Coolify-managed stack.
+sudo systemctl restart docker
+```
+
+This is a conservative starting point: 5 × 10 MiB = 50 MiB per container,
+about 400 MiB for the eight application/data resources, and short-lived backup
+jobs add little. It is a floor, not a seven-day guarantee. If 50 MiB covers less
+than the incident-response window (at least seven days of normal logs, including
+the monthly ingest), raise `max-size`/`max-file`; do not disable rotation.
+Existing containers keep their old logging configuration until they are
+recreated by the next Coolify deploy.
+
+If Coolify exposes per-application Docker options, the equivalent is:
+
+```text
+--log-opt max-size=10m --log-opt max-file=5
+```
+
+Verify the effective configuration and the on-disk files:
+
+```bash
+docker inspect -f '{{.HostConfig.LogConfig}}' <container>
+ls -lh /var/lib/docker/containers/<container-id>/*-json.log
+```
+
+Coolify's log viewer reads the same Docker logs; it is not a separate archive.
+If logs are shipped off-host, set a documented retention there as well. Do not
+rely on `docker logs` retaining months of history.
+
+### Disk alerts
+
+Monitor the filesystem that holds `/var/lib/docker`, the PostGIS volume, and
+the SeaweedFS data volume. Alert at **80% used** (warning) and **90%**
+(critical), and also alert on inode exhaustion; a full disk stops PostgreSQL
+writes, migrations, backups, and log delivery at the same time.
+
+```bash
+df -h / /var/lib/docker
+df -i / /var/lib/docker
+du -xsh /var/lib/docker/containers /var/lib/docker/volumes
+docker system df -v
+```
+
+Use a monitor that is independent of the Coolify host (the same principle as
+the watchdog dead-man switch): a host agent such as node_exporter/Netdata, an
+Uptime Kuma push check that only pings while usage is below 80%, or an external
+HTTP check backed by a small host script. A cron job that only writes a local
+file cannot alert when the host is down.
+
+At 80%, inspect log growth, old images, the backup staging directory, PostGIS
+WAL/archives, and SeaweedFS volume growth. Prune unused images and rotated logs
+only after confirming what they are; **never** delete the current backups, the
+`rf-raw` volumes, or PostGIS data to make space. At 90%, page the on-call, stop
+non-essential jobs (not the backup jobs), and add disk before the next ingest
+or migration. Keep at least 20% free for PostgreSQL maintenance, index builds,
+and SeaweedFS compaction.
+
 ## 1. PostGIS
 
 - **Image:** `postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4`
@@ -61,7 +245,7 @@ Do not let any runtime resource connect as the owner/superuser role. The
 migration job creates the schema; immediately afterwards run
 `scripts/bootstrap-db-roles.sh` as the owner to create and converge six login
 roles. The complete grant matrix is in
-[`deploy/db/README.md`](../db/README.md).
+[`deploy/db/README.md`](db/README.md).
 
 | Resource | Role |
 | --- | --- |
@@ -1044,23 +1228,30 @@ Keep **14 daily copies plus one monthly copy** per data set:
 
 ### Restore drill
 
-Run this **quarterly** and after any backup tooling change. Restore into an
-empty scratch database, never over production, and keep `rf_owner` (or another
-DDL/owner role) out of runtime resources:
+Run this **quarterly** and after any backup tooling change. Do it in the
+[staging project](#staging) or another isolated PostgreSQL 18 cluster, never
+on the production cluster: `bootstrap-db-roles.sh` converges roles and grants
+cluster-wide, so drill passwords would overwrite the production role
+passwords. Restore into an empty scratch database, never over production, and
+keep `rf_owner` (or another DDL/owner role) out of runtime resources. The full
+checklist, roles, evidence, SeaweedFS procedure, and failure handling are in
+[`docs/runbooks/restore-drill.md`](../docs/runbooks/restore-drill.md); the
+short version is below.
 
 ```bash
-# Create an empty scratch database with the owner role. Supply the password
-# through the environment or a mode-0600 PGPASSFILE, not a URL argument.
-export PGHOST='<postgis-service>'
+# Create an empty scratch database with the owner role on the staging cluster.
+# Supply the password through the environment or a mode-0600 PGPASSFILE, not a
+# URL argument.
+export PGHOST='<staging-postgis-service>'
 export PGPORT=5432
 export PGUSER=rf_owner
-export PGDATABASE=rf_platform
+export PGDATABASE=postgres
 export PGPASSFILE=/run/secrets/rf-owner.pgpass
 psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE rf_backup_restore'
 
 # Run the restore from the repository checkout so the checks are available.
 # Read the password from the secret store; do not type it into the shell.
-export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<postgis-service>:5432/rf_backup_restore"
+export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<staging-postgis-service>:5432/rf_backup_restore"
 export RESTORE_SOURCE='s3://rf-backups/postgis/rf-postgis-<date>.dump'
 export RESTORE_CONFIRM=restore
 export RESTORE_CHECK_DIR="$PWD/scripts"
@@ -1069,7 +1260,7 @@ export BACKUP_S3_REGION='<region>'
 ./deploy/backup/restore-postgis.sh
 
 # Clean up the scratch database when the drill is recorded.
-PGDATABASE=rf_platform psql -v ON_ERROR_STOP=1 \
+PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
   -c 'DROP DATABASE rf_backup_restore WITH (FORCE)'
 ```
 
@@ -1094,10 +1285,14 @@ docker run --rm --network host --entrypoint /usr/local/bin/restore-postgis.sh \
   -v "$PWD/scripts:/app/scripts:ro" rf-backup
 ```
 
-Restore SeaweedFS by stopping the service, unpacking the archive into an empty
-data directory (`tar -C /data -xzf seaweedfs-YYYY-MM-DD.tgz`), checking the
-object count/checksums, and only then starting SeaweedFS. Never unpack over a
-live data directory.
+Restore SeaweedFS by stopping the service (or taking an atomic volume
+snapshot), unpacking the archive into an empty scratch data directory
+(`tar -C "$SEAWEEDFS_DATA_DIR" -xzf seaweedfs-YYYY-MM-DD.tgz`), starting a
+disposable SeaweedFS instance from that directory, and comparing one raw
+object's SHA-256 through its S3 API with the source. Never unpack over a live
+data directory, never start the scratch instance on the production network, and
+never tar a live volume. The full procedure is in the
+[restore drill runbook](../docs/runbooks/restore-drill.md).
 
 **RPO/RTO:** the daily schedule gives a 24 h RPO for both PostGIS and
 SeaweedFS. The RTO target is under 4 h for each, including the schema and
@@ -1107,6 +1302,82 @@ drill that has not run is a finding, not a pass.
 Store backup credentials in Coolify, not in the repository. Do not reuse the
 ingestor's S3 credentials, the owner database URL, or the local development
 values from `.env.example`.
+
+## Staging
+
+Staging is the rehearsal for production. It is a **separate Coolify project**
+(preferably on a separate host) and never shares production resources,
+secrets, volumes, or data. It is not public and it receives no production
+traffic.
+
+- **Separate project and resources:** create `rf-platform-staging` as its own
+  Coolify project with its own PostGIS, Redis, SeaweedFS, backup bucket/prefix,
+  domains, and environment variables. If staging must share a host, give it
+  separate volumes, networks, database names, and credentials; still keep it a
+  separate project. Never point staging at the production database, Redis,
+  `rf-raw` bucket, or production backup prefix.
+- **Same images and migrations:** deploy the exact commit SHA that passed CI on
+  `Master`. Use the same Dockerfiles, digest-pinned base images, migration job
+  (`sqlx migrate run --source /app/migrations`), and
+  `scripts/bootstrap-db-roles.sh` + `scripts/check-db-roles.sh` sequence as
+  production. Do not build a staging-only image, hand-edit schema, use
+  `:latest`, or skip the migration job. Staging may be ahead of production only
+  by the one commit being promoted.
+- **Manual deployments only:** configure **Manual deployments only**, with no
+  auto-deploy, no Git webhooks, and no preview deployments. Deploy the exact
+  reviewed SHA, never a branch head that moved after review.
+- **Sanitized recent backup:** seed staging from a recent production PostGIS
+  dump (within the 24 h RPO). Drop and recreate the staging database, then
+  restore with `deploy/backup/restore-postgis.sh`. Sanitize it **in staging**
+  before starting the API:
+
+  ```sql
+  BEGIN;
+  TRUNCATE sessions, alert_events, watchdogs, report_votes,
+           community_reports, users
+    RESTART IDENTITY CASCADE;
+  COMMIT;
+  ```
+
+  Create a staging-only admin with
+  `api-server admin create --username <staging-admin> --password-stdin`. Review
+  free-text columns such as `community_reports`, `alert_events.body`,
+  `web_sdr_receivers.notes`, and `ingest_runs.error` for personal data before
+  exposing the UI. Never copy production users, sessions, watchdog targets,
+  community reports, or alert payloads. Do not copy `rf-raw`; use an empty
+  staging bucket or synthetic fixtures. Rotate every staging credential and
+  never reuse production passwords, Discord webhooks, Telegram bot tokens, or
+  S3 keys.
+- **Non-public access:** do not attach a public production domain. Reach
+  staging through a VPN/Tailscale/allowlist, or put Traefik Basic Auth in front
+  of the whole staging host. Basic Auth must sit behind TLS: use
+  `COOKIE_SECURE=true`, `RF_ENV=production`, `WEBSDR_ALLOW_PRIVATE=false`, and
+  an `https://` `PUBLIC_BASE_URL` so the staging deployment exercises the same
+  fail-closed guards as production. Do not use the production hostname or
+  certificate, and do not publish the API port.
+- **Promotion gate before production:** run every item below on staging and
+  record the result in the release ticket; deploy only the same SHA to
+  production:
+  1. The migration job exits `0`; `bootstrap-db-roles.sh` and
+     `check-db-roles.sh` pass.
+  2. `/health` returns `200` and `/ready` returns
+     `{"status":"ready","db":"ok","redis":"ok"}`.
+  3. `scripts/role-smoke.sh` passes with the staging `RF_API_DATABASE_URL`,
+     `REDIS_URL`, and `API_SERVER_BIN`.
+  4. The authenticated post-deploy checks in
+     [Post-deploy checks](#post-deploy-checks) pass: login, station tile,
+     scan, live summary, watchdog list, and a staging test alert delivered to a
+     staging-only channel.
+  5. `make frontend-e2e` passes for the same commit. The harness deliberately
+     refuses non-local databases, so run it on a workstation or in CI against a
+     local restore of the sanitized dump; do not weaken that guard or point it
+     at production. If the harness is later extended to accept a staging
+     origin, run the Playwright suite there as well.
+  6. The staging frontend loads, logs in, and shows the map and live sections
+     over HTTPS.
+- **Reset:** staging data is disposable. Re-seed from a newer sanitized dump
+  before each release or at least monthly; never treat staging as a backup or
+  as a source for production recovery.
 
 ## Release gates
 
