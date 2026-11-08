@@ -840,76 +840,178 @@ owner sees the full endpoint.
 
 Three different durability rules apply:
 
-- **PostGIS — back up.** Schedule a daily `pg_dump` (custom format) to the
-  S3-compatible bucket. `postgis/postgis:18-3.6` is based on the official
-  `postgres:18` image, so it already contains `pg_dump`, `pg_restore`, and
-  `psql`; it does **not** contain `aws-cli`. Use one of these arrangements and
-  keep the client at PostgreSQL 18:
-  - **Dedicated backup image (recommended).** Base the job on
-    `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
-    (pinned 18 client) and add the AWS CLI, then run both steps in one
-    container:
-
-    ```bash
-    # Split BACKUP_DATABASE_URL into PG* once, and keep the password in a
-    # mode-0600 PGPASSFILE (or PGPASSWORD) supplied by Coolify. Never pass the
-    # password-bearing URL to pg_dump: that would expose it in argv.
-    export PGHOST='<postgis-service>'
-    export PGPORT=5432
-    export PGDATABASE=rf_platform
-    export PGUSER=rf_backup
-    export PGPASSFILE=/run/secrets/rf-backup.pgpass
-    pg_dump --format=custom --no-owner --file=/tmp/rf.dump
-    aws --endpoint-url "$S3_ENDPOINT" --region "$S3_REGION" s3 cp /tmp/rf.dump "s3://rf-backups/postgis/$(date +%F).dump"
-    ```
-
-    Give this job its own environment: `BACKUP_DATABASE_URL` pointing at the
-    read-only `rf_backup` role, plus `S3_ENDPOINT`, `S3_REGION`, and the S3
-    credentials. Task 4's backup script should split that URL into the `PG*`
-    values (and a `PGPASSFILE`) rather than expanding it into `pg_dump` argv.
-    `S3_REGION` may also be supplied as `AWS_DEFAULT_REGION`. Coolify
-    environment variables are per resource, so the backup job must not reuse
-    the API resource's environment and must not expect the migration job's
-    variables to be present.
-
-  - **Split job.** Run `pg_dump` inside the PostGIS container, writing the dump
-    to a mounted backup volume, then upload that file from a separate job
-    container that has `aws-cli`. `pg_dump` is already present in the PostGIS
-    image; only the upload needs the extra tooling. The upload job still needs
-    its own S3 credentials; the dump itself uses a connection string supplied
-    to the PostGIS-side task, not one inherited from the API.
-
-  Do not run a `pg_dump` older than 18 against the PostgreSQL 18 server.
-
-  Keep at least 14 daily copies plus one monthly copy, and test a restore into
-  a scratch database before relying on it (`pg_restore` is present in both the
-  PostGIS image and `postgres:18.6`):
-
-  ```bash
-  # Use PGHOST/PGPORT/PGDATABASE/PGUSER + a mode-0600 PGPASSFILE, not a
-  # password-bearing URL in argv.
-  export PGHOST='<postgis-service>'
-  export PGPORT=5432
-  export PGDATABASE=rf_backup_restore
-  export PGUSER=rf_owner
-  export PGPASSFILE=/run/secrets/rf-restore.pgpass
-  pg_restore --clean --if-exists --no-owner --dbname="$PGDATABASE" /tmp/rf.dump
-  ```
-
-  Use a separate bucket or prefix from `rf-raw` so raw snapshots and database
-  dumps have independent retention. `BACKUP_DATABASE_URL` must point at
-  `rf_backup`, which has read access to every table and sequence and no write
-  access. Never use the owner role for the backup job.
-
-- **SeaweedFS — back up.** Snapshot or copy the data volume on the same
-  schedule as PostGIS. Raw snapshots cannot always be re-downloaded from the
-  publisher, so keep them for as long as the derived data is retained.
-
+- **PostGIS — back up automatically.** `deploy/backup/backup-postgis.sh` runs
+  `pg_dump --format=custom --no-owner --schema=public` as `rf_backup`, verifies
+  the object, and optionally pings a healthcheck. It is packaged in
+  `deploy/backup/Dockerfile`, based on the pinned
+  `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
+  client, so `pg_dump`/`pg_restore` match the production server. Do not run an
+  older client against PostgreSQL 18.
+- **SeaweedFS — back up automatically.** `deploy/backup/backup-seaweedfs.sh`
+  archives the data volume. Raw snapshots cannot always be re-downloaded from
+  the publisher, so keep them for as long as the derived data is retained.
 - **Redis — do not back up.** It is cache only; a restart is a cold cache, not
   data loss.
 
-Store backup credentials in Coolify, not in the repository, and verify that
-scheduled backups actually run by checking object timestamps.
+### Backup resources
+
+Create a dedicated Coolify **Git application** for the backup image, separately
+from the API and migration jobs:
+
+- **Base directory:** repository root
+- **Dockerfile:** `deploy/backup/Dockerfile`
+- **Command / entrypoint:** leave the image entrypoint
+  (`/usr/local/bin/backup-postgis.sh`); do not add a shell wrapper
+- **Ports/domains:** none
+- **Restart policy:** no restart; the scheduled run exits after uploading
+- **Deployment:** manual deployments only
+- **Schedule:** daily at 02:00 UTC (Coolify scheduled task)
+- **Backup database role:** `BACKUP_DATABASE_URL` must use `rf_backup`; the
+  script refuses any other role. Never give the backup resource the owner URL
+  or a runtime role.
+
+| Key | Value |
+| --- | --- |
+| `BACKUP_DATABASE_URL` | `postgres://rf_backup:<password>@<postgis-service>:5432/rf_platform` |
+| `BACKUP_S3_ENDPOINT` | `https://<off-host-s3-endpoint>` |
+| `BACKUP_S3_REGION` | Region for the backup bucket; `AWS_DEFAULT_REGION` also works |
+| `BACKUP_S3_BUCKET` | `rf-backups` (a bucket separate from `rf-raw`) |
+| `BACKUP_S3_PREFIX` | `postgis` for this resource |
+| `BACKUP_HEALTHCHECK_URL` | Healthcheck ping URL for the external monitor |
+| `AWS_ACCESS_KEY_ID` | Dedicated access key limited to the backup bucket |
+| `AWS_SECRET_ACCESS_KEY` | Dedicated secret for the backup bucket; Coolify only |
+| `BACKUP_LOCAL_DIR` | Leave unset in production; local/CI only |
+
+The backup bucket must live off the Coolify host, under separate credentials
+from `rf-raw`, so losing the server does not lose both copies and the raw and
+backup retention policies remain independent. `BACKUP_DATABASE_URL` is split
+into scoped `PG*` variables by `deploy/backup/lib-db.sh` (a synced copy of
+`scripts/lib-db.sh`); `python3` parses the URL and the password is never placed
+in `pg_dump` argv or a log line. If your platform injects a `PGPASSFILE`
+instead of a URL, libpq still honors it.
+
+Create a second scheduled resource from the same image for SeaweedFS:
+
+- **Entrypoint override:** `/usr/local/bin/backup-seaweedfs.sh` (the image
+  defaults to the PostGIS script)
+- **Mount:** the SeaweedFS data volume read-only at `/data` (or set
+  `SEAWEEDFS_DATA_DIR`)
+- **Environment:** `BACKUP_S3_*`, the same dedicated S3 credentials, and
+  `BACKUP_S3_PREFIX=seaweedfs` (keep the prefixes distinct)
+- **Schedule:** daily, offset from the PostGIS run
+
+`backup-seaweedfs.sh` uses `tar -C "$SEAWEEDFS_DATA_DIR" -czf ... .` and uploads
+`seaweedfs-YYYY-MM-DD.tgz`. A tar of a live volume is **not** a consistent
+snapshot: stop the SeaweedFS service or take a volume/filesystem snapshot
+(quiesce the writer) before archiving. Document in the maintenance calendar
+which of the two methods is used; do not rely on tar alone on a live volume.
+
+### Retention and monitoring
+
+Keep **14 daily copies plus one monthly copy** per data set:
+
+- Daily PostGIS objects are `postgis/rf-postgis-YYYY-MM-DD.dump`; daily
+  SeaweedFS objects are `seaweedfs/seaweedfs-YYYY-MM-DD.tgz`.
+- Copy the first-of-month object to `postgis-monthly/` and
+  `seaweedfs-monthly/` with a monthly scheduled command, for example:
+
+  ```bash
+  aws --endpoint-url "$BACKUP_S3_ENDPOINT" s3 cp \
+    "s3://$BACKUP_S3_BUCKET/postgis/rf-postgis-$(date -u +%Y-%m-01).dump" \
+    "s3://$BACKUP_S3_BUCKET/postgis-monthly/rf-postgis-$(date -u +%Y-%m-01).dump"
+  aws --endpoint-url "$BACKUP_S3_ENDPOINT" s3 cp \
+    "s3://$BACKUP_S3_BUCKET/seaweedfs/seaweedfs-$(date -u +%Y-%m-01).tgz" \
+    "s3://$BACKUP_S3_BUCKET/seaweedfs-monthly/seaweedfs-$(date -u +%Y-%m-01).tgz"
+  ```
+
+- Apply an S3 lifecycle policy (if the provider supports lifecycle rules) or
+  an equivalent scheduled prune. Example configuration:
+
+  ```json
+  {
+    "Rules": [
+      {"ID": "expire-daily-postgis", "Filter": {"Prefix": "postgis/"}, "Status": "Enabled", "Expiration": {"Days": 14}},
+      {"ID": "expire-monthly-postgis", "Filter": {"Prefix": "postgis-monthly/"}, "Status": "Enabled", "Expiration": {"Days": 400}},
+      {"ID": "expire-daily-seaweedfs", "Filter": {"Prefix": "seaweedfs/"}, "Status": "Enabled", "Expiration": {"Days": 14}},
+      {"ID": "expire-monthly-seaweedfs", "Filter": {"Prefix": "seaweedfs-monthly/"}, "Status": "Enabled", "Expiration": {"Days": 400}}
+    ]
+  }
+  ```
+
+  ```bash
+  aws --endpoint-url "$BACKUP_S3_ENDPOINT" s3api \
+    put-bucket-lifecycle-configuration --bucket "$BACKUP_S3_BUCKET" \
+    --lifecycle-configuration file:///tmp/rf-backups-lifecycle.json
+  ```
+
+- Alert on missed backups through `BACKUP_HEALTHCHECK_URL`: the script pings
+  only after a verified upload, and the external monitor alerts when the ping
+  stops. Also spot-check object timestamps after deploy or schedule changes.
+
+### Restore drill
+
+Run this **quarterly** and after any backup tooling change. Restore into an
+empty scratch database, never over production, and keep `rf_owner` (or another
+DDL/owner role) out of runtime resources:
+
+```bash
+# Create an empty scratch database with the owner role. Supply the password
+# through the environment or a mode-0600 PGPASSFILE, not a URL argument.
+export PGHOST='<postgis-service>'
+export PGPORT=5432
+export PGUSER=rf_owner
+export PGDATABASE=rf_platform
+export PGPASSFILE=/run/secrets/rf-owner.pgpass
+psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE rf_backup_restore'
+
+# Run the restore from the repository checkout so the checks are available.
+export RESTORE_DATABASE_URL='postgres://rf_owner:<password>@<postgis-service>:5432/rf_backup_restore'
+export RESTORE_SOURCE='s3://rf-backups/postgis/rf-postgis-<date>.dump'
+export RESTORE_CONFIRM=restore
+export RESTORE_CHECK_DIR="$PWD/scripts"
+export BACKUP_S3_ENDPOINT='https://<off-host-s3-endpoint>'
+export BACKUP_S3_REGION='<region>'
+./deploy/backup/restore-postgis.sh
+
+# Clean up the scratch database when the drill is recorded.
+PGDATABASE=rf_platform psql -v ON_ERROR_STOP=1 \
+  -c 'DROP DATABASE rf_backup_restore WITH (FORCE)'
+```
+
+`restore-postgis.sh` requires `RESTORE_CONFIRM=restore`, creates the `postgis`,
+`pg_trgm`, and `unaccent` extensions, restores with
+`pg_restore --clean --if-exists --no-owner --no-acl`, then runs
+`scripts/check-schema.sql` and `scripts/check-constraints.sql`. Both must pass;
+record the dump date, restore duration, and any manual steps in the drill log.
+After restoring into a real replacement database, run
+`scripts/bootstrap-db-roles.sh` to create the roles and converge the runtime
+grants; the restore deliberately skips ACLs so it does not require the roles
+before the data is available.
+
+The same drill can run from the backup image. Mount the repository scripts and
+set `RESTORE_CHECK_DIR=/app/scripts`; the image already contains `pg_restore`,
+`psql`, `python3`, and the AWS CLI:
+
+```bash
+docker run --rm --network host --entrypoint /usr/local/bin/restore-postgis.sh \
+  -e RESTORE_DATABASE_URL -e RESTORE_SOURCE -e RESTORE_CONFIRM -e RESTORE_CHECK_DIR \
+  -e BACKUP_S3_ENDPOINT -e BACKUP_S3_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+  -v "$PWD/scripts:/app/scripts:ro" rf-backup
+```
+
+Restore SeaweedFS by stopping the service, unpacking the archive into an empty
+data directory (`tar -C /data -xzf seaweedfs-YYYY-MM-DD.tgz`), checking the
+object count/checksums, and only then starting SeaweedFS. Never unpack over a
+live data directory.
+
+**RPO/RTO:** the daily schedule gives a 24 h RPO for both PostGIS and
+SeaweedFS. The RTO target is under 4 h for each, including the schema and
+constraint checks; verify the measured time in the quarterly drill. A quarterly
+drill that has not run is a finding, not a pass.
+
+Store backup credentials in Coolify, not in the repository. Do not reuse the
+API's S3 credentials, the owner database URL, or the local development values
+from `.env.example`.
 
 ## Upgrades and rollback
 

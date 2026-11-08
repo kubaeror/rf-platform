@@ -1408,26 +1408,36 @@ BEGIN
         RAISE EXCEPTION 'alert_events_dedupe_uq must be UNIQUE (watchdog_id, dedupe_key)';
     END IF;
 
+    -- Compare the allowed label set instead of the deparsed expression text:
+    -- a pg_dump/pg_restore round trip of a varchar IN (...) check re-renders
+    -- the array-element casts, and the text differs even though the constraint
+    -- is semantically identical. The set of quoted uppercase labels is stable.
     IF NOT EXISTS (
         SELECT 1
-        FROM pg_constraint
-        WHERE conname = 'alert_events_status_chk'
-          AND conrelid = to_regclass('public.alert_events')
-          AND contype = 'c'
-          AND pg_get_constraintdef(oid) =
-              $def$CHECK (((status)::text = ANY ((ARRAY['PENDING'::character varying, 'SENT'::character varying, 'FAILED'::character varying, 'SKIPPED'::character varying])::text[])))$def$
+        FROM pg_constraint c
+        WHERE c.conname = 'alert_events_status_chk'
+          AND c.conrelid = to_regclass('public.alert_events')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%(status)::text%'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['FAILED', 'PENDING', 'SENT', 'SKIPPED']
     ) THEN
         RAISE EXCEPTION 'alert_events_status_chk must allow PENDING, SENT, FAILED, and SKIPPED only';
     END IF;
 
     IF NOT EXISTS (
         SELECT 1
-        FROM pg_constraint
-        WHERE conname = 'alert_events_entity_chk'
-          AND conrelid = to_regclass('public.alert_events')
-          AND contype = 'c'
-          AND pg_get_constraintdef(oid) =
-              $def$CHECK (((entity_type)::text = ANY ((ARRAY['STATION'::character varying, 'CHANNEL'::character varying, 'REPEATER'::character varying, 'TEST'::character varying])::text[])))$def$
+        FROM pg_constraint c
+        WHERE c.conname = 'alert_events_entity_chk'
+          AND c.conrelid = to_regclass('public.alert_events')
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%(entity_type)::text%'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['CHANNEL', 'REPEATER', 'STATION', 'TEST']
     ) THEN
         RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, and TEST only';
     END IF;

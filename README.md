@@ -42,6 +42,12 @@ rf-platform/
 ├── docker-compose.yml
 ├── deploy/
 │   ├── coolify.md
+│   ├── backup/             # PostGIS/SeaweedFS backup image and scripts
+│   │   ├── Dockerfile
+│   │   ├── backup-postgis.sh
+│   │   ├── restore-postgis.sh
+│   │   ├── backup-seaweedfs.sh
+│   │   └── lib-db.sh       # synced copy of scripts/lib-db.sh
 │   └── db/
 │       └── README.md       # per-service roles and grant matrix
 ├── frontend/
@@ -53,6 +59,7 @@ rf-platform/
 │   └── src/
 ├── scripts/
 │   ├── backfill-role-smoke.sh # rf_maint backfill in a scratch database
+│   ├── backup-restore-smoke.sh # dump/restore/schema round-trip smoke
 │   ├── bootstrap-db-roles.sh # create/converge per-service DB roles
 │   ├── check-db-roles.sh     # assert the least-privilege grant matrix
 │   ├── check-db-url.sh       # URL option parsing regression check
@@ -368,7 +375,21 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `OWNER_DATABASE_URL` | Owner/migration connection string; used only by migrations, `scripts/bootstrap-db-roles.sh`, and `scripts/check-db-roles.sh`. |
 | `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
 | `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
-| `BACKUP_DATABASE_URL` | `rf_backup` connection string for the `pg_dump` backup job. |
+| `BACKUP_DATABASE_URL` | `rf_backup` connection string for the automated `pg_dump` backup job; the script refuses any other role. |
+| `BACKUP_S3_ENDPOINT` | S3-compatible endpoint for PostGIS and SeaweedFS backups (separate bucket/prefix from `rf-raw`). |
+| `BACKUP_S3_REGION` | S3 region for backups; falls back to `AWS_DEFAULT_REGION`. |
+| `BACKUP_S3_BUCKET` | Off-host bucket for backups, for example `rf-backups`. |
+| `BACKUP_S3_PREFIX` | Object prefix; `postgis` for the database job, `seaweedfs` for the volume job. |
+| `BACKUP_LOCAL_DIR` | Optional local directory instead of S3; used by the smoke and CI. Unset in production. |
+| `BACKUP_HEALTHCHECK_URL` | Optional healthcheck ping sent after a successful backup; an external monitor alerts when pings stop. |
+| `AWS_ACCESS_KEY_ID` | Access key for the off-host backup bucket, read by the AWS CLI; Coolify only. |
+| `AWS_SECRET_ACCESS_KEY` | Secret key for the off-host backup bucket; Coolify only. |
+| `AWS_DEFAULT_REGION` | Fallback region for the AWS CLI when `BACKUP_S3_REGION` is unset. |
+| `RESTORE_DATABASE_URL` | Empty scratch database with DDL/owner rights for a restore drill; never a runtime role. |
+| `RESTORE_SOURCE` | Local dump path or `s3://` object passed to `restore-postgis.sh`. |
+| `RESTORE_CONFIRM` | Must equal `restore`; a safety interlock that prevents accidental overwrites. |
+| `RESTORE_CHECK_DIR` | Directory containing `check-schema.sql` and `check-constraints.sql`; defaults to the repository `scripts/` or `/app/scripts` in the image. |
+| `SEAWEEDFS_DATA_DIR` | SeaweedFS data root for the tar backup, default `/data`. |
 | `RF_API_PASSWORD` | Password assigned to `rf_api` by `scripts/bootstrap-db-roles.sh`; never commit a production value. |
 | `RF_INGESTOR_PASSWORD` | Password assigned to `rf_ingestor`; never commit a production value. |
 | `RF_LIVE_PASSWORD` | Password assigned to `rf_live`; never commit a production value. |
@@ -525,6 +546,62 @@ psql, docker, or curl arguments. The API process necessarily reads
 tables, so run it with `RF_MAINT_DATABASE_URL` (the `rf_maint` role) or the
 owner role in a one-off job, never with `rf_api`. Creating an admin only needs
 `users` DML, so `api-server admin create` works with `rf_api`.
+
+## Backups
+
+PostGIS is the system of record and SeaweedFS holds raw snapshots that may not
+be re-downloadable, so both have automated backups and a tested restore path.
+The backup image lives in `deploy/backup/` and is based on the pinned
+`postgres:18.6` client, so `pg_dump`/`pg_restore` match the production server.
+
+```bash
+docker build -t rf-backup deploy/backup
+
+# Local/CI smoke: two scratch databases, a seeded station, dump as rf_backup,
+# restore, schema/constraints, seeded-row assertion, cleanup.
+OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
+  RF_BACKUP_PASSWORD="$RF_BACKUP_PASSWORD" \
+  ./scripts/backup-restore-smoke.sh
+```
+
+`deploy/backup/backup-postgis.sh` runs
+`pg_dump --format=custom --no-owner --schema=public` as `rf_backup`, verifies
+the local copy or the S3 `head-object` result, and optionally pings
+`BACKUP_HEALTHCHECK_URL`. `BACKUP_LOCAL_DIR` selects a local target; otherwise
+the archive is written to
+`s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump`.
+`deploy/backup/restore-postgis.sh` requires `RESTORE_CONFIRM=restore`, creates
+the three extensions in an empty scratch database, restores with
+`pg_restore --clean --if-exists --no-owner --no-acl`, and runs
+`scripts/check-schema.sql` and `scripts/check-constraints.sql`. The restore
+skips ACLs so a disaster-recovery cluster does not need the roles before the
+restore; run `scripts/bootstrap-db-roles.sh` afterwards. Never point a backup
+or restore at a runtime role: backups use `rf_backup`, restores use an
+owner/DDL role.
+
+`deploy/backup/backup-seaweedfs.sh` archives `SEAWEEDFS_DATA_DIR` (default
+`/data`) to `seaweedfs-YYYY-MM-DD.tgz` and uploads it under the
+`BACKUP_S3_PREFIX` (default `seaweedfs`). A tar of a live volume is **not** a
+consistent snapshot: stop the SeaweedFS service or take a volume/filesystem
+snapshot first, then archive the quiesced data.
+
+Operational rules:
+
+- Keep backups in an off-host bucket or prefix separate from `rf-raw`; do not
+  share the raw-snapshot credentials or lifecycle policy.
+- Retain 14 daily copies plus one monthly copy per data set. The monthly
+  archive is a copy of the first-of-month object under a `*-monthly/` prefix
+  with a longer lifecycle rule.
+- Run a restore drill every quarter into an empty scratch database and require
+  both schema/constraint scripts to pass.
+- RPO is 24 h for PostGIS and 24 h for SeaweedFS (daily schedule). The RTO
+  target is under 4 h for PostGIS and under 4 h for SeaweedFS, measured in the
+  drill.
+- An external monitor alerts when the healthcheck ping stops; also verify
+  object timestamps after deploy changes.
+
+See [`deploy/coolify.md`](deploy/coolify.md#backups) for the scheduled
+resources, S3 lifecycle rules, and the exact quarterly drill.
 
 ## Data ingestion
 
