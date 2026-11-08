@@ -86,6 +86,21 @@ set -a && . ./.env && set +a
 ./scripts/check-db-roles.sh
 ```
 
+**Prerequisites:** both `psql` and `python3` are required. The pinned
+`postgis/postgis:18-3.6` image has `psql` but no `python3`, so a bare PostGIS
+terminal is insufficient unless `python3` is installed there. The scripts fall
+back to the Docker `psql` client when the host has no `psql`, but still need a
+host `python3` (or the equivalent in the one-off container). They fail at
+startup with `python3 is required to parse *_DATABASE_URL; install python3 or
+run from a host that has it` when it is missing.
+
+Connection URLs may carry `sslmode`, `connect_timeout`, `application_name`,
+`sslrootcert`, `sslcert`, and `sslkey`. The scripts map the TLS/timeout values
+to the matching `PG*` variables for `psql`/`pg_dump` and preserve the full
+query string when rebuilding a URL for `sqlx` or the API. Unknown options fail
+closed with `unsupported connection URL option: <name>`.
+`scripts/check-db-url.sh` is the focused regression check for this parsing.
+
 The script creates roles with `\gexec`, sets each password with
 `ALTER ROLE ... PASSWORD :'var'`, resolves the database name with
 `SELECT current_database() AS db_name \gset`, and applies all grants in one

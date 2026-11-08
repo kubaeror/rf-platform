@@ -6,7 +6,7 @@
 # \getenv, and the owner connection uses scoped PG* variables. No connection
 # string or password is placed in psql or docker arguments. The whole script
 # runs in one transaction: a failed grant rolls every change back.
-# shellcheck disable=SC1091,SC2154
+# shellcheck disable=SC1091,SC2086,SC2154
 set -euo pipefail
 umask 077
 
@@ -21,11 +21,12 @@ umask 077
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
 source "$repo_root/scripts/lib-db.sh"
+require_python3 || exit 1
 
 if ! parse_database_url "$OWNER_DATABASE_URL" owner; then
-  echo "OWNER_DATABASE_URL must be a postgres://user:password@host:port/database URL" >&2
   exit 1
 fi
+export_pg_options owner
 if [[ -z "$owner_USER" || -z "$owner_PASSWORD" ]]; then
   echo "OWNER_DATABASE_URL must include a user and password" >&2
   exit 1
@@ -49,6 +50,11 @@ psql_owner() {
       -e PGDATABASE \
       -e PGUSER \
       -e PGPASSWORD \
+      ${PGSSLMODE:+-e PGSSLMODE} \
+      ${PGCONNECT_TIMEOUT:+-e PGCONNECT_TIMEOUT} \
+      ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
+      ${PGSSLCERT:+-e PGSSLCERT} \
+      ${PGSSLKEY:+-e PGSSLKEY} \
       -e RF_API_PASSWORD \
       -e RF_INGESTOR_PASSWORD \
       -e RF_LIVE_PASSWORD \

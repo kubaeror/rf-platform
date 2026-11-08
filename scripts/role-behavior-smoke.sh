@@ -7,7 +7,7 @@
 #
 # All connection strings and passwords stay in child-process environments;
 # psql/pg_dump use scoped PG* variables.
-# shellcheck disable=SC1091,SC2154
+# shellcheck disable=SC1091,SC2086,SC2154
 set -euo pipefail
 umask 077
 
@@ -20,11 +20,12 @@ umask 077
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
 source "$repo_root/scripts/lib-db.sh"
+require_python3 || exit 1
 
 if ! parse_database_url "$OWNER_DATABASE_URL" owner; then
-  echo "OWNER_DATABASE_URL must be a postgres://user:password@host:port/database URL" >&2
   exit 1
 fi
+export_pg_options owner
 if [[ -z "$owner_USER" || -z "$owner_PASSWORD" ]]; then
   echo "OWNER_DATABASE_URL must include a user and password" >&2
   exit 1
@@ -46,6 +47,11 @@ psql_conn() {
       -e PGDATABASE \
       -e PGUSER \
       -e PGPASSWORD \
+      ${PGSSLMODE:+-e PGSSLMODE} \
+      ${PGCONNECT_TIMEOUT:+-e PGCONNECT_TIMEOUT} \
+      ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
+      ${PGSSLCERT:+-e PGSSLCERT} \
+      ${PGSSLKEY:+-e PGSSLKEY} \
       postgis/postgis:18-3.6 psql -X "$@"
   fi
 }
@@ -219,6 +225,11 @@ if [[ "$dump_with_docker" == "1" ]]; then
       -e PGDATABASE \
       -e PGUSER \
       -e PGPASSWORD \
+      ${PGSSLMODE:+-e PGSSLMODE} \
+      ${PGCONNECT_TIMEOUT:+-e PGCONNECT_TIMEOUT} \
+      ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
+      ${PGSSLCERT:+-e PGSSLCERT} \
+      ${PGSSLKEY:+-e PGSSLKEY} \
       postgis/postgis:18-3.6 \
       pg_dump --schema=public --format=custom --no-owner \
         --file=/dump/rf-public.dump

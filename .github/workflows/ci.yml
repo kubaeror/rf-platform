@@ -139,6 +139,9 @@ jobs:
       - name: Check constraints
         run: psql "$DATABASE_URL" -f scripts/check-constraints.sql
 
+      - name: Check database URL option handling
+        run: ./scripts/check-db-url.sh
+
       - name: Bootstrap least-privilege database roles twice
         run: |
           ./scripts/bootstrap-db-roles.sh

@@ -6,7 +6,7 @@
 # Connection strings are supplied through child-process environments; psql uses
 # scoped PG* variables and the login JSON is written to a mode-0600 file, so no
 # password is placed in psql, docker, or curl argv.
-# shellcheck disable=SC1091,SC2154
+# shellcheck disable=SC1091,SC2086,SC2154
 set -euo pipefail
 umask 077
 
@@ -16,11 +16,12 @@ umask 077
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
 source "$repo_root/scripts/lib-db.sh"
+require_python3 || exit 1
 
 if ! parse_database_url "$RF_API_DATABASE_URL" api; then
-  echo "RF_API_DATABASE_URL must be a postgres://user:password@host:port/database URL" >&2
   exit 1
 fi
+export_pg_options api
 if [[ -z "$api_USER" || -z "$api_PASSWORD" ]]; then
   echo "RF_API_DATABASE_URL must include a user and password" >&2
   exit 1
@@ -109,6 +110,11 @@ psql_api() {
       -e PGDATABASE \
       -e PGUSER \
       -e PGPASSWORD \
+      ${PGSSLMODE:+-e PGSSLMODE} \
+      ${PGCONNECT_TIMEOUT:+-e PGCONNECT_TIMEOUT} \
+      ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
+      ${PGSSLCERT:+-e PGSSLCERT} \
+      ${PGSSLKEY:+-e PGSSLKEY} \
       postgis/postgis:18-3.6 psql -X "$@"
   fi
 }

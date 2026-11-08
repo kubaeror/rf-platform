@@ -55,6 +55,7 @@ rf-platform/
 │   ├── backfill-role-smoke.sh # rf_maint backfill in a scratch database
 │   ├── bootstrap-db-roles.sh # create/converge per-service DB roles
 │   ├── check-db-roles.sh     # assert the least-privilege grant matrix
+│   ├── check-db-url.sh       # URL option parsing regression check
 │   ├── check-schema.sql
 │   ├── check-constraints.sql
 │   ├── check-docs.sh
@@ -106,7 +107,10 @@ Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 - Rust 1.99.1 (pinned by `backend/rust-toolchain.toml`)
 - `sqlx-cli` 0.9.0 with the `postgres` and `rustls` features
 - `psql` (PostgreSQL 18 client) for manual database inspection
-- Python 3 for the role bootstrap/check/smoke URL and JSON helpers
+- Python 3 for the role bootstrap/check/smoke URL and JSON helpers; the
+  PostGIS container terminal alone is not sufficient unless `python3` is
+  installed there. The scripts fall back to a Docker `psql` client when the
+  host has no `psql`, but still need host `python3`.
 - Node.js 24.20.0 and npm 11.19.0 for the frontend
 
 ## Quickstart
@@ -482,6 +486,7 @@ matrix:
 
 ```bash
 set -a && . ./.env && set +a
+./scripts/check-db-url.sh
 ./scripts/bootstrap-db-roles.sh
 ./scripts/check-db-roles.sh
 

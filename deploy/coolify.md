@@ -72,7 +72,11 @@ as `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`,
 one-off bootstrap job needs `OWNER_DATABASE_URL` plus those six variables in
 its own environment. Run it from a psql-capable one-off container (the
 migration image contains `sqlx` but not `psql`) or from a Coolify terminal on
-the PostGIS service:
+the PostGIS service. Both `psql` and `python3` are required: the pinned PostGIS
+image has `psql` but no `python3`, so a bare PostGIS terminal is insufficient
+unless `python3` is installed there. Use a host with `python3` (the scripts
+fall back to a Docker `psql` client when the host has no `psql`) or install
+`python3` in the one-off container:
 
 ```bash
 # The repository checkout and env file are mounted or copied into the job.
@@ -106,6 +110,13 @@ data or the migration history.
 Re-run `bootstrap-db-roles.sh` after **every** migration job, because new
 tables need grants. The explicit per-service grants do not apply to future
 tables automatically.
+
+Connection URLs may carry `sslmode`, `connect_timeout`, `application_name`,
+`sslrootcert`, `sslcert`, and `sslkey`. The scripts map the TLS/timeout values
+to `PGSSLMODE`/`PGCONNECT_TIMEOUT`/`PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY` so
+`psql` and `pg_dump` keep those semantics without a password-bearing URL in
+argv. Any other query option fails closed with
+`unsupported connection URL option: <name>` rather than being silently dropped.
 
 To verify the runtime role without deploying it, run `scripts/role-smoke.sh`
 from a host that can reach PostGIS and Redis with `RF_API_DATABASE_URL`,
@@ -840,16 +851,26 @@ Three different durability rules apply:
     container:
 
     ```bash
-    pg_dump --format=custom --no-owner --file=/tmp/rf.dump "$BACKUP_DATABASE_URL"
+    # Split BACKUP_DATABASE_URL into PG* once, and keep the password in a
+    # mode-0600 PGPASSFILE (or PGPASSWORD) supplied by Coolify. Never pass the
+    # password-bearing URL to pg_dump: that would expose it in argv.
+    export PGHOST='<postgis-service>'
+    export PGPORT=5432
+    export PGDATABASE=rf_platform
+    export PGUSER=rf_backup
+    export PGPASSFILE=/run/secrets/rf-backup.pgpass
+    pg_dump --format=custom --no-owner --file=/tmp/rf.dump
     aws --endpoint-url "$S3_ENDPOINT" --region "$S3_REGION" s3 cp /tmp/rf.dump "s3://rf-backups/postgis/$(date +%F).dump"
     ```
 
     Give this job its own environment: `BACKUP_DATABASE_URL` pointing at the
     read-only `rf_backup` role, plus `S3_ENDPOINT`, `S3_REGION`, and the S3
-    credentials. `S3_REGION` may also be supplied as `AWS_DEFAULT_REGION`.
-    Coolify environment variables are per resource, so the backup job must not
-    reuse the API resource's environment and must not expect the migration
-    job's variables to be present.
+    credentials. Task 4's backup script should split that URL into the `PG*`
+    values (and a `PGPASSFILE`) rather than expanding it into `pg_dump` argv.
+    `S3_REGION` may also be supplied as `AWS_DEFAULT_REGION`. Coolify
+    environment variables are per resource, so the backup job must not reuse
+    the API resource's environment and must not expect the migration job's
+    variables to be present.
 
   - **Split job.** Run `pg_dump` inside the PostGIS container, writing the dump
     to a mounted backup volume, then upload that file from a separate job
@@ -865,7 +886,14 @@ Three different durability rules apply:
   PostGIS image and `postgres:18.6`):
 
   ```bash
-  pg_restore --clean --if-exists --no-owner --dbname "$SCRATCH_DATABASE_URL" /tmp/rf.dump
+  # Use PGHOST/PGPORT/PGDATABASE/PGUSER + a mode-0600 PGPASSFILE, not a
+  # password-bearing URL in argv.
+  export PGHOST='<postgis-service>'
+  export PGPORT=5432
+  export PGDATABASE=rf_backup_restore
+  export PGUSER=rf_owner
+  export PGPASSFILE=/run/secrets/rf-restore.pgpass
+  pg_restore --clean --if-exists --no-owner --dbname="$PGDATABASE" /tmp/rf.dump
   ```
 
   Use a separate bucket or prefix from `rf-raw` so raw snapshots and database

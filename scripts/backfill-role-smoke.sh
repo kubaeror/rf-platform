@@ -2,7 +2,7 @@
 # Prove that `api-server admin backfill-state` works as rf_maint without
 # touching the main database: create a scratch database, migrate it, bootstrap
 # the roles there, run the backfill as rf_maint, and drop the scratch database.
-# shellcheck disable=SC1091,SC2154
+# shellcheck disable=SC1091,SC2086,SC2154
 set -euo pipefail
 umask 077
 
@@ -18,6 +18,7 @@ umask 077
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
 source "$repo_root/scripts/lib-db.sh"
+require_python3 || exit 1
 
 if ! command -v sqlx >/dev/null 2>&1; then
   echo "sqlx not found; install sqlx-cli before running this smoke" >&2
@@ -30,9 +31,9 @@ fi
 API_SERVER_BIN="$(cd -- "$(dirname -- "$API_SERVER_BIN")" && pwd)/$(basename -- "$API_SERVER_BIN")"
 
 if ! parse_database_url "$OWNER_DATABASE_URL" owner; then
-  echo "OWNER_DATABASE_URL must be a postgres://user:password@host:port/database URL" >&2
   exit 1
 fi
+export_pg_options owner
 if [[ -z "$owner_USER" || -z "$owner_PASSWORD" ]]; then
   echo "OWNER_DATABASE_URL must include a user and password" >&2
   exit 1
@@ -46,9 +47,11 @@ mkdir -p "$tmp_root"
 tmp_dir="$(mktemp -d "$tmp_root/rf-backfill-role.XXXXXX")"
 scratch_db="rf_task5_backfill_$$_$(openssl rand -hex 4)"
 scratch_owner_url="$(build_database_url \
-  "$owner_HOST" "$owner_PORT" "$scratch_db" "$owner_USER" "$owner_PASSWORD")"
+  "$owner_HOST" "$owner_PORT" "$scratch_db" "$owner_USER" "$owner_PASSWORD" \
+  "$owner_QUERY")"
 scratch_maint_url="$(build_database_url \
-  "$owner_HOST" "$owner_PORT" "$scratch_db" "rf_maint" "$RF_MAINT_PASSWORD")"
+  "$owner_HOST" "$owner_PORT" "$scratch_db" "rf_maint" "$RF_MAINT_PASSWORD" \
+  "$owner_QUERY")"
 
 psql_conn() {
   if command -v psql >/dev/null 2>&1; then
@@ -60,6 +63,11 @@ psql_conn() {
       -e PGDATABASE \
       -e PGUSER \
       -e PGPASSWORD \
+      ${PGSSLMODE:+-e PGSSLMODE} \
+      ${PGCONNECT_TIMEOUT:+-e PGCONNECT_TIMEOUT} \
+      ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
+      ${PGSSLCERT:+-e PGSSLCERT} \
+      ${PGSSLKEY:+-e PGSSLKEY} \
       postgis/postgis:18-3.6 psql -X "$@"
   fi
 }
