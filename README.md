@@ -68,12 +68,16 @@ rf-platform/
 │   ├── check-docs.sh
 │   ├── frontend-e2e.sh     # Playwright harness (API + preview build)
 │   ├── ingest-smoke.sh     # ingestor fixture smoke test
+│   ├── lib/
+│   │   └── test-db-guard.sh # local-database guard for destructive scripts
 │   ├── lib-db.sh           # shared URL parsing / PG* helpers
 │   ├── role-behavior-smoke.sh # trigger path, negative writes, pg_dump
 │   ├── role-smoke.sh       # API runtime smoke as rf_api
 │   ├── seed-admin.sh       # one-off admin bootstrap
 │   ├── setup-branch-protection.sh # required CI checks on Master
-│   └── smoke.sh            # end-to-end foundation and API smoke test
+│   ├── smoke.sh            # end-to-end foundation and API smoke test
+│   └── tests/
+│       └── test-db-guard.sh # regression test for the database guard
 └── backend/
     ├── .dockerignore
     ├── Cargo.toml
@@ -241,6 +245,14 @@ SMOKE_SKIP_COMPOSE=1 make smoke
 The external database and Redis must already be reachable at the URLs in
 `.env`; the smoke script still applies migrations and validates the schema
 itself.
+
+Both `scripts/smoke.sh` and `scripts/frontend-e2e.sh` seed and delete rows, so
+they run only when `DATABASE_URL` points at the local development database:
+`postgres`/`postgresql` scheme, host `localhost` or `127.0.0.1`, port `5432` or
+`5433`, user `rf`, and no query string. Otherwise they exit with a "refusing"
+message before touching the database. `ALLOW_REMOTE_TESTS=1` bypasses the guard
+with a warning; set it only for a deliberate throwaway remote database, never
+for production.
 
 ## Frontend
 

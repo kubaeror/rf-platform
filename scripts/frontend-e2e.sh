@@ -15,6 +15,13 @@ set -a
 source .env
 set +a
 
+# The E2E run seeds and deletes rows. Refuse anything but the local development
+# database, applied after `.env` so a production URL in that file cannot slip in.
+# shellcheck source=lib/test-db-guard.sh
+# shellcheck disable=SC1091
+source "$repo_root/scripts/lib/test-db-guard.sh"
+require_local_test_database "${DATABASE_URL:-}" || exit 1
+
 export PGCONNECT_TIMEOUT=5
 
 API_LOG=/tmp/rf-frontend-e2e-api.log

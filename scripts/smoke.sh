@@ -13,6 +13,14 @@ set -a
 source .env
 set +a
 
+# The smoke run seeds and deletes rows in both Compose and external modes.
+# Refuse anything but the local development database, applied after `.env` so a
+# production URL in that file cannot slip in.
+# shellcheck source=lib/test-db-guard.sh
+# shellcheck disable=SC1091
+source scripts/lib/test-db-guard.sh
+require_local_test_database "${DATABASE_URL:-}" || exit 1
+
 API_LOG=/tmp/rf-api-smoke.log
 API_PID_FILE=/tmp/rf-api-smoke.pid
 FRONTEND_LOG=/tmp/rf-frontend-smoke.log
