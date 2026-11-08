@@ -19,6 +19,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake clang pkg-config libssl-dev
+
       - name: Install Rust 1.99.1
         uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
         with:
@@ -174,10 +179,11 @@ jobs:
         with:
           workspaces: backend
 
-      - name: Install PostgreSQL client and poppler
+      - name: Install PostgreSQL client and native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-client poppler-utils
+          sudo apt-get install -y --no-install-recommends \
+            postgresql-client poppler-utils build-essential cmake clang pkg-config libssl-dev
 
       - name: Install sqlx-cli 0.9.0
         run: cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls
@@ -299,6 +305,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake clang pkg-config libssl-dev
 
       - name: Install Rust 1.99.1
         uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
@@ -492,10 +503,12 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install system dependencies
+      - name: Install system and native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-client poppler-utils openssl iproute2
+          sudo apt-get install -y --no-install-recommends \
+            postgresql-client poppler-utils openssl iproute2 \
+            build-essential cmake clang pkg-config libssl-dev
 
       - name: Install sqlx-cli 0.9.0
         run: cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls
@@ -546,6 +559,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake clang pkg-config libssl-dev
 
       - name: Install Rust 1.99.1
         uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
