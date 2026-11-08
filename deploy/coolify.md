@@ -26,11 +26,13 @@ images; their jobs are started by the host scheduler described in
 [`deploy/scheduler/`](../deploy/scheduler/README.md) and
 [Backups](#backups).
 
-Both database images are digest-pinned above. The multi-arch index digests were
-confirmed on 2026-11-08 with `docker buildx imagetools inspect`; configure the
-production Coolify resources with the same digest-qualified references, not the
-floating tags. The tag stays in front of the digest only for readability, and
-the digest is what Docker resolves.
+The PostGIS and Redis images are digest-pinned above. The multi-arch index
+digests were confirmed on 2026-11-08 with `docker buildx imagetools inspect`;
+configure the production Coolify resources with the same digest-qualified
+references, not the floating tags. The tag stays in front of the digest only
+for readability, and the digest is what Docker resolves. SeaweedFS is a
+Coolify one-click service, not a locally pinned database image; record the
+resolved SeaweedFS image digest in the release ticket when it changes.
 
 ## Resource limits, log rotation, and disk alerts
 
@@ -337,11 +339,16 @@ which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
 - **Persistent volume:** mount the data directory (for example `/data`) so raw
   snapshots survive redeploys.
 - **S3 credentials:** generate a dedicated access key and secret in the
-  SeaweedFS configuration. Do not reuse the local development credentials.
+  SeaweedFS configuration. Only the scheduled ingestor receives them; the API,
+  live workers, watchdog, migration job, and backup jobs must not share them.
+  Do not reuse the local development credentials.
 - **Bucket:** create `rf-raw` after the service is running.
-- **Internal endpoint:** `http://<seaweedfs-service>:8333` for the ingestor and
-  the backup jobs. The API does not use S3. Do not expose the S3 API publicly
-  unless a specific source requires it.
+- **Internal endpoint:** `http://<seaweedfs-service>:8333` is the S3 API used
+  by the ingestor for `rf-raw`. The backup SeaweedFS job reads the mounted
+  `SEAWEEDFS_DATA_DIR` locally and uploads the archive to the off-host
+  `BACKUP_S3_*` bucket, so it does not use this endpoint. The API does not use
+  S3 at all. Do not expose the S3 API publicly unless a specific source
+  requires it.
 - **Backups:** snapshot or copy the data volume (see [Backups](#backups)).
 
 Archived raw files are immutable source snapshots. Losing them means
@@ -395,9 +402,10 @@ Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
 
 The API does **not** use S3: it has no `S3_*` variables and no access to the
-raw-snapshot bucket. Only the ingestor (which reads and writes `rf-raw`) and
-the backup jobs (off-host backup bucket) hold S3 credentials, and each uses its
-own keys.
+raw-snapshot bucket. Only the scheduled ingestor (which reads and writes
+`rf-raw`) and the host-run backup jobs (off-host backup bucket) hold S3
+credentials, and each purpose uses its own keys. No other resource, including
+live workers, the watchdog, and the migration job, receives an S3 credential.
 
 Set `RF_ENV=production` on the API resource. This is required: with that value
 the API validates its configuration at startup and exits with an error when
@@ -1193,9 +1201,9 @@ Three different durability rules apply:
   `deploy/backup/Dockerfile`, based on the pinned
   `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
   client, so `pg_dump`/`pg_restore` match the production server. A host without
-  that client falls back to the production PostGIS image pinned by the
-  `docker-compose.yml` digest. Do not run an older client against PostgreSQL
-  18.
+  that client falls back to the digest-pinned `postgis/postgis:18-3.6` image
+  used by production (the same digest recorded above and in
+  `docker-compose.yml`). Do not run an older client against PostgreSQL 18.
 - **SeaweedFS — back up automatically.** `deploy/backup/backup-seaweedfs.sh`
   archives the data volume. Raw snapshots cannot always be re-downloaded from
   the publisher, so keep them for as long as the derived data is retained.
@@ -1383,11 +1391,13 @@ export PGPORT=5432
 export PGUSER=rf_owner
 export PGDATABASE=postgres
 export PGPASSFILE=/run/secrets/rf-owner.pgpass
-psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE rf_backup_restore'
+# Parameterize the name; the date-stamped default keeps drills from colliding.
+export DRILL_DB="${DRILL_DB:-rf_restore_drill_$(date -u +%Y%m%d)}"
+psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$DRILL_DB\""
 
 # Run the restore from the repository checkout so the checks are available.
 # Read the password from the secret store; do not type it into the shell.
-export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<staging-postgis-service>:5432/rf_backup_restore"
+export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<staging-postgis-service>:5432/$DRILL_DB"
 export OWNER_DATABASE_URL="$RESTORE_DATABASE_URL"
 export RESTORE_SOURCE='s3://rf-backups/postgis/rf-postgis-<date>.dump'
 export RESTORE_CONFIRM=restore
@@ -1402,8 +1412,14 @@ export BACKUP_S3_REGION='<region>'
 
 # Clean up the scratch database when the drill is recorded.
 PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
-  -c 'DROP DATABASE rf_backup_restore WITH (FORCE)'
+  -c "DROP DATABASE \"$DRILL_DB\" WITH (FORCE)"
 ```
+
+`/run/secrets/rf-owner-password` and `/run/secrets/rf-owner.pgpass` are the same
+staging-only `rf_owner` secret in two formats: the raw password is read only to
+build `RESTORE_DATABASE_URL`, and the pgpass file lets `psql` authenticate
+without a password in argv. Create both, mode 0600, from the staging secret
+manager. Never use the production owner password for a drill.
 
 For a restore drill, both `RESTORE_DATABASE_URL` and `OWNER_DATABASE_URL`
 name the drill database. When seeding staging from a sanitized dump, both must
@@ -1436,10 +1452,14 @@ Restore SeaweedFS by stopping the service (or taking an atomic volume
 snapshot), unpacking the archive into an empty scratch data directory
 (`tar -C "$SEAWEEDFS_DATA_DIR" -xzf seaweedfs-YYYY-MM-DD.tgz`), starting a
 disposable SeaweedFS instance from that directory, and comparing one raw
-object's SHA-256 through its S3 API with the source. Never unpack over a live
-data directory, never start the scratch instance on the production network, and
-never tar a live volume. The full procedure is in the
-[restore drill runbook](../docs/runbooks/restore-drill.md).
+object's SHA-256 through its S3 API with the source. Run the scratch container
+with `--user "$(id -u):$(id -g)"` so the extracted files stay owned by the
+drill user, and publish it only on loopback. On success, remove the scratch
+container, the extracted `SEAWEEDFS_DATA_DIR`, and the downloaded archive; the
+data directory holds production raw snapshots and must not survive the drill.
+Never unpack over a live data directory, never start the scratch instance on
+the production network, and never tar a live volume. The full procedure is in
+the [restore drill runbook](../docs/runbooks/restore-drill.md).
 
 **RPO/RTO:** the daily schedule gives a 24 h RPO for both PostGIS and
 SeaweedFS. The RTO target is under 4 h for each, including the schema and
@@ -1487,6 +1507,12 @@ traffic.
   `rf-raw`; use an empty staging bucket or synthetic fixtures. Rotate every
   staging credential and never reuse production passwords, Discord webhooks,
   Telegram bot tokens, or S3 keys.
+- **Staging admin credentials:** create the first staging admin with
+  `STAGING_ADMIN_PASSWORD`, sourced from the staging secret manager or the
+  mode-0600 file `/run/secrets/staging-admin-password`, and fed through
+  `api-server admin create --password-stdin`. It is a staging-only value and
+  must never be reused from production. See
+  [Sanitizing the staging seed](#sanitizing-the-staging-seed).
 - **Non-public access:** do not attach a public production domain. Reach
   staging through a VPN/Tailscale/allowlist, or put Traefik Basic Auth in front
   of the whole staging host. Basic Auth must sit behind TLS: use
@@ -1557,6 +1583,11 @@ the staging database.
    `RESTORE_DATABASE_URL` points at the scratch database, not staging. The
    restore script refuses a non-empty target unless `RESTORE_ALLOW_NONEMPTY=1`
    is set, so always recreate the scratch database before restoring.
+   `/run/secrets/rf-owner-password` and `/run/secrets/rf-owner.pgpass` are the
+   same staging-only `rf_owner` secret in two formats: the raw password builds
+   `RESTORE_DATABASE_URL`, and the pgpass file authenticates direct `psql`.
+   Create both, mode 0600, from the staging secret manager; never use the
+   production owner password for sanitization.
 2. **Sanitize in the scratch database.** Use the owner role, `PG*` variables,
    and a mode-0600 `PGPASSFILE`; do not put the owner password in `psql` argv:
 
@@ -1645,15 +1676,23 @@ the staging database.
    export RF_API_DATABASE_URL="postgres://rf_api:$(cat /run/secrets/rf-api-staging-password)@<staging-postgis-service>:5432/$STAGING_DB"
    # The CLI reads DATABASE_URL; keep it identical to the staging rf_api URL.
    export DATABASE_URL="$RF_API_DATABASE_URL"
+
+   # STAGING_ADMIN_PASSWORD comes from the staging secret manager, or from the
+   # mode-0600 file /run/secrets/staging-admin-password. It is a staging-only
+   # value: never reuse the production admin password, and never commit it.
+   : "${STAGING_ADMIN_PASSWORD:=$(cat /run/secrets/staging-admin-password)}"
    printf '%s\n' "$STAGING_ADMIN_PASSWORD" | \
      api-server admin create --username <staging-admin> --password-stdin
+   unset STAGING_ADMIN_PASSWORD
    ```
 
-   The password in `/run/secrets/rf-api-staging-password` must be the same
-   staging secret exported as `RF_API_PASSWORD` for `bootstrap-db-roles.sh`;
+   `<staging-admin>` is a staging-only account. The password in
+   `/run/secrets/rf-api-staging-password` must be the same staging secret
+   exported as `RF_API_PASSWORD` for `bootstrap-db-roles.sh`;
    `RF_API_DATABASE_URL` and `DATABASE_URL` must therefore be the same staging
    `rf_api` URL. Never reuse the production `rf_api` password or production
-   admin account.
+   admin account. The staging admin password is separate from every database
+   role password and must not be copied from production.
 5. **Destroy the raw copy.** Drop `rf_sanitize_src` with `WITH (FORCE)`,
    delete `/tmp/rf-staging-sanitized.dump` after the staging restore succeeds,
    and confirm no raw dump was copied to object storage or a shared drive.
@@ -1681,6 +1720,12 @@ Do not deploy a commit that has not passed the six required CI checks on an
 up-to-date `Master`: `test`, `frontend`, `migrations`, `docker`, `e2e`, and
 `audit`. The `backup-restore` job also runs on every push but is not part of the
 required branch-protection set.
+
+Deliberately deferred production hardening is tracked, with the reason it is
+not a launch blocker and a rough priority, in the
+[post-launch backlog](../docs/runbooks/post-launch-backlog.md). Do not silently
+implement those items as part of a release fix; promote them into a planned
+change with their own review and tests.
 
 `audit` fails on any new Rust vulnerability or production frontend
 vulnerability.

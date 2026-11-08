@@ -74,7 +74,14 @@ after the drill.
 | `DRILL_S3_ACCESS_KEY` / `DRILL_S3_SECRET_KEY` | Staging-only throwaway credentials created for the disposable instance; never the production `S3_ACCESS_KEY`/`S3_SECRET_KEY`. |
 | `DRILL_SOURCE_S3_ENDPOINT` | Endpoint of a separate read-only copy of `rf-raw`, or the production endpoint when using a read-only one-object/prefix key. |
 | `DRILL_SOURCE_S3_ACCESS_KEY` / `DRILL_SOURCE_S3_SECRET_KEY` | Read-only source credentials. Prefer a staging-only copy; if production is the only copy, scope the key to the sample object/prefix, grant read/list only, and revoke it after the drill. |
-| `PGPASSFILE` | Optional mode-0600 file for direct `psql` scratch-database creation. |
+| `PGPASSFILE` | Optional mode-0600 pgpass file for direct `psql` scratch-database creation, for example `/run/secrets/rf-owner.pgpass`. It carries the same staging `rf_owner` secret as the raw password file below. |
+| `rf-owner-password` (file) | Mode-0600 file with the raw staging `rf_owner` password, for example `/run/secrets/rf-owner-password`, read only to build `RESTORE_DATABASE_URL`. Never the production password. |
+
+`/run/secrets/rf-owner-password` and `/run/secrets/rf-owner.pgpass` are two
+views of the same staging-only owner credential: the raw password is
+interpolated into `RESTORE_DATABASE_URL`, and the pgpass file lets `psql`
+authenticate without a password in argv. Create both, mode 0600, from one
+staging secret. Never use the production owner password for the drill.
 
 The drill must not use production `TELEGRAM_BOT_TOKEN`,
 `WATCHDOG_ADMIN_DISCORD_WEBHOOK`, production S3 credentials, production
@@ -97,6 +104,12 @@ the restored data came from production.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
       the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 16) and
       refuses readiness when the database is behind.
+- [ ] The restored PostgreSQL major version matches production (18). The
+      schema checks assert exact `pg_get_expr` strings for generated columns
+      and partial-index predicates, plus exact view definitions; those strings
+      are deparsed by the server and are pinned to PostgreSQL 18. Re-verify
+      `scripts/check-schema.sql` after any major PostgreSQL upgrade before
+      accepting a drill or restore.
 - [ ] Staging has its own Redis, SeaweedFS bucket, credentials, and domain. It
       is not reachable from the public internet, or it is behind Basic Auth
       over HTTPS.
@@ -110,7 +123,9 @@ PostgreSQL 18 host. Do not create the scratch database on the production
 cluster.
 
 ```bash
-export DRILL_DB='rf_restore_drill_2026q4'
+# Override DRILL_DB to name a specific drill; the default is date-stamped so
+# two drills cannot collide and no quarter is hard-coded here.
+export DRILL_DB="${DRILL_DB:-rf_restore_drill_$(date -u +%Y%m%d)}"
 export PGHOST='<staging-postgis-service>'
 export PGPORT=5432
 export PGUSER=rf_owner
@@ -594,3 +609,5 @@ clean up.
   round-trip smoke.
 - [`deploy/db/README.md`](../../deploy/db/README.md) — role grant matrix and
   role bootstrap/check scripts.
+- [`post-launch-backlog.md`](post-launch-backlog.md) — deferred PITR/HA and
+  other production hardening that this drill does not cover.

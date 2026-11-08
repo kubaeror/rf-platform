@@ -16,11 +16,17 @@ data dump, and no third-party analytics.
 - **Rust workspace** (`backend/`) — Axum HTTP API, ingestors, RF engine, live
   workers, and watchdog, split into small crates.
 - **PostgreSQL 18 + PostGIS 3.6** — system of record. Stations, channels,
-  provenance, reference geometry, and change history all live here.
+  provenance, reference geometry, and change history all live here. The
+  `postgis/postgis:18-3.6` image used by Compose and production Coolify is
+  pinned to the same multi-arch digest; do not replace it with a floating tag.
 - **Redis 8.10.2** — cache and ephemeral coordination only. Losing Redis never
   loses data.
-- **S3-compatible storage** — raw source snapshots (SeaweedFS locally, any
-  S3-compatible provider in production) in the `rf-raw` bucket.
+- **S3-compatible storage** — raw source snapshots in the `rf-raw` bucket
+  (SeaweedFS in local Compose and in the Coolify deployment; any compatible
+  provider that exposes the same S3 API is an option). Only the scheduled
+  ingestor reads and writes this bucket; the API, live workers, watchdog, and
+  migration job have no S3 credentials. Backups use a separate off-host bucket
+  with their own `BACKUP_S3_*` / `AWS_*` credentials.
 - **Frontend** (`frontend/`) — Vite + React SPA served as static files by
   Nginx. MapLibre GL renders the map, and the SPA reaches the API on the same
   origin through `/api`.
@@ -30,7 +36,9 @@ see [`deploy/coolify.md`](deploy/coolify.md), including the separate
 [staging project](deploy/coolify.md#staging),
 [resource limits and log rotation](deploy/coolify.md#resource-limits-log-rotation-and-disk-alerts),
 and the quarterly
-[restore drill runbook](docs/runbooks/restore-drill.md).
+[restore drill runbook](docs/runbooks/restore-drill.md). Production hardening
+that is deliberately deferred past launch is tracked in the
+[post-launch backlog](docs/runbooks/post-launch-backlog.md).
 
 ## Repository layout
 
@@ -42,6 +50,7 @@ rf-platform/
 │   └── workflows/
 │       └── ci.yml
 ├── .gitignore
+├── LICENSE
 ├── Makefile
 ├── README.md
 ├── docker-compose.yml
@@ -57,6 +66,7 @@ rf-platform/
 │       └── README.md       # per-service roles and grant matrix
 ├── docs/
 │   └── runbooks/
+│       ├── post-launch-backlog.md # deferred production hardening + priority
 │       └── restore-drill.md # quarterly PostGIS/SeaweedFS restore drill
 ├── frontend/
 │   ├── Dockerfile          # Node 24 build -> Nginx runtime
@@ -487,11 +497,11 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `RF_BACKUP_PASSWORD` | Password assigned to `rf_backup`; never commit a production value. |
 | `RF_MAINT_PASSWORD` | Password assigned to `rf_maint`; never commit a production value. |
 | `REDIS_URL` | Redis connection string for caching and readiness checks. |
-| `S3_ENDPOINT` | S3-compatible endpoint for raw snapshot storage. |
-| `S3_REGION` | S3 region; SeaweedFS accepts `us-east-1`. |
-| `S3_ACCESS_KEY` | S3 access key ID. |
-| `S3_SECRET_KEY` | S3 secret access key; generate a unique production value. |
-| `S3_BUCKET` | Bucket for raw source files (`rf-raw`). |
+| `S3_ENDPOINT` | S3-compatible endpoint for raw snapshot storage, read only by the scheduled ingestor (SeaweedFS in local Compose and Coolify; any compatible provider). The API, live workers, watchdog, migration job, and backup jobs do not use it. |
+| `S3_REGION` | S3 region for the ingestor; SeaweedFS accepts `us-east-1`. |
+| `S3_ACCESS_KEY` | Ingestor-only S3 access key ID. Never grant it to the API, live workers, watchdog, migration job, or backup jobs. |
+| `S3_SECRET_KEY` | Ingestor-only S3 secret access key; generate a unique production value and never share it. |
+| `S3_BUCKET` | Ingestor bucket for raw source files (`rf-raw`). |
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
 | `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
@@ -536,6 +546,10 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
+The checks include exact `pg_get_expr` strings for generated columns and
+partial-index predicates, plus exact view definitions. Those strings are
+deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
+major PostgreSQL upgrade before restoring or migrating production.
 
 - **`stations`** — one row per licensed station, site, or point-to-point link.
   `business_key` is the stable identity, `station_kind` distinguishes kinds
@@ -645,7 +659,9 @@ PostGIS is the system of record and SeaweedFS holds raw snapshots that may not
 be re-downloadable, so both have automated backups. PostGIS has an automated
 restore round-trip smoke; SeaweedFS has a documented manual restore drill.
 The backup image lives in `deploy/backup/` and is based on the pinned
-`postgres:18.6` client, so `pg_dump`/`pg_restore` match the production server.
+`postgres:18.6` client, and its Docker client fallback uses the same
+digest-pinned `postgis/postgis:18-3.6` image as production, so
+`pg_dump`/`pg_restore` and the server cannot drift apart silently.
 
 ```bash
 docker build -t rf-backup deploy/backup
@@ -1490,3 +1506,8 @@ but a dependency or the schema is not.
 **S3 uploads fail locally.** Confirm SeaweedFS is healthy on port 8333 and that
 `S3_ENDPOINT`, `S3_ACCESS_KEY`, and `S3_SECRET_KEY` in `.env` match the
 Compose service. The bucket `rf-raw` must exist before ingestors write to it.
+
+## License
+
+MIT; see [`LICENSE`](LICENSE). The Rust workspace declares `license = "MIT"` in
+`backend/Cargo.toml`.

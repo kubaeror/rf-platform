@@ -10,6 +10,31 @@ require() {
   fi
 }
 
+# Verify that relative Markdown links in the live docs point at a real file.
+# Fenced code blocks are ignored so shell examples cannot create false links.
+check_links() {
+  python3 - "$@" <<'PY'
+import pathlib
+import re
+import sys
+
+missing = []
+for name in sys.argv[1:]:
+    path = pathlib.Path(name)
+    text = re.sub(r"```.*?```", "", path.read_text(encoding="utf-8"), flags=re.S)
+    for match in re.finditer(r"\[[^\]]*\]\(([^)]+)\)", text):
+        target = match.group(1).strip().split()[0]
+        if not target or target.startswith(("#", "/", "http://", "https://", "mailto:")):
+            continue
+        relative = target.split("#", 1)[0]
+        if relative and not (path.parent / relative).resolve().exists():
+            missing.append(f"{name}: broken relative link: {target}")
+if missing:
+    print("\n".join(missing), file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
 require README.md "docker compose up -d --wait"
 require README.md "sqlx migrate run"
 require README.md "GET /health"
@@ -203,6 +228,25 @@ require deploy/scheduler/env/backup-seaweedfs.env.example "seaweedfs-uuid"
 
 require docs/runbooks/restore-drill.md "RPO"
 require docs/runbooks/restore-drill.md "RTO"
+require docs/runbooks/restore-drill.md "DRILL_DB"
+require docs/runbooks/restore-drill.md "rf-owner-password"
+require docs/runbooks/restore-drill.md "pg_get_expr"
+require docs/runbooks/restore-drill.md "--user \"\$(id -u):\$(id -g)\""
+
+require docs/runbooks/post-launch-backlog.md "## MFA, SSO, and OIDC"
+require docs/runbooks/post-launch-backlog.md "## Admin audit log"
+require docs/runbooks/post-launch-backlog.md "## Structured logs, metrics, and OpenTelemetry"
+require docs/runbooks/post-launch-backlog.md "## Frontend error boundary"
+require docs/runbooks/post-launch-backlog.md "## Login CSRF and Origin check"
+require docs/runbooks/post-launch-backlog.md "## Shorter idle sessions and breached-password checks"
+require docs/runbooks/post-launch-backlog.md "## PostgreSQL PITR and HA"
+require docs/runbooks/post-launch-backlog.md "## SBOM, image scanning, and signing"
+require docs/runbooks/post-launch-backlog.md "## Staging auto-deploy"
+require docs/runbooks/post-launch-backlog.md "## Self-hosted map tiles and OpenFreeMap risk"
+require docs/runbooks/post-launch-backlog.md "## Per-user limits for \`/scan\` and MVT"
+require docs/runbooks/post-launch-backlog.md "## Remaining dev-only npm audit findings"
+require docs/runbooks/post-launch-backlog.md "Why post-launch"
+require docs/runbooks/post-launch-backlog.md "Priority"
 
 require deploy/db/README.md "bootstrap-db-roles.sh"
 require deploy/db/README.md "check-db-roles.sh"
@@ -273,6 +317,20 @@ require README.md "VITE_MAP_STYLE_URL"
 require README.md "make test-db-guard"
 require README.md "snapshot this variable from the shell"
 require README.md "three runs, median assertions"
+require README.md "post-launch-backlog.md"
+require README.md "pg_get_expr"
+require README.md "Ingestor-only S3 access key ID"
+require README.md "LICENSE"
+require LICENSE "MIT License"
+require LICENSE "Copyright (c) 2026 RF Platform contributors"
+
+require deploy/coolify.md "STAGING_ADMIN_PASSWORD"
+require deploy/coolify.md "/run/secrets/staging-admin-password"
+require deploy/coolify.md "rf-owner-password"
+require deploy/coolify.md "rf-owner.pgpass"
+require deploy/coolify.md "DRILL_DB"
+require deploy/coolify.md "does not use this endpoint"
+require deploy/coolify.md "post-launch-backlog.md"
 
 # SESSION_SECRET and MAP_STYLE_URL were never read by the backend and were
 # removed. Keep them out of live docs; VITE_MAP_STYLE_URL is the only allowed
@@ -298,5 +356,15 @@ if grep -Fq "S3_SECRET_KEY=secret" deploy/coolify.md; then
   echo "production docs must not contain local dev S3 credentials" >&2
   exit 1
 fi
+
+check_links \
+  README.md \
+  deploy/coolify.md \
+  deploy/db/README.md \
+  deploy/scheduler/README.md \
+  docs/runbooks/restore-drill.md \
+  docs/runbooks/post-launch-backlog.md \
+  frontend/README.md \
+  data/geonames-pl-cities.README.md
 
 echo "docs ok"
