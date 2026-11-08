@@ -10,6 +10,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::bail;
+use core_models::enums::SourceType;
 
 /// Default `API_BASE_URL`.
 pub const DEFAULT_API_BASE_URL: &str = "http://api:8080";
@@ -23,6 +24,11 @@ pub const DEFAULT_DISPATCH_SECS: u64 = 10;
 pub const DEFAULT_HEALTH_SECS: u64 = 60;
 /// Default `WATCHDOG_MAX_ATTEMPTS`.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
+/// Default `WATCHDOG_INGEST_STALE_SECS` (35 days).
+pub const DEFAULT_INGEST_STALE_SECS: u64 = 3_024_000;
+/// Default `WATCHDOG_INGEST_SOURCES`, in `Source::as_str()` terms.
+pub const DEFAULT_INGEST_SOURCES: &str =
+    "RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP";
 
 /// Runtime configuration for the matcher, dispatcher, and health loops.
 #[derive(Clone)]
@@ -47,6 +53,11 @@ pub struct Config {
     pub health_interval: Duration,
     /// Delivery retries before an alert is marked failed (`WATCHDOG_MAX_ATTEMPTS`).
     pub max_attempts: u32,
+    /// Maximum age of the newest successful ingest run
+    /// (`WATCHDOG_INGEST_STALE_SECS`).
+    pub ingest_stale_after: Duration,
+    /// Ingest sources monitored for staleness (`WATCHDOG_INGEST_SOURCES`).
+    pub ingest_sources: Vec<String>,
 }
 
 impl fmt::Debug for Config {
@@ -69,6 +80,8 @@ impl fmt::Debug for Config {
             .field("dispatch_interval", &self.dispatch_interval)
             .field("health_interval", &self.health_interval)
             .field("max_attempts", &self.max_attempts)
+            .field("ingest_stale_after", &self.ingest_stale_after)
+            .field("ingest_sources", &self.ingest_sources)
             .finish()
     }
 }
@@ -129,6 +142,12 @@ impl Config {
         if max_attempts == 0 {
             bail!("WATCHDOG_MAX_ATTEMPTS must be at least 1");
         }
+        let ingest_stale_after = parse_duration(
+            lookup("WATCHDOG_INGEST_STALE_SECS"),
+            "WATCHDOG_INGEST_STALE_SECS",
+            DEFAULT_INGEST_STALE_SECS,
+        )?;
+        let ingest_sources = parse_sources(lookup("WATCHDOG_INGEST_SOURCES"))?;
 
         Ok(Self {
             database_url,
@@ -141,6 +160,8 @@ impl Config {
             dispatch_interval,
             health_interval,
             max_attempts,
+            ingest_stale_after,
+            ingest_sources,
         })
     }
 }
@@ -176,6 +197,32 @@ fn parse_duration(raw: Option<String>, key: &str, default_secs: u64) -> anyhow::
     Ok(Duration::from_secs(secs))
 }
 
+/// Parse a comma-separated source list and normalize it to `Source::as_str()`.
+///
+/// Rejecting unknown names avoids silently monitoring a typo that would then
+/// look permanently missing. Duplicates are dropped, keeping the first order.
+fn parse_sources(raw: Option<String>) -> anyhow::Result<Vec<String>> {
+    let raw = non_empty(raw).unwrap_or_else(|| DEFAULT_INGEST_SOURCES.to_string());
+    let mut sources: Vec<String> = Vec::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            bail!("WATCHDOG_INGEST_SOURCES must not contain an empty source");
+        }
+        let source: SourceType = entry
+            .parse()
+            .map_err(|_| anyhow::anyhow!("WATCHDOG_INGEST_SOURCES has unknown source {entry:?}"))?;
+        let name = source.as_str().to_string();
+        if !sources.contains(&name) {
+            sources.push(name);
+        }
+    }
+    if sources.is_empty() {
+        bail!("WATCHDOG_INGEST_SOURCES must list at least one source");
+    }
+    Ok(sources)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +249,25 @@ mod tests {
         assert_eq!(config.dispatch_interval, Duration::from_secs(10));
         assert_eq!(config.health_interval, Duration::from_secs(60));
         assert_eq!(config.max_attempts, 5);
+        assert_eq!(
+            config.ingest_stale_after,
+            Duration::from_secs(DEFAULT_INGEST_STALE_SECS)
+        );
+        assert_eq!(
+            config.ingest_sources,
+            [
+                "RRL",
+                "RADIOLINK",
+                "PWP",
+                "BROADCAST_RADIO",
+                "BROADCAST_TV",
+                "AMATEUR",
+                "GSM",
+                "AIRPORT",
+                "REGISTRY",
+                "PKP",
+            ]
+        );
     }
 
     #[test]
@@ -220,6 +286,8 @@ mod tests {
             ("WATCHDOG_DISPATCH_SECS", "5"),
             ("WATCHDOG_HEALTH_SECS", "120"),
             ("WATCHDOG_MAX_ATTEMPTS", "3"),
+            ("WATCHDOG_INGEST_STALE_SECS", "3600"),
+            ("WATCHDOG_INGEST_SOURCES", "rrl, broadcast_tv ,PWP,RRL"),
         ]))
         .expect("overrides");
 
@@ -236,6 +304,8 @@ mod tests {
         assert_eq!(config.dispatch_interval, Duration::from_secs(5));
         assert_eq!(config.health_interval, Duration::from_secs(120));
         assert_eq!(config.max_attempts, 3);
+        assert_eq!(config.ingest_stale_after, Duration::from_secs(3600));
+        assert_eq!(config.ingest_sources, ["RRL", "BROADCAST_TV", "PWP"]);
     }
 
     #[test]
@@ -274,6 +344,33 @@ mod tests {
                 "{key}={value:?} produced an unrelated error: {error}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_unknown_or_empty_ingest_sources() {
+        for value in ["RRL,NOPE", "RRL,,PWP", ","] {
+            let error = Config::from_lookup(lookup_from(&[("WATCHDOG_INGEST_SOURCES", value)]))
+                .expect_err("invalid ingest sources must be rejected");
+            assert!(
+                error.to_string().contains("WATCHDOG_INGEST_SOURCES"),
+                "{value:?} produced an unrelated error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_ingest_settings_fall_back_to_defaults() {
+        let config = Config::from_lookup(lookup_from(&[
+            ("WATCHDOG_INGEST_STALE_SECS", " "),
+            ("WATCHDOG_INGEST_SOURCES", ""),
+        ]))
+        .expect("blank ingest settings");
+
+        assert_eq!(
+            config.ingest_stale_after,
+            Duration::from_secs(DEFAULT_INGEST_STALE_SECS)
+        );
+        assert_eq!(config.ingest_sources.len(), 10);
     }
 
     #[test]
