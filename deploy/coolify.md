@@ -1057,6 +1057,33 @@ Store backup credentials in Coolify, not in the repository. Do not reuse the
 ingestor's S3 credentials, the owner database URL, or the local development
 values from `.env.example`.
 
+## Release gates
+
+Do not deploy a commit that has not passed the six required CI checks on an
+up-to-date `Master`: `test`, `frontend`, `migrations`, `docker`, `e2e`, and
+`audit`. The `backup-restore` job also runs on every push but is not part of the
+required branch-protection set.
+
+`audit` fails on any new Rust advisory or production frontend vulnerability.
+The only ignored Rust advisories are the five documented `rustls-webpki 0.102.8`
+ones; that crate is pulled in only by an unused `rumqttc` TLS error variant,
+while the TLS stack that actually runs is `rustls 0.23` with
+`rustls-webpki 0.103.16`.
+
+Apply or refresh the protection from the repository root with an
+admin-authenticated `gh`:
+
+```bash
+# Print the JSON payload without calling the API.
+./scripts/setup-branch-protection.sh --dry-run
+
+# PUT the protection settings to GitHub.
+./scripts/setup-branch-protection.sh --apply
+```
+
+Then merge only after every required check is green and the branch is current.
+CI still never deploys: production remains a manual Coolify action.
+
 ## Upgrades and rollback
 
 1. Review the commit and any new migration locally.

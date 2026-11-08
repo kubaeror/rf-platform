@@ -72,6 +72,7 @@ rf-platform/
 │   ├── role-behavior-smoke.sh # trigger path, negative writes, pg_dump
 │   ├── role-smoke.sh       # API runtime smoke as rf_api
 │   ├── seed-admin.sh       # one-off admin bootstrap
+│   ├── setup-branch-protection.sh # required CI checks on Master
 │   └── smoke.sh            # end-to-end foundation and API smoke test
 └── backend/
     ├── .dockerignore
@@ -107,6 +108,40 @@ rf-platform/
 
 `docker-compose.yml` is local infrastructure only; the API is not part of the
 Compose stack. Migrations live in `backend/migrations/`, one concern per file.
+
+## CI and release gates
+
+`.github/workflows/ci.yml` runs on every push and pull request. The required
+release gates are:
+
+| Job | What it enforces |
+| --- | --- |
+| `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, and `scripts/check-docs.sh`. |
+| `frontend` | `npm ci`, lint, type-check, unit tests, production build, and bundle budgets. |
+| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
+| `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
+| `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
+| `audit` | `cargo audit` with only the five documented `rustls-webpki` ignores, plus `npm audit --omit=dev`. |
+
+The `backup-restore` job also runs the PostGIS backup/restore smoke on every
+push but is not part of the required branch-protection set.
+
+Protect `Master` so a pull request cannot merge unless the six checks above pass
+on an up-to-date branch, force pushes and deletions are blocked, and
+administrators keep an emergency override:
+
+```bash
+# Preview the exact JSON; makes no API call.
+./scripts/setup-branch-protection.sh --dry-run
+
+# Requires gh authenticated with admin rights on the repository.
+./scripts/setup-branch-protection.sh --apply
+```
+
+Set `BRANCH=<name>` if the protected branch is not `Master`.
+
+A green CI run never deploys anything. Production remains a manual Coolify
+action; see [`deploy/coolify.md`](deploy/coolify.md).
 
 ## Prerequisites
 
