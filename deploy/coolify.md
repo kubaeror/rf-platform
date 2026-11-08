@@ -534,6 +534,16 @@ bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
 | `S3_BUCKET` | `rf-raw` |
 | `RUST_LOG` | `info` |
 | `INGEST_USER_AGENT` | Contactable value, for example `rf-platform-uke-ingestor/0.1 (+https://<host>)` |
+| `INGEST_MAX_DOWNLOAD_BYTES` | `268435456` (256 MiB); largest accepted download. |
+| `INGEST_MAX_UNCOMPRESSED_BYTES` | `536870912` (512 MiB); combined uncompressed ZIP limit. |
+| `INGEST_MAX_PDF_BYTES` | `67108864` (64 MiB); largest accepted PDF input. |
+| `INGEST_MAX_PDF_OUTPUT_BYTES` | `33554432` (32 MiB); largest accepted `pdftotext` output. |
+| `INGEST_PDF_TIMEOUT_SECS` | `60`; per-document `pdftotext` timeout. |
+
+The five input limits protect the container from OOM or disk exhaustion if a
+publisher serves an unexpectedly large or malformed file. A snapshot that
+exceeds a limit fails with an error before derived rows are written; no partial
+snapshot is kept.
 
 Use the limited `rf_ingestor` URL, never the `rf_owner` migration credentials.
 The ingestor only needs DML rights on the data tables plus the ability to write

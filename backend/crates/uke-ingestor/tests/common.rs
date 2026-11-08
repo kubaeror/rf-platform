@@ -7,7 +7,7 @@ use uke_ingestor::common::{
     read_xlsx_table, read_xlsx_table_named,
 };
 use uke_ingestor::error::IngestError;
-use uke_ingestor::pdf::{extract_text, parse_text};
+use uke_ingestor::pdf::{PdfLimits, extract_text, parse_text};
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).expect("valid test date")
@@ -131,9 +131,43 @@ fn parse_text_cleans_pdftotext_output() {
 #[test]
 #[ignore = "requires pdftotext from poppler-utils"]
 fn extracts_text_with_pdftotext() {
-    let text = extract_text(&minimal_pdf()).unwrap();
+    let text = extract_text(&minimal_pdf(), &PdfLimits::default()).unwrap();
 
     assert!(text.contains("Hello UKE"), "unexpected text: {text:?}");
+}
+
+#[test]
+fn pdf_rejects_input_over_limit() {
+    let limits = PdfLimits {
+        max_input_bytes: 10,
+        ..PdfLimits::default()
+    };
+
+    let error = extract_text(b"0123456789a", &limits).expect_err("input over the limit must fail");
+
+    assert!(matches!(error, IngestError::Pdf(message) if message.contains("limit")));
+}
+
+#[test]
+fn malformed_cfb_returns_error_not_panic() {
+    // Truncated OLE2/CFB header: calamine must reject it without panicking.
+    let mut bytes = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    bytes.extend_from_slice(&[0u8; 504]);
+
+    let result = std::panic::catch_unwind(|| read_xlsx_sheet(&bytes));
+
+    let parsed = result.expect("malformed CFB must not panic");
+    assert!(parsed.is_err(), "malformed CFB must return an error");
+}
+
+#[test]
+fn malformed_xlsx_returns_error_not_panic() {
+    let bytes = b"PK\x03\x04this is not a valid xlsx package";
+
+    let result = std::panic::catch_unwind(|| read_xlsx_sheet(bytes));
+
+    let parsed = result.expect("malformed XLSX must not panic");
+    assert!(parsed.is_err(), "malformed XLSX must return an error");
 }
 
 fn build_xlsx() -> Vec<u8> {

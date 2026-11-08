@@ -193,7 +193,7 @@ fn workbook_archive(name: &str, rows: &[Row]) -> Bytes {
 }
 
 fn parse_archive(bytes: Bytes, ctx: &ParseContext) -> Result<ParseResult, IngestError> {
-    let archive = RawArchive::from_bytes(&snapshot(), bytes).expect("build archive");
+    let archive = RawArchive::from_bytes(&snapshot(), bytes, u64::MAX).expect("build archive");
     gsm::parse(&archive, ctx)
 }
 

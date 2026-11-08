@@ -290,7 +290,7 @@ fn fixture_archive() -> Bytes {
 }
 
 fn parse_bytes(bytes: Bytes, ctx: &ParseContext) -> Result<ParseResult, IngestError> {
-    let archive = RawArchive::from_bytes(&ctx.snapshot, bytes).expect("build archive");
+    let archive = RawArchive::from_bytes(&ctx.snapshot, bytes, u64::MAX).expect("build archive");
     amateur::parse(&archive, ctx)
 }
 

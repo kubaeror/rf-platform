@@ -42,8 +42,14 @@ impl RawArchive {
     ///
     /// ZIP payloads are unpacked in name order; any other payload is treated
     /// as a single file named after the snapshot. Empty payloads and ZIPs
-    /// without file entries are rejected.
-    pub fn from_bytes(snapshot: &Snapshot, bytes: Bytes) -> Result<Self> {
+    /// without file entries are rejected. ZIP entries whose declared or actual
+    /// uncompressed size would exceed `max_uncompressed_bytes` are rejected
+    /// before they are allocated.
+    pub fn from_bytes(
+        snapshot: &Snapshot,
+        bytes: Bytes,
+        max_uncompressed_bytes: u64,
+    ) -> Result<Self> {
         if bytes.is_empty() {
             return Err(IngestError::Parse(format!(
                 "archive for {} is empty",
@@ -53,7 +59,7 @@ impl RawArchive {
 
         let sha256 = sha256_hex(&bytes);
         let files = if is_zip(&bytes) {
-            extract_zip(&bytes)?
+            extract_zip(&bytes, max_uncompressed_bytes)?
         } else {
             vec![single_file(snapshot, bytes.clone())]
         };
@@ -75,11 +81,17 @@ impl RawArchive {
 }
 
 /// Extract every non-directory entry from a ZIP payload, sorted by name.
-pub fn extract_zip(bytes: &[u8]) -> Result<Vec<RawFile>> {
+///
+/// The declared size of each entry and the running uncompressed total are
+/// checked against `max_uncompressed_bytes` before memory is allocated. The
+/// reader is also capped so a lying ZIP header cannot exceed the remaining
+/// budget.
+pub fn extract_zip(bytes: &[u8], max_uncompressed_bytes: u64) -> Result<Vec<RawFile>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| IngestError::Parse(format!("invalid ZIP archive: {error}")))?;
 
     let mut files = Vec::with_capacity(archive.len());
+    let mut total_uncompressed: u64 = 0;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| {
             IngestError::Parse(format!("failed to read ZIP entry {index}: {error}"))
@@ -93,10 +105,38 @@ pub fn extract_zip(bytes: &[u8]) -> Result<Vec<RawFile>> {
             .name()
             .map_err(|error| IngestError::Parse(format!("invalid ZIP entry name: {error}")))?
             .into_owned();
-        let mut contents = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut contents).map_err(|error| {
-            IngestError::Parse(format!("failed to read ZIP entry {name}: {error}"))
-        })?;
+        let entry_size = entry.size();
+        if entry_size > max_uncompressed_bytes {
+            return Err(IngestError::Parse(format!(
+                "ZIP entry {name} is {entry_size} bytes, over the {max_uncompressed_bytes} byte uncompressed limit"
+            )));
+        }
+        let remaining = max_uncompressed_bytes - total_uncompressed;
+        if entry_size > remaining {
+            return Err(IngestError::Parse(format!(
+                "ZIP entry {name} would grow the uncompressed archive to {} bytes, over the {max_uncompressed_bytes} byte limit",
+                total_uncompressed + entry_size
+            )));
+        }
+
+        // Bound the allocation and the read itself; a malformed header may
+        // declare less than the entry actually expands to.
+        let capacity = entry_size.min(64 * 1024) as usize;
+        let mut contents = Vec::with_capacity(capacity);
+        (&mut entry)
+            .take(remaining.saturating_add(1))
+            .read_to_end(&mut contents)
+            .map_err(|error| {
+                IngestError::Parse(format!("failed to read ZIP entry {name}: {error}"))
+            })?;
+
+        let actual_size = contents.len() as u64;
+        if actual_size > remaining {
+            return Err(IngestError::Parse(format!(
+                "ZIP entry {name} expands to {actual_size} bytes, over the remaining {remaining} byte uncompressed limit"
+            )));
+        }
+        total_uncompressed += actual_size;
 
         files.push(RawFile {
             name,

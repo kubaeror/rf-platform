@@ -41,7 +41,7 @@ fn zip_bytes(entries: &[(&str, &[u8])]) -> Bytes {
 #[test]
 fn zip_yields_files_in_name_order() {
     let bytes = zip_bytes(&[("b.csv", b"second"), ("a.csv", b"first")]);
-    let archive = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes.clone())
+    let archive = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes.clone(), u64::MAX)
         .expect("extract archive");
 
     assert_eq!(archive.sha256, sha256_hex(&bytes));
@@ -56,8 +56,8 @@ fn zip_yields_files_in_name_order() {
 #[test]
 fn zip_ignores_directory_entries() {
     let bytes = zip_bytes(&[("dir/", b""), ("dir/a.csv", b"first")]);
-    let archive =
-        RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes).expect("extract archive");
+    let archive = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes, u64::MAX)
+        .expect("extract archive");
 
     assert_eq!(archive.files.len(), 1);
     assert_eq!(archive.files[0].name, "dir/a.csv");
@@ -66,7 +66,7 @@ fn zip_ignores_directory_entries() {
 #[test]
 fn single_csv_is_named_from_snapshot() {
     let bytes = Bytes::from_static(b"name,frequency\nRRL-1,100.0\n");
-    let archive = RawArchive::from_bytes(&snapshot("1070-300.csv", "csv"), bytes.clone())
+    let archive = RawArchive::from_bytes(&snapshot("1070-300.csv", "csv"), bytes.clone(), u64::MAX)
         .expect("single file archive");
 
     assert_eq!(archive.sha256, sha256_hex(&bytes));
@@ -77,7 +77,7 @@ fn single_csv_is_named_from_snapshot() {
 
 #[test]
 fn empty_archive_is_rejected() {
-    let error = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), Bytes::new())
+    let error = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), Bytes::new(), u64::MAX)
         .expect_err("empty archive");
 
     assert!(matches!(error, IngestError::Parse(_)));
@@ -86,10 +86,33 @@ fn empty_archive_is_rejected() {
 #[test]
 fn zip_without_files_is_rejected() {
     let bytes = zip_bytes(&[]);
-    let error =
-        RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes).expect_err("empty zip");
+    let error = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes, u64::MAX)
+        .expect_err("empty zip");
 
     assert!(matches!(error, IngestError::Parse(_)));
+}
+
+#[test]
+fn archive_rejects_zip_entry_over_limit() {
+    let payload = vec![0u8; 1024 * 1024];
+    let bytes = zip_bytes(&[("big.csv", &payload)]);
+
+    let error = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes, 1024)
+        .expect_err("entry over the uncompressed limit must fail");
+
+    assert!(matches!(error, IngestError::Parse(message) if message.contains("limit")));
+}
+
+#[test]
+fn archive_rejects_total_uncompressed_over_limit() {
+    let first = vec![0u8; 700];
+    let second = vec![0u8; 700];
+    let bytes = zip_bytes(&[("a.csv", &first), ("b.csv", &second)]);
+
+    let error = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes, 1024)
+        .expect_err("combined uncompressed size over the limit must fail");
+
+    assert!(matches!(error, IngestError::Parse(message) if message.contains("limit")));
 }
 
 #[test]

@@ -367,7 +367,7 @@ fn parse_archive(
     bytes: Bytes,
     ctx: &ParseContext,
 ) -> Result<uke_ingestor::drafts::ParseResult, IngestError> {
-    let archive = RawArchive::from_bytes(&snapshot(), bytes).expect("build archive");
+    let archive = RawArchive::from_bytes(&snapshot(), bytes, u64::MAX).expect("build archive");
     radiolink::parse(&archive, ctx)
 }
 

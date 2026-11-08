@@ -72,7 +72,7 @@ fn archive_with(name: &str, bytes: Bytes, ctx: &ParseContext) -> RawArchive {
             .to_string(),
         ..ctx.snapshot.clone()
     };
-    RawArchive::from_bytes(&snapshot, bytes).expect("build archive")
+    RawArchive::from_bytes(&snapshot, bytes, u64::MAX).expect("build archive")
 }
 
 #[test]

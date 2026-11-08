@@ -11,6 +11,7 @@ use std::time::Duration;
 use chrono::NaiveDate;
 
 use crate::error::{IngestError, Result};
+use crate::pdf::PdfLimits;
 
 /// Default `INGEST_USER_AGENT`.
 pub const DEFAULT_USER_AGENT: &str = "rf-platform-uke-ingestor/0.1";
@@ -20,6 +21,16 @@ pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 60;
 pub const DEFAULT_MAX_RETRIES: u32 = 3;
 /// Default `INGEST_CUTOFF`.
 pub const DEFAULT_CUTOFF: &str = "2026-01-01";
+/// Default `INGEST_MAX_DOWNLOAD_BYTES` (256 MiB).
+pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 268_435_456;
+/// Default `INGEST_MAX_UNCOMPRESSED_BYTES` (512 MiB).
+pub const DEFAULT_MAX_UNCOMPRESSED_BYTES: u64 = 536_870_912;
+/// Default `INGEST_MAX_PDF_BYTES` (64 MiB).
+pub const DEFAULT_MAX_PDF_BYTES: u64 = 67_108_864;
+/// Default `INGEST_MAX_PDF_OUTPUT_BYTES` (32 MiB).
+pub const DEFAULT_MAX_PDF_OUTPUT_BYTES: u64 = 33_554_432;
+/// Default `INGEST_PDF_TIMEOUT_SECS`.
+pub const DEFAULT_PDF_TIMEOUT_SECS: u64 = 60;
 
 /// Runtime configuration for the ingestor.
 ///
@@ -51,6 +62,17 @@ pub struct Config {
     pub cutoff: NaiveDate,
     /// Scratch directory for downloads and extraction (`INGEST_TEMP_DIR`).
     pub temp_dir: PathBuf,
+    /// Maximum size of one downloaded payload (`INGEST_MAX_DOWNLOAD_BYTES`).
+    pub max_download_bytes: u64,
+    /// Maximum combined uncompressed size of ZIP entries
+    /// (`INGEST_MAX_UNCOMPRESSED_BYTES`).
+    pub max_uncompressed_bytes: u64,
+    /// Maximum PDF input size (`INGEST_MAX_PDF_BYTES`).
+    pub max_pdf_bytes: u64,
+    /// Maximum PDF text output size (`INGEST_MAX_PDF_OUTPUT_BYTES`).
+    pub max_pdf_output_bytes: u64,
+    /// Timeout for one `pdftotext` invocation (`INGEST_PDF_TIMEOUT_SECS`).
+    pub pdf_timeout: Duration,
 }
 
 impl fmt::Debug for Config {
@@ -77,6 +99,11 @@ impl fmt::Debug for Config {
             .field("max_retries", &self.max_retries)
             .field("cutoff", &self.cutoff)
             .field("temp_dir", &self.temp_dir)
+            .field("max_download_bytes", &self.max_download_bytes)
+            .field("max_uncompressed_bytes", &self.max_uncompressed_bytes)
+            .field("max_pdf_bytes", &self.max_pdf_bytes)
+            .field("max_pdf_output_bytes", &self.max_pdf_output_bytes)
+            .field("pdf_timeout", &self.pdf_timeout)
             .finish()
     }
 }
@@ -109,6 +136,27 @@ impl Config {
         let temp_dir = non_empty(lookup("INGEST_TEMP_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("uke-ingestor"));
+        let max_download_bytes = parse_env::<u64>(
+            lookup("INGEST_MAX_DOWNLOAD_BYTES"),
+            "INGEST_MAX_DOWNLOAD_BYTES",
+        )?
+        .unwrap_or(DEFAULT_MAX_DOWNLOAD_BYTES);
+        let max_uncompressed_bytes = parse_env::<u64>(
+            lookup("INGEST_MAX_UNCOMPRESSED_BYTES"),
+            "INGEST_MAX_UNCOMPRESSED_BYTES",
+        )?
+        .unwrap_or(DEFAULT_MAX_UNCOMPRESSED_BYTES);
+        let max_pdf_bytes =
+            parse_env::<u64>(lookup("INGEST_MAX_PDF_BYTES"), "INGEST_MAX_PDF_BYTES")?
+                .unwrap_or(DEFAULT_MAX_PDF_BYTES);
+        let max_pdf_output_bytes = parse_env::<u64>(
+            lookup("INGEST_MAX_PDF_OUTPUT_BYTES"),
+            "INGEST_MAX_PDF_OUTPUT_BYTES",
+        )?
+        .unwrap_or(DEFAULT_MAX_PDF_OUTPUT_BYTES);
+        let pdf_timeout_secs =
+            parse_env::<u64>(lookup("INGEST_PDF_TIMEOUT_SECS"), "INGEST_PDF_TIMEOUT_SECS")?
+                .unwrap_or(DEFAULT_PDF_TIMEOUT_SECS);
 
         Ok(Self {
             database_url: non_empty(lookup("DATABASE_URL")),
@@ -122,7 +170,24 @@ impl Config {
             max_retries,
             cutoff,
             temp_dir,
+            max_download_bytes,
+            max_uncompressed_bytes,
+            max_pdf_bytes,
+            max_pdf_output_bytes,
+            pdf_timeout: Duration::from_secs(pdf_timeout_secs),
         })
+    }
+
+    /// Builds the PDF extraction limits from this configuration.
+    ///
+    /// Sources call this instead of mapping the individual fields, so every
+    /// parser uses the same limits.
+    pub fn pdf_limits(&self) -> PdfLimits {
+        PdfLimits {
+            max_input_bytes: self.max_pdf_bytes,
+            max_output_bytes: self.max_pdf_output_bytes,
+            timeout: self.pdf_timeout,
+        }
     }
 }
 
@@ -208,6 +273,35 @@ mod tests {
         assert_eq!(config.max_retries, 7);
         assert_eq!(config.cutoff, NaiveDate::from_ymd_opt(2026, 2, 3).unwrap());
         assert_eq!(config.temp_dir, PathBuf::from("/tmp/ingest"));
+    }
+
+    #[test]
+    fn config_parses_ingest_limits() {
+        let defaults = Config::from_lookup(lookup_from(&[])).unwrap();
+        assert_eq!(defaults.max_download_bytes, 268435456);
+        assert_eq!(defaults.max_uncompressed_bytes, 536870912);
+        assert_eq!(defaults.max_pdf_bytes, 67108864);
+        assert_eq!(defaults.max_pdf_output_bytes, 33554432);
+        assert_eq!(defaults.pdf_timeout, Duration::from_secs(60));
+
+        let limits = Config::from_lookup(lookup_from(&[
+            ("INGEST_MAX_DOWNLOAD_BYTES", "1024"),
+            ("INGEST_MAX_UNCOMPRESSED_BYTES", "2048"),
+            ("INGEST_MAX_PDF_BYTES", "4096"),
+            ("INGEST_MAX_PDF_OUTPUT_BYTES", "8192"),
+            ("INGEST_PDF_TIMEOUT_SECS", "15"),
+        ]))
+        .unwrap();
+        assert_eq!(limits.max_download_bytes, 1024);
+        assert_eq!(limits.max_uncompressed_bytes, 2048);
+        assert_eq!(limits.max_pdf_bytes, 4096);
+        assert_eq!(limits.max_pdf_output_bytes, 8192);
+        assert_eq!(limits.pdf_timeout, Duration::from_secs(15));
+
+        let pdf_limits = limits.pdf_limits();
+        assert_eq!(pdf_limits.max_input_bytes, 4096);
+        assert_eq!(pdf_limits.max_output_bytes, 8192);
+        assert_eq!(pdf_limits.timeout, Duration::from_secs(15));
     }
 
     #[test]

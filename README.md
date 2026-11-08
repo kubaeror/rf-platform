@@ -756,6 +756,19 @@ Ingestion-specific environment variables:
 | `INGEST_TEMP_DIR` | Scratch directory for downloads and extraction, default under the system temp directory. |
 | `INGEST_HTTP_TIMEOUT_SECS` | Per-request HTTP timeout, default `60`. |
 | `INGEST_MAX_RETRIES` | Retries for transient HTTP failures, default `3`. |
+| `INGEST_MAX_DOWNLOAD_BYTES` | Maximum size of one downloaded payload, default `268435456` (256 MiB). |
+| `INGEST_MAX_UNCOMPRESSED_BYTES` | Maximum combined uncompressed size of ZIP entries, default `536870912` (512 MiB). |
+| `INGEST_MAX_PDF_BYTES` | Maximum PDF input size, default `67108864` (64 MiB). |
+| `INGEST_MAX_PDF_OUTPUT_BYTES` | Maximum extracted PDF text size, default `33554432` (32 MiB). |
+| `INGEST_PDF_TIMEOUT_SECS` | Per-document `pdftotext` timeout, default `60`. |
+
+The five size/time limits protect the ingestor from OOM and runaway extraction
+when a publisher serves an unexpectedly large or hostile file. A snapshot that
+exceeds any limit fails with an error before its derived rows are written, so
+the run is never left with a partial snapshot. ZIP limits are enforced per
+entry and on the running uncompressed total before memory is allocated, and
+downloads are streamed and checked against `Content-Length` as well as the
+actual number of bytes received.
 
 ## Live feeds
 

@@ -375,8 +375,9 @@ fn limit_counts_records() {
 #[test]
 fn parses_text_archive_through_parse() {
     let ctx = context("BIP_SHIP", "statkowe_10_2026.txt", date(2026, 10, 5));
-    let archive = RawArchive::from_bytes(&ctx.snapshot, Bytes::from_static(SHIP.as_bytes()))
-        .expect("build archive");
+    let archive =
+        RawArchive::from_bytes(&ctx.snapshot, Bytes::from_static(SHIP.as_bytes()), u64::MAX)
+            .expect("build archive");
 
     let result = registry::parse(&archive, &ctx).expect("parse archive");
     let entries = entries(&result);
@@ -391,8 +392,9 @@ fn parses_text_archive_through_parse() {
 #[test]
 fn rejects_unknown_dataset() {
     let ctx = context("BIP_UNKNOWN", "unknown.txt", date(2026, 10, 5));
-    let archive = RawArchive::from_bytes(&ctx.snapshot, Bytes::from_static(SHIP.as_bytes()))
-        .expect("build archive");
+    let archive =
+        RawArchive::from_bytes(&ctx.snapshot, Bytes::from_static(SHIP.as_bytes()), u64::MAX)
+            .expect("build archive");
 
     let error = registry::parse(&archive, &ctx).expect_err("unknown dataset must fail");
     assert!(matches!(error, IngestError::Parse(_)), "got {error:?}");

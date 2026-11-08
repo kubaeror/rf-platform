@@ -13,6 +13,7 @@ use core_models::models::{
 };
 
 use crate::dane::Snapshot;
+use crate::pdf::PdfLimits;
 
 /// Run-scoped inputs a parser needs that are not part of the raw archive.
 ///
@@ -29,6 +30,8 @@ pub struct ParseContext {
     pub limit: Option<usize>,
     /// Collect row problems as issues instead of failing the parse.
     pub skip_invalid: bool,
+    /// Size and time limits used when a PDF entry must be extracted.
+    pub pdf_limits: PdfLimits,
 }
 
 impl ParseContext {
@@ -39,6 +42,7 @@ impl ParseContext {
             now,
             limit: None,
             skip_invalid: false,
+            pdf_limits: PdfLimits::default(),
         }
     }
 }
