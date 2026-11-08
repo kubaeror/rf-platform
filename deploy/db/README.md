@@ -4,39 +4,78 @@ The schema is owned by the migration/owner role. Runtime processes connect with
 one dedicated login role each, never with the owner or a superuser.
 `scripts/bootstrap-db-roles.sh` creates and converges those roles; it is
 idempotent and must run after every migration job so grants cover new tables.
+The checker and bootstrap run as the owner; `check-db-roles.sh` also needs
+`OWNER_DATABASE_URL`.
 
 ## Roles
 
 | Role | Used by | Access |
 | --- | --- | --- |
-| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every application table; `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`. |
-| `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `SELECT` on `city_centroids` and `city_centroid_unique`; `USAGE/SELECT` on sequences. No access to `users`, `sessions`, or `watchdogs`; no direct DML on `*_state_history`. |
-| `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; DML on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `USAGE/SELECT` on sequences. No access to `users` or `sessions`. |
-| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state`; `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, and `stations` (channel alerts read the current station row); `USAGE/SELECT` on sequences. No writes to `users` or `sessions`. |
-| `rf_backup` | `pg_dump` | `CONNECT`; `USAGE` on `public`; `SELECT` on all tables and views; `USAGE/SELECT` on sequences. No writes. |
-| `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences. |
+| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables; `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
+| `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids` and `city_centroid_unique`; `USAGE/SELECT` on sequences. No access to `users`, `sessions`, or `watchdogs`. |
+| `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; DML on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `USAGE/SELECT` on sequences. No access to `users` or `sessions`; no history writes. |
+| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state`; `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, and `stations` (channel alerts read the current station row); `USAGE/SELECT` on sequences. No writes to `users` or `sessions`; no history or heartbeat writes. |
+| `rf_backup` | `pg_dump` | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view; `USAGE/SELECT` on sequences. No writes, no `TEMP`. |
+| `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences. No `TEMP`. |
 
-`rf_watchdog` and `rf_ingestor` read the extra relations their runtime SQL
-uses (`stations` for channel alert titles and coordinates, and the
-`city_centroid_unique` view for geocoding). Everything else follows the
-platform grant matrix exactly.
+`rf_ingestor` also reads the `city_centroid_unique` view used by geocoding.
+`rf_watchdog` reads `stations` for channel alert titles and coordinates.
+Everything else follows the platform grant matrix, including the denials; the
+checker iterates every public relation (`r`, `p`, `v`, `f`, `m`), so a missing
+or extra privilege fails CI.
+
+## Role convergence
+
+Every run creates a missing role with `\gexec` and converges an existing one
+with:
+
+```sql
+ALTER ROLE <role> LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'<var>';
+```
+
+It also revokes every role membership involving a service role (in both
+directions), including any membership in the owner/superuser role. This means a
+pre-existing `rf_backup` with `SUPERUSER` or an owner membership is demoted by
+the next bootstrap, not left privileged. `check-db-roles.sh` asserts the
+attributes and the absence of memberships.
+
+Only `rf_ingestor` keeps `TEMP`, because the ingestor creates temporary dedupe
+tables. `PUBLIC` loses `TEMP` as well, so no other role can use a temporary
+table trigger as an escalation path.
 
 ## History triggers
 
 `stations`, `station_channels`, `network_sites`, and `station_sources` have
-append-only `*_state_history` triggers. Trigger functions run with the invoker's
-privileges by default, so a least-privilege ingestor could not insert a station
-without direct DML on the history table. The bootstrap therefore makes the four
-trigger functions `SECURITY DEFINER` with `search_path = pg_catalog, public`.
-They are trigger functions, not callable SQL endpoints, and the service roles
-still cannot write the history tables directly.
+append-only `*_state_history` triggers. The trigger functions stay exactly as
+migrations 0007 and 0011 define them: `SECURITY INVOKER`. The bootstrap does
+not change function security and does not create a definer owner role.
 
-## Bootstrap
+Because the triggers run with the invoker's privileges, `rf_ingestor` receives
+direct `INSERT` on the four derived history tables. That is the only extra
+write the trusted station writer needs; it does not receive
+`SELECT`/`UPDATE`/`DELETE`/`TRUNCATE` there. `rf_backup`, `rf_live`, and
+`rf_watchdog` have no write privilege on those tables. Public `EXECUTE` on the
+four trigger functions is revoked; only `rf_api` and `rf_ingestor` (the trusted
+writers) may call them.
+
+`check-db-roles.sh` asserts that every trigger function is `SECURITY INVOKER`,
+that `PUBLIC` has no `EXECUTE` on them, and that `rf_ingestor` has `INSERT` but
+no other privilege on the four history tables. If a database still carries the
+old `SECURITY DEFINER` state from an unreleased test, reset it manually with
+`ALTER FUNCTION ... SECURITY INVOKER RESET search_path`; the bootstrap
+deliberately does not do that.
+
+PostGIS gives `PUBLIC` `SELECT` on `geography_columns` and `geometry_columns`;
+the bootstrap revokes it and lets `rf_api`/`rf_backup` receive their normal
+relation grants instead.
+
+## Bootstrap and checks
 
 Required environment:
 
 - `OWNER_DATABASE_URL` — owner/migration connection string. Never set it on a
-  runtime resource.
+  runtime resource. It is also used by `check-db-roles.sh`.
 - `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`,
   `RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD` — one
   generated password per role. A missing or empty value aborts the script.
@@ -50,27 +89,37 @@ set -a && . ./.env && set +a
 The script creates roles with `\gexec`, sets each password with
 `ALTER ROLE ... PASSWORD :'var'`, resolves the database name with
 `SELECT current_database() AS db_name \gset`, and applies all grants in one
-transaction. Passwords are read by psql with `\getenv`, so they do not appear
-in process arguments, shell history, or the script's output.
+transaction. Role passwords are read by psql with `\getenv`; the owner
+connection and role connections use scoped `PG*`/`PGPASSWORD` variables, not a
+URL in psql arguments. No secret is printed. The connection string and
+`PGPASSWORD` necessarily exist in the child process environment (visible to
+the same OS user through `/proc`); they are never command arguments.
 
 `check-db-roles.sh` asserts the matrix, including the denials:
 
-- `rf_ingestor` cannot `INSERT users` or `SELECT sessions`.
+- `rf_ingestor` cannot `SELECT users` or `SELECT sessions`, and has `INSERT`
+  but no other privilege on the four history tables.
 - `rf_api` can `SELECT` but not `INSERT` `_sqlx_migrations`.
 - `rf_maint` can `TRUNCATE station_state_history`.
-- `PUBLIC` cannot create objects in `public` or read the bookkeeping tables.
+- `rf_backup`, `rf_live`, and `rf_watchdog` cannot write history tables.
+- `PUBLIC` cannot create objects in `public`, read the bookkeeping tables, use
+  `TEMP`, or execute the trigger functions.
+- Every service role is a non-superuser, non-createdb, non-createrole,
+  non-replication, non-bypassrls login with no memberships.
 
 When the host has no `psql`, both scripts run a throwaway
-`postgis/postgis:18-3.6` client with `--network host`. The container inherits
-only the password environment variables.
+`postgis/postgis:18-3.6` client with `--network host`. The container receives
+the `PG*` variable names, never their values on the command line.
 
-## Runtime smoke
+## Runtime behavior smoke
 
 `scripts/role-smoke.sh` starts `api-server` with `DATABASE_URL` set to
 `RF_API_DATABASE_URL`, creates a temporary admin through the same role, logs
 in, and asserts `200` from `/api/v1/auth/me`, the station MVT tile,
-`/api/v1/scan`, and `/api/v1/live/summary`. It removes the admin and stops the
-API on exit, including after a failure.
+`/api/v1/scan`, and `/api/v1/live/summary`. It verifies `current_user` and a
+`pg_stat_activity` row for `rf_api`/`application_name=rf_role_smoke`, so it is
+testing the new process and the intended role. It removes the admin and stops
+the API on exit, including after a failure.
 
 ```bash
 RF_API_DATABASE_URL="postgres://rf_api:<password>@localhost:5432/rf_platform" \
@@ -79,7 +128,25 @@ API_SERVER_BIN=backend/target/debug/api-server \
   ./scripts/role-smoke.sh
 ```
 
-The default bind is `127.0.0.1:18080`; override it with `ROLE_SMOKE_BIND`.
+The default is a dynamic free loopback port. Set `ROLE_SMOKE_BIND` to a fixed
+`host:port` to pin it; a pinned address must be free or the script fails.
+Every curl call has `--max-time 10`. The
+login JSON is written to a mode-0600 file and sent with
+`curl --data-binary @file`; the connection string is only in the API/admin
+child environment, and psql uses scoped `PGPASSWORD`.
+
+`scripts/role-behavior-smoke.sh` performs the trigger-path test as
+`rf_ingestor` (station, channel, source, and network site, then asserts four
+history rows), proves `rf_backup`/`rf_live`/`rf_watchdog` cannot
+insert/update/delete/truncate history, and runs `pg_dump --schema=public` as
+`rf_backup`. It requires `OWNER_DATABASE_URL` and the
+`RF_INGESTOR/LIVE/WATCHDOG/BACKUP_PASSWORD` variables.
+
+`scripts/backfill-role-smoke.sh` creates a scratch database, migrates it with
+`sqlx migrate run`, bootstraps the roles there, runs
+`api-server admin backfill-state` as `rf_maint`, and drops the scratch
+database. It requires `sqlx-cli` on `PATH`, `OWNER_DATABASE_URL`, all six role
+passwords, and `API_SERVER_BIN`. It never truncates the main database.
 
 ## Rotation and new tables
 
@@ -87,7 +154,8 @@ The default bind is `127.0.0.1:18080`; override it with `ROLE_SMOKE_BIND`.
   `bootstrap-db-roles.sh`, then restarting only the resource that uses it.
 - Re-run the bootstrap after every migration job. Explicit per-service grants
   do not pick up new tables automatically; `rf_api` and `rf_backup` iterate
-  over all current tables, while the other roles need a new line in the script.
+  over all current relations (including materialized views), while the other
+  roles need a new line in the script.
 - `admin backfill-state` truncates derived history and needs `rf_maint` (or the
   owner in a one-off job). Do not run it with `rf_api`, which has no
   `TRUNCATE`.

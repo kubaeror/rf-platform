@@ -139,8 +139,10 @@ jobs:
       - name: Check constraints
         run: psql "$DATABASE_URL" -f scripts/check-constraints.sql
 
-      - name: Bootstrap least-privilege database roles
-        run: ./scripts/bootstrap-db-roles.sh
+      - name: Bootstrap least-privilege database roles twice
+        run: |
+          ./scripts/bootstrap-db-roles.sh
+          ./scripts/bootstrap-db-roles.sh
         env:
           OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
           RF_API_PASSWORD: rf_api_ci_password
@@ -155,8 +157,29 @@ jobs:
         env:
           OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 
-      - name: Build API server for role smoke
+      - name: Build API server for role smokes
         run: (cd backend && cargo build -p api-server)
+
+      - name: Trigger path and read-only role behavior smoke
+        run: ./scripts/role-behavior-smoke.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+          RF_INGESTOR_PASSWORD: rf_ingestor_ci_password
+          RF_LIVE_PASSWORD: rf_live_ci_password
+          RF_WATCHDOG_PASSWORD: rf_watchdog_ci_password
+          RF_BACKUP_PASSWORD: rf_backup_ci_password
+
+      - name: Maintenance role backfill smoke in a scratch database
+        run: ./scripts/backfill-role-smoke.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+          RF_API_PASSWORD: rf_api_ci_password
+          RF_INGESTOR_PASSWORD: rf_ingestor_ci_password
+          RF_LIVE_PASSWORD: rf_live_ci_password
+          RF_WATCHDOG_PASSWORD: rf_watchdog_ci_password
+          RF_BACKUP_PASSWORD: rf_backup_ci_password
+          RF_MAINT_PASSWORD: rf_maint_ci_password
+          API_SERVER_BIN: backend/target/debug/api-server
 
       - name: API runtime role smoke
         run: ./scripts/role-smoke.sh

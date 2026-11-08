@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# Exercise the per-service roles with real statements:
+#   - rf_ingestor inserts a station/channel/source/network site and the
+#     SECURITY INVOKER triggers write the four derived history tables.
+#   - rf_backup, rf_live, and rf_watchdog cannot write those history tables.
+#   - rf_backup can dump the public schema.
+#
+# All connection strings and passwords stay in child-process environments;
+# psql/pg_dump use scoped PG* variables.
+# shellcheck disable=SC1091,SC2154
+set -euo pipefail
+umask 077
+
+: "${OWNER_DATABASE_URL:?OWNER_DATABASE_URL must be set}"
+: "${RF_INGESTOR_PASSWORD:?RF_INGESTOR_PASSWORD must be set}"
+: "${RF_LIVE_PASSWORD:?RF_LIVE_PASSWORD must be set}"
+: "${RF_WATCHDOG_PASSWORD:?RF_WATCHDOG_PASSWORD must be set}"
+: "${RF_BACKUP_PASSWORD:?RF_BACKUP_PASSWORD must be set}"
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib-db.sh
+source "$repo_root/scripts/lib-db.sh"
+
+if ! parse_database_url "$OWNER_DATABASE_URL" owner; then
+  echo "OWNER_DATABASE_URL must be a postgres://user:password@host:port/database URL" >&2
+  exit 1
+fi
+if [[ -z "$owner_USER" || -z "$owner_PASSWORD" ]]; then
+  echo "OWNER_DATABASE_URL must include a user and password" >&2
+  exit 1
+fi
+
+tmp_root="${TMPDIR:-/tmp/opencode}"
+mkdir -p "$tmp_root"
+tmp_dir="$(mktemp -d "$tmp_root/rf-role-behavior.XXXXXX")"
+station_id=""
+site_id=""
+
+psql_conn() {
+  if command -v psql >/dev/null 2>&1; then
+    psql -X "$@"
+  else
+    docker run --rm -i --network host \
+      -e PGHOST \
+      -e PGPORT \
+      -e PGDATABASE \
+      -e PGUSER \
+      -e PGPASSWORD \
+      postgis/postgis:18-3.6 psql -X "$@"
+  fi
+}
+
+run_psql_as() {
+  local user="$1" password="$2"
+  shift 2
+  PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
+  PGUSER="$user" PGPASSWORD="$password" \
+    psql_conn "$@"
+}
+
+run_owner_psql() {
+  run_psql_as "$owner_USER" "$owner_PASSWORD" "$@"
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+
+  if [[ -n "$station_id" ]]; then
+    run_owner_psql -v ON_ERROR_STOP=1 -q <<SQL >/dev/null 2>&1 || true
+DELETE FROM station_state_history WHERE station_id = '$station_id';
+DELETE FROM station_channel_state_history WHERE station_id = '$station_id';
+DELETE FROM station_source_state_history WHERE station_id = '$station_id';
+DELETE FROM stations WHERE id = '$station_id';
+SQL
+  fi
+  if [[ -n "$site_id" ]]; then
+    run_owner_psql -v ON_ERROR_STOP=1 -q <<SQL >/dev/null 2>&1 || true
+DELETE FROM network_site_state_history WHERE site_id = '$site_id';
+DELETE FROM network_sites WHERE id = '$site_id';
+SQL
+  fi
+
+  rm -rf "$tmp_dir"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --- trigger path as rf_ingestor -------------------------------------------
+station_id="$(run_psql_as rf_ingestor "$RF_INGESTOR_PASSWORD" -qAt \
+  -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO stations (business_key, source_type, station_kind, row_hash)
+   VALUES (md5(random()::text) || md5(random()::text), 'role-smoke', 'FB',
+           md5(random()::text) || md5(random()::text))
+   RETURNING id")"
+site_id="$(run_psql_as rf_ingestor "$RF_INGESTOR_PASSWORD" -qAt \
+  -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO network_sites (business_key, source_type, network_type, row_hash)
+   VALUES (md5(random()::text) || md5(random()::text), 'role-smoke', 'GSM',
+           md5(random()::text) || md5(random()::text))
+   RETURNING id")"
+
+run_psql_as rf_ingestor "$RF_INGESTOR_PASSWORD" -q -v ON_ERROR_STOP=1 <<SQL
+INSERT INTO station_channels (station_id, channel_key, freq_tx_hz, row_hash)
+VALUES ('$station_id', repeat('a', 64), 145500000, repeat('b', 64));
+INSERT INTO station_sources (station_id, source_type, row_hash)
+VALUES ('$station_id', 'role-smoke', repeat('c', 64));
+SQL
+
+counts="$(run_owner_psql -qAt -v ON_ERROR_STOP=1 -c \
+  "SELECT
+      (SELECT count(*) FROM station_state_history WHERE station_id = '$station_id'),
+      (SELECT count(*) FROM station_channel_state_history WHERE station_id = '$station_id'),
+      (SELECT count(*) FROM station_source_state_history WHERE station_id = '$station_id'),
+      (SELECT count(*) FROM network_site_state_history WHERE site_id = '$site_id')")"
+if [[ "$counts" != "1|1|1|1" ]]; then
+  echo "trigger path failed: expected 1|1|1|1 history rows, got $counts" >&2
+  exit 1
+fi
+echo "trigger path as rf_ingestor: 1 station, channel, source, network-site history row"
+
+# Remove the probe rows before the negative tests.
+run_owner_psql -q -v ON_ERROR_STOP=1 <<SQL
+DELETE FROM station_state_history WHERE station_id = '$station_id';
+DELETE FROM station_channel_state_history WHERE station_id = '$station_id';
+DELETE FROM station_source_state_history WHERE station_id = '$station_id';
+DELETE FROM stations WHERE id = '$station_id';
+DELETE FROM network_site_state_history WHERE site_id = '$site_id';
+DELETE FROM network_sites WHERE id = '$site_id';
+SQL
+station_id=""
+site_id=""
+
+# --- negative write tests for the read-only roles --------------------------
+negative_sql() {
+  cat <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+    tbl text;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY[
+        'station_state_history',
+        'station_channel_state_history',
+        'network_site_state_history',
+        'station_source_state_history'
+    ] LOOP
+        BEGIN
+            EXECUTE format('INSERT INTO %I DEFAULT VALUES', tbl);
+            RAISE EXCEPTION 'unexpected INSERT allowed on %', tbl;
+        EXCEPTION
+            WHEN insufficient_privilege THEN NULL;
+            WHEN OTHERS THEN
+                RAISE EXCEPTION 'INSERT on % failed with a non-permission error: %',
+                    tbl, SQLERRM;
+        END;
+
+        BEGIN
+            EXECUTE format('UPDATE %I SET id = id WHERE false', tbl);
+            RAISE EXCEPTION 'unexpected UPDATE allowed on %', tbl;
+        EXCEPTION
+            WHEN insufficient_privilege THEN NULL;
+            WHEN OTHERS THEN
+                RAISE EXCEPTION 'UPDATE on % failed with a non-permission error: %',
+                    tbl, SQLERRM;
+        END;
+
+        BEGIN
+            EXECUTE format('DELETE FROM %I WHERE false', tbl);
+            RAISE EXCEPTION 'unexpected DELETE allowed on %', tbl;
+        EXCEPTION
+            WHEN insufficient_privilege THEN NULL;
+            WHEN OTHERS THEN
+                RAISE EXCEPTION 'DELETE on % failed with a non-permission error: %',
+                    tbl, SQLERRM;
+        END;
+
+        IF has_table_privilege(current_user, format('public.%I', tbl), 'TRUNCATE') THEN
+            RAISE EXCEPTION 'unexpected TRUNCATE privilege on %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+ROLLBACK;
+SQL
+}
+
+for role in rf_backup rf_live rf_watchdog; do
+  case "$role" in
+    rf_backup) password="$RF_BACKUP_PASSWORD" ;;
+    rf_live) password="$RF_LIVE_PASSWORD" ;;
+    rf_watchdog) password="$RF_WATCHDOG_PASSWORD" ;;
+    *) echo "unexpected role $role" >&2; exit 1 ;;
+  esac
+  if run_psql_as "$role" "$password" -q -v ON_ERROR_STOP=1 \
+      <<<"$(negative_sql)" >/dev/null; then
+    echo "negative history writes denied for $role"
+  else
+    echo "negative write test failed for $role" >&2
+    exit 1
+  fi
+done
+
+# --- pg_dump as rf_backup --------------------------------------------------
+dump_file="$tmp_dir/rf-public.dump"
+dump_with_docker=0
+if docker image inspect postgis/postgis:18-3.6 >/dev/null 2>&1; then
+  dump_with_docker=1
+fi
+
+if [[ "$dump_with_docker" == "1" ]]; then
+  PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
+  PGUSER=rf_backup PGPASSWORD="$RF_BACKUP_PASSWORD" \
+    docker run --rm --network host -v "$tmp_dir:/dump" \
+      -e PGHOST \
+      -e PGPORT \
+      -e PGDATABASE \
+      -e PGUSER \
+      -e PGPASSWORD \
+      postgis/postgis:18-3.6 \
+      pg_dump --schema=public --format=custom --no-owner \
+        --file=/dump/rf-public.dump
+else
+  if ! command -v pg_dump >/dev/null 2>&1; then
+    echo "pg_dump not found and postgis/postgis:18-3.6 is unavailable" >&2
+    exit 1
+  fi
+  PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
+  PGUSER=rf_backup PGPASSWORD="$RF_BACKUP_PASSWORD" \
+    pg_dump --schema=public --format=custom --no-owner --file="$dump_file"
+fi
+
+dump_bytes="$(stat -c %s "$dump_file" 2>/dev/null || echo 0)"
+if [[ "$dump_bytes" -le 0 ]]; then
+  echo "pg_dump as rf_backup produced an empty or missing dump" >&2
+  exit 1
+fi
+echo "pg_dump --schema=public as rf_backup: $dump_bytes bytes"
+
+echo "role behavior smoke passed"

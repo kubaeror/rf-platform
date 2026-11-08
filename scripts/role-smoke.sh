@@ -2,6 +2,11 @@
 # Start the API against the least-privilege rf_api role and prove that the
 # authenticated read paths work: login, /auth/me, a station MVT tile, the
 # scanner, and the live summary.
+#
+# Connection strings are supplied through child-process environments; psql uses
+# scoped PG* variables and the login JSON is written to a mode-0600 file, so no
+# password is placed in psql, docker, or curl argv.
+# shellcheck disable=SC1091,SC2154
 set -euo pipefail
 umask 077
 
@@ -9,8 +14,23 @@ umask 077
 : "${REDIS_URL:?REDIS_URL must be set}"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib-db.sh
+source "$repo_root/scripts/lib-db.sh"
+
+if ! parse_database_url "$RF_API_DATABASE_URL" api; then
+  echo "RF_API_DATABASE_URL must be a postgres://user:password@host:port/database URL" >&2
+  exit 1
+fi
+if [[ -z "$api_USER" || -z "$api_PASSWORD" ]]; then
+  echo "RF_API_DATABASE_URL must include a user and password" >&2
+  exit 1
+fi
+if [[ "$api_USER" != "rf_api" ]]; then
+  echo "RF_API_DATABASE_URL must connect as rf_api, got $api_USER" >&2
+  exit 1
+fi
+
 admin_username="role-smoke-admin"
-bind="${ROLE_SMOKE_BIND:-127.0.0.1:18080}"
 
 # Resolve the API binary. CI builds it in the migrations job; locally it is
 # usually the shared cargo target (CARGO_TARGET_DIR) or backend/target.
@@ -45,22 +65,62 @@ api_log="$tmp_dir/api.log"
 cookie_jar="$tmp_dir/cookies.txt"
 body_file="$tmp_dir/body"
 tile_file="$tmp_dir/tile.mvt"
+login_body="$tmp_dir/login.json"
 api_pid=""
 admin_created=0
 
-# psql is used only for the throwaway admin. A local client is preferred; the
-# PostGIS image is the fallback when the host has no psql.
+# Select a free loopback port unless the caller pinned one. An explicitly
+# pinned address is used as-is and must be free.
+bind="${ROLE_SMOKE_BIND:-}"
+if [[ -z "$bind" ]]; then
+  port="$(python3 - <<'PY'
+import socket
+
+sock = socket.socket()
+sock.bind(("127.0.0.1", 0))
+print(sock.getsockname()[1])
+sock.close()
+PY
+)"
+  bind="127.0.0.1:$port"
+fi
+bind_host="${bind%:*}"
+bind_port="${bind##*:}"
+if [[ -z "$bind_host" || -z "$bind_port" ]]; then
+  echo "ROLE_SMOKE_BIND must be host:port, got $bind" >&2
+  exit 1
+fi
+if (exec 3<>"/dev/tcp/$bind_host/$bind_port") 2>/dev/null; then
+  exec 3>&-
+  echo "ROLE_SMOKE_BIND $bind is already in use" >&2
+  exit 1
+fi
+
+# psql is used only for the throwaway admin and the role-identity check. A
+# local client is preferred; the PostGIS image is the fallback when the host
+# has no psql.
 psql_api() {
   if command -v psql >/dev/null 2>&1; then
-    psql -X "$RF_API_DATABASE_URL" "$@"
+    psql -X "$@"
   else
-    docker run --rm -i --network host postgis/postgis:18-3.6 \
-      psql -X "$RF_API_DATABASE_URL" "$@"
+    docker run --rm -i --network host \
+      -e PGHOST \
+      -e PGPORT \
+      -e PGDATABASE \
+      -e PGUSER \
+      -e PGPASSWORD \
+      postgis/postgis:18-3.6 psql -X "$@"
   fi
 }
 
+run_api_psql() {
+  PGHOST="$api_HOST" PGPORT="$api_PORT" PGDATABASE="$api_DB" \
+  PGUSER="$api_USER" PGPASSWORD="$api_PASSWORD" \
+    psql_api "$@"
+}
+
 delete_admin() {
-  psql_api -v ON_ERROR_STOP=1 -q \
+  run_api_psql -v ON_ERROR_STOP=1 -q \
     -c "DELETE FROM users WHERE username = '$admin_username'" >/dev/null 2>&1
 }
 
@@ -85,7 +145,13 @@ cleanup() {
   rm -rf "$tmp_dir"
   exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+curl_http() {
+  curl -sS --max-time 10 "$@"
+}
 
 # Remove a stale admin from a previous interrupted run.
 delete_admin || true
@@ -97,21 +163,25 @@ printf '%s\n' "$password" | \
     --username "$admin_username" --password-stdin >/dev/null
 admin_created=1
 
+# Give the API connections a recognizable application_name so the identity
+# check below proves the running process is using the rf_api role.
+api_db_url="$(add_application_name "$RF_API_DATABASE_URL" "rf_role_smoke")"
+
 (
-  cd "$tmp_dir"
-  DATABASE_URL="$RF_API_DATABASE_URL" \
-  REDIS_URL="$REDIS_URL" \
-  RF_ENV=development \
-  COOKIE_SECURE=false \
-  API_BIND="$bind" \
-  RUST_LOG="${RUST_LOG:-api_server=info}" \
-  "$API_SERVER_BIN" serve
+  cd "$tmp_dir" || exit 1
+  export DATABASE_URL="$api_db_url"
+  export REDIS_URL
+  export RF_ENV=development
+  export COOKIE_SECURE=false
+  export API_BIND="$bind"
+  export RUST_LOG="${RUST_LOG:-api_server=info}"
+  exec "$API_SERVER_BIN" serve
 ) >"$api_log" 2>&1 &
 api_pid=$!
 
 ready=0
 for _ in $(seq 1 150); do
-  code="$(curl -sS -o /dev/null -w '%{http_code}' "http://$bind/ready" 2>/dev/null || true)"
+  code="$(curl_http -o /dev/null -w '%{http_code}' "http://$bind/ready" 2>/dev/null || true)"
   if [[ "$code" == "200" ]]; then
     ready=1
     break
@@ -126,10 +196,33 @@ if [[ "$ready" != "1" ]]; then
   exit 1
 fi
 
-login_code="$(curl -sS -o "$body_file" -w '%{http_code}' \
+identity="$(run_api_psql -qAt -v ON_ERROR_STOP=1 -c \
+  "SELECT current_user || '|' || (SELECT count(*) FROM pg_stat_activity WHERE usename = 'rf_api' AND application_name = 'rf_role_smoke')")"
+if [[ "$identity" != "rf_api|"* ]]; then
+  echo "identity check failed: expected rf_api, got $identity" >&2
+  exit 1
+fi
+api_connections="${identity#rf_api|}"
+if [[ -z "$api_connections" || "$api_connections" -lt 1 ]]; then
+  echo "no api-server connection found for rf_api/application_name=rf_role_smoke" >&2
+  exit 1
+fi
+
+ROLE_SMOKE_USER="$admin_username" ROLE_SMOKE_PASSWORD="$password" \
+  python3 - >"$login_body" <<'PY'
+import json
+import os
+
+print(json.dumps({
+    "username": os.environ["ROLE_SMOKE_USER"],
+    "password": os.environ["ROLE_SMOKE_PASSWORD"],
+}))
+PY
+
+login_code="$(curl_http -o "$body_file" -w '%{http_code}' \
   -c "$cookie_jar" \
   -H 'content-type: application/json' \
-  -d "{\"username\":\"$admin_username\",\"password\":\"$password\"}" \
+  --data-binary "@$login_body" \
   "http://$bind/api/v1/auth/login")"
 if [[ "$login_code" != "200" ]]; then
   echo "login failed: HTTP $login_code" >&2
@@ -140,7 +233,7 @@ fi
 assert_status() {
   local label="$1" expected="$2" url="$3" output="${4:-$body_file}"
   local code
-  code="$(curl -sS -o "$output" -w '%{http_code}' -b "$cookie_jar" "$url")" || {
+  code="$(curl_http -o "$output" -w '%{http_code}' -b "$cookie_jar" "$url")" || {
     echo "$label request failed" >&2
     exit 1
   }

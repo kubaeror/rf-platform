@@ -2,9 +2,11 @@
 # Create or converge the per-service PostGIS roles and their least-privilege
 # grants. Run this as the owner/migration role after every migration job.
 #
-# Secrets are read from the environment and passed to psql with \getenv, so
-# they never appear in process arguments or command history. The whole script
+# Secrets are read from the environment: role passwords are passed to psql with
+# \getenv, and the owner connection uses scoped PG* variables. No connection
+# string or password is placed in psql or docker arguments. The whole script
 # runs in one transaction: a failed grant rolls every change back.
+# shellcheck disable=SC1091,SC2154
 set -euo pipefail
 umask 077
 
@@ -16,20 +18,37 @@ umask 077
 : "${RF_BACKUP_PASSWORD:?RF_BACKUP_PASSWORD must be set}"
 : "${RF_MAINT_PASSWORD:?RF_MAINT_PASSWORD must be set}"
 
-# Make the psql child inherit the passwords even when the caller set them as
-# unexported shell variables. Exporting is not visible in argv.
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib-db.sh
+source "$repo_root/scripts/lib-db.sh"
+
+if ! parse_database_url "$OWNER_DATABASE_URL" owner; then
+  echo "OWNER_DATABASE_URL must be a postgres://user:password@host:port/database URL" >&2
+  exit 1
+fi
+if [[ -z "$owner_USER" || -z "$owner_PASSWORD" ]]; then
+  echo "OWNER_DATABASE_URL must include a user and password" >&2
+  exit 1
+fi
+
+# Make the psql child inherit the role passwords even when the caller set them
+# as unexported shell variables. Exporting is not visible in argv.
 export RF_API_PASSWORD RF_INGESTOR_PASSWORD RF_LIVE_PASSWORD
 export RF_WATCHDOG_PASSWORD RF_BACKUP_PASSWORD RF_MAINT_PASSWORD
 
-# A local psql client is preferred. The CI image and most operator machines
-# have one; the throwaway PostGIS client is the local fallback when the host
-# has no psql (for example the development workstation). The container joins
-# the host network so a 127.0.0.1 connection string keeps working.
+# The owner connection is supplied through PG* environment variables, not as a
+# URL argument. The throwaway PostGIS client receives the same variable names,
+# never their values on the command line.
 psql_owner() {
   if command -v psql >/dev/null 2>&1; then
     psql -X "$@"
   else
     docker run --rm -i --network host \
+      -e PGHOST \
+      -e PGPORT \
+      -e PGDATABASE \
+      -e PGUSER \
+      -e PGPASSWORD \
       -e RF_API_PASSWORD \
       -e RF_INGESTOR_PASSWORD \
       -e RF_LIVE_PASSWORD \
@@ -42,7 +61,9 @@ psql_owner() {
 
 # `-1` wraps everything in a single transaction; ON_ERROR_STOP makes the first
 # error roll it back and exit non-zero.
-psql_owner -1 -v ON_ERROR_STOP=1 "$OWNER_DATABASE_URL" <<'SQL'
+PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
+PGUSER="$owner_USER" PGPASSWORD="$owner_PASSWORD" \
+  psql_owner -1 -v ON_ERROR_STOP=1 <<'SQL'
 \getenv api_password RF_API_PASSWORD
 \getenv ingestor_password RF_INGESTOR_PASSWORD
 \getenv live_password RF_LIVE_PASSWORD
@@ -50,31 +71,55 @@ psql_owner -1 -v ON_ERROR_STOP=1 "$OWNER_DATABASE_URL" <<'SQL'
 \getenv backup_password RF_BACKUP_PASSWORD
 \getenv maint_password RF_MAINT_PASSWORD
 
--- Roles are cluster-wide, so create each one once and always set the current
--- password. \gexec turns the generated CREATE ROLE rows into statements.
+-- Roles are cluster-wide, so create each one once and always converge its
+-- attributes and password. \gexec turns the generated CREATE ROLE rows into
+-- statements.
 SELECT format('CREATE ROLE %I LOGIN', 'rf_api')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_api') \gexec
-ALTER ROLE rf_api LOGIN PASSWORD :'api_password';
+ALTER ROLE rf_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'api_password';
 
 SELECT format('CREATE ROLE %I LOGIN', 'rf_ingestor')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_ingestor') \gexec
-ALTER ROLE rf_ingestor LOGIN PASSWORD :'ingestor_password';
+ALTER ROLE rf_ingestor LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'ingestor_password';
 
 SELECT format('CREATE ROLE %I LOGIN', 'rf_live')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_live') \gexec
-ALTER ROLE rf_live LOGIN PASSWORD :'live_password';
+ALTER ROLE rf_live LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'live_password';
 
 SELECT format('CREATE ROLE %I LOGIN', 'rf_watchdog')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_watchdog') \gexec
-ALTER ROLE rf_watchdog LOGIN PASSWORD :'watchdog_password';
+ALTER ROLE rf_watchdog LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'watchdog_password';
 
 SELECT format('CREATE ROLE %I LOGIN', 'rf_backup')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_backup') \gexec
-ALTER ROLE rf_backup LOGIN PASSWORD :'backup_password';
+ALTER ROLE rf_backup LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'backup_password';
 
 SELECT format('CREATE ROLE %I LOGIN', 'rf_maint')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_maint') \gexec
-ALTER ROLE rf_maint LOGIN PASSWORD :'maint_password';
+ALTER ROLE rf_maint LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'maint_password';
+
+-- A service role must not inherit privileges from any other role. Revoke every
+-- membership in both directions, including an owner membership that would
+-- otherwise bypass the whole matrix.
+SELECT format('REVOKE %I FROM %I', granted.rolname, member.rolname)
+FROM pg_auth_members am
+JOIN pg_roles granted ON granted.oid = am.roleid
+JOIN pg_roles member ON member.oid = am.member
+WHERE granted.rolname IN (
+        'rf_api', 'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup',
+        'rf_maint'
+      )
+   OR member.rolname IN (
+        'rf_api', 'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup',
+        'rf_maint'
+      )
+\gexec
 
 -- Resolve the database name instead of hard-coding it. :"db_name" becomes a
 -- quoted identifier, so names with spaces or mixed case work.
@@ -86,10 +131,21 @@ REVOKE ALL ON DATABASE :"db_name" FROM
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
 REVOKE ALL ON SCHEMA public FROM
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM
-    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
+
+-- Table and materialized-view privileges need a relation-by-relation revoke:
+-- ON ALL TABLES does not cover materialized views on every supported version.
+SELECT format(
+    'REVOKE ALL ON TABLE public.%I FROM rf_api, rf_ingestor, rf_live, '
+    'rf_watchdog, rf_backup, rf_maint',
+    c.relname
+)
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relkind IN ('r', 'p', 'v', 'f', 'm')
+\gexec
 
 GRANT CONNECT ON DATABASE :"db_name" TO
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
@@ -99,17 +155,44 @@ GRANT USAGE ON SCHEMA public TO
 -- No service role may create schema objects, and PUBLIC must not either.
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
--- rf_api: full DML on every application table, read-only on the migration
--- bookkeeping and the PostGIS spatial reference table.
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO rf_api;
-REVOKE ALL ON TABLE _sqlx_migrations, spatial_ref_sys FROM PUBLIC;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE _sqlx_migrations, spatial_ref_sys FROM rf_api;
-GRANT SELECT ON TABLE _sqlx_migrations, spatial_ref_sys TO rf_api;
+-- Only the ingestor creates the temporary dedupe tables it uses during a run.
+-- Revoke the default PUBLIC TEMP privilege so no other role can use a
+-- temporary-table trigger as an escalation path.
+REVOKE TEMP ON DATABASE :"db_name" FROM PUBLIC;
+GRANT TEMP ON DATABASE :"db_name" TO rf_ingestor;
 
--- rf_ingestor: DML on the regulatory ingest tables only. State-history
--- tables are written by triggers (see the SECURITY DEFINER block below), so
--- the ingestor gets no direct DML there. It also does not see users,
--- sessions, or watchdogs.
+-- rf_api: full DML on every application relation, read-only on the migration
+-- bookkeeping and the PostGIS spatial reference table. The relation loop
+-- includes materialized views.
+SELECT format(
+    'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO rf_api',
+    c.relname
+)
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relkind IN ('r', 'p', 'v', 'f', 'm')
+  AND c.relname NOT IN ('_sqlx_migrations', 'spatial_ref_sys')
+\gexec
+SELECT format('GRANT SELECT ON TABLE public.%I TO rf_api', c.relname)
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relkind IN ('r', 'p', 'v', 'f', 'm')
+  AND c.relname IN ('_sqlx_migrations', 'spatial_ref_sys')
+\gexec
+REVOKE ALL ON TABLE _sqlx_migrations, spatial_ref_sys FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE
+    ON TABLE _sqlx_migrations, spatial_ref_sys FROM rf_api;
+GRANT SELECT ON TABLE _sqlx_migrations, spatial_ref_sys TO rf_api;
+-- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
+-- not part of any service role's matrix; rf_api/rf_backup get their grants
+-- from the relation loops above.
+REVOKE ALL ON TABLE geography_columns, geometry_columns FROM PUBLIC;
+
+-- rf_ingestor: DML on the regulatory ingest tables. The four derived history
+-- tables accept INSERT only, because the SECURITY INVOKER triggers write them
+-- on behalf of this role. It also does not see users, sessions, or watchdogs.
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     stations,
     station_channels,
@@ -125,9 +208,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     pkp_lines,
     pkp_gsm_r_segments
 TO rf_ingestor;
-GRANT SELECT ON TABLE city_centroids TO rf_ingestor;
--- The geocoder reads the de-duplicated view, not only the base table.
-GRANT SELECT ON TABLE city_centroid_unique TO rf_ingestor;
+GRANT INSERT ON TABLE
+    station_state_history,
+    station_channel_state_history,
+    network_site_state_history,
+    station_source_state_history
+TO rf_ingestor;
+GRANT SELECT ON TABLE city_centroids, city_centroid_unique TO rf_ingestor;
 
 -- rf_live: live tables and heartbeats only.
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
@@ -140,8 +227,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     worker_heartbeats
 TO rf_live;
 
--- rf_watchdog: owns alert state, reads the history streams it matches, and
--- reads current station rows for channel-alert titles and coordinates.
+-- rf_watchdog: owns alert state and reads the history streams and current
+-- station rows it matches. Runtime only reads worker_heartbeats and history.
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     watchdogs,
     alert_events,
@@ -157,8 +244,13 @@ GRANT SELECT ON TABLE
     stations
 TO rf_watchdog;
 
--- rf_backup: read-only access for pg_dump.
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO rf_backup;
+-- rf_backup: read-only access for pg_dump, including materialized views.
+SELECT format('GRANT SELECT ON TABLE public.%I TO rf_backup', c.relname)
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relkind IN ('r', 'p', 'v', 'f', 'm')
+\gexec
 
 -- rf_maint: the state-history backfill and truncation job. It deliberately has
 -- no write access to live ingest data.
@@ -182,24 +274,22 @@ GRANT SELECT ON TABLE operators, station_history, network_sites TO rf_maint;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
 
--- The state-history triggers run with the invoker's privileges. A service
--- role therefore cannot write through stations/station_channels/network_sites/
--- station_sources unless the trigger function itself runs as the table owner.
--- Make those trigger-only functions SECURITY DEFINER with a fixed search path.
--- They are trigger functions, so they cannot be called directly as SQL.
-ALTER FUNCTION public.record_station_state()
-    SECURITY DEFINER SET search_path = pg_catalog, public;
-ALTER FUNCTION public.record_station_channel_state()
-    SECURITY DEFINER SET search_path = pg_catalog, public;
-ALTER FUNCTION public.record_network_site_state()
-    SECURITY DEFINER SET search_path = pg_catalog, public;
-ALTER FUNCTION public.record_station_source_state()
-    SECURITY DEFINER SET search_path = pg_catalog, public;
-
--- Remove the starter grants that PostgreSQL gives PUBLIC on the bookkeeping
--- tables and confirm the schema has no leftover default write path.
-REVOKE ALL ON TABLE _sqlx_migrations, spatial_ref_sys FROM PUBLIC;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- The history trigger functions stay exactly as migrations 0007 and 0011
+-- define them: SECURITY INVOKER. rf_ingestor holds INSERT on the derived
+-- tables so the invoker triggers can write. Public EXECUTE on these
+-- trigger-only functions is revoked; only the trusted writers may call them.
+REVOKE EXECUTE ON FUNCTION
+    public.record_station_state(),
+    public.record_station_channel_state(),
+    public.record_network_site_state(),
+    public.record_station_source_state()
+FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    public.record_station_state(),
+    public.record_station_channel_state(),
+    public.record_network_site_state(),
+    public.record_station_source_state()
+TO rf_api, rf_ingestor;
 SQL
 
 echo "database roles bootstrapped"

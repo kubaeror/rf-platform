@@ -52,6 +52,7 @@ rf-platform/
 │   │   └── check-frontend-size.mjs
 │   └── src/
 ├── scripts/
+│   ├── backfill-role-smoke.sh # rf_maint backfill in a scratch database
 │   ├── bootstrap-db-roles.sh # create/converge per-service DB roles
 │   ├── check-db-roles.sh     # assert the least-privilege grant matrix
 │   ├── check-schema.sql
@@ -59,6 +60,8 @@ rf-platform/
 │   ├── check-docs.sh
 │   ├── frontend-e2e.sh     # Playwright harness (API + preview build)
 │   ├── ingest-smoke.sh     # ingestor fixture smoke test
+│   ├── lib-db.sh           # shared URL parsing / PG* helpers
+│   ├── role-behavior-smoke.sh # trigger path, negative writes, pg_dump
 │   ├── role-smoke.sh       # API runtime smoke as rf_api
 │   ├── seed-admin.sh       # one-off admin bootstrap
 │   └── smoke.sh            # end-to-end foundation and API smoke test
@@ -103,6 +106,7 @@ Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 - Rust 1.99.1 (pinned by `backend/rust-toolchain.toml`)
 - `sqlx-cli` 0.9.0 with the `postgres` and `rustls` features
 - `psql` (PostgreSQL 18 client) for manual database inspection
+- Python 3 for the role bootstrap/check/smoke URL and JSON helpers
 - Node.js 24.20.0 and npm 11.19.0 for the frontend
 
 ## Quickstart
@@ -357,9 +361,10 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | Key | Purpose |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string used by the API, `sqlx`, and scripts. In production each service uses its own role URL. |
-| `OWNER_DATABASE_URL` | Owner/migration connection string; used only by migrations and `scripts/bootstrap-db-roles.sh`. |
+| `OWNER_DATABASE_URL` | Owner/migration connection string; used only by migrations, `scripts/bootstrap-db-roles.sh`, and `scripts/check-db-roles.sh`. |
 | `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
 | `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
+| `BACKUP_DATABASE_URL` | `rf_backup` connection string for the `pg_dump` backup job. |
 | `RF_API_PASSWORD` | Password assigned to `rf_api` by `scripts/bootstrap-db-roles.sh`; never commit a production value. |
 | `RF_INGESTOR_PASSWORD` | Password assigned to `rf_ingestor`; never commit a production value. |
 | `RF_LIVE_PASSWORD` | Password assigned to `rf_live`; never commit a production value. |
@@ -373,6 +378,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `S3_SECRET_KEY` | S3 secret access key; generate a unique production value. |
 | `S3_BUCKET` | Bucket for raw source files (`rf-raw`). |
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
+| `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
 | `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: startup fails unless `COOKIE_SECURE=true` and `WEBSDR_ALLOW_PRIVATE=false`, and session/login limits must be in range. |
 | `SESSION_SECRET` | Signing secret for authenticated sessions. Generate a unique production value. |
@@ -451,13 +457,16 @@ psql "$DATABASE_URL" -f scripts/check-schema.sql
 
 ### Database roles
 
-Migrations and one-off maintenance jobs use the owner role. Runtime processes
-never do. `scripts/bootstrap-db-roles.sh` creates the six service roles and
-applies the least-privilege grants documented in
-[`deploy/db/README.md`](deploy/db/README.md). It is idempotent, uses
-`CREATE ROLE ... \gexec` and `ALTER ROLE ... PASSWORD :'var'`, runs in one
-transaction, and must be re-run after every migration job so new tables are
-covered.
+Migrations use the owner role. One-off maintenance jobs use `rf_maint` (or the
+owner role in a separate job); runtime processes never connect as the owner.
+`scripts/bootstrap-db-roles.sh` creates the six service roles and applies the
+least-privilege grants documented in
+[`deploy/db/README.md`](deploy/db/README.md). It is idempotent, converges role
+attributes (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
+and removes role memberships, uses `CREATE ROLE ... \gexec` and
+`ALTER ROLE ... PASSWORD :'var'`, runs in one transaction, and must be re-run
+after every migration job so new tables are covered. `rf_ingestor` is the only
+service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
 
 | Role | Used by |
 | --- | --- |
@@ -476,19 +485,36 @@ set -a && . ./.env && set +a
 ./scripts/bootstrap-db-roles.sh
 ./scripts/check-db-roles.sh
 
+# Trigger path, negative history writes, and pg_dump as rf_backup.
+./scripts/role-behavior-smoke.sh
+
+# rf_maint backfill against a scratch database that is dropped afterwards.
+# Requires sqlx-cli on PATH and a built api-server.
+API_SERVER_BIN=backend/target/debug/api-server \
+  ./scripts/backfill-role-smoke.sh
+
 # Start the API as rf_api and exercise login, /auth/me, a station tile, the
-# scanner, and the live summary on 127.0.0.1:18080.
+# scanner, and the live summary. The default is a dynamic free loopback port;
+# set ROLE_SMOKE_BIND to pin one, which must then be free.
 RF_API_DATABASE_URL="$RF_API_DATABASE_URL" REDIS_URL="$REDIS_URL" \
   ./scripts/role-smoke.sh
 ```
 
 The API role has DML on application tables but only `SELECT` on
 `_sqlx_migrations` and `spatial_ref_sys`, and no `TRUNCATE`. The ingestor has
-no access to `users`, `sessions`, or `watchdogs` and no direct DML on the
-`*_state_history` tables: those are written by trigger functions that the
-bootstrap makes `SECURITY DEFINER` with a fixed search path. If `psql` is not
-installed, the scripts use a one-off `postgis/postgis:18-3.6` client container
-on the host network.
+no access to `users`, `sessions`, or `watchdogs`. It has direct `INSERT` on the
+four `*_state_history` tables because the triggers are `SECURITY INVOKER`;
+runtime trigger functions stay exactly as migrations 0007/0011 define them.
+The watchdog only reads `worker_heartbeats`, history streams, and current
+station rows; it writes only `watchdogs`, `alert_events`, and
+`alert_scan_state`. If `psql` is not installed, the scripts use a one-off
+`postgis/postgis:18-3.6` client container on the host network.
+
+Connection strings are supplied in child environments. psql and pg_dump use
+scoped `PG*`/`PGPASSWORD` variables, and the role-smoke login body is a
+mode-0600 file passed with `curl --data-binary @file`; no password appears in
+psql, docker, or curl arguments. The API process necessarily reads
+`DATABASE_URL` from its environment.
 
 `api-server admin backfill-state` truncates and rebuilds the derived history
 tables, so run it with `RF_MAINT_DATABASE_URL` (the `rf_maint` role) or the

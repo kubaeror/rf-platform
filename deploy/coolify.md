@@ -83,21 +83,37 @@ export OWNER_DATABASE_URL='postgres://rf_owner:<password>@<postgis-service>:5432
 ```
 
 The script is idempotent and runs in one transaction. It creates roles with
-`\gexec`, sets passwords through psql variables read from the environment, and
-applies the least-privilege grants. It also makes the four `*_state_history`
-trigger functions `SECURITY DEFINER` so the least-privilege ingestor can write
-through the triggers without direct DML on the history tables.
+`\gexec`, converges `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+NOBYPASSRLS` attributes, revokes role memberships (including owner
+memberships), sets passwords through psql variables read from the environment,
+and applies the least-privilege grants. Only `rf_ingestor` keeps `TEMP`;
+`PUBLIC` loses it.
 
-The owner URL belongs only to the migration job and the one-off bootstrap. It
-must never be added to a runtime resource: Coolify exposes runtime environment
-variables to the running container, so the process could otherwise connect as
-the cluster superuser. `rf_api` has DML access only, no `CREATE`, no
-`TRUNCATE`, and no superuser rights. It can read `spatial_ref_sys` for PostGIS
-functions but cannot modify spatial reference data or the migration history.
+The four `*_state_history` triggers stay `SECURITY INVOKER` exactly as the
+migrations define them. `rf_ingestor` receives direct `INSERT` on the four
+derived history tables so the triggers can write; it has no
+`SELECT`/`UPDATE`/`DELETE`/`TRUNCATE` there. `rf_backup`, `rf_live`, and
+`rf_watchdog` cannot write those tables.
+
+The owner URL belongs to the migration job, the one-off bootstrap, and
+`check-db-roles.sh`. It must never be added to a runtime resource: Coolify
+exposes runtime environment variables to the running container, so the
+process could otherwise connect as the cluster superuser. `rf_api` has DML
+access only, no `CREATE`, no `TRUNCATE`, and no superuser rights. It can read
+`spatial_ref_sys` for PostGIS functions but cannot modify spatial reference
+data or the migration history.
 
 Re-run `bootstrap-db-roles.sh` after **every** migration job, because new
 tables need grants. The explicit per-service grants do not apply to future
 tables automatically.
+
+To verify the runtime role without deploying it, run `scripts/role-smoke.sh`
+from a host that can reach PostGIS and Redis with `RF_API_DATABASE_URL`,
+`REDIS_URL`, and `API_SERVER_BIN`. It uses a dynamic free loopback port by
+default; set `ROLE_SMOKE_BIND` (for example `127.0.0.1:18080`) to pin one, in
+which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
+`scripts/backfill-role-smoke.sh` add the trigger-path, negative-write,
+`pg_dump`, and scratch-database backfill checks.
 
 ## 2. Redis
 
@@ -511,9 +527,10 @@ bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
 Use the limited `rf_ingestor` URL, never the `rf_owner` migration credentials.
 The ingestor only needs DML rights on the data tables plus the ability to write
 `ingest_runs`; it does not create schema objects. It has no access to `users`,
-`sessions`, or `watchdogs` and no direct DML on the `*_state_history` tables:
-the history triggers write those as a `SECURITY DEFINER` function. The S3
-credentials are its own and must not be shared with the API resource.
+`sessions`, or `watchdogs`. The four history triggers stay `SECURITY INVOKER`,
+so `rf_ingestor` has direct `INSERT` on the four `*_state_history` tables and
+no `SELECT`/`UPDATE`/`DELETE`/`TRUNCATE` there. The S3 credentials are its own
+and must not be shared with the API resource.
 
 ### Scheduled task
 
@@ -744,9 +761,11 @@ every 60 s; these are configurable below.
 | `RUST_LOG` | `info` |
 
 Use the limited `rf_watchdog` URL, never the `rf_owner` migration credentials.
-The watchdog needs DML access to `watchdogs`, `alert_events`, `alert_scan_state`,
-`worker_heartbeats`, and the history tables, but no schema ownership. It has no
-write access to `users` or `sessions`.
+The watchdog has DML access only to `watchdogs`, `alert_events`, and
+`alert_scan_state`. It reads `worker_heartbeats`, `station_history`,
+`station_channel_state_history`, `live_repeater_history`, `live_repeaters`,
+`ingest_runs`, and `stations`; it has no write access to those tables, to the
+`*_state_history` tables, to `users`, or to `sessions`.
 `TELEGRAM_BOT_TOKEN` and `WATCHDOG_ADMIN_DISCORD_WEBHOOK` are secrets; keep them
 in Coolify and never in the repository or build logs. If no admin channel is
 configured, the health loop logs a warning and continues. Telegram delivery
