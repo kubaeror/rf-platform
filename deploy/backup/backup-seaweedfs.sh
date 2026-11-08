@@ -61,8 +61,24 @@ archive="$tmp_dir/$object_name"
 tar -C "$SEAWEEDFS_DATA_DIR" -czf "$archive" .
 [[ -s "$archive" ]] || fail "tar produced an empty archive"
 
-# Compare the uploaded object's size (and any stored checksum) with the local
-# archive. A successful `s3 cp` only proves the request completed.
+# Upload with a full-object CRC32 so the endpoint stores a checksum the
+# verifier can compare. SeaweedFS and older gateways may reject checksum
+# headers; retry without one and let verification fall back to ContentLength.
+upload_object() {
+  local source="$1" destination="$2"
+  if aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+    s3 cp "$source" "$destination" --checksum-algorithm CRC32; then
+    return 0
+  fi
+  echo "warning: S3 endpoint rejected --checksum-algorithm CRC32; retrying without an explicit checksum" >&2
+  aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+    s3 cp "$source" "$destination"
+}
+
+# Compare the uploaded object's size (and any full-object checksum) with the
+# local archive. A successful `s3 cp` only proves the request completed.
+# Multipart (`...-N`) checksums are composite and cannot be compared with a
+# whole-file digest; they are ignored rather than treated as a mismatch.
 verify_s3_object() {
   local key="$1" file="$2" head_file
   head_file="$(mktemp "$tmp_dir/head.XXXXXX")"
@@ -89,22 +105,47 @@ if expected is None:
 if int(expected) != size:
     sys.exit(f"S3 object is {expected} bytes, local file is {size} bytes")
 
-sha = hashlib.sha256()
-crc = 0
+
+def multipart(value):
+    # AWS appends "-<part count>" to composite multipart checksums.
+    parts = value.rsplit("-", 1)
+    return len(parts) == 2 and parts[1].isdigit()
+
+
+sha_value = head.get("ChecksumSHA256")
+crc_value = head.get("ChecksumCRC32")
+sha_expected = sha_value if sha_value and not multipart(sha_value) else None
+crc_expected = crc_value if crc_value and not multipart(crc_value) else None
+ignored = [
+    name
+    for name, value in (("ChecksumSHA256", sha_value), ("ChecksumCRC32", crc_value))
+    if value and multipart(value)
+]
+if sha_expected is None and crc_expected is None:
+    if ignored:
+        print(
+            f"note: ignoring composite multipart checksum(s): {', '.join(ignored)}",
+            file=sys.stderr,
+        )
+    # ContentLength already matched and there is no full-object checksum to
+    # compare, so avoid reading the whole file for a digest.
+    sys.exit(0)
+
+sha = hashlib.sha256() if sha_expected else None
+crc = 0 if crc_expected else None
 with open(path, "rb") as handle:
     while chunk := handle.read(1024 * 1024):
-        sha.update(chunk)
-        crc = zlib.crc32(chunk, crc)
-
-checksum = head.get("ChecksumSHA256")
-if checksum:
+        if sha is not None:
+            sha.update(chunk)
+        if crc is not None:
+            crc = zlib.crc32(chunk, crc)
+if sha_expected:
     digest = base64.b64encode(sha.digest()).decode("ascii")
-    if digest != checksum:
+    if digest != sha_expected:
         sys.exit("S3 ChecksumSHA256 does not match the local file")
-checksum = head.get("ChecksumCRC32")
-if checksum:
+if crc_expected:
     digest = base64.b64encode((crc & 0xFFFFFFFF).to_bytes(4, "big")).decode("ascii")
-    if digest != checksum:
+    if digest != crc_expected:
         sys.exit("S3 ChecksumCRC32 does not match the local file")
 PY
   then
@@ -135,8 +176,7 @@ else
   prefix="${BACKUP_S3_PREFIX:-seaweedfs}"
   key="$prefix/$object_name"
 
-  aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
-    s3 cp "$archive" "s3://$BACKUP_S3_BUCKET/$key"
+  upload_object "$archive" "s3://$BACKUP_S3_BUCKET/$key"
   verify_s3_object "$key" "$archive"
   echo "uploaded and verified backup at s3://$BACKUP_S3_BUCKET/$key"
 fi

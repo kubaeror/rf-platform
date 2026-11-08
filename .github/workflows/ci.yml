@@ -41,6 +41,9 @@ jobs:
       - name: Check docs
         run: ./scripts/check-docs.sh
 
+      - name: Run backup S3 verification smoke
+        run: ./scripts/backup-s3-verify-smoke.sh
+
   frontend:
     name: frontend
     runs-on: ubuntu-latest
@@ -318,6 +321,7 @@ jobs:
           bash -n deploy/backup/backup-seaweedfs.sh
           bash -n scripts/backup-restore-smoke.sh
           bash -n scripts/backup-seaweedfs-smoke.sh
+          bash -n scripts/backup-s3-verify-smoke.sh
           bash -n deploy/scheduler/rf-job-failure.sh
           bash -n deploy/scheduler/install.sh
 
@@ -330,6 +334,7 @@ jobs:
               deploy/backup/backup-seaweedfs.sh \
               scripts/backup-restore-smoke.sh \
               scripts/backup-seaweedfs-smoke.sh \
+              scripts/backup-s3-verify-smoke.sh \
               deploy/scheduler/rf-job-failure.sh \
               deploy/scheduler/install.sh
           else

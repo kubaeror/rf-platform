@@ -221,6 +221,18 @@ mod tests {
     }
 
     #[test]
+    fn rejects_zero_timeout_before_spawning() {
+        let limits = PdfLimits {
+            timeout: std::time::Duration::ZERO,
+            ..PdfLimits::default()
+        };
+        let error = extract_text(b"%PDF-1.4", &limits).expect_err("zero timeout must be rejected");
+        assert!(
+            matches!(error, IngestError::Pdf(message) if message.contains("greater than zero"))
+        );
+    }
+
+    #[test]
     fn rejects_input_over_limit_before_spawning() {
         let limits = PdfLimits {
             max_input_bytes: 3,

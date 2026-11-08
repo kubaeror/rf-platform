@@ -1183,9 +1183,13 @@ Three different durability rules apply:
 - **PostGIS — back up automatically.** `deploy/backup/backup-postgis.sh` runs
   `pg_dump --format=custom --no-owner --schema=public --no-tablespaces
   --lock-wait-timeout` as `rf_backup`, verifies the object, and optionally pings
-  a healthcheck. The upload is compared with the local dump by `ContentLength`
-  and, when present, a stored SHA-256 or CRC32 checksum; local targets are
-  written through a temporary file and renamed atomically. It is packaged in
+  a healthcheck. Uploads request a full-object `--checksum-algorithm CRC32`;
+  the object is compared with the local dump by `ContentLength` and, when
+  present, a comparable full-object CRC32 or SHA-256 checksum. Composite
+  multipart (`...-N`) checksums are skipped, and an endpoint that rejects the
+  checksum header falls back to a plain upload plus `ContentLength`
+  verification. Local targets are written through a temporary file and renamed
+  atomically. It is packaged in
   `deploy/backup/Dockerfile`, based on the pinned
   `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
   client, so `pg_dump`/`pg_restore` match the production server. A host without
@@ -1288,8 +1292,9 @@ SeaweedFS and copy the data directory. A tar of a live volume is **not** a
 consistent snapshot; do not point the unit at live `/data`. The script refuses
 an empty or mis-mounted directory before creating the archive or pinging the
 healthcheck, so a missing snapshot is a visible failure, not a silent empty
-backup. Its upload is also compared with the local archive by `ContentLength`
-and any available SHA-256/CRC32 checksum, and a local target is written through
+backup. Its upload also requests CRC32 and is compared with the local archive
+by `ContentLength` and any comparable full-object SHA-256/CRC32 checksum
+(composite multipart checksums are skipped); a local target is written through
 a temporary file and renamed atomically.
 
 After installing or changing the timers, prove a manual run produces data:

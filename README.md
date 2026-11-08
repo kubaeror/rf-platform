@@ -646,14 +646,24 @@ OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
 # SeaweedFS volume validation: an empty/mis-mounted directory must fail before
 # upload; a directory with one regular file must produce an archive.
 ./scripts/backup-seaweedfs-smoke.sh
+
+# Offline S3 upload/verification checks with a fake AWS CLI: matching CRC32,
+# size and checksum mismatches, multipart composite checksums, and the
+# SeaweedFS checksum-header fallback.
+./scripts/backup-s3-verify-smoke.sh
 ```
 
 `deploy/backup/backup-postgis.sh` runs
 `pg_dump --format=custom --no-owner --schema=public --no-tablespaces
 --lock-wait-timeout` as `rf_backup`, verifies the local copy or the S3
 `head-object` result, and optionally pings `BACKUP_HEALTHCHECK_URL`. S3 uploads
-must match the local file's `ContentLength` and, when the endpoint stores one,
-its SHA-256 or CRC32 checksum; a mismatch fails the job. Before uploading it
+request a full-object `--checksum-algorithm CRC32`; the uploaded object must
+match the local file's `ContentLength` and, when the endpoint stores one, its
+CRC32 or SHA-256 checksum. Composite multipart (`...-N`) checksums are
+non-comparable and are skipped rather than false-failing a valid object. If a
+SeaweedFS/older endpoint rejects the checksum header, the script retries
+without it and verifies `ContentLength` only. A mismatch fails the job. Before
+uploading it
 reads the archive's table of contents and refuses a dump that lacks
 `public._sqlx_migrations` or `public.stations`, so an empty or wrong-database
 target fails at backup time rather than at restore time. A failed ping only
@@ -677,8 +687,9 @@ owner/DDL role.
 `deploy/backup/backup-seaweedfs.sh` archives `SEAWEEDFS_DATA_DIR` (default
 `/data`) to `seaweedfs-YYYY-MM-DD.tgz` and uploads it under the
 `BACKUP_S3_PREFIX` (default `seaweedfs`). Its local target uses the same
-temporary-file-and-rename rule, and its S3 upload is checked against
-`ContentLength` plus any available SHA-256 or CRC32 checksum. It refuses an
+temporary-file-and-rename rule, and its S3 upload requests CRC32 and is checked
+against `ContentLength` plus any comparable full-object CRC32/SHA-256 checksum;
+composite multipart checksums are skipped. It refuses an
 empty or mis-mounted data directory before creating the archive or pinging the
 healthcheck. A tar of
 a live volume is **not** a consistent snapshot: stop the SeaweedFS service or
