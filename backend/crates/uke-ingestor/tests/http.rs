@@ -174,6 +174,50 @@ async fn http_rejects_content_length_over_limit() {
 }
 
 #[tokio::test]
+async fn http_accepts_content_length_at_limit() {
+    let body = b"0123456789abcdef";
+    let (url, connections, server) = start_server(vec![MockResponse {
+        status: "200 OK",
+        declared_len: Some(body.len()),
+        body,
+    }])
+    .await;
+
+    let client =
+        HttpClient::new(&config_with_download_limit(3, body.len() as u64)).expect("client");
+    let bytes = client
+        .get_bytes(&url)
+        .await
+        .expect("declared length exactly at the limit must be accepted");
+
+    assert_eq!(bytes, Bytes::from_static(body));
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn http_accepts_streamed_body_at_limit_without_content_length() {
+    let body = b"0123456789abcdef";
+    let (url, connections, server) = start_server(vec![MockResponse {
+        status: "200 OK",
+        declared_len: None,
+        body,
+    }])
+    .await;
+
+    let client =
+        HttpClient::new(&config_with_download_limit(3, body.len() as u64)).expect("client");
+    let bytes = client
+        .get_bytes(&url)
+        .await
+        .expect("streamed body exactly at the limit must be accepted");
+
+    assert_eq!(bytes, Bytes::from_static(body));
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
 async fn http_rejects_streamed_body_over_limit_without_content_length() {
     let (url, connections, server) = start_server(vec![MockResponse {
         status: "200 OK",

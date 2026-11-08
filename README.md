@@ -455,7 +455,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `BACKUP_S3_BUCKET` | Off-host bucket for backups, for example `rf-backups`. |
 | `BACKUP_S3_PREFIX` | Object prefix; `postgis` for the database job, `seaweedfs` for the volume job. |
 | `BACKUP_LOCAL_DIR` | Optional local directory instead of S3; used by the smoke and CI. Unset in production. |
-| `BACKUP_HEALTHCHECK_URL` | Optional healthcheck ping sent after a successful backup; an external monitor alerts when pings stop. |
+| `BACKUP_LOCK_WAIT_TIMEOUT` | How long `pg_dump` waits for table locks, default `60s`; the job fails instead of stalling indefinitely. |
+| `BACKUP_HEALTHCHECK_URL` | Optional healthcheck ping sent after a successful backup; use a **separate URL per backup job** (PostGIS vs SeaweedFS) so an external monitor names the stopped job. |
 | `AWS_ACCESS_KEY_ID` | Access key for the off-host backup bucket, read by the AWS CLI; stored in the host scheduler's mode-0600 `/etc/rf/backup-*.env` file, never committed. |
 | `AWS_SECRET_ACCESS_KEY` | Secret key for the off-host backup bucket; stored in the host scheduler's mode-0600 `/etc/rf/backup-*.env` file, never committed. |
 | `AWS_DEFAULT_REGION` | Fallback region for the AWS CLI when `BACKUP_S3_REGION` is unset. |
@@ -648,20 +649,23 @@ OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
 ```
 
 `deploy/backup/backup-postgis.sh` runs
-`pg_dump --format=custom --no-owner --schema=public` as `rf_backup`, verifies
-the local copy or the S3 `head-object` result, and optionally pings
-`BACKUP_HEALTHCHECK_URL`. Before uploading it reads the archive's table of
-contents and refuses a dump that lacks `public._sqlx_migrations` or
-`public.stations`, so an empty or wrong-database target fails at backup time
-rather than at restore time. A failed ping only prints a warning; it never
-fails the backup, because the verified backup already completed. Give the
-PostGIS and SeaweedFS jobs **separate** healthcheck URLs, one per backup
-resource, so an external monitor can tell which job stopped.
-`BACKUP_LOCAL_DIR` selects a local target; otherwise the archive is written to
+`pg_dump --format=custom --no-owner --schema=public --no-tablespaces
+--lock-wait-timeout` as `rf_backup`, verifies the local copy or the S3
+`head-object` result, and optionally pings `BACKUP_HEALTHCHECK_URL`. S3 uploads
+must match the local file's `ContentLength` and, when the endpoint stores one,
+its SHA-256 or CRC32 checksum; a mismatch fails the job. Before uploading it
+reads the archive's table of contents and refuses a dump that lacks
+`public._sqlx_migrations` or `public.stations`, so an empty or wrong-database
+target fails at backup time rather than at restore time. A failed ping only
+prints a warning; it never fails the backup, because the verified backup
+already completed. Give the PostGIS and SeaweedFS jobs **separate** healthcheck
+URLs, one per backup resource, so an external monitor can tell which job
+stopped. `BACKUP_LOCAL_DIR` selects a local target written through a temporary
+file and atomic rename; otherwise the archive is written to
 `s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump`.
 `deploy/backup/restore-postgis.sh` requires `RESTORE_CONFIRM=restore`, creates
 the three extensions in an empty scratch database, restores with
-`pg_restore --clean --if-exists --no-owner --no-acl`, and runs
+`pg_restore --clean --if-exists --no-owner --no-acl --exit-on-error`, and runs
 `scripts/check-schema.sql` and `scripts/check-constraints.sql`. It refuses a
 target with existing user tables unless `RESTORE_ALLOW_NONEMPTY=1` is set, and
 rejects `rf_maint` and every other runtime role as the restore user. The
@@ -672,8 +676,11 @@ owner/DDL role.
 
 `deploy/backup/backup-seaweedfs.sh` archives `SEAWEEDFS_DATA_DIR` (default
 `/data`) to `seaweedfs-YYYY-MM-DD.tgz` and uploads it under the
-`BACKUP_S3_PREFIX` (default `seaweedfs`). It refuses an empty or mis-mounted
-data directory before creating the archive or pinging the healthcheck. A tar of
+`BACKUP_S3_PREFIX` (default `seaweedfs`). Its local target uses the same
+temporary-file-and-rename rule, and its S3 upload is checked against
+`ContentLength` plus any available SHA-256 or CRC32 checksum. It refuses an
+empty or mis-mounted data directory before creating the archive or pinging the
+healthcheck. A tar of
 a live volume is **not** a consistent snapshot: stop the SeaweedFS service or
 take a volume/filesystem snapshot first, then archive the quiesced data.
 
@@ -814,7 +821,11 @@ The live dry-run reports row counts, not channel counts; channel counts are
 verified by the acceptance database test.
 
 PDF sources (Airport and Registries) require `pdftotext` from
-`poppler-utils`; the `Dockerfile.ingestor` runtime image installs it. The
+`poppler-utils` and the `timeout`/`head` commands from coreutils; the
+`Dockerfile.ingestor` runtime image installs Poppler and Debian's coreutils
+provides both commands. PDF input and output files are created under
+`INGEST_TEMP_DIR`, and `head -c` bounds the extracted text while `pdftotext`
+runs. The
 `extracts_text_with_pdftotext` integration test is ignored by default because a
 local host may not have `poppler-utils`; run it with `make ingest-test-pdf`
 after installing `poppler-utils` on the host. CI installs it and runs the

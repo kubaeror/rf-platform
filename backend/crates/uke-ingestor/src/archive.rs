@@ -44,7 +44,8 @@ impl RawArchive {
     /// as a single file named after the snapshot. Empty payloads and ZIPs
     /// without file entries are rejected. ZIP entries whose declared or actual
     /// uncompressed size would exceed `max_uncompressed_bytes` are rejected
-    /// before they are allocated.
+    /// before they are allocated, and a single-file payload larger than the
+    /// limit is rejected as well.
     pub fn from_bytes(
         snapshot: &Snapshot,
         bytes: Bytes,
@@ -61,6 +62,13 @@ impl RawArchive {
         let files = if is_zip(&bytes) {
             extract_zip(&bytes, max_uncompressed_bytes)?
         } else {
+            let size = bytes.len() as u64;
+            if size > max_uncompressed_bytes {
+                return Err(IngestError::Parse(format!(
+                    "payload for {} is {size} bytes, over the {max_uncompressed_bytes} byte uncompressed limit",
+                    snapshot.filename
+                )));
+            }
             vec![single_file(snapshot, bytes.clone())]
         };
 
@@ -90,7 +98,9 @@ pub fn extract_zip(bytes: &[u8], max_uncompressed_bytes: u64) -> Result<Vec<RawF
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| IngestError::Parse(format!("invalid ZIP archive: {error}")))?;
 
-    let mut files = Vec::with_capacity(archive.len());
+    // A hostile ZIP can declare a huge number of entries; reserve only a
+    // bounded amount up front and let the vector grow with real files.
+    let mut files = Vec::with_capacity(archive.len().min(1024));
     let mut total_uncompressed: u64 = 0;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| {

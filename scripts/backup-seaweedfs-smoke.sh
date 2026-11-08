@@ -56,6 +56,10 @@ if [[ -z "$archive" || ! -s "$archive" ]]; then
   cat "$tmp_dir/nonempty.log" >&2
   exit 1
 fi
+if find "$local_dir" -maxdepth 1 -type f -name '.seaweedfs-*' -print -quit | grep -q .; then
+  echo "backup-seaweedfs.sh left a partial local archive behind" >&2
+  exit 1
+fi
 tar -tzf "$archive" | grep -Fq './17.dat' || {
   echo "archive does not contain the seeded volume file" >&2
   exit 1

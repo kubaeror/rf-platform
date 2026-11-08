@@ -6,12 +6,13 @@
 # before running this. The script cannot quiesce the writer by itself.
 #
 # The archive is written as seaweedfs-YYYY-MM-DD.tgz to BACKUP_LOCAL_DIR when
-# set, otherwise to
+# set (via a temporary file and atomic rename), otherwise to
 # s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/seaweedfs-YYYY-MM-DD.tgz and verified
-# with head-object. Set BACKUP_HEALTHCHECK_URL to a separate healthcheck URL for
-# this job (one per backup job) so an external monitor alerts when either backup
-# stops running. A failed ping only warns because the backup itself already
-# succeeded.
+# with head-object: ContentLength always, and a stored SHA-256 or CRC32 checksum
+# when the endpoint returns one. Set BACKUP_HEALTHCHECK_URL to a separate
+# healthcheck URL for this job (one per backup job; never reuse the PostGIS
+# URL) so an external monitor alerts when either backup stops running. A failed
+# ping only warns because the backup itself already succeeded.
 # shellcheck disable=SC2086
 set -euo pipefail
 umask 077
@@ -26,11 +27,15 @@ fail() {
 tmp_root="${TMPDIR:-/tmp}"
 mkdir -p "$tmp_root"
 tmp_dir="$(mktemp -d "$tmp_root/rf-seaweedfs-backup.XXXXXX")"
+local_partial=""
 
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
   rm -rf "$tmp_dir"
+  if [[ -n "$local_partial" ]]; then
+    rm -f "$local_partial"
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -56,16 +61,75 @@ archive="$tmp_dir/$object_name"
 tar -C "$SEAWEEDFS_DATA_DIR" -czf "$archive" .
 [[ -s "$archive" ]] || fail "tar produced an empty archive"
 
+# Compare the uploaded object's size (and any stored checksum) with the local
+# archive. A successful `s3 cp` only proves the request completed.
+verify_s3_object() {
+  local key="$1" file="$2" head_file
+  head_file="$(mktemp "$tmp_dir/head.XXXXXX")"
+  if ! aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+    s3api head-object --bucket "$BACKUP_S3_BUCKET" --key "$key" >"$head_file"; then
+    rm -f "$head_file"
+    fail "could not read back s3://$BACKUP_S3_BUCKET/$key"
+  fi
+  if ! python3 - "$head_file" "$file" <<'PY'
+import base64
+import hashlib
+import json
+import os
+import sys
+import zlib
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    head = json.load(handle)
+path = sys.argv[2]
+size = os.path.getsize(path)
+expected = head.get("ContentLength")
+if expected is None:
+    sys.exit("S3 head-object response has no ContentLength")
+if int(expected) != size:
+    sys.exit(f"S3 object is {expected} bytes, local file is {size} bytes")
+
+sha = hashlib.sha256()
+crc = 0
+with open(path, "rb") as handle:
+    while chunk := handle.read(1024 * 1024):
+        sha.update(chunk)
+        crc = zlib.crc32(chunk, crc)
+
+checksum = head.get("ChecksumSHA256")
+if checksum:
+    digest = base64.b64encode(sha.digest()).decode("ascii")
+    if digest != checksum:
+        sys.exit("S3 ChecksumSHA256 does not match the local file")
+checksum = head.get("ChecksumCRC32")
+if checksum:
+    digest = base64.b64encode((crc & 0xFFFFFFFF).to_bytes(4, "big")).decode("ascii")
+    if digest != checksum:
+        sys.exit("S3 ChecksumCRC32 does not match the local file")
+PY
+  then
+    rm -f "$head_file"
+    fail "S3 object verification failed for s3://$BACKUP_S3_BUCKET/$key"
+  fi
+  rm -f "$head_file"
+}
+
 if [[ -n "${BACKUP_LOCAL_DIR:-}" ]]; then
   mkdir -p "$BACKUP_LOCAL_DIR"
   target="$BACKUP_LOCAL_DIR/$object_name"
-  cp "$archive" "$target"
+  local_partial="$(mktemp "$BACKUP_LOCAL_DIR/.$object_name.XXXXXX")"
+  cp "$archive" "$local_partial"
+  [[ -s "$local_partial" ]] || fail "local archive $target is empty"
+  mv -f "$local_partial" "$target"
+  local_partial=""
   [[ -s "$target" ]] || fail "local archive $target is empty"
   echo "wrote local backup $target"
 else
   [[ -n "${BACKUP_S3_ENDPOINT:-}" ]] || fail "BACKUP_S3_ENDPOINT is required when BACKUP_LOCAL_DIR is unset"
   [[ -n "${BACKUP_S3_BUCKET:-}" ]] || fail "BACKUP_S3_BUCKET is required when BACKUP_LOCAL_DIR is unset"
   command -v aws >/dev/null 2>&1 || fail "aws CLI is required for S3 uploads"
+  command -v python3 >/dev/null 2>&1 ||
+    fail "python3 is required to verify the uploaded S3 object"
   region="${BACKUP_S3_REGION:-${AWS_DEFAULT_REGION:-}}"
   [[ -n "$region" ]] || fail "BACKUP_S3_REGION or AWS_DEFAULT_REGION is required"
   prefix="${BACKUP_S3_PREFIX:-seaweedfs}"
@@ -73,9 +137,8 @@ else
 
   aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
     s3 cp "$archive" "s3://$BACKUP_S3_BUCKET/$key"
-  aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
-    s3api head-object --bucket "$BACKUP_S3_BUCKET" --key "$key" >/dev/null
-  echo "uploaded backup to s3://$BACKUP_S3_BUCKET/$key"
+  verify_s3_object "$key" "$archive"
+  echo "uploaded and verified backup at s3://$BACKUP_S3_BUCKET/$key"
 fi
 
 if [[ -n "${BACKUP_HEALTHCHECK_URL:-}" ]]; then

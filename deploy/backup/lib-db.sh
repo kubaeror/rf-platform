@@ -32,6 +32,13 @@ require_python3() {
 parse_database_url() {
   local url="$1" prefix="$2" tmp url_file fields=() last_index
   require_python3 || return 1
+  # A caller may reuse one prefix for several URLs. Clear every field first so
+  # an option that is absent from this URL cannot survive from the previous
+  # parse (for example a query URL followed by a query-less URL).
+  unset "${prefix}_HOST" "${prefix}_PORT" "${prefix}_DB" "${prefix}_USER" \
+    "${prefix}_PASSWORD" "${prefix}_QUERY" "${prefix}_SSLMODE" \
+    "${prefix}_CONNECT_TIMEOUT" "${prefix}_APPLICATION_NAME" \
+    "${prefix}_SSLROOTCERT" "${prefix}_SSLCERT" "${prefix}_SSLKEY"
   mkdir -p "${TMPDIR:-/tmp/opencode}"
   tmp="$(mktemp "${TMPDIR:-/tmp/opencode}/rf-dburl.XXXXXX")"
   url_file="$(mktemp "${TMPDIR:-/tmp/opencode}/rf-dburl-src.XXXXXX")"

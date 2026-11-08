@@ -56,6 +56,24 @@ case "$built" in
   *) fail "build_database_url dropped the query options" ;;
 esac
 
+# Reusing a prefix for a query-less URL must clear every option set by the
+# previous parse, otherwise the old TLS/timeout settings silently leak.
+options_url='postgres://rf_role:test-password@db.example:5544/rf_platform?sslmode=require&connect_timeout=5&application_name=rf_check&sslrootcert=/ca.pem&sslcert=/cert.pem&sslkey=/key.pem'
+parse_database_url "$options_url" reused || exit 1
+[[ "$reused_APPLICATION_NAME" == "rf_check" ]] || fail "reused prefix lost application_name"
+[[ "$reused_SSLROOTCERT" == "/ca.pem" ]] || fail "reused prefix lost sslrootcert"
+[[ "$reused_SSLCERT" == "/cert.pem" ]] || fail "reused prefix lost sslcert"
+[[ "$reused_SSLKEY" == "/key.pem" ]] || fail "reused prefix lost sslkey"
+
+parse_database_url "$plain_url" reused || exit 1
+[[ -z "${reused_QUERY:-}" ]] || fail "reused prefix kept a stale query"
+[[ -z "${reused_SSLMODE:-}" ]] || fail "reused prefix kept a stale sslmode"
+[[ -z "${reused_CONNECT_TIMEOUT:-}" ]] || fail "reused prefix kept a stale connect_timeout"
+[[ -z "${reused_APPLICATION_NAME:-}" ]] || fail "reused prefix kept a stale application_name"
+[[ -z "${reused_SSLROOTCERT:-}" ]] || fail "reused prefix kept a stale sslrootcert"
+[[ -z "${reused_SSLCERT:-}" ]] || fail "reused prefix kept a stale sslcert"
+[[ -z "${reused_SSLKEY:-}" ]] || fail "reused prefix kept a stale sslkey"
+
 parse_database_url "$built" second || exit 1
 [[ "$second_HOST" == "$first_HOST" ]] || fail "round-trip host changed"
 [[ "$second_USER" == "$first_USER" ]] || fail "round-trip user changed"

@@ -72,7 +72,8 @@ psql_conn() {
       ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
       ${PGSSLCERT:+-e PGSSLCERT} \
       ${PGSSLKEY:+-e PGSSLKEY} \
-      postgis/postgis:18-3.6 psql -X "$@"
+      postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4 \
+      psql -X "$@"
   fi
 }
 
@@ -180,6 +181,10 @@ BACKUP_DATABASE_URL="$backup_role_url" \
 dump_file="$(find "$local_dir" -maxdepth 1 -type f -name 'rf-postgis-*.dump' -print -quit)"
 if [[ -z "$dump_file" || ! -s "$dump_file" ]]; then
   echo "backup-postgis.sh did not produce a non-empty dump in $local_dir" >&2
+  exit 1
+fi
+if find "$local_dir" -maxdepth 1 -type f -name '.rf-postgis-*' -print -quit | grep -q .; then
+  echo "backup-postgis.sh left a partial local dump behind" >&2
   exit 1
 fi
 

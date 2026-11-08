@@ -753,8 +753,10 @@ silently stops. The exact unit and timer are in
 - **Deployment:** manual deployments only.
 
 The image builds `uke-ingestor` in release mode, installs `poppler-utils` for
-the PDF sources, and runs as the unprivileged `rf` user (uid 10001). The
-bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
+the PDF sources, and runs as the unprivileged `rf` user (uid 10001). Debian's
+coreutils supply the `timeout` and `head` commands used to bound `pdftotext`;
+PDF input/output scratch files live under `INGEST_TEMP_DIR`. The bundled
+reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
 
 ### Environment variables
 
@@ -768,6 +770,7 @@ bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
 | `S3_BUCKET` | `rf-raw` |
 | `RUST_LOG` | `info` |
 | `INGEST_USER_AGENT` | Contactable value, for example `rf-platform-uke-ingestor/0.1 (+https://<host>)` |
+| `INGEST_TEMP_DIR` | Scratch directory for downloads, extraction, and PDF input/output files; default under the system temp directory. |
 | `INGEST_MAX_DOWNLOAD_BYTES` | `268435456` (256 MiB); largest accepted download. |
 | `INGEST_MAX_UNCOMPRESSED_BYTES` | `536870912` (512 MiB); combined uncompressed ZIP limit. |
 | `INGEST_MAX_PDF_BYTES` | `67108864` (64 MiB); largest accepted PDF input. |
@@ -1178,12 +1181,17 @@ owner sees the full endpoint.
 Three different durability rules apply:
 
 - **PostGIS — back up automatically.** `deploy/backup/backup-postgis.sh` runs
-  `pg_dump --format=custom --no-owner --schema=public` as `rf_backup`, verifies
-  the object, and optionally pings a healthcheck. It is packaged in
+  `pg_dump --format=custom --no-owner --schema=public --no-tablespaces
+  --lock-wait-timeout` as `rf_backup`, verifies the object, and optionally pings
+  a healthcheck. The upload is compared with the local dump by `ContentLength`
+  and, when present, a stored SHA-256 or CRC32 checksum; local targets are
+  written through a temporary file and renamed atomically. It is packaged in
   `deploy/backup/Dockerfile`, based on the pinned
   `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
-  client, so `pg_dump`/`pg_restore` match the production server. Do not run an
-  older client against PostgreSQL 18.
+  client, so `pg_dump`/`pg_restore` match the production server. A host without
+  that client falls back to the production PostGIS image pinned by the
+  `docker-compose.yml` digest. Do not run an older client against PostgreSQL
+  18.
 - **SeaweedFS — back up automatically.** `deploy/backup/backup-seaweedfs.sh`
   archives the data volume. Raw snapshots cannot always be re-downloaded from
   the publisher, so keep them for as long as the derived data is retained.
@@ -1255,7 +1263,8 @@ are passed to Docker with `--env-file`. Secrets are never written into a unit
 | `BACKUP_S3_REGION` | Region for the backup bucket; `AWS_DEFAULT_REGION` also works |
 | `BACKUP_S3_BUCKET` | `rf-backups` (a bucket separate from `rf-raw`) |
 | `BACKUP_S3_PREFIX` | `postgis` for the PostGIS job, `seaweedfs` for the archive job |
-| `BACKUP_HEALTHCHECK_URL` | One URL per backup job for the external monitor |
+| `BACKUP_LOCK_WAIT_TIMEOUT` | `pg_dump` lock wait before failing, default `60s` |
+| `BACKUP_HEALTHCHECK_URL` | One URL per backup job for the external monitor; never reuse the PostGIS URL for SeaweedFS |
 | `AWS_ACCESS_KEY_ID` | Dedicated access key limited to the backup bucket |
 | `AWS_SECRET_ACCESS_KEY` | Dedicated secret for the backup bucket; never committed |
 | `BACKUP_LOCAL_DIR` | Leave unset in production; local/CI only |
@@ -1279,7 +1288,9 @@ SeaweedFS and copy the data directory. A tar of a live volume is **not** a
 consistent snapshot; do not point the unit at live `/data`. The script refuses
 an empty or mis-mounted directory before creating the archive or pinging the
 healthcheck, so a missing snapshot is a visible failure, not a silent empty
-backup.
+backup. Its upload is also compared with the local archive by `ContentLength`
+and any available SHA-256/CRC32 checksum, and a local target is written through
+a temporary file and renamed atomically.
 
 After installing or changing the timers, prove a manual run produces data:
 
@@ -1399,7 +1410,7 @@ bootstrap: role passwords are cluster-wide.
 `restore-postgis.sh` requires `RESTORE_CONFIRM=restore`, refuses a target that
 already contains user tables unless `RESTORE_ALLOW_NONEMPTY=1` is set, creates
 the `postgis`, `pg_trgm`, and `unaccent` extensions, restores with
-`pg_restore --clean --if-exists --no-owner --no-acl`, then runs
+`pg_restore --clean --if-exists --no-owner --no-acl --exit-on-error`, then runs
 `scripts/check-schema.sql` and `scripts/check-constraints.sql`. Both must pass;
 record the dump date, restore duration, and any manual steps in the drill log.
 The restore deliberately skips ACLs; run `scripts/bootstrap-db-roles.sh` to
