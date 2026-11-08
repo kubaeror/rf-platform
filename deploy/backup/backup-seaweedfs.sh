@@ -8,8 +8,9 @@
 # The archive is written as seaweedfs-YYYY-MM-DD.tgz to BACKUP_LOCAL_DIR when
 # set, otherwise to
 # s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/seaweedfs-YYYY-MM-DD.tgz and verified
-# with head-object. Set BACKUP_HEALTHCHECK_URL to the same healthcheck as the
-# PostGIS job so an external monitor alerts when either backup stops running.
+# with head-object. Set BACKUP_HEALTHCHECK_URL to a separate healthcheck URL for
+# this job (one per backup job) so an external monitor alerts when either backup
+# stops running.
 # shellcheck disable=SC2086
 set -euo pipefail
 umask 077

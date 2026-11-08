@@ -550,7 +550,8 @@ owner role in a one-off job, never with `rf_api`. Creating an admin only needs
 ## Backups
 
 PostGIS is the system of record and SeaweedFS holds raw snapshots that may not
-be re-downloadable, so both have automated backups and a tested restore path.
+be re-downloadable, so both have automated backups. PostGIS has an automated
+restore round-trip smoke; SeaweedFS has a documented manual restore drill.
 The backup image lives in `deploy/backup/` and is based on the pinned
 `postgres:18.6` client, so `pg_dump`/`pg_restore` match the production server.
 

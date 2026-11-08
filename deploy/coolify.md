@@ -858,8 +858,9 @@ Three different durability rules apply:
 Create a dedicated Coolify **Git application** for the backup image, separately
 from the API and migration jobs:
 
-- **Base directory:** repository root
-- **Dockerfile:** `deploy/backup/Dockerfile`
+- **Base directory:** `deploy/backup` (the Dockerfile copies scripts relative to
+  that directory)
+- **Dockerfile:** `Dockerfile`
 - **Command / entrypoint:** leave the image entrypoint
   (`/usr/local/bin/backup-postgis.sh`); do not add a shell wrapper
 - **Ports/domains:** none
@@ -887,8 +888,9 @@ from `rf-raw`, so losing the server does not lose both copies and the raw and
 backup retention policies remain independent. `BACKUP_DATABASE_URL` is split
 into scoped `PG*` variables by `deploy/backup/lib-db.sh` (a synced copy of
 `scripts/lib-db.sh`); `python3` parses the URL and the password is never placed
-in `pg_dump` argv or a log line. If your platform injects a `PGPASSFILE`
-instead of a URL, libpq still honors it.
+in `pg_dump` argv or a log line. The scripts require the password in the URL
+and export it as `PGPASSWORD`; a mode-0600 `PGPASSFILE` cannot replace the URL
+because the role password is part of `BACKUP_DATABASE_URL`.
 
 Create a second scheduled resource from the same image for SeaweedFS:
 
@@ -896,8 +898,9 @@ Create a second scheduled resource from the same image for SeaweedFS:
   defaults to the PostGIS script)
 - **Mount:** the SeaweedFS data volume read-only at `/data` (or set
   `SEAWEEDFS_DATA_DIR`)
-- **Environment:** `BACKUP_S3_*`, the same dedicated S3 credentials, and
-  `BACKUP_S3_PREFIX=seaweedfs` (keep the prefixes distinct)
+- **Environment:** `BACKUP_S3_*`, the same dedicated S3 credentials,
+  `BACKUP_S3_PREFIX=seaweedfs` (keep the prefixes distinct), and a separate
+  `BACKUP_HEALTHCHECK_URL` for this job
 - **Schedule:** daily, offset from the PostGIS run
 
 `backup-seaweedfs.sh` uses `tar -C "$SEAWEEDFS_DATA_DIR" -czf ... .` and uploads
@@ -965,7 +968,8 @@ export PGPASSFILE=/run/secrets/rf-owner.pgpass
 psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE rf_backup_restore'
 
 # Run the restore from the repository checkout so the checks are available.
-export RESTORE_DATABASE_URL='postgres://rf_owner:<password>@<postgis-service>:5432/rf_backup_restore'
+# Read the password from the secret store; do not type it into the shell.
+export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<postgis-service>:5432/rf_backup_restore"
 export RESTORE_SOURCE='s3://rf-backups/postgis/rf-postgis-<date>.dump'
 export RESTORE_CONFIRM=restore
 export RESTORE_CHECK_DIR="$PWD/scripts"

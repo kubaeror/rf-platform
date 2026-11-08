@@ -234,7 +234,12 @@ jobs:
           --health-start-period 10s
     env:
       OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+      RF_API_PASSWORD: rf_api_ci_password
+      RF_INGESTOR_PASSWORD: rf_ingestor_ci_password
+      RF_LIVE_PASSWORD: rf_live_ci_password
+      RF_WATCHDOG_PASSWORD: rf_watchdog_ci_password
       RF_BACKUP_PASSWORD: rf_backup_ci_password
+      RF_MAINT_PASSWORD: rf_maint_ci_password
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -251,6 +256,14 @@ jobs:
 
       - name: Install sqlx-cli 0.9.0
         run: cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres,rustls
+
+      - name: Apply migrations
+        run: |
+          (cd backend && DATABASE_URL="$OWNER_DATABASE_URL" \
+            sqlx migrate run --source migrations)
+
+      - name: Bootstrap least-privilege database roles
+        run: ./scripts/bootstrap-db-roles.sh
 
       - name: Check shell syntax
         run: |

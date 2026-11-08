@@ -100,6 +100,16 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Fail before creating scratch databases when the read-only role has not been
+# bootstrapped in this cluster. The smoke can create its own scratch databases
+# but must not invent a cluster role: that would hide a broken bootstrap step in
+# CI or deployment.
+if [[ "$(run_db_psql "$owner_DB" -Atq -v ON_ERROR_STOP=1 \
+  -c "SELECT 1 FROM pg_roles WHERE rolname = 'rf_backup'")" != "1" ]]; then
+  echo "rf_backup role is missing; run scripts/bootstrap-db-roles.sh against this cluster first" >&2
+  exit 1
+fi
+
 create_database() {
   local db="$1"
   PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
