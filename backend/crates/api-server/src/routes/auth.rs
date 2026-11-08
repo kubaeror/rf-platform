@@ -14,7 +14,9 @@ use crate::auth::cookie::{
     CSRF_COOKIE, SESSION_COOKIE, clear_cookie, cookie_value, csrf_cookie, session_cookie,
 };
 use crate::auth::csrf::new_csrf_token;
-use crate::auth::password::{DUMMY_PASSWORD_HASH, hash_password, verify_password};
+use crate::auth::password::{
+    DUMMY_PASSWORD_HASH, hash_password, validate_password, verify_password,
+};
 use crate::auth::rate_limit::{ClientIp, check_login_attempt, clear_login_attempts};
 use crate::auth::session::{hash_token, new_token};
 use crate::error::ApiError;
@@ -247,6 +249,7 @@ pub async fn change_password(
     if payload.new_password.is_empty() {
         return Err(ApiError::bad_request("new password must not be empty"));
     }
+    validate_password(&user.username, &payload.new_password)?;
 
     let stored_hash: Option<String> =
         sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")

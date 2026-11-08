@@ -24,6 +24,8 @@ const IP_ADMIN_SELF: &str = "203.0.113.14";
 const IP_ADMIN_RESET: &str = "203.0.113.15";
 const IP_ADMIN_UNAUTH: &str = "203.0.113.16";
 const IP_ADMIN_REVOKE: &str = "203.0.113.17";
+const IP_ADMIN_POLICY_CREATE: &str = "203.0.113.18";
+const IP_ADMIN_POLICY_RESET: &str = "203.0.113.19";
 
 fn user_names(body: &Value) -> Vec<String> {
     body["users"]
@@ -177,6 +179,147 @@ async fn admin_create_user_returns_summary_and_duplicate_username_conflicts(pool
     .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(body_json(response).await["error"]["code"], "conflict");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_create_user_enforces_password_policy(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ADMIN_POLICY_CREATE,
+        "root",
+        "root password",
+    )
+    .await;
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/admin/users",
+            IP_ADMIN_POLICY_CREATE,
+            &jar,
+            true,
+            Some(json!({"username": "shorty", "password": "elevenchars", "role": "user"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "an 11-character password must be rejected"
+    );
+    assert_eq!(
+        body_json(response).await["error"]["message"],
+        "password must be 12 to 128 characters"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/admin/users",
+            IP_ADMIN_POLICY_CREATE,
+            &jar,
+            true,
+            Some(json!({"username": "twelve", "password": "twelve chars", "role": "user"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "a 12-character password must be accepted"
+    );
+
+    clear_rate_limit(&state, "twelve", IP_ADMIN_POLICY_CREATE).await;
+    let mut created = CookieJar::default();
+    let response = login(
+        &app,
+        &mut created,
+        IP_ADMIN_POLICY_CREATE,
+        "twelve",
+        "twelve chars",
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "the created user must be able to log in with the accepted password"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn admin_password_reset_enforces_password_policy(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (admin, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ADMIN_POLICY_RESET,
+        "root",
+        "root password",
+    )
+    .await;
+    let bob_id = seed_user(&state.db, "bobbytables12", "old password", Role::User, true).await;
+
+    let response = send(
+        &app,
+        request(
+            Method::PATCH,
+            &format!("/api/v1/admin/users/{bob_id}"),
+            IP_ADMIN_POLICY_RESET,
+            &admin,
+            true,
+            Some(json!({"password": "BOBBYTABLES12"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "a password equal to the target username must be rejected case-insensitively"
+    );
+    assert_eq!(
+        body_json(response).await["error"]["message"],
+        "password must not equal the username"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::PATCH,
+            &format!("/api/v1/admin/users/{bob_id}"),
+            IP_ADMIN_POLICY_RESET,
+            &admin,
+            true,
+            Some(json!({"password": "new password"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a valid reset password must succeed"
+    );
+
+    clear_rate_limit(&state, "bobbytables12", IP_ADMIN_POLICY_RESET).await;
+    let mut jar = CookieJar::default();
+    let response = login(
+        &app,
+        &mut jar,
+        IP_ADMIN_POLICY_RESET,
+        "bobbytables12",
+        "new password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

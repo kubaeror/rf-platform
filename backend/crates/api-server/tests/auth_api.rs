@@ -25,6 +25,7 @@ const IP_CHANGE_PASSWORD: &str = "198.51.100.7";
 const IP_CHANGE_PASSWORD_REVOKE: &str = "198.51.100.8";
 const IP_CHANGE_PASSWORD_WRONG: &str = "198.51.100.10";
 const IP_CHANGE_PASSWORD_UNCHANGED: &str = "198.51.100.14";
+const IP_CHANGE_PASSWORD_POLICY: &str = "198.51.100.15";
 const IP_EXPIRED: &str = "198.51.100.9";
 const IP_UNKNOWN_USER: &str = "198.51.100.11";
 const IP_INACTIVE_USER: &str = "198.51.100.12";
@@ -530,6 +531,79 @@ async fn wrong_current_password_leaves_stored_hash_unchanged(pool: PgPool) {
         hash_after, hash_before,
         "a rejected current password must not rewrite the stored hash"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn change_password_enforces_password_policy(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    seed_user(&state.db, "judy", "old password", Role::User, true).await;
+    let mut jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut jar,
+        IP_CHANGE_PASSWORD_POLICY,
+        "judy",
+        "old password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let change = |current: &str, new: &str| {
+        request(
+            Method::POST,
+            "/api/v1/auth/change-password",
+            IP_CHANGE_PASSWORD_POLICY,
+            &jar,
+            true,
+            Some(json!({"current_password": current, "new_password": new})),
+        )
+    };
+
+    let response = send(&app, change("old password", "elevenchars")).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "an 11-character password must be rejected"
+    );
+    assert_eq!(
+        body_json(response).await["error"]["message"],
+        "password must be 12 to 128 characters"
+    );
+
+    // The rejected attempt must not change the password.
+    clear_rate_limit(&state, "judy", IP_CHANGE_PASSWORD_POLICY).await;
+    let mut unchanged = CookieJar::default();
+    let response = login(
+        &app,
+        &mut unchanged,
+        IP_CHANGE_PASSWORD_POLICY,
+        "judy",
+        "old password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(&app, change("old password", "new password")).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::NO_CONTENT,
+        "a 12-character password must be accepted"
+    );
+
+    clear_rate_limit(&state, "judy", IP_CHANGE_PASSWORD_POLICY).await;
+    let mut fresh = CookieJar::default();
+    let response = login(
+        &app,
+        &mut fresh,
+        IP_CHANGE_PASSWORD_POLICY,
+        "judy",
+        "new password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

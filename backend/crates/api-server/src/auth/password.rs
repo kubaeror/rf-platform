@@ -11,6 +11,35 @@ use crate::error::ApiError;
 /// work performed for an unknown username comparable to a real account.
 pub(crate) const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$5Z1kdkXj4o6kBzFMYlSVgA$NRqDTFOEVx53vwFHRceyuBAYKpF5bjc1NodI3D0amBc";
 
+pub const MIN_PASSWORD_CHARS: usize = 12;
+pub const MAX_PASSWORD_CHARS: usize = 128;
+
+/// Enforce the password policy shared by every create/change/reset path.
+///
+/// Length is measured in characters, not bytes, so a 12-character non-ASCII
+/// password is accepted. The username comparison is case-insensitive. Passwords
+/// are never trimmed or logged.
+pub fn validate_password(username: &str, password: &str) -> Result<(), ApiError> {
+    if password.trim().is_empty() {
+        return Err(ApiError::bad_request("password must not be blank"));
+    }
+
+    let length = password.chars().count();
+    if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&length) {
+        return Err(ApiError::bad_request(
+            "password must be 12 to 128 characters",
+        ));
+    }
+
+    if password.eq_ignore_ascii_case(username) {
+        return Err(ApiError::bad_request(
+            "password must not equal the username",
+        ));
+    }
+
+    Ok(())
+}
+
 pub fn hash_password(password: &str) -> Result<String, ApiError> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
@@ -34,7 +63,65 @@ pub fn verify_password(hash: &str, password: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use axum::response::IntoResponse;
+
     use super::*;
+
+    #[test]
+    fn password_policy_accepts_valid_password() {
+        assert!(validate_password("alice", "correct horse battery").is_ok());
+        assert!(
+            validate_password("alice", "twelve chars").is_ok(),
+            "exactly 12 characters must be accepted"
+        );
+        assert!(
+            validate_password("alice", &"a".repeat(MAX_PASSWORD_CHARS)).is_ok(),
+            "exactly 128 characters must be accepted"
+        );
+        assert!(
+            validate_password("alice", " leading and trailing ").is_ok(),
+            "whitespace inside a password is allowed as long as it is not blank"
+        );
+    }
+
+    #[test]
+    fn password_policy_rejects_short_password() {
+        let error = validate_password("alice", "elevenchars").expect_err("11 chars must fail");
+        assert_eq!(error.to_string(), "password must be 12 to 128 characters");
+        assert_eq!(error.into_response().status(), 400);
+    }
+
+    #[test]
+    fn password_policy_rejects_long_password() {
+        let error = validate_password("alice", &"a".repeat(MAX_PASSWORD_CHARS + 1))
+            .expect_err("129 chars must fail");
+        assert_eq!(error.to_string(), "password must be 12 to 128 characters");
+        assert_eq!(error.into_response().status(), 400);
+    }
+
+    #[test]
+    fn password_policy_rejects_username() {
+        let username = "longusername123";
+        let error = validate_password(username, username)
+            .expect_err("password equal to username must fail");
+        assert_eq!(error.to_string(), "password must not equal the username");
+        assert_eq!(error.into_response().status(), 400);
+
+        let error = validate_password(username, "LONGUSERNAME123")
+            .expect_err("username comparison must be case-insensitive");
+        assert_eq!(error.to_string(), "password must not equal the username");
+    }
+
+    #[test]
+    fn password_policy_rejects_blank() {
+        let error = validate_password("alice", "").expect_err("empty password must fail");
+        assert_eq!(error.to_string(), "password must not be blank");
+        assert_eq!(error.into_response().status(), 400);
+
+        let error = validate_password("alice", "            ")
+            .expect_err("whitespace-only password must fail");
+        assert_eq!(error.to_string(), "password must not be blank");
+    }
 
     #[test]
     fn dummy_hash_uses_default_argon2id_parameters() {
