@@ -30,6 +30,13 @@ pub use config::ApiConfig;
 pub use error::ApiError;
 pub use models::{CurrentUser, Role};
 
+/// Highest migration version this binary was built against.
+///
+/// `/ready` refuses to report ready while the database is behind it, so an API
+/// is never sent traffic against an older schema. Update this constant in the
+/// same change that adds a migration under `backend/migrations`.
+pub const EXPECTED_SCHEMA_VERSION: i64 = 16;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
@@ -133,6 +140,22 @@ async fn health() -> Json<Value> {
 async fn ready(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let check = async {
         sqlx::query("SELECT 1").execute(&state.db).await?;
+
+        // Readiness includes the schema version: traffic must never reach an
+        // API whose binary expects migrations the database has not applied.
+        let version: Option<i64> =
+            sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
+                .fetch_one(&state.db)
+                .await?;
+        if !matches!(version, Some(version) if version >= EXPECTED_SCHEMA_VERSION) {
+            tracing::error!(
+                expected = EXPECTED_SCHEMA_VERSION,
+                found = ?version,
+                "database schema is older than the API expects"
+            );
+            anyhow::bail!("database schema is below the expected version");
+        }
+
         let mut conn = state.redis.get().await.map_err(|e| anyhow::anyhow!(e))?;
         deadpool_redis::redis::cmd("PING")
             .query_async::<String>(&mut conn)

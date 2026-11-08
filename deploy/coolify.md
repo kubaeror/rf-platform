@@ -168,8 +168,15 @@ sanitized parsed records and provenance are stored for Amateur.
 - **Base directory:** `backend`
 - **Dockerfile:** `Dockerfile`
 - **Port:** `8080`
-- **Healthcheck path:** `/health`
+- **Healthcheck path:** `/ready`
 - **Restart policy:** unless stopped.
+
+`/health` is the liveness probe: it only proves the process is running and
+never touches dependencies. `/ready` is the readiness probe: it checks that
+PostgreSQL answers `SELECT 1`, that the database schema is at the migration
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 16), and that
+Redis answers `PING`, all within a 2 second timeout. Coolify should gate
+traffic on `/ready`; a `503` means the API is up but must not receive requests.
 
 The Dockerfile builds `api-server` in release mode, installs the pinned
 `sqlx` binary, and copies migrations to `/app/migrations`. The runtime image
@@ -417,8 +424,17 @@ This policy depends on the proxy assumption, so preserve it:
 - **Base directory:** `frontend`
 - **Dockerfile:** `Dockerfile`
 - **Port:** `80`
-- **Healthcheck path:** `/` (static shell; use `/health` for an end-to-end API check)
+- **Healthcheck path:** `/` (static shell)
 - **Restart policy:** unless stopped.
+
+Keep the frontend healthcheck on `/`: it only needs the static shell, and a
+transient API or database problem must not restart or remove the Nginx
+container. Add an **external monitor** for the API readiness endpoint instead,
+pointed at `https://<host>/ready` (the frontend proxies it to the API). The
+monitor alerts on any non-`200` response, so it catches a stopped API, an
+unreachable PostGIS or Redis, and a database whose schema is behind the
+deployed binary. The same `/ready` path is the API resource's internal
+healthcheck.
 
 The Dockerfile builds the static bundle with Node 24 (`npm ci` and
 `npm run build`) and copies `dist/` into Nginx. Both base images are
@@ -1047,7 +1063,10 @@ values from `.env.example`.
 2. Run the migration job and confirm it exits `0`; for the `0010`
    `alert_events` indexes, see the maintenance-window note under
    [Migrations](#migrations).
-3. Deploy the API in Coolify (manual only) and watch the `/health` healthcheck.
+3. Deploy the API in Coolify (manual only) and watch the `/ready` healthcheck.
+   A `503` after the deploy usually means the migration job did not complete or
+   the API binary expects a newer `EXPECTED_SCHEMA_VERSION` than the database
+   has applied.
 4. Deploy the live workers (manual only) when the commit changes them or the
    live schema, then check `/admin/workers` and the container logs.
 5. Deploy the watchdog (manual only) when the commit changes it or the watchdog
@@ -1073,9 +1092,12 @@ curl -fsS https://<host>/ready
 
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
-are reachable from the container. A `503` means a dependency or its credentials
-are wrong; check the API logs in Coolify first, then the PostGIS and Redis
-resources.
+are reachable and that the database has applied at least the migration version
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 16). A `503` means
+a dependency or its credentials are wrong, or the schema is behind: check the
+API logs in Coolify first (an old schema logs the expected and found versions),
+then the PostGIS and Redis resources, then confirm the migration job ran
+`0016_station_source_identity.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

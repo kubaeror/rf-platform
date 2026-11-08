@@ -148,8 +148,10 @@ API_SERVER_BIN=backend/target/debug/api-server ./scripts/seed-admin.sh
 # 6. Run the API.
 (cd backend && cargo run -p api-server)
 
-# 7. Verify liveness.
+# 7. Verify liveness and readiness. Readiness also checks PostgreSQL, Redis,
+#    and that the applied migration version is current.
 curl http://localhost:8080/health
+curl http://localhost:8080/ready
 ```
 
 `make up` waits for all three containers to report healthy. If it exits
@@ -980,11 +982,17 @@ data endpoint.
 ### Health and readiness
 
 - `GET /health` — liveness. Always returns `200` with `{"status":"ok"}` while
-  the process is running; it does not touch dependencies.
-- `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`) and Redis (`PING`)
+  the process is running; it does not touch dependencies. Use it as the
+  process-liveness probe and for restart decisions.
+- `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
+  version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
+  least `EXPECTED_SCHEMA_VERSION` in
+  `backend/crates/api-server/src/lib.rs`, currently `16`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
-  `{"status":"not_ready"}` when a dependency is unavailable.
+  `{"status":"not_ready"}` when a dependency is unavailable or the schema is
+  behind the binary. The response never includes the found version; the
+  mismatch is logged at error level. Use it as the traffic-gating probe.
 
 Both endpoints are unauthenticated so Coolify and uptime checks can reach them.
 
@@ -1281,10 +1289,13 @@ set -a && . ./.env && set +a
 (cd backend && sqlx migrate run)
 ```
 
-**API starts but `/ready` returns 503.** PostgreSQL or Redis is unreachable.
-Confirm `docker compose ps` shows both healthy and that `DATABASE_URL` and
-`REDIS_URL` point at the running containers. `/health` returning 200 with
-`/ready` returning 503 means the process is fine but a dependency is not.
+**API starts but `/ready` returns 503.** PostgreSQL or Redis is unreachable, or
+the schema is older than the deployed binary. Confirm `docker compose ps` shows
+both healthy and that `DATABASE_URL` and `REDIS_URL` point at the running
+containers, then run `(cd backend && sqlx migrate run)`. The API logs an
+`expected`/`found` schema version at error level when the database is behind.
+`/health` returning 200 with `/ready` returning 503 means the process is fine
+but a dependency or the schema is not.
 
 **S3 uploads fail locally.** Confirm SeaweedFS is healthy on port 8333 and that
 `S3_ENDPOINT`, `S3_ACCESS_KEY`, and `S3_SECRET_KEY` in `.env` match the
