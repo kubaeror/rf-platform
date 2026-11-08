@@ -66,6 +66,17 @@ if parts.scheme not in ("postgres", "postgresql"):
 if not parts.hostname or not parts.path or parts.path == "/":
     sys.exit("connection URL must include a host and database name")
 
+# Distinguish an omitted port from an explicit "0". `parts.port or 5432`
+# would silently rewrite an explicit port 0 to the default.
+try:
+    port = parts.port
+except ValueError:
+    sys.exit("connection URL has an invalid port")
+if port is None:
+    port = 5432
+if port == 0:
+    sys.exit("connection URL must not use an explicit port 0")
+
 pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
 for key, _ in pairs:
     if key not in SUPPORTED_OPTIONS:
@@ -73,7 +84,7 @@ for key, _ in pairs:
 
 fields = [
     parts.hostname,
-    str(parts.port or 5432),
+    str(port),
     urllib.parse.unquote(parts.path.lstrip("/")),
     urllib.parse.unquote(parts.username or ""),
     urllib.parse.unquote(parts.password or ""),

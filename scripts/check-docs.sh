@@ -10,25 +10,56 @@ require() {
   fi
 }
 
-# Verify that relative Markdown links in the live docs point at a real file.
-# Fenced code blocks are ignored so shell examples cannot create false links.
+# Verify that relative Markdown links in the live docs point at a real file and
+# that `#anchor` fragments match a heading in the target page. Fenced code
+# blocks are ignored so shell examples cannot create false links.
 check_links() {
   python3 - "$@" <<'PY'
 import pathlib
 import re
 import sys
 
+
+def slug(heading):
+    """Approximate GitHub's heading anchor: lowercase, strip punctuation."""
+    text = re.sub(r"`([^`]*)`", r"\1", heading)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = text.lower()
+    text = re.sub(r"[^a-z0-9 _-]", "", text)
+    return re.sub(r"\s+", "-", text.strip()).strip("-")
+
+
+def anchors(path):
+    found = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^#{1,6}\s+(.*?)\s*$", line)
+        if match:
+            found.add(slug(match.group(1)))
+    return found
+
+
+cache = {}
 missing = []
 for name in sys.argv[1:]:
     path = pathlib.Path(name)
     text = re.sub(r"```.*?```", "", path.read_text(encoding="utf-8"), flags=re.S)
-    for match in re.finditer(r"\[[^\]]*\]\(([^)]+)\)", text):
-        target = match.group(1).strip().split()[0]
-        if not target or target.startswith(("#", "/", "http://", "https://", "mailto:")):
+    for match in re.finditer(r"\[[^\]]*\]\(([^)]*)\)", text):
+        target = match.group(1).strip().split()[0] if match.group(1).strip() else ""
+        if not target or target == "#":
+            missing.append(f"{name}: empty link target")
             continue
-        relative = target.split("#", 1)[0]
-        if relative and not (path.parent / relative).resolve().exists():
+        if target.startswith(("/", "http://", "https://", "mailto:")):
+            continue
+        relative, _, fragment = target.partition("#")
+        target_path = (path.parent / relative).resolve() if relative else path.resolve()
+        if not target_path.exists():
             missing.append(f"{name}: broken relative link: {target}")
+            continue
+        if fragment:
+            if target_path not in cache:
+                cache[target_path] = anchors(target_path)
+            if slug(fragment) not in cache[target_path]:
+                missing.append(f"{name}: missing anchor: {target}")
 if missing:
     print("\n".join(missing), file=sys.stderr)
     sys.exit(1)
@@ -99,6 +130,8 @@ require README.md "BACKUP_LOCK_WAIT_TIMEOUT"
 require README.md "BACKUP_HEALTHCHECK_URL"
 require README.md "ContentLength"
 require README.md "--checksum-algorithm CRC32"
+require README.md "--checksum-mode ENABLED"
+require README.md "AWS_REQUEST_CHECKSUM_CALCULATION=when_required"
 require README.md "multipart"
 require README.md "backup-s3-verify-smoke.sh"
 require README.md "--no-tablespaces"
@@ -184,6 +217,8 @@ require deploy/coolify.md "BACKUP_LOCK_WAIT_TIMEOUT"
 require deploy/coolify.md "BACKUP_HEALTHCHECK_URL"
 require deploy/coolify.md "ContentLength"
 require deploy/coolify.md "--checksum-algorithm CRC32"
+require deploy/coolify.md "--checksum-mode ENABLED"
+require deploy/coolify.md "AWS_REQUEST_CHECKSUM_CALCULATION=when_required"
 require deploy/coolify.md "multipart"
 require deploy/coolify.md "--no-tablespaces"
 require deploy/coolify.md "--exit-on-error"
@@ -229,6 +264,9 @@ require deploy/scheduler/env/backup-seaweedfs.env.example "seaweedfs-uuid"
 require docs/runbooks/restore-drill.md "RPO"
 require docs/runbooks/restore-drill.md "RTO"
 require docs/runbooks/restore-drill.md "DRILL_DB"
+require docs/runbooks/restore-drill.md "%Y%m%dT%H%M"
+require docs/runbooks/restore-drill.md "\$DRILL_DIR"
+require docs/runbooks/restore-drill.md "chmod 600 \"\$DRILL_DIR/s3.json\""
 require docs/runbooks/restore-drill.md "rf-owner-password"
 require docs/runbooks/restore-drill.md "pg_get_expr"
 require docs/runbooks/restore-drill.md "--user \"\$(id -u):\$(id -g)\""

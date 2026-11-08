@@ -937,7 +937,7 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `LIVE_FM_POLAND_INTERVAL_SECS` | `600` |
 | `LIVE_WEBSDR_INTERVAL_SECS` | `300` |
 | `LIVE_WEBSDR_TIMEOUT_SECS` | `10` |
-| `RF_ENV` | `production` — **required** on this resource; when set, the worker rejects `WEBSDR_ALLOW_PRIVATE=true` at startup |
+| `RF_ENV` | `production` — **required** on this resource; when set, the worker rejects `WEBSDR_ALLOW_PRIVATE=true` at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset; omit the variable only in development. |
 | `WEBSDR_ALLOW_PRIVATE` | `false` — required when `RF_ENV=production`; never enable in production |
 | `SONDEHUB_ENABLED` | `true`; set `false` only to disable the stream |
 | `SONDEHUB_BBOX` | `10,45,28,58` |
@@ -1192,12 +1192,16 @@ Three different durability rules apply:
   `pg_dump --format=custom --no-owner --schema=public --no-tablespaces
   --lock-wait-timeout` as `rf_backup`, verifies the object, and optionally pings
   a healthcheck. Uploads request a full-object `--checksum-algorithm CRC32`;
-  the object is compared with the local dump by `ContentLength` and, when
-  present, a comparable full-object CRC32 or SHA-256 checksum. Composite
-  multipart (`...-N`) checksums are skipped, and an endpoint that rejects the
-  checksum header falls back to a plain upload plus `ContentLength`
-  verification. Local targets are written through a temporary file and renamed
-  atomically. It is packaged in
+  the object is read back with `head-object --checksum-mode ENABLED` and
+  compared with the local dump by `ContentLength` and, when present, a
+  comparable full-object CRC32 or SHA-256 checksum. Composite multipart
+  (`...-N`) checksums are skipped. An endpoint that rejects the checksum header
+  falls back to a plain upload with
+  `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and
+  `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`, so AWS CLI v2 sends no
+  default checksum headers. An endpoint that rejects `--checksum-mode` gets one
+  plain-HEAD fallback and a size-only warning. Local targets are written
+  through a temporary file and renamed atomically. It is packaged in
   `deploy/backup/Dockerfile`, based on the pinned
   `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
   client, so `pg_dump`/`pg_restore` match the production server. A host without
@@ -1300,10 +1304,12 @@ SeaweedFS and copy the data directory. A tar of a live volume is **not** a
 consistent snapshot; do not point the unit at live `/data`. The script refuses
 an empty or mis-mounted directory before creating the archive or pinging the
 healthcheck, so a missing snapshot is a visible failure, not a silent empty
-backup. Its upload also requests CRC32 and is compared with the local archive
-by `ContentLength` and any comparable full-object SHA-256/CRC32 checksum
-(composite multipart checksums are skipped); a local target is written through
-a temporary file and renamed atomically.
+backup. Its upload also requests CRC32 and is read back with
+`head-object --checksum-mode ENABLED`; it is compared with the local archive by
+`ContentLength` and any comparable full-object SHA-256/CRC32 checksum
+(composite multipart checksums are skipped). The checksum-header and
+checksum-mode fallbacks are the same as the PostGIS job; a local target is
+written through a temporary file and renamed atomically.
 
 After installing or changing the timers, prove a manual run produces data:
 
@@ -1314,10 +1320,10 @@ journalctl -u rf-backup-postgis.service -n 50 --no-pager
 journalctl -u rf-backup-seaweedfs.service -n 50 --no-pager
 
 aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$BACKUP_S3_REGION" \
-  s3api head-object --bucket rf-backups \
+  s3api head-object --bucket rf-backups --checksum-mode ENABLED --output json \
   --key "postgis/rf-postgis-$(date -u +%F).dump"
 aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$BACKUP_S3_REGION" \
-  s3api head-object --bucket rf-backups \
+  s3api head-object --bucket rf-backups --checksum-mode ENABLED --output json \
   --key "seaweedfs/seaweedfs-$(date -u +%F).tgz"
 ```
 

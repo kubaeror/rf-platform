@@ -10,10 +10,10 @@
 # deliberate throwaway database that is not the local Compose instance.
 #
 # Callers that source `.env` capture ALLOW_REMOTE_TESTS before doing so and
-# pass it as the second argument: the override is part of the operator's shell
-# environment, and a checked-out `.env` must never be able to enable remote
-# destructive tests on its own. When the second argument is supplied it is
-# authoritative, even if ALLOW_REMOTE_TESTS is set later by `.env`.
+# pass it as the mandatory second argument: the override is part of the
+# operator's shell environment, and a checked-out `.env` must never be able to
+# enable remote destructive tests on its own. The second argument is required
+# and authoritative, even if ALLOW_REMOTE_TESTS is set later by `.env`.
 #
 # The URL is handed to Python through the environment, never as an argument, so
 # a password cannot appear in `ps` output. The refusal message likewise reports

@@ -123,9 +123,10 @@ PostgreSQL 18 host. Do not create the scratch database on the production
 cluster.
 
 ```bash
-# Override DRILL_DB to name a specific drill; the default is date-stamped so
-# two drills cannot collide and no quarter is hard-coded here.
-export DRILL_DB="${DRILL_DB:-rf_restore_drill_$(date -u +%Y%m%d)}"
+# Override DRILL_DB to name a specific drill. The default includes the UTC
+# minute so a same-day rerun gets a fresh database; two runs in the same minute
+# still need an explicit override.
+export DRILL_DB="${DRILL_DB:-rf_restore_drill_$(date -u +%Y%m%dT%H%M)}"
 export PGHOST='<staging-postgis-service>'
 export PGPORT=5432
 export PGUSER=rf_owner
@@ -322,6 +323,7 @@ dedicated `DRILL_SOURCE_S3_*` values below.
 
 ```bash
 export DRILL_DIR="$PWD/scratch/seaweedfs-drill"
+umask 077
 mkdir -p "$DRILL_DIR"
 export DRILL_SAMPLE_KEY='<source>/<snapshot>/<object>'
 export DRILL_SOURCE_S3_ENDPOINT='https://<read-only-rf-raw-copy>'
@@ -434,6 +436,7 @@ cat > "$DRILL_DIR/s3.json" <<JSON
   ]
 }
 JSON
+chmod 600 "$DRILL_DIR/s3.json"
 
 docker run --rm -d --name rf-seaweedfs-drill \
   --user "$(id -u):$(id -g)" \
@@ -496,9 +499,10 @@ docker rm -f rf-seaweedfs-drill
 rm -rf "$SEAWEEDFS_DATA_DIR" "$archive" "$DRILL_DIR"
 ```
 
-Removing the extracted data directory and the downloaded archive is part of the
-success path, not only the failure path: the scratch volume contains production
-raw snapshots and must not survive the drill.
+Removing the extracted data directory, the downloaded archive, and `$DRILL_DIR`
+is part of the success path, not only the failure path: the scratch volume
+contains production raw snapshots, and `$DRILL_DIR/s3.json` contains throwaway
+S3 credentials. Neither may survive the drill.
 
 Record the image reference, scratch endpoint, object key, both digests, and the
 result. The only source of truth for the source digest is the value recorded in
@@ -542,7 +546,8 @@ Drill record minimum:
   `check-constraints.sql`, `check-db-roles.sh`, and `role-smoke.sh`;
 - measured RPO/RTO and the slowest step;
 - any manual step or deviation from this runbook;
-- cleanup confirmation (scratch database and SeaweedFS directory gone).
+- cleanup confirmation (scratch database, SeaweedFS directory, archive, and
+  `$DRILL_DIR` gone).
 
 ## Failure and rollback
 
@@ -590,14 +595,15 @@ clean up.
    PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
      -c "DROP DATABASE \"$DRILL_DB\" WITH (FORCE)"
 
-   # Scratch SeaweedFS instance.
+   # Scratch SeaweedFS instance, extracted data, archive, and drill directory
+   # (contains s3.json with throwaway credentials).
    docker rm -f <scratch-seaweedfs-container> || true
-   rm -rf "$SEAWEEDFS_DATA_DIR" "$archive"
+   rm -rf "$SEAWEEDFS_DATA_DIR" "$archive" "$DRILL_DIR"
    ```
 
    Remove the mode-0600 environment file, unset the drill variables, and
-   revoke any temporary S3 key. Confirm the scratch database and data
-   directory are gone before closing the ticket.
+   revoke any temporary S3 key. Confirm the scratch database, data directory,
+   archive, and `$DRILL_DIR` are gone before closing the ticket.
 
 ## Related documents
 

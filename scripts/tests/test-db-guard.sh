@@ -121,9 +121,10 @@ if (
   fail '.env ALLOW_REMOTE_TESTS=1 enabled the guard in the direct-shell path'
 fi
 
-# Makefile path: include the real Makefile next to a temporary `.env`. `make`
-# must not export the file's override (or the legacy internal names) to a
-# recipe; an operator environment/command-line value must still reach it.
+# Makefile path: include the real Makefile next to a temporary `.env`. The
+# Makefile must not parse `.env` or export the file's override (or the legacy
+# internal names) to a recipe; an operator environment/command-line value must
+# still reach it.
 cat >"$tmp_dir/probe.sh" <<'PROBE'
 #!/usr/bin/env bash
 if [[ -v ALLOW_REMOTE_TESTS ]]; then echo allow_present=yes; else echo allow_present=no; fi
@@ -162,13 +163,32 @@ if [[ "$make_output" != *"allow_present=no"* ]] \
   fail "make exported a .env ALLOW_REMOTE_TESTS override: $make_output"
 fi
 
-# Adversarial `.env` files must not be able to forge the pre-include snapshot
-# variables that decide whether ALLOW_REMOTE_TESTS is restored/unexported.
+# Adversarial `.env` files must not be able to enable the override, forge the
+# old pre-include snapshot variables, or run Make-syntax directives at all.
+cat >"$tmp_dir/.env" <<'EOF'
+ALLOW_REMOTE_TESTS=1
+EOF
+expect_make_refused "ALLOW_REMOTE_TESTS=1"
+
+cat >"$tmp_dir/.env" <<'EOF'
+override ALLOW_REMOTE_TESTS := 1
+EOF
+expect_make_refused "an override directive"
+
 cat >"$tmp_dir/.env" <<'EOF'
 RF_ALLOW_REMOTE_TESTS_BEFORE_ENV=1
 RF_ALLOW_REMOTE_TESTS_ORIGIN=environment
 EOF
 expect_make_refused "forged snapshot value and origin"
+
+marker="$tmp_dir/.env-was-parsed"
+cat >"$tmp_dir/.env" <<EOF
+override ALLOW_REMOTE_TESTS := 1
+RF_DIRECTIVE_MARKER := \$(shell touch "$marker")
+EOF
+expect_make_refused "an override directive with a shell function"
+[[ ! -e "$marker" ]] ||
+  fail 'make parsed .env as Make syntax and executed a shell function'
 
 cat >"$tmp_dir/.env" <<'EOF'
 RF_ALLOW_REMOTE_TESTS_BEFORE_ENV=1

@@ -28,6 +28,22 @@ parse_database_url "$plain_url" plain || exit 1
 [[ -z "${plain_SSLMODE:-}" ]] || fail "plain URL gained sslmode"
 [[ -z "${plain_CONNECT_TIMEOUT:-}" ]] || fail "plain URL gained connect_timeout"
 
+# An explicit port 0 is invalid, not an omitted port that defaults to 5432.
+zero_error="$(mktemp "${TMPDIR:-/tmp/opencode}/rf-dburl-zero.XXXXXX")"
+set +e
+parse_database_url 'postgres://rf:pass@localhost:0/rf_platform' zero 2>"$zero_error"
+zero_status=$?
+set -e
+[[ "$zero_status" -ne 0 ]] || {
+  rm -f "$zero_error"
+  fail "explicit port zero was accepted"
+}
+grep -Fq 'explicit port 0' "$zero_error" || {
+  rm -f "$zero_error"
+  fail "explicit port zero error was not actionable"
+}
+rm -f "$zero_error"
+
 # A plain URL must clear any ambient libpq TLS setting instead of inheriting it.
 export PGSSLMODE=ambient
 export_pg_options plain

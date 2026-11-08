@@ -143,7 +143,7 @@ Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 
 | Job | What it enforces |
 | --- | --- |
-| `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, and `scripts/check-docs.sh`. |
+| `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, and `scripts/backup-s3-verify-smoke.sh`. |
 | `frontend` | `npm ci`, lint, type-check, unit tests, production build, and bundle budgets. |
 | `lighthouse` | Production build, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for the login page (three runs, median assertions). |
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
@@ -291,8 +291,10 @@ they run only when `DATABASE_URL` points at the local development database:
 message before touching the database. `ALLOW_REMOTE_TESTS=1` bypasses the guard
 with a warning; set it only for a deliberate throwaway remote database, never
 for production. The scripts snapshot this variable from the shell before they
-source `.env` (and `make` snapshots it before including `.env`), so setting
-`ALLOW_REMOTE_TESTS=1` inside `.env` cannot enable the override. Run
+source `.env`, and `make` does not load `.env` as Make syntax at all: recipes
+that need it source it only as shell environment. Setting
+`ALLOW_REMOTE_TESTS=1` inside `.env` therefore cannot enable the override, and
+`override`/`$(shell ...)` directives in that file are never executed. Run
 `make test-db-guard` to exercise the guard without a database.
 
 ## Frontend
@@ -497,7 +499,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `RF_BACKUP_PASSWORD` | Password assigned to `rf_backup`; never commit a production value. |
 | `RF_MAINT_PASSWORD` | Password assigned to `rf_maint`; never commit a production value. |
 | `REDIS_URL` | Redis connection string for caching and readiness checks. |
-| `S3_ENDPOINT` | S3-compatible endpoint for raw snapshot storage, read only by the scheduled ingestor (SeaweedFS in local Compose and Coolify; any compatible provider). The API, live workers, watchdog, migration job, and backup jobs do not use it. |
+| `S3_ENDPOINT` | S3-compatible endpoint for raw snapshot storage, read and written by the scheduled ingestor (SeaweedFS in local Compose and Coolify; any compatible provider). The API, live workers, watchdog, migration job, and backup jobs do not use it. |
 | `S3_REGION` | S3 region for the ingestor; SeaweedFS accepts `us-east-1`. |
 | `S3_ACCESS_KEY` | Ingestor-only S3 access key ID. Never grant it to the API, live workers, watchdog, migration job, or backup jobs. |
 | `S3_SECRET_KEY` | Ingestor-only S3 secret access key; generate a unique production value and never share it. |
@@ -678,21 +680,26 @@ OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
 ./scripts/backup-seaweedfs-smoke.sh
 
 # Offline S3 upload/verification checks with a fake AWS CLI: matching CRC32,
-# size and checksum mismatches, multipart composite checksums, and the
-# SeaweedFS checksum-header fallback.
+# size and checksum mismatches, multipart composite checksums, checksum-mode
+# metadata, and the SeaweedFS checksum-header/checksum-mode fallback.
 ./scripts/backup-s3-verify-smoke.sh
 ```
 
 `deploy/backup/backup-postgis.sh` runs
 `pg_dump --format=custom --no-owner --schema=public --no-tablespaces
 --lock-wait-timeout` as `rf_backup`, verifies the local copy or the S3
-`head-object` result, and optionally pings `BACKUP_HEALTHCHECK_URL`. S3 uploads
-request a full-object `--checksum-algorithm CRC32`; the uploaded object must
-match the local file's `ContentLength` and, when the endpoint stores one, its
-CRC32 or SHA-256 checksum. Composite multipart (`...-N`) checksums are
-non-comparable and are skipped rather than false-failing a valid object. If a
-SeaweedFS/older endpoint rejects the checksum header, the script retries
-without it and verifies `ContentLength` only. A mismatch fails the job. Before
+`head-object --checksum-mode ENABLED` result, and optionally pings
+`BACKUP_HEALTHCHECK_URL`. S3 uploads request a full-object
+`--checksum-algorithm CRC32`; the uploaded object must match the local file's
+`ContentLength` and, when the endpoint stores one, its CRC32 or SHA-256
+checksum. Composite multipart (`...-N`) checksums are non-comparable and are
+skipped rather than false-failing a valid object. If a SeaweedFS/older endpoint
+rejects the checksum header, the script retries with
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and
+`AWS_RESPONSE_CHECKSUM_VALIDATION=when_required` so AWS CLI v2 adds no default
+checksum headers. If the endpoint rejects `--checksum-mode`, it retries a plain
+`head-object` once and warns that verification is `ContentLength`-only. A
+mismatch fails the job. Before
 uploading it
 reads the archive's table of contents and refuses a dump that lacks
 `public._sqlx_migrations` or `public.stations`, so an empty or wrong-database
@@ -986,7 +993,8 @@ minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
 The WebSDR receiver list is admin-curated, never scraped. Set
 `RF_ENV=production` on the live-workers resource: startup then refuses
 `WEBSDR_ALLOW_PRIVATE=true`, so `WEBSDR_ALLOW_PRIVATE` stays `false` in
-production. The worker validates each receiver URL plus every redirect/DNS hop
+production. An explicitly empty `RF_ENV=` is rejected rather than treated as
+unset; omit the variable only in development. The worker validates each receiver URL plus every redirect/DNS hop
 against loopback, private, link-local, and multicast ranges. For every hop the
 worker resolves the hostname once, validates every answer, and pins the
 validated address in the request client with `resolve_to_addrs`; `Host` and TLS

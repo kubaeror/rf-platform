@@ -10,8 +10,10 @@
 # With BACKUP_LOCAL_DIR set the dump is written to a temporary file and renamed
 # atomically (local/CI smoke); otherwise it is uploaded to the S3-compatible
 # bucket at s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump
-# and verified with head-object: ContentLength always, and a stored SHA-256 or
-# CRC32 checksum when the endpoint returns one. BACKUP_HEALTHCHECK_URL is pinged
+# and verified with `head-object --checksum-mode ENABLED`: ContentLength always,
+# and a stored SHA-256 or CRC32 checksum when the endpoint returns one. An
+# endpoint that rejects checksum mode gets one plain-HEAD fallback and a
+# size-only verification warning. BACKUP_HEALTHCHECK_URL is pinged
 # last with a separate URL from the SeaweedFS job; a failed ping only warns
 # because the backup itself already succeeded.
 # shellcheck disable=SC1091,SC2086,SC2154
@@ -153,6 +155,8 @@ echo "verified dump table of contents"
 # Upload with a full-object CRC32 so the endpoint stores a checksum the
 # verifier can compare. SeaweedFS and older gateways may reject checksum
 # headers; retry without one and let verification fall back to ContentLength.
+# AWS CLI v2 would otherwise add its own default CRC64NVME request checksum, so
+# the retry forces both checksum settings to `when_required`.
 upload_object() {
   local source="$1" destination="$2"
   if aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
@@ -160,7 +164,9 @@ upload_object() {
     return 0
   fi
   echo "warning: S3 endpoint rejected --checksum-algorithm CRC32; retrying without an explicit checksum" >&2
-  aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+  AWS_REQUEST_CHECKSUM_CALCULATION=when_required \
+    AWS_RESPONSE_CHECKSUM_VALIDATION=when_required \
+    aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
     s3 cp "$source" "$destination"
 }
 
@@ -170,13 +176,25 @@ upload_object() {
 # we made. Multipart (`...-N`) checksums are composite and cannot be compared
 # with a whole-file digest; they are ignored rather than treated as a mismatch.
 verify_s3_object() {
-  local key="$1" file="$2" head_file
+  local key="$1" file="$2" head_file head_err
   head_file="$(mktemp "$tmp_dir/head.XXXXXX")"
+  head_err="$(mktemp "$tmp_dir/head-err.XXXXXX")"
   if ! aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
-    s3api head-object --bucket "$BACKUP_S3_BUCKET" --key "$key" >"$head_file"; then
-    rm -f "$head_file"
-    fail "could not read back s3://$BACKUP_S3_BUCKET/$key"
+    s3api head-object --bucket "$BACKUP_S3_BUCKET" --key "$key" \
+    --checksum-mode ENABLED --output json >"$head_file" 2>"$head_err"; then
+    if ! grep -Eqi 'checksum|not implemented|unsupported|unknown parameter' "$head_err"; then
+      rm -f "$head_file" "$head_err"
+      fail "could not read back s3://$BACKUP_S3_BUCKET/$key"
+    fi
+    echo "warning: S3 endpoint rejected --checksum-mode ENABLED; retrying plain head-object and verifying ContentLength only" >&2
+    if ! aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+      s3api head-object --bucket "$BACKUP_S3_BUCKET" --key "$key" \
+      --output json >"$head_file" 2>>"$head_err"; then
+      rm -f "$head_file" "$head_err"
+      fail "could not read back s3://$BACKUP_S3_BUCKET/$key"
+    fi
   fi
+  rm -f "$head_err"
   if ! python3 - "$head_file" "$file" <<'PY'
 import base64
 import hashlib

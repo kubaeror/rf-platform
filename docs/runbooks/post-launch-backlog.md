@@ -240,7 +240,9 @@ or a PostgreSQL major upgrade.
 - **Current behavior (checked 2026-11-08):** `npm audit --omit=dev` reports
   **0** vulnerabilities in production dependencies. The full `npm audit`
   reports **24** dev-only findings: 9 high, 13 moderate, and 2 low, across 882
-  total dependencies (123 production, 760 dev). The direct offenders are
+  locked dependencies. npm reports 123 production and 760 dev; the production
+  count includes the root project itself, so the two subtotals add to 883 while
+  the deduplicated total is 882. The direct offenders are
   `@lhci/cli` (high, via Lighthouse/Puppeteer/proxy-agent), `eslint` and
   `@eslint/js` (moderate, via `minimatch`), `shadcn` (moderate, via
   `deepmerge`/`ts-morph`), and `typescript-eslint` (moderate, via
