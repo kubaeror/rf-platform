@@ -193,13 +193,11 @@ contains no Rust toolchain. It runs as the unprivileged `rf` user (uid 10001);
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup |
-| `SESSION_SECRET` | Long random value generated for production |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
 | `SESSION_TTL_DAYS` | `30` (must be 1–365) |
 | `LOGIN_MAX_ATTEMPTS` | `5` (must be 1–100) |
 | `LOGIN_WINDOW_SECS` | `900` (must be 60–86400) |
 | `WEBSDR_ALLOW_PRIVATE` | `false` — required when `RF_ENV=production`; never enable in production |
-| `MAP_STYLE_URL` | `https://tiles.openfreemap.org/styles/dark` |
 | `APRS_ENABLED` | `false`; reserved flag, APRS is out of scope for Step 6 |
 
 Set every secret in Coolify's environment UI. Never commit production values,
@@ -221,8 +219,7 @@ For database access, the API runtime environment contains only the limited
 `rf_api` `DATABASE_URL`. Never add the `rf_owner` URL or any migration
 credential here: Coolify exposes runtime environment variables to the running
 API container, so the API process could otherwise connect as the cluster
-superuser. The session secret above is the API's own and grants no PostGIS
-ownership. Migrations use a separate job with its own environment (see
+superuser. Migrations use a separate job with its own environment (see
 [Migrations](#migrations)).
 
 ### Migrations

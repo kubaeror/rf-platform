@@ -96,7 +96,13 @@ rf-platform/
     │   ├── 0007_state_history.sql
     │   ├── 0008_live.sql
     │   ├── 0009_watchdogs.sql
-    │   └── 0010_watchdog_indexes.sql
+    │   ├── 0010_watchdog_indexes.sql
+    │   ├── 0011_source_state_history.sql
+    │   ├── 0012_historical_link_geometry.sql
+    │   ├── 0013_historical_link_geometry_3857.sql
+    │   ├── 0014_station_bbox_geometry.sql
+    │   ├── 0015_city_centroids.sql
+    │   └── 0016_station_source_identity.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types
@@ -443,12 +449,10 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
 | `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: the API fails startup unless `COOKIE_SECURE=true` and `WEBSDR_ALLOW_PRIVATE=false`; the watchdog fails startup unless `PUBLIC_BASE_URL` is a non-local `https://` origin. Session/login limits must be in range. |
-| `SESSION_SECRET` | Signing secret for authenticated sessions. Generate a unique production value. |
 | `COOKIE_SECURE` | Marks auth cookies `Secure`; `false` locally, `true` behind HTTPS in production. |
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
 | `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
 | `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
-| `MAP_STYLE_URL` | Map style URL returned by the API (OpenFreeMap dark style by default). |
 | `VITE_MAP_STYLE_URL` | Build-time map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
 | `APRS_ENABLED` | Reserved flag; APRS is out of scope for Step 6 and this value has no live-worker effect. |

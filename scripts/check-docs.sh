@@ -168,7 +168,6 @@ require deploy/db/README.md "SECURITY INVOKER"
 require .env.example "DATABASE_URL="
 require .env.example "REDIS_URL="
 require .env.example "S3_ENDPOINT="
-require .env.example "SESSION_SECRET="
 require .env.example "RF_ENV=development"
 require .env.example "LIVE_BRANDMEISTER_INTERVAL_SECS="
 require .env.example "SONDEHUB_ENABLED="
@@ -214,6 +213,9 @@ require .env.example "INGEST_MAX_UNCOMPRESSED_BYTES="
 require .env.example "INGEST_MAX_PDF_BYTES="
 require .env.example "INGEST_MAX_PDF_OUTPUT_BYTES="
 require .env.example "INGEST_PDF_TIMEOUT_SECS="
+
+require frontend/.env.example "VITE_MAP_STYLE_URL="
+require README.md "VITE_MAP_STYLE_URL"
 
 # The backup image is built with deploy/backup as its Docker context, so it
 # carries a copy of the shared URL parser. Keep the copy byte-identical.
