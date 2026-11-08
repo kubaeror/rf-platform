@@ -39,6 +39,15 @@ trap 'exit 143' TERM
 
 [[ -d "$SEAWEEDFS_DATA_DIR" ]] || fail "SEAWEEDFS_DATA_DIR is not a directory: $SEAWEEDFS_DATA_DIR"
 
+# Refuse an empty or mis-mounted volume before creating the archive. Uploading a
+# tar of an empty directory would look like a successful backup and could hide a
+# missing volume mount until the next restore drill. SeaweedFS stores objects
+# inside volume files (*.dat/*.idx) or the filer LevelDB, so any regular file is
+# sufficient evidence that the volume was mounted.
+if ! find "$SEAWEEDFS_DATA_DIR" -type f -print -quit | grep -q .; then
+  fail "SEAWEEDFS_DATA_DIR contains no regular files; refusing to back up an empty or mis-mounted volume"
+fi
+
 object_name="seaweedfs-$(date -u +%F).tgz"
 archive="$tmp_dir/$object_name"
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Monthly RF Platform ingestion on the first day of the month at 04:00 UTC
+Documentation=file:///opt/rf-platform/deploy/scheduler/README.md
+
+[Timer]
+OnCalendar=*-*-01 04:00:00 UTC
+Persistent=true
+RandomizedDelaySec=10m
+AccuracySec=1m
+Unit=rf-ingest-monthly.service
+
+[Install]
+WantedBy=timers.target

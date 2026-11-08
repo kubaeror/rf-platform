@@ -1,0 +1,19 @@
+[Unit]
+Description=RF Platform monthly UKE/PLK ingestion (one-shot Docker container)
+Documentation=file:///opt/rf-platform/deploy/scheduler/README.md
+Requires=docker.service
+After=network-online.target docker.service
+Wants=network-online.target
+OnFailure=rf-job-failure@%N.service
+
+[Service]
+Type=oneshot
+SyslogIdentifier=rf-ingest-monthly
+TimeoutStartSec=12h
+ExecStart=/usr/bin/docker run --rm \
+  --name rf-ingest-monthly \
+  --network coolify \
+  --env-file /etc/rf/ingest.env \
+  rf-ingestor run --all
+StandardOutput=journal
+StandardError=journal

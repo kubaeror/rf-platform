@@ -1,0 +1,24 @@
+[Unit]
+Description=RF Platform SeaweedFS backup (one-shot Docker container)
+Documentation=file:///opt/rf-platform/deploy/scheduler/README.md
+Requires=docker.service
+After=network-online.target docker.service
+Wants=network-online.target
+OnFailure=rf-job-failure@%N.service
+
+[Service]
+Type=oneshot
+SyslogIdentifier=rf-backup-seaweedfs
+TimeoutStartSec=6h
+# The bind source must be a quiesced, read-only copy or filesystem snapshot of
+# the SeaweedFS data volume. Point it at the real path on this host; the archive
+# script refuses an empty or mis-mounted directory.
+ExecStart=/usr/bin/docker run --rm \
+  --name rf-backup-seaweedfs \
+  --network coolify \
+  --env-file /etc/rf/backup-seaweedfs.env \
+  -v /srv/seaweedfs-snapshot:/data:ro \
+  --entrypoint /usr/local/bin/backup-seaweedfs.sh \
+  rf-backup
+StandardOutput=journal
+StandardError=journal

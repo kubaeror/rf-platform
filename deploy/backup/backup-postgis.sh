@@ -111,6 +111,37 @@ PGUSER="$backup_USER" PGPASSWORD="$backup_PASSWORD" \
 [[ -s "$dump_file" ]] || fail "pg_dump produced an empty archive"
 echo "dumped $backup_DB to a custom-format archive"
 
+# Read the archive's table of contents and require the tables every valid
+# platform dump must contain. A wrong database (for example an empty template
+# or a mis-pointed BACKUP_DATABASE_URL) can still produce a non-empty archive;
+# this check fails before upload so a useless dump never reaches the bucket.
+list_dump_toc() {
+  if host_client_is_v18 pg_restore; then
+    pg_restore --list "$dump_file"
+  elif command -v docker >/dev/null 2>&1; then
+    docker run --rm -v "$tmp_dir:/work:ro" \
+      "$pg_client_image" pg_restore --list "/work/$object_name"
+  else
+    fail "PostgreSQL 18 pg_restore is not installed and docker is unavailable"
+  fi
+}
+
+toc_list="$tmp_dir/dump.list"
+list_dump_toc >"$toc_list" || fail "could not read the dump table of contents"
+
+require_toc_table() {
+  local table="$1"
+  if ! awk -v table="$table" \
+    '$4 == "TABLE" && $5 == "public" && $6 == table { found = 1 } END { exit found ? 0 : 1 }' \
+    "$toc_list"; then
+    fail "dump table of contents is missing required table public.$table"
+  fi
+}
+
+require_toc_table _sqlx_migrations
+require_toc_table stations
+echo "verified dump table of contents"
+
 if [[ -n "${BACKUP_LOCAL_DIR:-}" ]]; then
   mkdir -p "$BACKUP_LOCAL_DIR"
   target="$BACKUP_LOCAL_DIR/$object_name"

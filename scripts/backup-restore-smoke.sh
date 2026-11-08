@@ -53,6 +53,7 @@ mkdir -p "$local_dir"
 suffix="$$_$(openssl rand -hex 4)"
 source_db="rf_backup_src_$suffix"
 restore_db="rf_backup_dst_$suffix"
+empty_db="rf_backup_empty_$suffix"
 
 psql_conn() {
   if command -v psql >/dev/null 2>&1; then
@@ -86,7 +87,7 @@ cleanup() {
   local status=$?
   trap - EXIT INT TERM
 
-  for db in "$restore_db" "$source_db"; do
+  for db in "$restore_db" "$source_db" "$empty_db"; do
     [[ -n "$db" ]] || continue
     PGHOST="$owner_HOST" PGPORT="$owner_PORT" PGDATABASE="$owner_DB" \
     PGUSER="$owner_USER" PGPASSWORD="$owner_PASSWORD" \
@@ -127,10 +128,14 @@ restore_owner_url="$(build_database_url \
 backup_role_url="$(build_database_url \
   "$owner_HOST" "$owner_PORT" "$source_db" "rf_backup" "$RF_BACKUP_PASSWORD" \
   "$owner_QUERY")"
+empty_role_url="$(build_database_url \
+  "$owner_HOST" "$owner_PORT" "$empty_db" "rf_backup" "$RF_BACKUP_PASSWORD" \
+  "$owner_QUERY")"
 
-echo "creating source and destination scratch databases"
+echo "creating source, destination, and empty scratch databases"
 create_database "$source_db"
 create_database "$restore_db"
+create_database "$empty_db"
 
 (
   cd "$repo_root/backend"
@@ -176,6 +181,28 @@ if [[ -z "$dump_file" || ! -s "$dump_file" ]]; then
   exit 1
 fi
 
+# A dump of a wrong or empty database must fail the required-table TOC check
+# before any local copy or upload is attempted.
+run_db_psql "$empty_db" -q -v ON_ERROR_STOP=1 >/dev/null <<SQL
+GRANT CONNECT ON DATABASE "$empty_db" TO rf_backup;
+GRANT USAGE ON SCHEMA public TO rf_backup;
+SQL
+if BACKUP_DATABASE_URL="$empty_role_url" BACKUP_LOCAL_DIR="$tmp_dir/empty-out" \
+  "$repo_root/deploy/backup/backup-postgis.sh" \
+  >"$tmp_dir/empty-backup.log" 2>&1; then
+  echo "backup-postgis.sh accepted a dump without required tables" >&2
+  exit 1
+fi
+if ! grep -Fq "missing required table" "$tmp_dir/empty-backup.log"; then
+  echo "empty-database backup did not fail on the table-of-contents check" >&2
+  cat "$tmp_dir/empty-backup.log" >&2
+  exit 1
+fi
+if find "$tmp_dir/empty-out" -maxdepth 1 -type f -print -quit 2>/dev/null | grep -q .; then
+  echo "empty-database backup wrote a local dump before failing" >&2
+  exit 1
+fi
+
 echo "running restore-postgis.sh into $restore_db"
 RESTORE_DATABASE_URL="$restore_owner_url" \
   RESTORE_SOURCE="$dump_file" \
@@ -189,6 +216,23 @@ run_db_psql "$restore_db" -q -v ON_ERROR_STOP=1 \
   <"$repo_root/scripts/check-schema.sql" >/dev/null
 run_db_psql "$restore_db" -q -v ON_ERROR_STOP=1 \
   <"$repo_root/scripts/check-constraints.sql" >/dev/null
+
+# A second restore into the now non-empty database must be refused unless the
+# operator explicitly sets RESTORE_ALLOW_NONEMPTY=1.
+if RESTORE_DATABASE_URL="$restore_owner_url" \
+  RESTORE_SOURCE="$dump_file" \
+  RESTORE_CONFIRM=restore \
+  RESTORE_CHECK_DIR="$repo_root/scripts" \
+  "$repo_root/deploy/backup/restore-postgis.sh" \
+  >"$tmp_dir/nonempty-restore.log" 2>&1; then
+  echo "restore-postgis.sh accepted a non-empty target without RESTORE_ALLOW_NONEMPTY" >&2
+  exit 1
+fi
+if ! grep -Fq "already contains" "$tmp_dir/nonempty-restore.log"; then
+  echo "non-empty restore refusal did not explain the target state" >&2
+  cat "$tmp_dir/nonempty-restore.log" >&2
+  exit 1
+fi
 
 restored_rows="$(run_db_psql "$restore_db" -At -v ON_ERROR_STOP=1 \
   -c "SELECT count(*) FROM stations WHERE business_key = repeat('4', 64)")"

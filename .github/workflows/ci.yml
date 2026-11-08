@@ -177,10 +177,10 @@ jobs:
         run: (cd backend && sqlx migrate run)
 
       - name: Check schema
-        run: psql "$DATABASE_URL" -f scripts/check-schema.sql
+        run: psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f scripts/check-schema.sql
 
       - name: Check constraints
-        run: psql "$DATABASE_URL" -f scripts/check-constraints.sql
+        run: psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f scripts/check-constraints.sql
 
       - name: Check database URL option handling
         run: ./scripts/check-db-url.sh
@@ -317,6 +317,9 @@ jobs:
           bash -n deploy/backup/restore-postgis.sh
           bash -n deploy/backup/backup-seaweedfs.sh
           bash -n scripts/backup-restore-smoke.sh
+          bash -n scripts/backup-seaweedfs-smoke.sh
+          bash -n deploy/scheduler/rf-job-failure.sh
+          bash -n deploy/scheduler/install.sh
 
       - name: Run shellcheck
         run: |
@@ -325,13 +328,36 @@ jobs:
               deploy/backup/backup-postgis.sh \
               deploy/backup/restore-postgis.sh \
               deploy/backup/backup-seaweedfs.sh \
-              scripts/backup-restore-smoke.sh
+              scripts/backup-restore-smoke.sh \
+              scripts/backup-seaweedfs-smoke.sh \
+              deploy/scheduler/rf-job-failure.sh \
+              deploy/scheduler/install.sh
           else
             echo "shellcheck not installed; skipping"
           fi
 
+      - name: Verify systemd units
+        run: |
+          if command -v systemd-analyze >/dev/null 2>&1; then
+            # The failure template references /usr/local/bin/rf-job-failure.sh,
+            # which only exists after install.sh runs on the host; verify the
+            # job units and timers in CI and syntax-check the template there.
+            systemd-analyze verify \
+              deploy/scheduler/rf-backup-postgis.service \
+              deploy/scheduler/rf-backup-postgis.timer \
+              deploy/scheduler/rf-backup-seaweedfs.service \
+              deploy/scheduler/rf-backup-seaweedfs.timer \
+              deploy/scheduler/rf-ingest-monthly.service \
+              deploy/scheduler/rf-ingest-monthly.timer
+          else
+            echo "systemd-analyze not installed; skipping unit verification"
+          fi
+
       - name: Run PostGIS backup/restore smoke
         run: ./scripts/backup-restore-smoke.sh
+
+      - name: Run SeaweedFS empty/non-empty smoke
+        run: ./scripts/backup-seaweedfs-smoke.sh
 
       - name: Build backup image
         run: docker build -t rf-backup deploy/backup

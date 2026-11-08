@@ -110,17 +110,19 @@ PostgreSQL 18 host. Do not create the scratch database on the production
 cluster.
 
 ```bash
+export DRILL_DB='rf_restore_drill_2026q4'
 export PGHOST='<staging-postgis-service>'
 export PGPORT=5432
 export PGUSER=rf_owner
 export PGDATABASE=postgres
 export PGPASSFILE=/run/secrets/rf-owner.pgpass
-psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE rf_restore_drill_2026q4'
+psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$DRILL_DB\""
 ```
 
 If the staging project already restores into a dedicated drill database, drop
 and recreate only that database. The restore script refuses runtime roles and
-requires an owner/DDL role.
+requires an owner/DDL role. Keep the name in `$DRILL_DB`; every later step uses
+the variable instead of a hard-coded database name.
 
 ## Step 2 — Restore PostGIS
 
@@ -131,7 +133,7 @@ investigation.
 
 ```bash
 # Values come from the secret store; do not paste them into shell history.
-export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<staging-postgis-service>:5432/rf_restore_drill_2026q4"
+export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<staging-postgis-service>:5432/$DRILL_DB"
 export BACKUP_S3_ENDPOINT='https://<off-host-s3-endpoint>'
 export BACKUP_S3_REGION='<region>'
 export BACKUP_S3_BUCKET='rf-backups'
@@ -149,10 +151,16 @@ end_utc="$(date -u +%FT%TZ)"
 Expected output:
 
 ```text
-restored the archive into rf_restore_drill_2026q4; schema and constraint checks passed
+restored the archive into $DRILL_DB; schema and constraint checks passed
 ```
 
-The script creates `postgis`, `pg_trgm`, and `unaccent`, restores with
+The script also verifies (when the backup job created the dump) that the dump
+table of contents contains `public._sqlx_migrations` and `public.stations`
+before upload; an empty or wrong-database dump fails at backup time. The
+restore refuses a target that already contains user tables unless
+`RESTORE_ALLOW_NONEMPTY=1` is set; the drill always targets a freshly created
+empty database, so leave it unset. The restore itself creates `postgis`,
+`pg_trgm`, and `unaccent`, restores with
 `pg_restore --clean --if-exists --no-owner --no-acl`, then runs both SQL checks
 with `ON_ERROR_STOP=1`. It removes the dump's `SCHEMA - public` entry so the
 restore does not try to drop a schema PostGIS depends on. Do not add
@@ -180,7 +188,7 @@ evidence. Use the owner role for these read-only queries.
 ```bash
 # Use PG* variables and PGPASSFILE; do not put the owner password in argv.
 PGHOST='<staging-postgis-service>' PGPORT=5432 \
-PGDATABASE=rf_restore_drill_2026q4 PGUSER=rf_owner \
+PGDATABASE="$DRILL_DB" PGUSER=rf_owner \
 PGPASSFILE=/run/secrets/rf-owner.pgpass \
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
 SELECT postgis_full_version();
@@ -231,13 +239,21 @@ export RF_MAINT_PASSWORD='<staging-rf_maint-password>'
 Both commands must succeed. The bootstrap is idempotent and runs in one
 transaction; the check asserts the grant matrix and rejects over-grants.
 
+For this isolated drill, `OWNER_DATABASE_URL` intentionally aliases
+`RESTORE_DATABASE_URL` at the drill database. When seeding **staging** instead,
+both must name the staging target database (for example `rf_staging`), not the
+scratch/sanitization database; see
+[`deploy/coolify.md`](../../deploy/coolify.md#sanitizing-the-staging-seed).
+Bootstrap sets role passwords cluster-wide, so never run it against production
+with drill passwords.
+
 Build the API from the same commit, then point it at the restored database
 with the `rf_api` role and the staging Redis:
 
 ```bash
 (cd backend && cargo build -p api-server)
 export API_SERVER_BIN="$PWD/backend/target/debug/api-server"
-export RF_API_DATABASE_URL="postgres://rf_api:$(cat /run/secrets/rf-api-drill-password)@<staging-postgis-service>:5432/rf_restore_drill_2026q4"
+export RF_API_DATABASE_URL="postgres://rf_api:$(cat /run/secrets/rf-api-drill-password)@<staging-postgis-service>:5432/$DRILL_DB"
 export REDIS_URL='redis://<staging-redis-service>:6379'
 export ROLE_SMOKE_BIND='127.0.0.1:18080'   # optional; omit for a dynamic port
 
@@ -281,9 +297,13 @@ taken outside the drill window, record its age separately and state that the
 RTO excludes the snapshot wait.
 
 Choose one known object in `rf-raw` and record its key, size, and SHA-256
-**before** quiescing. This is the object checked in Step 5d. Prefer a separate
+**before** quiescing. This is the object checked in Step 5d. Select an object
+that is part of the same snapshot you will archive: an object written after the
+snapshot date may not exist in the restored volume. Prefer a separate
 read-only copy of `rf-raw`; if production is the only copy, use a read-only key
-scoped to the sample object/prefix and revoke it after the drill.
+scoped to the sample object/prefix and revoke it after the drill. Do not put
+production keys in `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`; use the
+dedicated `DRILL_SOURCE_S3_*` values below.
 
 ```bash
 export DRILL_DIR="$PWD/scratch/seaweedfs-drill"
@@ -401,6 +421,7 @@ cat > "$DRILL_DIR/s3.json" <<JSON
 JSON
 
 docker run --rm -d --name rf-seaweedfs-drill \
+  --user "$(id -u):$(id -g)" \
   --entrypoint weed \
   -p 127.0.0.1:18333:8333 \
   -v "$SEAWEEDFS_DATA_DIR:/data" \
@@ -457,8 +478,12 @@ Clean up:
 
 ```bash
 docker rm -f rf-seaweedfs-drill
-rm -rf "$DRILL_DIR"
+rm -rf "$SEAWEEDFS_DATA_DIR" "$archive" "$DRILL_DIR"
 ```
+
+Removing the extracted data directory and the downloaded archive is part of the
+success path, not only the failure path: the scratch volume contains production
+raw snapshots and must not survive the drill.
 
 Record the image reference, scratch endpoint, object key, both digests, and the
 result. The only source of truth for the source digest is the value recorded in
@@ -548,7 +573,7 @@ clean up.
    ```bash
    # Staging/scratch only. Confirm the database name before running.
    PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
-     -c 'DROP DATABASE rf_restore_drill_2026q4 WITH (FORCE)'
+     -c "DROP DATABASE \"$DRILL_DB\" WITH (FORCE)"
 
    # Scratch SeaweedFS instance.
    docker rm -f <scratch-seaweedfs-container> || true

@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily RF Platform SeaweedFS backup at 02:30 UTC
+Documentation=file:///opt/rf-platform/deploy/scheduler/README.md
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+RandomizedDelaySec=5m
+AccuracySec=1m
+Unit=rf-backup-seaweedfs.service
+
+[Install]
+WantedBy=timers.target

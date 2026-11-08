@@ -463,6 +463,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `RESTORE_SOURCE` | Local dump path or `s3://` object passed to `restore-postgis.sh`. |
 | `RESTORE_CONFIRM` | Must equal `restore`; a safety interlock that prevents accidental overwrites. |
 | `RESTORE_CHECK_DIR` | Directory containing `check-schema.sql` and `check-constraints.sql`; defaults to the repository `scripts/` or `/app/scripts` in the image. |
+| `RESTORE_ALLOW_NONEMPTY` | Set to `1` only to let `restore-postgis.sh` run `pg_restore --clean` into a database that already has user tables. Leave unset for normal empty-scratch restores. |
 | `SEAWEEDFS_DATA_DIR` | SeaweedFS data root for the tar backup, default `/data`. |
 | `RF_API_PASSWORD` | Password assigned to `rf_api` by `scripts/bootstrap-db-roles.sh`; never commit a production value. |
 | `RF_INGESTOR_PASSWORD` | Password assigned to `rf_ingestor`; never commit a production value. |
@@ -479,7 +480,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
 | `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
-| `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: the API fails startup unless `COOKIE_SECURE=true` and `WEBSDR_ALLOW_PRIVATE=false`; the watchdog fails startup unless `PUBLIC_BASE_URL` is a non-local `https://` origin. Session/login limits must be in range. |
+| `RF_ENV` | `development` (default) or `production`. Set `RF_ENV=production` in production: the API and live-workers fail startup unless `WEBSDR_ALLOW_PRIVATE=false` (the API also requires `COOKIE_SECURE=true`); the watchdog fails startup unless `PUBLIC_BASE_URL` is a non-local `https://` origin. Session/login limits must be in range. |
 | `COOKIE_SECURE` | Marks auth cookies `Secure`; `false` locally, `true` behind HTTPS in production. |
 | `SESSION_TTL_DAYS` | Session and CSRF cookie lifetime in days, default `30`. |
 | `LOGIN_MAX_ATTEMPTS` | Failed login attempts allowed per username/IP in the window, default `5`. |
@@ -493,7 +494,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `LIVE_FM_POLAND_INTERVAL_SECS` | FM Poland poll interval, default `600`. |
 | `LIVE_WEBSDR_INTERVAL_SECS` | WebSDR health-check interval, default `300`. |
 | `LIVE_WEBSDR_TIMEOUT_SECS` | Per-receiver WebSDR timeout, default `10`. |
-| `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback WebSDR URLs; development only, `false` by default. |
+| `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback WebSDR URLs; development only, `false` by default. When `RF_ENV=production` the live-workers service refuses to start with this set to `true`. |
 | `SONDEHUB_ENABLED` | Enable the SondeHub stream, default `true`. |
 | `SONDEHUB_BBOX` | `min_lon,min_lat,max_lon,max_lat` acceptance box for new sondes, default `10,45,28,58`. |
 | `SONDEHUB_TOPIC` | MQTT topic, default `sondes/#`; set it in the process environment when it contains `#`. |
@@ -639,32 +640,47 @@ docker build -t rf-backup deploy/backup
 OWNER_DATABASE_URL="$OWNER_DATABASE_URL" \
   RF_BACKUP_PASSWORD="$RF_BACKUP_PASSWORD" \
   ./scripts/backup-restore-smoke.sh
+
+# SeaweedFS volume validation: an empty/mis-mounted directory must fail before
+# upload; a directory with one regular file must produce an archive.
+./scripts/backup-seaweedfs-smoke.sh
 ```
 
 `deploy/backup/backup-postgis.sh` runs
 `pg_dump --format=custom --no-owner --schema=public` as `rf_backup`, verifies
 the local copy or the S3 `head-object` result, and optionally pings
-`BACKUP_HEALTHCHECK_URL`. A failed ping only prints a warning; it never fails
-the backup, because the verified backup already completed. Give the PostGIS and
-SeaweedFS jobs **separate** healthcheck URLs, one per backup resource, so an
-external monitor can tell which job stopped. `BACKUP_LOCAL_DIR` selects a local
-target; otherwise
-the archive is written to
+`BACKUP_HEALTHCHECK_URL`. Before uploading it reads the archive's table of
+contents and refuses a dump that lacks `public._sqlx_migrations` or
+`public.stations`, so an empty or wrong-database target fails at backup time
+rather than at restore time. A failed ping only prints a warning; it never
+fails the backup, because the verified backup already completed. Give the
+PostGIS and SeaweedFS jobs **separate** healthcheck URLs, one per backup
+resource, so an external monitor can tell which job stopped.
+`BACKUP_LOCAL_DIR` selects a local target; otherwise the archive is written to
 `s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump`.
 `deploy/backup/restore-postgis.sh` requires `RESTORE_CONFIRM=restore`, creates
 the three extensions in an empty scratch database, restores with
 `pg_restore --clean --if-exists --no-owner --no-acl`, and runs
-`scripts/check-schema.sql` and `scripts/check-constraints.sql`. The restore
-skips ACLs so a disaster-recovery cluster does not need the roles before the
-restore; run `scripts/bootstrap-db-roles.sh` afterwards. Never point a backup
-or restore at a runtime role: backups use `rf_backup`, restores use an
+`scripts/check-schema.sql` and `scripts/check-constraints.sql`. It refuses a
+target with existing user tables unless `RESTORE_ALLOW_NONEMPTY=1` is set, and
+rejects `rf_maint` and every other runtime role as the restore user. The
+restore skips ACLs so a disaster-recovery cluster does not need the roles
+before the restore; run `scripts/bootstrap-db-roles.sh` afterwards. Never point
+a backup or restore at a runtime role: backups use `rf_backup`, restores use an
 owner/DDL role.
 
 `deploy/backup/backup-seaweedfs.sh` archives `SEAWEEDFS_DATA_DIR` (default
 `/data`) to `seaweedfs-YYYY-MM-DD.tgz` and uploads it under the
-`BACKUP_S3_PREFIX` (default `seaweedfs`). A tar of a live volume is **not** a
-consistent snapshot: stop the SeaweedFS service or take a volume/filesystem
-snapshot first, then archive the quiesced data.
+`BACKUP_S3_PREFIX` (default `seaweedfs`). It refuses an empty or mis-mounted
+data directory before creating the archive or pinging the healthcheck. A tar of
+a live volume is **not** a consistent snapshot: stop the SeaweedFS service or
+take a volume/filesystem snapshot first, then archive the quiesced data.
+
+Production schedules these one-shot images from **host systemd timers**, not
+from Coolify scheduled tasks: a Coolify task execs into a running container,
+but the backup and ingestor containers exit after each run. The units, timers,
+mode-0600 env files, UTC schedule, journal logs, failure webhook, and release
+checks are in [`deploy/scheduler/`](deploy/scheduler/README.md).
 
 Operational rules:
 
@@ -681,10 +697,9 @@ Operational rules:
 - An external monitor alerts when the healthcheck ping stops; also verify
   object timestamps after deploy changes.
 
-See [`deploy/coolify.md`](deploy/coolify.md#backups) for the scheduled
-resources, S3 lifecycle rules, and the short quarterly drill. The step-by-step
-procedure, roles, evidence template, checksum verification, and failure
-handling are in
+See [`deploy/coolify.md`](deploy/coolify.md#backups) for the host scheduler,
+S3 lifecycle rules, and the short quarterly drill. The step-by-step procedure,
+roles, evidence template, checksum verification, and failure handling are in
 [`docs/runbooks/restore-drill.md`](docs/runbooks/restore-drill.md). Rehearse a
 release in the separate [staging project](deploy/coolify.md#staging) before
 promoting the same commit to production; staging is seeded from a sanitized
@@ -828,7 +843,8 @@ query string. The script rejects query parameters so they cannot override its
 validated throwaway database target.
 
 There is no scheduler inside the binary. Run it from an external scheduler —
-for example the monthly Coolify scheduled task described in
+for example the monthly host systemd timer described in
+[`deploy/scheduler/`](deploy/scheduler/README.md) and
 [`deploy/coolify.md`](deploy/coolify.md) — and inspect `ingest_runs` plus the
 container logs for failures. Out of scope: APRS, Signal Wiki, Uniden exports,
 and device registry 53.
@@ -914,15 +930,16 @@ a source instead of double-ingesting it. Poll intervals below the documented
 minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
 `live-workers` exit at startup; there is no fast-poll override.
 
-The WebSDR receiver list is admin-curated, never scraped. `WEBSDR_ALLOW_PRIVATE`
-stays `false` in production, and the worker validates each receiver URL plus
-every redirect/DNS hop against loopback, private, link-local, and multicast
-ranges. For every hop the worker resolves the hostname once, validates every
-answer, and pins the validated address in the request client with
-`resolve_to_addrs`; `Host` and TLS SNI stay on the receiver hostname. Pinned
-checks force direct egress with `.no_proxy()`, and network egress controls
-remain defense in depth. This closes DNS rebinding for the pinned path; the fix
-is recorded in the
+The WebSDR receiver list is admin-curated, never scraped. Set
+`RF_ENV=production` on the live-workers resource: startup then refuses
+`WEBSDR_ALLOW_PRIVATE=true`, so `WEBSDR_ALLOW_PRIVATE` stays `false` in
+production. The worker validates each receiver URL plus every redirect/DNS hop
+against loopback, private, link-local, and multicast ranges. For every hop the
+worker resolves the hostname once, validates every answer, and pins the
+validated address in the request client with `resolve_to_addrs`; `Host` and TLS
+SNI stay on the receiver hostname. Pinned checks force direct egress with
+`.no_proxy()`, and network egress controls remain defense in depth. This closes
+DNS rebinding for the pinned path; the fix is recorded in the
 [deferred register](docs/superpowers/plans/2026-11-03-deferred-register.md).
 
 Live worker environment variables:
@@ -1164,7 +1181,10 @@ printf '%s\n' '<password>' | \
 ```
 
 `scripts/seed-admin.sh` refuses a duplicate username, so it is a one-off
-bootstrap. Create additional accounts through the admin API. After deploying
+bootstrap. Passwords must be **12–128 characters**, must not be blank, and must
+not equal the username (case-insensitive). The same policy applies to admin
+user creation, admin password resets, and self-service password changes. Create
+additional accounts through the admin API. After deploying
 migrations `0007_state_history.sql` and `0009_watchdogs.sql` to a database that
 already holds stations, rebuild the derived state-history tables once:
 
@@ -1229,6 +1249,10 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `GET` | `/api/v1/admin/alert-events` | Alert outbox with status filter; no endpoints, payloads, or dedupe keys. |
 
 An admin cannot deactivate or demote their own account.
+
+Password create/update/reset paths enforce 12–128 characters, reject a blank
+password, and reject a password equal to the target username. A rejected request
+returns `400` and no account or session is changed.
 
 ### Stations and time travel
 

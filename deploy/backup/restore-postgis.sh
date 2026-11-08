@@ -5,7 +5,10 @@
 # RESTORE_CONFIRM=restore is mandatory: this script overwrites objects in the
 # target database. RESTORE_DATABASE_URL must carry DDL/owner rights (never a
 # runtime role such as rf_api) because the extensions are created and
-# pg_restore --clean rebuilds the public schema objects.
+# pg_restore --clean rebuilds the public schema objects. Set
+# RESTORE_ALLOW_NONEMPTY=1 only when intentionally rebuilding a database that
+# already holds user tables; otherwise a non-empty target is refused before
+# --clean can drop its objects.
 #
 # RESTORE_SOURCE is either a local dump produced by backup-postgis.sh or an
 # s3:// object. The dump's public schema is restored, but the dump's
@@ -56,7 +59,7 @@ export_pg_options restore
 [[ -n "$restore_HOST" && -n "$restore_DB" ]] || fail "RESTORE_DATABASE_URL must include a host and database"
 [[ -n "$restore_USER" && -n "$restore_PASSWORD" ]] || fail "RESTORE_DATABASE_URL must include a user and password"
 case "$restore_USER" in
-  rf_api | rf_ingestor | rf_live | rf_watchdog | rf_backup | rf_app)
+  rf_api | rf_ingestor | rf_live | rf_watchdog | rf_backup | rf_maint | rf_app)
     fail "RESTORE_DATABASE_URL must use an owner/DDL role, not $restore_USER"
     ;;
 esac
@@ -177,6 +180,26 @@ pg_env() {
   PGUSER="$restore_USER" PGPASSWORD="$restore_PASSWORD" \
     "$@"
 }
+
+# pg_restore --clean drops whatever already exists in the target. Restores are
+# only meant for empty scratch databases, so refuse a non-empty target unless
+# the operator explicitly opted in. Extension-owned relations (spatial_ref_sys,
+# etc.) do not count as user data.
+existing_relations="$(pg_env run_psql -v ON_ERROR_STOP=1 -Atq -c "
+  SELECT count(*)
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind IN ('r', 'p')
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_depend d
+      WHERE d.classid = 'pg_class'::regclass
+        AND d.objid = c.oid
+        AND d.deptype = 'e'
+    )")"
+if [[ "${existing_relations:-0}" -gt 0 && "${RESTORE_ALLOW_NONEMPTY:-0}" != "1" ]]; then
+  fail "$restore_DB already contains ${existing_relations} user table(s); refusing pg_restore --clean (set RESTORE_ALLOW_NONEMPTY=1 to override)"
+fi
 
 # The dump contains public-schema objects but not the extensions, so create the
 # three extensions the migrations use before restoring the tables that depend
