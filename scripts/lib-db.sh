@@ -30,7 +30,7 @@ require_python3() {
 #   prefix_QUERY, prefix_SSLMODE, prefix_CONNECT_TIMEOUT,
 #   prefix_APPLICATION_NAME, prefix_SSLROOTCERT, prefix_SSLCERT, prefix_SSLKEY.
 parse_database_url() {
-  local url="$1" prefix="$2" tmp url_file fields=()
+  local url="$1" prefix="$2" tmp url_file fields=() last_index
   require_python3 || return 1
   mkdir -p "${TMPDIR:-/tmp/opencode}"
   tmp="$(mktemp "${TMPDIR:-/tmp/opencode}/rf-dburl.XXXXXX")"
@@ -73,6 +73,9 @@ fields = [
     parts.query,
 ]
 fields.extend(f"{key}={value}" for key, value in pairs)
+# A non-empty sentinel is required: with an empty query the last field is
+# empty, and a trailing NUL would make `mapfile -d ''` drop that field.
+fields.append("__rf_fields_end__")
 
 with open(sys.argv[2], "wb") as handle:
     handle.write(b"\0".join(value.encode("utf-8") for value in fields))
@@ -85,6 +88,14 @@ PY
 
   mapfile -d '' -t fields <"$tmp"
   rm -f "$tmp"
+  last_index=$(( ${#fields[@]} - 1 ))
+  if (( last_index < 6 )) || [[ "${fields[$last_index]}" != "__rf_fields_end__" ]]; then
+    echo "could not parse database URL into connection fields" >&2
+    return 1
+  fi
+  # Drop the sentinel; the remaining fields are the six fixed values plus any
+  # option pairs.
+  fields=("${fields[@]:0:last_index}")
   if [[ ${#fields[@]} -lt 6 ]]; then
     echo "could not parse database URL into connection fields" >&2
     return 1

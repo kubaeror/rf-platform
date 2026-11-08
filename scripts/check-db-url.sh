@@ -16,6 +16,23 @@ fail() {
   exit 1
 }
 
+plain_url='postgres://rf:pass@localhost:5432/rf_platform'
+parse_database_url "$plain_url" plain || exit 1
+
+[[ "$plain_HOST" == "localhost" ]] || fail "plain host changed"
+[[ "$plain_PORT" == "5432" ]] || fail "plain port changed"
+[[ "$plain_DB" == "rf_platform" ]] || fail "plain database changed"
+[[ "$plain_USER" == "rf" ]] || fail "plain user changed"
+[[ "$plain_PASSWORD" == "pass" ]] || fail "plain password changed"
+[[ -z "${plain_QUERY:-}" ]] || fail "plain URL gained a query"
+[[ -z "${plain_SSLMODE:-}" ]] || fail "plain URL gained sslmode"
+[[ -z "${plain_CONNECT_TIMEOUT:-}" ]] || fail "plain URL gained connect_timeout"
+
+# A plain URL must clear any ambient libpq TLS setting instead of inheriting it.
+export PGSSLMODE=ambient
+export_pg_options plain
+[[ -z "${PGSSLMODE:-}" ]] || fail "plain URL kept an ambient PGSSLMODE"
+
 url='postgres://rf_role:test-password@db.example:5544/rf_platform?sslmode=require&connect_timeout=5'
 parse_database_url "$url" first || exit 1
 
