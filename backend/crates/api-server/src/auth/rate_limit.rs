@@ -229,8 +229,9 @@ mod tests {
         let key = format!("rate-limit-test:{}", uuid::Uuid::new_v4());
         let mut connection = state.redis.get().await.expect("redis connection");
 
-        // Seed a value above one so the old `count == 1` branch cannot mask
-        // the missing TTL.
+        // Seed a counter at the value 1 with no TTL, so the `count == 1`
+        // branch cannot mask the missing expiry and only the `TTL < 0` repair
+        // can set one.
         deadpool_redis::redis::cmd("SET")
             .arg(&key)
             .arg(1)
@@ -239,6 +240,8 @@ mod tests {
             .expect("seed counter without ttl");
 
         let result = check_counter(&state, &key, 5).await;
+        assert!(result.is_ok(), "an attempt under the limit must pass");
+
         let ttl: i64 = deadpool_redis::redis::cmd("TTL")
             .arg(&key)
             .query_async(&mut connection)
@@ -251,7 +254,6 @@ mod tests {
             .await
             .expect("clean up counter");
 
-        assert!(result.is_ok(), "an attempt under the limit must pass");
         let window = i64::try_from(state.config.login_window_secs).expect("window fits i64");
         assert!(
             (1..=window).contains(&ttl),

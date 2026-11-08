@@ -157,6 +157,11 @@ impl Config {
         let pdf_timeout_secs =
             parse_env::<u64>(lookup("INGEST_PDF_TIMEOUT_SECS"), "INGEST_PDF_TIMEOUT_SECS")?
                 .unwrap_or(DEFAULT_PDF_TIMEOUT_SECS);
+        if pdf_timeout_secs == 0 {
+            return Err(IngestError::Config(
+                "INGEST_PDF_TIMEOUT_SECS must be greater than zero".to_string(),
+            ));
+        }
 
         Ok(Self {
             database_url: non_empty(lookup("DATABASE_URL")),
@@ -187,6 +192,7 @@ impl Config {
             max_input_bytes: self.max_pdf_bytes,
             max_output_bytes: self.max_pdf_output_bytes,
             timeout: self.pdf_timeout,
+            temp_dir: self.temp_dir.clone(),
         }
     }
 }
@@ -302,6 +308,23 @@ mod tests {
         assert_eq!(pdf_limits.max_input_bytes, 4096);
         assert_eq!(pdf_limits.max_output_bytes, 8192);
         assert_eq!(pdf_limits.timeout, Duration::from_secs(15));
+
+        let with_temp_dir =
+            Config::from_lookup(lookup_from(&[("INGEST_TEMP_DIR", "/var/tmp/ingest")])).unwrap();
+        assert_eq!(
+            with_temp_dir.pdf_limits().temp_dir,
+            PathBuf::from("/var/tmp/ingest")
+        );
+    }
+
+    #[test]
+    fn rejects_zero_pdf_timeout() {
+        let error = Config::from_lookup(lookup_from(&[("INGEST_PDF_TIMEOUT_SECS", "0")]))
+            .expect_err("a zero pdftotext timeout must be rejected");
+
+        assert!(
+            matches!(error, IngestError::Config(message) if message.contains("INGEST_PDF_TIMEOUT_SECS") && message.contains("greater than zero"))
+        );
     }
 
     #[test]

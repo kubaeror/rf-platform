@@ -104,6 +104,55 @@ fn archive_rejects_zip_entry_over_limit() {
 }
 
 #[test]
+fn single_file_at_uncompressed_limit_is_accepted() {
+    let bytes = Bytes::from(vec![b'x'; 1024]);
+    let archive = RawArchive::from_bytes(&snapshot("1070-300.csv", "csv"), bytes.clone(), 1024)
+        .expect("a single file exactly at the uncompressed limit must be accepted");
+
+    assert_eq!(archive.files.len(), 1);
+    assert_eq!(archive.files[0].bytes.len(), 1024);
+}
+
+#[test]
+fn single_file_over_uncompressed_limit_is_rejected() {
+    let bytes = Bytes::from(vec![b'x'; 1025]);
+    let error = RawArchive::from_bytes(&snapshot("1070-300.csv", "csv"), bytes, 1024)
+        .expect_err("a single file over the uncompressed limit must fail");
+
+    assert!(matches!(error, IngestError::Parse(message) if message.contains("limit")));
+}
+
+#[test]
+fn zip_entry_at_uncompressed_limit_is_accepted() {
+    let payload = vec![0u8; 1024];
+    let bytes = zip_bytes(&[("exact.csv", &payload)]);
+    let archive = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes, 1024)
+        .expect("a ZIP entry exactly at the uncompressed limit must be accepted");
+
+    assert_eq!(archive.files.len(), 1);
+    assert_eq!(archive.files[0].bytes.len(), 1024);
+}
+
+#[test]
+fn archive_accepts_total_uncompressed_at_limit() {
+    let first = vec![0u8; 512];
+    let second = vec![0u8; 512];
+    let bytes = zip_bytes(&[("a.csv", &first), ("b.csv", &second)]);
+    let archive = RawArchive::from_bytes(&snapshot("1070-300.zip", "zip"), bytes, 1024)
+        .expect("a total exactly at the uncompressed limit must be accepted");
+
+    assert_eq!(archive.files.len(), 2);
+    assert_eq!(
+        archive
+            .files
+            .iter()
+            .map(|file| file.bytes.len())
+            .sum::<usize>(),
+        1024
+    );
+}
+
+#[test]
 fn archive_rejects_total_uncompressed_over_limit() {
     let first = vec![0u8; 700];
     let second = vec![0u8; 700];

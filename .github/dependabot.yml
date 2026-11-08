@@ -20,6 +20,12 @@ updates:
       npm-minor-patch:
         patterns:
           - '*'
+        # @lhci/cli is 0.x: its "minor" releases have shipped breaking changes
+        # (0.15 -> 0.16 changes the bundled Lighthouse/puppeteer stack). Keep
+        # it out of the batch so it gets its own PR and Lighthouse run instead
+        # of blocking unrelated updates.
+        exclude-patterns:
+          - '@lhci/cli'
         update-types:
           - minor
           - patch

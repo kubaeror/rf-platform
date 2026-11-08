@@ -7,12 +7,15 @@
 # the schema filter makes the dump independent of local test schemas such as
 # _sqlx_test and keeps the rf_backup-scoped read reproducible.
 #
-# With BACKUP_LOCAL_DIR set the dump is copied there (local/CI smoke); otherwise
-# it is uploaded to the S3-compatible bucket at
-# s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump and
-# verified with head-object. BACKUP_HEALTHCHECK_URL is pinged last with a
-# separate URL from the SeaweedFS job; a failed ping only warns because the
-# backup itself already succeeded.
+# With BACKUP_LOCAL_DIR set the dump is written to a temporary file and renamed
+# atomically (local/CI smoke); otherwise it is uploaded to the S3-compatible
+# bucket at s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/rf-postgis-YYYY-MM-DD.dump
+# and verified with `head-object --checksum-mode ENABLED`: ContentLength always,
+# and a stored SHA-256 or CRC32 checksum when the endpoint returns one. An
+# endpoint that rejects checksum mode gets one plain-HEAD fallback and a
+# size-only verification warning. BACKUP_HEALTHCHECK_URL is pinged
+# last with a separate URL from the SeaweedFS job; a failed ping only warns
+# because the backup itself already succeeded.
 # shellcheck disable=SC1091,SC2086,SC2154
 set -euo pipefail
 umask 077
@@ -56,11 +59,15 @@ fi
 tmp_root="${TMPDIR:-/tmp}"
 mkdir -p "$tmp_root"
 tmp_dir="$(mktemp -d "$tmp_root/rf-postgis-backup.XXXXXX")"
+local_partial=""
 
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
   rm -rf "$tmp_dir"
+  if [[ -n "$local_partial" ]]; then
+    rm -f "$local_partial"
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -69,10 +76,12 @@ trap 'exit 143' TERM
 
 object_name="rf-postgis-$(date -u +%F).dump"
 dump_file="$tmp_dir/$object_name"
+lock_wait_timeout="${BACKUP_LOCK_WAIT_TIMEOUT:-60s}"
 
-# The host may not have a PostgreSQL 18 client. Fall back to the pinned client
-# image on the host network, which is how the local smoke runs without psql.
-pg_client_image="postgis/postgis:18-3.6"
+# The host may not have a PostgreSQL 18 client. Fall back to the production
+# PostGIS image, pinned by the same digest as docker-compose.yml, on the host
+# network; this is how the local smoke runs without psql.
+pg_client_image="postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4"
 
 host_client_is_v18() {
   local binary="$1" version
@@ -107,7 +116,8 @@ run_pg_dump() {
 
 PGHOST="$backup_HOST" PGPORT="$backup_PORT" PGDATABASE="$backup_DB" \
 PGUSER="$backup_USER" PGPASSWORD="$backup_PASSWORD" \
-  run_pg_dump --format=custom --no-owner --schema=public >"$dump_file"
+  run_pg_dump --format=custom --no-owner --schema=public --no-tablespaces \
+    --lock-wait-timeout="$lock_wait_timeout" >"$dump_file"
 [[ -s "$dump_file" ]] || fail "pg_dump produced an empty archive"
 echo "dumped $backup_DB to a custom-format archive"
 
@@ -142,10 +152,125 @@ require_toc_table _sqlx_migrations
 require_toc_table stations
 echo "verified dump table of contents"
 
+# Upload with a full-object CRC32 so the endpoint stores a checksum the
+# verifier can compare. SeaweedFS and older gateways may reject checksum
+# headers; retry without one and let verification fall back to ContentLength.
+# AWS CLI v2 would otherwise add its own default CRC64NVME request checksum, so
+# the retry forces both checksum settings to `when_required`.
+upload_object() {
+  local source="$1" destination="$2"
+  if aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+    s3 cp "$source" "$destination" --checksum-algorithm CRC32; then
+    return 0
+  fi
+  echo "warning: S3 endpoint rejected --checksum-algorithm CRC32; retrying without an explicit checksum" >&2
+  AWS_REQUEST_CHECKSUM_CALCULATION=when_required \
+    AWS_RESPONSE_CHECKSUM_VALIDATION=when_required \
+    aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+    s3 cp "$source" "$destination"
+}
+
+# Read the uploaded object back and compare its size, plus any full-object
+# checksum the endpoint stored, with the local file. A successful `s3 cp` only
+# proves the request completed, not that the object in the bucket is the dump
+# we made. Multipart (`...-N`) checksums are composite and cannot be compared
+# with a whole-file digest; they are ignored rather than treated as a mismatch.
+verify_s3_object() {
+  local key="$1" file="$2" head_file head_err
+  head_file="$(mktemp "$tmp_dir/head.XXXXXX")"
+  head_err="$(mktemp "$tmp_dir/head-err.XXXXXX")"
+  if ! aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+    s3api head-object --bucket "$BACKUP_S3_BUCKET" --key "$key" \
+    --checksum-mode ENABLED --output json >"$head_file" 2>"$head_err"; then
+    if ! grep -Eqi 'checksum|not implemented|unsupported|unknown parameter' "$head_err"; then
+      rm -f "$head_file" "$head_err"
+      fail "could not read back s3://$BACKUP_S3_BUCKET/$key"
+    fi
+    echo "warning: S3 endpoint rejected --checksum-mode ENABLED; retrying plain head-object and verifying ContentLength only" >&2
+    if ! aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
+      s3api head-object --bucket "$BACKUP_S3_BUCKET" --key "$key" \
+      --output json >"$head_file" 2>>"$head_err"; then
+      rm -f "$head_file" "$head_err"
+      fail "could not read back s3://$BACKUP_S3_BUCKET/$key"
+    fi
+  fi
+  rm -f "$head_err"
+  if ! python3 - "$head_file" "$file" <<'PY'
+import base64
+import hashlib
+import json
+import os
+import sys
+import zlib
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    head = json.load(handle)
+path = sys.argv[2]
+size = os.path.getsize(path)
+expected = head.get("ContentLength")
+if expected is None:
+    sys.exit("S3 head-object response has no ContentLength")
+if int(expected) != size:
+    sys.exit(f"S3 object is {expected} bytes, local file is {size} bytes")
+
+
+def multipart(value):
+    # AWS appends "-<part count>" to composite multipart checksums.
+    parts = value.rsplit("-", 1)
+    return len(parts) == 2 and parts[1].isdigit()
+
+
+sha_value = head.get("ChecksumSHA256")
+crc_value = head.get("ChecksumCRC32")
+sha_expected = sha_value if sha_value and not multipart(sha_value) else None
+crc_expected = crc_value if crc_value and not multipart(crc_value) else None
+ignored = [
+    name
+    for name, value in (("ChecksumSHA256", sha_value), ("ChecksumCRC32", crc_value))
+    if value and multipart(value)
+]
+if sha_expected is None and crc_expected is None:
+    if ignored:
+        print(
+            f"note: ignoring composite multipart checksum(s): {', '.join(ignored)}",
+            file=sys.stderr,
+        )
+    # ContentLength already matched and there is no full-object checksum to
+    # compare, so avoid reading the whole file for a digest.
+    sys.exit(0)
+
+sha = hashlib.sha256() if sha_expected else None
+crc = 0 if crc_expected else None
+with open(path, "rb") as handle:
+    while chunk := handle.read(1024 * 1024):
+        if sha is not None:
+            sha.update(chunk)
+        if crc is not None:
+            crc = zlib.crc32(chunk, crc)
+if sha_expected:
+    digest = base64.b64encode(sha.digest()).decode("ascii")
+    if digest != sha_expected:
+        sys.exit("S3 ChecksumSHA256 does not match the local file")
+if crc_expected:
+    digest = base64.b64encode((crc & 0xFFFFFFFF).to_bytes(4, "big")).decode("ascii")
+    if digest != crc_expected:
+        sys.exit("S3 ChecksumCRC32 does not match the local file")
+PY
+  then
+    rm -f "$head_file"
+    fail "S3 object verification failed for s3://$BACKUP_S3_BUCKET/$key"
+  fi
+  rm -f "$head_file"
+}
+
 if [[ -n "${BACKUP_LOCAL_DIR:-}" ]]; then
   mkdir -p "$BACKUP_LOCAL_DIR"
   target="$BACKUP_LOCAL_DIR/$object_name"
-  cp "$dump_file" "$target"
+  local_partial="$(mktemp "$BACKUP_LOCAL_DIR/.$object_name.XXXXXX")"
+  cp "$dump_file" "$local_partial"
+  [[ -s "$local_partial" ]] || fail "local dump $target is empty"
+  mv -f "$local_partial" "$target"
+  local_partial=""
   [[ -s "$target" ]] || fail "local dump $target is empty"
   echo "wrote local backup $target"
 else
@@ -157,11 +282,9 @@ else
   prefix="${BACKUP_S3_PREFIX:-postgis}"
   key="$prefix/$object_name"
 
-  aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
-    s3 cp "$dump_file" "s3://$BACKUP_S3_BUCKET/$key"
-  aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$region" \
-    s3api head-object --bucket "$BACKUP_S3_BUCKET" --key "$key" >/dev/null
-  echo "uploaded backup to s3://$BACKUP_S3_BUCKET/$key"
+  upload_object "$dump_file" "s3://$BACKUP_S3_BUCKET/$key"
+  verify_s3_object "$key" "$dump_file"
+  echo "uploaded and verified backup at s3://$BACKUP_S3_BUCKET/$key"
 fi
 
 if [[ -n "${BACKUP_HEALTHCHECK_URL:-}" ]]; then

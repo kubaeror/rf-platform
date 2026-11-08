@@ -32,6 +32,13 @@ require_python3() {
 parse_database_url() {
   local url="$1" prefix="$2" tmp url_file fields=() last_index
   require_python3 || return 1
+  # A caller may reuse one prefix for several URLs. Clear every field first so
+  # an option that is absent from this URL cannot survive from the previous
+  # parse (for example a query URL followed by a query-less URL).
+  unset "${prefix}_HOST" "${prefix}_PORT" "${prefix}_DB" "${prefix}_USER" \
+    "${prefix}_PASSWORD" "${prefix}_QUERY" "${prefix}_SSLMODE" \
+    "${prefix}_CONNECT_TIMEOUT" "${prefix}_APPLICATION_NAME" \
+    "${prefix}_SSLROOTCERT" "${prefix}_SSLCERT" "${prefix}_SSLKEY"
   mkdir -p "${TMPDIR:-/tmp/opencode}"
   tmp="$(mktemp "${TMPDIR:-/tmp/opencode}/rf-dburl.XXXXXX")"
   url_file="$(mktemp "${TMPDIR:-/tmp/opencode}/rf-dburl-src.XXXXXX")"
@@ -59,6 +66,17 @@ if parts.scheme not in ("postgres", "postgresql"):
 if not parts.hostname or not parts.path or parts.path == "/":
     sys.exit("connection URL must include a host and database name")
 
+# Distinguish an omitted port from an explicit "0". `parts.port or 5432`
+# would silently rewrite an explicit port 0 to the default.
+try:
+    port = parts.port
+except ValueError:
+    sys.exit("connection URL has an invalid port")
+if port is None:
+    port = 5432
+if port == 0:
+    sys.exit("connection URL must not use an explicit port 0")
+
 pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
 for key, _ in pairs:
     if key not in SUPPORTED_OPTIONS:
@@ -66,7 +84,7 @@ for key, _ in pairs:
 
 fields = [
     parts.hostname,
-    str(parts.port or 5432),
+    str(port),
     urllib.parse.unquote(parts.path.lstrip("/")),
     urllib.parse.unquote(parts.username or ""),
     urllib.parse.unquote(parts.password or ""),

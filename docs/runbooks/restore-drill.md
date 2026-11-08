@@ -74,7 +74,14 @@ after the drill.
 | `DRILL_S3_ACCESS_KEY` / `DRILL_S3_SECRET_KEY` | Staging-only throwaway credentials created for the disposable instance; never the production `S3_ACCESS_KEY`/`S3_SECRET_KEY`. |
 | `DRILL_SOURCE_S3_ENDPOINT` | Endpoint of a separate read-only copy of `rf-raw`, or the production endpoint when using a read-only one-object/prefix key. |
 | `DRILL_SOURCE_S3_ACCESS_KEY` / `DRILL_SOURCE_S3_SECRET_KEY` | Read-only source credentials. Prefer a staging-only copy; if production is the only copy, scope the key to the sample object/prefix, grant read/list only, and revoke it after the drill. |
-| `PGPASSFILE` | Optional mode-0600 file for direct `psql` scratch-database creation. |
+| `PGPASSFILE` | Optional mode-0600 pgpass file for direct `psql` scratch-database creation, for example `/run/secrets/rf-owner.pgpass`. It carries the same staging `rf_owner` secret as the raw password file below. |
+| `rf-owner-password` (file) | Mode-0600 file with the raw staging `rf_owner` password, for example `/run/secrets/rf-owner-password`, read only to build `RESTORE_DATABASE_URL`. Never the production password. |
+
+`/run/secrets/rf-owner-password` and `/run/secrets/rf-owner.pgpass` are two
+views of the same staging-only owner credential: the raw password is
+interpolated into `RESTORE_DATABASE_URL`, and the pgpass file lets `psql`
+authenticate without a password in argv. Create both, mode 0600, from one
+staging secret. Never use the production owner password for the drill.
 
 The drill must not use production `TELEGRAM_BOT_TOKEN`,
 `WATCHDOG_ADMIN_DISCORD_WEBHOOK`, production S3 credentials, production
@@ -97,6 +104,12 @@ the restored data came from production.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
       the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 16) and
       refuses readiness when the database is behind.
+- [ ] The restored PostgreSQL major version matches production (18). The
+      schema checks assert exact `pg_get_expr` strings for generated columns
+      and partial-index predicates, plus exact view definitions; those strings
+      are deparsed by the server and are pinned to PostgreSQL 18. Re-verify
+      `scripts/check-schema.sql` after any major PostgreSQL upgrade before
+      accepting a drill or restore.
 - [ ] Staging has its own Redis, SeaweedFS bucket, credentials, and domain. It
       is not reachable from the public internet, or it is behind Basic Auth
       over HTTPS.
@@ -110,7 +123,10 @@ PostgreSQL 18 host. Do not create the scratch database on the production
 cluster.
 
 ```bash
-export DRILL_DB='rf_restore_drill_2026q4'
+# Override DRILL_DB to name a specific drill. The default includes the UTC
+# minute so a same-day rerun gets a fresh database; two runs in the same minute
+# still need an explicit override.
+export DRILL_DB="${DRILL_DB:-rf_restore_drill_$(date -u +%Y%m%dT%H%M)}"
 export PGHOST='<staging-postgis-service>'
 export PGPORT=5432
 export PGUSER=rf_owner
@@ -307,6 +323,7 @@ dedicated `DRILL_SOURCE_S3_*` values below.
 
 ```bash
 export DRILL_DIR="$PWD/scratch/seaweedfs-drill"
+umask 077
 mkdir -p "$DRILL_DIR"
 export DRILL_SAMPLE_KEY='<source>/<snapshot>/<object>'
 export DRILL_SOURCE_S3_ENDPOINT='https://<read-only-rf-raw-copy>'
@@ -419,6 +436,7 @@ cat > "$DRILL_DIR/s3.json" <<JSON
   ]
 }
 JSON
+chmod 600 "$DRILL_DIR/s3.json"
 
 docker run --rm -d --name rf-seaweedfs-drill \
   --user "$(id -u):$(id -g)" \
@@ -481,9 +499,10 @@ docker rm -f rf-seaweedfs-drill
 rm -rf "$SEAWEEDFS_DATA_DIR" "$archive" "$DRILL_DIR"
 ```
 
-Removing the extracted data directory and the downloaded archive is part of the
-success path, not only the failure path: the scratch volume contains production
-raw snapshots and must not survive the drill.
+Removing the extracted data directory, the downloaded archive, and `$DRILL_DIR`
+is part of the success path, not only the failure path: the scratch volume
+contains production raw snapshots, and `$DRILL_DIR/s3.json` contains throwaway
+S3 credentials. Neither may survive the drill.
 
 Record the image reference, scratch endpoint, object key, both digests, and the
 result. The only source of truth for the source digest is the value recorded in
@@ -527,7 +546,8 @@ Drill record minimum:
   `check-constraints.sql`, `check-db-roles.sh`, and `role-smoke.sh`;
 - measured RPO/RTO and the slowest step;
 - any manual step or deviation from this runbook;
-- cleanup confirmation (scratch database and SeaweedFS directory gone).
+- cleanup confirmation (scratch database, SeaweedFS directory, archive, and
+  `$DRILL_DIR` gone).
 
 ## Failure and rollback
 
@@ -575,14 +595,15 @@ clean up.
    PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
      -c "DROP DATABASE \"$DRILL_DB\" WITH (FORCE)"
 
-   # Scratch SeaweedFS instance.
+   # Scratch SeaweedFS instance, extracted data, archive, and drill directory
+   # (contains s3.json with throwaway credentials).
    docker rm -f <scratch-seaweedfs-container> || true
-   rm -rf "$SEAWEEDFS_DATA_DIR" "$archive"
+   rm -rf "$SEAWEEDFS_DATA_DIR" "$archive" "$DRILL_DIR"
    ```
 
    Remove the mode-0600 environment file, unset the drill variables, and
-   revoke any temporary S3 key. Confirm the scratch database and data
-   directory are gone before closing the ticket.
+   revoke any temporary S3 key. Confirm the scratch database, data directory,
+   archive, and `$DRILL_DIR` are gone before closing the ticket.
 
 ## Related documents
 
@@ -594,3 +615,5 @@ clean up.
   round-trip smoke.
 - [`deploy/db/README.md`](../../deploy/db/README.md) — role grant matrix and
   role bootstrap/check scripts.
+- [`post-launch-backlog.md`](post-launch-backlog.md) — deferred PITR/HA and
+  other production hardening that this drill does not cover.

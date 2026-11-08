@@ -150,6 +150,59 @@ fn pdf_rejects_input_over_limit() {
 
 #[test]
 #[cfg(unix)]
+fn pdf_accepts_input_exactly_at_limit() {
+    with_fake_pdftotext("#!/bin/sh\nprintf 'ok\\n'\n", || {
+        let input = b"0123456789a";
+        let limits = PdfLimits {
+            max_input_bytes: input.len() as u64,
+            ..PdfLimits::default()
+        };
+
+        let text = extract_text(input, &limits).expect("input exactly at the limit must succeed");
+
+        assert_eq!(text, "ok\n");
+    });
+}
+
+#[test]
+#[cfg(unix)]
+fn pdf_accepts_output_exactly_at_limit() {
+    with_fake_pdftotext("#!/bin/sh\nprintf '%128s' '' | tr ' ' 'x'\n", || {
+        let limits = PdfLimits {
+            max_output_bytes: 128,
+            ..PdfLimits::default()
+        };
+
+        let text = extract_text(b"%PDF-1.4 fake", &limits)
+            .expect("output exactly at the limit must succeed");
+
+        assert_eq!(text.len(), 128);
+    });
+}
+
+#[test]
+#[cfg(unix)]
+fn pdf_uses_configured_temp_dir() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let temp_dir = directory.path().join("nested/pdf-scratch");
+
+    with_fake_pdftotext("#!/bin/sh\nprintf 'ok\\n'\n", || {
+        let limits = PdfLimits {
+            temp_dir: temp_dir.clone(),
+            ..PdfLimits::default()
+        };
+
+        extract_text(b"%PDF-1.4 fake", &limits).expect("fake pdftotext succeeds");
+    });
+
+    assert!(
+        temp_dir.is_dir(),
+        "PDF extraction did not create and use {temp_dir:?}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn pdf_rejects_output_over_limit() {
     with_fake_pdftotext("#!/bin/sh\nprintf '%1024s' '' | tr ' ' 'x'\n", || {
         let limits = PdfLimits {

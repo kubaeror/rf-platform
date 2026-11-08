@@ -28,6 +28,22 @@ parse_database_url "$plain_url" plain || exit 1
 [[ -z "${plain_SSLMODE:-}" ]] || fail "plain URL gained sslmode"
 [[ -z "${plain_CONNECT_TIMEOUT:-}" ]] || fail "plain URL gained connect_timeout"
 
+# An explicit port 0 is invalid, not an omitted port that defaults to 5432.
+zero_error="$(mktemp "${TMPDIR:-/tmp/opencode}/rf-dburl-zero.XXXXXX")"
+set +e
+parse_database_url 'postgres://rf:pass@localhost:0/rf_platform' zero 2>"$zero_error"
+zero_status=$?
+set -e
+[[ "$zero_status" -ne 0 ]] || {
+  rm -f "$zero_error"
+  fail "explicit port zero was accepted"
+}
+grep -Fq 'explicit port 0' "$zero_error" || {
+  rm -f "$zero_error"
+  fail "explicit port zero error was not actionable"
+}
+rm -f "$zero_error"
+
 # A plain URL must clear any ambient libpq TLS setting instead of inheriting it.
 export PGSSLMODE=ambient
 export_pg_options plain
@@ -55,6 +71,24 @@ case "$built" in
   *"?sslmode=require&connect_timeout=5") ;;
   *) fail "build_database_url dropped the query options" ;;
 esac
+
+# Reusing a prefix for a query-less URL must clear every option set by the
+# previous parse, otherwise the old TLS/timeout settings silently leak.
+options_url='postgres://rf_role:test-password@db.example:5544/rf_platform?sslmode=require&connect_timeout=5&application_name=rf_check&sslrootcert=/ca.pem&sslcert=/cert.pem&sslkey=/key.pem'
+parse_database_url "$options_url" reused || exit 1
+[[ "$reused_APPLICATION_NAME" == "rf_check" ]] || fail "reused prefix lost application_name"
+[[ "$reused_SSLROOTCERT" == "/ca.pem" ]] || fail "reused prefix lost sslrootcert"
+[[ "$reused_SSLCERT" == "/cert.pem" ]] || fail "reused prefix lost sslcert"
+[[ "$reused_SSLKEY" == "/key.pem" ]] || fail "reused prefix lost sslkey"
+
+parse_database_url "$plain_url" reused || exit 1
+[[ -z "${reused_QUERY:-}" ]] || fail "reused prefix kept a stale query"
+[[ -z "${reused_SSLMODE:-}" ]] || fail "reused prefix kept a stale sslmode"
+[[ -z "${reused_CONNECT_TIMEOUT:-}" ]] || fail "reused prefix kept a stale connect_timeout"
+[[ -z "${reused_APPLICATION_NAME:-}" ]] || fail "reused prefix kept a stale application_name"
+[[ -z "${reused_SSLROOTCERT:-}" ]] || fail "reused prefix kept a stale sslrootcert"
+[[ -z "${reused_SSLCERT:-}" ]] || fail "reused prefix kept a stale sslcert"
+[[ -z "${reused_SSLKEY:-}" ]] || fail "reused prefix kept a stale sslkey"
 
 parse_database_url "$built" second || exit 1
 [[ "$second_HOST" == "$first_HOST" ]] || fail "round-trip host changed"

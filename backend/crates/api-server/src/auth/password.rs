@@ -17,8 +17,8 @@ pub const MAX_PASSWORD_CHARS: usize = 128;
 /// Enforce the password policy shared by every create/change/reset path.
 ///
 /// Length is measured in characters, not bytes, so a 12-character non-ASCII
-/// password is accepted. The username comparison is case-insensitive. Passwords
-/// are never trimmed or logged.
+/// password is accepted. The username comparison is Unicode-aware and
+/// case-insensitive. Passwords are never trimmed or logged.
 pub fn validate_password(username: &str, password: &str) -> Result<(), ApiError> {
     if password.trim().is_empty() {
         return Err(ApiError::bad_request("password must not be blank"));
@@ -26,12 +26,12 @@ pub fn validate_password(username: &str, password: &str) -> Result<(), ApiError>
 
     let length = password.chars().count();
     if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&length) {
-        return Err(ApiError::bad_request(
-            "password must be 12 to 128 characters",
-        ));
+        return Err(ApiError::bad_request(format!(
+            "password must be {MIN_PASSWORD_CHARS} to {MAX_PASSWORD_CHARS} characters"
+        )));
     }
 
-    if password.eq_ignore_ascii_case(username) {
+    if password.to_lowercase() == username.to_lowercase() {
         return Err(ApiError::bad_request(
             "password must not equal the username",
         ));
@@ -87,7 +87,10 @@ mod tests {
     #[test]
     fn password_policy_rejects_short_password() {
         let error = validate_password("alice", "elevenchars").expect_err("11 chars must fail");
-        assert_eq!(error.to_string(), "password must be 12 to 128 characters");
+        assert_eq!(
+            error.to_string(),
+            format!("password must be {MIN_PASSWORD_CHARS} to {MAX_PASSWORD_CHARS} characters")
+        );
         assert_eq!(error.into_response().status(), 400);
     }
 
@@ -95,8 +98,28 @@ mod tests {
     fn password_policy_rejects_long_password() {
         let error = validate_password("alice", &"a".repeat(MAX_PASSWORD_CHARS + 1))
             .expect_err("129 chars must fail");
-        assert_eq!(error.to_string(), "password must be 12 to 128 characters");
+        assert_eq!(
+            error.to_string(),
+            format!("password must be {MIN_PASSWORD_CHARS} to {MAX_PASSWORD_CHARS} characters")
+        );
         assert_eq!(error.into_response().status(), 400);
+    }
+
+    #[test]
+    fn password_policy_counts_length_in_characters_not_bytes() {
+        let twelve_non_ascii = "ż".repeat(MIN_PASSWORD_CHARS);
+        assert!(
+            validate_password("alice", &twelve_non_ascii).is_ok(),
+            "12 non-ASCII characters must be accepted even though they are more than 12 bytes"
+        );
+
+        let long_non_ascii = "ż".repeat(MAX_PASSWORD_CHARS + 1);
+        let error = validate_password("alice", &long_non_ascii)
+            .expect_err("129 non-ASCII characters must be rejected");
+        assert_eq!(
+            error.to_string(),
+            format!("password must be {MIN_PASSWORD_CHARS} to {MAX_PASSWORD_CHARS} characters")
+        );
     }
 
     #[test]
@@ -109,6 +132,16 @@ mod tests {
 
         let error = validate_password(username, "LONGUSERNAME123")
             .expect_err("username comparison must be case-insensitive");
+        assert_eq!(error.to_string(), "password must not equal the username");
+    }
+
+    #[test]
+    fn password_policy_rejects_username_case_insensitively_for_non_ascii() {
+        let username = "zażółćgęśląjaźń";
+        let uppercase = "ZAŻÓŁĆGĘŚLĄJAŹŃ";
+
+        let error = validate_password(username, uppercase)
+            .expect_err("a non-ASCII case variant of the username must fail");
         assert_eq!(error.to_string(), "password must not equal the username");
     }
 

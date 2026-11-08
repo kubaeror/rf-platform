@@ -116,10 +116,7 @@ async fn create_admin(username: &str, password_stdin: bool) -> anyhow::Result<()
     }
 
     let password = read_password_stdin()?;
-    if password.is_empty() {
-        anyhow::bail!("password must not be empty");
-    }
-    validate_password(username, &password).map_err(|error| anyhow::anyhow!("{error}"))?;
+    validate_admin_credentials(username, &password)?;
 
     // Account creation only needs Postgres; do not require Redis or bind
     // settings for a DB-only seed job.
@@ -217,6 +214,17 @@ fn read_password_stdin() -> anyhow::Result<String> {
     Ok(password.trim_end_matches(['\n', '\r']).to_string())
 }
 
+/// Validate bootstrap credentials with the same policy as every API path.
+///
+/// Keeping this separate from the stdin/database plumbing makes the bootstrap
+/// CLI's blank-password behavior testable without a live database.
+fn validate_admin_credentials(username: &str, password: &str) -> anyhow::Result<()> {
+    if username.is_empty() {
+        anyhow::bail!("username must not be empty");
+    }
+    validate_password(username, password).map_err(|error| anyhow::anyhow!("{error}"))
+}
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         tokio::signal::ctrl_c()
@@ -241,4 +249,36 @@ async fn shutdown_signal() {
     }
 
     tracing::info!("shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_admin_credentials_use_the_shared_password_policy() {
+        for blank in ["", " ", "            "] {
+            let error = validate_admin_credentials("admin", blank)
+                .expect_err("a blank bootstrap password must be rejected");
+            assert_eq!(
+                error.to_string(),
+                "password must not be blank",
+                "the bootstrap CLI must share the API's blank-password message"
+            );
+        }
+
+        let error = validate_admin_credentials("admin", "elevenchars")
+            .expect_err("an 11-character bootstrap password must be rejected");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "password must be {} to {} characters",
+                api_server::auth::password::MIN_PASSWORD_CHARS,
+                api_server::auth::password::MAX_PASSWORD_CHARS
+            )
+        );
+
+        validate_admin_credentials("admin", "twelve chars")
+            .expect("a valid bootstrap password must be accepted");
+    }
 }

@@ -4,10 +4,66 @@ set -euo pipefail
 require() {
   local file="$1"
   local needle="$2"
-  if ! grep -Fq "$needle" "$file"; then
+  if ! grep -Fq -- "$needle" "$file"; then
     echo "missing in $file: $needle" >&2
     exit 1
   fi
+}
+
+# Verify that relative Markdown links in the live docs point at a real file and
+# that `#anchor` fragments match a heading in the target page. Fenced code
+# blocks are ignored so shell examples cannot create false links.
+check_links() {
+  python3 - "$@" <<'PY'
+import pathlib
+import re
+import sys
+
+
+def slug(heading):
+    """Approximate GitHub's heading anchor: lowercase, strip punctuation."""
+    text = re.sub(r"`([^`]*)`", r"\1", heading)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = text.lower()
+    text = re.sub(r"[^a-z0-9 _-]", "", text)
+    return re.sub(r"\s+", "-", text.strip()).strip("-")
+
+
+def anchors(path):
+    found = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^#{1,6}\s+(.*?)\s*$", line)
+        if match:
+            found.add(slug(match.group(1)))
+    return found
+
+
+cache = {}
+missing = []
+for name in sys.argv[1:]:
+    path = pathlib.Path(name)
+    text = re.sub(r"```.*?```", "", path.read_text(encoding="utf-8"), flags=re.S)
+    for match in re.finditer(r"\[[^\]]*\]\(([^)]*)\)", text):
+        target = match.group(1).strip().split()[0] if match.group(1).strip() else ""
+        if not target or target == "#":
+            missing.append(f"{name}: empty link target")
+            continue
+        if target.startswith(("/", "http://", "https://", "mailto:")):
+            continue
+        relative, _, fragment = target.partition("#")
+        target_path = (path.parent / relative).resolve() if relative else path.resolve()
+        if not target_path.exists():
+            missing.append(f"{name}: broken relative link: {target}")
+            continue
+        if fragment:
+            if target_path not in cache:
+                cache[target_path] = anchors(target_path)
+            if slug(fragment) not in cache[target_path]:
+                missing.append(f"{name}: missing anchor: {target}")
+if missing:
+    print("\n".join(missing), file=sys.stderr)
+    sys.exit(1)
+PY
 }
 
 require README.md "docker compose up -d --wait"
@@ -32,8 +88,12 @@ require README.md "WATCHDOG_POLL_SECS"
 require README.md "WATCHDOG_INGEST_STALE_SECS"
 require README.md "WATCHDOG_INGEST_RUNNING_MAX_SECS"
 require README.md "WATCHDOG_INGEST_SOURCES"
+require README.md "WATCHDOG_INGEST_SOURCES=none"
 require README.md "WATCHDOG_HEALTHCHECK_URL"
 require README.md "dead-man switch"
+require README.md "An explicitly empty"
+require README.md "must be bumped in the same change"
+require README.md "planned shutdown"
 require README.md "1 min, 5 min, 15 min, 1 h, 6 h"
 require README.md "Brotli is not enabled"
 require README.md "DNS rebinding"
@@ -66,7 +126,18 @@ require README.md "backup-restore-smoke.sh"
 require README.md "pg_restore --clean --if-exists --no-owner"
 require README.md "BACKUP_LOCAL_DIR"
 require README.md "BACKUP_S3_PREFIX"
+require README.md "BACKUP_LOCK_WAIT_TIMEOUT"
 require README.md "BACKUP_HEALTHCHECK_URL"
+require README.md "ContentLength"
+require README.md "--checksum-algorithm CRC32"
+require README.md "--checksum-mode ENABLED"
+require README.md "AWS_REQUEST_CHECKSUM_CALCULATION=when_required"
+require README.md "multipart"
+require README.md "backup-s3-verify-smoke.sh"
+require README.md "--no-tablespaces"
+require README.md "--exit-on-error"
+require README.md "atomic rename"
+require README.md "coreutils"
 require README.md "AWS_ACCESS_KEY_ID"
 require README.md "AWS_SECRET_ACCESS_KEY"
 require README.md "AWS_DEFAULT_REGION"
@@ -109,10 +180,14 @@ require deploy/coolify.md "TELEGRAM_BOT_TOKEN"
 require deploy/coolify.md "WATCHDOG_INGEST_STALE_SECS"
 require deploy/coolify.md "WATCHDOG_INGEST_RUNNING_MAX_SECS"
 require deploy/coolify.md "WATCHDOG_INGEST_SOURCES"
+require deploy/coolify.md "WATCHDOG_INGEST_SOURCES=none"
 require deploy/coolify.md "WATCHDOG_HEALTHCHECK_URL"
 require deploy/coolify.md "Healthchecks.io"
 require deploy/coolify.md "dead-man switch"
+require deploy/coolify.md "planned shutdown"
 require deploy/coolify.md "maintenance window"
+require deploy/coolify.md "An explicitly empty"
+require deploy/coolify.md "must be bumped in the same change"
 require deploy/coolify.md "RF_ENV=production"
 require deploy/coolify.md "Strict-Transport-Security"
 require deploy/coolify.md "bootstrap-db-roles.sh"
@@ -138,7 +213,16 @@ require deploy/coolify.md "backup-postgis.sh"
 require deploy/coolify.md "backup-seaweedfs.sh"
 require deploy/coolify.md "BACKUP_LOCAL_DIR"
 require deploy/coolify.md "BACKUP_S3_PREFIX"
+require deploy/coolify.md "BACKUP_LOCK_WAIT_TIMEOUT"
 require deploy/coolify.md "BACKUP_HEALTHCHECK_URL"
+require deploy/coolify.md "ContentLength"
+require deploy/coolify.md "--checksum-algorithm CRC32"
+require deploy/coolify.md "--checksum-mode ENABLED"
+require deploy/coolify.md "AWS_REQUEST_CHECKSUM_CALCULATION=when_required"
+require deploy/coolify.md "multipart"
+require deploy/coolify.md "--no-tablespaces"
+require deploy/coolify.md "--exit-on-error"
+require deploy/coolify.md "coreutils"
 require deploy/coolify.md "RESTORE_DATABASE_URL"
 require deploy/coolify.md "RESTORE_SOURCE"
 require deploy/coolify.md "RESTORE_CONFIRM"
@@ -172,9 +256,35 @@ require deploy/scheduler/README.md "OnCalendar"
 require deploy/scheduler/README.md "UTC"
 require deploy/scheduler/README.md "release check"
 require deploy/scheduler/README.md "mode 0600"
+require deploy/scheduler/README.md "healthchecks separate so the monitor"
+require deploy/scheduler/env/backup-postgis.env.example "postgis-uuid"
+require deploy/scheduler/env/backup-postgis.env.example "BACKUP_LOCK_WAIT_TIMEOUT"
+require deploy/scheduler/env/backup-seaweedfs.env.example "seaweedfs-uuid"
 
 require docs/runbooks/restore-drill.md "RPO"
 require docs/runbooks/restore-drill.md "RTO"
+require docs/runbooks/restore-drill.md "DRILL_DB"
+require docs/runbooks/restore-drill.md "%Y%m%dT%H%M"
+require docs/runbooks/restore-drill.md "\$DRILL_DIR"
+require docs/runbooks/restore-drill.md "chmod 600 \"\$DRILL_DIR/s3.json\""
+require docs/runbooks/restore-drill.md "rf-owner-password"
+require docs/runbooks/restore-drill.md "pg_get_expr"
+require docs/runbooks/restore-drill.md "--user \"\$(id -u):\$(id -g)\""
+
+require docs/runbooks/post-launch-backlog.md "## MFA, SSO, and OIDC"
+require docs/runbooks/post-launch-backlog.md "## Admin audit log"
+require docs/runbooks/post-launch-backlog.md "## Structured logs, metrics, and OpenTelemetry"
+require docs/runbooks/post-launch-backlog.md "## Frontend error boundary"
+require docs/runbooks/post-launch-backlog.md "## Login CSRF and Origin check"
+require docs/runbooks/post-launch-backlog.md "## Shorter idle sessions and breached-password checks"
+require docs/runbooks/post-launch-backlog.md "## PostgreSQL PITR and HA"
+require docs/runbooks/post-launch-backlog.md "## SBOM, image scanning, and signing"
+require docs/runbooks/post-launch-backlog.md "## Staging auto-deploy"
+require docs/runbooks/post-launch-backlog.md "## Self-hosted map tiles and OpenFreeMap risk"
+require docs/runbooks/post-launch-backlog.md "## Per-user limits for \`/scan\` and MVT"
+require docs/runbooks/post-launch-backlog.md "## Remaining dev-only npm audit findings"
+require docs/runbooks/post-launch-backlog.md "Why post-launch"
+require docs/runbooks/post-launch-backlog.md "Priority"
 
 require deploy/db/README.md "bootstrap-db-roles.sh"
 require deploy/db/README.md "check-db-roles.sh"
@@ -204,6 +314,7 @@ require .env.example "WATCHDOG_POLL_SECS="
 require .env.example "WATCHDOG_INGEST_STALE_SECS="
 require .env.example "WATCHDOG_INGEST_RUNNING_MAX_SECS="
 require .env.example "WATCHDOG_INGEST_SOURCES="
+require .env.example "WATCHDOG_INGEST_SOURCES=none"
 require .env.example "WATCHDOG_HEALTHCHECK_URL"
 require .env.example "OWNER_DATABASE_URL="
 require .env.example "RF_API_DATABASE_URL="
@@ -219,8 +330,10 @@ require .env.example "BACKUP_S3_ENDPOINT="
 require .env.example "BACKUP_S3_REGION="
 require .env.example "BACKUP_S3_BUCKET="
 require .env.example "BACKUP_S3_PREFIX="
+require .env.example "BACKUP_LOCK_WAIT_TIMEOUT"
 require .env.example "BACKUP_LOCAL_DIR"
 require .env.example "BACKUP_HEALTHCHECK_URL"
+require .env.example "coreutils"
 require .env.example "AWS_ACCESS_KEY_ID"
 require .env.example "AWS_SECRET_ACCESS_KEY"
 require .env.example "AWS_DEFAULT_REGION"
@@ -239,6 +352,23 @@ require .env.example "INGEST_PDF_TIMEOUT_SECS="
 
 require frontend/.env.example "VITE_MAP_STYLE_URL="
 require README.md "VITE_MAP_STYLE_URL"
+require README.md "make test-db-guard"
+require README.md "snapshot this variable from the shell"
+require README.md "three runs, median assertions"
+require README.md "post-launch-backlog.md"
+require README.md "pg_get_expr"
+require README.md "Ingestor-only S3 access key ID"
+require README.md "LICENSE"
+require LICENSE "MIT License"
+require LICENSE "Copyright (c) 2026 RF Platform contributors"
+
+require deploy/coolify.md "STAGING_ADMIN_PASSWORD"
+require deploy/coolify.md "/run/secrets/staging-admin-password"
+require deploy/coolify.md "rf-owner-password"
+require deploy/coolify.md "rf-owner.pgpass"
+require deploy/coolify.md "DRILL_DB"
+require deploy/coolify.md "does not use this endpoint"
+require deploy/coolify.md "post-launch-backlog.md"
 
 # SESSION_SECRET and MAP_STYLE_URL were never read by the backend and were
 # removed. Keep them out of live docs; VITE_MAP_STYLE_URL is the only allowed
@@ -264,5 +394,15 @@ if grep -Fq "S3_SECRET_KEY=secret" deploy/coolify.md; then
   echo "production docs must not contain local dev S3 credentials" >&2
   exit 1
 fi
+
+check_links \
+  README.md \
+  deploy/coolify.md \
+  deploy/db/README.md \
+  deploy/scheduler/README.md \
+  docs/runbooks/restore-drill.md \
+  docs/runbooks/post-launch-backlog.md \
+  frontend/README.md \
+  data/geonames-pl-cities.README.md
 
 echo "docs ok"

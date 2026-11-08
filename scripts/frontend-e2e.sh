@@ -10,6 +10,16 @@ if [[ ! -f .env ]]; then
   exit 1
 fi
 
+# Snapshot the guard override from the operator's environment before `.env` is
+# sourced, so a checked-out `.env` cannot enable destructive remote tests. The
+# readonly snapshot is passed to the guard explicitly.
+rf_allow_remote_tests="${ALLOW_REMOTE_TESTS:-}"
+readonly rf_allow_remote_tests
+
+# shellcheck source=lib/test-db-guard.sh
+# shellcheck disable=SC1091
+source "$repo_root/scripts/lib/test-db-guard.sh"
+
 set -a
 # shellcheck disable=SC1091
 source .env
@@ -17,10 +27,7 @@ set +a
 
 # The E2E run seeds and deletes rows. Refuse anything but the local development
 # database, applied after `.env` so a production URL in that file cannot slip in.
-# shellcheck source=lib/test-db-guard.sh
-# shellcheck disable=SC1091
-source "$repo_root/scripts/lib/test-db-guard.sh"
-require_local_test_database "${DATABASE_URL:-}" || exit 1
+require_local_test_database "${DATABASE_URL:-}" "$rf_allow_remote_tests" || exit 1
 
 export PGCONNECT_TIMEOUT=5
 

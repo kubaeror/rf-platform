@@ -8,6 +8,16 @@ if [[ ! -f .env ]]; then
   exit 1
 fi
 
+# Snapshot the guard override from the operator's environment before `.env` is
+# sourced, so a checked-out `.env` cannot enable destructive remote tests. The
+# readonly snapshot is passed to the guard explicitly.
+rf_allow_remote_tests="${ALLOW_REMOTE_TESTS:-}"
+readonly rf_allow_remote_tests
+
+# shellcheck source=lib/test-db-guard.sh
+# shellcheck disable=SC1091
+source scripts/lib/test-db-guard.sh
+
 set -a
 # shellcheck disable=SC1091
 source .env
@@ -16,10 +26,7 @@ set +a
 # The smoke run seeds and deletes rows in both Compose and external modes.
 # Refuse anything but the local development database, applied after `.env` so a
 # production URL in that file cannot slip in.
-# shellcheck source=lib/test-db-guard.sh
-# shellcheck disable=SC1091
-source scripts/lib/test-db-guard.sh
-require_local_test_database "${DATABASE_URL:-}" || exit 1
+require_local_test_database "${DATABASE_URL:-}" "$rf_allow_remote_tests" || exit 1
 
 API_LOG=/tmp/rf-api-smoke.log
 API_PID_FILE=/tmp/rf-api-smoke.pid

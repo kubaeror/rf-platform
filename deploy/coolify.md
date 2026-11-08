@@ -26,11 +26,13 @@ images; their jobs are started by the host scheduler described in
 [`deploy/scheduler/`](../deploy/scheduler/README.md) and
 [Backups](#backups).
 
-Both database images are digest-pinned above. The multi-arch index digests were
-confirmed on 2026-11-08 with `docker buildx imagetools inspect`; configure the
-production Coolify resources with the same digest-qualified references, not the
-floating tags. The tag stays in front of the digest only for readability, and
-the digest is what Docker resolves.
+The PostGIS and Redis images are digest-pinned above. The multi-arch index
+digests were confirmed on 2026-11-08 with `docker buildx imagetools inspect`;
+configure the production Coolify resources with the same digest-qualified
+references, not the floating tags. The tag stays in front of the digest only
+for readability, and the digest is what Docker resolves. SeaweedFS is a
+Coolify one-click service, not a locally pinned database image; record the
+resolved SeaweedFS image digest in the release ticket when it changes.
 
 ## Resource limits, log rotation, and disk alerts
 
@@ -337,11 +339,16 @@ which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
 - **Persistent volume:** mount the data directory (for example `/data`) so raw
   snapshots survive redeploys.
 - **S3 credentials:** generate a dedicated access key and secret in the
-  SeaweedFS configuration. Do not reuse the local development credentials.
+  SeaweedFS configuration. Only the scheduled ingestor receives them; the API,
+  live workers, watchdog, migration job, and backup jobs must not share them.
+  Do not reuse the local development credentials.
 - **Bucket:** create `rf-raw` after the service is running.
-- **Internal endpoint:** `http://<seaweedfs-service>:8333` for the ingestor and
-  the backup jobs. The API does not use S3. Do not expose the S3 API publicly
-  unless a specific source requires it.
+- **Internal endpoint:** `http://<seaweedfs-service>:8333` is the S3 API used
+  by the ingestor for `rf-raw`. The backup SeaweedFS job reads the mounted
+  `SEAWEEDFS_DATA_DIR` locally and uploads the archive to the off-host
+  `BACKUP_S3_*` bucket, so it does not use this endpoint. The API does not use
+  S3 at all. Do not expose the S3 API publicly unless a specific source
+  requires it.
 - **Backups:** snapshot or copy the data volume (see [Backups](#backups)).
 
 Archived raw files are immutable source snapshots. Losing them means
@@ -363,7 +370,10 @@ sanitized parsed records and provenance are stored for Amateur.
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
 version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 16), and that
-Redis answers `PING`, all within a 2 second timeout. Coolify should gate
+Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
+must be bumped in the same change that adds a migration under
+`backend/migrations/`; if it is not bumped, `/ready` can report ready while the
+database is missing the newest migration. Coolify should gate
 traffic on `/ready`; a `503` means the API is up but must not receive requests.
 
 The Dockerfile builds `api-server` in release mode, installs the pinned
@@ -380,7 +390,7 @@ contains no Rust toolchain. It runs as the unprivileged `rf` user (uid 10001);
 | `REDIS_URL` | `redis://<redis-service>:6379` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
-| `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup |
+| `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
 | `SESSION_TTL_DAYS` | `30` (must be 1–365) |
 | `LOGIN_MAX_ATTEMPTS` | `5` (must be 1–100) |
@@ -392,9 +402,10 @@ Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
 
 The API does **not** use S3: it has no `S3_*` variables and no access to the
-raw-snapshot bucket. Only the ingestor (which reads and writes `rf-raw`) and
-the backup jobs (off-host backup bucket) hold S3 credentials, and each uses its
-own keys.
+raw-snapshot bucket. Only the scheduled ingestor (which reads and writes
+`rf-raw`) and the host-run backup jobs (off-host backup bucket) hold S3
+credentials, and each purpose uses its own keys. No other resource, including
+live workers, the watchdog, and the migration job, receives an S3 credential.
 
 Set `RF_ENV=production` on the API resource. This is required: with that value
 the API validates its configuration at startup and exits with an error when
@@ -436,6 +447,13 @@ The image already contains the pinned `sqlx` binary and `/app/migrations`
 (migrations `0001`–`0016`). Run the migration job manually and confirm it exits
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
+
+`EXPECTED_SCHEMA_VERSION` in
+`backend/crates/api-server/src/lib.rs` must be bumped in the same change that
+adds a migration under `backend/migrations/`. Deploy the migration job before
+the API image that expects the new version. If the constant is not bumped,
+`/ready` can report ready while the database is missing the newest migration;
+if the migration job is skipped, `/ready` stays `503` until it runs.
 
 After every successful migration run, run `scripts/bootstrap-db-roles.sh` as
 the owner from a psql-capable one-off job (see
@@ -486,7 +504,7 @@ api-server admin create --username <admin-username> --password-stdin
 
 `admin create` requires a unique username and exits non-zero if the account
 already exists. Passwords must be **12–128 characters**, must not be blank, and
-must not equal the username (case-insensitive); the same policy is enforced by
+must not equal the username (Unicode-aware, case-insensitive); the same policy is enforced by
 the admin user API, admin password resets, and self-service password changes.
 Create additional accounts through `/api/v1/admin/users`
 (admin role required). For a database that already held station data before
@@ -743,8 +761,10 @@ silently stops. The exact unit and timer are in
 - **Deployment:** manual deployments only.
 
 The image builds `uke-ingestor` in release mode, installs `poppler-utils` for
-the PDF sources, and runs as the unprivileged `rf` user (uid 10001). The
-bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
+the PDF sources, and runs as the unprivileged `rf` user (uid 10001). Debian's
+coreutils supply the `timeout` and `head` commands used to bound `pdftotext`;
+PDF input/output scratch files live under `INGEST_TEMP_DIR`. The bundled
+reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
 
 ### Environment variables
 
@@ -758,6 +778,7 @@ bundled reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
 | `S3_BUCKET` | `rf-raw` |
 | `RUST_LOG` | `info` |
 | `INGEST_USER_AGENT` | Contactable value, for example `rf-platform-uke-ingestor/0.1 (+https://<host>)` |
+| `INGEST_TEMP_DIR` | Scratch directory for downloads, extraction, and PDF input/output files; default under the system temp directory. |
 | `INGEST_MAX_DOWNLOAD_BYTES` | `268435456` (256 MiB); largest accepted download. |
 | `INGEST_MAX_UNCOMPRESSED_BYTES` | `536870912` (512 MiB); combined uncompressed ZIP limit. |
 | `INGEST_MAX_PDF_BYTES` | `67108864` (64 MiB); largest accepted PDF input. |
@@ -916,7 +937,7 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `LIVE_FM_POLAND_INTERVAL_SECS` | `600` |
 | `LIVE_WEBSDR_INTERVAL_SECS` | `300` |
 | `LIVE_WEBSDR_TIMEOUT_SECS` | `10` |
-| `RF_ENV` | `production` — **required** on this resource; when set, the worker rejects `WEBSDR_ALLOW_PRIVATE=true` at startup |
+| `RF_ENV` | `production` — **required** on this resource; when set, the worker rejects `WEBSDR_ALLOW_PRIVATE=true` at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset; omit the variable only in development. |
 | `WEBSDR_ALLOW_PRIVATE` | `false` — required when `RF_ENV=production`; never enable in production |
 | `SONDEHUB_ENABLED` | `true`; set `false` only to disable the stream |
 | `SONDEHUB_BBOX` | `10,45,28,58` |
@@ -1027,8 +1048,8 @@ every 60 s; these are configurable below.
 | --- | --- |
 | `DATABASE_URL` | `postgres://rf_watchdog:<password>@<postgis-service>:5432/rf_platform` |
 | `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
-| `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links |
-| `RF_ENV` | `production`; the watchdog refuses to start if `PUBLIC_BASE_URL` is the localhost default or not `https://` |
+| `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links. Production rejects empty, localhost, loopback, private, and plain-HTTP origins. |
+| `RF_ENV` | `production`; an explicitly empty `RF_ENV=` is rejected, and the watchdog refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin |
 | `WATCHDOG_HEALTHCHECK_URL` | External dead-man switch ping URL; one healthcheck per watchdog, separate from the backup jobs |
 | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only |
@@ -1039,7 +1060,7 @@ every 60 s; these are configurable below.
 | `WATCHDOG_MAX_ATTEMPTS` | `5` |
 | `WATCHDOG_INGEST_STALE_SECS` | `3024000` (35 days) |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | `86400` (24 hours); longer `RUNNING` ingests alert as stuck |
-| `WATCHDOG_INGEST_SOURCES` | `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` |
+| `WATCHDOG_INGEST_SOURCES` | `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP`; set `WATCHDOG_INGEST_SOURCES=none` to disable ingest monitoring |
 | `RUST_LOG` | `info` |
 
 Use the limited `rf_watchdog` URL, never the `rf_owner` migration credentials.
@@ -1061,18 +1082,28 @@ in progress longer than `WATCHDOG_INGEST_RUNNING_MAX_SECS` (24 hours by
 default). A `RUNNING` run within that limit is treated as healthy, so a normal
 long ingest does not alert. Ingest alerts use the same transition semantics as
 API and worker alerts, so a source that stays failed, stale, or stuck is
-reported once, and recovery is reported once.
+reported once, and recovery is reported once. Set
+`WATCHDOG_INGEST_SOURCES=none` to disable ingest staleness monitoring; the
+health pass then skips the `ingest_runs` query. Health state is in memory, so a
+watchdog restart re-alerts once for every source that is still unhealthy when
+the new process starts.
 
-Set `RF_ENV=production` on this resource. Startup then rejects the
-`http://localhost:5173` default and any non-`https://` `PUBLIC_BASE_URL`, so
-alert deep links always point at the public HTTPS frontend.
+Set `RF_ENV=production` on this resource. Startup then rejects an empty
+`PUBLIC_BASE_URL`, the `http://localhost:5173` default, any non-`https://`
+origin, and any localhost, loopback, or private host, so alert deep links
+always point at the public HTTPS frontend. An explicitly empty `RF_ENV=` is
+rejected instead of silently selecting development defaults.
 
 #### Dead-man switch and external monitoring
 
 The watchdog **cannot alert anyone about its own death**. If the process
-crashes, loses its database connection and cannot recover, or the whole Coolify
-host disappears, no health transition or admin alert is sent, so the external
-dead-man switch is the only signal that the watchdog itself stopped. Use an external
+crashes or the whole Coolify host disappears, no health transition or dead-man
+ping is sent, so the external dead-man switch is the only signal that the
+watchdog itself stopped. A database outage inside a still-running watchdog is
+different: the health pass returns an error and admin delivery may fail while
+the database is unreachable, but the process still pings the dead-man switch
+because it is alive. Do not describe a database outage as a dead-man failure;
+the two need different operator responses. Use an external
 monitor that is independent of the watchdog process and the host:
 
 1. Create one check per watchdog, for example in hosted
@@ -1087,7 +1118,12 @@ monitor that is independent of the watchdog process and the host:
 4. Point the monitor's alert channel at a human who is not the watchdog's own
    Discord/Telegram channel. Verify the runbook by stopping the watchdog
    briefly during a maintenance window and confirming the monitor alerts.
-5. The watchdog never logs the healthcheck URL, so a token in that URL stays
+5. Pause or silence the monitor during a planned shutdown or deploy, then
+   re-enable it when the new process is running; otherwise the monitor alerts
+   on the expected gap. Health transition state is in memory, so after a
+   restart the first unhealthy observation (and the later recovery) alerts
+   again even if the previous process already reported it.
+6. The watchdog never logs the healthcheck URL, so a token in that URL stays
    out of logs.
 
 Do not reuse the watchdog healthcheck for backups: each backup job has its own
@@ -1153,12 +1189,25 @@ owner sees the full endpoint.
 Three different durability rules apply:
 
 - **PostGIS — back up automatically.** `deploy/backup/backup-postgis.sh` runs
-  `pg_dump --format=custom --no-owner --schema=public` as `rf_backup`, verifies
-  the object, and optionally pings a healthcheck. It is packaged in
+  `pg_dump --format=custom --no-owner --schema=public --no-tablespaces
+  --lock-wait-timeout` as `rf_backup`, verifies the object, and optionally pings
+  a healthcheck. Uploads request a full-object `--checksum-algorithm CRC32`;
+  the object is read back with `head-object --checksum-mode ENABLED` and
+  compared with the local dump by `ContentLength` and, when present, a
+  comparable full-object CRC32 or SHA-256 checksum. Composite multipart
+  (`...-N`) checksums are skipped. An endpoint that rejects the checksum header
+  falls back to a plain upload with
+  `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and
+  `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`, so AWS CLI v2 sends no
+  default checksum headers. An endpoint that rejects `--checksum-mode` gets one
+  plain-HEAD fallback and a size-only warning. Local targets are written
+  through a temporary file and renamed atomically. It is packaged in
   `deploy/backup/Dockerfile`, based on the pinned
   `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
-  client, so `pg_dump`/`pg_restore` match the production server. Do not run an
-  older client against PostgreSQL 18.
+  client, so `pg_dump`/`pg_restore` match the production server. A host without
+  that client falls back to the digest-pinned `postgis/postgis:18-3.6` image
+  used by production (the same digest recorded above and in
+  `docker-compose.yml`). Do not run an older client against PostgreSQL 18.
 - **SeaweedFS — back up automatically.** `deploy/backup/backup-seaweedfs.sh`
   archives the data volume. Raw snapshots cannot always be re-downloaded from
   the publisher, so keep them for as long as the derived data is retained.
@@ -1230,7 +1279,8 @@ are passed to Docker with `--env-file`. Secrets are never written into a unit
 | `BACKUP_S3_REGION` | Region for the backup bucket; `AWS_DEFAULT_REGION` also works |
 | `BACKUP_S3_BUCKET` | `rf-backups` (a bucket separate from `rf-raw`) |
 | `BACKUP_S3_PREFIX` | `postgis` for the PostGIS job, `seaweedfs` for the archive job |
-| `BACKUP_HEALTHCHECK_URL` | One URL per backup job for the external monitor |
+| `BACKUP_LOCK_WAIT_TIMEOUT` | `pg_dump` lock wait before failing, default `60s` |
+| `BACKUP_HEALTHCHECK_URL` | One URL per backup job for the external monitor; never reuse the PostGIS URL for SeaweedFS |
 | `AWS_ACCESS_KEY_ID` | Dedicated access key limited to the backup bucket |
 | `AWS_SECRET_ACCESS_KEY` | Dedicated secret for the backup bucket; never committed |
 | `BACKUP_LOCAL_DIR` | Leave unset in production; local/CI only |
@@ -1254,7 +1304,12 @@ SeaweedFS and copy the data directory. A tar of a live volume is **not** a
 consistent snapshot; do not point the unit at live `/data`. The script refuses
 an empty or mis-mounted directory before creating the archive or pinging the
 healthcheck, so a missing snapshot is a visible failure, not a silent empty
-backup.
+backup. Its upload also requests CRC32 and is read back with
+`head-object --checksum-mode ENABLED`; it is compared with the local archive by
+`ContentLength` and any comparable full-object SHA-256/CRC32 checksum
+(composite multipart checksums are skipped). The checksum-header and
+checksum-mode fallbacks are the same as the PostGIS job; a local target is
+written through a temporary file and renamed atomically.
 
 After installing or changing the timers, prove a manual run produces data:
 
@@ -1265,10 +1320,10 @@ journalctl -u rf-backup-postgis.service -n 50 --no-pager
 journalctl -u rf-backup-seaweedfs.service -n 50 --no-pager
 
 aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$BACKUP_S3_REGION" \
-  s3api head-object --bucket rf-backups \
+  s3api head-object --bucket rf-backups --checksum-mode ENABLED --output json \
   --key "postgis/rf-postgis-$(date -u +%F).dump"
 aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$BACKUP_S3_REGION" \
-  s3api head-object --bucket rf-backups \
+  s3api head-object --bucket rf-backups --checksum-mode ENABLED --output json \
   --key "seaweedfs/seaweedfs-$(date -u +%F).tgz"
 ```
 
@@ -1342,11 +1397,13 @@ export PGPORT=5432
 export PGUSER=rf_owner
 export PGDATABASE=postgres
 export PGPASSFILE=/run/secrets/rf-owner.pgpass
-psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE rf_backup_restore'
+# Parameterize the name; the date-stamped default keeps drills from colliding.
+export DRILL_DB="${DRILL_DB:-rf_restore_drill_$(date -u +%Y%m%d)}"
+psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$DRILL_DB\""
 
 # Run the restore from the repository checkout so the checks are available.
 # Read the password from the secret store; do not type it into the shell.
-export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<staging-postgis-service>:5432/rf_backup_restore"
+export RESTORE_DATABASE_URL="postgres://rf_owner:$(cat /run/secrets/rf-owner-password)@<staging-postgis-service>:5432/$DRILL_DB"
 export OWNER_DATABASE_URL="$RESTORE_DATABASE_URL"
 export RESTORE_SOURCE='s3://rf-backups/postgis/rf-postgis-<date>.dump'
 export RESTORE_CONFIRM=restore
@@ -1361,8 +1418,14 @@ export BACKUP_S3_REGION='<region>'
 
 # Clean up the scratch database when the drill is recorded.
 PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
-  -c 'DROP DATABASE rf_backup_restore WITH (FORCE)'
+  -c "DROP DATABASE \"$DRILL_DB\" WITH (FORCE)"
 ```
+
+`/run/secrets/rf-owner-password` and `/run/secrets/rf-owner.pgpass` are the same
+staging-only `rf_owner` secret in two formats: the raw password is read only to
+build `RESTORE_DATABASE_URL`, and the pgpass file lets `psql` authenticate
+without a password in argv. Create both, mode 0600, from the staging secret
+manager. Never use the production owner password for a drill.
 
 For a restore drill, both `RESTORE_DATABASE_URL` and `OWNER_DATABASE_URL`
 name the drill database. When seeding staging from a sanitized dump, both must
@@ -1374,7 +1437,7 @@ bootstrap: role passwords are cluster-wide.
 `restore-postgis.sh` requires `RESTORE_CONFIRM=restore`, refuses a target that
 already contains user tables unless `RESTORE_ALLOW_NONEMPTY=1` is set, creates
 the `postgis`, `pg_trgm`, and `unaccent` extensions, restores with
-`pg_restore --clean --if-exists --no-owner --no-acl`, then runs
+`pg_restore --clean --if-exists --no-owner --no-acl --exit-on-error`, then runs
 `scripts/check-schema.sql` and `scripts/check-constraints.sql`. Both must pass;
 record the dump date, restore duration, and any manual steps in the drill log.
 The restore deliberately skips ACLs; run `scripts/bootstrap-db-roles.sh` to
@@ -1395,10 +1458,14 @@ Restore SeaweedFS by stopping the service (or taking an atomic volume
 snapshot), unpacking the archive into an empty scratch data directory
 (`tar -C "$SEAWEEDFS_DATA_DIR" -xzf seaweedfs-YYYY-MM-DD.tgz`), starting a
 disposable SeaweedFS instance from that directory, and comparing one raw
-object's SHA-256 through its S3 API with the source. Never unpack over a live
-data directory, never start the scratch instance on the production network, and
-never tar a live volume. The full procedure is in the
-[restore drill runbook](../docs/runbooks/restore-drill.md).
+object's SHA-256 through its S3 API with the source. Run the scratch container
+with `--user "$(id -u):$(id -g)"` so the extracted files stay owned by the
+drill user, and publish it only on loopback. On success, remove the scratch
+container, the extracted `SEAWEEDFS_DATA_DIR`, and the downloaded archive; the
+data directory holds production raw snapshots and must not survive the drill.
+Never unpack over a live data directory, never start the scratch instance on
+the production network, and never tar a live volume. The full procedure is in
+the [restore drill runbook](../docs/runbooks/restore-drill.md).
 
 **RPO/RTO:** the daily schedule gives a 24 h RPO for both PostGIS and
 SeaweedFS. The RTO target is under 4 h for each, including the schema and
@@ -1446,6 +1513,12 @@ traffic.
   `rf-raw`; use an empty staging bucket or synthetic fixtures. Rotate every
   staging credential and never reuse production passwords, Discord webhooks,
   Telegram bot tokens, or S3 keys.
+- **Staging admin credentials:** create the first staging admin with
+  `STAGING_ADMIN_PASSWORD`, sourced from the staging secret manager or the
+  mode-0600 file `/run/secrets/staging-admin-password`, and fed through
+  `api-server admin create --password-stdin`. It is a staging-only value and
+  must never be reused from production. See
+  [Sanitizing the staging seed](#sanitizing-the-staging-seed).
 - **Non-public access:** do not attach a public production domain. Reach
   staging through a VPN/Tailscale/allowlist, or put Traefik Basic Auth in front
   of the whole staging host. Basic Auth must sit behind TLS: use
@@ -1516,6 +1589,11 @@ the staging database.
    `RESTORE_DATABASE_URL` points at the scratch database, not staging. The
    restore script refuses a non-empty target unless `RESTORE_ALLOW_NONEMPTY=1`
    is set, so always recreate the scratch database before restoring.
+   `/run/secrets/rf-owner-password` and `/run/secrets/rf-owner.pgpass` are the
+   same staging-only `rf_owner` secret in two formats: the raw password builds
+   `RESTORE_DATABASE_URL`, and the pgpass file authenticates direct `psql`.
+   Create both, mode 0600, from the staging secret manager; never use the
+   production owner password for sanitization.
 2. **Sanitize in the scratch database.** Use the owner role, `PG*` variables,
    and a mode-0600 `PGPASSFILE`; do not put the owner password in `psql` argv:
 
@@ -1604,15 +1682,23 @@ the staging database.
    export RF_API_DATABASE_URL="postgres://rf_api:$(cat /run/secrets/rf-api-staging-password)@<staging-postgis-service>:5432/$STAGING_DB"
    # The CLI reads DATABASE_URL; keep it identical to the staging rf_api URL.
    export DATABASE_URL="$RF_API_DATABASE_URL"
+
+   # STAGING_ADMIN_PASSWORD comes from the staging secret manager, or from the
+   # mode-0600 file /run/secrets/staging-admin-password. It is a staging-only
+   # value: never reuse the production admin password, and never commit it.
+   : "${STAGING_ADMIN_PASSWORD:=$(cat /run/secrets/staging-admin-password)}"
    printf '%s\n' "$STAGING_ADMIN_PASSWORD" | \
      api-server admin create --username <staging-admin> --password-stdin
+   unset STAGING_ADMIN_PASSWORD
    ```
 
-   The password in `/run/secrets/rf-api-staging-password` must be the same
-   staging secret exported as `RF_API_PASSWORD` for `bootstrap-db-roles.sh`;
+   `<staging-admin>` is a staging-only account. The password in
+   `/run/secrets/rf-api-staging-password` must be the same staging secret
+   exported as `RF_API_PASSWORD` for `bootstrap-db-roles.sh`;
    `RF_API_DATABASE_URL` and `DATABASE_URL` must therefore be the same staging
    `rf_api` URL. Never reuse the production `rf_api` password or production
-   admin account.
+   admin account. The staging admin password is separate from every database
+   role password and must not be copied from production.
 5. **Destroy the raw copy.** Drop `rf_sanitize_src` with `WITH (FORCE)`,
    delete `/tmp/rf-staging-sanitized.dump` after the staging restore succeeds,
    and confirm no raw dump was copied to object storage or a shared drive.
@@ -1640,6 +1726,12 @@ Do not deploy a commit that has not passed the six required CI checks on an
 up-to-date `Master`: `test`, `frontend`, `migrations`, `docker`, `e2e`, and
 `audit`. The `backup-restore` job also runs on every push but is not part of the
 required branch-protection set.
+
+Deliberately deferred production hardening is tracked, with the reason it is
+not a launch blocker and a rough priority, in the
+[post-launch backlog](../docs/runbooks/post-launch-backlog.md). Do not silently
+implement those items as part of a release fix; promote them into a planned
+change with their own review and tests.
 
 `audit` fails on any new Rust vulnerability or production frontend
 vulnerability.

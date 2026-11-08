@@ -57,6 +57,24 @@ async fn ready_rejects_old_schema(pool: sqlx::PgPool) {
         "the test database must be migrated to the expected schema version"
     );
 
+    // Positive control: with the migration row still present, readiness must
+    // return 200. Without this, a broken test setup could fail the negative
+    // case for an unrelated reason.
+    let response = app(AppState::for_test_with_db(pool.clone()))
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a migrated database with reachable Redis must report ready before the delete"
+    );
+
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
         .bind(api_server::EXPECTED_SCHEMA_VERSION)
         .execute(&pool)

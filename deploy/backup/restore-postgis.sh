@@ -112,7 +112,7 @@ else
 fi
 [[ -s "$dump_file" ]] || fail "restore archive is empty"
 
-pg_client_image="postgis/postgis:18-3.6"
+pg_client_image="postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4"
 
 host_client_is_v18() {
   local binary="$1" version
@@ -217,7 +217,7 @@ grep -vE '^[0-9]+; [0-9]+ [0-9]+ SCHEMA - public( |$)' \
 
 pg_env run_pg_restore \
   --use-list "$list_tool" \
-  --clean --if-exists --no-owner --no-acl \
+  --clean --if-exists --no-owner --no-acl --exit-on-error \
   --dbname="$restore_DB" "$dump_tool"
 
 pg_env run_psql -v ON_ERROR_STOP=1 <"$check_dir/check-schema.sql" >/dev/null

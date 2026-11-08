@@ -87,8 +87,19 @@ if ! command -v gh >/dev/null 2>&1; then
   exit 1
 fi
 
+# Branch names may contain `/`, `%`, `@`, and other characters that are not
+# safe in a URL path segment. Encode the whole name (including `/`) before
+# interpolating it into the endpoint; GitHub decodes `%2F` back to the branch.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "python3 is required to URL-encode the branch name" >&2
+  exit 1
+fi
+encoded_branch=$(python3 -c \
+  'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' \
+  "$branch")
+
 echo "applying branch protection to ${branch}" >&2
 gh api \
   --method PUT \
-  "repos/:owner/:repo/branches/${branch}/protection" \
+  "repos/:owner/:repo/branches/${encoded_branch}/protection" \
   --input - <<<"$payload"

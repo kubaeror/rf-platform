@@ -26,6 +26,7 @@ const IP_CHANGE_PASSWORD_REVOKE: &str = "198.51.100.8";
 const IP_CHANGE_PASSWORD_WRONG: &str = "198.51.100.10";
 const IP_CHANGE_PASSWORD_UNCHANGED: &str = "198.51.100.14";
 const IP_CHANGE_PASSWORD_POLICY: &str = "198.51.100.15";
+const IP_CHANGE_PASSWORD_SELF: &str = "198.51.100.16";
 const IP_EXPIRED: &str = "198.51.100.9";
 const IP_UNKNOWN_USER: &str = "198.51.100.11";
 const IP_INACTIVE_USER: &str = "198.51.100.12";
@@ -604,6 +605,48 @@ async fn change_password_enforces_password_policy(pool: PgPool) {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn self_change_password_rejects_the_users_own_username(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let username = "judyjudyjudy";
+    seed_user(&state.db, username, "old password", Role::User, true).await;
+    let mut jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut jar,
+        IP_CHANGE_PASSWORD_SELF,
+        username,
+        "old password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/auth/change-password",
+            IP_CHANGE_PASSWORD_SELF,
+            &jar,
+            true,
+            Some(json!({"current_password": "old password", "new_password": username})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "a self-service change must reject a new password equal to the username"
+    );
+    assert_eq!(
+        body_json(response).await["error"]["message"],
+        "password must not equal the username"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
