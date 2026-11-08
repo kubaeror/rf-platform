@@ -41,4 +41,4 @@ uuid = { version = "1.29.0", features = ["v4", "serde"] }
 zip = "9.1.2"
 
 [dev-dependencies]
-rust_xlsxwriter = "0.101.0"
+rust_xlsxwriter = "0.102.0"
