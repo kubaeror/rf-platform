@@ -152,6 +152,7 @@ runner labels are required. The jobs are:
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
 | `audit` | `cargo audit` with the documented `rustls-webpki` and optional-SQLite ignores, plus `npm audit --omit=dev`. |
+| `dependency-review` | Reviews dependency changes on pull requests and fails on high-severity additions; advisory until promoted to the required set. |
 
 The `backup-restore` job also runs the PostGIS backup/restore smoke on every
 pull request and push to `Master` but is not part of the required
@@ -168,13 +169,23 @@ cache before starting, and prunes the cache again when the job ends. The
 `audit` job caches the `cargo-audit` binary per tool version, OS, and
 architecture so it is compiled only when the cache misses.
 
+A scheduled run every Monday at 05:17 UTC executes only the `audit` job, so a
+new advisory is caught even when no code changed. The `dependency-review` job
+runs on pull requests and fails on high-severity dependency additions; keep it
+advisory until it has two green runs.
+
 Dependabot opens weekly update pull requests for Cargo (`/backend`), npm
-(`/frontend`), GitHub Actions (repository root), and the backend and frontend
-Dockerfiles. Patch and minor Cargo/npm updates are grouped into one PR per
-ecosystem, except `@lhci/cli`: it is excluded from the npm group because its
-0.x minor releases have shipped breaking changes and deserve their own PR and
-Lighthouse run. MapLibre GL and `@maplibre/maplibre-gl-style-spec` majors are
-ignored because they must be bumped together in a manual, reviewed change.
+(`/frontend`), GitHub Actions (repository root), the backend, frontend and
+backup Dockerfiles, and Docker Compose. Patch and minor Cargo/npm updates are
+grouped into one PR per ecosystem, and GitHub Actions updates are grouped into
+one PR. `@lhci/cli` is excluded from the npm group because its 0.x minor
+releases have shipped breaking changes and deserve their own PR and Lighthouse
+run. Major frontend upgrades (TypeScript, `@types/node`, `jest-dom`) and 0.x
+Cargo migrations (`argon2`, `proj4rs`, `rust_xlsxwriter`) are ignored until
+planned; MapLibre GL and `@maplibre/maplibre-gl-style-spec` majors must be
+bumped together manually. Rust toolchain updates are also manual because they
+must move with `rust-toolchain.toml`, the `dtolnay/rust-toolchain` action, and
+all four backend Dockerfiles.
 
 Protect `Master` so a pull request cannot merge unless the six required checks
 (`test`, `frontend`, `migrations`, `docker`, `e2e`, `audit`) pass
@@ -197,7 +208,7 @@ action; see [`deploy/coolify.md`](deploy/coolify.md).
 ## Prerequisites
 
 - Docker Engine with Docker Compose v2
-- Rust 1.99.1 (pinned by `backend/rust-toolchain.toml`)
+- Rust 1.100.0 (pinned by `backend/rust-toolchain.toml`)
 - `sqlx-cli` 0.9.0 with the `postgres` and `rustls` features
 - `psql` (PostgreSQL 18 client) for manual database inspection
 - Python 3 for the role bootstrap/check/smoke URL and JSON helpers; the
