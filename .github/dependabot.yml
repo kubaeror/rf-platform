@@ -4,6 +4,8 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
+      timezone: Europe/Warsaw
+    open-pull-requests-limit: 10
     groups:
       cargo-minor-patch:
         patterns:
@@ -11,11 +13,28 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # These 0.x crates use minor releases for breaking changes. They are
+      # reviewed as dedicated migrations instead of the weekly update stream.
+      - dependency-name: argon2
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+      - dependency-name: proj4rs
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+      - dependency-name: rust_xlsxwriter
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
 
   - package-ecosystem: npm
     directory: /frontend
     schedule:
       interval: weekly
+      timezone: Europe/Warsaw
+    open-pull-requests-limit: 10
     groups:
       npm-minor-patch:
         patterns:
@@ -30,6 +49,17 @@ updates:
           - minor
           - patch
     ignore:
+      # Major frontend upgrades are reviewed deliberately. Keep them out of
+      # the weekly PR stream until each migration is planned and tested.
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
+      - dependency-name: '@types/node'
+        update-types:
+          - version-update:semver-major
+      - dependency-name: '@testing-library/jest-dom'
+        update-types:
+          - version-update:semver-major
       # MapLibre GL and its style-spec parser must move together: a new major
       # may change the style schema, so bump both in one reviewed PR instead
       # of letting Dependabot update either side on its own.
@@ -44,13 +74,50 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      timezone: Europe/Warsaw
+    groups:
+      github-actions:
+        patterns:
+          - '*'
 
   - package-ecosystem: docker
     directory: /backend
     schedule:
       interval: weekly
+      timezone: Europe/Warsaw
+    ignore:
+      # A Rust toolchain bump must move together with rust-toolchain.toml, the
+      # dtolnay/rust-toolchain action SHA, and all four backend Dockerfiles.
+      # Do it manually so the Dockerfile cannot drift from CI.
+      - dependency-name: rust
+        update-types:
+          - version-update:semver-patch
+          - version-update:semver-minor
+          - version-update:semver-major
 
   - package-ecosystem: docker
     directory: /frontend
     schedule:
       interval: weekly
+      timezone: Europe/Warsaw
+    ignore:
+      # Keep the frontend on the Node major that matches @types/node and CI.
+      - dependency-name: node
+        update-types:
+          - version-update:semver-major
+
+  - package-ecosystem: docker
+    directory: /deploy/backup
+    schedule:
+      interval: weekly
+      timezone: Europe/Warsaw
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      timezone: Europe/Warsaw
+    groups:
+      docker-compose:
+        patterns:
+          - '*'
