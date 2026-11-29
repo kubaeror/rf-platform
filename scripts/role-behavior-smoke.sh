@@ -214,7 +214,7 @@ dump_file="$tmp_dir/rf-public.dump"
 # The server is PostgreSQL 18, so a 16 client cannot dump it. Prefer the host
 # client when it is version 18+; otherwise fall back to the pinned PostGIS
 # image. The Docker fallback streams the archive to stdout instead of using a
-# bind mount because self-hosted ARC Docker daemons may not share the runner's
+# bind mount because containerized CI Docker daemons may not share the runner's
 # filesystem.
 host_dump=0
 if command -v pg_dump >/dev/null 2>&1; then
