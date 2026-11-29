@@ -87,7 +87,7 @@ set -a && . ./.env && set +a
 ```
 
 **Prerequisites:** both `psql` and `python3` are required. The pinned
-`postgis/postgis:18-3.6` image has `psql` but no `python3`, so a bare PostGIS
+`postgis/postgis:18-3.7` image has `psql` but no `python3`, so a bare PostGIS
 terminal is insufficient unless `python3` is installed there. The scripts fall
 back to the Docker `psql` client when the host has no `psql`, but still need a
 host `python3` (or the equivalent in the one-off container). They fail at
@@ -123,7 +123,7 @@ the same OS user through `/proc`); they are never command arguments.
   non-replication, non-bypassrls login with no memberships.
 
 When the host has no `psql`, both scripts run a throwaway
-`postgis/postgis:18-3.6` client with `--network host`. The container receives
+`postgis/postgis:18-3.7` client with `--network host`. The container receives
 the `PG*` variable names, never their values on the command line.
 
 ## Runtime behavior smoke

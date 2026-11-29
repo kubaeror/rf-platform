@@ -19,6 +19,25 @@ BEGIN
 END
 $$;
 
+-- The application is pinned to the PostGIS 3.7 image. Fail the schema check
+-- if an environment still has the 3.6 extension after an image change.
+DO $$
+DECLARE
+    version text;
+BEGIN
+    SELECT extversion INTO version
+    FROM pg_extension
+    WHERE extname = 'postgis';
+
+    IF version IS NULL
+       OR split_part(version, '.', 1) <> '3'
+       OR split_part(version, '.', 2)::int < 7 THEN
+        RAISE EXCEPTION 'postgis extension must be 3.7 or newer, found %',
+            COALESCE(version, '<missing>');
+    END IF;
+END
+$$;
+
 DO $$
 DECLARE
     tbl text;

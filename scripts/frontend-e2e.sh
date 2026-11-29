@@ -50,7 +50,7 @@ psql_run() {
     psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
   else
     docker run --rm -i --network host -e PGCONNECT_TIMEOUT=5 \
-      postgis/postgis:18-3.6 psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
+      postgis/postgis:18-3.7 psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
   fi
 }
 

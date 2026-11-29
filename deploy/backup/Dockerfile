@@ -1,10 +1,10 @@
 # Backup sidecar for PostGIS and SeaweedFS.
 #
-# The pinned postgres:18.6 base supplies pg_dump, pg_restore, and psql at the
+# The pinned postgres:18.7 base supplies pg_dump, pg_restore, and psql at the
 # same major version as the production server. awscli is installed from Debian
 # trixie at an exact package version; python3 is required by lib-db.sh to parse
 # connection URLs without putting passwords in argv.
-FROM postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+FROM postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

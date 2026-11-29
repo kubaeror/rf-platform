@@ -52,7 +52,7 @@ psql_conn() {
       ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
       ${PGSSLCERT:+-e PGSSLCERT} \
       ${PGSSLKEY:+-e PGSSLKEY} \
-      postgis/postgis:18-3.6 psql -X "$@"
+      postgis/postgis:18-3.7 psql -X "$@"
   fi
 }
 
@@ -243,7 +243,7 @@ elif command -v docker >/dev/null 2>&1; then
       ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
       ${PGSSLCERT:+-e PGSSLCERT} \
       ${PGSSLKEY:+-e PGSSLKEY} \
-      postgis/postgis:18-3.6 \
+      postgis/postgis:18-3.7 \
       pg_dump --schema=public --format=custom --no-owner >"$dump_file"
 else
   echo "PostgreSQL 18 pg_dump is not installed and Docker is unavailable" >&2

@@ -223,7 +223,7 @@ SQL
 
 Accept the restore only when:
 
-- `postgis_full_version()` returns a PostGIS 3.6 build;
+- `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
   (currently 16) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
