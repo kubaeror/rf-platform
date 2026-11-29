@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Install PostgreSQL 18 client tools on a Debian/Ubuntu runner.
 #
-# ARC self-hosted runners ship PostgreSQL 16 client tools, which cannot dump or
-# restore a PostgreSQL 18 server. The project pins PG18, so CI must use the
-# matching client. The PGDG repository is the only source of the 18 client on
-# Ubuntu 24.04; the binary directory is prepended for GitHub Actions.
+# GitHub-hosted Ubuntu runners ship PostgreSQL 16 client tools, which cannot
+# dump or restore a PostgreSQL 18 server. The project pins PG18, so CI must use
+# the matching client. The PGDG repository is the only source of the 18 client
+# on Ubuntu 24.04; the binary directory is prepended for GitHub Actions.
 #
-# Network calls are retried because self-hosted runners occasionally fail a
-# single key download or apt index fetch.
+# Network calls are retried because hosted runners occasionally fail a single
+# key download or apt index fetch.
 set -euo pipefail
 
 if command -v pg_dump >/dev/null 2>&1; then

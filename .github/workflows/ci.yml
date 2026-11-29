@@ -2,19 +2,23 @@ name: ci
 
 on:
   push:
+    branches: [Master]
   pull_request:
+
+# Every CI job runs on a GitHub-hosted runner. The explicit image avoids
+# silently moving the toolchain when the ubuntu-latest alias advances.
+# Cancel superseded pull-request runs, but let pushes to Master finish.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
-# Repository-scoped ARC runner scale set. Do not copy this label into other
-# repositories; each repo has its own runner group/labels.
-# runs-on: arc-projekt2
-
 jobs:
   test:
     name: test
-    runs-on: arc-projekt2
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -55,7 +59,7 @@ jobs:
 
   frontend:
     name: frontend
-    runs-on: arc-projekt2
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: frontend
@@ -90,7 +94,7 @@ jobs:
 
   lighthouse:
     name: lighthouse
-    runs-on: arc-projekt2
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: frontend
@@ -133,7 +137,7 @@ jobs:
 
   migrations:
     name: migrations
-    runs-on: arc-projekt2
+    runs-on: ubuntu-24.04
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
@@ -280,7 +284,7 @@ jobs:
 
   backup-restore:
     name: backup-restore
-    runs-on: arc-projekt2
+    runs-on: ubuntu-24.04
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
@@ -393,11 +397,11 @@ jobs:
 
   docker:
     name: docker
-    runs-on: arc-projekt2
-    # Five cold image builds take roughly 18 minutes on a hosted runner. The
-    # cap keeps a hung build or registry stall from consuming the default
-    # six-hour job budget.
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    # Five cold image builds take roughly 18 minutes on a GitHub-hosted
+    # runner, and a Rust base-image bump can push that higher. The cap keeps a
+    # hung build or registry stall from consuming the default six-hour budget.
+    timeout-minutes: 45
     env:
       # BuildKit reuses layers between the five builds below (they share the
       # same backend context and base images), so keep the daemon cache for the
@@ -410,10 +414,9 @@ jobs:
       - name: Report and reclaim runner disk
         run: |
           df -h /
-          # Hosted runners start with a large preinstalled tool cache but no
-          # image or build cache. Drop only builder records older than 24h so a
-          # self-hosted runner keeps recent layers, then log the space that is
-          # available before the five Rust builds start writing layers.
+          # GitHub-hosted runners start with no image or build cache. Drop
+          # builder records older than 24h defensively, then log the space that
+          # is available before the five Rust builds start writing layers.
           docker builder prune --force --filter until=24h
           df -h /
 
@@ -441,10 +444,10 @@ jobs:
       - name: Clean up images and build cache
         if: always()
         run: |
-          # Removing the five tagged audit images and the builder cache keeps a
-          # self-hosted runner from accumulating multi-GB layers. This prune is
-          # deliberately `--all`: the job does not claim that its build cache
-          # survives into a later run. Hosted runners are discarded anyway.
+          # Removing the five tagged audit images and the builder cache keeps
+          # disk usage predictable. This prune is deliberately `--all`: the job
+          # does not claim that its build cache survives into a later run.
+          # GitHub-hosted runners are discarded after the job anyway.
           docker image rm \
             rf-api-audit \
             rf-frontend-audit \
@@ -457,7 +460,7 @@ jobs:
 
   e2e:
     name: e2e
-    runs-on: arc-projekt2
+    runs-on: ubuntu-24.04
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
@@ -561,7 +564,7 @@ jobs:
 
   audit:
     name: audit
-    runs-on: arc-projekt2
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -591,7 +594,14 @@ jobs:
       # variant; the TLS stack that actually runs is rustls 0.23 backed by
       # rustls-webpki 0.103.16. These five advisories therefore have no
       # reachable path. Drop the ignores once rumqttc stops depending on
-      # rustls-webpki 0.102. Any other vulnerability fails the job.
+      # rustls-webpki 0.102.
+      #
+      # sqlx-sqlite is an optional dependency of sqlx and no workspace crate
+      # enables the sqlite feature, so libsqlite3-sys never enters the compiled
+      # graph. cargo-audit still scans Cargo.lock and flags its bundled SQLite
+      # CVE. Remove this ignore if SQLite support is ever enabled.
+      #
+      # Any other vulnerability fails the job.
       - name: Audit Rust dependencies
         run: |
           cd backend
@@ -600,7 +610,8 @@ jobs:
             --ignore RUSTSEC-2026-0099 \
             --ignore RUSTSEC-2026-0382 \
             --ignore RUSTSEC-2026-0049 \
-            --ignore RUSTSEC-2026-0104
+            --ignore RUSTSEC-2026-0104 \
+            --ignore RUSTSEC-2026-0459
 
       - name: Install Node 24
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

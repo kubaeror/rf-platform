@@ -139,7 +139,9 @@ Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 
 ## CI and release gates
 
-`.github/workflows/ci.yml` runs on every push and pull request. The jobs are:
+`.github/workflows/ci.yml` runs on every pull request and on pushes to
+`Master`. All jobs use GitHub-hosted `ubuntu-24.04` runners; no self-hosted
+runner labels are required. The jobs are:
 
 | Job | What it enforces |
 | --- | --- |
@@ -149,17 +151,18 @@ Compose stack. Migrations live in `backend/migrations/`, one concern per file.
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
-| `audit` | `cargo audit` with only the five documented `rustls-webpki` ignores, plus `npm audit --omit=dev`. |
+| `audit` | `cargo audit` with the documented `rustls-webpki` and optional-SQLite ignores, plus `npm audit --omit=dev`. |
 
 The `backup-restore` job also runs the PostGIS backup/restore smoke on every
-push but is not part of the required branch-protection set.
+pull request and push to `Master` but is not part of the required
+branch-protection set.
 
-The `lighthouse` job runs on every push and uploads
+The `lighthouse` job runs on every pull request and push to `Master` and uploads
 `frontend/lighthouse-report`. It is not a required check yet: promote it to
 the branch-protection set only after two green runs. It collects three runs per
 URL and asserts on the median score, so one noisy run cannot fail the budget.
 
-The `docker` job is capped at 30 minutes. It keeps BuildKit enabled so the five
+The `docker` job is capped at 45 minutes. It keeps BuildKit enabled so the five
 image builds reuse layers from the shared backend context, prunes stale build
 cache before starting, and prunes the cache again when the job ends. The
 `audit` job caches the `cargo-audit` binary per tool version, OS, and
