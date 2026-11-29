@@ -22,7 +22,7 @@ RUN npm run build
 
 # Runtime: static files behind Nginx, with the API paths proxied to one origin.
 # Digest-pinned for the same reason as the build stage (Nginx 1.31.8 on Alpine).
-FROM nginx:alpine@sha256:713fc2ebfd92e8217db451477182ee91944b123d2b1ee9fd5a8c6e91ca6c3a11
+FROM nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 
 ENV API_UPSTREAM=http://api:8080
 
