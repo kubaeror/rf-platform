@@ -4,7 +4,7 @@
 # same major version as the production server. awscli is installed from Debian
 # trixie at an exact package version; python3 is required by lib-db.sh to parse
 # connection URLs without putting passwords in argv.
-FROM postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+FROM postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
