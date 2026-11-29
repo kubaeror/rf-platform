@@ -36,7 +36,7 @@ psql_owner() {
       ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
       ${PGSSLCERT:+-e PGSSLCERT} \
       ${PGSSLKEY:+-e PGSSLKEY} \
-      postgis/postgis:18-3.6 psql -X "$@"
+      postgis/postgis:18-3.7 psql -X "$@"
   fi
 }
 

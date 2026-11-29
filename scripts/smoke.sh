@@ -66,7 +66,7 @@ psql_run() {
     if command -v psql >/dev/null 2>&1; then
       psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
     else
-      docker run --rm -i --network host postgis/postgis:18-3.6 \
+      docker run --rm -i --network host postgis/postgis:18-3.7 \
         psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
     fi
   else

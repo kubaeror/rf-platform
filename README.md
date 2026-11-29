@@ -15,9 +15,9 @@ data dump, and no third-party analytics.
 
 - **Rust workspace** (`backend/`) — Axum HTTP API, ingestors, RF engine, live
   workers, and watchdog, split into small crates.
-- **PostgreSQL 18 + PostGIS 3.6** — system of record. Stations, channels,
+- **PostgreSQL 18 + PostGIS 3.7** — system of record. Stations, channels,
   provenance, reference geometry, and change history all live here. The
-  `postgis/postgis:18-3.6` image used by Compose and production Coolify is
+  `postgis/postgis:18-3.7` image used by Compose and production Coolify is
   pinned to the same multi-arch digest; do not replace it with a floating tag.
 - **Redis 8.10.2** — cache and ephemeral coordination only. Losing Redis never
   loses data.
@@ -288,7 +288,7 @@ When PostGIS and Redis already run outside this Compose project, set
 `SMOKE_SKIP_COMPOSE=1`. That mode skips Compose startup, the container health
 assertions, and the S3 check, and runs the schema/constraint files through
 `psql "$DATABASE_URL"` (or, when `psql` is not installed, a throwaway
-`postgis/postgis:18-3.6` client container) instead of `docker compose exec`:
+`postgis/postgis:18-3.7` client container) instead of `docker compose exec`:
 
 ```bash
 SMOKE_SKIP_COMPOSE=1 make smoke
@@ -656,7 +656,7 @@ runtime trigger functions stay exactly as migrations 0007/0011 define them.
 The watchdog only reads `worker_heartbeats`, history streams, and current
 station rows; it writes only `watchdogs`, `alert_events`, and
 `alert_scan_state`. If `psql` is not installed, the scripts use a one-off
-`postgis/postgis:18-3.6` client container on the host network.
+`postgis/postgis:18-3.7` client container on the host network.
 
 Connection strings are supplied in child environments. psql and pg_dump use
 scoped `PG*`/`PGPASSWORD` variables, and the role-smoke login body is a
@@ -675,8 +675,8 @@ PostGIS is the system of record and SeaweedFS holds raw snapshots that may not
 be re-downloadable, so both have automated backups. PostGIS has an automated
 restore round-trip smoke; SeaweedFS has a documented manual restore drill.
 The backup image lives in `deploy/backup/` and is based on the pinned
-`postgres:18.6` client, and its Docker client fallback uses the same
-digest-pinned `postgis/postgis:18-3.6` image as production, so
+`postgres:18.7` client, and its Docker client fallback uses the same
+digest-pinned `postgis/postgis:18-3.7` image as production, so
 `pg_dump`/`pg_restore` and the server cannot drift apart silently.
 
 ```bash

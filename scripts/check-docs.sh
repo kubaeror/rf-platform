@@ -160,7 +160,7 @@ require README.md "consistent snapshot"
 
 require deploy/coolify.md "Manual deployments only"
 require deploy/coolify.md "sqlx migrate run --source /app/migrations"
-require deploy/coolify.md "postgis/postgis:18-3.6"
+require deploy/coolify.md "postgis/postgis:18-3.7"
 require deploy/coolify.md "SeaweedFS"
 require deploy/coolify.md "Redis"
 require deploy/coolify.md "Backups"

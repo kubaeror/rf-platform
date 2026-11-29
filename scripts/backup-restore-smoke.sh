@@ -72,7 +72,7 @@ psql_conn() {
       ${PGSSLROOTCERT:+-e PGSSLROOTCERT} \
       ${PGSSLCERT:+-e PGSSLCERT} \
       ${PGSSLKEY:+-e PGSSLKEY} \
-      postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4 \
+      postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87 \
       psql -X "$@"
   fi
 }

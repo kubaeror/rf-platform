@@ -9,7 +9,7 @@ the live workers, the watchdog, and the frontend.
 
 | Resource | Coolify type | Image / source | Purpose |
 | --- | --- | --- | --- |
-| PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4` | System of record for all station data. |
+| PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
 | Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role, then the role bootstrap. |
@@ -27,7 +27,7 @@ images; their jobs are started by the host scheduler described in
 [Backups](#backups).
 
 The PostGIS and Redis images are digest-pinned above. The multi-arch index
-digests were confirmed on 2026-11-08 with `docker buildx imagetools inspect`;
+digests were confirmed on 2026-11-29 with `docker buildx imagetools inspect`;
 configure the production Coolify resources with the same digest-qualified
 references, not the floating tags. The tag stays in front of the digest only
 for readability, and the digest is what Docker resolves. SeaweedFS is a
@@ -220,7 +220,7 @@ and SeaweedFS compaction.
 
 ## 1. PostGIS
 
-- **Image:** `postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4`
+- **Image:** `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87`
 - **Environment:**
   - `POSTGRES_USER` — owner and migration role, for example `rf_owner`. The
     official image creates this role as a cluster superuser, which the
@@ -644,10 +644,10 @@ healthcheck.
 
 The Dockerfile builds the static bundle with Node 24 (`npm ci` and
 `npm run build`) and copies `dist/` into Nginx. Both base images are
-digest-pinned: `node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9`
+digest-pinned: `node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530`
 for the build stage and
-`nginx:alpine@sha256:713fc2ebfd92e8217db451477182ee91944b123d2b1ee9fd5a8c6e91ca6c3a11`
-for the runtime (digests confirmed on 2026-11-08). Do not add a separate
+`nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae`
+for the runtime (digests confirmed on 2026-11-29). Do not add a separate
 build command when using the Dockerfile; the image build already runs it.
 
 If you prefer Coolify's static-site build instead of the Dockerfile, set the
@@ -995,7 +995,7 @@ the commit; do not enable auto-deploy or preview deployments.
 
 `psql` is not installed in the API or live-workers runtime images. Run these
 statements from a Coolify terminal on the PostGIS service, from a local client
-with `DATABASE_URL` set, or with a one-off `postgis/postgis:18-3.6` container on
+with `DATABASE_URL` set, or with a one-off `postgis/postgis:18-3.7` container on
 the same network.
 
 ```bash
@@ -1203,9 +1203,9 @@ Three different durability rules apply:
   plain-HEAD fallback and a size-only warning. Local targets are written
   through a temporary file and renamed atomically. It is packaged in
   `deploy/backup/Dockerfile`, based on the pinned
-  `postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`
+  `postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328`
   client, so `pg_dump`/`pg_restore` match the production server. A host without
-  that client falls back to the digest-pinned `postgis/postgis:18-3.6` image
+  that client falls back to the digest-pinned `postgis/postgis:18-3.7` image
   used by production (the same digest recorded above and in
   `docker-compose.yml`). Do not run an older client against PostgreSQL 18.
 - **SeaweedFS — back up automatically.** `deploy/backup/backup-seaweedfs.sh`
@@ -1617,7 +1617,7 @@ the staging database.
    rows if the staging test needs a non-empty receiver list. The only remaining
    operational free-text field was `ingest_runs.error`; it is nulled above.
 3. **Dump only the sanitized database.** Use the pinned PostgreSQL 18 client
-   (`postgres:18.6`, as in `deploy/backup`) and `PG*` variables:
+   (`postgres:18.7`, as in `deploy/backup`) and `PG*` variables:
 
    ```bash
    PGHOST='<staging-postgis-service>' PGPORT=5432 \

@@ -61,7 +61,7 @@ psql_owner() {
       -e RF_WATCHDOG_PASSWORD \
       -e RF_BACKUP_PASSWORD \
       -e RF_MAINT_PASSWORD \
-      postgis/postgis:18-3.6 psql -X "$@"
+      postgis/postgis:18-3.7 psql -X "$@"
   fi
 }
 
