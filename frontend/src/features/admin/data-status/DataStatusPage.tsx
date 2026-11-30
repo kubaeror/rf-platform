@@ -142,9 +142,9 @@ function sourceSnapshot(source: DataStatusSource): string {
 }
 
 function sourceAge(source: DataStatusSource): string {
-  const run = source.last_success ?? source.last_attempt
-
-  return run ? formatWorkerAge(run.age_seconds) : EMPTY_VALUE
+  return source.last_success
+    ? formatWorkerAge(source.last_success.age_seconds)
+    : EMPTY_VALUE
 }
 
 function sourceCounts(source: DataStatusSource) {

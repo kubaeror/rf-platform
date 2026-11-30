@@ -355,6 +355,8 @@ describe('AdminDataStatusPage', () => {
               last_success: makeRunRef({
                 id: 1,
                 snapshot_date: '2026-10-01',
+                started_at: '2026-11-30T10:00:00',
+                finished_at: '2026-11-30T10:05:00',
                 rows_read: 55,
                 rows_inserted: 6,
                 rows_updated: 4,
@@ -365,8 +367,8 @@ describe('AdminDataStatusPage', () => {
                 status: 'FAILED',
                 phase: 'DOWNLOAD',
                 snapshot_date: '2026-11-30',
-                started_at: '2026-11-30T11:00:00Z',
-                finished_at: '2026-11-30T11:01:00Z',
+                started_at: '2026-11-30T11:00:00',
+                finished_at: '2026-11-30T11:01:00',
                 rows_read: 0,
                 rows_inserted: 0,
                 rows_updated: 0,
@@ -399,12 +401,51 @@ describe('AdminDataStatusPage', () => {
     expect(within(rows[0]).getByText('Wstawione: 6')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Zaktualizowane: 4')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Wygaszone: 1')).toBeInTheDocument()
-    expect(within(rows[0]).getByText('30.11.2026 11:05')).toBeInTheDocument()
-    expect(within(rows[0]).getByText('30.11.2026 12:01')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('30.11.2026 10:05')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('30.11.2026 11:01')).toBeInTheDocument()
     expect(within(rows[0]).queryByText('Odczytane: 0')).not.toBeInTheDocument()
     expect(
       within(rows[1]).queryByText('download failed'),
     ).not.toBeInTheDocument()
+  })
+
+  it('shows no success age for a source with only a failed attempt', async () => {
+    server.use(
+      dataStatusHandler(() =>
+        makeDataStatus({
+          sources: [
+            makeSource({
+              source_type: 'AIRPORT',
+              last_success: null,
+              last_attempt: makeRunRef({
+                id: 7,
+                status: 'FAILED',
+                phase: 'DOWNLOAD',
+                snapshot_date: '2026-11-30',
+                started_at: '2026-11-30T13:00:00',
+                finished_at: '2026-11-30T13:01:00',
+                age_seconds: 600,
+                error: 'parse failed',
+              }),
+            }),
+          ],
+        }),
+      ),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const table = await screen.findByTestId('data-status-sources-table')
+    const row = within(table).getAllByTestId('data-status-source-row')[0]
+    const cells = within(row).getAllByRole('cell')
+
+    expect(cells[1]).toHaveTextContent('Brak')
+    expect(cells[2]).toHaveTextContent('30.11.2026 13:01')
+    expect(cells[3]).toHaveTextContent('—')
+    expect(cells[4]).toHaveTextContent('—')
+    expect(cells[5]).toHaveTextContent('—')
+    expect(cells[6]).toHaveTextContent('parse failed')
   })
 
   it('renders quality cards', async () => {
