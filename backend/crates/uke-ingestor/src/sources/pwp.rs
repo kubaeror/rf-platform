@@ -70,6 +70,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let mut order: Vec<GroupKey> = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
 
     for (index, row) in table.rows.iter().enumerate() {
         if reached_limit(rows_read, ctx.limit) {
@@ -90,16 +91,22 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
                     }
                 }
             }
-            Err(RowError::Coordinates(message)) => issues.push(ParseIssue {
-                file: workbook.name.to_string(),
-                row: index + 1,
-                message,
-            }),
-            Err(RowError::Row(message)) if ctx.skip_invalid => issues.push(ParseIssue {
-                file: workbook.name.to_string(),
-                row: index + 1,
-                message,
-            }),
+            Err(RowError::Coordinates(message)) => {
+                rows_skipped += 1;
+                issues.push(ParseIssue::skipped(
+                    workbook.name.to_string(),
+                    index + 1,
+                    message,
+                ));
+            }
+            Err(RowError::Row(message)) if ctx.skip_invalid => {
+                rows_skipped += 1;
+                issues.push(ParseIssue::skipped(
+                    workbook.name.to_string(),
+                    index + 1,
+                    message,
+                ));
+            }
             Err(RowError::Row(message)) => {
                 return Err(IngestError::Parse(format!(
                     "{} row {}: {message}",
@@ -119,6 +126,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     Ok(ParseResult {
         data: ParsedData::Stations(stations),
         rows_read,
+        rows_skipped,
         issues,
     })
 }

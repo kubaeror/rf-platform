@@ -136,6 +136,8 @@ async fn finish_run_sets_done_phase_and_final_counts(pool: PgPool) {
             run_id,
             RunCounts {
                 rows_read: 10,
+                rows_skipped: 3,
+                rows_deduplicated: 2,
                 inserted: 5,
                 updated: 2,
                 expired: 1,
@@ -199,6 +201,69 @@ async fn finish_run_sets_done_phase_and_final_counts(pool: PgPool) {
             .expect("finished run is readable");
     assert_eq!(total, Some(3));
     assert_eq!(processed, 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn finish_run_writes_quality_counters_and_leaves_historical_runs_null(pool: PgPool) {
+    let writer = DbWriter::new(pool.clone());
+
+    // A run from before migration 0018 has NULL quality counters.
+    let historical: i64 = sqlx::query_scalar(
+        "INSERT INTO ingest_runs (source_type, status, phase) \
+         VALUES ('RRL', 'SUCCEEDED', 'DONE') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("historical run is inserted");
+
+    // A new run with skipped and deduplicated rows writes both counters.
+    let run_id = writer.start_run(&snapshot()).await.expect("run starts");
+    writer
+        .finish_run(
+            run_id,
+            RunCounts {
+                rows_read: 10,
+                rows_skipped: 4,
+                rows_deduplicated: 2,
+                ..RunCounts::default()
+            },
+        )
+        .await
+        .expect("run finishes with quality counters");
+    let counters: (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT rows_skipped, rows_deduplicated FROM ingest_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("counters are readable");
+    assert_eq!(counters, (Some(4), Some(2)));
+
+    // A new run with nothing to report writes zeros, not NULL.
+    let zero_run = writer.start_run(&snapshot()).await.expect("run starts");
+    writer
+        .finish_run(zero_run, RunCounts::default())
+        .await
+        .expect("zero-counter run finishes");
+    let counters: (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT rows_skipped, rows_deduplicated FROM ingest_runs WHERE id = $1")
+            .bind(zero_run)
+            .fetch_one(&pool)
+            .await
+            .expect("zero counters are readable");
+    assert_eq!(counters, (Some(0), Some(0)));
+
+    let historical_counters: (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT rows_skipped, rows_deduplicated FROM ingest_runs WHERE id = $1")
+            .bind(historical)
+            .fetch_one(&pool)
+            .await
+            .expect("historical counters are readable");
+    assert_eq!(
+        historical_counters,
+        (None, None),
+        "finish_run must not rewrite other runs"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

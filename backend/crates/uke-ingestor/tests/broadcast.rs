@@ -583,8 +583,13 @@ fn invalid_coordinates_are_non_fatal() {
     .expect("coordinate problems are non-fatal");
 
     assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 1);
     assert!(stations(&result).is_empty());
     assert_eq!(result.issues.len(), 1);
+    assert_eq!(
+        result.issues[0].severity,
+        uke_ingestor::drafts::IssueSeverity::Skipped
+    );
     assert_eq!(result.issues[0].file, "ukf_bad_coords.csv");
     assert_eq!(result.issues[0].row, 1);
     assert!(

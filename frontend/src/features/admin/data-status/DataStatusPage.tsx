@@ -157,6 +157,8 @@ function sourceCounts(source: DataStatusSource) {
   return (
     <div className="flex flex-col text-xs text-muted-foreground">
       <span>Odczytane: {formatCount(run.rows_read)}</span>
+      <span>Pominięte: {formatCount(run.rows_skipped)}</span>
+      <span>Scalone: {formatCount(run.rows_deduplicated)}</span>
       <span>Wstawione: {formatCount(run.rows_inserted)}</span>
       <span>Zaktualizowane: {formatCount(run.rows_updated)}</span>
       <span>Wygaszone: {formatCount(run.rows_expired)}</span>

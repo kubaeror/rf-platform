@@ -12,7 +12,7 @@ use tempfile::tempdir;
 use uke_ingestor::config::Config;
 use uke_ingestor::dane::Snapshot;
 use uke_ingestor::db::DbWriter;
-use uke_ingestor::drafts::{ParseResult, ParsedData, ParsedStation};
+use uke_ingestor::drafts::{ParseIssue, ParseResult, ParsedData, ParsedStation};
 use uke_ingestor::error::IngestError;
 use uke_ingestor::pipeline::{
     BUNDLED_REFERENCE_CSV, IngestContext, RunOptions, load_fixture_snapshots, run_all, run_parsed,
@@ -86,6 +86,7 @@ fn stations() -> ParseResult {
     ParseResult {
         data: ParsedData::Stations(vec![station("Alpha"), station("Beta")]),
         rows_read: 2,
+        rows_skipped: 0,
         issues: Vec::new(),
     }
 }
@@ -100,9 +101,95 @@ async fn dry_run_reports_counts_without_writing() {
     let counts = run_parsed(&ctx, &snapshot(), stations()).await.unwrap();
 
     assert_eq!(counts.rows_read, 2);
+    assert_eq!(counts.rows_skipped, 0);
+    assert_eq!(counts.rows_deduplicated, 0);
     assert_eq!(counts.inserted, 0);
     assert_eq!(counts.updated, 0);
     assert_eq!(counts.expired, 0);
+}
+
+#[tokio::test]
+async fn duplicate_rows_are_counted_as_deduplicated() {
+    let ctx = context(RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    });
+    let duplicate = ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha"), station("Alpha")]),
+        rows_read: 2,
+        rows_skipped: 0,
+        issues: Vec::new(),
+    };
+
+    let counts = run_parsed(&ctx, &snapshot(), duplicate).await.unwrap();
+
+    assert_eq!(counts.rows_read, 2);
+    assert_eq!(counts.rows_skipped, 0);
+    assert_eq!(counts.rows_deduplicated, 1);
+}
+
+#[tokio::test]
+async fn skipped_rows_are_counted_and_do_not_become_deduplicated() {
+    let ctx = context(RunOptions {
+        dry_run: true,
+        skip_invalid: true,
+        ..RunOptions::default()
+    });
+    let parsed = ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha")]),
+        rows_read: 2,
+        rows_skipped: 1,
+        issues: vec![ParseIssue::skipped("rrl.xlsx", 2, "bad row")],
+    };
+
+    let counts = run_parsed(&ctx, &snapshot(), parsed).await.unwrap();
+
+    assert_eq!(counts.rows_read, 2);
+    assert_eq!(counts.rows_skipped, 1);
+    assert_eq!(counts.rows_deduplicated, 0);
+}
+
+#[tokio::test]
+async fn validation_skips_are_added_to_parser_skips() {
+    let mut invalid = station("Invalid");
+    invalid.station.valid_from = Some(date(2027, 1, 1));
+    invalid.station.valid_to = Some(date(2026, 1, 1));
+    let parsed = ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha"), invalid]),
+        rows_read: 3,
+        rows_skipped: 1,
+        issues: vec![ParseIssue::skipped("rrl.xlsx", 3, "bad parse")],
+    };
+    let ctx = context(RunOptions {
+        dry_run: true,
+        skip_invalid: true,
+        ..RunOptions::default()
+    });
+
+    let counts = run_parsed(&ctx, &snapshot(), parsed).await.unwrap();
+
+    assert_eq!(counts.rows_read, 3);
+    assert_eq!(counts.rows_skipped, 2, "parser and validation skips add up");
+    assert_eq!(counts.rows_deduplicated, 0);
+}
+
+#[tokio::test]
+async fn warning_issues_do_not_block_a_strict_dry_run() {
+    let parsed = ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha")]),
+        rows_read: 1,
+        rows_skipped: 0,
+        issues: vec![ParseIssue::warning("rrl.xlsx", 1, "bad coordinates")],
+    };
+    let ctx = context(RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    });
+
+    let counts = run_parsed(&ctx, &snapshot(), parsed).await.unwrap();
+
+    assert_eq!(counts.rows_read, 1);
+    assert_eq!(counts.rows_skipped, 0);
 }
 
 #[tokio::test]
@@ -132,12 +219,13 @@ async fn limit_reads_one_row_and_disables_expiration() {
 }
 
 #[tokio::test]
-async fn rows_read_covers_zero_counters_and_never_exceeds_the_limit() {
-    // A parser that returns rows without incrementing `rows_read` still
-    // reports the parsed data length.
+async fn rows_read_stays_the_parser_reported_source_count() {
+    // `rows_read` is the parser's source-row count, not the prepared data
+    // length. Parsers are responsible for setting it explicitly.
     let zero_counter = ParseResult {
         data: ParsedData::Stations(vec![station("Alpha"), station("Beta")]),
         rows_read: 0,
+        rows_skipped: 0,
         issues: Vec::new(),
     };
     let ctx = context(RunOptions {
@@ -145,19 +233,30 @@ async fn rows_read_covers_zero_counters_and_never_exceeds_the_limit() {
         ..RunOptions::default()
     });
     let counts = run_parsed(&ctx, &snapshot(), zero_counter).await.unwrap();
-    assert_eq!(counts.rows_read, 2);
+    assert_eq!(counts.rows_read, 0);
 
-    // A parser that over-reports rows read is still capped by `--limit`.
     let over_reported = ParseResult {
         data: ParsedData::Stations(vec![station("Alpha"), station("Beta")]),
         rows_read: 10,
+        rows_skipped: 0,
         issues: Vec::new(),
     };
+    let counts = run_parsed(&ctx, &snapshot(), over_reported).await.unwrap();
+    assert_eq!(counts.rows_read, 10, "unlimited runs keep the source count");
+
+    // A limited run never reports more source rows than the parser was asked
+    // to read.
     let ctx = context(RunOptions {
         dry_run: true,
         limit: Some(1),
         ..RunOptions::default()
     });
+    let over_reported = ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha"), station("Beta")]),
+        rows_read: 10,
+        rows_skipped: 0,
+        issues: Vec::new(),
+    };
     let counts = run_parsed(&ctx, &snapshot(), over_reported).await.unwrap();
     assert_eq!(counts.rows_read, 1);
 }
@@ -170,6 +269,7 @@ async fn validation_error_fails_unless_skip_invalid() {
     let parsed = ParseResult {
         data: ParsedData::Stations(vec![invalid]),
         rows_read: 1,
+        rows_skipped: 0,
         issues: Vec::new(),
     };
 
@@ -681,6 +781,7 @@ async fn empty_or_limited_run_does_not_expire(pool: PgPool) {
     let empty = ParseResult {
         data: ParsedData::Stations(Vec::new()),
         rows_read: 0,
+        rows_skipped: 0,
         issues: Vec::new(),
     };
     let counts = run_parsed(&ctx, &later, empty).await.unwrap();
@@ -736,6 +837,7 @@ async fn expiry_gate_blocks_empty_and_limited_runs(pool: PgPool) {
     let empty = ParseResult {
         data: ParsedData::Stations(Vec::new()),
         rows_read: 0,
+        rows_skipped: 0,
         issues: Vec::new(),
     };
     let counts = run_parsed(&ctx, &later, empty).await.unwrap();
@@ -778,6 +880,42 @@ async fn expiry_gate_blocks_empty_and_limited_runs(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn warnings_do_not_block_expiration(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            ..RunOptions::default()
+        },
+    );
+
+    let counts = run_parsed(&ctx, &snapshot(), stations()).await.unwrap();
+    assert_eq!(counts.inserted, 2);
+
+    let mut later = snapshot();
+    later.snapshot_date = date(2026, 11, 1);
+    later.resource_url = "https://example.test/rrl-warning.zip".to_string();
+    let parsed = ParseResult {
+        data: ParsedData::Stations(vec![station("Alpha")]),
+        rows_read: 1,
+        rows_skipped: 0,
+        issues: vec![ParseIssue::warning("rrl.xlsx", 1, "invalid coordinates")],
+    };
+
+    let counts = run_parsed(&ctx, &later, parsed)
+        .await
+        .expect("warnings do not block a strict writing run");
+
+    assert_eq!(counts.expired, 1, "warnings do not gate expiration");
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM stations WHERE status = 'ACTIVE'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(active, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn empty_and_invalid_parses_do_not_expire_stations(pool: PgPool) {
     let ctx = db_context(
         &pool,
@@ -798,6 +936,7 @@ async fn empty_and_invalid_parses_do_not_expire_stations(pool: PgPool) {
     let empty = ParseResult {
         data: ParsedData::Stations(Vec::new()),
         rows_read: 0,
+        rows_skipped: 0,
         issues: Vec::new(),
     };
     let counts = run_parsed(&ctx, &later, empty).await.unwrap();
@@ -809,6 +948,7 @@ async fn empty_and_invalid_parses_do_not_expire_stations(pool: PgPool) {
     let skipped = ParseResult {
         data: ParsedData::Stations(vec![invalid]),
         rows_read: 1,
+        rows_skipped: 0,
         issues: Vec::new(),
     };
     let skip_ctx = db_context(
@@ -880,6 +1020,7 @@ async fn city_only_station_gets_a_city_centroid(pool: PgPool) {
             ambiguous.clone(),
         ]),
         rows_read: 5,
+        rows_skipped: 0,
         issues: Vec::new(),
     };
 

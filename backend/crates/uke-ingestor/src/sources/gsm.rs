@@ -88,6 +88,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let mut sites = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
     let mut workbook_count = 0;
 
     for file in &archive.files {
@@ -109,16 +110,14 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
 
             match parse_row(&file.name, row, &band, ctx) {
                 Ok(site) => sites.push(site),
-                Err(RowError::Coordinates(message)) => issues.push(ParseIssue {
-                    file: file.name.clone(),
-                    row: index + 1,
-                    message,
-                }),
-                Err(RowError::Row(message)) if ctx.skip_invalid => issues.push(ParseIssue {
-                    file: file.name.clone(),
-                    row: index + 1,
-                    message,
-                }),
+                Err(RowError::Coordinates(message)) => {
+                    rows_skipped += 1;
+                    issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
+                }
+                Err(RowError::Row(message)) if ctx.skip_invalid => {
+                    rows_skipped += 1;
+                    issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
+                }
                 Err(RowError::Row(message)) => {
                     return Err(IngestError::Parse(format!(
                         "{} row {}: {message}",
@@ -150,6 +149,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     Ok(ParseResult {
         data: ParsedData::NetworkSites(deduplicate_network_sites(sites)),
         rows_read,
+        rows_skipped,
         issues,
     })
 }

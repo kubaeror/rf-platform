@@ -670,7 +670,12 @@ fn invalid_numeric_and_date_values_are_rejected_or_collected() {
         ctx.skip_invalid = true;
         let result = parse_bytes(bytes, &ctx).expect("skip invalid row");
         assert_eq!(result.rows_read, 1);
+        assert_eq!(result.rows_skipped, 1);
         assert_eq!(result.issues.len(), 1);
+        assert_eq!(
+            result.issues[0].severity,
+            uke_ingestor::drafts::IssueSeverity::Skipped
+        );
         assert!(
             result.issues[0].message.contains(needle),
             "column {column}: issue: {:?}",

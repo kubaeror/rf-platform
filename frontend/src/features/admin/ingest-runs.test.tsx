@@ -39,6 +39,8 @@ function makeRun(overrides: Partial<IngestRunSummary> = {}): IngestRunSummary {
     status: 'SUCCEEDED',
     phase: 'DONE',
     rows_read: 100,
+    rows_skipped: 0,
+    rows_deduplicated: 0,
     rows_total: 100,
     rows_processed: 100,
     rows_inserted: 10,
@@ -103,6 +105,8 @@ describe('AdminIngestRunsPage', () => {
             snapshot_date: '2026-03-03',
             status: 'SUCCEEDED',
             rows_read: 42,
+            rows_skipped: 4,
+            rows_deduplicated: 5,
             rows_inserted: 1,
             rows_updated: 2,
             rows_expired: 3,
@@ -142,6 +146,12 @@ describe('AdminIngestRunsPage', () => {
     expect(
       screen.getByRole('columnheader', { name: 'Zakończono' }),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: 'Pominięte' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: 'Scalone' }),
+    ).toBeInTheDocument()
 
     const rows = screen.getAllByTestId('ingest-run-row')
     expect(rows).toHaveLength(3)
@@ -152,6 +162,8 @@ describe('AdminIngestRunsPage', () => {
     expect(within(succeeded).getByText('osm-poland')).toBeInTheDocument()
     expect(within(succeeded).getByText('03.03.2026')).toBeInTheDocument()
     expect(within(succeeded).getByText('42')).toBeInTheDocument()
+    expect(within(succeeded).getByText('4')).toBeInTheDocument()
+    expect(within(succeeded).getByText('5')).toBeInTheDocument()
     expect(within(succeeded).getByText('1')).toBeInTheDocument()
     expect(within(succeeded).getByText('2')).toBeInTheDocument()
     expect(within(succeeded).getByText('3')).toBeInTheDocument()
@@ -162,6 +174,23 @@ describe('AdminIngestRunsPage', () => {
     const running = rows[2]
     expect(within(running).getByText('W toku')).toBeInTheDocument()
     expect(within(running).getAllByText('—').length).toBeGreaterThan(0)
+  })
+
+  it('renders an em dash for legacy NULL quality counters', async () => {
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({ rows_skipped: null, rows_deduplicated: null }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    const row = (await screen.findAllByTestId('ingest-run-row'))[0]
+    const cells = within(row).getAllByRole('cell')
+    expect(cells[7]).toHaveTextContent('—')
+    expect(cells[8]).toHaveTextContent('—')
   })
 
   it('shows phase and progress for a running run', async () => {

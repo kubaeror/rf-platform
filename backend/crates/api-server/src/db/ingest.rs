@@ -19,7 +19,8 @@ pub struct IngestRunFilters {
 
 const SUMMARY_COLUMNS: &str = "\
     id, source_type, dataset_id, snapshot_date, status, phase, \
-    rows_read, rows_total, rows_processed, rows_inserted, rows_updated, rows_expired, \
+    rows_read, rows_skipped, rows_deduplicated, rows_total, rows_processed, \
+    rows_inserted, rows_updated, rows_expired, \
     error, started_at, finished_at, last_progress_at";
 
 #[derive(Debug, sqlx::FromRow)]
@@ -31,6 +32,8 @@ struct IngestRunRow {
     status: String,
     phase: String,
     rows_read: i64,
+    rows_skipped: Option<i64>,
+    rows_deduplicated: Option<i64>,
     rows_total: Option<i64>,
     rows_processed: i64,
     rows_inserted: i64,
@@ -87,6 +90,8 @@ impl From<IngestRunRow> for IngestRunSummary {
             status: row.status,
             phase: row.phase,
             rows_read: row.rows_read,
+            rows_skipped: row.rows_skipped,
+            rows_deduplicated: row.rows_deduplicated,
             rows_total: row.rows_total,
             rows_processed: row.rows_processed,
             rows_inserted: row.rows_inserted,

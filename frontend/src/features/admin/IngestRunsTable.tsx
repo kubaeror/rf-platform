@@ -24,7 +24,7 @@ export interface IngestRunsTableProps {
   runs: IngestRunSummary[]
 }
 
-const COLUMN_COUNT = 14
+const COLUMN_COUNT = 16
 
 function statusVariant(status: string) {
   if (status === 'FAILED') {
@@ -48,6 +48,8 @@ export function IngestRunsTable({ runs }: IngestRunsTableProps) {
           <TableHead>Faza</TableHead>
           <TableHead>Postęp</TableHead>
           <TableHead className="text-right">Odczytane</TableHead>
+          <TableHead className="text-right">Pominięte</TableHead>
+          <TableHead className="text-right">Scalone</TableHead>
           <TableHead className="text-right">Wstawione</TableHead>
           <TableHead className="text-right">Zaktualizowane</TableHead>
           <TableHead className="text-right">Wygaszone</TableHead>
@@ -86,6 +88,12 @@ export function IngestRunsTable({ runs }: IngestRunsTableProps) {
                 </TableCell>
                 <TableCell className="text-right">
                   {formatCount(run.rows_read)}
+                </TableCell>
+                <TableCell className="text-right">
+                  {formatCount(run.rows_skipped)}
+                </TableCell>
+                <TableCell className="text-right">
+                  {formatCount(run.rows_deduplicated)}
                 </TableCell>
                 <TableCell className="text-right">
                   {formatCount(run.rows_inserted)}

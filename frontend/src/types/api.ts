@@ -182,6 +182,8 @@ export interface IngestRunSummary {
   status: string
   phase: IngestPhase
   rows_read: number
+  rows_skipped: number | null
+  rows_deduplicated: number | null
   rows_total: number | null
   rows_processed: number
   rows_inserted: number
@@ -529,6 +531,8 @@ export interface DataStatusRunRef {
   started_at: string
   finished_at: string | null
   rows_read: number
+  rows_skipped: number | null
+  rows_deduplicated: number | null
   rows_inserted: number
   rows_updated: number
   rows_expired: number

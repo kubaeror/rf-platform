@@ -207,11 +207,18 @@ fn rejects_malformed_airport_line() {
     let result = airport::parse_text(text, &context());
 
     assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 2);
     assert!(
         stations(&result).is_empty(),
         "malformed records must not yield stations"
     );
     assert_eq!(result.issues.len(), 2);
+    assert!(
+        result
+            .issues
+            .iter()
+            .all(|issue| issue.severity == uke_ingestor::drafts::IssueSeverity::Skipped)
+    );
     assert_eq!(result.issues[0].row, 1);
     assert!(
         result.issues[0].message.contains("coordinate"),

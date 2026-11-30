@@ -81,11 +81,12 @@ pub fn parse_text(text: &str, dataset_id: &str, ctx: &ParseContext) -> ParseResu
         ParseResult {
             data: ParsedData::Registry(Vec::new()),
             rows_read: 0,
-            issues: vec![ParseIssue {
-                file: ctx.snapshot.filename.clone(),
-                row: 0,
-                message: error.to_string(),
-            }],
+            rows_skipped: 0,
+            issues: vec![ParseIssue::skipped(
+                ctx.snapshot.filename.clone(),
+                0,
+                error.to_string(),
+            )],
         }
     })
 }
@@ -156,6 +157,7 @@ where
     let mut entries = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -169,17 +171,17 @@ where
 
         match parse_line(trimmed) {
             Ok(entry) => entries.push(entry),
-            Err(message) => issues.push(ParseIssue {
-                file: file.to_string(),
-                row: index + 1,
-                message,
-            }),
+            Err(message) => {
+                rows_skipped += 1;
+                issues.push(ParseIssue::skipped(file, index + 1, message));
+            }
         }
     }
 
     ParseResult {
         data: ParsedData::Registry(entries),
         rows_read,
+        rows_skipped,
         issues,
     }
 }
@@ -357,6 +359,7 @@ fn parse_rlok(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
     let mut entries = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
 
     for record in rlok_records(lines) {
         if reached_limit(rows_read, ctx.limit) {
@@ -366,17 +369,17 @@ fn parse_rlok(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
 
         match parse_rlok_record(&record, file, ctx) {
             Ok(entry) => entries.push(entry),
-            Err(message) => issues.push(ParseIssue {
-                file: file.to_string(),
-                row: record[0].0,
-                message,
-            }),
+            Err(message) => {
+                rows_skipped += 1;
+                issues.push(ParseIssue::skipped(file, record[0].0, message));
+            }
         }
     }
 
     ParseResult {
         data: ParsedData::Registry(entries),
         rows_read,
+        rows_skipped,
         issues,
     }
 }

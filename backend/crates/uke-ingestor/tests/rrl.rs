@@ -467,7 +467,12 @@ fn missing_station_kind_is_rejected_or_collected() {
     };
     let result = parse_archive(bytes, &ctx).expect("skip invalid row");
     assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 1);
     assert_eq!(result.issues.len(), 1);
+    assert_eq!(
+        result.issues[0].severity,
+        uke_ingestor::drafts::IssueSeverity::Skipped
+    );
     assert!(
         result.issues[0].message.contains("missing rodz stacji"),
         "issue: {:?}",

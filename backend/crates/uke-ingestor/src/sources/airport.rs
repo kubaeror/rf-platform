@@ -102,6 +102,7 @@ fn parse_lines(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult 
     let mut stations = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
 
     for (index, record) in records(lines).iter().enumerate() {
         if reached_limit(rows_read, ctx.limit) {
@@ -111,17 +112,17 @@ fn parse_lines(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult 
 
         match parse_record(record, file, index + 1, ctx) {
             Ok(parsed) => stations.push(parsed),
-            Err(message) => issues.push(ParseIssue {
-                file: file.to_string(),
-                row: index + 1,
-                message,
-            }),
+            Err(message) => {
+                rows_skipped += 1;
+                issues.push(ParseIssue::skipped(file, index + 1, message));
+            }
         }
     }
 
     ParseResult {
         data: ParsedData::Stations(stations),
         rows_read,
+        rows_skipped,
         issues,
     }
 }

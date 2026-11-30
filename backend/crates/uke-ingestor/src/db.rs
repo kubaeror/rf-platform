@@ -148,6 +148,8 @@ impl DbWriter {
     /// `rows_total` keeps the prepared total reported during the run, falling
     /// back to `rows_read` when no progress total was recorded. Both totals use
     /// the pre-update value, so `rows_processed` and `rows_total` end equal.
+    /// The quality counters are always written, including zero, so new runs are
+    /// distinguishable from historical runs whose columns remain NULL.
     pub async fn finish_run(&self, run_id: i64, counts: RunCounts) -> Result<()> {
         sqlx::query(
             "UPDATE ingest_runs SET status = 'SUCCEEDED', phase = 'DONE', \
@@ -155,6 +157,7 @@ impl DbWriter {
                  rows_total = COALESCE(rows_total, $2), \
                  rows_processed = COALESCE(rows_total, $2), \
                  rows_inserted = $3, rows_updated = $4, rows_expired = $5, \
+                 rows_skipped = $6, rows_deduplicated = $7, \
                  last_progress_at = now(), finished_at = now() \
              WHERE id = $1",
         )
@@ -163,6 +166,8 @@ impl DbWriter {
         .bind(counts.inserted as i64)
         .bind(counts.updated as i64)
         .bind(counts.expired as i64)
+        .bind(counts.rows_skipped as i64)
+        .bind(counts.rows_deduplicated as i64)
         .execute(&self.pool)
         .await?;
         Ok(())

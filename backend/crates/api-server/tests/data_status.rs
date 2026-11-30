@@ -757,6 +757,12 @@ async fn data_status_latest_success_and_stale_source(pool: PgPool) {
     )
     .await;
 
+    sqlx::query("UPDATE ingest_runs SET rows_skipped = 7, rows_deduplicated = 3 WHERE id = $1")
+        .bind(rrl_success)
+        .execute(&pool)
+        .await
+        .expect("quality counters are seeded");
+
     let body = get_status(&app, &jar, IP_SOURCES).await;
     assert_eq!(body["sources"].as_array().expect("sources").len(), 10);
 
@@ -766,6 +772,8 @@ async fn data_status_latest_success_and_stale_source(pool: PgPool) {
     assert_eq!(rrl["last_success"]["phase"], "DONE");
     assert_eq!(rrl["last_success"]["snapshot_date"], "2026-01-15");
     assert_eq!(rrl["last_success"]["rows_read"], 100);
+    assert_eq!(rrl["last_success"]["rows_skipped"], 7);
+    assert_eq!(rrl["last_success"]["rows_deduplicated"], 3);
     let age = rrl["last_success"]["age_seconds"]
         .as_i64()
         .expect("success age");
@@ -795,6 +803,11 @@ async fn data_status_latest_success_and_stale_source(pool: PgPool) {
         "legacy DOWNLOAD success is normalized to DONE"
     );
     assert_eq!(pwp["last_success"]["rows_read"], 12);
+    assert!(
+        pwp["last_success"]["rows_skipped"].is_null(),
+        "historical runs keep NULL counters"
+    );
+    assert!(pwp["last_success"]["rows_deduplicated"].is_null());
     assert_eq!(pwp["stale"], false);
 }
 
