@@ -124,7 +124,8 @@ rf-platform/
     │   ├── 0013_historical_link_geometry_3857.sql
     │   ├── 0014_station_bbox_geometry.sql
     │   ├── 0015_city_centroids.sql
-    │   └── 0016_station_source_identity.sql
+    │   ├── 0016_station_source_identity.sql
+    │   └── 0017_ingest_progress.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types
@@ -854,6 +855,9 @@ fixture files, which is how parser tests and `make ingest-smoke` run without
 network access. `--snapshot YYYY-MM-DD` selects one date and `--limit N`
 stops after `N` rows; both snapshot-filtered and limited runs never expire
 missing rows. Expiration requires a full unfiltered discovery run.
+`--batch-size N` controls how many rows one write batch commits, default `500`
+and clamped to `2000`; it does not change how often run progress is flushed to
+`ingest_runs`.
 
 The committed fixture set lives in
 `backend/crates/uke-ingestor/tests/fixtures/`. Its `manifest.json` lists one
@@ -1036,8 +1040,10 @@ Live worker environment variables:
 
 ### Live admin pages
 
-Both pages require the `admin` role and are linked from the user menu:
+All pages require the `admin` role and are linked from the user menu:
 
+- `/admin/data-status` — read-only data freshness and ingest phase per source,
+  including prepared row totals and write progress.
 - `/admin/workers` — read-only worker cards/table with status, last success,
   expected interval, items seen/changed, and last error; refreshed every 15 s.
 - `/admin/web-sdrs` — create, edit, deactivate, and delete WebSDR receivers,
@@ -1331,6 +1337,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `POST` | `/api/v1/admin/users` | Create `{"username","password","role"}`; role is `admin` or `user`. |
 | `PATCH` | `/api/v1/admin/users/{id}` | Update `role`, `is_active`, or `password`; password resets and deactivation revoke sessions. |
 | `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
+| `GET` | `/api/v1/admin/data-status` | Read-only data freshness: the newest ingest run per source with its phase and row progress. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |

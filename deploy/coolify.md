@@ -369,7 +369,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 16), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 17), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -444,7 +444,8 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0016`). Run the migration job manually and confirm it exits
+(migrations `0001`–`0017`, including `0017_ingest_progress.sql` for run phase
+and row progress). Run the migration job manually and confirm it exits
 `0` before deploying the API. If a migration fails, fix it and re-run the job;
 the API is not replaced until you deploy it separately.
 
@@ -454,6 +455,9 @@ adds a migration under `backend/migrations/`. Deploy the migration job before
 the API image that expects the new version. If the constant is not bumped,
 `/ready` can report ready while the database is missing the newest migration;
 if the migration job is skipped, `/ready` stays `503` until it runs.
+
+The API also serves `GET /api/v1/admin/data-status`, the read-only freshness
+view that reports each source's newest run with its phase and row progress.
 
 After every successful migration run, run `scripts/bootstrap-db-roles.sh` as
 the owner from a psql-capable one-off job (see

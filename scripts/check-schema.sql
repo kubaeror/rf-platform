@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0016_station_source_identity.sql.
+-- 0017_ingest_progress.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2216,6 +2216,150 @@ BEGIN
               ) = '((location IS NOT NULL) AND (point_b_location IS NOT NULL))'
     ) THEN
         RAISE EXCEPTION 'station_state_history_link_geom_3857_gist must be a partial GiST index on ST_Transform(ST_MakeLine(...), 3857) WHERE both endpoints are non-null';
+    END IF;
+END
+$$;
+
+-- Ingest progress (0017): the run carries its current phase, the prepared row
+-- total, and write progress that can be polled from another connection while
+-- the snapshot transaction is still open.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'phase:text:NO',
+        'rows_total:bigint:YES',
+        'rows_processed:bigint:NO',
+        'last_progress_at:timestamp with time zone:NO'
+    ];
+    col text;
+    typ text;
+    nullable text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        col := split_part(spec, ':', 1);
+        typ := split_part(spec, ':', 2);
+        nullable := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'ingest_runs'
+              AND column_name = col
+              AND data_type = typ
+              AND is_nullable = nullable
+        ) THEN
+            RAISE EXCEPTION 'missing column ingest_runs.% as % (nullable %)',
+                col, typ, nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ingest_runs'
+          AND column_name = 'phase'
+          AND column_default LIKE '''DOWNLOAD''%'
+    ) THEN
+        RAISE EXCEPTION 'ingest_runs.phase must default to ''DOWNLOAD''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ingest_runs'
+          AND column_name = 'rows_processed'
+          AND column_default = '0'
+    ) THEN
+        RAISE EXCEPTION 'ingest_runs.rows_processed must default to 0';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ingest_runs'
+          AND column_name = 'last_progress_at'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'ingest_runs.last_progress_at must default to now()';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    con text;
+    expected text[] := ARRAY[
+        'ingest_runs_phase_chk',
+        'ingest_runs_progress_bounds_chk'
+    ];
+BEGIN
+    FOREACH con IN ARRAY expected LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass('public.ingest_runs')
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'missing CHECK constraint ingest_runs.%', con;
+        END IF;
+    END LOOP;
+
+    -- Compare the allowed label set instead of the deparsed expression text,
+    -- for the same reason as alert_events_status_chk above.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'ingest_runs_phase_chk'
+          AND c.conrelid = to_regclass('public.ingest_runs')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['DONE', 'DOWNLOAD', 'PARSE', 'WRITE']
+    ) THEN
+        RAISE EXCEPTION 'ingest_runs_phase_chk must allow DOWNLOAD, PARSE, WRITE, and DONE only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'ingest_runs_progress_bounds_chk'
+          AND conrelid = to_regclass('public.ingest_runs')
+          AND contype = 'c'
+          AND regexp_replace(pg_get_constraintdef(oid), '\s+', ' ', 'g') LIKE
+              '%rows_total IS NULL%'
+          AND regexp_replace(pg_get_constraintdef(oid), '\s+', ' ', 'g') LIKE
+              '%rows_processed <= rows_total%'
+    ) THEN
+        RAISE EXCEPTION 'ingest_runs_progress_bounds_chk must allow null totals but keep rows_processed <= rows_total';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'ingest_runs_source_started_idx'
+          AND tc.relname = 'ingest_runs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 3
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'source_type'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'started_at'
+          AND pg_get_indexdef(i.indexrelid, 3, true) = 'id'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%started_at DESC%'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%id DESC%'
+    ) THEN
+        RAISE EXCEPTION 'ingest_runs_source_started_idx must be (source_type, started_at DESC, id DESC)';
     END IF;
 END
 $$;
