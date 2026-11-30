@@ -119,6 +119,17 @@ async fn fixture_pipeline_satisfies_the_acceptance_contract(pool: PgPool) {
             .expect("ingest runs are readable");
     assert_eq!(failed_runs, 0, "every ingest run must succeed");
 
+    let (phase, processed, total, rows_read): (String, i64, Option<i64>, i64) = sqlx::query_as(
+        "SELECT phase, rows_processed, rows_total, rows_read FROM ingest_runs \
+         WHERE status = 'SUCCEEDED' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("latest successful run is readable");
+    assert_eq!(phase, "DONE");
+    assert_eq!(processed, total.expect("finished run has a total"));
+    assert!(processed <= rows_read);
+
     // 4. A forced rerun is idempotent: no new rows and no duplicate history.
     let before = counts(&pool).await;
     let rerun = run_snapshots(&ctx, snapshots)

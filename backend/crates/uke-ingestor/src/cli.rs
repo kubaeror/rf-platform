@@ -64,6 +64,10 @@ pub struct RunArgs {
     /// Stop at the first source failure.
     #[arg(long)]
     pub fail_fast: bool,
+
+    /// Maksymalna liczba wierszy w jednym batchu zapisu.
+    #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u16).range(1..=2000))]
+    pub batch_size: u16,
 }
 
 /// Arguments for `seed-reference`.

@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::dane::Snapshot;
 use crate::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
 use crate::error::Result;
+use crate::progress::{DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, ProgressReporter};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -61,12 +62,40 @@ pub async fn load_city_geocoder(pool: &PgPool) -> Result<core_models::geocode::C
 #[derive(Debug, Clone)]
 pub struct DbWriter {
     pool: PgPool,
+    batch_size: usize,
+    progress: Option<ProgressReporter>,
 }
 
 impl DbWriter {
     /// Creates a writer over `pool`.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            batch_size: DEFAULT_BATCH_SIZE,
+            progress: None,
+        }
+    }
+
+    /// Sets the write batch size, clamped to `1..=MAX_BATCH_SIZE`.
+    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
+        self.batch_size = batch_size.clamp(1, MAX_BATCH_SIZE);
+        self
+    }
+
+    /// Attaches a progress reporter for this writer's run.
+    pub fn with_progress(mut self, progress: ProgressReporter) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    /// Returns the configured write batch size.
+    pub fn batch_size(&self) -> usize {
+        self.batch_size
+    }
+
+    /// Borrows the attached progress reporter, if any.
+    pub fn progress(&self) -> Option<&ProgressReporter> {
+        self.progress.as_ref()
     }
 
     /// Borrows the underlying pool for read-only reference loads.
@@ -77,8 +106,10 @@ impl DbWriter {
     /// Starts an ingest run and returns its id.
     pub async fn start_run(&self, snapshot: &Snapshot) -> Result<i64> {
         let id = sqlx::query_scalar::<_, i64>(
-            "INSERT INTO ingest_runs (source_type, dataset_id, snapshot_date, resource_url, status) \
-             VALUES ($1, $2, $3, $4, 'RUNNING') RETURNING id",
+            "INSERT INTO ingest_runs \
+                 (source_type, dataset_id, snapshot_date, resource_url, status, phase, \
+                  last_progress_at) \
+             VALUES ($1, $2, $3, $4, 'RUNNING', 'DOWNLOAD', now()) RETURNING id",
         )
         .bind(snapshot.source.as_str())
         .bind(&snapshot.dataset_id)
@@ -99,11 +130,20 @@ impl DbWriter {
         Ok(())
     }
 
-    /// Marks a run successful and records its row counters.
+    /// Marks a run successful and records its final row counters.
+    ///
+    /// `rows_total` keeps the prepared total reported during the run, falling
+    /// back to `rows_read` when no progress total was recorded. Both totals use
+    /// the pre-update value, so `rows_processed` and `rows_total` end equal.
     pub async fn finish_run(&self, run_id: i64, counts: RunCounts) -> Result<()> {
         sqlx::query(
-            "UPDATE ingest_runs SET status = 'SUCCEEDED', rows_read = $2, rows_inserted = $3, \
-             rows_updated = $4, rows_expired = $5, finished_at = now() WHERE id = $1",
+            "UPDATE ingest_runs SET status = 'SUCCEEDED', phase = 'DONE', \
+                 rows_read = $2, \
+                 rows_total = COALESCE(rows_total, $2), \
+                 rows_processed = COALESCE(rows_total, $2), \
+                 rows_inserted = $3, rows_updated = $4, rows_expired = $5, \
+                 last_progress_at = now(), finished_at = now() \
+             WHERE id = $1",
         )
         .bind(run_id)
         .bind(counts.rows_read as i64)
@@ -116,9 +156,13 @@ impl DbWriter {
     }
 
     /// Marks a run failed with `error`.
+    ///
+    /// The last recorded phase is kept so an operator can see where the run
+    /// stopped.
     pub async fn fail_run(&self, run_id: i64, error: &str) -> Result<()> {
         sqlx::query(
-            "UPDATE ingest_runs SET status = 'FAILED', error = $2, finished_at = now() \
+            "UPDATE ingest_runs SET status = 'FAILED', error = $2, \
+                 last_progress_at = now(), finished_at = now() \
              WHERE id = $1",
         )
         .bind(run_id)
