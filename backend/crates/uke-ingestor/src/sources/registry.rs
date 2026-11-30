@@ -879,25 +879,16 @@ fn find_frequency_match_preferring(
         }
     }
 
-    let with_unit: Vec<&FrequencyMatch> = matches.iter().filter(|found| found.has_unit).collect();
-    if let Some(found) = best_preferred(&with_unit, preferred_end) {
-        return Some(found);
-    }
-
-    let bare: Vec<&FrequencyMatch> = matches
+    let valid: Vec<&FrequencyMatch> = matches
         .iter()
-        .filter(|found| !found.has_unit && bare_frequency_candidate(text, found))
+        .filter(|found| found.has_unit || bare_frequency_candidate(text, found))
         .collect();
-    best_preferred(&bare, preferred_end)
-}
 
-fn best_preferred(
-    matches: &[&FrequencyMatch],
-    preferred_end: Option<usize>,
-) -> Option<FrequencyMatch> {
+    // The date-line segment is the frequency column. Any valid expression in
+    // it wins over later unit-bearing text, which is often a purpose mention.
     if let Some(end) = preferred_end
         && let Some(found) = best_match(
-            matches
+            valid
                 .iter()
                 .copied()
                 .filter(|candidate| candidate.start < end),
@@ -905,7 +896,17 @@ fn best_preferred(
     {
         return Some(found);
     }
-    best_match(matches.iter().copied())
+
+    let with_unit: Vec<&FrequencyMatch> = matches.iter().filter(|found| found.has_unit).collect();
+    if let Some(found) = best_match(with_unit.into_iter()) {
+        return Some(found);
+    }
+
+    let bare: Vec<&FrequencyMatch> = matches
+        .iter()
+        .filter(|found| !found.has_unit && bare_frequency_candidate(text, found))
+        .collect();
+    best_match(bare.into_iter())
 }
 
 fn best_match<'a>(matches: impl Iterator<Item = &'a FrequencyMatch>) -> Option<FrequencyMatch> {
@@ -940,17 +941,18 @@ fn bare_frequency_candidate(text: &str, found: &FrequencyMatch) -> bool {
         return true;
     }
 
-    let value_mhz = found.ranges[0].min_hz / MHZ;
-    if value_mhz < 1_000 {
-        return false;
-    }
     // A layout frequency cell is separated by wide whitespace runs. The cell
-    // may be first in the body when the user-name column is blank.
+    // may be first in the body when the user-name column is blank. Layout
+    // context is strong enough to accept a low-band single value.
     let gap_before = found.start == 0 || has_wide_gap_before(text, found.start);
     if gap_before && (has_wide_gap_after(text, found.end) || found.end == text.len()) {
         return true;
     }
-    !text.contains("  ")
+
+    // Compact text carries no column information, so require a frequency-scale
+    // value there. This rejects `Nr 2 S.A.` without losing real 9410 cells.
+    let value_mhz = found.ranges[0].min_hz / MHZ;
+    value_mhz >= 1_000 && !text.contains("  ")
 }
 
 fn starts_with_location(text: &str, end: usize) -> bool {

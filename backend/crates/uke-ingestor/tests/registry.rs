@@ -531,6 +531,57 @@ fn prefers_the_date_line_frequency_over_a_later_purpose_mention() {
 }
 
 #[test]
+fn date_line_bare_frequency_wins_over_a_later_purpose_range() {
+    // Real Ustka row: `9410` is in the frequency column on the date line while
+    // the next record's carrier text repeats a `9140-9200 MHz` range later in
+    // the joined body.
+    let text = "\
+                                                                       Stacja Radarowa Krajowego Systemu
+ 2.12.2030 DC.WLA.5101.684.2026.4   Urząd Morski w Słupsku                                               9410                Ustka
+                                                                       Bezpieczeństwa Morskiego
+                                                                       Stacja Radarowa Krajowego Systemu 9140-9200 MHz;
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name.as_deref(), Some("Urząd Morski w Słupsku"));
+    assert_eq!(entries[0].frequency_min_hz, Some(9_410_000_000));
+    assert_eq!(entries[0].frequency_max_hz, Some(9_410_000_000));
+    assert_eq!(entries[0].location_name.as_deref(), Some("Ustka"));
+}
+
+#[test]
+fn parses_low_band_bare_frequency_in_a_layout_column() {
+    let text = "\
+31.10.2026 DC.WML.5101.7254.2025.3    Advanced Protection Systems S.A.   stacja radarowa                                      433                Gdynia
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].name.as_deref(),
+        Some("Advanced Protection Systems S.A.")
+    );
+    assert_eq!(entries[0].frequency_min_hz, Some(433_000_000));
+    assert_eq!(entries[0].frequency_max_hz, Some(433_000_000));
+    assert_eq!(entries[0].location_name.as_deref(), Some("Gdynia"));
+}
+
+#[test]
 fn ignores_a_fragment_above_a_record_that_has_its_own_frequency() {
     let text = "\
 31.10.2026 DC.WML.5101.7254.2025.3 Advanced Protection Systems S.A. stacja radarowa 9170 MHz Warszawa
