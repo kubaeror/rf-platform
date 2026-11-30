@@ -289,7 +289,8 @@ const HISTORICAL_LINKS_SQL: &str = tile_sql!(
 
 const CURRENT_NETWORK_SITES_SQL: &str = tile_sql!(
     "features AS ( \
-        SELECT s.id, s.network_type, s.site_ref, s.status::text AS status, s.location_name, \
+        SELECT s.id, s.network_type, s.site_ref, s.site_category, \
+               s.status::text AS status, s.location_name, \
                ST_AsMVTGeom( \
                    ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
                ) AS geom \
@@ -312,7 +313,8 @@ const HISTORICAL_NETWORK_SITES_SQL: &str = tile_sql!(
           AND ST_Intersects(h.location::geometry, bounds.geom4326) \
     ), \
     latest AS ( \
-        SELECT s.id, h.network_type, h.site_ref, h.status, h.location, h.location_name \
+        SELECT s.id, h.network_type, h.site_ref, s.site_category, h.status, h.location, \
+               h.location_name \
         FROM candidates c \
         JOIN network_sites s ON s.id = c.site_id \
         CROSS JOIN LATERAL ( \
@@ -323,7 +325,8 @@ const HISTORICAL_NETWORK_SITES_SQL: &str = tile_sql!(
         ) h \
     ), \
     features AS ( \
-        SELECT l.id, l.network_type, l.site_ref, l.status::text AS status, l.location_name, \
+        SELECT l.id, l.network_type, l.site_ref, l.site_category, \
+               l.status::text AS status, l.location_name, \
                ST_AsMVTGeom( \
                    ST_Transform(l.location::geometry, 3857), bounds.geom, 4096, 64, true \
                ) AS geom \

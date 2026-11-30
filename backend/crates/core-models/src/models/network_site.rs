@@ -8,7 +8,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::coords::Coordinate;
-use crate::enums::{NetworkType, SourceType, StationStatus};
+use crate::enums::{NetworkType, SiteCategory, SourceType, StationStatus};
 use crate::error::ValidationError;
 
 /// A network site staged for ingestion.
@@ -26,6 +26,7 @@ pub struct NetworkSiteDraft {
     pub location: Option<Coordinate>,
     pub location_name: Option<String>,
     pub teryt_code: Option<String>,
+    pub site_category: SiteCategory,
     pub status: StationStatus,
     pub valid_from: Option<NaiveDate>,
     pub valid_to: Option<NaiveDate>,
@@ -53,6 +54,7 @@ impl NetworkSiteDraft {
             location: None,
             location_name: None,
             teryt_code: None,
+            site_category: SiteCategory::Bts,
             status: StationStatus::Active,
             valid_from: None,
             valid_to: None,

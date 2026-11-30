@@ -1708,6 +1708,7 @@ struct NetworkSiteBatchRow {
     lon: Option<f64>,
     location_name: Option<String>,
     teryt_code: Option<String>,
+    site_category: String,
     status: String,
     valid_from: Option<NaiveDate>,
     valid_to: Option<NaiveDate>,
@@ -1741,6 +1742,7 @@ impl NetworkSiteBatchRow {
             lon: site.location.map(|location| location.lon()),
             location_name: site.location_name.clone(),
             teryt_code: site.teryt_code.clone(),
+            site_category: site.site_category.as_str().to_string(),
             status: site.status.as_str().to_string(),
             valid_from: site.valid_from,
             valid_to: site.valid_to,
@@ -1768,7 +1770,7 @@ async fn insert_network_sites_batch(
         "INSERT INTO network_sites (\
              business_key, source_type, source_record_id, permit_number, operator_id, \
              network_type, band_min_hz, band_max_hz, center_hz, site_ref, location, \
-             location_name, teryt_code, status, valid_from, valid_to, \
+             location_name, teryt_code, site_category, status, valid_from, valid_to, \
              last_seen_snapshot, source_dataset, source_file, source_url, \
              source_license, retrieved_at, row_hash\
          ) \
@@ -1777,16 +1779,16 @@ async fn insert_network_sites_batch(
                 r.site_ref, \
                 CASE WHEN r.lat IS NULL OR r.lon IS NULL THEN NULL \
                      ELSE ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326)::geography END, \
-                r.location_name, r.teryt_code, r.status::station_status, r.valid_from, \
-                r.valid_to, $2::date, r.source_dataset, r.source_file, r.source_url, \
-                r.source_license, r.retrieved_at, r.row_hash \
+                r.location_name, r.teryt_code, r.site_category, r.status::station_status, \
+                r.valid_from, r.valid_to, $2::date, r.source_dataset, r.source_file, \
+                r.source_url, r.source_license, r.retrieved_at, r.row_hash \
          FROM jsonb_to_recordset($1::jsonb) AS r(\
              business_key text, source_type text, source_record_id text, \
              permit_number text, operator_id int, network_type text, band_min_hz bigint, \
              band_max_hz bigint, center_hz bigint, site_ref text, lat float8, lon float8, \
-             location_name text, teryt_code text, status text, valid_from date, \
-             valid_to date, source_dataset text, source_file text, source_url text, \
-             source_license text, retrieved_at timestamptz, row_hash text\
+             location_name text, teryt_code text, site_category text, status text, \
+             valid_from date, valid_to date, source_dataset text, source_file text, \
+             source_url text, source_license text, retrieved_at timestamptz, row_hash text\
          )",
     )
     .bind(payload)
@@ -1811,6 +1813,7 @@ async fn update_network_sites_batch(
              location = CASE WHEN r.lat IS NULL OR r.lon IS NULL THEN NULL \
                              ELSE ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326)::geography END, \
              location_name = r.location_name, teryt_code = r.teryt_code, \
+             site_category = r.site_category, \
              status = r.status::station_status, valid_from = r.valid_from, \
              valid_to = r.valid_to, last_seen_snapshot = $2::date, \
              source_dataset = r.source_dataset, source_file = r.source_file, \
@@ -1820,8 +1823,8 @@ async fn update_network_sites_batch(
              business_key text, source_record_id text, permit_number text, \
              operator_id int, network_type text, band_min_hz bigint, band_max_hz bigint, \
              center_hz bigint, site_ref text, lat float8, lon float8, location_name text, \
-             teryt_code text, status text, valid_from date, valid_to date, \
-             source_dataset text, source_file text, source_url text, \
+             teryt_code text, site_category text, status text, valid_from date, \
+             valid_to date, source_dataset text, source_file text, source_url text, \
              source_license text, retrieved_at timestamptz, row_hash text\
          ) \
          WHERE s.business_key = r.business_key",
@@ -1843,11 +1846,11 @@ async fn update_network_sites_seen_batch(
     sqlx::query(
         "UPDATE network_sites AS s SET \
              last_seen_snapshot = $2::date, retrieved_at = r.retrieved_at, \
-             status = r.status::station_status, source_dataset = r.source_dataset, \
-             source_file = r.source_file, source_url = r.source_url, \
-             source_license = r.source_license \
+             site_category = r.site_category, status = r.status::station_status, \
+             source_dataset = r.source_dataset, source_file = r.source_file, \
+             source_url = r.source_url, source_license = r.source_license \
          FROM jsonb_to_recordset($1::jsonb) AS r(\
-             business_key text, status text, retrieved_at timestamptz, \
+             business_key text, site_category text, status text, retrieved_at timestamptz, \
              source_dataset text, source_file text, source_url text, \
              source_license text\
          ) \
