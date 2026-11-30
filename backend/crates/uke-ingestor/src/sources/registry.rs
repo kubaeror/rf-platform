@@ -421,6 +421,7 @@ fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() || is_page_or_header(trimmed) {
+            pending_frequency.clear();
             continue;
         }
 
@@ -445,12 +446,18 @@ fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
             if attach_trailing {
                 if let Some(record) = current.as_mut() {
                     record.trailing_frequency = Some(trimmed);
-                    record.lines.push((index + 1, trimmed));
+                    // A wrapped leading list uses the combined fragment text
+                    // and layout metadata. A trailing-only fragment stays in
+                    // the body so the normal location logic can follow it.
+                    if record.leading_frequency.is_empty() {
+                        record.lines.push((index + 1, trimmed));
+                    }
                 }
             } else {
                 pending_frequency.push(trimmed);
             }
         } else if let Some(record) = current.as_mut() {
+            pending_frequency.clear();
             record.lines.push((index + 1, trimmed));
         }
     }
@@ -512,6 +519,16 @@ struct FrequencyMatch {
     start: usize,
     end: usize,
     has_unit: bool,
+    /// True when the expression is glued to following letters, e.g. `3Bird`.
+    glued: bool,
+}
+
+impl FrequencyMatch {
+    /// True when the expression is a real list or range rather than one bare
+    /// number.
+    fn is_list_or_range(&self) -> bool {
+        self.ranges.len() > 1 || self.ranges.iter().any(|range| range.min_hz != range.max_hz)
+    }
 }
 
 /// Parses one rlok record.
@@ -545,9 +562,13 @@ fn parse_rlok_record(
         push_segment(&mut body, &mut segments, line);
     }
 
-    let body_frequency = find_frequency_match(&body);
+    let first_segment_end = segments.first().map_or(0, |segment| segment.end);
+    let body_frequency = find_frequency_match_preferring(&body, Some(first_segment_end));
     let wrapped_frequency = wrapped_frequency_match(record);
-    let use_wrapped = wrapped_frequency.is_some() && !record.leading_frequency.is_empty();
+    let ignored_leading = !record.leading_frequency.is_empty() && body_frequency.is_some();
+    let use_wrapped = wrapped_frequency.is_some()
+        && !record.leading_frequency.is_empty()
+        && body_frequency.is_none();
     let frequency = if use_wrapped {
         wrapped_frequency
     } else {
@@ -558,7 +579,6 @@ fn parse_rlok_record(
         layout_metadata(first_rest)
     } else {
         let meta_end = frequency.as_ref().map_or(body.len(), |found| found.start);
-        let first_segment_end = segments.first().map_or(0, |segment| segment.end);
         let (name, purpose) = if frequency.is_some() && meta_end <= first_segment_end {
             split_name_and_purpose(&body[..meta_end])
         } else {
@@ -578,7 +598,10 @@ fn parse_rlok_record(
         RegistryType::Radiolocation
     };
 
-    let mut warning = None;
+    let mut warning = ignored_leading.then(|| {
+        "rlok record already has a frequency; ignored a frequency fragment above the date line"
+            .to_string()
+    });
     let mut entries = Vec::new();
     match frequency {
         Some(found) => {
@@ -835,9 +858,17 @@ fn non_empty_string(text: &str) -> Option<String> {
 /// Finds the most likely frequency expression in a record body.
 ///
 /// Expressions carrying `MHz`/`GHz` win over bare numeric lists. Within each
-/// group the expression that ends last wins; on an equal end offset the longest
-/// list wins so `9170 MHz, 9438 MHz` stays one expression.
+/// group an expression in the preferred first segment wins; otherwise the
+/// expression that ends last wins. On an equal end offset the longest list wins
+/// so `9170 MHz, 9438 MHz` stays one expression.
 fn find_frequency_match(text: &str) -> Option<FrequencyMatch> {
+    find_frequency_match_preferring(text, None)
+}
+
+fn find_frequency_match_preferring(
+    text: &str,
+    preferred_end: Option<usize>,
+) -> Option<FrequencyMatch> {
     let tokens = frequency_tokens(text);
     let mut matches = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -848,16 +879,33 @@ fn find_frequency_match(text: &str) -> Option<FrequencyMatch> {
         }
     }
 
-    let with_unit = best_match(matches.iter().filter(|found| found.has_unit));
-    if with_unit.is_some() {
-        return with_unit;
+    let with_unit: Vec<&FrequencyMatch> = matches.iter().filter(|found| found.has_unit).collect();
+    if let Some(found) = best_preferred(&with_unit, preferred_end) {
+        return Some(found);
     }
 
-    best_match(
-        matches
-            .iter()
-            .filter(|found| !found.has_unit && starts_with_location(text, found.end)),
-    )
+    let bare: Vec<&FrequencyMatch> = matches
+        .iter()
+        .filter(|found| !found.has_unit && bare_frequency_candidate(text, found))
+        .collect();
+    best_preferred(&bare, preferred_end)
+}
+
+fn best_preferred(
+    matches: &[&FrequencyMatch],
+    preferred_end: Option<usize>,
+) -> Option<FrequencyMatch> {
+    if let Some(end) = preferred_end
+        && let Some(found) = best_match(
+            matches
+                .iter()
+                .copied()
+                .filter(|candidate| candidate.start < end),
+        )
+    {
+        return Some(found);
+    }
+    best_match(matches.iter().copied())
 }
 
 fn best_match<'a>(matches: impl Iterator<Item = &'a FrequencyMatch>) -> Option<FrequencyMatch> {
@@ -877,10 +925,57 @@ fn best_match<'a>(matches: impl Iterator<Item = &'a FrequencyMatch>) -> Option<F
     best.cloned()
 }
 
+/// Guards bare numbers against names and purpose text.
+///
+/// A bare number glued to letters (`3Bird`, `5G`) is never a frequency. Lists
+/// and ranges are accepted as such. A single bare value needs a location after
+/// it and either a real frequency-column gap in layout text or, when the text
+/// has no column information, a frequency-scale value. Real single values such
+/// as `9410` therefore survive while `Nr 2 S.A.` does not.
+fn bare_frequency_candidate(text: &str, found: &FrequencyMatch) -> bool {
+    if found.glued || !starts_with_location(text, found.end) {
+        return false;
+    }
+    if found.is_list_or_range() {
+        return true;
+    }
+
+    let value_mhz = found.ranges[0].min_hz / MHZ;
+    if value_mhz < 1_000 {
+        return false;
+    }
+    // A layout frequency cell is separated by wide whitespace runs. The cell
+    // may be first in the body when the user-name column is blank.
+    let gap_before = found.start == 0 || has_wide_gap_before(text, found.start);
+    if gap_before && (has_wide_gap_after(text, found.end) || found.end == text.len()) {
+        return true;
+    }
+    !text.contains("  ")
+}
+
 fn starts_with_location(text: &str, end: usize) -> bool {
     text.get(end..)
         .and_then(|rest| rest.trim_start().chars().next())
         .is_some_and(|ch| ch.is_alphabetic())
+}
+
+fn has_wide_gap_before(text: &str, start: usize) -> bool {
+    whitespace_run_before(&text[..start]) >= 2
+}
+
+fn has_wide_gap_after(text: &str, end: usize) -> bool {
+    whitespace_run_after(&text[end..]) >= 2
+}
+
+fn whitespace_run_before(text: &str) -> usize {
+    text.chars()
+        .rev()
+        .take_while(|ch| ch.is_whitespace())
+        .count()
+}
+
+fn whitespace_run_after(text: &str) -> usize {
+    text.chars().take_while(|ch| ch.is_whitespace()).count()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1065,7 +1160,11 @@ fn parse_frequency_list(tokens: &[FrequencyToken<'_>], start: usize) -> Option<F
         break;
     }
 
-    let end = tokens.get(index - 1)?.end;
+    let last = tokens.get(index - 1)?;
+    let glued = tokens
+        .get(index)
+        .is_some_and(|next| next.start == last.end && is_glued_word(next));
+    let end = last.end;
     let default_unit = atoms.iter().find_map(|atom| atom.unit).unwrap_or(MHZ);
     let mut ranges = Vec::new();
     for atom in &atoms {
@@ -1086,7 +1185,17 @@ fn parse_frequency_list(tokens: &[FrequencyToken<'_>], start: usize) -> Option<F
         start: tokens.get(start)?.start,
         end,
         has_unit,
+        glued,
     })
+}
+
+fn is_glued_word(token: &FrequencyToken<'_>) -> bool {
+    token.kind == FrequencyTokenKind::Other
+        && token
+            .text
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric())
 }
 
 fn parse_frequency_atom<'a>(
