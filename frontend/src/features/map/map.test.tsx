@@ -490,6 +490,7 @@ describe('MapView', () => {
         id: LAYER_IDS.networkSiteCircles,
         type: 'circle',
         source: SOURCE_IDS.network_sites,
+        filter: ['==', ['get', 'site_category'], 'BTS'],
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -857,6 +858,7 @@ describe('MapView', () => {
         properties: {
           network_type: 'GSM-R',
           site_ref: 'SITE-42',
+          site_category: 'BTS',
           status: 'ACTIVE',
           location_name: 'Warszawa Centrum',
         },
@@ -877,11 +879,23 @@ describe('MapView', () => {
       lng: 21.0,
     })
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('Kategoria')
+    expect(html).toContain('<dt>Kategoria</dt><dd>BTS</dd>')
     expect(html).toContain('GSM-R')
     expect(html).toContain('SITE-42')
     expect(html).toContain('ACTIVE')
     expect(html).toContain('Warszawa Centrum')
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
+  })
+
+  it('labels the network-site layer toggle as BTS', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(screen.getByRole('checkbox', { name: 'BTS' })).toBeChecked()
+    expect(
+      screen.queryByRole('checkbox', { name: 'Sieci' }),
+    ).not.toBeInTheDocument()
   })
 
   it('updates the source tile templates when asOf changes', async () => {

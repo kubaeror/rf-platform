@@ -29,7 +29,7 @@ function SummaryCard({ title, value, testId, children }: SummaryCardProps) {
   )
 }
 
-/** Summary row counts for stations, channels, networks, registry and live. */
+/** Summary row counts for stations, channels, BTS sites, registry and live. */
 export function DataStatusSummaryCards({ counts }: { counts: DataStatusCounts }) {
   return (
     <div
@@ -42,7 +42,13 @@ export function DataStatusSummaryCards({ counts }: { counts: DataStatusCounts })
         <p>Potwierdzona likwidacja: {formatCount(counts.stations_confirmed_dead)}</p>
       </SummaryCard>
       <SummaryCard title="Kanały" value={counts.channels} testId="summary-channels" />
-      <SummaryCard title="Sieci" value={counts.network_sites} testId="summary-networks" />
+      <SummaryCard
+        title="BTS / stacje bazowe"
+        value={counts.bts_sites}
+        testId="summary-bts"
+      >
+        <p>Wszystkie sieci: {formatCount(counts.network_sites)}</p>
+      </SummaryCard>
       <SummaryCard title="Rejestr" value={counts.registry_entries} testId="summary-registry" />
       <SummaryCard
         title="Referencja"
@@ -95,10 +101,10 @@ export function DataQualityCards({ quality }: { quality: DataStatusQuality }) {
   return (
     <div data-testid="data-quality" className="flex flex-col gap-3">
       <p className="text-sm text-muted-foreground">
-        Metryki jakości dotyczą wyłącznie aktywnych stacji; nieudane importy
-        liczone są osobno.
+        Metryki jakości stacji dotyczą wyłącznie aktywnych stacji; błędy źródeł
+        i importów liczone są osobno.
       </p>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <QualityCard
           title="Stacje bez lokalizacji"
           value={quality.stations_missing_location}
@@ -111,6 +117,7 @@ export function DataQualityCards({ quality }: { quality: DataStatusQuality }) {
           title="Stacje bez kanałów"
           value={quality.stations_without_channels}
         />
+        <QualityCard title="Źródła z błędem" value={quality.sources_failing} />
         <QualityCard title="Nieudane importy (7 dni)" value={quality.failed_runs_7d} />
       </div>
     </div>

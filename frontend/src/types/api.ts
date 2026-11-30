@@ -500,6 +500,7 @@ export interface DataStatusCounts {
   stations_confirmed_dead: number
   channels: number
   network_sites: number
+  bts_sites: number
   registry_entries: number
   reference_channels: number
   live_repeaters: number
@@ -514,11 +515,14 @@ export interface DataStatusSourceCount {
   channels: number
 }
 
-/** Active-only quality metrics, plus the separate recent failure count. */
+/** Active-only quality metrics, plus the current and recent failure counts. */
 export interface DataStatusQuality {
   stations_missing_location: number
   stations_unknown_precision: number
   stations_without_channels: number
+  /** Expected sources whose latest attempt failed. */
+  sources_failing: number
+  /** All failed ingest runs started in the last seven days. */
   failed_runs_7d: number
 }
 

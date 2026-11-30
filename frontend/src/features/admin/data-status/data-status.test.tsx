@@ -158,6 +158,7 @@ function makeDataStatus(
       stations_confirmed_dead: 2,
       channels: 300,
       network_sites: 12,
+      bts_sites: 10,
       registry_entries: 5,
       reference_channels: 40,
       live_repeaters: 7,
@@ -169,6 +170,7 @@ function makeDataStatus(
       stations_missing_location: 6,
       stations_unknown_precision: 4,
       stations_without_channels: 2,
+      sources_failing: 3,
       failed_runs_7d: 1,
     },
     active_runs: [makeActiveRun()],
@@ -280,6 +282,21 @@ describe('AdminDataStatusPage', () => {
     expect(within(database).getByText('3.4.2')).toBeInTheDocument()
     expect(within(database).getByText('42')).toBeInTheDocument()
     expect(within(database).getByText('1 GB')).toBeInTheDocument()
+  })
+
+  it('renders the BTS card with the network total as secondary text', async () => {
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const bts = await screen.findByTestId('summary-bts')
+    expect(within(bts).getByText('BTS / stacje bazowe')).toBeInTheDocument()
+    expect(within(bts).getByText('10')).toBeInTheDocument()
+    expect(within(bts).getByText('Wszystkie sieci: 12')).toBeInTheDocument()
+    expect(screen.queryByTestId('summary-networks')).not.toBeInTheDocument()
   })
 
   it('renders active run progress and stalled badge', async () => {
@@ -474,12 +491,14 @@ describe('AdminDataStatusPage', () => {
     const quality = await screen.findByTestId('data-quality')
     expect(
       within(quality).getByText(
-        'Metryki jakości dotyczą wyłącznie aktywnych stacji; nieudane importy liczone są osobno.',
+        'Metryki jakości stacji dotyczą wyłącznie aktywnych stacji; błędy źródeł i importów liczone są osobno.',
       ),
     ).toBeInTheDocument()
     expect(within(quality).getByText('6')).toBeInTheDocument()
     expect(within(quality).getByText('4')).toBeInTheDocument()
     expect(within(quality).getByText('2')).toBeInTheDocument()
+    expect(within(quality).getByText('Źródła z błędem')).toBeInTheDocument()
+    expect(within(quality).getByText('3')).toBeInTheDocument()
     expect(within(quality).getByText('1')).toBeInTheDocument()
   })
 

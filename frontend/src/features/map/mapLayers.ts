@@ -380,6 +380,7 @@ function networkSiteLayer(): AddLayerObject {
     type: 'circle',
     source: SOURCE_IDS.network_sites,
     'source-layer': 'network_sites',
+    filter: ['==', ['get', 'site_category'], 'BTS'],
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
       'circle-color': '#a855f7',

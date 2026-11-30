@@ -32,9 +32,11 @@ pub async fn load_data_status(pool: &PgPool) -> Result<DataStatusResponse, ApiEr
     let database = load_database(pool).await?;
     let counts = load_counts(pool).await?;
     let source_counts = load_source_counts(pool).await?;
-    let quality = load_quality(pool).await?;
     let active_runs = load_active_runs(pool, now).await?;
     let sources = load_sources(pool, now).await?;
+    // Derive the current-failure count from the same latest-attempt data the
+    // per-source view reports, so the two cannot disagree.
+    let quality = load_quality(pool, failing_sources(&sources)).await?;
     let workers = live::list_workers(pool).await?.workers;
 
     Ok(DataStatusResponse {
@@ -112,6 +114,7 @@ struct CountsRow {
     stations_confirmed_dead: i64,
     channels: i64,
     network_sites: i64,
+    bts_sites: i64,
     registry_entries: i64,
     reference_channels: i64,
     live_repeaters: i64,
@@ -129,6 +132,7 @@ async fn load_counts(pool: &PgPool) -> Result<DataStatusCounts, ApiError> {
                  AS stations_confirmed_dead, \
              (SELECT count(*) FROM station_channels) AS channels, \
              (SELECT count(*) FROM network_sites) AS network_sites, \
+             (SELECT count(*) FROM network_sites WHERE site_category = 'BTS') AS bts_sites, \
              (SELECT count(*) FROM registry_entries) AS registry_entries, \
              (SELECT count(*) FROM reference_channels) AS reference_channels, \
              (SELECT count(*) FROM live_repeaters) AS live_repeaters, \
@@ -146,6 +150,7 @@ async fn load_counts(pool: &PgPool) -> Result<DataStatusCounts, ApiError> {
         stations_confirmed_dead: row.stations_confirmed_dead,
         channels: row.channels,
         network_sites: row.network_sites,
+        bts_sites: row.bts_sites,
         registry_entries: row.registry_entries,
         reference_channels: row.reference_channels,
         live_repeaters: row.live_repeaters,
@@ -200,7 +205,7 @@ struct QualityRow {
     failed_runs_7d: i64,
 }
 
-async fn load_quality(pool: &PgPool) -> Result<DataStatusQuality, ApiError> {
+async fn load_quality(pool: &PgPool, sources_failing: i64) -> Result<DataStatusQuality, ApiError> {
     let row = sqlx::query_as::<_, QualityRow>(
         "SELECT \
              (SELECT count(*) FROM stations \
@@ -225,8 +230,23 @@ async fn load_quality(pool: &PgPool) -> Result<DataStatusQuality, ApiError> {
         stations_missing_location: row.stations_missing_location,
         stations_unknown_precision: row.stations_unknown_precision,
         stations_without_channels: row.stations_without_channels,
+        sources_failing,
         failed_runs_7d: row.failed_runs_7d,
     })
+}
+
+/// Count expected sources whose latest attempt is a failure.
+fn failing_sources(sources: &[DataStatusSource]) -> i64 {
+    sources
+        .iter()
+        .filter(|source| source.expected)
+        .filter(|source| {
+            source
+                .last_attempt
+                .as_ref()
+                .is_some_and(|attempt| attempt.status == "FAILED")
+        })
+        .count() as i64
 }
 
 #[derive(Debug, sqlx::FromRow)]
