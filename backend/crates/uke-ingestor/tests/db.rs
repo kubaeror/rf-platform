@@ -122,6 +122,79 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .expect("count query succeeds")
 }
 
+fn network_site(site_ref: &str, operator: &str) -> NetworkSiteDraft {
+    let mut site = NetworkSiteDraft::new(SourceType::Gsm, NetworkType::Gsm);
+    site.source_record_id = Some(format!("GSM/{site_ref}"));
+    site.permit_number = Some(format!("GSM/{site_ref}/2020"));
+    site.operator_name = Some(operator.to_string());
+    site.band_min_hz = Some(880_000_000);
+    site.band_max_hz = Some(915_000_000);
+    site.center_hz = Some(897_500_000);
+    site.site_ref = Some(site_ref.to_string());
+    site.location = Some(Coordinate::new(52.1, 21.0).expect("coordinate is valid"));
+    site.location_name = Some("Warszawa".to_string());
+    site.valid_to = Some(date("2027-01-01"));
+    site.source_dataset = Some("1075".to_string());
+    site.source_file = Some("gsm.xlsx".to_string());
+    site.source_url = Some("https://example.test/1075.zip".to_string());
+    site.source_license = Some("CC BY 4.0".to_string());
+    site.retrieved_at = Some(Utc::now());
+    site
+}
+
+async fn write_network_sites_with_batch(
+    pool: &PgPool,
+    snapshot: &Snapshot,
+    sites: Vec<NetworkSiteDraft>,
+    expire: bool,
+    batch_size: usize,
+) -> RunCounts {
+    let writer = DbWriter::new(pool.clone()).with_batch_size(batch_size);
+    let run_id = writer.start_run(snapshot).await.expect("run starts");
+    let counts = writer
+        .write_network_sites(snapshot, run_id, sites, expire)
+        .await
+        .expect("network sites are written");
+    writer
+        .finish_run(run_id, counts)
+        .await
+        .expect("run finishes");
+    counts
+}
+
+type NetworkSiteRowSnapshot = (
+    Option<String>,
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<f64>,
+    Option<f64>,
+);
+
+async fn network_site_rows(pool: &PgPool) -> Vec<NetworkSiteRowSnapshot> {
+    sqlx::query_as(
+        "SELECT s.site_ref, s.status::text, s.center_hz, s.band_min_hz, o.name, \
+                ST_Y(s.location::geometry)::float8, ST_X(s.location::geometry)::float8 \
+         FROM network_sites s LEFT JOIN operators o ON o.id = s.operator_id \
+         ORDER BY s.site_ref",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("network sites are readable")
+}
+
+async fn clear_network_sites_and_operators(pool: &PgPool) {
+    sqlx::query("DELETE FROM network_sites")
+        .execute(pool)
+        .await
+        .expect("network sites are cleared");
+    sqlx::query("DELETE FROM operators")
+        .execute(pool)
+        .await
+        .expect("operators are cleared");
+}
+
 async fn begin_snapshot<'a>(
     pool: &'a PgPool,
     snapshot_date: &'a str,
@@ -988,7 +1061,186 @@ async fn network_sites_upsert_and_expire(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn confirmed_dead_network_site_stays_terminal_on_source_update(pool: PgPool) {
+async fn network_sites_batch_sizes_match(pool: PgPool) {
+    let snap = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+    let sites = vec![
+        network_site("SITE-1", "OP A"),
+        network_site("SITE-2", "OP B"),
+        network_site("SITE-3", "OP A"),
+    ];
+
+    let mut outcomes = Vec::new();
+    for batch_size in [1, 2, 500] {
+        clear_network_sites_and_operators(&pool).await;
+        let counts =
+            write_network_sites_with_batch(&pool, &snap, sites.clone(), true, batch_size).await;
+        outcomes.push((
+            counts.rows_read,
+            counts.inserted,
+            counts.updated,
+            counts.expired,
+            network_site_rows(&pool).await,
+            count(&pool, "operators").await,
+        ));
+    }
+
+    assert_eq!(outcomes[0], outcomes[1], "batch size 1 and 2 must agree");
+    assert_eq!(outcomes[0], outcomes[2], "batch sizes must not change rows");
+    assert_eq!(outcomes[0].1, 3, "all three sites are new");
+    assert_eq!(outcomes[0].5, 2, "two distinct operators are created");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_site_operator_is_created_once(pool: PgPool) {
+    let snap = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+    let counts = write_network_sites_with_batch(
+        &pool,
+        &snap,
+        vec![
+            network_site("SITE-1", "OP A"),
+            network_site("SITE-2", "OP A"),
+        ],
+        false,
+        500,
+    )
+    .await;
+
+    assert_eq!(counts.inserted, 2);
+    assert_eq!(count(&pool, "operators").await, 1);
+    let operator_ids: Vec<Option<i32>> =
+        sqlx::query_scalar("SELECT operator_id FROM network_sites ORDER BY site_ref")
+            .fetch_all(&pool)
+            .await
+            .expect("network site operators are readable");
+    assert_eq!(operator_ids.len(), 2);
+    assert!(operator_ids[0].is_some());
+    assert_eq!(
+        operator_ids[0], operator_ids[1],
+        "both sites share the one operator row"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn operator_duplicate_names_are_deduped(pool: PgPool) {
+    let snap = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+    // The unpadded and padded spellings trim to the same name. A single INSERT
+    // with both would otherwise hit `ON CONFLICT DO UPDATE` twice.
+    write_network_sites_with_batch(
+        &pool,
+        &snap,
+        vec![
+            network_site("SITE-1", "OP A"),
+            network_site("SITE-2", "  OP A  "),
+        ],
+        false,
+        500,
+    )
+    .await;
+
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM operators")
+        .fetch_all(&pool)
+        .await
+        .expect("operators are readable");
+    assert_eq!(names, vec!["OP A".to_string()]);
+    assert_eq!(count(&pool, "operators").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_site_expiry_is_set_based(pool: PgPool) {
+    let first = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+    write_network_sites_with_batch(
+        &pool,
+        &first,
+        vec![
+            network_site("SITE-1", "OP A"),
+            network_site("SITE-2", "OP A"),
+        ],
+        true,
+        500,
+    )
+    .await;
+
+    let second = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-02-01",
+        "https://example.test/1075.zip",
+    );
+    let counts = write_network_sites_with_batch(
+        &pool,
+        &second,
+        vec![network_site("SITE-1", "OP A")],
+        true,
+        500,
+    )
+    .await;
+
+    assert_eq!(counts.expired, 1);
+    let statuses: Vec<(Option<String>, String)> =
+        sqlx::query_as("SELECT site_ref, status::text FROM network_sites ORDER BY site_ref")
+            .fetch_all(&pool)
+            .await
+            .expect("network site statuses are readable");
+    assert_eq!(
+        statuses,
+        vec![
+            (Some("SITE-1".to_string()), "ACTIVE".to_string()),
+            (Some("SITE-2".to_string()), "EXPIRED".to_string()),
+        ]
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_site_duplicate_within_batch_updates_once(pool: PgPool) {
+    let snap = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+    let first = network_site("SITE-1", "OP A");
+    let mut last = first.clone();
+    last.center_hz = Some(900_000_000);
+
+    let counts = write_network_sites_with_batch(&pool, &snap, vec![first, last], false, 500).await;
+
+    assert_eq!(counts.inserted, 1);
+    assert_eq!(counts.updated, 0, "the duplicate collapses before matching");
+    assert_eq!(count(&pool, "network_sites").await, 1);
+    let center_hz: Option<i64> = sqlx::query_scalar("SELECT center_hz FROM network_sites")
+        .fetch_one(&pool)
+        .await
+        .expect("network site is readable");
+    assert_eq!(center_hz, Some(900_000_000), "the last row wins");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_site_confirmed_dead_is_preserved(pool: PgPool) {
     let first_snapshot = snapshot(
         Source::Gsm,
         "1075",

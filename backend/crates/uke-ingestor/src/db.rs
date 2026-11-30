@@ -5,13 +5,14 @@
 //! are recorded in `station_history`, and missing stations become `EXPIRED`
 //! rather than being deleted. Runs are recorded in `ingest_runs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use core_models::enums::StationStatus;
 use core_models::keys;
 use core_models::models::{ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, StationDraft};
 use core_models::text::normalize_text;
+use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -19,9 +20,17 @@ use uuid::Uuid;
 use crate::dane::Snapshot;
 use crate::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
 use crate::error::Result;
-use crate::progress::{DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, ProgressReporter};
+use crate::progress::{DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, ProgressDelta, ProgressReporter};
 
 type Tx<'a> = Transaction<'a, Postgres>;
+
+/// Splits `items` into slices of at most `size` elements.
+///
+/// The batch size is already clamped by [`DbWriter::with_batch_size`], but a
+/// zero size is treated as one so this helper is safe on its own.
+fn chunks<T>(items: &[T], size: usize) -> impl Iterator<Item = &[T]> {
+    items.chunks(size.max(1))
+}
 
 /// Loads the unique city centroids and their pinned metadata once per run.
 pub async fn load_city_geocoder(pool: &PgPool) -> Result<core_models::geocode::CityGeocoder> {
@@ -362,68 +371,71 @@ impl DbWriter {
         let mut tx = self.pool.begin().await?;
         set_snapshot_date(&mut tx, snapshot).await?;
         reset_seen_sites(&mut tx).await?;
-        let mut operators = HashMap::new();
 
-        for site in &sites {
-            let business_key = keys::network_site_business_key(site);
-            mark_seen_site(&mut tx, &business_key).await?;
+        for batch in chunks(&sites, self.batch_size()) {
+            // `ON CONFLICT` cannot touch one row twice in a single statement, so
+            // collapse duplicate business keys within the batch first. The last
+            // row wins, matching the previous sequential writer.
+            let mut deduped: HashMap<String, &NetworkSiteDraft> = HashMap::new();
+            for site in batch {
+                deduped.insert(keys::network_site_business_key(site), site);
+            }
+            let processed = deduped.len();
+            let keys: Vec<String> = deduped.keys().cloned().collect();
+            mark_seen_sites(&mut tx, &keys).await?;
 
-            let existing: Option<(Uuid, String, String)> = sqlx::query_as(
-                "SELECT id, row_hash, status::text FROM network_sites WHERE business_key = $1",
-            )
-            .bind(&business_key)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let existing = load_network_site_states(&mut tx, &keys).await?;
+            let names: Vec<String> = deduped
+                .values()
+                .filter_map(|site| site.operator_name.clone())
+                .collect();
+            let operators = load_or_create_operators(&mut tx, &names).await?;
 
-            let effective_storage = existing
-                .as_ref()
-                .filter(|(_, _, status)| status == "CONFIRMED_DEAD")
-                .map(|_| {
-                    let mut effective = site.clone();
+            let mut new_rows = Vec::new();
+            let mut changed_rows = Vec::new();
+            let mut same_rows = Vec::new();
+            for (business_key, site) in deduped {
+                let existing = existing.get(&business_key);
+                let mut effective = site.clone();
+                if existing.is_some_and(|(_, _, status)| status == "CONFIRMED_DEAD") {
                     effective.status = StationStatus::ConfirmedDead;
-                    effective
-                });
-            let effective = effective_storage.as_ref().unwrap_or(site);
-            let row_hash = keys::network_site_row_hash(effective);
-            let operator_id =
-                upsert_operator(&mut operators, &mut tx, effective.operator_name.as_deref())
-                    .await?;
+                }
+                let row_hash = keys::network_site_row_hash(&effective);
+                let operator_id = operator_id(&operators, effective.operator_name.as_deref());
+                let row =
+                    NetworkSiteBatchRow::new(&business_key, &effective, operator_id, &row_hash);
+                match existing {
+                    None => new_rows.push(row),
+                    Some((_, existing_hash, _)) if existing_hash == &row_hash => {
+                        same_rows.push(row);
+                    }
+                    Some(_) => changed_rows.push(row),
+                }
+            }
 
-            match existing {
-                None => {
-                    insert_network_site(
-                        &mut tx,
-                        snapshot,
-                        effective,
-                        &business_key,
-                        &row_hash,
-                        operator_id,
-                    )
-                    .await?;
-                    counts.inserted += 1;
-                }
-                Some((id, existing_hash, _)) if existing_hash == row_hash => {
-                    sqlx::query(
-                        "UPDATE network_sites SET last_seen_snapshot = $2, retrieved_at = $3, \
-                         status = $4::station_status, source_dataset = $5, source_file = $6, \
-                         source_url = $7, source_license = $8 WHERE id = $1",
-                    )
-                    .bind(id)
-                    .bind(snapshot.snapshot_date)
-                    .bind(effective.retrieved_at)
-                    .bind(effective.status.as_str())
-                    .bind(&effective.source_dataset)
-                    .bind(&effective.source_file)
-                    .bind(&effective.source_url)
-                    .bind(&effective.source_license)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                Some((id, _, _)) => {
-                    update_network_site(&mut tx, snapshot, id, effective, operator_id, &row_hash)
-                        .await?;
-                    counts.updated += 1;
-                }
+            if !new_rows.is_empty() {
+                insert_network_sites_batch(&mut tx, snapshot, &new_rows).await?;
+            }
+            if !changed_rows.is_empty() {
+                update_network_sites_batch(&mut tx, snapshot, &changed_rows).await?;
+            }
+            if !same_rows.is_empty() {
+                update_network_sites_seen_batch(&mut tx, snapshot, &same_rows).await?;
+            }
+
+            let inserted = new_rows.len();
+            let updated = changed_rows.len();
+            counts.inserted += inserted;
+            counts.updated += updated;
+            if let Some(progress) = self.progress() {
+                progress
+                    .record(ProgressDelta {
+                        processed,
+                        inserted,
+                        updated,
+                        expired: 0,
+                    })
+                    .await;
             }
         }
 
@@ -441,8 +453,19 @@ impl DbWriter {
             .fetch_all(&mut *tx)
             .await?;
             counts.expired += expired.len();
+            if let Some(progress) = self.progress() {
+                progress
+                    .record(ProgressDelta {
+                        expired: expired.len(),
+                        ..ProgressDelta::default()
+                    })
+                    .await;
+            }
         }
 
+        if let Some(progress) = self.progress() {
+            progress.flush().await;
+        }
         tx.commit().await?;
         Ok(counts)
     }
@@ -669,6 +692,52 @@ async fn upsert_operator(
     Ok(Some(id))
 }
 
+/// Inserts or refreshes every named operator in one statement.
+///
+/// `ON CONFLICT DO UPDATE` cannot affect the same row twice in one INSERT, so
+/// names are trimmed and deduplicated in Rust before the `UNNEST` insert.
+async fn load_or_create_operators(
+    tx: &mut Tx<'_>,
+    names: &[String],
+) -> Result<HashMap<String, i32>> {
+    let mut seen = HashSet::new();
+    let mut names_without_blanks = Vec::new();
+    for name in names {
+        let name = name.trim();
+        if name.is_empty() || !seen.insert(name.to_string()) {
+            continue;
+        }
+        names_without_blanks.push(name.to_string());
+    }
+    if names_without_blanks.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let normalized: Vec<String> = names_without_blanks
+        .iter()
+        .map(|name| normalize_text(name))
+        .collect();
+    let rows: Vec<(i32, String)> = sqlx::query_as(
+        "INSERT INTO operators (name, normalized_name, category) \
+         SELECT candidate.name, candidate.normalized_name, 'other' \
+         FROM UNNEST($1::text[], $2::text[]) \
+              AS candidate(name, normalized_name) \
+         ON CONFLICT (name) DO UPDATE SET normalized_name = EXCLUDED.normalized_name \
+         RETURNING id, name",
+    )
+    .bind(&names_without_blanks)
+    .bind(&normalized)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.into_iter().map(|(id, name)| (name, id)).collect())
+}
+
+/// Looks up a trimmed operator name in a batch's operator map.
+fn operator_id(operators: &HashMap<String, i32>, name: Option<&str>) -> Option<i32> {
+    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+    operators.get(name).copied()
+}
+
 async fn reset_seen_stations(tx: &mut Tx<'_>) -> Result<()> {
     sqlx::query(
         "CREATE TEMP TABLE IF NOT EXISTS ingest_seen_stations \
@@ -679,6 +748,20 @@ async fn reset_seen_stations(tx: &mut Tx<'_>) -> Result<()> {
     sqlx::query("TRUNCATE ingest_seen_stations")
         .execute(&mut **tx)
         .await?;
+    Ok(())
+}
+
+// Used by the station writer in the next phase; kept here with the other seen
+// helpers so both writers share one batched implementation.
+#[allow(dead_code)]
+async fn mark_seen_stations(tx: &mut Tx<'_>, keys: &[String]) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO ingest_seen_stations (business_key) \
+         SELECT unnest($1::text[]) ON CONFLICT DO NOTHING",
+    )
+    .bind(keys)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -705,15 +788,33 @@ async fn reset_seen_sites(tx: &mut Tx<'_>) -> Result<()> {
     Ok(())
 }
 
-async fn mark_seen_site(tx: &mut Tx<'_>, business_key: &str) -> Result<()> {
+async fn mark_seen_sites(tx: &mut Tx<'_>, keys: &[String]) -> Result<()> {
     sqlx::query(
-        "INSERT INTO ingest_seen_network_sites (business_key) VALUES ($1) \
-         ON CONFLICT DO NOTHING",
+        "INSERT INTO ingest_seen_network_sites (business_key) \
+         SELECT unnest($1::text[]) ON CONFLICT DO NOTHING",
     )
-    .bind(business_key)
+    .bind(keys)
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// Loads the persisted identity and status of the sites in one batch.
+async fn load_network_site_states(
+    tx: &mut Tx<'_>,
+    keys: &[String],
+) -> Result<HashMap<String, (Uuid, String, String)>> {
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, business_key::text, row_hash, status::text \
+         FROM network_sites WHERE business_key = ANY($1::char(64)[])",
+    )
+    .bind(keys)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, business_key, row_hash, status)| (business_key, (id, row_hash, status)))
+        .collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1368,14 +1469,79 @@ fn effective_registry_status(
     }
 }
 
-async fn insert_network_site(
+/// One network-site row prepared for a batch upsert.
+#[derive(Debug, Serialize)]
+struct NetworkSiteBatchRow {
+    business_key: String,
+    source_type: String,
+    source_record_id: Option<String>,
+    permit_number: Option<String>,
+    operator_id: Option<i32>,
+    network_type: String,
+    band_min_hz: Option<i64>,
+    band_max_hz: Option<i64>,
+    center_hz: Option<i64>,
+    site_ref: Option<String>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    location_name: Option<String>,
+    teryt_code: Option<String>,
+    status: String,
+    valid_from: Option<NaiveDate>,
+    valid_to: Option<NaiveDate>,
+    source_dataset: Option<String>,
+    source_file: Option<String>,
+    source_url: Option<String>,
+    source_license: Option<String>,
+    retrieved_at: Option<String>,
+    row_hash: String,
+}
+
+impl NetworkSiteBatchRow {
+    fn new(
+        business_key: &str,
+        site: &NetworkSiteDraft,
+        operator_id: Option<i32>,
+        row_hash: &str,
+    ) -> Self {
+        Self {
+            business_key: business_key.to_string(),
+            source_type: site.source_type.as_str().to_string(),
+            source_record_id: site.source_record_id.clone(),
+            permit_number: site.permit_number.clone(),
+            operator_id,
+            network_type: site.network_type.as_str().to_string(),
+            band_min_hz: site.band_min_hz,
+            band_max_hz: site.band_max_hz,
+            center_hz: site.center_hz,
+            site_ref: site.site_ref.clone(),
+            lat: site.location.map(|location| location.lat()),
+            lon: site.location.map(|location| location.lon()),
+            location_name: site.location_name.clone(),
+            teryt_code: site.teryt_code.clone(),
+            status: site.status.as_str().to_string(),
+            valid_from: site.valid_from,
+            valid_to: site.valid_to,
+            source_dataset: site.source_dataset.clone(),
+            source_file: site.source_file.clone(),
+            source_url: site.source_url.clone(),
+            source_license: site.source_license.clone(),
+            // Postgres keeps microsecond timestamps; truncate here so the
+            // JSON round trip matches what a direct bind would store.
+            retrieved_at: site
+                .retrieved_at
+                .map(|value| value.to_rfc3339_opts(SecondsFormat::Micros, true)),
+            row_hash: row_hash.to_string(),
+        }
+    }
+}
+
+async fn insert_network_sites_batch(
     tx: &mut Tx<'_>,
     snapshot: &Snapshot,
-    site: &NetworkSiteDraft,
-    business_key: &str,
-    row_hash: &str,
-    operator_id: Option<i32>,
+    rows: &[NetworkSiteBatchRow],
 ) -> Result<()> {
+    let payload = serde_json::to_value(rows).expect("network site batch rows are serializable");
     sqlx::query(
         "INSERT INTO network_sites (\
              business_key, source_type, source_record_id, permit_number, operator_id, \
@@ -1383,84 +1549,90 @@ async fn insert_network_site(
              location_name, teryt_code, status, valid_from, valid_to, \
              last_seen_snapshot, source_dataset, source_file, source_url, \
              source_license, retrieved_at, row_hash\
-         ) VALUES (\
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
-             ST_SetSRID(ST_MakePoint($11, $12), 4326)::geography, \
-             $13, $14, $15::station_status, $16, $17, $18, $19, $20, $21, $22, $23, $24\
+         ) \
+         SELECT r.business_key, r.source_type, r.source_record_id, r.permit_number, \
+                r.operator_id, r.network_type, r.band_min_hz, r.band_max_hz, r.center_hz, \
+                r.site_ref, \
+                CASE WHEN r.lat IS NULL OR r.lon IS NULL THEN NULL \
+                     ELSE ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326)::geography END, \
+                r.location_name, r.teryt_code, r.status::station_status, r.valid_from, \
+                r.valid_to, $2::date, r.source_dataset, r.source_file, r.source_url, \
+                r.source_license, r.retrieved_at, r.row_hash \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             business_key text, source_type text, source_record_id text, \
+             permit_number text, operator_id int, network_type text, band_min_hz bigint, \
+             band_max_hz bigint, center_hz bigint, site_ref text, lat float8, lon float8, \
+             location_name text, teryt_code text, status text, valid_from date, \
+             valid_to date, source_dataset text, source_file text, source_url text, \
+             source_license text, retrieved_at timestamptz, row_hash text\
          )",
     )
-    .bind(business_key)
-    .bind(site.source_type.as_str())
-    .bind(&site.source_record_id)
-    .bind(&site.permit_number)
-    .bind(operator_id)
-    .bind(site.network_type.as_str())
-    .bind(site.band_min_hz)
-    .bind(site.band_max_hz)
-    .bind(site.center_hz)
-    .bind(&site.site_ref)
-    .bind(site.location.map(|location| location.lon()))
-    .bind(site.location.map(|location| location.lat()))
-    .bind(&site.location_name)
-    .bind(&site.teryt_code)
-    .bind(site.status.as_str())
-    .bind(site.valid_from)
-    .bind(site.valid_to)
+    .bind(payload)
     .bind(snapshot.snapshot_date)
-    .bind(&site.source_dataset)
-    .bind(&site.source_file)
-    .bind(&site.source_url)
-    .bind(&site.source_license)
-    .bind(site.retrieved_at)
-    .bind(row_hash)
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-async fn update_network_site(
+async fn update_network_sites_batch(
     tx: &mut Tx<'_>,
     snapshot: &Snapshot,
-    site_id: Uuid,
-    site: &NetworkSiteDraft,
-    operator_id: Option<i32>,
-    row_hash: &str,
+    rows: &[NetworkSiteBatchRow],
 ) -> Result<()> {
+    let payload = serde_json::to_value(rows).expect("network site batch rows are serializable");
     sqlx::query(
-        "UPDATE network_sites SET \
-             source_record_id = $2, permit_number = $3, operator_id = $4, \
-             network_type = $5, band_min_hz = $6, band_max_hz = $7, center_hz = $8, \
-             site_ref = $9, \
-             location = ST_SetSRID(ST_MakePoint($10, $11), 4326)::geography, \
-             location_name = $12, teryt_code = $13, status = $14::station_status, \
-             valid_from = $15, valid_to = $16, last_seen_snapshot = $17, \
-             source_dataset = $18, source_file = $19, source_url = $20, \
-             source_license = $21, retrieved_at = $22, row_hash = $23 \
-         WHERE id = $1",
+        "UPDATE network_sites AS s SET \
+             source_record_id = r.source_record_id, permit_number = r.permit_number, \
+             operator_id = r.operator_id, network_type = r.network_type, \
+             band_min_hz = r.band_min_hz, band_max_hz = r.band_max_hz, \
+             center_hz = r.center_hz, site_ref = r.site_ref, \
+             location = CASE WHEN r.lat IS NULL OR r.lon IS NULL THEN NULL \
+                             ELSE ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326)::geography END, \
+             location_name = r.location_name, teryt_code = r.teryt_code, \
+             status = r.status::station_status, valid_from = r.valid_from, \
+             valid_to = r.valid_to, last_seen_snapshot = $2::date, \
+             source_dataset = r.source_dataset, source_file = r.source_file, \
+             source_url = r.source_url, source_license = r.source_license, \
+             retrieved_at = r.retrieved_at, row_hash = r.row_hash \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             business_key text, source_record_id text, permit_number text, \
+             operator_id int, network_type text, band_min_hz bigint, band_max_hz bigint, \
+             center_hz bigint, site_ref text, lat float8, lon float8, location_name text, \
+             teryt_code text, status text, valid_from date, valid_to date, \
+             source_dataset text, source_file text, source_url text, \
+             source_license text, retrieved_at timestamptz, row_hash text\
+         ) \
+         WHERE s.business_key = r.business_key",
     )
-    .bind(site_id)
-    .bind(&site.source_record_id)
-    .bind(&site.permit_number)
-    .bind(operator_id)
-    .bind(site.network_type.as_str())
-    .bind(site.band_min_hz)
-    .bind(site.band_max_hz)
-    .bind(site.center_hz)
-    .bind(&site.site_ref)
-    .bind(site.location.map(|location| location.lon()))
-    .bind(site.location.map(|location| location.lat()))
-    .bind(&site.location_name)
-    .bind(&site.teryt_code)
-    .bind(site.status.as_str())
-    .bind(site.valid_from)
-    .bind(site.valid_to)
+    .bind(payload)
     .bind(snapshot.snapshot_date)
-    .bind(&site.source_dataset)
-    .bind(&site.source_file)
-    .bind(&site.source_url)
-    .bind(&site.source_license)
-    .bind(site.retrieved_at)
-    .bind(row_hash)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Refreshes the seen timestamp and provenance of unchanged rows in one batch.
+async fn update_network_sites_seen_batch(
+    tx: &mut Tx<'_>,
+    snapshot: &Snapshot,
+    rows: &[NetworkSiteBatchRow],
+) -> Result<()> {
+    let payload = serde_json::to_value(rows).expect("network site batch rows are serializable");
+    sqlx::query(
+        "UPDATE network_sites AS s SET \
+             last_seen_snapshot = $2::date, retrieved_at = r.retrieved_at, \
+             status = r.status::station_status, source_dataset = r.source_dataset, \
+             source_file = r.source_file, source_url = r.source_url, \
+             source_license = r.source_license \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             business_key text, status text, retrieved_at timestamptz, \
+             source_dataset text, source_file text, source_url text, \
+             source_license text\
+         ) \
+         WHERE s.business_key = r.business_key",
+    )
+    .bind(payload)
+    .bind(snapshot.snapshot_date)
     .execute(&mut **tx)
     .await?;
     Ok(())
