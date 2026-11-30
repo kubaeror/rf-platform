@@ -345,15 +345,32 @@ describe('AdminDataStatusPage', () => {
     expect(within(rows[1]).getAllByText('Brak')).toHaveLength(2)
   })
 
-  it('renders the last-attempt error but not a successful attempt error', async () => {
+  it('uses the last success for snapshot and counts after a failed attempt', async () => {
     server.use(
       dataStatusHandler(() =>
         makeDataStatus({
           sources: [
             makeSource({
               source_type: 'RRL',
+              last_success: makeRunRef({
+                id: 1,
+                snapshot_date: '2026-10-01',
+                rows_read: 55,
+                rows_inserted: 6,
+                rows_updated: 4,
+                rows_expired: 1,
+              }),
               last_attempt: makeRunRef({
+                id: 3,
                 status: 'FAILED',
+                phase: 'DOWNLOAD',
+                snapshot_date: '2026-11-30',
+                started_at: '2026-11-30T11:00:00Z',
+                finished_at: '2026-11-30T11:01:00Z',
+                rows_read: 0,
+                rows_inserted: 0,
+                rows_updated: 0,
+                rows_expired: 0,
                 error: 'download failed',
               }),
             }),
@@ -377,6 +394,14 @@ describe('AdminDataStatusPage', () => {
       'title',
       'download failed',
     )
+    expect(within(rows[0]).getByText('01.10.2026')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Odczytane: 55')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Wstawione: 6')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Zaktualizowane: 4')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Wygaszone: 1')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('30.11.2026 11:05')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('30.11.2026 12:01')).toBeInTheDocument()
+    expect(within(rows[0]).queryByText('Odczytane: 0')).not.toBeInTheDocument()
     expect(
       within(rows[1]).queryByText('download failed'),
     ).not.toBeInTheDocument()

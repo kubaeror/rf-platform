@@ -22,7 +22,7 @@ use sqlx::PgPool;
 use uke_ingestor::dane::Snapshot;
 use uke_ingestor::db::DbWriter;
 use uke_ingestor::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
-use uke_ingestor::progress::DEFAULT_BATCH_SIZE;
+use uke_ingestor::progress::{DEFAULT_BATCH_SIZE, SOURCE_BATCH_MAX};
 use uke_ingestor::sources::Source;
 use uuid::Uuid;
 
@@ -1114,6 +1114,65 @@ async fn reverse_radiolink_sources_do_not_duplicate(pool: PgPool) {
     assert_eq!(count(&pool, "stations").await, 1);
     assert_eq!(count(&pool, "station_channels").await, 1);
     assert_eq!(count(&pool, "station_sources").await, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn source_duplicate_identity_within_batch_keeps_last(pool: PgPool) {
+    let mut parsed = parsed_station("Source Duplicate");
+    let mut first = parsed.sources[0].clone();
+    first.source_dataset = Some("FIRST".to_string());
+    let mut last = first.clone();
+    last.source_dataset = Some("LAST".to_string());
+    parsed.sources = vec![first, last];
+
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &snap, vec![parsed], false).await;
+
+    assert_eq!(
+        count(&pool, "station_sources").await,
+        1,
+        "one source identity must be inserted once"
+    );
+    let dataset: String = sqlx::query_scalar("SELECT source_dataset FROM station_sources")
+        .fetch_one(&pool)
+        .await
+        .expect("source row is readable");
+    assert_eq!(dataset, "LAST", "the last duplicate must win");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn source_batch_is_capped_without_dropping_rows(pool: PgPool) {
+    let mut parsed = parsed_station("Source Many");
+    let template = parsed.sources[0].clone();
+    parsed.sources = (0..=SOURCE_BATCH_MAX)
+        .map(|index| {
+            let mut source = template.clone();
+            source.source_record_id = Some(format!("RRL/many/{index}"));
+            source.raw = json!({"index": index});
+            source
+        })
+        .collect();
+
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations(&pool, &snap, vec![parsed], false).await;
+
+    assert_eq!(
+        count(&pool, "station_sources").await,
+        (SOURCE_BATCH_MAX + 1) as i64,
+        "chunking must not drop source rows"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

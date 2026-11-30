@@ -136,9 +136,9 @@ function runTimestamp(run: DataStatusRunRef | null): string {
 }
 
 function sourceSnapshot(source: DataStatusSource): string {
-  const run = source.last_attempt ?? source.last_success
-
-  return run ? formatDate(run.snapshot_date) : EMPTY_VALUE
+  return source.last_success
+    ? formatDate(source.last_success.snapshot_date)
+    : EMPTY_VALUE
 }
 
 function sourceAge(source: DataStatusSource): string {
@@ -148,7 +148,7 @@ function sourceAge(source: DataStatusSource): string {
 }
 
 function sourceCounts(source: DataStatusSource) {
-  const run = source.last_attempt ?? source.last_success
+  const run = source.last_success
 
   if (!run) {
     return <span className="text-muted-foreground">{EMPTY_VALUE}</span>
@@ -173,10 +173,10 @@ function SourcesTable({ sources }: { sources: DataStatusSource[] }) {
             <TableHead>Źródło</TableHead>
             <TableHead>Ostatni sukces</TableHead>
             <TableHead>Ostatnia próba</TableHead>
-            <TableHead>Snapshot</TableHead>
-            <TableHead>Wiek</TableHead>
-            <TableHead>Liczby</TableHead>
-            <TableHead>Błąd</TableHead>
+            <TableHead>Snapshot (ostatni sukces)</TableHead>
+            <TableHead>Wiek od sukcesu</TableHead>
+            <TableHead>Liczby (ostatni sukces)</TableHead>
+            <TableHead>Błąd ostatniej próby</TableHead>
             <TableHead>Stan</TableHead>
           </TableRow>
         </TableHeader>

@@ -20,6 +20,7 @@ const IP_NON_ADMIN_INGEST: &str = "203.0.113.31";
 const IP_UNAUTH_INGEST: &str = "203.0.113.32";
 const IP_PROGRESS_INGEST: &str = "203.0.113.33";
 const IP_LEGACY_INGEST: &str = "203.0.113.34";
+const IP_NEW_FORMAT_INGEST: &str = "203.0.113.36";
 const IP_SENSITIVE_INGEST: &str = "203.0.113.35";
 
 /// The `resource_url` and `file_sha256` written by [`seed_run`]. Both values are
@@ -453,6 +454,66 @@ async fn legacy_succeeded_run_is_normalized(pool: PgPool) {
         "legacy run without progress reports rows_read as processed"
     );
     assert!(item["rows_total"].is_null());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn new_format_succeeded_run_with_zero_total_is_not_normalized(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_NEW_FORMAT_INGEST,
+        "new-format-admin",
+        "new format password",
+    )
+    .await;
+
+    let run = seed_run(
+        &state.db,
+        SeedRun {
+            source_type: "PWP",
+            dataset_id: "pwp-2026-03-07",
+            snapshot_date: "2026-03-07",
+            status: "SUCCEEDED",
+            phase: "DONE",
+            rows_read: 5,
+            rows_total: Some(0),
+            rows_processed: 0,
+            error: None,
+            started_at: "2026-03-07T10:00:00Z",
+        },
+    )
+    .await;
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/admin/ingest-runs",
+            IP_NEW_FORMAT_INGEST,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(item_ids(&body), vec![run]);
+
+    let item = &body["items"][0];
+    assert_eq!(
+        item["rows_total"], 0,
+        "a recorded total marks a new-format run"
+    );
+    assert_eq!(
+        item["rows_processed"], 0,
+        "processing zero prepared rows must not be rewritten to rows_read"
+    );
+    assert_eq!(item["rows_read"], 5);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

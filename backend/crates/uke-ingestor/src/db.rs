@@ -23,7 +23,7 @@ use crate::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, 
 use crate::error::Result;
 use crate::progress::{
     CHANNEL_BATCH_MAX, DEFAULT_BATCH_SIZE, HISTORY_BATCH_MAX, MAX_BATCH_SIZE, ProgressDelta,
-    ProgressReporter, STATION_BATCH_MAX,
+    ProgressReporter, SOURCE_BATCH_MAX, STATION_BATCH_MAX,
 };
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -1231,9 +1231,14 @@ async fn write_sources_batch(
     if rows.is_empty() {
         return Ok(());
     }
-    let batch: Vec<SourceBatchRow> = rows
-        .iter()
-        .map(|(station_id, source)| SourceBatchRow {
+
+    // One INSERT cannot touch the same unique source identity twice, and an
+    // UPDATE ... FROM with duplicate matches would be nondeterministic. Fold
+    // the rows by identity first, keeping the last draft, then bound the
+    // statement size independently of the station batch.
+    let mut deduped: HashMap<(Uuid, String, String, String), SourceBatchRow> = HashMap::new();
+    for (station_id, source) in rows {
+        let row = SourceBatchRow {
             station_id: *station_id,
             source_type: source.source_type.as_str().to_string(),
             source_record_id: source.source_record_id.clone(),
@@ -1247,44 +1252,55 @@ async fn write_sources_batch(
             raw: source.raw.clone(),
             row_hash: keys::source_row_hash(source),
             occurrence_count: source.occurrence_count as i32,
-        })
-        .collect();
-    let payload = serde_json::to_value(&batch).expect("source batch rows are serializable");
-    sqlx::query(
-        "INSERT INTO station_sources (\
-             station_id, source_type, source_record_id, source_dataset, source_file, \
-             source_url, source_license, retrieved_at, raw, row_hash, occurrence_count\
-         ) \
-         SELECT r.station_id, r.source_type, r.source_record_id, r.source_dataset, \
-                r.source_file, r.source_url, r.source_license, r.retrieved_at, r.raw, \
-                r.row_hash, r.occurrence_count \
-         FROM jsonb_to_recordset($1::jsonb) AS r(\
-             station_id uuid, source_type text, source_record_id text, \
-             source_dataset text, source_file text, source_url text, \
-             source_license text, retrieved_at timestamptz, raw jsonb, row_hash text, \
-             occurrence_count int\
-         ) \
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&payload)
-    .execute(&mut **tx)
-    .await?;
+        };
+        let key = (
+            row.station_id,
+            row.source_type.clone(),
+            row.source_record_id.clone().unwrap_or_default(),
+            row.row_hash.clone(),
+        );
+        deduped.insert(key, row);
+    }
 
-    sqlx::query(
-        "UPDATE station_sources AS s \
-         SET occurrence_count = r.occurrence_count, raw = r.raw, \
-             retrieved_at = r.retrieved_at \
-         FROM jsonb_to_recordset($1::jsonb) AS r(\
-             station_id uuid, source_type text, source_record_id text, \
-             retrieved_at timestamptz, raw jsonb, row_hash text, occurrence_count int\
-         ) \
-         WHERE s.station_id = r.station_id AND s.source_type = r.source_type \
-           AND COALESCE(s.source_record_id, '') = COALESCE(r.source_record_id, '') \
-           AND s.row_hash = r.row_hash",
-    )
-    .bind(payload)
-    .execute(&mut **tx)
-    .await?;
+    let batch: Vec<SourceBatchRow> = deduped.into_values().collect();
+    for chunk in chunks(&batch, SOURCE_BATCH_MAX) {
+        let payload = serde_json::to_value(chunk).expect("source batch rows are serializable");
+        sqlx::query(
+            "INSERT INTO station_sources (\
+                 station_id, source_type, source_record_id, source_dataset, source_file, \
+                 source_url, source_license, retrieved_at, raw, row_hash, occurrence_count\
+             ) \
+             SELECT r.station_id, r.source_type, r.source_record_id, r.source_dataset, \
+                    r.source_file, r.source_url, r.source_license, r.retrieved_at, r.raw, \
+                    r.row_hash, r.occurrence_count \
+             FROM jsonb_to_recordset($1::jsonb) AS r(\
+                 station_id uuid, source_type text, source_record_id text, \
+                 source_dataset text, source_file text, source_url text, \
+                 source_license text, retrieved_at timestamptz, raw jsonb, row_hash text, \
+                 occurrence_count int\
+             ) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&payload)
+        .execute(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE station_sources AS s \
+             SET occurrence_count = r.occurrence_count, raw = r.raw, \
+                 retrieved_at = r.retrieved_at \
+             FROM jsonb_to_recordset($1::jsonb) AS r(\
+                 station_id uuid, source_type text, source_record_id text, \
+                 retrieved_at timestamptz, raw jsonb, row_hash text, occurrence_count int\
+             ) \
+             WHERE s.station_id = r.station_id AND s.source_type = r.source_type \
+               AND COALESCE(s.source_record_id, '') = COALESCE(r.source_record_id, '') \
+               AND s.row_hash = r.row_hash",
+        )
+        .bind(&payload)
+        .execute(&mut **tx)
+        .await?;
+    }
     Ok(())
 }
 

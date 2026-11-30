@@ -1084,6 +1084,33 @@ mod tests {
         assert_eq!(content_type("bin"), "application/octet-stream");
     }
 
+    #[tokio::test]
+    async fn run_scope_applies_the_configured_batch_size() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://rf:rf@127.0.0.1:1/rf_platform")
+            .expect("lazy pool");
+        let config = Config::from_lookup(|_| None).expect("config defaults");
+        let ctx = IngestContext::new(
+            config,
+            RunOptions {
+                batch_size: 7,
+                ..RunOptions::default()
+            },
+            Some(DbWriter::new(pool)),
+            None,
+        )
+        .expect("context");
+
+        let (writer, progress) = run_scope(&ctx, Some(1), "RRL").expect("run scope");
+
+        assert_eq!(
+            writer.expect("writer").batch_size(),
+            7,
+            "RunOptions.batch_size must reach the run-scoped writer"
+        );
+        assert!(progress.is_some(), "a writing run gets a progress reporter");
+    }
+
     #[test]
     fn expiration_is_gated_by_latest_data_and_issues() {
         let options = RunOptions::default();

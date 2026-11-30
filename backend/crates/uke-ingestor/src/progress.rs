@@ -20,11 +20,15 @@ pub const STATION_BATCH_MAX: usize = 500;
 pub const CHANNEL_BATCH_MAX: usize = 1000;
 /// Largest history batch the writer may use.
 pub const HISTORY_BATCH_MAX: usize = 250;
+/// Largest source provenance batch the writer may use.
+pub const SOURCE_BATCH_MAX: usize = 1000;
 
 /// Default row threshold between progress updates.
 const DEFAULT_FLUSH_ROWS: usize = 500;
 /// Default time threshold between progress updates.
 const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// Upper bound on one progress write, including pool acquisition.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Stage of an ingest run recorded in `ingest_runs.phase`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -209,7 +213,7 @@ impl ProgressReporter {
             (snapshot, elapsed)
         };
 
-        let result = sqlx::query(
+        let query = sqlx::query(
             "UPDATE ingest_runs \
              SET phase = $2, rows_total = $3, rows_processed = $4, \
                  rows_inserted = $5, rows_updated = $6, rows_expired = $7, \
@@ -222,12 +226,12 @@ impl ProgressReporter {
         .bind(snapshot.processed as i64)
         .bind(snapshot.inserted as i64)
         .bind(snapshot.updated as i64)
-        .bind(snapshot.expired as i64)
-        .execute(&self.pool)
-        .await;
+        .bind(snapshot.expired as i64);
+
+        let result = tokio::time::timeout(FLUSH_TIMEOUT, query.execute(&self.pool)).await;
 
         match result {
-            Ok(_) => tracing::info!(
+            Ok(Ok(_)) => tracing::info!(
                 run_id = self.run_id,
                 source = self.source,
                 phase = snapshot.phase.as_str(),
@@ -239,12 +243,19 @@ impl ProgressReporter {
                 elapsed_ms = elapsed.as_millis() as u64,
                 "ingest progress"
             ),
-            Err(error) => tracing::warn!(
+            Ok(Err(error)) => tracing::warn!(
                 run_id = self.run_id,
                 source = self.source,
                 phase = snapshot.phase.as_str(),
                 error = %error,
                 "failed to record ingest progress"
+            ),
+            Err(_) => tracing::warn!(
+                run_id = self.run_id,
+                source = self.source,
+                phase = snapshot.phase.as_str(),
+                timeout_secs = FLUSH_TIMEOUT.as_secs(),
+                "timed out recording ingest progress"
             ),
         }
     }

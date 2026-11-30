@@ -46,14 +46,17 @@ struct IngestRunRow {
 ///
 /// Rows written before schema 17 always ended in `DOWNLOAD` and never recorded
 /// write progress, so a successful run reports `DONE` and treats every read row
-/// as processed. This is read-side only: stored rows are left untouched.
+/// as processed. A run that recorded `rows_total` wrote progress, even when the
+/// prepared and processed totals are both zero, so it is left untouched. This
+/// is read-side only: stored rows are left untouched.
 pub(crate) fn normalize_legacy_run(
     status: &str,
     phase: &mut String,
+    rows_total: Option<i64>,
     rows_read: i64,
     rows_processed: &mut i64,
 ) {
-    if status != "SUCCEEDED" {
+    if status != "SUCCEEDED" || rows_total.is_some() {
         return;
     }
 
@@ -71,6 +74,7 @@ impl From<IngestRunRow> for IngestRunSummary {
         normalize_legacy_run(
             &row.status,
             &mut row.phase,
+            row.rows_total,
             row.rows_read,
             &mut row.rows_processed,
         );

@@ -45,8 +45,11 @@ Row semantics:
   deduplication (`StationAccumulator`). It is `NULL` until `WRITE` starts and
   is not necessarily equal to `rows_read`.
 - `rows_processed` — rows handled by completed write batches in this run. It is
-  monotonic, never exceeds `rows_total` (database check constraint), and for
-  pipeline input satisfies `rows_processed <= rows_read`.
+  monotonic in normal production use, never exceeds `rows_total` (database
+  check constraint), and for pipeline input satisfies
+  `rows_processed <= rows_read`. A lowered `set_total` can reduce it: the
+  reporter clamps accumulated progress to the new total so the database
+  constraint still holds.
 - `last_progress_at` — last time any phase or batch progress was written. It is
   set at run start, on every flush, and on finish/failure.
 
@@ -70,14 +73,17 @@ ingest.
 
 ## Batch size
 
-`--batch-size N` (also `batch_size` in the CLI) controls how many prepared rows
-the writer handles in one batch:
+`--batch-size N` controls how many prepared rows the writer handles in one
+batch:
 
 - Default: **500**.
 - Accepted range: **1–2000**. Out-of-range values are rejected at argument
   parsing; the writer also clamps defensively.
 - It is an upper bound. Station batches are additionally capped at 500,
-  channels at 1000, and history rows at 250.
+  channels at 1000, history rows at 250, and source provenance rows at 1000.
+  Source rows are also deduplicated by `(station_id, source_type,
+  source_record_id, row_hash)` within the batch, last row wins, before the
+  insert/update.
 - It does **not** change transaction boundaries: each snapshot is still
   written in **one transaction**. Batching bounds memory, statement size, lock
   hold time, and how often progress advances.
@@ -203,8 +209,8 @@ Success criteria:
 - No run is marked stalled while a normal batch is under 2 minutes; `DOWNLOAD`
   and `PARSE` are never marked stalled.
 - `batch_size` `1`, `2`, and `500` produce identical final station, channel,
-  source, and history state for pipeline input (covered by the ignored
-  acceptance tests).
+  source, and history state for pipeline input (covered by `tests/db.rs` in
+  `backend/crates/uke-ingestor`, not the acceptance suite).
 - `CONFIRMED_DEAD`, `EXPIRED`, reactivation, and expiry behavior are unchanged.
 
 ## Rollout
@@ -237,10 +243,11 @@ Migration 0017 is additive. Application rollback does not require reversing
 the schema.
 
 - **Old ingestor keeps writing.** An ingestor-16 binary still writes data, but
-  its completed runs leave `phase = 'DOWNLOAD'` and `rows_processed = 0`. The
-  API normalizes `SUCCEEDED` + `DOWNLOAD` to `DONE` and `rows_processed =
-  rows_read` on read, so the panel does not misreport legacy runs. Stored rows
-  are not modified.
+  its completed runs leave `phase = 'DOWNLOAD'`, `rows_processed = 0`, and
+  `rows_total` unset. The API normalizes legacy `SUCCEEDED` runs without a
+  recorded total: `DOWNLOAD` becomes `DONE` and `rows_processed = rows_read`, so
+  the panel does not misreport them. Runs that did record a prepared total are
+  never rewritten. Stored rows are not modified.
 - **New ingestor is the problem.** Stop it and deploy the previous image. Data
   and migration 0017 stay in place.
 - **Batching is the problem.** Switch to `--batch-size 1` without changing the

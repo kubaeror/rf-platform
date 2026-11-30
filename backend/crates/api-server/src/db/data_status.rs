@@ -298,6 +298,7 @@ struct SourceRunRow {
     started_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
     rows_read: i64,
+    rows_total: Option<i64>,
     rows_inserted: i64,
     rows_updated: i64,
     rows_expired: i64,
@@ -307,11 +308,13 @@ struct SourceRunRow {
 impl SourceRunRow {
     fn into_ref(mut self, now: DateTime<Utc>) -> DataStatusRunRef {
         // The compact ref has no `rows_processed` field, so the helper's
-        // processed-count normalization is intentionally discarded here.
+        // processed-count normalization is intentionally discarded here. The
+        // `rows_total` gate still keeps new-format runs from being rewritten.
         let mut rows_processed = 0;
         normalize_legacy_run(
             &self.status,
             &mut self.phase,
+            self.rows_total,
             self.rows_read,
             &mut rows_processed,
         );
@@ -337,14 +340,14 @@ impl SourceRunRow {
 const LATEST_ATTEMPT_SQL: &str = "\
     SELECT DISTINCT ON (source_type) \
         id, source_type, status, phase, snapshot_date, started_at, finished_at, \
-        rows_read, rows_inserted, rows_updated, rows_expired, error \
+        rows_read, rows_total, rows_inserted, rows_updated, rows_expired, error \
     FROM ingest_runs \
     ORDER BY source_type, started_at DESC, id DESC";
 
 const LATEST_SUCCESS_SQL: &str = "\
     SELECT DISTINCT ON (source_type) \
         id, source_type, status, phase, snapshot_date, started_at, finished_at, \
-        rows_read, rows_inserted, rows_updated, rows_expired, error \
+        rows_read, rows_total, rows_inserted, rows_updated, rows_expired, error \
     FROM ingest_runs \
     WHERE status = 'SUCCEEDED' \
     ORDER BY source_type, started_at DESC, id DESC";
