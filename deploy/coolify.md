@@ -369,7 +369,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 17), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 18), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -444,10 +444,11 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0017`, including `0017_ingest_progress.sql` for run phase
-and row progress). Run the migration job manually and confirm it exits
-`0` before deploying the API. If a migration fails, fix it and re-run the job;
-the API is not replaced until you deploy it separately.
+(migrations `0001`–`0018`, including `0017_ingest_progress.sql` for run phase
+and row progress and `0018_ingest_quality_and_site_category.sql` for quality
+counters and BTS site categories). Run the migration job manually and confirm
+it exits `0` before deploying the API. If a migration fails, fix it and re-run
+the job; the API is not replaced until you deploy it separately.
 
 `EXPECTED_SCHEMA_VERSION` in
 `backend/crates/api-server/src/lib.rs` must be bumped in the same change that
@@ -883,12 +884,14 @@ A code change does not need to be deployed on the ingestion schedule; deploy
 the new image manually, then retag it for the host timer as described in
 [`deploy/scheduler/README.md`](../deploy/scheduler/README.md).
 
-### Schema-17 rollout order
+### Schema-18 rollout order
 
-Deploy in this order: migration `0017` → API 17 → new ingestor image →
-`run --source rrl --limit 100` → full `run --source rrl` → review the admin
-panel. Do not start a full source or the monthly timer until the limited run
-reaches `DONE`. The full procedure, benchmark criteria, and rollback are in the
+Deploy in this order: migration `0018` → API 18 → new ingestor image →
+`run --source rrl --limit 100` → targeted Phase 0 sources → full `run --all
+--skip-invalid` → review the admin panel and
+`scripts/verify-ingest-phase0.sql`. Do not start a full source or the monthly
+timer until the limited run reaches `DONE`. The full procedure, benchmark
+criteria, and rollback are in the
 [ingest operations runbook](../docs/runbooks/ingest-operations.md#rollout).
 
 ### Logs and failure handling
@@ -1813,11 +1816,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 17). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 18). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0017_ingest_progress.sql`.
+`0018_ingest_quality_and_site_category.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

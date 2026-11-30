@@ -6,17 +6,23 @@
 //! contract: counts, idempotency, expiration/reactivation, RODO minimisation,
 //! packed coordinates, GSM-R sites, PKP joins, and reference confidence.
 
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDate;
+use bytes::Bytes;
+use chrono::{NaiveDate, Utc};
+use core_models::enums::SiteCategory;
+use rust_xlsxwriter::Workbook;
 use sqlx::PgPool;
+use uke_ingestor::archive::RawArchive;
 use uke_ingestor::config::Config;
 use uke_ingestor::dane::Snapshot;
 use uke_ingestor::db::DbWriter;
+use uke_ingestor::drafts::{ParseContext, ParsedData};
 use uke_ingestor::pipeline::{
-    IngestContext, RunOptions, SourceReport, load_fixture_snapshots, run_snapshots,
+    IngestContext, RunOptions, SourceReport, load_fixture_snapshots, run_parsed, run_snapshots,
 };
-use uke_ingestor::sources::{Source, pkp};
+use uke_ingestor::sources::{Source, gsm, pkp};
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -58,6 +64,71 @@ fn rrl_snapshot(snapshot_date: NaiveDate, filename: &str) -> Snapshot {
         title: "Wykaz pozwolen radiowych".to_string(),
         license: "CC BY 4.0".to_string(),
     }
+}
+
+/// Headers observed in the GSM dataset (`1075`) workbooks.
+const GSM_HEADERS: [&str; 11] = [
+    "Nazwa operatora",
+    "Nr decyzji",
+    "Rodzaj decyzji",
+    "Data wydania",
+    "Data ważności",
+    "Dł geogr stacji",
+    "Szer geogr stacji",
+    "Miejscowość",
+    "Lokalizacja",
+    "IdStacji",
+    "TERYT",
+];
+
+fn gsm_snapshot() -> Snapshot {
+    Snapshot {
+        source: Source::Gsm,
+        dataset_id: "1075".to_string(),
+        snapshot_date: date(2026, 9, 30),
+        resource_url: "fixture://gsm-phase0.zip".to_string(),
+        filename: "gsm-phase0.zip".to_string(),
+        format: "zip".to_string(),
+        title: "Stacje sieci komórkowych".to_string(),
+        license: "CC BY 4.0".to_string(),
+    }
+}
+
+fn gsm_workbook(rows: &[[&str; 11]]) -> Vec<u8> {
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+
+    for (column, header) in GSM_HEADERS.iter().enumerate() {
+        sheet
+            .write_string(0, column as u16, *header)
+            .expect("write GSM header");
+    }
+    for (row_index, row) in rows.iter().enumerate() {
+        for (column, value) in row.iter().enumerate() {
+            sheet
+                .write_string((row_index + 1) as u32, column as u16, *value)
+                .expect("write GSM row");
+        }
+    }
+
+    workbook.save_to_buffer().expect("serialize GSM workbook")
+}
+
+fn gsm_archive(rows: &[[&str; 11]]) -> Bytes {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer
+            .start_file("5G700.xlsx", options)
+            .expect("start GSM ZIP entry");
+        writer
+            .write_all(&gsm_workbook(rows))
+            .expect("write GSM ZIP entry");
+        writer.finish().expect("finish GSM ZIP");
+    }
+    Bytes::from(cursor.into_inner())
 }
 
 fn assert_reports_succeeded(reports: &[SourceReport]) {
@@ -349,4 +420,143 @@ async fn fixture_pipeline_satisfies_the_acceptance_contract(pool: PgPool) {
             .await
             .expect("ingest runs are readable");
     assert_eq!(failed_runs, 0, "every ingest run must end SUCCEEDED");
+}
+
+/// A GSM-like snapshot proves the Phase 0 contract through the real pipeline:
+/// a site without coordinates is persisted with a NULL location, a non-default
+/// `site_category` survives the database round trip, and duplicate source rows
+/// are reported as `rows_deduplicated` on the completed run.
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn gsm_missing_coordinates_and_quality_counters_survive_the_database(pool: PgPool) {
+    const MISSING: [&str; 11] = [
+        "Orange",
+        "DZC.WAN.5111.1.2025.2",
+        "zmP",
+        "2025-01-01",
+        "2035-12-31",
+        "",
+        "",
+        "Konstancin",
+        "",
+        "14841",
+        "1418023",
+    ];
+    const WITH_COORDINATES: [&str; 11] = [
+        "Orange",
+        "DZC.WAN.5111.9.2025.2",
+        "zmP",
+        "2025-01-01",
+        "2035-12-31",
+        "21E04'59\"",
+        "52N04'44\"",
+        "Warszawa",
+        "",
+        "14842",
+        "1465011",
+    ];
+
+    let snapshot = gsm_snapshot();
+    let archive = RawArchive::from_bytes(
+        &snapshot,
+        gsm_archive(&[MISSING, MISSING, WITH_COORDINATES]),
+        u64::MAX,
+    )
+    .expect("build GSM archive");
+    let parse_context = ParseContext::new(snapshot.clone(), Utc::now());
+    let mut parsed = gsm::parse(&archive, &parse_context).expect("parse GSM archive");
+
+    assert_eq!(parsed.rows_read, 3, "two duplicate plus one distinct row");
+    assert_eq!(parsed.rows_skipped, 0);
+    let ParsedData::NetworkSites(sites) = &mut parsed.data else {
+        panic!("expected network sites, got {:?}", parsed.data);
+    };
+    assert_eq!(sites.len(), 2, "exact duplicates must collapse");
+
+    // Force a non-default category so the assertion cannot pass through the
+    // database default. BTS is checked on the coordinate-less site below.
+    let other = sites
+        .iter_mut()
+        .find(|site| site.site_ref.as_deref() == Some("14842"))
+        .expect("distinct site is present");
+    other.site_category = SiteCategory::Other;
+
+    let ctx = context(&pool);
+    let counts = run_parsed(&ctx, &snapshot, parsed)
+        .await
+        .expect("write parsed GSM snapshot");
+
+    assert_eq!(counts.rows_read, 3);
+    assert_eq!(counts.rows_skipped, 0);
+    assert_eq!(
+        counts.rows_deduplicated, 1,
+        "one duplicate source row must be reported as deduplicated"
+    );
+    assert_eq!(counts.inserted, 2);
+    assert_eq!(counts.updated, 0);
+
+    let (location_is_null, site_category, network_type, location_name): (
+        bool,
+        String,
+        String,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT location IS NULL, site_category, network_type, location_name \
+         FROM network_sites WHERE site_ref = $1",
+    )
+    .bind("14841")
+    .fetch_one(&pool)
+    .await
+    .expect("coordinate-less network site is readable");
+    assert!(
+        location_is_null,
+        "a GSM site without coordinates must persist location = NULL"
+    );
+    assert_eq!(
+        site_category, "BTS",
+        "GSM sites default to the BTS category"
+    );
+    assert_eq!(
+        network_type, "NR",
+        "the workbook still determines the network type"
+    );
+    assert_eq!(location_name.as_deref(), Some("Konstancin"));
+
+    let (other_category, other_location_is_null): (String, bool) = sqlx::query_as(
+        "SELECT site_category, location IS NULL FROM network_sites WHERE site_ref = $1",
+    )
+    .bind("14842")
+    .fetch_one(&pool)
+    .await
+    .expect("OTHER network site is readable");
+    assert_eq!(
+        other_category, "OTHER",
+        "site_category must survive the draft-to-database round trip"
+    );
+    assert!(!other_location_is_null);
+
+    let (rows_read, rows_skipped, rows_deduplicated, rows_total, rows_processed): (
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+    ) = sqlx::query_as(
+        "SELECT rows_read, rows_skipped, rows_deduplicated, rows_total, rows_processed \
+         FROM ingest_runs ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("completed run is readable");
+    assert_eq!(
+        (
+            rows_read,
+            rows_skipped,
+            rows_deduplicated,
+            rows_total,
+            rows_processed
+        ),
+        (3, Some(0), Some(1), Some(2), 2),
+        "the completed run must persist counters and the prepared total"
+    );
 }

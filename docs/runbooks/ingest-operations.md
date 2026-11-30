@@ -18,6 +18,10 @@ Start here when an ingest looks slow, stuck, or missing.
 | `FAILED` row with a parse error | `ingest_runs.error`, container log | Publisher changed a file, or noisy PDF rows need `--skip-invalid`. |
 | Snapshot skipped after a failure | `ingest_runs` for that snapshot | Reruns skip a snapshot that already succeeded; a failed snapshot is retried. |
 | A run finishes but station/channel counts look unchanged | `rows_read`, `rows_total`, `rows_inserted`, `rows_updated`, `rows_expired` | The run was idempotent, or a limited/snapshot-filtered run never expires missing rows. |
+| Quality counters show `—` on an old run | Run date and the applied migration | Expected for runs recorded before migration 0018; `NULL` means “not recorded”, not zero. |
+| A full run did not expire missing rows | `rows_skipped` and parser warnings | A skipped row or validation error disables expiration for that snapshot; review the issue first. |
+| “Źródła z błędem” differs from `failed_runs_7d` | Latest attempt per source versus all failed runs | They measure different things: current failing sources versus failed runs in the last 7 days. |
+| BTS card or map layer is empty | `network_sites.site_category` and the GSM run | BTS is a category over `network_sites`, not a separate source; check that a GSM run succeeded and wrote `BTS` rows. |
 
 A run that is still `RUNNING` after 24 hours is treated as stuck by the
 watchdog (`WATCHDOG_INGEST_RUNNING_MAX_SECS`). A source with no successful run
@@ -41,9 +45,20 @@ Row semantics:
 
 - `rows_read` — source rows read from the snapshot, before validation and
   deduplication.
+- `rows_skipped` (`0018`) — source rows intentionally not imported. It counts
+  parser row drops plus validation failures dropped under `--skip-invalid`
+  (for example an invalid band, date, or required field). A warning about a row
+  that is still imported does **not** increment it.
+- `rows_deduplicated` (`0018`) — source rows collapsed or grouped into unique
+  prepared records after validation. This is **not only exact duplicates**: it
+  includes exact duplicate rows, multiple source rows merged into one station
+  by `StationAccumulator`, duplicate network sites, and duplicate registry
+  entries. The per-snapshot relationship is
+  `rows_read - rows_skipped - rows_deduplicated = prepared unique rows`.
 - `rows_total` — rows prepared for writing after validation, accumulation, and
   deduplication (`StationAccumulator`). It is `NULL` until `WRITE` starts and
-  is not necessarily equal to `rows_read`.
+  therefore equals `rows_read - rows_skipped - rows_deduplicated` for the
+  snapshot; it is not necessarily equal to `rows_read`.
 - `rows_processed` — rows handled by completed write batches in this run. It is
   monotonic in normal production use, never exceeds `rows_total` (database
   check constraint), and for pipeline input satisfies
@@ -52,6 +67,17 @@ Row semantics:
   constraint still holds.
 - `last_progress_at` — last time any phase or batch progress was written. It is
   set at run start, on every flush, and on finish/failure.
+
+Every run that completes under the Phase 0 ingestor writes both quality
+counters, including `0`. Runs recorded before migration `0018` keep `NULL` in
+those columns; the API returns `null` and the admin UI renders `—`. `NULL`
+means the counter was not recorded, not that the run had no skipped or
+deduplicated rows.
+
+A non-zero `rows_skipped` is a data-quality signal and disables expiration for
+that snapshot, so a partial worksheet cannot expire valid rows that were
+merely not understood. Warnings do not block expiration because their rows are
+retained.
 
 Progress is written on a separate connection from the snapshot data
 transaction, so the panel can show a growing count while the write transaction
@@ -70,6 +96,78 @@ ingest.
   the stalled badge, even when a large file takes a long time.
 - **Stale** is a source whose newest `SUCCEEDED` run is older than **35 days**.
   It is a freshness signal, not a statement that a run is hung.
+
+## Source behaviour (Phase 0)
+
+The ingestor expects ten sources: `RRL`, `RADIOLINK`, `PWP`,
+`BROADCAST_RADIO`, `BROADCAST_TV`, `AMATEUR`, `AIRPORT`, `GSM`, `REGISTRY`,
+and `PKP`. PKP has two datasets (`PKP_LINES`, `PKP_GSM_R`) and the registry
+source has several BIP documents; one source can therefore have more than one
+`ingest_runs` row per snapshot date.
+
+### BTS is a site category, not a source
+
+Cellular sites are stored in `network_sites`. Migration `0018` added
+`network_sites.site_category` (`text NOT NULL DEFAULT 'BTS'`,
+`CHECK (site_category IN ('BTS', 'OTHER'))`) plus an index. Existing and new
+GSM rows default to `BTS`; `OTHER` is reserved for future non-BTS site kinds.
+
+- `site_category = 'BTS'` is what the data-status card and the map layer count:
+  `bts_sites` is the BTS subtotal, while `network_sites` is the total including
+  `OTHER`.
+- The map layer is labelled **BTS** and filters
+  `site_category = 'BTS'`; the popup shows `Kategoria`.
+- There is **no separate BTS source**: BTS is a classification of rows inside
+  `network_sites`, and a successful `GSM` run is what produces them.
+- `network_type` still records the radio generation from the workbook:
+  `GSM`, `GSM-R`, `UMTS`, `LTE`, `NR` (5G), `CDMA`, `IOT`, or `UNKNOWN`.
+  `IOT900` imports as `IOT` with an 880–960 MHz band.
+
+### Missing coordinates
+
+For station and site sources, a missing or malformed coordinate does not drop
+the row:
+
+- `GSM`, `PWP`, `BROADCAST_RADIO`, `BROADCAST_TV`, and `AIRPORT` import the
+  record with `location = NULL` and emit a warning. Station rows use
+  `location_precision = 'UNKNOWN'`; broadcast rows also degrade data quality to
+  `MEDIUM`. PWP first tries the strict packed-DMS parser, then the lenient one,
+  and keeps a separately warned `NULL` only when both fail.
+- `RRL` and `AMATEUR` already retained rows with a missing location; their
+  retained-row issues are now warnings instead of skipped rows.
+- `RADIOLINK` is the exception: a link is only meaningful with both endpoints,
+  so a link row with a missing endpoint remains skipped and contributes to
+  `rows_skipped`.
+
+Warnings never block strict runs or expiration. A genuine skipped row does.
+
+### Registry `rlok` multi-frequency records
+
+One `rlok` source record can list several discrete frequencies or ranges. The
+registry parser splits each record into one `registry_entries` row per
+frequency/range, sharing the permit, user/name, validity, status, provenance,
+and location. For example `3035, 3050, 9410 Szczecin`, `9170 MHz, 9438 MHz`, a
+`1327,5 - 1372,5 MHz` range, and a `76,35-76,67 GHz` range each produce
+separate entries; a range keeps its inclusive bounds.
+
+`rows_read` stays the number of source records, so `registry_entries` can
+contain more rows than `rows_read`. A record with no parseable frequency still
+imports as one entry with `frequency_min_hz = NULL` and
+`frequency_max_hz = NULL` and emits a warning; it is not skipped.
+
+### PLK discovery
+
+PLK discovery starts at the stable index
+`https://www.plk-sa.pl/udostepnianie-infrastruktury-kolejowej/zasady-udostepniania-infrastruktury-kolejowej/regulamin-sieci/`
+and filters attachments by filename: `ZAL_1_` becomes `PKP_LINES` and
+`ZAL_2.3_` becomes `PKP_GSM_R`; any year directory is accepted. If the index
+lists no attachments, the client follows the newest
+`regulamin-sieci-YYYY/YYYY` page once and parses that page.
+
+When several attachments match a dataset, the newest year pair
+(`Regulamin_sieci_YYYY-YYYY`, falling back to the `_Reg_YY-YY_` filename form)
+wins, and within that year the highest `v.N` wins. This makes the latest
+regulamin attachment the selected snapshot without hardcoding a year.
 
 ## Batch size
 
@@ -116,15 +214,27 @@ full unfiltered run.
 Both pages require the `admin` role. They are read-only.
 
 - `/admin/ingest-runs` — recent runs, with source, snapshot, status, phase,
-  prepared/total rows, progress bar, inserted/updated/expired counts, start and
-  finish times, last progress, and the `Zawieszony` badge. Use the status and
-  source filters to find a specific run. Backed by
-  `GET /api/v1/admin/ingest-runs`.
-- `/admin/data-status` — snapshot of database versions, summary counts, counts
-  per source, active-only data quality, per-source freshness (stale badge),
-  active `RUNNING` runs with phase/progress/stalled state, and live worker
-  health. The full snapshot refreshes every 60 s; active imports poll every
-  5 s. Backed by `GET /api/v1/admin/data-status`.
+  prepared/total rows, progress bar, skipped/deduplicated counters,
+  inserted/updated/expired counts, start and finish times, last progress, and
+  the `Zawieszony` badge. Use the status and source filters to find a specific
+  run. Backed by `GET /api/v1/admin/ingest-runs`.
+- `/admin/data-status` — snapshot of database versions, summary counts,
+  including the BTS subtotal and total network sites, counts per source,
+  active-only data quality, per-source freshness (stale badge), active
+  `RUNNING` runs with phase/progress/stalled state, source errors, and live
+  worker health. The full snapshot refreshes every 60 s; active imports poll
+  every 5 s. Backed by `GET /api/v1/admin/data-status`.
+
+The data-status quality grid separates two different error measures:
+
+- **Źródła z błędem** (`sources_failing`) — expected sources whose **latest
+  attempt** is `FAILED`. This is the current-state signal to act on.
+- `failed_runs_7d` — all `FAILED` runs started in the last 7 days, including
+  runs for a source that has since recovered. This is the historical volume
+  signal.
+
+For historical runs, `rows_skipped` and `rows_deduplicated` are shown as `—`
+when `NULL`.
 
 How to read a long run:
 
@@ -135,17 +245,28 @@ How to read a long run:
    over 2 minutes is a stalled write, not a normal download or parse.
 4. At the end the run disappears from active imports and appears as
    `SUCCEEDED` / `DONE` in `/admin/ingest-runs`, with
-   `rows_processed = rows_total`.
+   `rows_processed = rows_total` and the quality counters populated (including
+   zero).
 
 SQL equivalent when the panel is unavailable:
 
 ```sql
 SELECT id, source_type, dataset_id, snapshot_date, status, phase,
-       rows_read, rows_total, rows_processed, rows_inserted, rows_updated,
-       rows_expired, started_at, finished_at, last_progress_at, error
+       rows_read, rows_skipped, rows_deduplicated, rows_total, rows_processed,
+       rows_inserted, rows_updated, rows_expired,
+       started_at, finished_at, last_progress_at, error
 FROM ingest_runs
 ORDER BY started_at DESC
 LIMIT 20;
+```
+
+Count BTS versus all network sites with:
+
+```sql
+SELECT site_category, network_type, count(*)
+FROM network_sites
+GROUP BY site_category, network_type
+ORDER BY site_category, network_type;
 ```
 
 ## Benchmark
@@ -213,34 +334,75 @@ Success criteria:
   `backend/crates/uke-ingestor`, not the acceptance suite).
 - `CONFIRMED_DEAD`, `EXPIRED`, reactivation, and expiry behavior are unchanged.
 
+## Verification
+
+Use the read-only Phase 0 check against the database the ingestor writes to:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify-ingest-phase0.sql
+```
+
+It fails unless the newest successful migration version is exactly `18`. It
+then prints:
+
+- the latest successful run per source and dataset, with
+  `rows_skipped`/`rows_deduplicated`;
+- `network_sites` grouped by `network_type` and `site_category`;
+- network sites with a `NULL` location;
+- the 20 most recent runs with phase and counters;
+- the expected ten sources with `last_success`, the latest attempt status, and
+  `failed_runs_7d`.
+
+After a fresh deployment `last_success` is legitimately `NULL` for a source
+that has not run yet, and the counters are `NULL` for runs recorded before
+migration 0018. Treat a missing `last_success` after the source's first
+successful run as a finding.
+
+The database acceptance test covers the same database contract end to end,
+including a GSM-like site with no coordinates, a non-default `site_category`,
+and a duplicate row reported through `rows_deduplicated`:
+
+```bash
+DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
+  cargo test -p uke-ingestor --test acceptance -- --ignored
+```
+
 ## Rollout
 
 Deploy in this order; do not start a full ingest before the limited run passes.
 
-1. **Migration 0017** — run the `rf-migrate` one-off job
+1. **Migration 0018** — run the `rf-migrate` one-off job
    (`sqlx migrate run --source /app/migrations`) or `sqlx migrate run` against
-   staging. Confirm `0017_ingest_progress.sql` is applied.
-2. **API 17** — deploy the API that expects `EXPECTED_SCHEMA_VERSION = 17`
-   and check `/ready` reports schema version 17.
-3. **New ingestor** — deploy the new image and retag it for the host timer.
+   staging. Confirm `0018_ingest_quality_and_site_category.sql` is applied and
+   `scripts/check-schema.sql` passes. The migration is additive: it adds
+   nullable counters and a defaulted site category, with no table rewrite.
+2. **API 18** — deploy the API that expects `EXPECTED_SCHEMA_VERSION = 18`
+   and check `/ready` reports schema version 18.
+3. **New ingestor** — deploy the Phase 0 image and retag it for the host
+   timer.
 4. **Limited run** — `run --source rrl --limit 100`; verify `phase`,
    `rows_processed`, and `DONE` in `/admin/ingest-runs`.
-5. **Full RRL** — `run --source rrl`; watch `/admin/data-status` until
-   `DONE`.
-6. **Remaining sources** — run `radiolink`, `pwp`, `radio`, `tv`, `amateur`,
-   `airport`, `gsm`, `pkp`, and `registry` (or `run --all`, which runs them in
-   the canonical order and seeds the PKP reference CSV after PKP succeeds).
-7. **Cleanup** — repair or remove the stopped `rf-ingestor` resource; confirm
+5. **Phase 0 sources** — run `gsm` and `pkp` first, then the parser-fixed
+   sources `pwp`, `radio`, `tv`, `airport`, and `registry`. Check that GSM
+   wrote `site_category = 'BTS'` rows, `IOT` sites appear when an IOT900
+   workbook is present, and the counters are populated (including zero).
+6. **Full run** — run `--all --skip-invalid`. Warnings are expected for
+   coordinate-less rows; a `FAILED` source must still be understood and fixed.
+7. **Verify** — run `scripts/verify-ingest-phase0.sql`; all ten sources should
+   have `last_success`, BTS should be greater than zero, and recent runs should
+   show populated counters. Check the BTS map layer and popup.
+8. **Cleanup** — repair or remove the stopped `rf-ingestor` resource; confirm
    `rf-migrate` is not needed as a permanent application.
-8. **Admin password** — rotate the admin password after the rollout.
+9. **Admin password** — rotate the admin password after the rollout.
 
-Watch the container logs and the panel during steps 4–6. A `FAILED` source must
-be understood and fixed before the monthly timer is enabled.
+Watch the container logs and the panel during steps 4–7. A run that skipped
+rows still completes under `--skip-invalid`, but it does not expire missing
+rows; review the skipped-row issue before treating the snapshot as complete.
 
 ## Rollback
 
-Migration 0017 is additive. Application rollback does not require reversing
-the schema.
+Migrations 0017 and 0018 are additive. Application rollback does not require
+reversing the schema.
 
 - **Old ingestor keeps writing.** An ingestor-16 binary still writes data, but
   its completed runs leave `phase = 'DOWNLOAD'`, `rows_processed = 0`, and
@@ -248,8 +410,15 @@ the schema.
   recorded total: `DOWNLOAD` becomes `DONE` and `rows_processed = rows_read`, so
   the panel does not misreport them. Runs that did record a prepared total are
   never rewritten. Stored rows are not modified.
+- **Rollback to the pre-Phase-0 ingestor.** An ingestor-17 binary does not read
+  or write the quality counters and leaves them `NULL`; it also omits
+  `site_category` on insert, so the database default `BTS` applies. That is
+  acceptable for a rollback window and does not require a schema change. An
+  API 17 binary also tolerates the extra columns. The older image also lacks
+  the Phase 0 parser fixes, so expect the IOT900/PLK discovery failures and
+  coordinate-less row skips to return until the Phase 0 image is restored.
 - **New ingestor is the problem.** Stop it and deploy the previous image. Data
-  and migration 0017 stay in place.
+  and migrations 0017/0018 stay in place.
 - **Batching is the problem.** Switch to `--batch-size 1` without changing the
   image. The writer must behave correctly at 1; this is also the regression
   setting for batch equivalence.
@@ -257,6 +426,6 @@ the schema.
   must never fail an ingest. Check the `ingest progress` log lines first. A
   temporary patch can omit `with_progress` from the pipeline, but that removes
   panel visibility and is not a normal rollback.
-- **Schema rollback.** Do not reverse migration 0017 in production without a
-  verified backup. The added columns and index are additive; the API and old
-  ingestor tolerate them.
+- **Schema rollback.** Do not reverse migration 0017 or 0018 in production
+  without a verified backup. The added columns and index are additive; the API
+  and older ingestor tolerate them.
