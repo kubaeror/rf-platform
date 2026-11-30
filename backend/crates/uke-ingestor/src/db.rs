@@ -14,6 +14,7 @@ use core_models::models::{ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, St
 use core_models::text::normalize_text;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -21,8 +22,8 @@ use crate::dane::Snapshot;
 use crate::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
 use crate::error::Result;
 use crate::progress::{
-    CHANNEL_BATCH_MAX, DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, ProgressDelta, ProgressReporter,
-    STATION_BATCH_MAX,
+    CHANNEL_BATCH_MAX, DEFAULT_BATCH_SIZE, HISTORY_BATCH_MAX, MAX_BATCH_SIZE, ProgressDelta,
+    ProgressReporter, STATION_BATCH_MAX,
 };
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -261,7 +262,7 @@ impl DbWriter {
             let mut modified_rows = Vec::new();
             let mut seen_rows = Vec::new();
             let mut reactivating_ids = HashSet::new();
-            let mut history_before = HashMap::new();
+            let mut history_ids = Vec::new();
             let mut effective_by_key = HashMap::with_capacity(deduped.len());
 
             for (business_key, parsed) in deduped {
@@ -292,10 +293,7 @@ impl DbWriter {
                             && existing_status == "EXPIRED"
                             && effective.station.status == StationStatus::Active;
                         if !same_row || reactivating {
-                            history_before.insert(
-                                *station_id,
-                                load_station_state(&mut tx, *station_id).await?,
-                            );
+                            history_ids.push(*station_id);
                         }
                         if reactivating {
                             reactivating_ids.insert(*station_id);
@@ -320,6 +318,9 @@ impl DbWriter {
                 effective_by_key.insert(business_key, effective);
             }
 
+            // Capture every changed station's persisted before state before
+            // any batch updates run.
+            let mut before_states = load_station_states(&mut tx, &history_ids).await?;
             let inserted_ids = insert_stations_batch(&mut tx, &new_rows).await?;
             update_stations_batch(&mut tx, &modified_rows).await?;
             update_stations_seen_batch(&mut tx, &seen_rows).await?;
@@ -347,43 +348,52 @@ impl DbWriter {
                 .await?;
             write_sources_batch(&mut tx, &source_rows).await?;
 
+            // Read the persisted rows so history carries the values the
+            // state-history triggers record (snapshot defaults for first/last
+            // seen, not the draft's parse-time values).
+            let mut after_ids: Vec<Uuid> = inserted_ids.values().copied().collect();
+            after_ids.extend(&history_ids);
+            let mut after_states = load_station_states(&mut tx, &after_ids).await?;
+
+            let mut history_rows = Vec::with_capacity(inserted_ids.len() + history_ids.len());
             for station_id in inserted_ids.values() {
-                // Read the persisted row so history carries the values the
-                // state-history triggers record (snapshot defaults for
-                // first/last seen, not the draft's parse-time values).
-                let after = load_station_state(&mut tx, *station_id).await?;
-                insert_history(
-                    &mut tx,
-                    *station_id,
-                    snapshot.snapshot_date,
-                    "CREATED",
-                    None,
-                    &after,
-                    &json!({}),
-                    run_id,
-                )
-                .await?;
+                let after = after_states
+                    .remove(station_id)
+                    .ok_or(sqlx::Error::RowNotFound)?;
+                history_rows.push(HistoryBatchRow {
+                    station_id: *station_id,
+                    snapshot_date: snapshot.snapshot_date,
+                    action: "CREATED".to_string(),
+                    before: None,
+                    after,
+                    diff: json!({}),
+                    ingest_run_id: run_id,
+                });
             }
-            for (station_id, before) in &history_before {
-                let after = load_station_state(&mut tx, *station_id).await?;
-                let diff = station_diff(before, &after);
+            for station_id in &history_ids {
+                let before = before_states
+                    .remove(station_id)
+                    .ok_or(sqlx::Error::RowNotFound)?;
+                let after = after_states
+                    .remove(station_id)
+                    .ok_or(sqlx::Error::RowNotFound)?;
+                let diff = station_diff(&before, &after);
                 let action = if reactivating_ids.contains(station_id) {
                     "REACTIVATED"
                 } else {
                     "MODIFIED"
                 };
-                insert_history(
-                    &mut tx,
-                    *station_id,
-                    snapshot.snapshot_date,
-                    action,
-                    Some(before),
-                    &after,
-                    &diff,
-                    run_id,
-                )
-                .await?;
+                history_rows.push(HistoryBatchRow {
+                    station_id: *station_id,
+                    snapshot_date: snapshot.snapshot_date,
+                    action: action.to_string(),
+                    before: Some(before),
+                    after,
+                    diff,
+                    ingest_run_id: run_id,
+                });
             }
+            insert_history_batch(&mut tx, &history_rows).await?;
 
             let inserted = new_rows.len();
             let updated = modified_rows.len() + reactivating_ids.len();
@@ -402,7 +412,7 @@ impl DbWriter {
         }
 
         if expire {
-            let expired = expire_stations(&mut tx, snapshot, run_id).await?;
+            let expired = expire_stations_batch(&mut tx, snapshot, run_id).await?;
             counts.expired += expired;
             if let Some(progress) = self.progress() {
                 progress
@@ -1278,35 +1288,39 @@ async fn write_sources_batch(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn insert_history(
-    tx: &mut Tx<'_>,
+/// One station-history row prepared for a batch insert.
+#[derive(Debug, Serialize)]
+struct HistoryBatchRow {
     station_id: Uuid,
     snapshot_date: NaiveDate,
-    action: &str,
-    before: Option<&Value>,
-    after: &Value,
-    diff: &Value,
-    run_id: i64,
-) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO station_history \
-         (station_id, snapshot_date, action, before, after, diff, ingest_run_id) \
-         VALUES ($1, $2, $3::change_action, $4, $5, $6, $7)",
-    )
-    .bind(station_id)
-    .bind(snapshot_date)
-    .bind(action)
-    .bind(before)
-    .bind(after)
-    .bind(diff)
-    .bind(run_id)
-    .execute(&mut **tx)
-    .await?;
+    action: String,
+    before: Option<Value>,
+    after: Value,
+    diff: Value,
+    ingest_run_id: i64,
+}
+
+async fn insert_history_batch(tx: &mut Tx<'_>, rows: &[HistoryBatchRow]) -> Result<()> {
+    for batch in chunks(rows, HISTORY_BATCH_MAX) {
+        let payload = serde_json::to_value(batch).expect("history batch rows are serializable");
+        sqlx::query(
+            "INSERT INTO station_history \
+             (station_id, snapshot_date, action, before, after, diff, ingest_run_id) \
+             SELECT r.station_id, r.snapshot_date, r.action::change_action, r.before, \
+                    r.after, r.diff, r.ingest_run_id \
+             FROM jsonb_to_recordset($1::jsonb) AS r(\
+                 station_id uuid, snapshot_date date, action text, before jsonb, \
+                 after jsonb, diff jsonb, ingest_run_id bigint\
+             )",
+        )
+        .bind(payload)
+        .execute(&mut **tx)
+        .await?;
+    }
     Ok(())
 }
 
-async fn expire_stations(tx: &mut Tx<'_>, snapshot: &Snapshot, run_id: i64) -> Result<usize> {
+async fn expire_stations_batch(tx: &mut Tx<'_>, snapshot: &Snapshot, run_id: i64) -> Result<usize> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM stations \
          WHERE source_type = $1 AND status NOT IN ('EXPIRED', 'CONFIRMED_DEAD') \
@@ -1318,40 +1332,43 @@ async fn expire_stations(tx: &mut Tx<'_>, snapshot: &Snapshot, run_id: i64) -> R
     .bind(snapshot.snapshot_date)
     .fetch_all(&mut **tx)
     .await?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
 
-    let mut expired = 0;
-    for station_id in ids {
-        let before = load_station_state(tx, station_id).await?;
-        sqlx::query("UPDATE stations SET status = 'EXPIRED' WHERE id = $1")
-            .bind(station_id)
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query(
-            "UPDATE station_channels SET status = 'EXPIRED' \
-             WHERE station_id = $1 AND status = 'ACTIVE'",
-        )
-        .bind(station_id)
+    let mut before = load_station_states(tx, &ids).await?;
+    sqlx::query("UPDATE stations SET status = 'EXPIRED' WHERE id = ANY($1::uuid[])")
+        .bind(&ids)
         .execute(&mut **tx)
         .await?;
+    sqlx::query(
+        "UPDATE station_channels SET status = 'EXPIRED' \
+         WHERE station_id = ANY($1::uuid[]) AND status = 'ACTIVE'",
+    )
+    .bind(&ids)
+    .execute(&mut **tx)
+    .await?;
 
-        // Reload after both updates so the history reflects the expired
-        // channel statuses as well as the station status.
-        let after = load_station_state(tx, station_id).await?;
+    // Reload after both updates so history reflects the expired channel
+    // statuses as well as the station status.
+    let mut after = load_station_states(tx, &ids).await?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for station_id in &ids {
+        let before = before.remove(station_id).ok_or(sqlx::Error::RowNotFound)?;
+        let after = after.remove(station_id).ok_or(sqlx::Error::RowNotFound)?;
         let diff = station_diff(&before, &after);
-        insert_history(
-            tx,
-            station_id,
-            snapshot.snapshot_date,
-            "EXPIRED",
-            Some(&before),
-            &after,
-            &diff,
-            run_id,
-        )
-        .await?;
-        expired += 1;
+        rows.push(HistoryBatchRow {
+            station_id: *station_id,
+            snapshot_date: snapshot.snapshot_date,
+            action: "EXPIRED".to_string(),
+            before: Some(before),
+            after,
+            diff,
+            ingest_run_id: run_id,
+        });
     }
-    Ok(expired)
+    insert_history_batch(tx, &rows).await?;
+    Ok(ids.len())
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1422,21 +1439,20 @@ struct StationState {
     channels: Vec<ChannelState>,
 }
 
-/// Loads one station's persisted state for `station_history` payloads.
+/// Loads persisted station states for `station_history` payloads in one query.
 ///
-/// The write loop reloads after each station's own writes instead of batching
-/// the whole run because the payload must reflect the persisted first/last-seen
-/// snapshots, operator and source provenance, and every channel's last-seen
-/// value. A batch would have to correlate station and channel rows while
-/// preserving each station's before/after ordering, and could change history
-/// payloads.
-///
-/// Cost: one query per call; a modified station performs three queries (one
-/// existing-row lookup plus before and after reloads). Batching is deferred
-/// until profiling shows the reload dominates ingest time.
-async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> {
+/// Rows are grouped per station and ordered by channel key, so every value is
+/// the same JSON the single-station loader produced. A missing station id is a
+/// `RowNotFound` error rather than a silently absent map entry.
+async fn load_station_states(
+    tx: &mut Tx<'_>,
+    station_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Value>> {
+    if station_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
     let rows = sqlx::query(
-        "SELECT s.business_key::text AS business_key, \
+        "SELECT s.id AS station_id, s.business_key::text AS business_key, \
                 s.source_type, s.source_record_id, s.permit_number, s.permit_status, \
                 o.name AS operator_name, s.station_name, s.station_kind, s.network_type, \
                 ST_Y(s.location::geometry)::float8 AS lat, \
@@ -1467,13 +1483,29 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
          FROM stations s \
          LEFT JOIN operators o ON o.id = s.operator_id \
          LEFT JOIN station_channels c ON c.station_id = s.id \
-         WHERE s.id = $1 \
-         ORDER BY c.channel_key",
+         WHERE s.id = ANY($1::uuid[]) \
+         ORDER BY s.id, c.channel_key",
     )
-    .bind(station_id)
+    .bind(station_ids)
     .fetch_all(&mut **tx)
     .await?;
 
+    let mut grouped: HashMap<Uuid, Vec<PgRow>> = HashMap::new();
+    for row in rows {
+        let station_id: Uuid = row.try_get("station_id")?;
+        grouped.entry(station_id).or_default().push(row);
+    }
+
+    let mut states = HashMap::with_capacity(station_ids.len());
+    for station_id in station_ids {
+        let rows = grouped.remove(station_id).ok_or(sqlx::Error::RowNotFound)?;
+        states.insert(*station_id, station_state_from_rows(&rows)?);
+    }
+    Ok(states)
+}
+
+/// Builds one station's history payload from its grouped query rows.
+fn station_state_from_rows(rows: &[PgRow]) -> Result<Value> {
     // `fetch_one` used to report a missing station as `RowNotFound`; keep that
     // error shape now that an empty result is also the no-channel case.
     let Some(row) = rows.first() else {
@@ -1486,7 +1518,7 @@ async fn load_station_state(tx: &mut Tx<'_>, station_id: Uuid) -> Result<Value> 
     let point_b_lon: Option<f64> = row.try_get("point_b_lon")?;
 
     let mut channels = Vec::with_capacity(rows.len());
-    for channel in &rows {
+    for channel in rows {
         let Some(channel_key) = channel.try_get::<Option<String>, _>("channel_key")? else {
             continue;
         };

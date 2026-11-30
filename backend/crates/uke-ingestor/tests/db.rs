@@ -144,6 +144,16 @@ type ChannelRowSnapshot = (String, String, i64, String, String);
 
 type SourceRowSnapshot = (String, String, Option<String>, String, i32);
 
+type StationHistorySnapshot = (String, String, Option<Value>, Value, Value);
+
+type ExpiryOutcome = (
+    RunCounts,
+    RunCounts,
+    Vec<(String, String)>,
+    Vec<(String, String, String)>,
+    Vec<StationHistorySnapshot>,
+);
+
 type NullIdentityRow = (
     Option<String>,
     Option<i32>,
@@ -197,6 +207,44 @@ async fn station_source_rows(pool: &PgPool) -> Vec<SourceRowSnapshot> {
     .fetch_all(pool)
     .await
     .expect("source rows are readable")
+}
+
+fn normalize_history_timestamps(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("last_confirmed_at") {
+                map.insert("last_confirmed_at".to_string(), Value::Null);
+            }
+            for value in map.values_mut() {
+                normalize_history_timestamps(value);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                normalize_history_timestamps(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn history_rows(pool: &PgPool) -> Vec<StationHistorySnapshot> {
+    let mut rows: Vec<StationHistorySnapshot> = sqlx::query_as(
+        "SELECT s.business_key::text, h.action::text, h.before, h.after, h.diff \
+         FROM station_history h JOIN stations s ON s.id = h.station_id \
+         ORDER BY s.business_key, h.id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("history rows are readable");
+    for (_, _, before, after, diff) in &mut rows {
+        if let Some(before) = before {
+            normalize_history_timestamps(before);
+        }
+        normalize_history_timestamps(after);
+        normalize_history_timestamps(diff);
+    }
+    rows
 }
 
 async fn history_actions(pool: &PgPool) -> Vec<String> {
@@ -2801,5 +2849,429 @@ async fn channel_duplicate_within_batch_updates_once(pool: PgPool) {
         emission_code.as_deref(),
         Some("16K0F3E"),
         "the last duplicate channel wins"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_history_batch_matches_per_row(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let base = vec![
+        parsed_station("Alpha"),
+        parsed_station("Beta"),
+        parsed_station("Gamma"),
+    ];
+    let mut changed = base[1].clone();
+    changed.station.data_quality = DataQuality::Medium;
+    let update = vec![base[0].clone(), changed];
+
+    let mut outcomes = Vec::new();
+    for batch_size in [1, 2, 500] {
+        clear_stations_and_operators(&pool).await;
+        write_stations_with_batch(&pool, &first, base.clone(), false, batch_size).await;
+        write_stations_with_batch(&pool, &second, update.clone(), false, batch_size).await;
+        outcomes.push(history_rows(&pool).await);
+    }
+
+    assert_eq!(outcomes[0], outcomes[1], "batch sizes 1 and 2 must agree");
+    assert_eq!(
+        outcomes[0], outcomes[2],
+        "batch sizes must not change history"
+    );
+    assert_eq!(
+        outcomes[0]
+            .iter()
+            .map(|(_, action, _, _, _)| action.as_str())
+            .collect::<Vec<_>>(),
+        vec!["CREATED", "CREATED", "CREATED", "MODIFIED"],
+        "an unchanged row writes no history"
+    );
+
+    let (_, _, before, after, diff) = outcomes[0]
+        .iter()
+        .find(|(_, action, _, _, _)| action == "MODIFIED")
+        .expect("Beta has modified history");
+    let before = before
+        .as_ref()
+        .expect("modified history has a before state");
+    assert_eq!(before["status"], json!("ACTIVE"));
+    assert_eq!(after["status"], json!("ACTIVE"));
+    assert_eq!(diff["data_quality"], json!("MEDIUM"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_batch_reactivates_expired_station_with_history(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations_with_batch(&pool, &first, vec![parsed_station("Alpha")], false, 2).await;
+
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, expired) = write_stations_with_batch(&pool, &second, Vec::new(), true, 2).await;
+    assert_eq!(expired.expired, 1);
+
+    let third = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-03",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) =
+        write_stations_with_batch(&pool, &third, vec![parsed_station("Alpha")], true, 2).await;
+    assert_eq!(counts.inserted, 0);
+    assert_eq!(counts.updated, 1);
+    assert_eq!(counts.expired, 0);
+
+    let actions: Vec<String> =
+        sqlx::query_scalar("SELECT action::text FROM station_history ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("history actions are readable");
+    assert_eq!(actions, vec!["CREATED", "EXPIRED", "REACTIVATED"]);
+
+    let (before, after): (Option<Value>, Value) =
+        sqlx::query_as("SELECT before, after FROM station_history WHERE action = 'REACTIVATED'")
+            .fetch_one(&pool)
+            .await
+            .expect("reactivation history is readable");
+    assert_eq!(
+        before.expect("reactivation has a before")["status"],
+        "EXPIRED"
+    );
+    assert_eq!(after["status"], "ACTIVE");
+    assert_eq!(after["channels"][0]["status"], "ACTIVE");
+
+    let (station_status, channel_status): (String, String) = sqlx::query_as(
+        "SELECT s.status::text, c.status::text \
+         FROM stations s JOIN station_channels c ON c.station_id = s.id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("station and channel statuses are readable");
+    assert_eq!(station_status, "ACTIVE");
+    assert_eq!(channel_status, "ACTIVE");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_batch_preserves_confirmed_dead(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations_with_batch(
+        &pool,
+        &first,
+        vec![parsed_station("DeadBatch"), parsed_station("AliveBatch")],
+        false,
+        2,
+    )
+    .await;
+
+    let dead_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM stations WHERE station_name = 'DeadBatch'")
+            .fetch_one(&pool)
+            .await
+            .expect("dead station id is readable");
+    sqlx::query("UPDATE stations SET status = 'CONFIRMED_DEAD' WHERE id = $1")
+        .bind(dead_id)
+        .execute(&pool)
+        .await
+        .expect("station is marked confirmed dead");
+    sqlx::query("UPDATE station_channels SET status = 'CONFIRMED_DEAD' WHERE station_id = $1")
+        .bind(dead_id)
+        .execute(&pool)
+        .await
+        .expect("channels are marked confirmed dead");
+
+    let mut changed = parsed_station("DeadBatch");
+    changed.station.network_type = Some("VHF updated".to_string());
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) = write_stations_with_batch(
+        &pool,
+        &second,
+        vec![changed, parsed_station("AliveBatch")],
+        true,
+        1,
+    )
+    .await;
+    assert_eq!(counts.updated, 1);
+    assert_eq!(counts.expired, 0);
+
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT s.station_name, s.status::text, c.status::text \
+         FROM stations s JOIN station_channels c ON c.station_id = s.id \
+         ORDER BY s.station_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("station and channel statuses are readable");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0],
+        ("AliveBatch".into(), "ACTIVE".into(), "ACTIVE".into())
+    );
+    assert_eq!(
+        rows[1],
+        (
+            "DeadBatch".into(),
+            "CONFIRMED_DEAD".into(),
+            "CONFIRMED_DEAD".into()
+        )
+    );
+
+    let (action, after): (String, Value) =
+        sqlx::query_as("SELECT action::text, after FROM station_history WHERE action = 'MODIFIED'")
+            .fetch_one(&pool)
+            .await
+            .expect("confirmed-dead update history is readable");
+    assert_eq!(action, "MODIFIED");
+    assert_eq!(after["network_type"], json!("VHF updated"));
+    assert_eq!(after["status"], json!("CONFIRMED_DEAD"));
+    assert_eq!(after["channels"][0]["status"], json!("CONFIRMED_DEAD"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn expire_stations_batch_matches_per_row(pool: PgPool) {
+    let seed = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let expire = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let base = vec![
+        parsed_station("ExpireA"),
+        parsed_station("ExpireB"),
+        parsed_station("ExpireC"),
+        parsed_station("ExpireD"),
+    ];
+
+    let mut outcomes: Vec<ExpiryOutcome> = Vec::new();
+    for batch_size in [1, 2, 500] {
+        clear_stations_and_operators(&pool).await;
+        let (_, seeded) =
+            write_stations_with_batch(&pool, &seed, base.clone(), false, batch_size).await;
+        let (_, expired) =
+            write_stations_with_batch(&pool, &expire, Vec::new(), true, batch_size).await;
+
+        let stations: Vec<(String, String)> =
+            sqlx::query_as("SELECT station_name, status::text FROM stations ORDER BY station_name")
+                .fetch_all(&pool)
+                .await
+                .expect("station statuses are readable");
+        let channels: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT s.station_name, c.channel_key::text, c.status::text \
+             FROM station_channels c JOIN stations s ON s.id = c.station_id \
+             ORDER BY s.station_name, c.channel_key",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("channel statuses are readable");
+        outcomes.push((
+            seeded,
+            expired,
+            stations,
+            channels,
+            history_rows(&pool).await,
+        ));
+    }
+
+    assert_eq!(outcomes[0].0.inserted, 4);
+    assert_eq!(outcomes[0].1.expired, 4);
+    assert!(
+        outcomes[0].2.iter().all(|(_, status)| status == "EXPIRED"),
+        "every missing station is expired"
+    );
+    assert!(
+        outcomes[0]
+            .3
+            .iter()
+            .all(|(_, _, status)| status == "EXPIRED"),
+        "every channel of a missing station is expired"
+    );
+    assert_eq!(
+        outcomes[0]
+            .4
+            .iter()
+            .filter(|(_, action, _, _, _)| action == "EXPIRED")
+            .count(),
+        4
+    );
+    assert_eq!(outcomes[0], outcomes[1], "batch sizes 1 and 2 must agree");
+    assert_eq!(
+        outcomes[0], outcomes[2],
+        "batch sizes must not change expiry"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn expire_stations_batch_keeps_seen_stations(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    write_stations_with_batch(
+        &pool,
+        &first,
+        vec![parsed_station("Seen"), parsed_station("Missing")],
+        false,
+        2,
+    )
+    .await;
+
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let (_, counts) =
+        write_stations_with_batch(&pool, &second, vec![parsed_station("Seen")], true, 1).await;
+    assert_eq!(counts.updated, 0);
+    assert_eq!(counts.expired, 1);
+
+    let statuses: Vec<(String, String)> = sqlx::query_as(
+        "SELECT s.station_name, s.status::text \
+         FROM stations s ORDER BY s.station_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("station statuses are readable");
+    assert_eq!(
+        statuses,
+        vec![
+            ("Missing".to_string(), "EXPIRED".to_string()),
+            ("Seen".to_string(), "ACTIVE".to_string()),
+        ]
+    );
+
+    let channel_statuses: Vec<(String, String)> = sqlx::query_as(
+        "SELECT s.station_name, c.status::text \
+         FROM station_channels c JOIN stations s ON s.id = c.station_id \
+         ORDER BY s.station_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("channel statuses are readable");
+    assert_eq!(
+        channel_statuses,
+        vec![
+            ("Missing".to_string(), "EXPIRED".to_string()),
+            ("Seen".to_string(), "ACTIVE".to_string()),
+        ]
+    );
+
+    let expired: Vec<String> = sqlx::query_scalar(
+        "SELECT s.station_name FROM station_history h \
+         JOIN stations s ON s.id = h.station_id \
+         WHERE h.action = 'EXPIRED'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("expiry history is readable");
+    assert_eq!(expired, vec!["Missing".to_string()]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_writer_reports_progress_before_finish(pool: PgPool) {
+    let seed = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let alpha = parsed_station("ProgressAlpha");
+    let beta = parsed_station("ProgressBeta");
+    let gamma = parsed_station("ProgressGamma");
+    write_stations_with_batch(
+        &pool,
+        &seed,
+        vec![alpha.clone(), beta.clone(), gamma.clone()],
+        false,
+        500,
+    )
+    .await;
+
+    let later = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let writer = DbWriter::new(pool.clone());
+    let run_id = writer.start_run(&later).await.expect("run starts");
+    let writer = writer.with_progress(uke_ingestor::progress::ProgressReporter::new(
+        pool.clone(),
+        run_id,
+        "RRL",
+    ));
+
+    let mut changed = beta;
+    changed.station.data_quality = DataQuality::Medium;
+    let counts = writer
+        .write_stations(
+            &later,
+            run_id,
+            vec![alpha, changed, parsed_station("ProgressDelta")],
+            true,
+        )
+        .await
+        .expect("stations are written");
+    assert_eq!(counts.inserted, 1);
+    assert_eq!(counts.updated, 1);
+    assert_eq!(counts.expired, 1);
+
+    let (status, processed, inserted, updated, expired): (String, i64, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT status, rows_processed, rows_inserted, rows_updated, rows_expired \
+             FROM ingest_runs WHERE id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("run progress is readable");
+    assert_eq!(status, "RUNNING", "progress is visible before finish_run");
+    assert_eq!(
+        (processed, inserted, updated, expired),
+        (3, 1, 1, 1),
+        "the station writer flushes its batch and expiry counters"
     );
 }
