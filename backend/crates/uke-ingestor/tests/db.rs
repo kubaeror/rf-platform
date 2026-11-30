@@ -172,6 +172,23 @@ type NetworkSiteRowSnapshot = (
     Option<f64>,
 );
 
+type RegistryRowSnapshot = (
+    String,
+    Option<String>,
+    String,
+    Option<NaiveDate>,
+    Option<i64>,
+);
+
+type ReferenceChannelRowSnapshot = (
+    String,
+    i64,
+    Option<i32>,
+    String,
+    Vec<String>,
+    Option<String>,
+);
+
 async fn network_site_rows(pool: &PgPool) -> Vec<NetworkSiteRowSnapshot> {
     sqlx::query_as(
         "SELECT s.site_ref, s.status::text, s.center_hz, s.band_min_hz, o.name, \
@@ -193,6 +210,179 @@ async fn clear_network_sites_and_operators(pool: &PgPool) {
         .execute(pool)
         .await
         .expect("operators are cleared");
+}
+
+fn registry_entry(name: &str) -> RegistryEntryDraft {
+    let mut entry = RegistryEntryDraft::new(RegistryType::MaritimeShip, SourceType::Registry);
+    entry.permit_number = Some(format!("MAR/{name}/2020"));
+    entry.name = Some(name.to_string());
+    entry.callsign = Some(format!("SP{name}"));
+    entry.mmsi = Some("123456789".to_string());
+    entry.frequency_min_hz = Some(156_800_000);
+    entry.frequency_max_hz = Some(156_825_000);
+    entry.location_name = Some("Gdynia".to_string());
+    entry.valid_to = Some(date("2027-01-01"));
+    entry.source_dataset = Some("REGISTRY".to_string());
+    entry.source_file = Some("registry.pdf".to_string());
+    entry.source_url = Some("https://example.test/registry.pdf".to_string());
+    entry.source_license = Some("CC BY 4.0".to_string());
+    entry.retrieved_at = Some(Utc::now());
+    entry
+}
+
+async fn write_registry_with_batch(
+    pool: &PgPool,
+    snapshot: &Snapshot,
+    entries: Vec<RegistryEntryDraft>,
+    batch_size: usize,
+) -> RunCounts {
+    let writer = DbWriter::new(pool.clone()).with_batch_size(batch_size);
+    let run_id = writer.start_run(snapshot).await.expect("run starts");
+    let counts = writer
+        .write_registry(snapshot, run_id, entries)
+        .await
+        .expect("registry entries are written");
+    writer
+        .finish_run(run_id, counts)
+        .await
+        .expect("run finishes");
+    counts
+}
+
+async fn clear_registry_entries(pool: &PgPool) {
+    sqlx::query("DELETE FROM registry_entries")
+        .execute(pool)
+        .await
+        .expect("registry entries are cleared");
+}
+
+fn pkp_line(line_number: &str, name: &str) -> PkpLineRow {
+    PkpLineRow {
+        line_number: line_number.to_string(),
+        name: name.to_string(),
+        start_point: Some("WARSZAWA ZACHODNIA".to_string()),
+        start_km: Some(2.405),
+        end_point: Some("KATOWICE".to_string()),
+        end_km: Some(318.686),
+        notes: Some("line note".to_string()),
+        source: Some("PLK".to_string()),
+        source_url: Some("https://example.test/pkp.xlsx".to_string()),
+        valid_from: None,
+        valid_to: None,
+    }
+}
+
+fn gsm_r_segment(
+    line_number: &str,
+    region: Option<&str>,
+    start_km: Option<f64>,
+    end_km: Option<f64>,
+    baseline: &str,
+) -> PkpGsmRRow {
+    PkpGsmRRow {
+        line_number: line_number.to_string(),
+        region: region.map(str::to_string),
+        gsm_r_baseline: Some(baseline.to_string()),
+        start_km,
+        end_km,
+        notes: Some("segment note".to_string()),
+        source: Some("PLK".to_string()),
+        source_url: Some("https://example.test/pkp.xlsx".to_string()),
+    }
+}
+
+async fn write_pkp_lines_with_batch(
+    pool: &PgPool,
+    snapshot: &Snapshot,
+    lines: Vec<PkpLineRow>,
+    batch_size: usize,
+) -> RunCounts {
+    let writer = DbWriter::new(pool.clone()).with_batch_size(batch_size);
+    let run_id = writer.start_run(snapshot).await.expect("run starts");
+    let counts = writer
+        .write_pkp_lines(snapshot, run_id, lines)
+        .await
+        .expect("PKP lines are written");
+    writer
+        .finish_run(run_id, counts)
+        .await
+        .expect("run finishes");
+    counts
+}
+
+async fn write_pkp_gsm_r_with_batch(
+    pool: &PgPool,
+    snapshot: &Snapshot,
+    segments: Vec<PkpGsmRRow>,
+    batch_size: usize,
+) -> RunCounts {
+    let writer = DbWriter::new(pool.clone()).with_batch_size(batch_size);
+    let run_id = writer.start_run(snapshot).await.expect("run starts");
+    let counts = writer
+        .write_pkp_gsm_r(snapshot, run_id, segments)
+        .await
+        .expect("GSM-R segments are written");
+    writer
+        .finish_run(run_id, counts)
+        .await
+        .expect("run finishes");
+    counts
+}
+
+async fn clear_pkp(pool: &PgPool) {
+    sqlx::query("DELETE FROM pkp_gsm_r_segments")
+        .execute(pool)
+        .await
+        .expect("GSM-R segments are cleared");
+    sqlx::query("DELETE FROM pkp_lines")
+        .execute(pool)
+        .await
+        .expect("PKP lines are cleared");
+}
+
+fn reference_channel(name: &str) -> ReferenceChannelRow {
+    ReferenceChannelRow {
+        channel_group: "PKP".to_string(),
+        channel_name: name.to_string(),
+        freq_hz: 150_500_000,
+        bandwidth_hz: Some(12_500),
+        mode: Some("FM".to_string()),
+        description: Some(format!("PKP {name} channel")),
+        geometry: None,
+        line_ids: vec!["1".to_string(), "2".to_string()],
+        source: Some("PLK".to_string()),
+        source_url: Some("https://example.test/pkp_channels.csv".to_string()),
+        license: Some("CC BY 4.0".to_string()),
+        confidence: "MEDIUM".to_string(),
+        valid_from: None,
+        valid_to: None,
+    }
+}
+
+async fn write_reference_channels_with_batch(
+    pool: &PgPool,
+    snapshot: &Snapshot,
+    channels: Vec<ReferenceChannelRow>,
+    batch_size: usize,
+) -> RunCounts {
+    let writer = DbWriter::new(pool.clone()).with_batch_size(batch_size);
+    let run_id = writer.start_run(snapshot).await.expect("run starts");
+    let counts = writer
+        .write_reference_channels(snapshot, run_id, channels)
+        .await
+        .expect("reference channels are written");
+    writer
+        .finish_run(run_id, counts)
+        .await
+        .expect("run finishes");
+    counts
+}
+
+async fn clear_reference_channels(pool: &PgPool) {
+    sqlx::query("DELETE FROM reference_channels")
+        .execute(pool)
+        .await
+        .expect("reference channels are cleared");
 }
 
 async fn begin_snapshot<'a>(
@@ -832,7 +1022,72 @@ async fn registry_upsert_is_idempotent(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn confirmed_dead_registry_entry_stays_terminal_on_source_update(pool: PgPool) {
+async fn registry_batch_sizes_match(pool: PgPool) {
+    let snap = snapshot(
+        Source::Registry,
+        "REGISTRY",
+        "2026-01-01",
+        "https://example.test/registry.pdf",
+    );
+    let entries = vec![
+        registry_entry("SHIP ONE"),
+        registry_entry("SHIP TWO"),
+        registry_entry("SHIP THREE"),
+    ];
+
+    let mut outcomes = Vec::new();
+    for batch_size in [1, 2, 500] {
+        clear_registry_entries(&pool).await;
+        let counts = write_registry_with_batch(&pool, &snap, entries.clone(), batch_size).await;
+        let rows: Vec<RegistryRowSnapshot> = sqlx::query_as(
+            "SELECT business_key::text, name, status::text, valid_to, frequency_min_hz \
+                 FROM registry_entries ORDER BY business_key",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("registry entries are readable");
+        outcomes.push((
+            counts.rows_read,
+            counts.inserted,
+            counts.updated,
+            counts.expired,
+            rows,
+        ));
+    }
+
+    assert_eq!(outcomes[0], outcomes[1], "batch size 1 and 2 must agree");
+    assert_eq!(outcomes[0], outcomes[2], "batch sizes must not change rows");
+    assert_eq!(outcomes[0].1, 3, "all three entries are new");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn registry_duplicate_within_batch_updates_once(pool: PgPool) {
+    let snap = snapshot(
+        Source::Registry,
+        "REGISTRY",
+        "2026-01-01",
+        "https://example.test/registry.pdf",
+    );
+    let first = registry_entry("SHIP ONE");
+    let mut last = first.clone();
+    last.valid_to = Some(date("2028-01-01"));
+
+    let counts = write_registry_with_batch(&pool, &snap, vec![first, last], 500).await;
+
+    assert_eq!(counts.inserted, 1);
+    assert_eq!(counts.updated, 0, "the duplicate collapses before matching");
+    assert_eq!(count(&pool, "registry_entries").await, 1);
+    let valid_to: Option<NaiveDate> = sqlx::query_scalar("SELECT valid_to FROM registry_entries")
+        .fetch_one(&pool)
+        .await
+        .expect("registry entry is readable");
+    assert_eq!(valid_to, Some(date("2028-01-01")), "the last row wins");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn registry_confirmed_dead_is_preserved(pool: PgPool) {
     let first_snapshot = snapshot(
         Source::Registry,
         "REGISTRY",
@@ -961,6 +1216,158 @@ async fn pkp_lines_and_segments_upsert(pool: PgPool) {
     .expect("segment joins its line");
     assert_eq!(line_name, "WARSZAWA ZACHODNIA - KATOWICE");
     assert_eq!(region.as_deref(), Some("IZ WARSZAWA"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn pkp_lines_batch_sizes_match(pool: PgPool) {
+    let snap = snapshot(
+        Source::Pkp,
+        "PKP_LINES",
+        "2026-01-01",
+        "https://example.test/pkp.xlsx",
+    );
+    let lines = vec![
+        pkp_line("1", "WARSZAWA ZACHODNIA - KATOWICE"),
+        pkp_line("2", "WARSZAWA - TERESPOL"),
+        pkp_line("3", "POZNAN - WROCLAW"),
+    ];
+
+    let mut outcomes = Vec::new();
+    for batch_size in [1, 2, 500] {
+        clear_pkp(&pool).await;
+        let counts = write_pkp_lines_with_batch(&pool, &snap, lines.clone(), batch_size).await;
+        let rows: Vec<(String, String, Option<f64>, Option<f64>)> = sqlx::query_as(
+            "SELECT line_number, name, start_km::float8, end_km::float8 \
+             FROM pkp_lines ORDER BY line_number",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("PKP lines are readable");
+        outcomes.push((
+            counts.rows_read,
+            counts.inserted,
+            counts.updated,
+            counts.expired,
+            rows,
+        ));
+    }
+
+    assert_eq!(outcomes[0], outcomes[1], "batch size 1 and 2 must agree");
+    assert_eq!(outcomes[0], outcomes[2], "batch sizes must not change rows");
+    assert_eq!(outcomes[0].1, 3, "all three lines are new");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn pkp_gsm_r_batch_matches_null_identity_semantics(pool: PgPool) {
+    let snap = snapshot(
+        Source::Pkp,
+        "PKP_LINES",
+        "2026-01-01",
+        "https://example.test/pkp.xlsx",
+    );
+    write_pkp_lines_with_batch(&pool, &snap, vec![pkp_line("1", "LINE ONE")], 500).await;
+    let first = write_pkp_gsm_r_with_batch(
+        &pool,
+        &snap,
+        vec![gsm_r_segment("1", None, None, None, "Baseline A")],
+        500,
+    )
+    .await;
+    assert_eq!(first.inserted, 1);
+
+    let second = write_pkp_gsm_r_with_batch(
+        &pool,
+        &snap,
+        vec![gsm_r_segment("1", None, None, None, "Baseline B")],
+        500,
+    )
+    .await;
+
+    assert_eq!(second.inserted, 0, "NULL keys must not create a duplicate");
+    assert_eq!(second.updated, 1);
+    assert_eq!(count(&pool, "pkp_gsm_r_segments").await, 1);
+    let baseline: Option<String> =
+        sqlx::query_scalar("SELECT gsm_r_baseline FROM pkp_gsm_r_segments")
+            .fetch_one(&pool)
+            .await
+            .expect("GSM-R segment is readable");
+    assert_eq!(baseline.as_deref(), Some("Baseline B"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn pkp_gsm_r_duplicate_within_batch_updates_once(pool: PgPool) {
+    let snap = snapshot(
+        Source::Pkp,
+        "PKP_LINES",
+        "2026-01-01",
+        "https://example.test/pkp.xlsx",
+    );
+    write_pkp_lines_with_batch(&pool, &snap, vec![pkp_line("1", "LINE ONE")], 500).await;
+
+    let first = gsm_r_segment(
+        "1",
+        Some("IZ WARSZAWA"),
+        Some(16.79),
+        Some(70.55),
+        "Baseline A",
+    );
+    let mut last = first.clone();
+    last.gsm_r_baseline = Some("Baseline B".to_string());
+    let counts = write_pkp_gsm_r_with_batch(&pool, &snap, vec![first, last], 500).await;
+
+    assert_eq!(counts.inserted, 1);
+    assert_eq!(counts.updated, 0, "the duplicate collapses before matching");
+    assert_eq!(count(&pool, "pkp_gsm_r_segments").await, 1);
+    let baseline: Option<String> =
+        sqlx::query_scalar("SELECT gsm_r_baseline FROM pkp_gsm_r_segments")
+            .fetch_one(&pool)
+            .await
+            .expect("GSM-R segment is readable");
+    assert_eq!(baseline.as_deref(), Some("Baseline B"), "the last row wins");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn reference_channels_batch_sizes_match(pool: PgPool) {
+    let snap = snapshot(
+        Source::Pkp,
+        "PKP_REFERENCE",
+        "2026-01-01",
+        "https://example.test/pkp_channels.csv",
+    );
+    let channels = vec![
+        reference_channel("R8"),
+        reference_channel("R9"),
+        reference_channel("R10"),
+    ];
+
+    let mut outcomes = Vec::new();
+    for batch_size in [1, 2, 500] {
+        clear_reference_channels(&pool).await;
+        let counts =
+            write_reference_channels_with_batch(&pool, &snap, channels.clone(), batch_size).await;
+        let rows: Vec<ReferenceChannelRowSnapshot> = sqlx::query_as(
+            "SELECT channel_name, freq_hz, bandwidth_hz, confidence, line_ids, mode \
+                 FROM reference_channels ORDER BY channel_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("reference channels are readable");
+        outcomes.push((
+            counts.rows_read,
+            counts.inserted,
+            counts.updated,
+            counts.expired,
+            rows,
+        ));
+    }
+
+    assert_eq!(outcomes[0], outcomes[1], "batch size 1 and 2 must agree");
+    assert_eq!(outcomes[0], outcomes[2], "batch sizes must not change rows");
+    assert_eq!(outcomes[0].1, 3, "all three channels are new");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

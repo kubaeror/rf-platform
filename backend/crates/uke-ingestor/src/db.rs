@@ -486,38 +486,25 @@ impl DbWriter {
         };
         let mut tx = self.pool.begin().await?;
 
-        for entry in &entries {
-            let business_key = keys::registry_entry_business_key(entry);
-            let existing_status: Option<String> = sqlx::query_scalar(
-                "SELECT status::text FROM registry_entries WHERE business_key = $1",
-            )
-            .bind(&business_key)
-            .fetch_optional(&mut *tx)
-            .await?;
-
-            let effective_storage = existing_status
-                .as_deref()
-                .filter(|status| *status == "CONFIRMED_DEAD")
-                .map(|_| {
-                    let mut effective = entry.clone();
-                    effective.status = StationStatus::ConfirmedDead;
-                    effective
-                });
-            let effective = effective_storage.as_ref().unwrap_or(entry);
-            let row_hash = keys::registry_entry_row_hash(effective);
-            let status = if effective_storage.is_some() {
-                StationStatus::ConfirmedDead
-            } else {
-                effective_registry_status(entry, snapshot.snapshot_date)
-            };
-            upsert_registry_entry(&mut tx, effective, &business_key, &row_hash, status).await?;
-            if existing_status.is_some() {
-                counts.updated += 1;
-            } else {
-                counts.inserted += 1;
+        for batch in chunks(&entries, self.batch_size()) {
+            let (inserted, updated) = write_registry_batch(&mut tx, snapshot, batch).await?;
+            counts.inserted += inserted;
+            counts.updated += updated;
+            if let Some(progress) = self.progress() {
+                progress
+                    .record(ProgressDelta {
+                        processed: batch.len(),
+                        inserted,
+                        updated,
+                        expired: 0,
+                    })
+                    .await;
             }
         }
 
+        if let Some(progress) = self.progress() {
+            progress.flush().await;
+        }
         tx.commit().await?;
         Ok(counts)
     }
@@ -535,20 +522,25 @@ impl DbWriter {
         };
         let mut tx = self.pool.begin().await?;
 
-        for line in &lines {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pkp_lines WHERE line_number = $1)")
-                    .bind(&line.line_number)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            upsert_pkp_line(&mut tx, line).await?;
-            if exists {
-                counts.updated += 1;
-            } else {
-                counts.inserted += 1;
+        for batch in chunks(&lines, self.batch_size()) {
+            let (inserted, updated) = write_pkp_lines_batch(&mut tx, batch).await?;
+            counts.inserted += inserted;
+            counts.updated += updated;
+            if let Some(progress) = self.progress() {
+                progress
+                    .record(ProgressDelta {
+                        processed: batch.len(),
+                        inserted,
+                        updated,
+                        expired: 0,
+                    })
+                    .await;
             }
         }
 
+        if let Some(progress) = self.progress() {
+            progress.flush().await;
+        }
         tx.commit().await?;
         Ok(counts)
     }
@@ -566,53 +558,25 @@ impl DbWriter {
         };
         let mut tx = self.pool.begin().await?;
 
-        for segment in &segments {
-            let existing: Option<i32> = sqlx::query_scalar(
-                "SELECT id FROM pkp_gsm_r_segments \
-                 WHERE line_number = $1 AND region IS NOT DISTINCT FROM $2::varchar \
-                   AND start_km IS NOT DISTINCT FROM $3::numeric \
-                   AND end_km IS NOT DISTINCT FROM $4::numeric",
-            )
-            .bind(&segment.line_number)
-            .bind(&segment.region)
-            .bind(segment.start_km)
-            .bind(segment.end_km)
-            .fetch_optional(&mut *tx)
-            .await?;
-
-            if let Some(id) = existing {
-                sqlx::query(
-                    "UPDATE pkp_gsm_r_segments SET gsm_r_baseline = $2, notes = $3, \
-                     source = $4, source_url = $5 WHERE id = $1",
-                )
-                .bind(id)
-                .bind(&segment.gsm_r_baseline)
-                .bind(&segment.notes)
-                .bind(&segment.source)
-                .bind(&segment.source_url)
-                .execute(&mut *tx)
-                .await?;
-                counts.updated += 1;
-            } else {
-                sqlx::query(
-                    "INSERT INTO pkp_gsm_r_segments \
-                     (line_number, region, gsm_r_baseline, start_km, end_km, notes, source, source_url) \
-                     VALUES ($1, $2, $3, $4::numeric, $5::numeric, $6, $7, $8)",
-                )
-                .bind(&segment.line_number)
-                .bind(&segment.region)
-                .bind(&segment.gsm_r_baseline)
-                .bind(segment.start_km)
-                .bind(segment.end_km)
-                .bind(&segment.notes)
-                .bind(&segment.source)
-                .bind(&segment.source_url)
-                .execute(&mut *tx)
-                .await?;
-                counts.inserted += 1;
+        for batch in chunks(&segments, self.batch_size()) {
+            let (inserted, updated) = write_pkp_gsm_r_batch(&mut tx, batch).await?;
+            counts.inserted += inserted;
+            counts.updated += updated;
+            if let Some(progress) = self.progress() {
+                progress
+                    .record(ProgressDelta {
+                        processed: batch.len(),
+                        inserted,
+                        updated,
+                        expired: 0,
+                    })
+                    .await;
             }
         }
 
+        if let Some(progress) = self.progress() {
+            progress.flush().await;
+        }
         tx.commit().await?;
         Ok(counts)
     }
@@ -630,24 +594,25 @@ impl DbWriter {
         };
         let mut tx = self.pool.begin().await?;
 
-        for channel in &channels {
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM reference_channels \
-                 WHERE channel_group = $1 AND channel_name = $2 AND freq_hz = $3)",
-            )
-            .bind(&channel.channel_group)
-            .bind(&channel.channel_name)
-            .bind(channel.freq_hz)
-            .fetch_one(&mut *tx)
-            .await?;
-            upsert_reference_channel(&mut tx, channel).await?;
-            if exists {
-                counts.updated += 1;
-            } else {
-                counts.inserted += 1;
+        for batch in chunks(&channels, self.batch_size()) {
+            let (inserted, updated) = write_reference_channels_batch(&mut tx, batch).await?;
+            counts.inserted += inserted;
+            counts.updated += updated;
+            if let Some(progress) = self.progress() {
+                progress
+                    .record(ProgressDelta {
+                        processed: batch.len(),
+                        inserted,
+                        updated,
+                        expired: 0,
+                    })
+                    .await;
             }
         }
 
+        if let Some(progress) = self.progress() {
+            progress.flush().await;
+        }
         tx.commit().await?;
         Ok(counts)
     }
@@ -1638,23 +1603,135 @@ async fn update_network_sites_seen_batch(
     Ok(())
 }
 
-async fn upsert_registry_entry(
+/// One registry entry prepared for a batch upsert.
+#[derive(Debug, Serialize)]
+struct RegistryEntryBatchRow {
+    business_key: String,
+    registry_type: String,
+    permit_number: Option<String>,
+    name: Option<String>,
+    callsign: Option<String>,
+    mmsi: Option<String>,
+    atis: Option<String>,
+    aircraft_type: Option<String>,
+    frequency_min_hz: Option<i64>,
+    frequency_max_hz: Option<i64>,
+    location_name: Option<String>,
+    status: String,
+    valid_to: Option<NaiveDate>,
+    source_type: String,
+    source_dataset: Option<String>,
+    source_file: Option<String>,
+    source_url: Option<String>,
+    source_license: Option<String>,
+    retrieved_at: Option<String>,
+    row_hash: String,
+}
+
+impl RegistryEntryBatchRow {
+    fn new(
+        business_key: &str,
+        entry: &RegistryEntryDraft,
+        status: StationStatus,
+        row_hash: &str,
+    ) -> Self {
+        Self {
+            business_key: business_key.to_string(),
+            registry_type: entry.registry_type.as_str().to_string(),
+            permit_number: entry.permit_number.clone(),
+            name: entry.name.clone(),
+            callsign: entry.callsign.clone(),
+            mmsi: entry.mmsi.clone(),
+            atis: entry.atis.clone(),
+            aircraft_type: entry.aircraft_type.clone(),
+            frequency_min_hz: entry.frequency_min_hz,
+            frequency_max_hz: entry.frequency_max_hz,
+            location_name: entry.location_name.clone(),
+            status: status.as_str().to_string(),
+            valid_to: entry.valid_to,
+            source_type: entry.source_type.as_str().to_string(),
+            source_dataset: entry.source_dataset.clone(),
+            source_file: entry.source_file.clone(),
+            source_url: entry.source_url.clone(),
+            source_license: entry.source_license.clone(),
+            retrieved_at: entry
+                .retrieved_at
+                .map(|value| value.to_rfc3339_opts(SecondsFormat::Micros, true)),
+            row_hash: row_hash.to_string(),
+        }
+    }
+}
+
+/// Upserts one batch of registry entries and returns `(inserted, updated)`.
+async fn write_registry_batch(
     tx: &mut Tx<'_>,
-    entry: &RegistryEntryDraft,
-    business_key: &str,
-    row_hash: &str,
-    status: StationStatus,
-) -> Result<()> {
+    snapshot: &Snapshot,
+    rows: &[RegistryEntryDraft],
+) -> Result<(usize, usize)> {
+    let mut deduped: HashMap<String, &RegistryEntryDraft> = HashMap::new();
+    for row in rows {
+        deduped.insert(keys::registry_entry_business_key(row), row);
+    }
+    if deduped.is_empty() {
+        return Ok((0, 0));
+    }
+
+    let keys: Vec<String> = deduped.keys().cloned().collect();
+    let existing: HashMap<String, String> = sqlx::query_as(
+        "SELECT business_key::text, status::text FROM registry_entries \
+         WHERE business_key = ANY($1::char(64)[])",
+    )
+    .bind(&keys)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .collect();
+
+    let mut batch = Vec::with_capacity(deduped.len());
+    for (business_key, entry) in &deduped {
+        let confirmed_dead = existing
+            .get(business_key)
+            .is_some_and(|status| status == "CONFIRMED_DEAD");
+        let mut effective = (*entry).clone();
+        if confirmed_dead {
+            effective.status = StationStatus::ConfirmedDead;
+        }
+        let row_hash = keys::registry_entry_row_hash(&effective);
+        let status = if confirmed_dead {
+            StationStatus::ConfirmedDead
+        } else {
+            effective_registry_status(entry, snapshot.snapshot_date)
+        };
+        batch.push(RegistryEntryBatchRow::new(
+            business_key,
+            &effective,
+            status,
+            &row_hash,
+        ));
+    }
+
+    let payload = serde_json::to_value(&batch).expect("registry batch rows are serializable");
     sqlx::query(
         "INSERT INTO registry_entries (\
              business_key, registry_type, permit_number, name, callsign, mmsi, atis, \
              aircraft_type, frequency_min_hz, frequency_max_hz, location_name, status, \
              valid_to, source_type, source_dataset, source_file, source_url, \
              source_license, retrieved_at, row_hash\
-         ) VALUES (\
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::station_status, \
-             $13, $14, $15, $16, $17, $18, $19, $20\
-         ) ON CONFLICT (business_key) DO UPDATE SET \
+         ) \
+         SELECT r.business_key, r.registry_type, r.permit_number, r.name, r.callsign, \
+                r.mmsi, r.atis, r.aircraft_type, r.frequency_min_hz, \
+                r.frequency_max_hz, r.location_name, r.status::station_status, \
+                r.valid_to, r.source_type, r.source_dataset, r.source_file, \
+                r.source_url, r.source_license, r.retrieved_at, r.row_hash \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             business_key text, registry_type text, permit_number text, name text, \
+             callsign text, mmsi text, atis text, aircraft_type text, \
+             frequency_min_hz bigint, frequency_max_hz bigint, location_name text, \
+             status text, valid_to date, source_type text, source_dataset text, \
+             source_file text, source_url text, source_license text, \
+             retrieved_at timestamptz, row_hash text\
+         ) \
+         ON CONFLICT (business_key) DO UPDATE SET \
              registry_type = EXCLUDED.registry_type, \
              permit_number = EXCLUDED.permit_number, name = EXCLUDED.name, \
              callsign = EXCLUDED.callsign, mmsi = EXCLUDED.mmsi, atis = EXCLUDED.atis, \
@@ -1668,75 +1745,347 @@ async fn upsert_registry_entry(
              source_license = EXCLUDED.source_license, \
              retrieved_at = EXCLUDED.retrieved_at, row_hash = EXCLUDED.row_hash",
     )
-    .bind(business_key)
-    .bind(entry.registry_type.as_str())
-    .bind(&entry.permit_number)
-    .bind(&entry.name)
-    .bind(&entry.callsign)
-    .bind(&entry.mmsi)
-    .bind(&entry.atis)
-    .bind(&entry.aircraft_type)
-    .bind(entry.frequency_min_hz)
-    .bind(entry.frequency_max_hz)
-    .bind(&entry.location_name)
-    .bind(status.as_str())
-    .bind(entry.valid_to)
-    .bind(entry.source_type.as_str())
-    .bind(&entry.source_dataset)
-    .bind(&entry.source_file)
-    .bind(&entry.source_url)
-    .bind(&entry.source_license)
-    .bind(entry.retrieved_at)
-    .bind(row_hash)
+    .bind(payload)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+
+    let updated = batch
+        .iter()
+        .filter(|row| existing.contains_key(&row.business_key))
+        .count();
+    Ok((batch.len() - updated, updated))
 }
 
-async fn upsert_pkp_line(tx: &mut Tx<'_>, line: &PkpLineRow) -> Result<()> {
+/// One PKP line prepared for a batch upsert.
+#[derive(Debug, Serialize)]
+struct PkpLineBatchRow {
+    line_number: String,
+    name: String,
+    start_point: Option<String>,
+    start_km: Option<f64>,
+    end_point: Option<String>,
+    end_km: Option<f64>,
+    notes: Option<String>,
+    source: Option<String>,
+    source_url: Option<String>,
+    valid_from: Option<NaiveDate>,
+    valid_to: Option<NaiveDate>,
+}
+
+impl PkpLineBatchRow {
+    fn new(line: &PkpLineRow) -> Self {
+        Self {
+            line_number: line.line_number.clone(),
+            name: line.name.clone(),
+            start_point: line.start_point.clone(),
+            start_km: line.start_km,
+            end_point: line.end_point.clone(),
+            end_km: line.end_km,
+            notes: line.notes.clone(),
+            source: line.source.clone(),
+            source_url: line.source_url.clone(),
+            valid_from: line.valid_from,
+            valid_to: line.valid_to,
+        }
+    }
+}
+
+/// Upserts one batch of PKP lines and returns `(inserted, updated)`.
+async fn write_pkp_lines_batch(tx: &mut Tx<'_>, rows: &[PkpLineRow]) -> Result<(usize, usize)> {
+    let mut deduped: HashMap<String, &PkpLineRow> = HashMap::new();
+    for row in rows {
+        deduped.insert(row.line_number.clone(), row);
+    }
+    if deduped.is_empty() {
+        return Ok((0, 0));
+    }
+
+    let keys: Vec<String> = deduped.keys().cloned().collect();
+    let existing: HashSet<String> = sqlx::query_scalar(
+        "SELECT line_number FROM pkp_lines WHERE line_number = ANY($1::varchar[])",
+    )
+    .bind(&keys)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .collect();
+
+    let batch: Vec<PkpLineBatchRow> = deduped
+        .values()
+        .map(|line| PkpLineBatchRow::new(line))
+        .collect();
+    let payload = serde_json::to_value(&batch).expect("PKP line batch rows are serializable");
     sqlx::query(
         "INSERT INTO pkp_lines (\
              line_number, name, start_point, start_km, end_point, end_km, notes, \
              source, source_url, valid_from, valid_to\
-         ) VALUES (\
-             $1, $2, $3, $4::numeric, $5, $6::numeric, $7, $8, $9, $10, $11\
-         ) ON CONFLICT (line_number) DO UPDATE SET \
+         ) \
+         SELECT r.line_number, r.name, r.start_point, r.start_km::numeric, \
+                r.end_point, r.end_km::numeric, r.notes, r.source, r.source_url, \
+                r.valid_from, r.valid_to \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             line_number text, name text, start_point text, start_km float8, \
+             end_point text, end_km float8, notes text, source text, source_url text, \
+             valid_from date, valid_to date\
+         ) \
+         ON CONFLICT (line_number) DO UPDATE SET \
              name = EXCLUDED.name, start_point = EXCLUDED.start_point, \
              start_km = EXCLUDED.start_km, end_point = EXCLUDED.end_point, \
              end_km = EXCLUDED.end_km, notes = EXCLUDED.notes, \
              source = EXCLUDED.source, source_url = EXCLUDED.source_url, \
              valid_from = EXCLUDED.valid_from, valid_to = EXCLUDED.valid_to",
     )
-    .bind(&line.line_number)
-    .bind(&line.name)
-    .bind(&line.start_point)
-    .bind(line.start_km)
-    .bind(&line.end_point)
-    .bind(line.end_km)
-    .bind(&line.notes)
-    .bind(&line.source)
-    .bind(&line.source_url)
-    .bind(line.valid_from)
-    .bind(line.valid_to)
+    .bind(payload)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+
+    let updated = batch
+        .iter()
+        .filter(|row| existing.contains(&row.line_number))
+        .count();
+    Ok((batch.len() - updated, updated))
 }
 
-async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow) -> Result<()> {
-    let confidence = match channel.confidence.trim() {
-        "" => "MEDIUM",
-        value => value,
-    };
+/// One PKP GSM-R segment prepared for a batch upsert.
+#[derive(Debug, Serialize)]
+struct PkpGsmRBatchRow {
+    line_number: String,
+    region: Option<String>,
+    gsm_r_baseline: Option<String>,
+    start_km: Option<f64>,
+    end_km: Option<f64>,
+    notes: Option<String>,
+    source: Option<String>,
+    source_url: Option<String>,
+}
+
+impl PkpGsmRBatchRow {
+    fn new(segment: &PkpGsmRRow) -> Self {
+        Self {
+            line_number: segment.line_number.clone(),
+            region: segment.region.clone(),
+            gsm_r_baseline: segment.gsm_r_baseline.clone(),
+            start_km: segment.start_km,
+            end_km: segment.end_km,
+            notes: segment.notes.clone(),
+            source: segment.source.clone(),
+            source_url: segment.source_url.clone(),
+        }
+    }
+}
+
+/// Rounds a kilometre value to the `numeric(8, 3)` precision used in the table.
+///
+/// The temp table stores three decimals; deduplicating at the same precision
+/// keeps one temp row per possible segment identity.
+fn km_key(value: Option<f64>) -> Option<i64> {
+    value.map(|value| (value * 1000.0).round() as i64)
+}
+
+/// Identity of a GSM-R segment for in-batch deduplication.
+type PkpGsmRKey = (String, Option<String>, Option<i64>, Option<i64>);
+
+/// Upserts one batch of PKP GSM-R segments and returns `(inserted, updated)`.
+///
+/// Postgres treats NULLs as distinct in the unique constraint, so identity is
+/// matched with `IS NOT DISTINCT FROM` against a temp table instead of binding
+/// floats from Rust.
+async fn write_pkp_gsm_r_batch(tx: &mut Tx<'_>, rows: &[PkpGsmRRow]) -> Result<(usize, usize)> {
+    let mut deduped: HashMap<PkpGsmRKey, &PkpGsmRRow> = HashMap::new();
+    for row in rows {
+        deduped.insert(
+            (
+                row.line_number.clone(),
+                row.region.clone(),
+                km_key(row.start_km),
+                km_key(row.end_km),
+            ),
+            row,
+        );
+    }
+    if deduped.is_empty() {
+        return Ok((0, 0));
+    }
+
+    sqlx::query(
+        "CREATE TEMP TABLE IF NOT EXISTS ingest_pkp_gsm_r_batch (\
+             line_number varchar(10) NOT NULL, region varchar(100), \
+             gsm_r_baseline varchar(50), start_km numeric(8, 3), \
+             end_km numeric(8, 3), notes text, source varchar(255), source_url text\
+         )",
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("TRUNCATE ingest_pkp_gsm_r_batch")
+        .execute(&mut **tx)
+        .await?;
+
+    let batch: Vec<PkpGsmRBatchRow> = deduped
+        .values()
+        .map(|segment| PkpGsmRBatchRow::new(segment))
+        .collect();
+    let payload = serde_json::to_value(&batch).expect("GSM-R batch rows are serializable");
+    sqlx::query(
+        "INSERT INTO ingest_pkp_gsm_r_batch (\
+             line_number, region, gsm_r_baseline, start_km, end_km, notes, source, source_url\
+         ) \
+         SELECT r.line_number, r.region, r.gsm_r_baseline, r.start_km, r.end_km, \
+                r.notes, r.source, r.source_url \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             line_number varchar(10), region varchar(100), gsm_r_baseline varchar(50), \
+             start_km numeric(8, 3), end_km numeric(8, 3), notes text, \
+             source varchar(255), source_url text\
+         )",
+    )
+    .bind(payload)
+    .execute(&mut **tx)
+    .await?;
+
+    let updated: Vec<i32> = sqlx::query_scalar(
+        "UPDATE pkp_gsm_r_segments AS s \
+         SET gsm_r_baseline = b.gsm_r_baseline, notes = b.notes, \
+             source = b.source, source_url = b.source_url \
+         FROM ingest_pkp_gsm_r_batch AS b \
+         WHERE s.line_number = b.line_number \
+           AND s.region IS NOT DISTINCT FROM b.region \
+           AND s.start_km IS NOT DISTINCT FROM b.start_km \
+           AND s.end_km IS NOT DISTINCT FROM b.end_km \
+         RETURNING s.id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let inserted = sqlx::query(
+        "INSERT INTO pkp_gsm_r_segments (\
+             line_number, region, gsm_r_baseline, start_km, end_km, notes, source, source_url\
+         ) \
+         SELECT b.line_number, b.region, b.gsm_r_baseline, b.start_km, b.end_km, \
+                b.notes, b.source, b.source_url \
+         FROM ingest_pkp_gsm_r_batch AS b \
+         WHERE NOT EXISTS (\
+             SELECT 1 FROM pkp_gsm_r_segments AS s \
+             WHERE s.line_number = b.line_number \
+               AND s.region IS NOT DISTINCT FROM b.region \
+               AND s.start_km IS NOT DISTINCT FROM b.start_km \
+               AND s.end_km IS NOT DISTINCT FROM b.end_km\
+         )",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected() as usize;
+
+    Ok((inserted, updated.len()))
+}
+
+/// One reference channel prepared for a batch upsert.
+#[derive(Debug, Serialize)]
+struct ReferenceChannelBatchRow {
+    channel_group: String,
+    channel_name: String,
+    freq_hz: i64,
+    bandwidth_hz: Option<i32>,
+    mode: Option<String>,
+    description: Option<String>,
+    geometry: Option<String>,
+    line_ids: Vec<String>,
+    source: Option<String>,
+    source_url: Option<String>,
+    license: Option<String>,
+    confidence: String,
+    valid_from: Option<NaiveDate>,
+    valid_to: Option<NaiveDate>,
+}
+
+impl ReferenceChannelBatchRow {
+    fn new(channel: &ReferenceChannelRow) -> Self {
+        let confidence = match channel.confidence.trim() {
+            "" => "MEDIUM",
+            value => value,
+        };
+        Self {
+            channel_group: channel.channel_group.clone(),
+            channel_name: channel.channel_name.clone(),
+            freq_hz: channel.freq_hz,
+            bandwidth_hz: channel.bandwidth_hz,
+            mode: channel.mode.clone(),
+            description: channel.description.clone(),
+            geometry: channel.geometry.clone(),
+            line_ids: channel.line_ids.clone(),
+            source: channel.source.clone(),
+            source_url: channel.source_url.clone(),
+            license: channel.license.clone(),
+            confidence: confidence.to_string(),
+            valid_from: channel.valid_from,
+            valid_to: channel.valid_to,
+        }
+    }
+}
+
+/// Upserts one batch of reference channels and returns `(inserted, updated)`.
+async fn write_reference_channels_batch(
+    tx: &mut Tx<'_>,
+    rows: &[ReferenceChannelRow],
+) -> Result<(usize, usize)> {
+    let mut deduped: HashMap<(String, String, i64), &ReferenceChannelRow> = HashMap::new();
+    for row in rows {
+        deduped.insert(
+            (
+                row.channel_group.clone(),
+                row.channel_name.clone(),
+                row.freq_hz,
+            ),
+            row,
+        );
+    }
+    if deduped.is_empty() {
+        return Ok((0, 0));
+    }
+
+    let mut groups = Vec::with_capacity(deduped.len());
+    let mut names = Vec::with_capacity(deduped.len());
+    let mut freqs = Vec::with_capacity(deduped.len());
+    for (group, name, freq_hz) in deduped.keys() {
+        groups.push(group.clone());
+        names.push(name.clone());
+        freqs.push(*freq_hz);
+    }
+    let existing: HashSet<(String, String, i64)> = sqlx::query_as(
+        "SELECT channel_group, channel_name, freq_hz FROM reference_channels \
+         WHERE (channel_group, channel_name, freq_hz) IN (\
+             SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[])\
+         )",
+    )
+    .bind(&groups)
+    .bind(&names)
+    .bind(&freqs)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .collect();
+
+    let batch: Vec<ReferenceChannelBatchRow> = deduped
+        .values()
+        .map(|channel| ReferenceChannelBatchRow::new(channel))
+        .collect();
+    let payload =
+        serde_json::to_value(&batch).expect("reference channel batch rows are serializable");
     sqlx::query(
         "INSERT INTO reference_channels (\
              channel_group, channel_name, freq_hz, bandwidth_hz, mode, description, \
              geometry, line_ids, source, source_url, license, confidence, reviewed_at, \
              valid_from, valid_to\
-         ) VALUES (\
-             $1, $2, $3, $4, $5, $6, ST_GeomFromText($7::text, 4326), $8, $9, $10, \
-             $11, $12, now(), $13, $14\
-         ) ON CONFLICT (channel_group, channel_name, freq_hz) DO UPDATE SET \
+         ) \
+         SELECT r.channel_group, r.channel_name, r.freq_hz, r.bandwidth_hz, r.mode, \
+                r.description, ST_GeomFromText(r.geometry, 4326), r.line_ids, \
+                r.source, r.source_url, r.license, r.confidence, now(), \
+                r.valid_from, r.valid_to \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             channel_group text, channel_name text, freq_hz bigint, bandwidth_hz int, \
+             mode text, description text, geometry text, line_ids text[], source text, \
+             source_url text, license text, confidence text, valid_from date, \
+             valid_to date\
+         ) \
+         ON CONFLICT (channel_group, channel_name, freq_hz) DO UPDATE SET \
              bandwidth_hz = EXCLUDED.bandwidth_hz, mode = EXCLUDED.mode, \
              description = EXCLUDED.description, geometry = EXCLUDED.geometry, \
              line_ids = EXCLUDED.line_ids, \
@@ -1745,23 +2094,21 @@ async fn upsert_reference_channel(tx: &mut Tx<'_>, channel: &ReferenceChannelRow
              reviewed_at = now(), valid_from = EXCLUDED.valid_from, \
              valid_to = EXCLUDED.valid_to",
     )
-    .bind(&channel.channel_group)
-    .bind(&channel.channel_name)
-    .bind(channel.freq_hz)
-    .bind(channel.bandwidth_hz)
-    .bind(&channel.mode)
-    .bind(&channel.description)
-    .bind(&channel.geometry)
-    .bind(&channel.line_ids)
-    .bind(&channel.source)
-    .bind(&channel.source_url)
-    .bind(&channel.license)
-    .bind(confidence)
-    .bind(channel.valid_from)
-    .bind(channel.valid_to)
+    .bind(payload)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+
+    let updated = batch
+        .iter()
+        .filter(|row| {
+            existing.contains(&(
+                row.channel_group.clone(),
+                row.channel_name.clone(),
+                row.freq_hz,
+            ))
+        })
+        .count();
+    Ok((batch.len() - updated, updated))
 }
 
 #[cfg(test)]
