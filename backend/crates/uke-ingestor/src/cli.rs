@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
 
+use crate::progress::{DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE};
 use crate::sources::SourceArg;
 
 /// UKE data ingestor.
@@ -64,6 +65,14 @@ pub struct RunArgs {
     /// Stop at the first source failure.
     #[arg(long)]
     pub fail_fast: bool,
+
+    /// Maksymalna liczba wierszy w jednym batchu zapisu.
+    #[arg(
+        long,
+        default_value_t = DEFAULT_BATCH_SIZE as u16,
+        value_parser = clap::value_parser!(u16).range(1..=(MAX_BATCH_SIZE as i64))
+    )]
+    pub batch_size: u16,
 }
 
 /// Arguments for `seed-reference`.

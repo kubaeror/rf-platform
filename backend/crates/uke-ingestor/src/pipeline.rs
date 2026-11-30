@@ -37,11 +37,12 @@ use crate::drafts::{
 };
 use crate::error::{IngestError, Result};
 use crate::http::HttpClient;
+use crate::progress::{DEFAULT_BATCH_SIZE, Phase, ProgressReporter};
 use crate::s3::RawStore;
 use crate::sources::{Source, pkp};
 
 /// Options that control one pipeline run.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RunOptions {
     /// Only ingest this snapshot date.
     pub snapshot: Option<NaiveDate>,
@@ -57,6 +58,23 @@ pub struct RunOptions {
     pub skip_invalid: bool,
     /// Stop at the first source failure.
     pub fail_fast: bool,
+    /// Maximum rows written in one batch.
+    pub batch_size: usize,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            snapshot: None,
+            dry_run: false,
+            force: false,
+            limit: None,
+            fixture_dir: None,
+            skip_invalid: false,
+            fail_fast: false,
+            batch_size: DEFAULT_BATCH_SIZE,
+        }
+    }
 }
 
 impl RunOptions {
@@ -70,6 +88,7 @@ impl RunOptions {
             fixture_dir: args.fixture_dir.clone(),
             skip_invalid: args.skip_invalid,
             fail_fast: args.fail_fast,
+            batch_size: args.batch_size as usize,
         }
     }
 
@@ -316,6 +335,28 @@ impl SourceReport {
     }
 }
 
+/// Builds the run-scoped writer and progress reporter.
+///
+/// A dry run has no run id and therefore no writer or reporter; a writing run
+/// gets a clone of the context writer carrying the configured batch size and a
+/// reporter for the rows written outside the snapshot transaction.
+fn run_scope(
+    ctx: &IngestContext,
+    run_id: Option<i64>,
+    source: &'static str,
+) -> Result<(Option<DbWriter>, Option<ProgressReporter>)> {
+    let Some(run_id) = run_id else {
+        return Ok((None, None));
+    };
+    let writer = ctx.writer()?;
+    let progress = ProgressReporter::new(writer.pool().clone(), run_id, source);
+    let run_writer = writer
+        .clone()
+        .with_batch_size(ctx.options.batch_size)
+        .with_progress(progress.clone());
+    Ok((Some(run_writer), Some(progress)))
+}
+
 /// Runs the shared validation, accumulation, and write path for one snapshot.
 ///
 /// In dry-run mode this validates and accumulates rows but never touches the
@@ -334,10 +375,22 @@ pub async fn run_parsed(
         Some(ctx.writer()?.start_run(snapshot).await?)
     };
 
-    match run_parsed_in_run(ctx, snapshot, run_id, parsed, true).await {
+    let (run_writer, progress) = run_scope(ctx, run_id, snapshot.source.as_str())?;
+
+    match run_parsed_in_run(
+        ctx,
+        snapshot,
+        run_id,
+        parsed,
+        true,
+        run_writer.as_ref(),
+        progress.as_ref(),
+    )
+    .await
+    {
         Ok((counts, _issues)) => Ok(counts),
         Err(error) => {
-            fail_run(ctx, run_id, &error).await;
+            fail_run(ctx, run_writer.as_ref(), run_id, &error).await;
             Err(error)
         }
     }
@@ -592,11 +645,22 @@ async fn run_snapshot(
         Some(ctx.writer()?.start_run(snapshot).await?)
     };
 
-    let result = run_snapshot_body(ctx, source, snapshot, run_id, expire_candidate).await;
+    let (run_writer, progress) = run_scope(ctx, run_id, source.as_str())?;
+
+    let result = run_snapshot_body(
+        ctx,
+        source,
+        snapshot,
+        run_id,
+        expire_candidate,
+        run_writer.as_ref(),
+        progress.as_ref(),
+    )
+    .await;
     match result {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
-            fail_run(ctx, run_id, &error).await;
+            fail_run(ctx, run_writer.as_ref(), run_id, &error).await;
             Err(error)
         }
     }
@@ -608,8 +672,13 @@ async fn run_snapshot_body(
     snapshot: &Snapshot,
     run_id: Option<i64>,
     expire_candidate: bool,
+    writer: Option<&DbWriter>,
+    progress: Option<&ProgressReporter>,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
     let bytes = fetch_snapshot(ctx, snapshot).await?;
+    if let Some(progress) = progress {
+        progress.set_phase(Phase::Parse).await;
+    }
     let sha256 = sha256_hex(&bytes);
 
     if let Some(run_id) = run_id {
@@ -622,7 +691,16 @@ async fn run_snapshot_body(
 
     let archive = RawArchive::from_bytes(snapshot, bytes, ctx.config.max_uncompressed_bytes)?;
     let parsed = source.parse(&archive, ctx)?;
-    run_parsed_in_run(ctx, snapshot, run_id, parsed, expire_candidate).await
+    run_parsed_in_run(
+        ctx,
+        snapshot,
+        run_id,
+        parsed,
+        expire_candidate,
+        writer,
+        progress,
+    )
+    .await
 }
 
 async fn fetch_snapshot(ctx: &IngestContext, snapshot: &Snapshot) -> Result<Bytes> {
@@ -731,6 +809,8 @@ async fn run_parsed_in_run(
     run_id: Option<i64>,
     parsed: ParseResult,
     expire_candidate: bool,
+    writer: Option<&DbWriter>,
+    progress: Option<&ProgressReporter>,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
     if !ctx.options.skip_invalid
         && let Some(issue) = parsed.issues.first()
@@ -765,10 +845,17 @@ async fn run_parsed_in_run(
         ));
     }
 
-    let writer = ctx.writer()?;
+    let writer = writer.or(ctx.writer.as_ref()).ok_or_else(|| {
+        IngestError::Config("internal error: ingest writer is required".to_string())
+    })?;
     let run_id = run_id.ok_or_else(|| {
         IngestError::Config("internal error: ingest run id is required".to_string())
     })?;
+
+    if let Some(progress) = progress {
+        progress.set_phase(Phase::Write).await;
+        progress.set_total(data.len()).await;
+    }
 
     let mut counts = match data {
         ParsedData::Stations(stations) => {
@@ -792,6 +879,9 @@ async fn run_parsed_in_run(
     };
 
     counts.rows_read = rows_read;
+    if let Some(progress) = progress {
+        progress.flush().await;
+    }
     writer.finish_run(run_id, counts).await?;
     Ok((counts, issues))
 }
@@ -930,8 +1020,13 @@ fn truncate<T>(mut rows: Vec<T>, limit: Option<usize>) -> Vec<T> {
     rows
 }
 
-async fn fail_run(ctx: &IngestContext, run_id: Option<i64>, error: &IngestError) {
-    let (Some(run_id), Some(writer)) = (run_id, ctx.writer.as_ref()) else {
+async fn fail_run(
+    ctx: &IngestContext,
+    writer: Option<&DbWriter>,
+    run_id: Option<i64>,
+    error: &IngestError,
+) {
+    let (Some(run_id), Some(writer)) = (run_id, writer.or(ctx.writer.as_ref())) else {
         return;
     };
 
@@ -987,6 +1082,33 @@ mod tests {
         assert_eq!(content_type("ZIP"), "application/zip");
         assert_eq!(content_type("pdf"), "application/pdf");
         assert_eq!(content_type("bin"), "application/octet-stream");
+    }
+
+    #[tokio::test]
+    async fn run_scope_applies_the_configured_batch_size() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://rf:rf@127.0.0.1:1/rf_platform")
+            .expect("lazy pool");
+        let config = Config::from_lookup(|_| None).expect("config defaults");
+        let ctx = IngestContext::new(
+            config,
+            RunOptions {
+                batch_size: 7,
+                ..RunOptions::default()
+            },
+            Some(DbWriter::new(pool)),
+            None,
+        )
+        .expect("context");
+
+        let (writer, progress) = run_scope(&ctx, Some(1), "RRL").expect("run scope");
+
+        assert_eq!(
+            writer.expect("writer").batch_size(),
+            7,
+            "RunOptions.batch_size must reach the run-scoped writer"
+        );
+        assert!(progress.is_some(), "a writing run gets a progress reporter");
     }
 
     #[test]
@@ -1092,7 +1214,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let error = run_parsed_in_run(&strict, &snapshot, None, parsed.clone(), true)
+        let error = run_parsed_in_run(&strict, &snapshot, None, parsed.clone(), true, None, None)
             .await
             .unwrap_err();
         assert!(
@@ -1110,9 +1232,10 @@ mod tests {
             None,
         )
         .unwrap();
-        let (_, issues) = run_parsed_in_run(&skip_invalid, &snapshot, None, parsed, true)
-            .await
-            .expect("skip-invalid continues");
+        let (_, issues) =
+            run_parsed_in_run(&skip_invalid, &snapshot, None, parsed, true, None, None)
+                .await
+                .expect("skip-invalid continues");
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].file, "rrl.xlsx");
         assert_eq!(issues[0].row, 7);

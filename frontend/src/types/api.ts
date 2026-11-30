@@ -172,19 +172,25 @@ export interface LosResponse {
   los_clear: boolean
 }
 
+export type IngestPhase = 'DOWNLOAD' | 'PARSE' | 'WRITE' | 'DONE'
+
 export interface IngestRunSummary {
   id: number
   source_type: string
   dataset_id: string | null
   snapshot_date: string | null
   status: string
+  phase: IngestPhase
   rows_read: number
+  rows_total: number | null
+  rows_processed: number
   rows_inserted: number
   rows_updated: number
   rows_expired: number
   error: string | null
   started_at: string
   finished_at: string | null
+  last_progress_at: string
 }
 
 export interface StationListParams {
@@ -475,3 +481,95 @@ export interface AlertEventSummary {
 export type WatchdogsResponse = Page<WatchdogSummary>
 
 export type AlertEventsResponse = Page<AlertEventSummary>
+
+/** Database versions and size shown on the admin data-status page. */
+export interface DataStatusDatabase {
+  postgres_version: string
+  postgis_version: string
+  schema_version: number
+  size_bytes: number
+}
+
+/** Current row counts for the curated dataset. */
+export interface DataStatusCounts {
+  stations: number
+  stations_active: number
+  stations_expired: number
+  stations_confirmed_dead: number
+  channels: number
+  network_sites: number
+  registry_entries: number
+  reference_channels: number
+  live_repeaters: number
+  live_sondes: number
+  web_sdrs: number
+}
+
+/** Station and channel counts per source type. */
+export interface DataStatusSourceCount {
+  source_type: string
+  stations: number
+  channels: number
+}
+
+/** Active-only quality metrics, plus the separate recent failure count. */
+export interface DataStatusQuality {
+  stations_missing_location: number
+  stations_unknown_precision: number
+  stations_without_channels: number
+  failed_runs_7d: number
+}
+
+/** A compact ingest-run reference used in the per-source freshness view. */
+export interface DataStatusRunRef {
+  id: number
+  status: string
+  phase: IngestPhase
+  snapshot_date: string | null
+  started_at: string
+  finished_at: string | null
+  rows_read: number
+  rows_inserted: number
+  rows_updated: number
+  rows_expired: number
+  error: string | null
+  age_seconds: number | null
+}
+
+/** Freshness of one expected ingest source. */
+export interface DataStatusSource {
+  source_type: string
+  expected: boolean
+  last_success: DataStatusRunRef | null
+  last_attempt: DataStatusRunRef | null
+  stale: boolean
+}
+
+/** A currently running ingest run with derived progress and stall state. */
+export interface ActiveIngestRun {
+  id: number
+  source_type: string
+  phase: IngestPhase
+  rows_total: number | null
+  rows_processed: number
+  rows_inserted: number
+  rows_updated: number
+  rows_expired: number
+  started_at: string
+  last_progress_at: string
+  elapsed_seconds: number
+  progress_pct: number | null
+  stalled: boolean
+}
+
+/** The complete admin data-status snapshot. */
+export interface DataStatusResponse {
+  generated_at: string
+  database: DataStatusDatabase
+  counts: DataStatusCounts
+  source_counts: DataStatusSourceCount[]
+  quality: DataStatusQuality
+  active_runs: ActiveIngestRun[]
+  sources: DataStatusSource[]
+  workers: WorkerStatus[]
+}

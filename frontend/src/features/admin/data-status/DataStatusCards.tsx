@@ -1,0 +1,118 @@
+import type { ReactNode } from 'react'
+
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { formatCount } from '@/lib/format'
+import type { DataStatusCounts, DataStatusQuality } from '@/types/api'
+
+interface SummaryCardProps {
+  title: string
+  value: number
+  testId: string
+  children?: ReactNode
+}
+
+function SummaryCard({ title, value, testId, children }: SummaryCardProps) {
+  return (
+    <Card data-testid={testId}>
+      <CardHeader className="gap-1">
+        <CardTitle className="text-sm font-medium text-muted-foreground">
+          {title}
+        </CardTitle>
+        <p className="text-2xl font-semibold">{formatCount(value)}</p>
+      </CardHeader>
+      {children ? (
+        <CardContent className="text-sm text-muted-foreground">
+          {children}
+        </CardContent>
+      ) : null}
+    </Card>
+  )
+}
+
+/** Summary row counts for stations, channels, networks, registry and live. */
+export function DataStatusSummaryCards({ counts }: { counts: DataStatusCounts }) {
+  return (
+    <div
+      data-testid="data-status-summary"
+      className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
+    >
+      <SummaryCard title="Stacje" value={counts.stations} testId="summary-stations">
+        <p>Aktywne: {formatCount(counts.stations_active)}</p>
+        <p>Wygasłe: {formatCount(counts.stations_expired)}</p>
+        <p>Potwierdzona likwidacja: {formatCount(counts.stations_confirmed_dead)}</p>
+      </SummaryCard>
+      <SummaryCard title="Kanały" value={counts.channels} testId="summary-channels" />
+      <SummaryCard title="Sieci" value={counts.network_sites} testId="summary-networks" />
+      <SummaryCard title="Rejestr" value={counts.registry_entries} testId="summary-registry" />
+      <SummaryCard
+        title="Referencja"
+        value={counts.reference_channels}
+        testId="summary-reference"
+      />
+      <SummaryCard
+        title="Live"
+        value={
+          counts.live_repeaters + counts.live_sondes + counts.web_sdrs
+        }
+        testId="summary-live"
+      >
+        <div className="flex flex-col gap-1">
+          <p>
+            Przemienniki: <span>{formatCount(counts.live_repeaters)}</span>
+          </p>
+          <p>
+            Sondy: <span>{formatCount(counts.live_sondes)}</span>
+          </p>
+          <p>
+            WebSDR: <span>{formatCount(counts.web_sdrs)}</span>
+          </p>
+        </div>
+      </SummaryCard>
+    </div>
+  )
+}
+
+interface QualityCardProps {
+  title: string
+  value: number
+}
+
+function QualityCard({ title, value }: QualityCardProps) {
+  return (
+    <Card>
+      <CardHeader className="gap-1">
+        <CardTitle className="text-sm font-medium text-muted-foreground">
+          {title}
+        </CardTitle>
+        <p className="text-2xl font-semibold">{formatCount(value)}</p>
+      </CardHeader>
+    </Card>
+  )
+}
+
+/** Active-station quality tiles with an explicit scope note. */
+export function DataQualityCards({ quality }: { quality: DataStatusQuality }) {
+  return (
+    <div data-testid="data-quality" className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">
+        Metryki jakości dotyczą wyłącznie aktywnych stacji; nieudane importy
+        liczone są osobno.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <QualityCard
+          title="Stacje bez lokalizacji"
+          value={quality.stations_missing_location}
+        />
+        <QualityCard
+          title="Stacje o nieznanej precyzji"
+          value={quality.stations_unknown_precision}
+        />
+        <QualityCard
+          title="Stacje bez kanałów"
+          value={quality.stations_without_channels}
+        />
+        <QualityCard title="Nieudane importy (7 dni)" value={quality.failed_runs_7d} />
+      </div>
+    </div>
+  )
+}

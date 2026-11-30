@@ -124,7 +124,8 @@ rf-platform/
     │   ├── 0013_historical_link_geometry_3857.sql
     │   ├── 0014_station_bbox_geometry.sql
     │   ├── 0015_city_centroids.sql
-    │   └── 0016_station_source_identity.sql
+    │   ├── 0016_station_source_identity.sql
+    │   └── 0017_ingest_progress.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types
@@ -854,6 +855,15 @@ fixture files, which is how parser tests and `make ingest-smoke` run without
 network access. `--snapshot YYYY-MM-DD` selects one date and `--limit N`
 stops after `N` rows; both snapshot-filtered and limited runs never expire
 missing rows. Expiration requires a full unfiltered discovery run.
+`--batch-size N` controls how many rows the writer handles per batch inside
+the snapshot's single transaction, default `500` and accepted in the range
+`1`–`2000` (out-of-range values are rejected); it does not change how often run
+progress is flushed to `ingest_runs`. Long runs record `phase` (`DOWNLOAD`,
+`PARSE`, `WRITE`, `DONE`), prepared rows, write progress, and `last_progress_at`
+in `ingest_runs`; `/admin/ingest-runs` and `/admin/data-status` show them live.
+See the [ingest operations runbook](docs/runbooks/ingest-operations.md) for
+symptom triage, stalled/stale thresholds, benchmark criteria, rollout order,
+and rollback.
 
 The committed fixture set lives in
 `backend/crates/uke-ingestor/tests/fixtures/`. Its `manifest.json` lists one
@@ -1036,8 +1046,16 @@ Live worker environment variables:
 
 ### Live admin pages
 
-Both pages require the `admin` role and are linked from the user menu:
+All pages require the `admin` role and are linked from the user menu:
 
+- `/admin/ingest-runs` — read-only run list with status, phase, prepared/total
+  rows, write progress, inserted/updated/expired counts, and the `Zawieszony`
+  (stalled) badge. See the
+  [ingest operations runbook](docs/runbooks/ingest-operations.md).
+- `/admin/data-status` — read-only dashboard with summary counts, active
+  imports (phase, row progress, stalled writes), per-source UKE freshness,
+  active-only data quality, live worker health, and database versions. The
+  full snapshot refreshes every 60 s; active imports poll every 5 s.
 - `/admin/workers` — read-only worker cards/table with status, last success,
   expected interval, items seen/changed, and last error; refreshed every 15 s.
 - `/admin/web-sdrs` — create, edit, deactivate, and delete WebSDR receivers,
@@ -1205,7 +1223,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `16`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `17`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -1331,6 +1349,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `POST` | `/api/v1/admin/users` | Create `{"username","password","role"}`; role is `admin` or `user`. |
 | `PATCH` | `/api/v1/admin/users/{id}` | Update `role`, `is_active`, or `password`; password resets and deactivation revoke sessions. |
 | `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
+| `GET` | `/api/v1/admin/data-status` | Read-only data snapshot: database versions, counts, active-only quality, source freshness, active runs, and workers. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |

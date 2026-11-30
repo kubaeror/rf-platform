@@ -31,6 +31,11 @@ const AdminIngestRunsPage = lazy(() =>
     default: module.AdminIngestRunsPage,
   })),
 )
+const AdminDataStatusPage = lazy(() =>
+  import('@/routes/AdminDataStatusPage').then((module) => ({
+    default: module.AdminDataStatusPage,
+  })),
+)
 const AdminWorkersPage = lazy(() =>
   import('@/routes/AdminWorkersPage').then((module) => ({
     default: module.AdminWorkersPage,
@@ -83,6 +88,10 @@ function App() {
 
           <Route element={<ProtectedRoute adminOnly />}>
             <Route path="/admin/users" element={lazyRoute(<AdminUsersPage />)} />
+            <Route
+              path="/admin/data-status"
+              element={lazyRoute(<AdminDataStatusPage />)}
+            />
             <Route
               path="/admin/ingest-runs"
               element={lazyRoute(<AdminIngestRunsPage />)}

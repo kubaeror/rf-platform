@@ -15,6 +15,7 @@ pub mod error;
 pub mod http;
 pub mod pdf;
 pub mod pipeline;
+pub mod progress;
 pub mod s3;
 pub mod sources;
 

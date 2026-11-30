@@ -6,6 +6,7 @@ import {
   BellRing,
   ChevronDown,
   Database,
+  Gauge,
   KeyRound,
   LogOut,
   Radio,
@@ -81,6 +82,12 @@ export function UserMenu() {
                 <Link to="/admin/users">
                   <Users />
                   Użytkownicy
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/data-status">
+                  <Gauge />
+                  Status danych
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>

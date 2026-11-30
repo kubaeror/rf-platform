@@ -662,6 +662,122 @@ async fn run_parsed_writes_through_the_shared_seam(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn empty_or_limited_run_does_not_expire(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            ..RunOptions::default()
+        },
+    );
+
+    let first = snapshot();
+    let counts = run_parsed(&ctx, &first, stations()).await.unwrap();
+    assert_eq!(counts.inserted, 2);
+
+    let mut later = snapshot();
+    later.snapshot_date = date(2026, 11, 1);
+    later.resource_url = "https://example.test/rrl-empty.zip".to_string();
+    let empty = ParseResult {
+        data: ParsedData::Stations(Vec::new()),
+        rows_read: 0,
+        issues: Vec::new(),
+    };
+    let counts = run_parsed(&ctx, &later, empty).await.unwrap();
+    assert_eq!(counts.expired, 0, "an empty snapshot never expires");
+
+    let limited_ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            limit: Some(1),
+            ..RunOptions::default()
+        },
+    );
+    let mut limited_snapshot = snapshot();
+    limited_snapshot.snapshot_date = date(2026, 12, 1);
+    limited_snapshot.resource_url = "https://example.test/rrl-limited.zip".to_string();
+    let counts = run_parsed(&limited_ctx, &limited_snapshot, stations())
+        .await
+        .unwrap();
+    assert_eq!(counts.expired, 0, "a limited run never expires");
+
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM stations WHERE status = 'ACTIVE'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(active, 2, "the omitted station stays active");
+    let expired_history: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM station_history WHERE action = 'EXPIRED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(expired_history, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn expiry_gate_blocks_empty_and_limited_runs(pool: PgPool) {
+    let ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            ..RunOptions::default()
+        },
+    );
+
+    let first = snapshot();
+    let counts = run_parsed(&ctx, &first, stations()).await.unwrap();
+    assert_eq!(counts.inserted, 2);
+
+    let mut later = snapshot();
+    later.snapshot_date = date(2026, 11, 1);
+    later.resource_url = "https://example.test/rrl-gate-empty.zip".to_string();
+    let empty = ParseResult {
+        data: ParsedData::Stations(Vec::new()),
+        rows_read: 0,
+        issues: Vec::new(),
+    };
+    let counts = run_parsed(&ctx, &later, empty).await.unwrap();
+    assert_eq!(counts.expired, 0);
+
+    let limited_ctx = db_context(
+        &pool,
+        RunOptions {
+            dry_run: false,
+            limit: Some(1),
+            ..RunOptions::default()
+        },
+    );
+    let mut limited_snapshot = snapshot();
+    limited_snapshot.snapshot_date = date(2026, 12, 1);
+    limited_snapshot.resource_url = "https://example.test/rrl-gate-limited.zip".to_string();
+    let counts = run_parsed(&limited_ctx, &limited_snapshot, stations())
+        .await
+        .unwrap();
+    assert_eq!(counts.expired, 0);
+
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM stations WHERE status = 'ACTIVE'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(active, 2);
+    let runs_with_expiry: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ingest_runs WHERE rows_expired > 0")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(runs_with_expiry, 0, "neither gated run records an expiry");
+    let expired_history: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM station_history WHERE action = 'EXPIRED'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(expired_history, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn empty_and_invalid_parses_do_not_expire_stations(pool: PgPool) {
     let ctx = db_context(
         &pool,
