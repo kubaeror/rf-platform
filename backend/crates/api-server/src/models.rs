@@ -165,13 +165,117 @@ pub struct IngestRunSummary {
     pub dataset_id: Option<String>,
     pub snapshot_date: Option<NaiveDate>,
     pub status: String,
+    pub phase: String,
     pub rows_read: i64,
+    pub rows_total: Option<i64>,
+    pub rows_processed: i64,
     pub rows_inserted: i64,
     pub rows_updated: i64,
     pub rows_expired: i64,
     pub error: Option<String>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub last_progress_at: DateTime<Utc>,
+}
+
+/// The admin data-status snapshot: database health, row counts, ingestion
+/// freshness, and worker liveness.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataStatusResponse {
+    pub generated_at: DateTime<Utc>,
+    pub database: DataStatusDatabase,
+    pub counts: DataStatusCounts,
+    pub source_counts: Vec<DataStatusSourceCount>,
+    pub quality: DataStatusQuality,
+    pub active_runs: Vec<ActiveIngestRun>,
+    pub sources: Vec<DataStatusSource>,
+    pub workers: Vec<WorkerStatus>,
+}
+
+/// Database versions and size.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataStatusDatabase {
+    pub postgres_version: String,
+    pub postgis_version: String,
+    pub schema_version: i64,
+    pub size_bytes: i64,
+}
+
+/// Current row counts for the curated dataset.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataStatusCounts {
+    pub stations: i64,
+    pub stations_active: i64,
+    pub stations_expired: i64,
+    pub stations_confirmed_dead: i64,
+    pub channels: i64,
+    pub network_sites: i64,
+    pub registry_entries: i64,
+    pub reference_channels: i64,
+    pub live_repeaters: i64,
+    pub live_sondes: i64,
+    pub web_sdrs: i64,
+}
+
+/// Station and channel counts per source type.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataStatusSourceCount {
+    pub source_type: String,
+    pub stations: i64,
+    pub channels: i64,
+}
+
+/// Active-only data quality metrics, plus the separate recent failure count.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataStatusQuality {
+    pub stations_missing_location: i64,
+    pub stations_unknown_precision: i64,
+    pub stations_without_channels: i64,
+    pub failed_runs_7d: i64,
+}
+
+/// A currently running ingest run with derived progress and stall state.
+#[derive(Debug, Clone, Serialize)]
+pub struct ActiveIngestRun {
+    pub id: i64,
+    pub source_type: String,
+    pub phase: String,
+    pub rows_total: Option<i64>,
+    pub rows_processed: i64,
+    pub rows_inserted: i64,
+    pub rows_updated: i64,
+    pub rows_expired: i64,
+    pub started_at: DateTime<Utc>,
+    pub last_progress_at: DateTime<Utc>,
+    pub elapsed_seconds: i64,
+    pub progress_pct: Option<f64>,
+    pub stalled: bool,
+}
+
+/// Freshness of one expected ingest source.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataStatusSource {
+    pub source_type: String,
+    pub expected: bool,
+    pub last_success: Option<DataStatusRunRef>,
+    pub last_attempt: Option<DataStatusRunRef>,
+    pub stale: bool,
+}
+
+/// A compact ingest-run reference used in the per-source freshness view.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataStatusRunRef {
+    pub id: i64,
+    pub status: String,
+    pub phase: String,
+    pub snapshot_date: Option<NaiveDate>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub rows_read: i64,
+    pub rows_inserted: i64,
+    pub rows_updated: i64,
+    pub rows_expired: i64,
+    pub age_seconds: Option<i64>,
 }
 
 /// One `worker_heartbeats` row plus derived freshness and health.

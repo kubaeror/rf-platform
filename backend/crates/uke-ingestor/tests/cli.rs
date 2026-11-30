@@ -1,4 +1,6 @@
 use clap::Parser;
+use core_models::enums::INGEST_SOURCE_NAMES;
+use uke_ingestor::Source;
 use uke_ingestor::cli::{Cli, Command};
 use uke_ingestor::progress::{DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE};
 
@@ -61,4 +63,19 @@ fn parses_source_list_and_limit() {
         }
         _ => panic!("expected run"),
     }
+}
+
+#[test]
+fn ingest_source_names_match_source_all() {
+    let mut expected: Vec<&str> = Source::all().iter().map(|source| source.as_str()).collect();
+    expected.sort_unstable();
+
+    let mut names = INGEST_SOURCE_NAMES.to_vec();
+    names.sort_unstable();
+
+    assert_eq!(
+        names, expected,
+        "INGEST_SOURCE_NAMES must match Source::all()"
+    );
+    assert_eq!(INGEST_SOURCE_NAMES.len(), 10);
 }

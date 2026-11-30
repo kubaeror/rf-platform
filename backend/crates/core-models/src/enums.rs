@@ -187,3 +187,22 @@ string_enum! {
         Radionavigation => "RADIONAVIGATION",
     }
 }
+
+/// The ingest sources the platform expects a run for.
+///
+/// This is the single source of truth shared by the API's data-status view and
+/// the ingestor's `Source` list; the `uke-ingestor` tests assert they match.
+/// `SourceType::ALL` is not used because it also contains community and manual
+/// sources, which have no scheduled ingest run.
+pub const INGEST_SOURCE_NAMES: [&str; 10] = [
+    "RRL",
+    "RADIOLINK",
+    "PWP",
+    "BROADCAST_RADIO",
+    "BROADCAST_TV",
+    "AMATEUR",
+    "AIRPORT",
+    "GSM",
+    "PKP",
+    "REGISTRY",
+];

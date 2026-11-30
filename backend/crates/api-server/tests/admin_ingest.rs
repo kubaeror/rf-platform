@@ -18,6 +18,9 @@ use common::{CookieJar, body_json, login_as_admin, login_ok, request, seed_user,
 const IP_ADMIN_INGEST: &str = "203.0.113.30";
 const IP_NON_ADMIN_INGEST: &str = "203.0.113.31";
 const IP_UNAUTH_INGEST: &str = "203.0.113.32";
+const IP_PROGRESS_INGEST: &str = "203.0.113.33";
+const IP_LEGACY_INGEST: &str = "203.0.113.34";
+const IP_SENSITIVE_INGEST: &str = "203.0.113.35";
 
 /// The `resource_url` and `file_sha256` written by [`seed_run`]. Both values are
 /// distinctive so a leak into the response body is easy to detect.
@@ -29,7 +32,10 @@ struct SeedRun<'a> {
     dataset_id: &'a str,
     snapshot_date: &'a str,
     status: &'a str,
+    phase: &'a str,
     rows_read: i64,
+    rows_total: Option<i64>,
+    rows_processed: i64,
     error: Option<&'a str>,
     started_at: &'a str,
 }
@@ -38,9 +44,12 @@ async fn seed_run(pool: &PgPool, run: SeedRun<'_>) -> i64 {
     sqlx::query_scalar::<_, i64>(
         "INSERT INTO ingest_runs
              (source_type, dataset_id, snapshot_date, resource_url, file_sha256, status,
-              rows_read, rows_inserted, rows_updated, rows_expired, error, started_at, finished_at)
-         VALUES ($1, $2, $3::date, $4, $5, $6, $7, 1, 2, 3, $8, $9::timestamptz,
-                 CASE WHEN $6 = 'RUNNING' THEN NULL ELSE $9::timestamptz + interval '5 minutes' END)
+              phase, rows_read, rows_total, rows_processed,
+              rows_inserted, rows_updated, rows_expired, error,
+              started_at, finished_at, last_progress_at)
+         VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, 1, 2, 3, $11, $12::timestamptz,
+                 CASE WHEN $6 = 'RUNNING' THEN NULL ELSE $12::timestamptz + interval '5 minutes' END,
+                 $12::timestamptz)
          RETURNING id",
     )
     .bind(run.source_type)
@@ -49,7 +58,10 @@ async fn seed_run(pool: &PgPool, run: SeedRun<'_>) -> i64 {
     .bind(RESOURCE_URL)
     .bind(FILE_SHA256)
     .bind(run.status)
+    .bind(run.phase)
     .bind(run.rows_read)
+    .bind(run.rows_total)
+    .bind(run.rows_processed)
     .bind(run.error)
     .bind(run.started_at)
     .fetch_one(pool)
@@ -103,7 +115,10 @@ async fn admin_lists_ingest_runs_with_filters_pagination_and_no_sensitive_column
             dataset_id: "wykaz-2026-03-01",
             snapshot_date: "2026-03-01",
             status: "SUCCEEDED",
+            phase: "DONE",
             rows_read: 100,
+            rows_total: Some(100),
+            rows_processed: 100,
             error: None,
             started_at: "2026-03-01T10:00:00Z",
         },
@@ -116,7 +131,10 @@ async fn admin_lists_ingest_runs_with_filters_pagination_and_no_sensitive_column
             dataset_id: "wykaz-2026-03-02",
             snapshot_date: "2026-03-02",
             status: "FAILED",
+            phase: "DONE",
             rows_read: 7,
+            rows_total: Some(7),
+            rows_processed: 7,
             error: Some("download failed"),
             started_at: "2026-03-02T10:00:00Z",
         },
@@ -129,7 +147,10 @@ async fn admin_lists_ingest_runs_with_filters_pagination_and_no_sensitive_column
             dataset_id: "osm-poland",
             snapshot_date: "2026-03-03",
             status: "SUCCEEDED",
+            phase: "DONE",
             rows_read: 42,
+            rows_total: Some(42),
+            rows_processed: 42,
             error: None,
             started_at: "2026-03-03T10:00:00Z",
         },
@@ -168,6 +189,15 @@ async fn admin_lists_ingest_runs_with_filters_pagination_and_no_sensitive_column
     assert_eq!(item["rows_inserted"], 1);
     assert_eq!(item["rows_updated"], 2);
     assert_eq!(item["rows_expired"], 3);
+    assert_eq!(item["phase"], "DONE");
+    assert_eq!(item["rows_total"], 42);
+    assert_eq!(item["rows_processed"], 42);
+    assert!(
+        item["last_progress_at"]
+            .as_str()
+            .expect("last_progress_at")
+            .starts_with("2026-03-03T10:00:00")
+    );
     assert!(item["error"].is_null());
     assert!(
         item["started_at"]
@@ -301,6 +331,183 @@ async fn admin_lists_ingest_runs_with_filters_pagination_and_no_sensitive_column
             "query {query} must be rejected"
         );
         assert_eq!(body_json(response).await["error"]["code"], "bad_request");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ingest_runs_expose_progress_fields(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_PROGRESS_INGEST,
+        "progress-admin",
+        "progress password",
+    )
+    .await;
+
+    let running = seed_run(
+        &state.db,
+        SeedRun {
+            source_type: "RRL",
+            dataset_id: "rrl-2026-03-04",
+            snapshot_date: "2026-03-04",
+            status: "RUNNING",
+            phase: "WRITE",
+            rows_read: 150,
+            rows_total: Some(100),
+            rows_processed: 40,
+            error: None,
+            started_at: "2026-03-04T10:00:00Z",
+        },
+    )
+    .await;
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/admin/ingest-runs",
+            IP_PROGRESS_INGEST,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(item_ids(&body), vec![running]);
+
+    let item = &body["items"][0];
+    assert_eq!(item["status"], "RUNNING");
+    assert_eq!(item["phase"], "WRITE");
+    assert_eq!(item["rows_read"], 150);
+    assert_eq!(item["rows_total"], 100);
+    assert_eq!(item["rows_processed"], 40);
+    assert!(item["finished_at"].is_null());
+    assert!(
+        item["last_progress_at"]
+            .as_str()
+            .expect("last_progress_at")
+            .starts_with("2026-03-04T10:00:00")
+    );
+    assert_no_sensitive_columns(&body);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn legacy_succeeded_run_is_normalized(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LEGACY_INGEST,
+        "legacy-admin",
+        "legacy password",
+    )
+    .await;
+
+    let legacy = seed_run(
+        &state.db,
+        SeedRun {
+            source_type: "PWP",
+            dataset_id: "pwp-2026-03-05",
+            snapshot_date: "2026-03-05",
+            status: "SUCCEEDED",
+            phase: "DOWNLOAD",
+            rows_read: 25,
+            rows_total: None,
+            rows_processed: 0,
+            error: None,
+            started_at: "2026-03-05T10:00:00Z",
+        },
+    )
+    .await;
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/admin/ingest-runs",
+            IP_LEGACY_INGEST,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(item_ids(&body), vec![legacy]);
+
+    let item = &body["items"][0];
+    assert_eq!(item["phase"], "DONE", "legacy DOWNLOAD success is DONE");
+    assert_eq!(
+        item["rows_processed"], 25,
+        "legacy run without progress reports rows_read as processed"
+    );
+    assert!(item["rows_total"].is_null());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ingest_runs_never_expose_resource_url_or_sha(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SENSITIVE_INGEST,
+        "sensitive-admin",
+        "sensitive password",
+    )
+    .await;
+
+    seed_run(
+        &state.db,
+        SeedRun {
+            source_type: "RRL",
+            dataset_id: "rrl-2026-03-06",
+            snapshot_date: "2026-03-06",
+            status: "SUCCEEDED",
+            phase: "DONE",
+            rows_read: 5,
+            rows_total: Some(5),
+            rows_processed: 5,
+            error: None,
+            started_at: "2026-03-06T10:00:00Z",
+        },
+    )
+    .await;
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/admin/ingest-runs",
+            IP_SENSITIVE_INGEST,
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_no_sensitive_columns(&body);
+
+    // The new progress fields must be present while the sensitive columns stay
+    // absent from the serialized item.
+    let item = &body["items"][0];
+    for field in ["phase", "rows_total", "rows_processed", "last_progress_at"] {
+        assert!(item.get(field).is_some(), "missing progress field {field}");
     }
 }
 

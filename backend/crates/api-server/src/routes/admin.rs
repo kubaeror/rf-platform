@@ -11,8 +11,9 @@ use crate::auth::password::{hash_password, validate_password};
 use crate::db::{ingest, like_pattern};
 use crate::error::ApiError;
 use crate::models::{
-    CreateUserRequest, CurrentUser, IngestRunSummary, ListIngestRunsQuery, ListUsersQuery, Page,
-    Role, UpdateUserRequest, UserResponse, UserRow, UserSummary, UsersResponse,
+    CreateUserRequest, CurrentUser, DataStatusResponse, IngestRunSummary, ListIngestRunsQuery,
+    ListUsersQuery, Page, Role, UpdateUserRequest, UserResponse, UserRow, UserSummary,
+    UsersResponse,
 };
 
 pub fn router() -> Router<AppState> {
@@ -20,6 +21,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/users", get(list_users).post(create_user))
         .route("/api/v1/admin/users/{id}", patch(update_user))
         .route("/api/v1/admin/ingest-runs", get(list_ingest_runs))
+        .route("/api/v1/admin/data-status", get(data_status))
 }
 
 pub async fn list_users(
@@ -124,6 +126,14 @@ pub async fn list_ingest_runs(
 
     Ok(Json(
         ingest::list_ingest_runs(&state.db, &filters, limit, offset).await?,
+    ))
+}
+
+pub async fn data_status(
+    State(state): State<AppState>,
+) -> Result<Json<DataStatusResponse>, ApiError> {
+    Ok(Json(
+        crate::db::data_status::load_data_status(&state.db).await?,
     ))
 }
 

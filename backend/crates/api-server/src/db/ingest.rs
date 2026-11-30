@@ -18,9 +18,9 @@ pub struct IngestRunFilters {
 }
 
 const SUMMARY_COLUMNS: &str = "\
-    id, source_type, dataset_id, snapshot_date, status, \
-    rows_read, rows_inserted, rows_updated, rows_expired, error, \
-    started_at, finished_at";
+    id, source_type, dataset_id, snapshot_date, status, phase, \
+    rows_read, rows_total, rows_processed, rows_inserted, rows_updated, rows_expired, \
+    error, started_at, finished_at, last_progress_at";
 
 #[derive(Debug, sqlx::FromRow)]
 struct IngestRunRow {
@@ -29,30 +29,69 @@ struct IngestRunRow {
     dataset_id: Option<String>,
     snapshot_date: Option<NaiveDate>,
     status: String,
+    phase: String,
     rows_read: i64,
+    rows_total: Option<i64>,
+    rows_processed: i64,
     rows_inserted: i64,
     rows_updated: i64,
     rows_expired: i64,
     error: Option<String>,
     started_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
+    last_progress_at: DateTime<Utc>,
+}
+
+/// Normalize an ingestor-16 run for display.
+///
+/// Rows written before schema 17 always ended in `DOWNLOAD` and never recorded
+/// write progress, so a successful run reports `DONE` and treats every read row
+/// as processed. This is read-side only: stored rows are left untouched.
+pub(crate) fn normalize_legacy_run(
+    status: &str,
+    phase: &mut String,
+    rows_read: i64,
+    rows_processed: &mut i64,
+) {
+    if status != "SUCCEEDED" {
+        return;
+    }
+
+    if phase == "DOWNLOAD" {
+        *phase = "DONE".to_string();
+    }
+
+    if *rows_processed == 0 {
+        *rows_processed = rows_read;
+    }
 }
 
 impl From<IngestRunRow> for IngestRunSummary {
-    fn from(row: IngestRunRow) -> Self {
+    fn from(mut row: IngestRunRow) -> Self {
+        normalize_legacy_run(
+            &row.status,
+            &mut row.phase,
+            row.rows_read,
+            &mut row.rows_processed,
+        );
+
         Self {
             id: row.id,
             source_type: row.source_type,
             dataset_id: row.dataset_id,
             snapshot_date: row.snapshot_date,
             status: row.status,
+            phase: row.phase,
             rows_read: row.rows_read,
+            rows_total: row.rows_total,
+            rows_processed: row.rows_processed,
             rows_inserted: row.rows_inserted,
             rows_updated: row.rows_updated,
             rows_expired: row.rows_expired,
             error: row.error,
             started_at: row.started_at,
             finished_at: row.finished_at,
+            last_progress_at: row.last_progress_at,
         }
     }
 }
