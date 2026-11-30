@@ -163,6 +163,21 @@ async fn finish_run_sets_done_phase_and_final_counts(pool: PgPool) {
     assert_eq!(row.7, 1);
     assert!(row.8);
 
+    // A late flush must not overwrite the finished phase or final counters.
+    progress.flush().await;
+    let late: (String, Option<i64>, i64, i64) = sqlx::query_as(
+        "SELECT phase, rows_total, rows_processed, rows_inserted \
+         FROM ingest_runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("finished run is readable after a late flush");
+    assert_eq!(late.0, "DONE");
+    assert_eq!(late.1, Some(7));
+    assert_eq!(late.2, 7);
+    assert_eq!(late.3, 5);
+
     // Without a progress total, rows_read becomes both total and processed.
     let run_id = writer.start_run(&snapshot()).await.expect("run starts");
     writer
@@ -184,6 +199,53 @@ async fn finish_run_sets_done_phase_and_final_counts(pool: PgPool) {
             .expect("finished run is readable");
     assert_eq!(total, Some(3));
     assert_eq!(processed, 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn progress_clamps_processed_when_total_is_lowered(pool: PgPool) {
+    let writer = DbWriter::new(pool.clone());
+    let run_id = writer.start_run(&snapshot()).await.expect("run starts");
+    let progress = ProgressReporter::new(pool.clone(), run_id, "RRL")
+        .with_thresholds(1000, Duration::from_secs(3600));
+
+    // Record rows before any total is known, then set a lower total.
+    progress
+        .record(ProgressDelta {
+            processed: 4,
+            inserted: 1,
+            updated: 0,
+            expired: 0,
+        })
+        .await;
+    progress.set_total(2).await;
+
+    // A later flush must still write counters even though processed is clamped.
+    progress
+        .record(ProgressDelta {
+            processed: 1,
+            inserted: 5,
+            updated: 0,
+            expired: 0,
+        })
+        .await;
+    progress.flush().await;
+
+    let row: (Option<i64>, i64, i64) = sqlx::query_as(
+        "SELECT rows_total, rows_processed, rows_inserted \
+         FROM ingest_runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("progress row is readable");
+    assert_eq!(row.0, Some(2));
+    assert_eq!(row.1, 2, "rows_processed must be clamped to rows_total");
+    assert!(
+        row.1 <= row.0.expect("total is set"),
+        "progress bounds must hold"
+    );
+    assert_eq!(row.2, 6, "the later flush must not be silently dropped");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

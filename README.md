@@ -855,9 +855,10 @@ fixture files, which is how parser tests and `make ingest-smoke` run without
 network access. `--snapshot YYYY-MM-DD` selects one date and `--limit N`
 stops after `N` rows; both snapshot-filtered and limited runs never expire
 missing rows. Expiration requires a full unfiltered discovery run.
-`--batch-size N` controls how many rows one write batch commits, default `500`
-and clamped to `2000`; it does not change how often run progress is flushed to
-`ingest_runs`.
+`--batch-size N` controls how many rows the writer handles per batch inside
+the snapshot's single transaction, default `500` and accepted in the range
+`1`–`2000` (out-of-range values are rejected); it does not change how often run
+progress is flushed to `ingest_runs`.
 
 The committed fixture set lives in
 `backend/crates/uke-ingestor/tests/fixtures/`. Its `manifest.json` lists one
@@ -1211,7 +1212,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `16`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `17`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is

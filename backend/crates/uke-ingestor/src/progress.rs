@@ -146,10 +146,14 @@ impl ProgressReporter {
     }
 
     /// Records the number of rows prepared for writing and flushes it.
+    ///
+    /// Lowering the total also lowers accumulated progress so the database
+    /// bounds check cannot reject the update.
     pub async fn set_total(&self, total: usize) {
         {
             let mut state = self.lock();
             state.total = Some(total);
+            state.processed = state.processed.min(total);
         }
         self.flush().await;
     }
@@ -184,10 +188,17 @@ impl ProgressReporter {
     pub async fn flush(&self) {
         let (snapshot, elapsed) = {
             let mut state = self.lock();
+            // Enforce the database bounds check here as well: `record` may run
+            // before a total is known, and `set_total` may lower it later.
+            let processed = match state.total {
+                Some(total) => state.processed.min(total),
+                None => state.processed,
+            };
+            state.processed = processed;
             let snapshot = Snapshot {
                 phase: state.phase,
                 total: state.total,
-                processed: state.processed,
+                processed,
                 inserted: state.inserted,
                 updated: state.updated,
                 expired: state.expired,
@@ -203,7 +214,7 @@ impl ProgressReporter {
              SET phase = $2, rows_total = $3, rows_processed = $4, \
                  rows_inserted = $5, rows_updated = $6, rows_expired = $7, \
                  last_progress_at = now() \
-             WHERE id = $1",
+             WHERE id = $1 AND status = 'RUNNING'",
         )
         .bind(self.run_id)
         .bind(snapshot.phase.as_str())
@@ -241,6 +252,29 @@ impl ProgressReporter {
     fn lock(&self) -> std::sync::MutexGuard<'_, ProgressState> {
         self.state
             .lock()
-            .expect("progress state lock is not poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn poisoned_state_lock_is_recovered() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://rf:rf@127.0.0.1:1/rf_platform")
+            .expect("lazy pool");
+        let reporter = ProgressReporter::new(pool, 1, "RRL");
+        let state = reporter.state.clone();
+
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = state.lock().expect("initial lock");
+            panic!("poison the progress lock");
+        }));
+        assert!(poisoned.is_err(), "the lock must be poisoned");
+
+        let guard = reporter.lock();
+        assert_eq!(guard.processed, 0);
     }
 }
