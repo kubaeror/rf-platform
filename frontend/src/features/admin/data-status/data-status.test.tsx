@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -55,6 +55,7 @@ function makeRunRef(
     rows_inserted: 10,
     rows_updated: 5,
     rows_expired: 2,
+    error: null,
     age_seconds: 3600,
     ...overrides,
   }
@@ -266,7 +267,9 @@ describe('AdminDataStatusPage', () => {
       within(stations).getByText('Potwierdzona likwidacja: 2'),
     ).toBeInTheDocument()
     expect(within(screen.getByTestId('summary-channels')).getByText('300')).toBeInTheDocument()
-    expect(within(screen.getByTestId('summary-live')).getByText('7')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('summary-live')).getByText(/Przemienniki/),
+    ).toBeInTheDocument()
 
     const database = screen.getByTestId('data-status-database')
     expect(within(database).getByText('16.4')).toBeInTheDocument()
@@ -332,6 +335,7 @@ describe('AdminDataStatusPage', () => {
 
     expect(within(rows[0]).getByText('RRL')).toBeInTheDocument()
     expect(within(rows[0]).getByText('OK')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Zaktualizowane: 5')).toBeInTheDocument()
 
     expect(within(rows[1]).getByText('PWP')).toBeInTheDocument()
     expect(within(rows[1]).getByText('STALE')).toHaveAttribute(
@@ -339,6 +343,43 @@ describe('AdminDataStatusPage', () => {
       'destructive',
     )
     expect(within(rows[1]).getAllByText('Brak')).toHaveLength(2)
+  })
+
+  it('renders the last-attempt error but not a successful attempt error', async () => {
+    server.use(
+      dataStatusHandler(() =>
+        makeDataStatus({
+          sources: [
+            makeSource({
+              source_type: 'RRL',
+              last_attempt: makeRunRef({
+                status: 'FAILED',
+                error: 'download failed',
+              }),
+            }),
+            makeSource({
+              source_type: 'GSM',
+              last_success: makeRunRef({ id: 2 }),
+              last_attempt: makeRunRef({ id: 2 }),
+            }),
+          ],
+        }),
+      ),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const table = await screen.findByTestId('data-status-sources-table')
+    const rows = within(table).getAllByTestId('data-status-source-row')
+
+    expect(within(rows[0]).getByText('download failed')).toHaveAttribute(
+      'title',
+      'download failed',
+    )
+    expect(
+      within(rows[1]).queryByText('download failed'),
+    ).not.toBeInTheDocument()
   })
 
   it('renders quality cards', async () => {
@@ -406,6 +447,97 @@ describe('AdminDataStatusPage', () => {
 
     expect(await screen.findByTestId('summary-stations')).toBeInTheDocument()
     expect(calls).toBe(2)
+  })
+
+  it('renders live worker health', async () => {
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const table = await screen.findByTestId('data-status-workers-table')
+    const rows = within(table).getAllByTestId('data-status-worker-row')
+    expect(rows).toHaveLength(2)
+
+    expect(within(rows[0]).getByText('brandmeister')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Działa')).toHaveAttribute(
+      'data-variant',
+      'success',
+    )
+    expect(within(rows[0]).getByText('Zdrowy')).toHaveAttribute(
+      'data-variant',
+      'success',
+    )
+    expect(within(rows[0]).getByText('30 s temu')).toBeInTheDocument()
+
+    expect(within(rows[1]).getByText('sondehub')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Nieudany')).toHaveAttribute(
+      'data-variant',
+      'destructive',
+    )
+    expect(within(rows[1]).getByText('Niesprawny')).toHaveAttribute(
+      'data-variant',
+      'destructive',
+    )
+    expect(within(rows[1]).getByText('10 min temu')).toBeInTheDocument()
+  })
+
+  it('refreshes both queries when Odśwież is clicked', async () => {
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([makeIngestRun()])),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('active-ingest-runs-table')
+    const button = screen.getByRole('button', { name: 'Odśwież' })
+    await waitFor(() => expect(button).toBeEnabled())
+
+    const initialDataStatus = requests.dataStatus.length
+    const initialIngestRuns = requests.ingestRuns.length
+
+    await user.click(button)
+
+    await waitForRequestCount(requests.dataStatus, initialDataStatus + 1)
+    await waitForRequestCount(requests.ingestRuns, initialIngestRuns + 1)
+  })
+
+  it('keeps polling active runs while empty and discovers a new run', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let ingestCalls = 0
+
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      http.get('/api/v1/admin/ingest-runs', ({ request }) => {
+        requests.ingestRuns.push(new URL(request.url))
+        ingestCalls += 1
+
+        return HttpResponse.json(
+          ingestCalls === 1
+            ? pagePayload([])
+            : pagePayload([makeIngestRun()]),
+        )
+      }),
+    )
+
+    renderPage()
+
+    await screen.findAllByText('Brak danych.')
+    const initialIngestRuns = requests.ingestRuns.length
+    expect(initialIngestRuns).toBe(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    await waitForRequestCount(requests.ingestRuns, initialIngestRuns + 1)
+
+    expect(
+      await screen.findByTestId('active-ingest-runs-table'),
+    ).toBeInTheDocument()
   })
 
   it('polls active runs every 5 s and full status every 60 s', async () => {

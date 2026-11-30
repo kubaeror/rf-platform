@@ -20,6 +20,19 @@ export function workerStatusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status
 }
 
+/** Badge variant for a worker heartbeat status. */
+export function workerStatusVariant(status: string) {
+  if (status === 'FAILED') {
+    return 'destructive' as const
+  }
+
+  if (status === 'RUNNING') {
+    return 'default' as const
+  }
+
+  return status === 'OK' ? ('success' as const) : ('outline' as const)
+}
+
 /** The derived health flag as a Polish label. */
 export function workerHealthLabel(healthy: boolean | null): string {
   if (healthy === null) {

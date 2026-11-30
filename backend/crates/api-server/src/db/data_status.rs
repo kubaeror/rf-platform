@@ -301,6 +301,7 @@ struct SourceRunRow {
     rows_inserted: i64,
     rows_updated: i64,
     rows_expired: i64,
+    error: Option<String>,
 }
 
 impl SourceRunRow {
@@ -327,6 +328,7 @@ impl SourceRunRow {
             rows_inserted: self.rows_inserted,
             rows_updated: self.rows_updated,
             rows_expired: self.rows_expired,
+            error: self.error,
             age_seconds: Some((now - reference_at).num_seconds().max(0)),
         }
     }
@@ -335,14 +337,14 @@ impl SourceRunRow {
 const LATEST_ATTEMPT_SQL: &str = "\
     SELECT DISTINCT ON (source_type) \
         id, source_type, status, phase, snapshot_date, started_at, finished_at, \
-        rows_read, rows_inserted, rows_updated, rows_expired \
+        rows_read, rows_inserted, rows_updated, rows_expired, error \
     FROM ingest_runs \
     ORDER BY source_type, started_at DESC, id DESC";
 
 const LATEST_SUCCESS_SQL: &str = "\
     SELECT DISTINCT ON (source_type) \
         id, source_type, status, phase, snapshot_date, started_at, finished_at, \
-        rows_read, rows_inserted, rows_updated, rows_expired \
+        rows_read, rows_inserted, rows_updated, rows_expired, error \
     FROM ingest_runs \
     WHERE status = 'SUCCEEDED' \
     ORDER BY source_type, started_at DESC, id DESC";

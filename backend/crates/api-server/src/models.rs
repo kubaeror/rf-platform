@@ -275,6 +275,7 @@ pub struct DataStatusRunRef {
     pub rows_inserted: i64,
     pub rows_updated: i64,
     pub rows_expired: i64,
+    pub error: Option<String>,
     pub age_seconds: Option<i64>,
 }
 

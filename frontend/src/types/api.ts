@@ -532,6 +532,7 @@ export interface DataStatusRunRef {
   rows_inserted: number
   rows_updated: number
   rows_expired: number
+  error: string | null
   age_seconds: number | null
 }
 

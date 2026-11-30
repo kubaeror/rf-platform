@@ -24,15 +24,12 @@ import type {
 } from '@/types/api'
 
 import { IngestProgress } from '../IngestProgress'
-import {
-  ingestPhaseLabel,
-  ingestStatusLabel,
-  isIngestRunStalled,
-} from '../useIngestRuns'
+import { ingestPhaseLabel, isIngestRunStalled } from '../useIngestRuns'
 import {
   formatWorkerAge,
   workerHealthLabel,
   workerStatusLabel,
+  workerStatusVariant,
 } from '../workers/useWorkers'
 import { DataQualityCards, DataStatusSummaryCards } from './DataStatusCards'
 import {
@@ -42,14 +39,6 @@ import {
   useActiveIngestRuns,
   useDataStatus,
 } from './useDataStatus'
-
-function statusVariant(status: string) {
-  if (status === 'FAILED') {
-    return 'destructive' as const
-  }
-
-  return status === 'RUNNING' ? ('default' as const) : ('secondary' as const)
-}
 
 function healthVariant(healthy: boolean | null) {
   if (healthy === null) {
@@ -169,7 +158,7 @@ function sourceCounts(source: DataStatusSource) {
     <div className="flex flex-col text-xs text-muted-foreground">
       <span>Odczytane: {formatCount(run.rows_read)}</span>
       <span>Wstawione: {formatCount(run.rows_inserted)}</span>
-      <span>Zmienione: {formatCount(run.rows_updated)}</span>
+      <span>Zaktualizowane: {formatCount(run.rows_updated)}</span>
       <span>Wygaszone: {formatCount(run.rows_expired)}</span>
     </div>
   )
@@ -209,10 +198,13 @@ function SourcesTable({ sources }: { sources: DataStatusSource[] }) {
               </TableCell>
               <TableCell>{sourceCounts(source)}</TableCell>
               <TableCell>
-                {source.last_attempt?.status === 'FAILED' ? (
-                  <Badge variant="destructive">
-                    {ingestStatusLabel(source.last_attempt.status)}
-                  </Badge>
+                {source.last_attempt?.error ? (
+                  <span
+                    className="block max-w-[24rem] truncate"
+                    title={source.last_attempt.error}
+                  >
+                    {source.last_attempt.error}
+                  </span>
                 ) : (
                   <span className="text-muted-foreground">{EMPTY_VALUE}</span>
                 )}
@@ -250,7 +242,7 @@ function WorkersTable({ workers }: { workers: WorkerStatus[] }) {
             <TableRow key={worker.worker} data-testid="data-status-worker-row">
               <TableCell className="font-medium">{worker.worker}</TableCell>
               <TableCell>
-                <Badge variant={statusVariant(worker.status)}>
+                <Badge variant={workerStatusVariant(worker.status)}>
                   {workerStatusLabel(worker.status)}
                 </Badge>
               </TableCell>

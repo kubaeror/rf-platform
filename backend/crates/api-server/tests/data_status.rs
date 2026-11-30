@@ -772,16 +772,20 @@ async fn data_status_latest_success_and_stale_source(pool: PgPool) {
     assert!(age > 35 * 24 * 3600, "age={age}");
     assert_eq!(rrl["last_attempt"]["id"], rrl_failed);
     assert_eq!(rrl["last_attempt"]["status"], "FAILED");
+    assert_eq!(rrl["last_attempt"]["error"], "download failed");
+    assert!(rrl["last_success"]["error"].is_null());
     assert_eq!(rrl["stale"], true);
 
     let gsm = source(&body, "GSM");
     assert_eq!(gsm["last_success"]["id"], gsm_success);
     assert_eq!(gsm["last_attempt"]["id"], gsm_success);
+    assert!(gsm["last_attempt"]["error"].is_null());
     assert_eq!(gsm["stale"], false);
 
     let airport = source(&body, "AIRPORT");
     assert!(airport["last_success"].is_null());
     assert_eq!(airport["last_attempt"]["id"], airport_failed);
+    assert_eq!(airport["last_attempt"]["error"], "parse failed");
     assert_eq!(airport["stale"], true);
 
     let pwp = source(&body, "PWP");

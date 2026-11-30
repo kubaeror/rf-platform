@@ -58,7 +58,7 @@ export function DataStatusSummaryCards({ counts }: { counts: DataStatusCounts })
       >
         <div className="flex flex-col gap-1">
           <p>
-            Repeatery: <span>{formatCount(counts.live_repeaters)}</span>
+            Przemienniki: <span>{formatCount(counts.live_repeaters)}</span>
           </p>
           <p>
             Sondy: <span>{formatCount(counts.live_sondes)}</span>

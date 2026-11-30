@@ -26,7 +26,7 @@ export function useDataStatus() {
  * is intentionally not the table source here.
  */
 export function useActiveIngestRuns() {
-  return useIngestRuns({ status: 'RUNNING', limit: 20 })
+  return useIngestRuns({ status: 'RUNNING', limit: 20, alwaysPoll: true })
 }
 
 /** Format an elapsed duration in seconds without a trailing "ago". */

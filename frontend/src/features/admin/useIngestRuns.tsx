@@ -8,6 +8,8 @@ export interface IngestRunsParams {
   source_type?: string
   limit?: number
   offset?: number
+  /** Poll even when the current page has no `RUNNING` run. */
+  alwaysPoll?: boolean
 }
 
 /** How often a list containing a `RUNNING` run is refreshed. */
@@ -90,19 +92,23 @@ export function hasRunningIngestRun(
 /**
  * List ingest runs for the admin history table.
  *
- * The query key includes every parameter. While any returned run is still
- * `RUNNING` the list polls every 5 seconds; finished lists do not poll.
+ * The query key includes every API parameter. While any returned run is still
+ * `RUNNING` the list polls every 5 seconds; finished lists do not poll. The
+ * data-status dashboard sets `alwaysPoll` so it can discover a run that starts
+ * after the page is already open.
  */
 export function useIngestRuns(params: IngestRunsParams) {
+  const { alwaysPoll = false, ...queryParams } = params
+
   return useQuery<Page<IngestRunSummary>>({
-    queryKey: ['ingest-runs', params],
+    queryKey: ['ingest-runs', queryParams],
     queryFn: ({ signal }) =>
       apiFetch<Page<IngestRunSummary>>('/api/v1/admin/ingest-runs', {
-        query: params,
+        query: queryParams,
         signal,
       }),
     refetchInterval: (query) =>
-      hasRunningIngestRun(query.state.data?.items)
+      alwaysPoll || hasRunningIngestRun(query.state.data?.items)
         ? INGEST_RUNS_REFETCH_INTERVAL_MS
         : false,
   })

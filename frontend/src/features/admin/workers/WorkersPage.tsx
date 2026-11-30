@@ -16,19 +16,8 @@ import {
   useWorkers,
   workerHealthLabel,
   workerStatusLabel,
+  workerStatusVariant,
 } from './useWorkers'
-
-function statusVariant(status: string) {
-  if (status === 'FAILED') {
-    return 'destructive' as const
-  }
-
-  if (status === 'RUNNING') {
-    return 'default' as const
-  }
-
-  return status === 'OK' ? ('success' as const) : ('outline' as const)
-}
 
 function healthVariant(healthy: boolean | null) {
   if (healthy === null) {
@@ -58,7 +47,7 @@ function WorkerTable({ workers }: { workers: WorkerStatus[] }) {
           <TableRow key={worker.worker} data-testid="worker-row">
             <TableCell className="font-medium">{worker.worker}</TableCell>
             <TableCell>
-              <Badge variant={statusVariant(worker.status)}>
+              <Badge variant={workerStatusVariant(worker.status)}>
                 {workerStatusLabel(worker.status)}
               </Badge>
             </TableCell>
