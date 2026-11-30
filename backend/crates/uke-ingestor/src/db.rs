@@ -380,7 +380,6 @@ impl DbWriter {
             for site in batch {
                 deduped.insert(keys::network_site_business_key(site), site);
             }
-            let processed = deduped.len();
             let keys: Vec<String> = deduped.keys().cloned().collect();
             mark_seen_sites(&mut tx, &keys).await?;
 
@@ -430,7 +429,7 @@ impl DbWriter {
             if let Some(progress) = self.progress() {
                 progress
                     .record(ProgressDelta {
-                        processed,
+                        processed: batch.len(),
                         inserted,
                         updated,
                         expired: 0,
@@ -1849,6 +1848,7 @@ async fn write_pkp_lines_batch(tx: &mut Tx<'_>, rows: &[PkpLineRow]) -> Result<(
 /// One PKP GSM-R segment prepared for a batch upsert.
 #[derive(Debug, Serialize)]
 struct PkpGsmRBatchRow {
+    ordinal: usize,
     line_number: String,
     region: Option<String>,
     gsm_r_baseline: Option<String>,
@@ -1860,8 +1860,9 @@ struct PkpGsmRBatchRow {
 }
 
 impl PkpGsmRBatchRow {
-    fn new(segment: &PkpGsmRRow) -> Self {
+    fn new(segment: &PkpGsmRRow, ordinal: usize) -> Self {
         Self {
+            ordinal,
             line_number: segment.line_number.clone(),
             region: segment.region.clone(),
             gsm_r_baseline: segment.gsm_r_baseline.clone(),
@@ -1874,44 +1875,24 @@ impl PkpGsmRBatchRow {
     }
 }
 
-/// Rounds a kilometre value to the `numeric(8, 3)` precision used in the table.
-///
-/// The temp table stores three decimals; deduplicating at the same precision
-/// keeps one temp row per possible segment identity.
-fn km_key(value: Option<f64>) -> Option<i64> {
-    value.map(|value| (value * 1000.0).round() as i64)
-}
-
-/// Identity of a GSM-R segment for in-batch deduplication.
-type PkpGsmRKey = (String, Option<String>, Option<i64>, Option<i64>);
-
 /// Upserts one batch of PKP GSM-R segments and returns `(inserted, updated)`.
 ///
 /// Postgres treats NULLs as distinct in the unique constraint, so identity is
 /// matched with `IS NOT DISTINCT FROM` against a temp table instead of binding
-/// floats from Rust.
+/// floats from Rust. Rows are deduplicated in that temp table as well, at the
+/// table's `numeric(8, 3)` precision, because Rust `f64` rounding can disagree
+/// with `numeric` rounding on a half-way value.
 async fn write_pkp_gsm_r_batch(tx: &mut Tx<'_>, rows: &[PkpGsmRRow]) -> Result<(usize, usize)> {
-    let mut deduped: HashMap<PkpGsmRKey, &PkpGsmRRow> = HashMap::new();
-    for row in rows {
-        deduped.insert(
-            (
-                row.line_number.clone(),
-                row.region.clone(),
-                km_key(row.start_km),
-                km_key(row.end_km),
-            ),
-            row,
-        );
-    }
-    if deduped.is_empty() {
+    if rows.is_empty() {
         return Ok((0, 0));
     }
 
     sqlx::query(
         "CREATE TEMP TABLE IF NOT EXISTS ingest_pkp_gsm_r_batch (\
-             line_number varchar(10) NOT NULL, region varchar(100), \
-             gsm_r_baseline varchar(50), start_km numeric(8, 3), \
-             end_km numeric(8, 3), notes text, source varchar(255), source_url text\
+             ordinal int NOT NULL, line_number varchar(10) NOT NULL, \
+             region varchar(100), gsm_r_baseline varchar(50), \
+             start_km numeric(8, 3), end_km numeric(8, 3), notes text, \
+             source varchar(255), source_url text\
          )",
     )
     .execute(&mut **tx)
@@ -1920,24 +1901,39 @@ async fn write_pkp_gsm_r_batch(tx: &mut Tx<'_>, rows: &[PkpGsmRRow]) -> Result<(
         .execute(&mut **tx)
         .await?;
 
-    let batch: Vec<PkpGsmRBatchRow> = deduped
-        .values()
-        .map(|segment| PkpGsmRBatchRow::new(segment))
+    let batch: Vec<PkpGsmRBatchRow> = rows
+        .iter()
+        .enumerate()
+        .map(|(ordinal, segment)| PkpGsmRBatchRow::new(segment, ordinal))
         .collect();
     let payload = serde_json::to_value(&batch).expect("GSM-R batch rows are serializable");
     sqlx::query(
         "INSERT INTO ingest_pkp_gsm_r_batch (\
-             line_number, region, gsm_r_baseline, start_km, end_km, notes, source, source_url\
+             ordinal, line_number, region, gsm_r_baseline, start_km, end_km, \
+             notes, source, source_url\
          ) \
-         SELECT r.line_number, r.region, r.gsm_r_baseline, r.start_km, r.end_km, \
-                r.notes, r.source, r.source_url \
+         SELECT r.ordinal, r.line_number, r.region, r.gsm_r_baseline, r.start_km, \
+                r.end_km, r.notes, r.source, r.source_url \
          FROM jsonb_to_recordset($1::jsonb) AS r(\
-             line_number varchar(10), region varchar(100), gsm_r_baseline varchar(50), \
-             start_km numeric(8, 3), end_km numeric(8, 3), notes text, \
-             source varchar(255), source_url text\
+             ordinal int, line_number varchar(10), region varchar(100), \
+             gsm_r_baseline varchar(50), start_km numeric(8, 3), \
+             end_km numeric(8, 3), notes text, source varchar(255), source_url text\
          )",
     )
     .bind(payload)
+    .execute(&mut **tx)
+    .await?;
+
+    // Keep only the last input row for each database identity.
+    sqlx::query(
+        "DELETE FROM ingest_pkp_gsm_r_batch AS a \
+         USING ingest_pkp_gsm_r_batch AS b \
+         WHERE a.ordinal < b.ordinal \
+           AND a.line_number = b.line_number \
+           AND a.region IS NOT DISTINCT FROM b.region \
+           AND a.start_km IS NOT DISTINCT FROM b.start_km \
+           AND a.end_km IS NOT DISTINCT FROM b.end_km",
+    )
     .execute(&mut **tx)
     .await?;
 

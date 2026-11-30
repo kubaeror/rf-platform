@@ -1372,6 +1372,147 @@ async fn reference_channels_batch_sizes_match(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn pkp_gsm_r_dedupes_at_numeric_precision(pool: PgPool) {
+    let snap = snapshot(
+        Source::Pkp,
+        "PKP_LINES",
+        "2026-01-01",
+        "https://example.test/pkp.xlsx",
+    );
+    write_pkp_lines_with_batch(&pool, &snap, vec![pkp_line("1", "LINE ONE")], 500).await;
+
+    // Rust's f64 product rounds 0.5005 * 1000 below the half, while Postgres
+    // numeric(8,3) rounds the decimal up. Both 0.5005 and 0.5006 are 0.501 in
+    // the table, so deduplication must happen at database precision.
+    let first = gsm_r_segment(
+        "1",
+        Some("IZ WARSZAWA"),
+        Some(0.5005),
+        Some(0.6005),
+        "Baseline A",
+    );
+    let mut last = first.clone();
+    last.start_km = Some(0.5006);
+    last.end_km = Some(0.6006);
+    last.gsm_r_baseline = Some("Baseline B".to_string());
+
+    let counts = write_pkp_gsm_r_with_batch(&pool, &snap, vec![first, last], 500).await;
+
+    assert_eq!(counts.rows_read, 2);
+    assert_eq!(counts.inserted, 1);
+    assert_eq!(counts.updated, 0);
+    assert_eq!(count(&pool, "pkp_gsm_r_segments").await, 1);
+    let (start_km, end_km, baseline): (Option<f64>, Option<f64>, Option<String>) = sqlx::query_as(
+        "SELECT start_km::float8, end_km::float8, gsm_r_baseline FROM pkp_gsm_r_segments",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("GSM-R segment is readable");
+    assert!((start_km.expect("start km") - 0.501).abs() < 1e-9);
+    assert!((end_km.expect("end km") - 0.601).abs() < 1e-9);
+    assert_eq!(baseline.as_deref(), Some("Baseline B"), "the last row wins");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn reference_channel_confidence_defaults_and_reviewed_at_refreshes(pool: PgPool) {
+    let snap = snapshot(
+        Source::Pkp,
+        "PKP_REFERENCE",
+        "2026-01-01",
+        "https://example.test/pkp_channels.csv",
+    );
+    let mut channel = reference_channel("R8");
+    channel.confidence = "   ".to_string();
+
+    write_reference_channels_with_batch(&pool, &snap, vec![channel.clone()], 500).await;
+    let (confidence, reviewed_at): (String, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as("SELECT confidence, reviewed_at FROM reference_channels")
+            .fetch_one(&pool)
+            .await
+            .expect("reference channel is readable");
+    assert_eq!(confidence, "MEDIUM");
+    assert!(
+        reviewed_at.is_some(),
+        "the batch path must stamp reviewed_at"
+    );
+
+    sqlx::query(
+        "UPDATE reference_channels \
+         SET reviewed_at = '2000-01-01T00:00:00Z', description = 'old description'",
+    )
+    .execute(&pool)
+    .await
+    .expect("reviewed_at is aged");
+
+    channel.description = Some("new description".to_string());
+    write_reference_channels_with_batch(&pool, &snap, vec![channel], 500).await;
+
+    let (description, reviewed_at): (Option<String>, chrono::DateTime<Utc>) =
+        sqlx::query_as("SELECT description, reviewed_at FROM reference_channels")
+            .fetch_one(&pool)
+            .await
+            .expect("updated reference channel is readable");
+    assert_eq!(description.as_deref(), Some("new description"));
+    assert!(
+        reviewed_at
+            > chrono::DateTime::parse_from_rfc3339("2000-01-02T00:00:00Z")
+                .expect("reference timestamp")
+                .with_timezone(&Utc),
+        "the batch path must refresh reviewed_at"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_site_writer_reports_progress_before_finish(pool: PgPool) {
+    let snap = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+    let writer = DbWriter::new(pool.clone());
+    let run_id = writer.start_run(&snap).await.expect("run starts");
+    let writer = writer.with_progress(uke_ingestor::progress::ProgressReporter::new(
+        pool.clone(),
+        run_id,
+        "GSM",
+    ));
+
+    let counts = writer
+        .write_network_sites(
+            &snap,
+            run_id,
+            vec![
+                network_site("SITE-1", "OP A"),
+                network_site("SITE-2", "OP B"),
+            ],
+            true,
+        )
+        .await
+        .expect("network sites are written");
+    assert_eq!(counts.inserted, 2);
+
+    let (status, processed, inserted, updated, expired): (String, i64, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT status, rows_processed, rows_inserted, rows_updated, rows_expired \
+             FROM ingest_runs WHERE id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("run progress is readable");
+    assert_eq!(status, "RUNNING", "progress is visible before finish_run");
+    assert_eq!(
+        (processed, inserted, updated, expired),
+        (2, 2, 0, 0),
+        "the writer flushes its batch counters before committing"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn network_sites_upsert_and_expire(pool: PgPool) {
     let snap = snapshot(
         Source::Gsm,
