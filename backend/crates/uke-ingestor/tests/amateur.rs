@@ -16,7 +16,7 @@ use core_models::units::watts_to_dbw;
 use serde_json::json;
 use uke_ingestor::archive::RawArchive;
 use uke_ingestor::dane::Snapshot;
-use uke_ingestor::drafts::{ParseContext, ParseResult, ParsedData, ParsedStation};
+use uke_ingestor::drafts::{IssueSeverity, ParseContext, ParseResult, ParsedData, ParsedStation};
 use uke_ingestor::sources::amateur;
 use uke_ingestor::{IngestError, Source};
 
@@ -551,6 +551,43 @@ fn amateur_city_only_is_unknown() {
     assert_eq!(station.location_name.as_deref(), Some("Wieś"));
     assert_eq!(station.location, None);
     assert_eq!(station.location_precision, LocationPrecision::Unknown);
+}
+
+#[test]
+fn malformed_club_coordinates_retain_station_and_warn() {
+    let bytes = cp1250(&csv(
+        &CLUBS_HEADERS,
+        &[vec![
+            "CLUB/BAD",
+            "2030-01-01",
+            "SP9BAD",
+            "Kategoria1",
+            "100",
+            "",
+            "Wieś",
+            "not-a-latitude",
+            "18.7",
+        ]],
+    ));
+
+    let result = parse_bytes(zip_bytes(&[("clubs.csv", &bytes)]), &context())
+        .expect("a malformed coordinate must not fail a strict run");
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1, "the station must be retained");
+    let station = &stations[0].station;
+    assert_eq!(station.callsign.as_deref(), Some("SP9BAD"));
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0].message.contains("invalid coordinates"),
+        "issue: {:?}",
+        result.issues[0]
+    );
 }
 
 #[test]

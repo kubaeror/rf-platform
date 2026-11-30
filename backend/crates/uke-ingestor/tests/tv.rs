@@ -16,7 +16,7 @@ use core_models::enums::{
 use serde_json::json;
 use uke_ingestor::archive::RawArchive;
 use uke_ingestor::dane::Snapshot;
-use uke_ingestor::drafts::{ParseContext, ParseResult, ParsedData, ParsedStation};
+use uke_ingestor::drafts::{IssueSeverity, ParseContext, ParseResult, ParsedData, ParsedStation};
 use uke_ingestor::sources::tv;
 use uke_ingestor::{IngestError, Source};
 
@@ -433,7 +433,7 @@ fn rejects_archive_without_tv_csv() {
 }
 
 #[test]
-fn invalid_coordinates_are_non_fatal() {
+fn invalid_coordinates_keep_row_with_medium_quality() {
     let mut bad = five_g_row();
     bad[5] = "not-a-longitude".to_string();
     let bytes = cp1250(&tv_csv(&[bad, dvb_t2_row(), nd_row()]));
@@ -445,12 +445,46 @@ fn invalid_coordinates_are_non_fatal() {
     .expect("coordinate problems are non-fatal");
 
     assert_eq!(result.rows_read, 3);
-    assert_eq!(stations(&result).len(), 2);
+    assert_eq!(result.rows_skipped, 0);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 3);
+    let bad = &stations[0].station;
+    assert_eq!(bad.location, None);
+    assert_eq!(bad.location_precision, LocationPrecision::Unknown);
+    assert_eq!(bad.data_quality, DataQuality::Medium);
     assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
     assert_eq!(result.issues[0].file, "pozwolenia_ntc_h1.csv");
     assert_eq!(result.issues[0].row, 1);
     assert!(
         result.issues[0].message.contains("coordinates"),
+        "unexpected issue: {:?}",
+        result.issues[0]
+    );
+}
+
+#[test]
+fn missing_coordinates_keep_row() {
+    let mut row = five_g_row();
+    row[5] = String::new();
+    row[6] = String::new();
+    let bytes = cp1250(&tv_csv(&[row]));
+
+    let result = parse_archive(
+        zip_bytes(&[("pozwolenia_ntc_h1.csv", &bytes)]),
+        &context("994-tv.zip"),
+    )
+    .expect("missing coordinates are non-fatal");
+
+    assert_eq!(result.rows_skipped, 0);
+    let station = &stations(&result)[0].station;
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(station.data_quality, DataQuality::Medium);
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0].message.contains("missing coordinates"),
         "unexpected issue: {:?}",
         result.issues[0]
     );

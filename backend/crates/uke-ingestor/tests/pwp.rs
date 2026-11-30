@@ -15,7 +15,7 @@ use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
 use serde_json::json;
 use uke_ingestor::archive::{RawArchive, RawFile, sha256_hex};
 use uke_ingestor::dane::Snapshot;
-use uke_ingestor::drafts::{ParseContext, ParsedData};
+use uke_ingestor::drafts::{IssueSeverity, ParseContext, ParsedData};
 use uke_ingestor::sources::pwp;
 use uke_ingestor::{IngestError, Source};
 
@@ -417,7 +417,7 @@ fn pwp_packed_dms_precision() {
 }
 
 #[test]
-fn invalid_packed_dms_is_an_issue_and_row_is_skipped() {
+fn invalid_packed_dms_keeps_row_without_location() {
     let mut invalid = row(6253.04, 45.0);
     invalid.lon = "19240X";
     let bytes = archive(&[row(6246.04, 45.0), invalid]);
@@ -430,7 +430,9 @@ fn invalid_packed_dms_is_an_issue_and_row_is_skipped() {
         let result = parse_archive(bytes.clone(), &ctx).expect("invalid DMS stays non-fatal");
 
         assert_eq!(result.rows_read, 2);
+        assert_eq!(result.rows_skipped, 0);
         assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
         assert_eq!(result.issues[0].row, 2);
         assert!(
             result.issues[0].message.contains("dł geogr stacji"),
@@ -439,13 +441,84 @@ fn invalid_packed_dms_is_an_issue_and_row_is_skipped() {
         );
 
         let stations = stations(&result);
-        assert_eq!(stations.len(), 1);
-        assert_eq!(stations[0].station.channels.len(), 1);
+        assert_eq!(stations.len(), 2);
+        assert!(stations[0].station.location.is_some());
+        assert_eq!(stations[1].station.location, None);
         assert_eq!(
-            stations[0].station.channels[0].freq_tx_hz,
-            6_246_040_000_000
+            stations[1].station.location_precision,
+            LocationPrecision::Unknown
+        );
+        assert_eq!(stations[0].station.channels.len(), 1);
+        assert_eq!(stations[1].station.channels.len(), 1);
+    }
+}
+
+#[test]
+fn lenient_packed_dms_values_are_kept_with_a_warning() {
+    for (lat, lon, expected_lat, expected_lon) in [
+        (
+            "5240 1",
+            "192405",
+            52.0 + 40.0 / 60.0 + 1.0 / 3600.0,
+            19.0 + 24.0 / 60.0 + 5.0 / 3600.0,
+        ),
+        (
+            "515881",
+            "212744",
+            51.0 + 59.0 / 60.0 + 21.0 / 3600.0,
+            21.0 + 27.0 / 60.0 + 44.0 / 3600.0,
+        ),
+    ] {
+        let mut cells = row_cells(&row(6246.04, 45.0));
+        replace_cell(&mut cells, "Szer geogr stacji", text(lat));
+        replace_cell(&mut cells, "Dł geogr stacji", text(lon));
+        let bytes = zip_bytes(&[(WORKBOOK, &build_xlsx(&HEADERS, &[cells]))]);
+
+        let result = parse_archive(bytes, &context()).expect("lenient coordinates must parse");
+
+        assert_eq!(result.rows_skipped, 0);
+        let stations = stations(&result);
+        assert_eq!(stations.len(), 1, "lat={lat:?}");
+        let station = &stations[0].station;
+        assert_eq!(station.location_precision, LocationPrecision::PackedDms);
+        let location = station.location.expect("lenient coordinate is kept");
+        approx(location.lat(), expected_lat);
+        approx(location.lon(), expected_lon);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+        assert!(
+            result.issues[0].message.contains("normalized"),
+            "issue: {:?}",
+            result.issues[0]
         );
     }
+}
+
+#[test]
+fn missing_coordinates_import_with_unknown_precision() {
+    let mut cells = row_cells(&row(6246.04, 45.0));
+    replace_cell(&mut cells, "Szer geogr stacji", text(""));
+    replace_cell(&mut cells, "Dł geogr stacji", text(""));
+    let bytes = zip_bytes(&[(WORKBOOK, &build_xlsx(&HEADERS, &[cells]))]);
+
+    let result = parse_archive(bytes, &context()).expect("missing coordinates are non-fatal");
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0]
+            .message
+            .contains("missing packed coordinates"),
+        "issue: {:?}",
+        result.issues[0]
+    );
 }
 
 #[test]

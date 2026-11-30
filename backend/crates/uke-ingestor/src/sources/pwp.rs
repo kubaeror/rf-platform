@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
-use core_models::coords::{Coordinate, parse_packed_coordinate};
+use core_models::coords::{Coordinate, parse_packed_coordinate, parse_packed_coordinate_lenient};
 use core_models::dates::parse_date;
 use core_models::enums::{
     ChannelRole, DataQuality, LocationPrecision, SourceType, StationKind, StationStatus,
@@ -79,7 +79,14 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
         rows_read += 1;
 
         match parse_row(workbook.name, &table.headers, row) {
-            Ok(parsed) => {
+            Ok((parsed, warning)) => {
+                if let Some(message) = warning {
+                    issues.push(ParseIssue::warning(
+                        workbook.name.to_string(),
+                        index + 1,
+                        message,
+                    ));
+                }
                 let key = parsed.group_key();
                 match groups.entry(key.clone()) {
                     std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -91,7 +98,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
                     }
                 }
             }
-            Err(RowError::Coordinates(message)) => {
+            Err(message) if ctx.skip_invalid => {
                 rows_skipped += 1;
                 issues.push(ParseIssue::skipped(
                     workbook.name.to_string(),
@@ -99,15 +106,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
                     message,
                 ));
             }
-            Err(RowError::Row(message)) if ctx.skip_invalid => {
-                rows_skipped += 1;
-                issues.push(ParseIssue::skipped(
-                    workbook.name.to_string(),
-                    index + 1,
-                    message,
-                ));
-            }
-            Err(RowError::Row(message)) => {
+            Err(message) => {
                 return Err(IngestError::Parse(format!(
                     "{} row {}: {message}",
                     workbook.name,
@@ -131,8 +130,15 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     })
 }
 
-/// Station identity: permit, operator, and packed latitude/longitude.
-type GroupKey = (Option<String>, Option<String>, String, String);
+/// Station identity: permit, operator, and packed latitude/longitude. The
+/// packed strings are absent only when the source row has no coordinate text;
+/// malformed text is kept so distinct sites stay separate.
+type GroupKey = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// One source row of a PWP workbook.
 struct PwpRow {
@@ -145,9 +151,9 @@ struct PwpRow {
     valid_to: Option<NaiveDate>,
     city: Option<String>,
     teryt: Option<String>,
-    location: Coordinate,
-    packed_lat: String,
-    packed_lon: String,
+    location: Option<Coordinate>,
+    packed_lat: Option<String>,
+    packed_lon: Option<String>,
     freq_tx_hz: i64,
     freq_rx_hz: Option<i64>,
     eirp_dbm: Option<f64>,
@@ -226,9 +232,13 @@ impl StationGroup {
         station.station_name =
             station_name(canonical.operator.as_deref(), canonical.city.as_deref());
         station.network_type = Some("PWP".to_string());
-        station.location = Some(canonical.location);
+        station.location = canonical.location;
         station.location_name = canonical.city.clone();
-        station.location_precision = LocationPrecision::PackedDms;
+        station.location_precision = if canonical.location.is_some() {
+            LocationPrecision::PackedDms
+        } else {
+            LocationPrecision::Unknown
+        };
         station.teryt_code = canonical.teryt.clone();
         station.coverage_radius_km = coverage_radius_km;
         station.status = status;
@@ -252,63 +262,88 @@ impl StationGroup {
     }
 }
 
-/// A row-level parse failure.
-enum RowError {
-    /// Missing or unparseable packed coordinates: always non-fatal.
-    Coordinates(String),
-    /// Any other malformed row: fatal unless `skip_invalid` is set.
-    Row(String),
-}
+/// A row-level parse failure: fatal unless `skip_invalid` is set.
+type RowError = String;
 
 fn parse_row(
     file: &str,
     headers: &[String],
     row: &HashMap<String, Cell>,
-) -> std::result::Result<PwpRow, RowError> {
+) -> std::result::Result<(PwpRow, Option<String>), RowError> {
     let packed_lon = text(row, "dł geogr stacji").filter(|value| value != "-");
     let packed_lat = text(row, "szer geogr stacji").filter(|value| value != "-");
-    let (Some(packed_lon), Some(packed_lat)) = (packed_lon, packed_lat) else {
-        return Err(RowError::Coordinates(
-            "missing packed coordinates (dł geogr stacji, szer geogr stacji)".to_string(),
-        ));
+    let (location, coordinate_warning) =
+        packed_coordinates(packed_lat.as_deref(), packed_lon.as_deref());
+
+    let freq_tx_hz =
+        frequency_value(row, "f nad [ghz]")?.ok_or_else(|| "missing f nad [ghz]".to_string())?;
+    let freq_rx_hz = frequency_value(row, "f odb [ghz]")?;
+    let eirp_dbm = number_value(row, "moc_nad [dbm]")?;
+    let antenna_height_agl = number_value(row, "h_ant [m npt]")?;
+    let coverage_radius_km = number_value(row, "promień [km]")?;
+    let azimuth_deg = number_value(row, "azymut sektora [°]")?;
+    let elevation_deg = number_value(row, "elewacja anteny [°]")?;
+
+    Ok((
+        PwpRow {
+            file: file.to_string(),
+            raw: raw_json(headers, row),
+            operator: text(row, "nazwa operatora"),
+            permit: text(row, "nr decyzji"),
+            permit_status: text(row, "rodzaj decyzji"),
+            valid_from: date_value(row, "data wydania")?,
+            valid_to: date_value(row, "data ważności")?,
+            city: text(row, "miejscowość"),
+            teryt: text(row, "kod gus gminy"),
+            location,
+            packed_lat,
+            packed_lon,
+            freq_tx_hz,
+            freq_rx_hz,
+            eirp_dbm,
+            antenna_height_agl,
+            coverage_radius_km,
+            azimuth_deg,
+            elevation_deg,
+        },
+        coordinate_warning,
+    ))
+}
+
+/// Parses the optional packed coordinate pair.
+///
+/// The strict packed parser is tried first. If it fails, the lenient variant
+/// accepts a five-digit value and normalizes minute/second carries; a
+/// coordinate recovered that way is kept with a warning. Missing or wholly
+/// invalid values set `None` and warn. Coordinates never drop the row.
+fn packed_coordinates(
+    packed_lat: Option<&str>,
+    packed_lon: Option<&str>,
+) -> (Option<Coordinate>, Option<String>) {
+    let (Some(packed_lat), Some(packed_lon)) = (packed_lat, packed_lon) else {
+        return (
+            None,
+            Some("missing packed coordinates (dł geogr stacji, szer geogr stacji)".to_string()),
+        );
     };
-    let location = parse_packed_coordinate(&packed_lat, &packed_lon).map_err(|error| {
-        RowError::Coordinates(format!(
-            "invalid packed coordinates (dł geogr stacji={packed_lon:?}, szer geogr stacji={packed_lat:?}): {error}"
-        ))
-    })?;
 
-    let freq_tx_hz = frequency_value(row, "f nad [ghz]")
-        .map_err(RowError::Row)?
-        .ok_or_else(|| RowError::Row("missing f nad [ghz]".to_string()))?;
-    let freq_rx_hz = frequency_value(row, "f odb [ghz]").map_err(RowError::Row)?;
-    let eirp_dbm = number_value(row, "moc_nad [dbm]").map_err(RowError::Row)?;
-    let antenna_height_agl = number_value(row, "h_ant [m npt]").map_err(RowError::Row)?;
-    let coverage_radius_km = number_value(row, "promień [km]").map_err(RowError::Row)?;
-    let azimuth_deg = number_value(row, "azymut sektora [°]").map_err(RowError::Row)?;
-    let elevation_deg = number_value(row, "elewacja anteny [°]").map_err(RowError::Row)?;
-
-    Ok(PwpRow {
-        file: file.to_string(),
-        raw: raw_json(headers, row),
-        operator: text(row, "nazwa operatora"),
-        permit: text(row, "nr decyzji"),
-        permit_status: text(row, "rodzaj decyzji"),
-        valid_from: date_value(row, "data wydania").map_err(RowError::Row)?,
-        valid_to: date_value(row, "data ważności").map_err(RowError::Row)?,
-        city: text(row, "miejscowość"),
-        teryt: text(row, "kod gus gminy"),
-        location,
-        packed_lat,
-        packed_lon,
-        freq_tx_hz,
-        freq_rx_hz,
-        eirp_dbm,
-        antenna_height_agl,
-        coverage_radius_km,
-        azimuth_deg,
-        elevation_deg,
-    })
+    match parse_packed_coordinate(packed_lat, packed_lon) {
+        Ok(coordinate) => (Some(coordinate), None),
+        Err(strict_error) => match parse_packed_coordinate_lenient(packed_lat, packed_lon) {
+            Ok((coordinate, _normalized)) => (
+                Some(coordinate),
+                Some(format!(
+                    "packed coordinates (dł geogr stacji={packed_lon:?}, szer geogr stacji={packed_lat:?}) were normalized: {strict_error}"
+                )),
+            ),
+            Err(lenient_error) => (
+                None,
+                Some(format!(
+                    "invalid packed coordinates (dł geogr stacji={packed_lon:?}, szer geogr stacji={packed_lat:?}): {lenient_error}"
+                )),
+            ),
+        },
+    }
 }
 
 fn status_for(valid_to: Option<NaiveDate>, snapshot_date: NaiveDate) -> StationStatus {

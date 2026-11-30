@@ -712,7 +712,12 @@ fn unparseable_longitude_degrades_to_unknown() {
         stations[0].station.location_precision,
         LocationPrecision::Unknown
     );
+    assert_eq!(result.rows_skipped, 0);
     assert_eq!(result.issues.len(), 1);
+    assert_eq!(
+        result.issues[0].severity,
+        uke_ingestor::drafts::IssueSeverity::Warning
+    );
     assert!(
         result.issues[0].message.contains("dł geo"),
         "issue: {:?}",
@@ -736,7 +741,12 @@ fn one_valid_and_one_invalid_coordinate_degrades_to_unknown() {
         stations[0].station.location_precision,
         LocationPrecision::Unknown
     );
+    assert_eq!(result.rows_skipped, 0);
     assert_eq!(result.issues.len(), 1);
+    assert_eq!(
+        result.issues[0].severity,
+        uke_ingestor::drafts::IssueSeverity::Warning
+    );
     assert!(
         result.issues[0].message.contains("szer geo"),
         "issue: {:?}",
@@ -1028,6 +1038,15 @@ fn bandwidth_without_frequencies_is_an_issue() {
         .expect("bandwidth-only rows stay non-fatal");
 
     assert_eq!(result.issues.len(), 2);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result
+            .issues
+            .iter()
+            .all(|issue| issue.severity == uke_ingestor::drafts::IssueSeverity::Warning),
+        "retained-row issues must be warnings: {:?}",
+        result.issues
+    );
     assert!(
         result
             .issues

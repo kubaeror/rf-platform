@@ -252,7 +252,7 @@ fn build_channels(
             (Some(tx), rx) => (*tx, rx.copied(), ChannelRole::Tx),
             (None, Some(rx)) => (*rx, None, ChannelRole::Rx),
             (None, None) => {
-                issues.push(ParseIssue::skipped(
+                issues.push(ParseIssue::warning(
                     file,
                     row_number,
                     format!("channel {} has no frequency", index + 1),
@@ -502,7 +502,7 @@ fn location(
     match parsed {
         Ok(coordinate) => (Some(coordinate), LocationPrecision::Exact),
         Err(error) => {
-            issues.push(ParseIssue::skipped(
+            issues.push(ParseIssue::warning(
                 file,
                 row_number,
                 format!(

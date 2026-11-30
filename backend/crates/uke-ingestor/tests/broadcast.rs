@@ -15,7 +15,7 @@ use core_models::enums::{
 use serde_json::json;
 use uke_ingestor::archive::RawArchive;
 use uke_ingestor::dane::Snapshot;
-use uke_ingestor::drafts::{ParseContext, ParseResult, ParsedData, ParsedStation};
+use uke_ingestor::drafts::{IssueSeverity, ParseContext, ParseResult, ParsedData, ParsedStation};
 use uke_ingestor::sources::broadcast;
 use uke_ingestor::{IngestError, Source};
 
@@ -570,7 +570,7 @@ fn rejects_archive_without_csv() {
 }
 
 #[test]
-fn invalid_coordinates_are_non_fatal() {
+fn invalid_coordinates_keep_row_with_medium_quality() {
     let mut row = ukf_row_named("Radio Łódź", "POZ/1/2020");
     row[3] = "not-a-longitude".to_string();
     row[4] = "not-a-latitude".to_string();
@@ -583,13 +583,16 @@ fn invalid_coordinates_are_non_fatal() {
     .expect("coordinate problems are non-fatal");
 
     assert_eq!(result.rows_read, 1);
-    assert_eq!(result.rows_skipped, 1);
-    assert!(stations(&result).is_empty());
+    assert_eq!(result.rows_skipped, 0);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(station.data_quality, DataQuality::Medium);
+    assert_eq!(station.channels.len(), 36);
     assert_eq!(result.issues.len(), 1);
-    assert_eq!(
-        result.issues[0].severity,
-        uke_ingestor::drafts::IssueSeverity::Skipped
-    );
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
     assert_eq!(result.issues[0].file, "ukf_bad_coords.csv");
     assert_eq!(result.issues[0].row, 1);
     assert!(
@@ -597,6 +600,55 @@ fn invalid_coordinates_are_non_fatal() {
         "unexpected issue: {:?}",
         result.issues[0]
     );
+}
+
+#[test]
+fn missing_coordinates_keep_row() {
+    let mut row = ukf_row_named("Radio Łódź", "POZ/1/2020");
+    row[3] = String::new();
+    row[4] = String::new();
+    let bytes = ukf_csv(&[row]);
+
+    let result = parse_archive(
+        archive(&[("ukf_missing_coords.csv", bytes.as_bytes())]),
+        &context("723-ukf.zip"),
+    )
+    .expect("missing coordinates are non-fatal");
+
+    assert_eq!(result.rows_skipped, 0);
+    let station = &stations(&result)[0].station;
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(station.data_quality, DataQuality::Medium);
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0].message.contains("missing coordinates"),
+        "unexpected issue: {:?}",
+        result.issues[0]
+    );
+}
+
+#[test]
+fn coordinate_warning_does_not_block_expiration() {
+    let mut row = ukf_row_named("Radio Old", "POZ/OLD");
+    row[3] = String::new();
+    row[4] = String::new();
+    row[15] = "2020-01-01".to_string();
+    let bytes = ukf_csv(&[row]);
+
+    let result = parse_archive(
+        archive(&[("ukf_expired.csv", bytes.as_bytes())]),
+        &context("723-ukf.zip"),
+    )
+    .expect("a coordinate warning must not fail a strict run");
+
+    let station = &stations(&result)[0].station;
+    assert_eq!(station.status, StationStatus::Expired);
+    assert_eq!(station.valid_to, Some(date(2020, 1, 1)));
+    assert_eq!(station.channels.len(), 36);
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
 }
 
 #[test]

@@ -15,7 +15,7 @@ use core_models::enums::{
 };
 use uke_ingestor::archive::RawArchive;
 use uke_ingestor::dane::Snapshot;
-use uke_ingestor::drafts::{ParseContext, ParseResult, ParsedData, ParsedStation};
+use uke_ingestor::drafts::{IssueSeverity, ParseContext, ParseResult, ParsedData, ParsedStation};
 use uke_ingestor::sources::airport;
 use uke_ingestor::{IngestError, Source};
 
@@ -196,8 +196,8 @@ fn parses_airport_fixture() {
 }
 
 #[test]
-fn rejects_malformed_airport_line() {
-    // First record has a document and date but no packed coordinates; the
+fn missing_coordinates_warn_but_still_import() {
+    // The first record has a document and date but no packed coordinates; the
     // second has coordinates but no document number.
     let text = "\
 118,025 25 5K00A3EJN BROKEN TOWER nadawczo-odbiorcza bez wspolrzednych DC.WML.5101.9999.2020.1 Pozwolenie 28.07.2030
@@ -207,29 +207,104 @@ fn rejects_malformed_airport_line() {
     let result = airport::parse_text(text, &context());
 
     assert_eq!(result.rows_read, 2);
-    assert_eq!(result.rows_skipped, 2);
-    assert!(
-        stations(&result).is_empty(),
-        "malformed records must not yield stations"
+    assert_eq!(result.rows_skipped, 1);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1, "the row without coordinates is kept");
+
+    let station = &stations[0].station;
+    assert_eq!(station.callsign.as_deref(), Some("BROKEN TOWER"));
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(station.location_name, None);
+    assert_eq!(station.valid_to, Some(date(2030, 7, 28)));
+    assert_eq!(station.channels[0].valid_to, Some(date(2030, 7, 28)));
+    assert_eq!(
+        stations[0].sources[0].raw["purpose"], "bez wspolrzednych",
+        "purpose comes from the remaining middle tokens"
     );
+
     assert_eq!(result.issues.len(), 2);
-    assert!(
-        result
-            .issues
-            .iter()
-            .all(|issue| issue.severity == uke_ingestor::drafts::IssueSeverity::Skipped)
-    );
     assert_eq!(result.issues[0].row, 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
     assert!(
         result.issues[0].message.contains("coordinate"),
         "unexpected issue: {}",
         result.issues[0].message
     );
     assert_eq!(result.issues[1].row, 2);
+    assert_eq!(result.issues[1].severity, IssueSeverity::Skipped);
     assert!(
         result.issues[1].message.contains("document"),
         "unexpected issue: {}",
         result.issues[1].message
+    );
+}
+
+#[test]
+fn missing_valid_to_date_imports_active() {
+    let text = "118,025 25 5K00A3EJN NO DATE TOWER nadawczo-odbiorcza wieża mobilna 205600 532905 Olsztyn DZC.WML.5101.508.2017.2 Pozwolenie";
+
+    let result = airport::parse_text(text, &context());
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(station.callsign.as_deref(), Some("NO DATE TOWER"));
+    assert_eq!(station.permit_number.as_deref(), Some(MAZURY_DOCUMENT));
+    assert_eq!(station.permit_status.as_deref(), Some("Pozwolenie"));
+    assert_eq!(
+        station.location,
+        Some(parse_packed_coordinate("532905", "205600").expect("valid packed coordinate"))
+    );
+    assert_eq!(station.location_name.as_deref(), Some("Olsztyn"));
+    assert_eq!(station.status, StationStatus::Active);
+    assert_eq!(station.valid_to, None);
+    assert_eq!(station.channels.len(), 1);
+    assert_eq!(station.channels[0].status, StationStatus::Active);
+    assert_eq!(station.channels[0].valid_to, None);
+
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].row, 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0].message.contains("valid-to"),
+        "unexpected issue: {}",
+        result.issues[0].message
+    );
+}
+
+#[test]
+fn missing_coordinates_import_with_null_location() {
+    let text = "118,025 25 5K00A3EJN NO COORDS TOWER nadawczo-odbiorcza wieża mobilna Olsztyn DZC.WML.5101.508.2017.2 Pozwolenie 12.04.2027";
+
+    let result = airport::parse_text(text, &context());
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(station.callsign.as_deref(), Some("NO COORDS TOWER"));
+    assert_eq!(station.location, None);
+    assert_eq!(station.location_precision, LocationPrecision::Unknown);
+    assert_eq!(station.location_name, None);
+    assert_eq!(station.valid_to, Some(date(2027, 4, 12)));
+    assert_eq!(station.channels.len(), 1);
+    assert_eq!(station.channels[0].freq_tx_hz, 118_025_000);
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0]
+            .message
+            .contains("missing packed DMS coordinates"),
+        "unexpected issue: {}",
+        result.issues[0].message
+    );
+    assert_eq!(
+        stations[0].sources[0].raw["purpose"], "wieża mobilna Olsztyn",
+        "purpose comes from the remaining middle tokens"
     );
 }
 

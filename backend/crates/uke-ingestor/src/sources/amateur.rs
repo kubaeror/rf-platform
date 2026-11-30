@@ -648,7 +648,7 @@ fn location_for(
         Err(error) => (
             None,
             LocationPrecision::Unknown,
-            Some(ParseIssue::skipped(
+            Some(ParseIssue::warning(
                 file,
                 row_number,
                 format!("invalid coordinates (lat={lat:?}, lng={lng:?}): {error}"),

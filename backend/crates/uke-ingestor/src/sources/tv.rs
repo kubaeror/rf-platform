@@ -16,7 +16,7 @@ use crate::pipeline::IngestContext;
 use crate::sources::Source;
 use crate::sources::broadcast::{
     BroadcastLayout, BroadcastRowOptions, BroadcastSchema, BroadcastTable, DirectionPolicy,
-    RowError, parse_broadcast_row, read_broadcast_table, text_at,
+    parse_broadcast_row, read_broadcast_table, text_at,
 };
 
 /// Discovers the newest TV snapshot on dane.gov.pl (dataset `994`).
@@ -56,16 +56,17 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
             rows_read += 1;
 
             match parse_row(&table, &layout, row, ctx) {
-                Ok(parsed) => stations.push(parsed),
-                Err(RowError::Coordinates(message)) => {
+                Ok((parsed, warning)) => {
+                    if let Some(message) = warning {
+                        issues.push(ParseIssue::warning(file.name.clone(), index + 1, message));
+                    }
+                    stations.push(parsed);
+                }
+                Err(message) if ctx.skip_invalid => {
                     rows_skipped += 1;
                     issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
                 }
-                Err(RowError::Row(message)) if ctx.skip_invalid => {
-                    rows_skipped += 1;
-                    issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
-                }
-                Err(RowError::Row(message)) => {
+                Err(message) => {
                     return Err(IngestError::Parse(format!(
                         "{} row {}: {message}",
                         file.name,
@@ -118,13 +119,13 @@ fn is_tv_csv(name: &str) -> bool {
     normalized.contains("pozwoleniantc")
 }
 
-/// Maps one TV CSV row to a station draft.
+/// Maps one TV CSV row to a station draft and an optional coordinate warning.
 fn parse_row(
     table: &BroadcastTable,
     layout: &BroadcastLayout,
     row: &[String],
     ctx: &ParseContext,
-) -> std::result::Result<ParsedStation, RowError> {
+) -> std::result::Result<(ParsedStation, Option<String>), String> {
     let system = text_at(row, layout.system);
     parse_broadcast_row(
         table,

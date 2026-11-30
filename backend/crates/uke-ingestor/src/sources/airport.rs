@@ -111,7 +111,12 @@ fn parse_lines(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult 
         rows_read += 1;
 
         match parse_record(record, file, index + 1, ctx) {
-            Ok(parsed) => stations.push(parsed),
+            Ok((parsed, warnings)) => {
+                for message in warnings {
+                    issues.push(ParseIssue::warning(file, index + 1, message));
+                }
+                stations.push(parsed);
+            }
             Err(message) => {
                 rows_skipped += 1;
                 issues.push(ParseIssue::skipped(file, index + 1, message));
@@ -169,7 +174,7 @@ fn parse_record(
     file: &str,
     row: usize,
     ctx: &ParseContext,
-) -> std::result::Result<ParsedStation, String> {
+) -> std::result::Result<(ParsedStation, Vec<String>), String> {
     let tokens: Vec<&str> = record.split_whitespace().collect();
     let Some(freq_token) = tokens.first().copied() else {
         return Err("empty record".to_string());
@@ -177,8 +182,17 @@ fn parse_record(
     let freq_hz = parse_frequency_hz(freq_token, FrequencyUnit::MHz)
         .map_err(|error| format!("invalid frequency {freq_token:?}: {error}"))?;
 
-    let (valid_to, valid_to_raw, decision, document, document_index) =
-        parse_trailing_fields(&tokens)?;
+    let mut warnings = Vec::new();
+    let TrailingFields {
+        valid_to,
+        valid_to_raw,
+        decision,
+        document,
+        document_index,
+    } = parse_trailing_fields(&tokens)?;
+    if valid_to.is_none() {
+        warnings.push("missing valid-to date; imported as active".to_string());
+    }
     let (emission, bandwidth_hz, left_end) = parse_leading_fields(&tokens, document_index)?;
 
     let middle = &tokens[left_end..document_index];
@@ -191,24 +205,36 @@ fn parse_record(
         return Err("missing callsign".to_string());
     }
 
-    let Some(coordinates_index) = find_packed_coordinates(&middle[phrase_end..]) else {
-        return Err("missing packed DMS coordinates".to_string());
-    };
-    let coordinates_index = phrase_end + coordinates_index;
-    let longitude = middle[coordinates_index];
-    let latitude = middle[coordinates_index + 1];
-    let location = parse_packed_coordinate(latitude, longitude).map_err(|error| {
-        format!("invalid packed coordinates (lon={longitude}, lat={latitude}): {error}")
-    })?;
+    let (location, purpose, address, longitude, latitude) =
+        match find_packed_coordinates(&middle[phrase_end..]) {
+            Some(offset) => {
+                let coordinates_index = phrase_end + offset;
+                let longitude = middle[coordinates_index];
+                let latitude = middle[coordinates_index + 1];
+                let location = match parse_packed_coordinate(latitude, longitude) {
+                    Ok(location) => Some(location),
+                    Err(error) => {
+                        warnings.push(format!(
+                            "invalid packed coordinates (lon={longitude}, lat={latitude}): {error}"
+                        ));
+                        None
+                    }
+                };
+                let purpose = middle[phrase_end..coordinates_index].join(" ");
+                let address = middle[coordinates_index + 2..].join(" ");
+                let address = (!address.is_empty()).then_some(address);
+                (location, purpose, address, Some(longitude), Some(latitude))
+            }
+            None => {
+                warnings.push("missing packed DMS coordinates".to_string());
+                let purpose = middle[phrase_end..].join(" ");
+                (None, purpose, None, None, None)
+            }
+        };
 
-    let purpose = middle[phrase_end..coordinates_index].join(" ");
-    let address = middle[coordinates_index + 2..].join(" ");
-    let address = (!address.is_empty()).then_some(address);
-
-    let status = if valid_to < ctx.snapshot.snapshot_date {
-        StationStatus::Expired
-    } else {
-        StationStatus::Active
+    let status = match valid_to {
+        Some(valid_to) if valid_to < ctx.snapshot.snapshot_date => StationStatus::Expired,
+        _ => StationStatus::Active,
     };
 
     let mut station = StationDraft::new(SourceType::Airport, StationKind::Airport);
@@ -218,11 +244,15 @@ fn parse_record(
     station.station_name = Some(callsign.clone());
     station.callsign = Some(callsign.clone());
     station.network_type = Some("LOTNICZA".to_string());
-    station.location = Some(location);
+    station.location = location;
     station.location_name = address.clone();
-    station.location_precision = LocationPrecision::PackedDms;
+    station.location_precision = if location.is_some() {
+        LocationPrecision::PackedDms
+    } else {
+        LocationPrecision::Unknown
+    };
     station.status = status;
-    station.valid_to = Some(valid_to);
+    station.valid_to = valid_to;
     station.first_seen_snapshot = Some(ctx.snapshot.snapshot_date);
     station.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
     station.last_confirmed_at = Some(ctx.now);
@@ -269,25 +299,45 @@ fn parse_record(
     source.source_license = Some(ctx.snapshot.license.clone());
     source.retrieved_at = Some(ctx.now);
 
-    Ok(ParsedStation {
-        station,
-        sources: vec![source],
-    })
+    Ok((
+        ParsedStation {
+            station,
+            sources: vec![source],
+        },
+        warnings,
+    ))
 }
 
-/// Parses the valid-to date, decision type, and document number from the end
-/// of a record.
+/// Trailing fields of an airport record.
+struct TrailingFields<'a> {
+    /// Valid-to date; `None` when the record has no date token.
+    valid_to: Option<NaiveDate>,
+    /// Raw valid-to token, when present.
+    valid_to_raw: Option<&'a str>,
+    /// Decision type.
+    decision: String,
+    /// Document number.
+    document: String,
+    /// Token index of the document number.
+    document_index: usize,
+}
+
+/// Parses the optional valid-to date, decision type, and document number from
+/// the end of a record.
+///
+/// The date is optional; when it is absent the decision and document are read
+/// from the last tokens and the caller imports the station as active.
 fn parse_trailing_fields<'a>(
     tokens: &[&'a str],
-) -> std::result::Result<(NaiveDate, &'a str, String, String, usize), String> {
-    let Some((&valid_to_raw, before_date)) = tokens.split_last() else {
-        return Err("empty record".to_string());
+) -> std::result::Result<TrailingFields<'a>, String> {
+    let (valid_to, valid_to_raw, before_date) = match tokens.last() {
+        Some(&last) if is_dotted_date(last) => {
+            let valid_to = parse_date(last)
+                .map_err(|error| format!("invalid valid-to date {last:?}: {error}"))?;
+            (Some(valid_to), Some(last), &tokens[..tokens.len() - 1])
+        }
+        _ => (None, None, tokens),
     };
-    if !is_dotted_date(valid_to_raw) {
-        return Err(format!("missing valid-to date in {valid_to_raw:?}"));
-    }
-    let valid_to = parse_date(valid_to_raw)
-        .map_err(|error| format!("invalid valid-to date {valid_to_raw:?}: {error}"))?;
 
     let (decision_start, decision) = split_decision(before_date)?;
     let document_index = before_date[..decision_start]
@@ -296,7 +346,13 @@ fn parse_trailing_fields<'a>(
         .ok_or_else(|| "missing document number".to_string())?;
     let document = before_date[document_index].to_string();
 
-    Ok((valid_to, valid_to_raw, decision, document, document_index))
+    Ok(TrailingFields {
+        valid_to,
+        valid_to_raw,
+        decision,
+        document,
+        document_index,
+    })
 }
 
 fn split_decision(tokens: &[&str]) -> std::result::Result<(usize, String), String> {
@@ -363,7 +419,7 @@ fn build_channel(
     bandwidth_hz: Option<i32>,
     emission: Option<&EmissionCode>,
     status: StationStatus,
-    valid_to: NaiveDate,
+    valid_to: Option<NaiveDate>,
     ctx: &ParseContext,
 ) -> ChannelDraft {
     let mut channel = ChannelDraft::new(freq_hz);
@@ -376,7 +432,7 @@ fn build_channel(
     }
     channel.channel_role = ChannelRole::Tx;
     channel.status = status;
-    channel.valid_to = Some(valid_to);
+    channel.valid_to = valid_to;
     channel.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
     channel
 }

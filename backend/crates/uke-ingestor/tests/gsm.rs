@@ -14,7 +14,7 @@ use core_models::models::NetworkSiteDraft;
 use rust_xlsxwriter::{Workbook, Worksheet};
 use uke_ingestor::archive::RawArchive;
 use uke_ingestor::dane::Snapshot;
-use uke_ingestor::drafts::{ParseContext, ParseResult, ParsedData};
+use uke_ingestor::drafts::{IssueSeverity, ParseContext, ParseResult, ParsedData};
 use uke_ingestor::sources::gsm;
 use uke_ingestor::{IngestError, Source};
 
@@ -283,6 +283,40 @@ fn parses_gsm_r_network_sites() {
 }
 
 #[test]
+fn iot900_maps_to_iot_with_880_960_band() {
+    let result = parse_archive(workbook_archive("IOT900.xlsx", &[orange_row()]), &context())
+        .expect("parse IOT900 workbook");
+
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let sites = sites(&result);
+    assert_eq!(sites.len(), 1);
+    let site = &sites[0];
+    assert_eq!(site.network_type, NetworkType::Iot);
+    assert_eq!(site.band_min_hz, Some(880_000_000));
+    assert_eq!(site.band_max_hz, Some(960_000_000));
+    assert_eq!(site.center_hz, Some(920_000_000));
+}
+
+#[test]
+fn gsm_r_prefix_wins_over_gsm900() {
+    let result = parse_archive(
+        workbook_archive("GSM-R-GSM900.xlsx", &[pkp_row()]),
+        &context(),
+    )
+    .expect("parse GSM-R workbook");
+
+    let sites = sites(&result);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].network_type, NetworkType::GsmR);
+    assert_eq!(sites[0].band_min_hz, Some(876_000_000));
+    assert_eq!(sites[0].band_max_hz, Some(925_000_000));
+}
+
+#[test]
 fn gsm_r_network_type_round_trips() {
     assert_eq!(NetworkType::GsmR.as_str(), "GSM-R");
     assert_eq!("GSM-R".parse::<NetworkType>(), Ok(NetworkType::GsmR));
@@ -335,16 +369,20 @@ fn marks_expired_when_valid_to_before_snapshot() {
 }
 
 #[test]
-fn skips_invalid_coordinates_and_reports_issue() {
+fn invalid_coordinates_import_without_location_and_warn() {
     let mut row = orange_row();
     row.lon = "not-a-coordinate";
 
     let result = parse_archive(workbook_archive("5G700.xlsx", &[row]), &context())
-        .expect("coordinate issues are non-fatal");
+        .expect("coordinate warnings are non-fatal");
 
     assert_eq!(result.rows_read, 1);
-    assert!(sites(&result).is_empty());
+    assert_eq!(result.rows_skipped, 0);
+    let sites = sites(&result);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].location, None);
     assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
     assert_eq!(result.issues[0].file, "5G700.xlsx");
     assert_eq!(result.issues[0].row, 1);
     assert!(
@@ -415,7 +453,7 @@ fn limit_zero_reads_nothing() {
 }
 
 #[test]
-fn blank_coordinates_are_non_fatal_issues() {
+fn blank_coordinates_import_without_location_and_warn() {
     let mut row = orange_row();
     row.lon = "";
 
@@ -423,8 +461,12 @@ fn blank_coordinates_are_non_fatal_issues() {
         .expect("blank coordinates are non-fatal");
 
     assert_eq!(result.rows_read, 1);
-    assert!(sites(&result).is_empty());
+    assert_eq!(result.rows_skipped, 0);
+    let sites = sites(&result);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].location, None);
     assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
     assert_eq!(result.issues[0].file, "5G700.xlsx");
     assert_eq!(result.issues[0].row, 1);
     assert!(
@@ -465,19 +507,31 @@ fn blank_optional_fields_are_absent() {
 }
 
 #[test]
-fn errors_on_unknown_filename_prefix() {
-    let error = parse_archive(
+fn unknown_filename_prefix_imports_unknown_with_warning() {
+    let result = parse_archive(
         workbook_archive("UNKNOWN.xlsx", &[orange_row()]),
         &context(),
     )
-    .expect_err("unknown prefix must fail");
+    .expect("unknown prefixes must not fail the workbook");
 
-    let IngestError::Parse(message) = error else {
-        panic!("expected parse error, got {error:?}");
-    };
+    assert_eq!(result.rows_read, 1);
+    let sites = sites(&result);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].network_type, NetworkType::Unknown);
+    assert_eq!(sites[0].band_min_hz, None);
+    assert_eq!(sites[0].band_max_hz, None);
+    assert_eq!(sites[0].center_hz, None);
+
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert_eq!(result.issues[0].file, "UNKNOWN.xlsx");
+    assert_eq!(result.issues[0].row, 0, "workbook warnings use row 0");
     assert!(
-        message.contains("UNKNOWN.xlsx"),
-        "error must name the file: {message}"
+        result.issues[0]
+            .message
+            .contains("unknown GSM network prefix"),
+        "unexpected issue message: {}",
+        result.issues[0].message
     );
 }
 

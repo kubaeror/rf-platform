@@ -148,6 +148,66 @@ pub fn parse_packed_coordinate(lat: &str, lon: &str) -> Result<Coordinate, Parse
     Coordinate::new(latitude, longitude)
 }
 
+/// Parses a packed DMS value leniently, reporting whether it was normalized.
+///
+/// Some sources publish packed values that the strict parser rejects: a
+/// five-digit `DDMMS` value with the leading second digit omitted (`5240 1`
+/// means `52°40′01″`) or a minute/second component at or above 60
+/// (`515881` means `51°58′81″`, normalized to `51°59′21″`). This variant strips
+/// whitespace, accepts five, six, and seven digits, and carries overflowing
+/// minutes and seconds into the next larger unit. The returned flag is `true`
+/// when a five-digit value or a carry was seen. Axis ranges are not checked
+/// here; use [`parse_packed_coordinate_lenient`] for that.
+pub fn parse_packed_dms_value_lenient(value: &str) -> Result<(f64, bool), ParseError> {
+    let compact: String = value
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    if compact.is_empty() || !compact.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid_packed_dms(value, "expected ASCII digits"));
+    }
+
+    let (degree_end, minute_end) = match compact.len() {
+        5 | 6 => (2, 4),
+        7 => (3, 5),
+        _ => return Err(invalid_packed_dms(value, "expected 5, 6 or 7 digits")),
+    };
+
+    let degrees = parse_packed_component(&compact[..degree_end], value)?;
+    let minutes = parse_packed_component(&compact[degree_end..minute_end], value)?;
+    let seconds = parse_packed_component(&compact[minute_end..], value)?;
+
+    let normalized = compact.len() == 5 || minutes >= 60 || seconds >= 60;
+    let total_seconds = u64::from(degrees) * 3600 + u64::from(minutes) * 60 + u64::from(seconds);
+
+    Ok((total_seconds as f64 / 3600.0, normalized))
+}
+
+/// Parses packed DMS latitude/longitude values leniently, treating both as
+/// north/east.
+///
+/// Returns the coordinate and whether either axis needed normalization. The
+/// latitude and longitude ranges are still enforced.
+pub fn parse_packed_coordinate_lenient(
+    lat: &str,
+    lon: &str,
+) -> Result<(Coordinate, bool), ParseError> {
+    let (latitude, latitude_normalized) = parse_packed_dms_value_lenient(lat)?;
+    let (longitude, longitude_normalized) = parse_packed_dms_value_lenient(lon)?;
+
+    if latitude > 90.0 {
+        return Err(invalid_packed_dms(lat, "latitude out of range"));
+    }
+    if longitude > 180.0 {
+        return Err(invalid_packed_dms(lon, "longitude out of range"));
+    }
+
+    Ok((
+        Coordinate::new(latitude, longitude)?,
+        latitude_normalized || longitude_normalized,
+    ))
+}
+
 #[derive(Clone, Copy)]
 enum Axis {
     Latitude,

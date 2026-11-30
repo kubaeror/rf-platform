@@ -1,6 +1,7 @@
 use core_models::coords::{
     Coordinate, parse_coordinate_dms, parse_latitude_dms, parse_longitude_dms,
-    parse_packed_coordinate, parse_packed_dms_value,
+    parse_packed_coordinate, parse_packed_coordinate_lenient, parse_packed_dms_value,
+    parse_packed_dms_value_lenient,
 };
 
 fn close(a: f64, b: f64) -> bool {
@@ -90,6 +91,60 @@ fn rejects_invalid_packed_dms() {
     assert!(parse_packed_coordinate("50192", "212744").is_err());
     assert!(parse_packed_coordinate("911920", "212744").is_err());
     assert!(parse_packed_coordinate("501920", "212760").is_err());
+}
+
+#[test]
+fn lenient_packed_dms_accepts_five_digit_values() {
+    let (value, normalized) = parse_packed_dms_value_lenient("5240 1").expect("lenient value");
+    assert!(normalized);
+    assert!(close(value, 52.0 + 40.0 / 60.0 + 1.0 / 3600.0));
+
+    let (coordinate, normalized) =
+        parse_packed_coordinate_lenient("5240 1", "192405").expect("lenient coordinate");
+    assert!(normalized);
+    assert!(close(coordinate.lat(), 52.0 + 40.0 / 60.0 + 1.0 / 3600.0));
+    assert!(close(coordinate.lon(), 19.0 + 24.0 / 60.0 + 5.0 / 3600.0));
+}
+
+#[test]
+fn lenient_packed_dms_normalizes_second_carry() {
+    let (value, normalized) = parse_packed_dms_value_lenient("515881").expect("lenient value");
+    assert!(normalized);
+    assert!(close(value, 51.0 + 59.0 / 60.0 + 21.0 / 3600.0));
+
+    let (coordinate, normalized) =
+        parse_packed_coordinate_lenient("515881", "212744").expect("lenient coordinate");
+    assert!(normalized);
+    assert!(close(coordinate.lat(), 51.0 + 59.0 / 60.0 + 21.0 / 3600.0));
+    assert!(close(coordinate.lon(), 21.0 + 27.0 / 60.0 + 44.0 / 3600.0));
+}
+
+#[test]
+fn lenient_packed_dms_normalizes_minute_carry() {
+    let (value, normalized) = parse_packed_dms_value_lenient("526001").expect("lenient value");
+    assert!(normalized);
+    assert!(close(value, 53.0 + 0.0 / 60.0 + 1.0 / 3600.0));
+}
+
+#[test]
+fn lenient_packed_dms_still_rejects_out_of_range_axes() {
+    assert!(parse_packed_coordinate_lenient("911920", "212744").is_err());
+    assert!(parse_packed_coordinate_lenient("501920", "1810000").is_err());
+}
+
+#[test]
+fn lenient_packed_dms_rejects_non_digit_or_wrong_length_values() {
+    assert!(parse_packed_dms_value_lenient("19240X").is_err());
+    assert!(parse_packed_dms_value_lenient("1924").is_err());
+    assert!(parse_packed_dms_value_lenient("19240550").is_err());
+}
+
+#[test]
+fn strict_packed_parser_stays_strict() {
+    assert!(parse_packed_dms_value("5240 1").is_err());
+    assert!(parse_packed_dms_value("515881").is_err());
+    assert!(parse_packed_coordinate("5240 1", "192405").is_err());
+    assert!(parse_packed_coordinate("515881", "212744").is_err());
 }
 
 #[test]
