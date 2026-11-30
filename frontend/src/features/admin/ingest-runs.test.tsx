@@ -37,13 +37,17 @@ function makeRun(overrides: Partial<IngestRunSummary> = {}): IngestRunSummary {
     dataset_id: 'wykaz-2026-03-01',
     snapshot_date: '2026-03-01',
     status: 'SUCCEEDED',
+    phase: 'DONE',
     rows_read: 100,
+    rows_total: 100,
+    rows_processed: 100,
     rows_inserted: 10,
     rows_updated: 5,
     rows_expired: 2,
     error: null,
     started_at: '2026-03-01T10:00:00Z',
     finished_at: '2026-03-01T10:05:00Z',
+    last_progress_at: '2026-03-01T10:05:00Z',
     ...overrides,
   }
 }
@@ -160,6 +164,152 @@ describe('AdminIngestRunsPage', () => {
     expect(within(running).getAllByText('—').length).toBeGreaterThan(0)
   })
 
+  it('shows phase and progress for a running run', async () => {
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({
+            id: 1,
+            status: 'RUNNING',
+            phase: 'WRITE',
+            rows_total: 1000,
+            rows_processed: 250,
+            finished_at: null,
+            last_progress_at: '2026-03-01T10:05:00Z',
+          }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    const row = (await screen.findAllByTestId('ingest-run-row'))[0]
+    expect(within(row).getByText('Zapis')).toBeInTheDocument()
+    expect(within(row).getByText('25%')).toBeInTheDocument()
+    expect(within(row).getByText('250')).toBeInTheDocument()
+
+    const progress = within(row).getByRole('progressbar', {
+      name: /postęp importu/i,
+    })
+    expect(progress).toHaveAttribute('aria-valuemin', '0')
+    expect(progress).toHaveAttribute('aria-valuemax', '100')
+    expect(progress).toHaveAttribute('aria-valuenow', '25')
+  })
+
+  it('shows indeterminate progress during download', async () => {
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({
+            id: 1,
+            status: 'RUNNING',
+            phase: 'DOWNLOAD',
+            rows_total: null,
+            rows_processed: 0,
+            finished_at: null,
+          }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    const row = (await screen.findAllByTestId('ingest-run-row'))[0]
+    expect(within(row).getByText('Pobieranie')).toBeInTheDocument()
+
+    const progress = within(row).getByRole('progressbar', {
+      name: /postęp importu/i,
+    })
+    expect(progress).not.toHaveAttribute('aria-valuenow')
+  })
+
+  it('shows stalled badge after two minutes without progress', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-01T10:10:00Z'))
+
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({
+            id: 1,
+            status: 'RUNNING',
+            phase: 'WRITE',
+            rows_total: 1000,
+            rows_processed: 250,
+            finished_at: null,
+            last_progress_at: '2026-03-01T10:07:00Z',
+          }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    const row = (await screen.findAllByTestId('ingest-run-row'))[0]
+    expect(within(row).getByText('Zawieszony')).toHaveAttribute(
+      'data-variant',
+      'destructive',
+    )
+  })
+
+  it('does not show stalled during download or parse', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-01T10:10:00Z'))
+
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({
+            id: 1,
+            status: 'RUNNING',
+            phase: 'DOWNLOAD',
+            rows_total: null,
+            finished_at: null,
+            last_progress_at: '2026-03-01T10:05:00Z',
+          }),
+          makeRun({
+            id: 2,
+            status: 'RUNNING',
+            phase: 'PARSE',
+            rows_total: null,
+            finished_at: null,
+            last_progress_at: '2026-03-01T10:05:00Z',
+          }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    const rows = await screen.findAllByTestId('ingest-run-row')
+    expect(within(rows[0]).getByText('Pobieranie')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Parsowanie')).toBeInTheDocument()
+    expect(screen.queryByText('Zawieszony')).not.toBeInTheDocument()
+  })
+
+  it('does not show stalled for a finished run', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-01T10:10:00Z'))
+
+    server.use(
+      ingestHandler(() =>
+        pagePayload([
+          makeRun({
+            status: 'SUCCEEDED',
+            phase: 'DONE',
+            last_progress_at: '2026-03-01T09:00:00Z',
+          }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    const row = (await screen.findAllByTestId('ingest-run-row'))[0]
+    expect(within(row).queryByText('Zawieszony')).not.toBeInTheDocument()
+    expect(within(row).getByText('Zakończono')).toBeInTheDocument()
+  })
+
   it('shows access denied to a normal user', async () => {
     server.use(
       meHandler('user'),
@@ -237,11 +387,16 @@ describe('AdminIngestRunsPage', () => {
     })
   })
 
-  it('refetches every 15 seconds while a run is RUNNING and stops once it finishes', async () => {
+  it('polls every 5 seconds while a run is active and stops once it finishes', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
 
     let payload = pagePayload([
-      makeRun({ id: 1, status: 'RUNNING', finished_at: null }),
+      makeRun({
+        id: 1,
+        status: 'RUNNING',
+        phase: 'WRITE',
+        finished_at: null,
+      }),
     ])
     server.use(ingestHandler(() => payload))
 
@@ -250,11 +405,11 @@ describe('AdminIngestRunsPage', () => {
     expect(await screen.findByText('W toku')).toBeInTheDocument()
     const initial = requests.length
 
-    vi.advanceTimersByTime(15_000)
+    vi.advanceTimersByTime(5_000)
     await waitFor(() => expect(requests.length).toBe(initial + 1))
 
     payload = pagePayload([makeRun({ id: 1, status: 'SUCCEEDED' })])
-    vi.advanceTimersByTime(15_000)
+    vi.advanceTimersByTime(5_000)
     expect(await screen.findByText('Zakończony')).toBeInTheDocument()
     await waitFor(() => expect(requests.length).toBe(initial + 2))
 
@@ -265,7 +420,7 @@ describe('AdminIngestRunsPage', () => {
   })
 
   it.each(['SUCCEEDED', 'FAILED'])(
-    'does not poll when the newest run is %s',
+    'does not poll when all runs are finished (%s)',
     async (status) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
       server.use(

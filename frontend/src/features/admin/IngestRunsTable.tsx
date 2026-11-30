@@ -13,13 +13,18 @@ import {
 import { EMPTY_VALUE, formatCount, formatDate, formatDateTime } from '@/lib/format'
 import type { IngestRunSummary } from '@/types/api'
 
-import { ingestStatusLabel } from './useIngestRuns'
+import { IngestProgress } from './IngestProgress'
+import {
+  ingestPhaseLabel,
+  ingestStatusLabel,
+  isIngestRunStalled,
+} from './useIngestRuns'
 
 export interface IngestRunsTableProps {
   runs: IngestRunSummary[]
 }
 
-const COLUMN_COUNT = 11
+const COLUMN_COUNT = 14
 
 function statusVariant(status: string) {
   if (status === 'FAILED') {
@@ -40,31 +45,44 @@ export function IngestRunsTable({ runs }: IngestRunsTableProps) {
           <TableHead>Źródło</TableHead>
           <TableHead>Dataset</TableHead>
           <TableHead>Snapshot</TableHead>
+          <TableHead>Faza</TableHead>
+          <TableHead>Postęp</TableHead>
           <TableHead className="text-right">Odczytane</TableHead>
           <TableHead className="text-right">Wstawione</TableHead>
           <TableHead className="text-right">Zaktualizowane</TableHead>
           <TableHead className="text-right">Wygaszone</TableHead>
           <TableHead>Rozpoczęto</TableHead>
           <TableHead>Zakończono</TableHead>
+          <TableHead>Ostatni progres</TableHead>
           <TableHead className="text-right">Błąd</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {runs.map((run) => {
           const expanded = expandedId === run.id
+          const stalled = isIngestRunStalled(run)
 
           return (
             <Fragment key={run.id}>
               <TableRow data-testid="ingest-run-row">
                 <TableCell>
-                  <Badge variant={statusVariant(run.status)}>
-                    {ingestStatusLabel(run.status)}
-                  </Badge>
+                  <div className="flex items-center gap-1">
+                    <Badge variant={statusVariant(run.status)}>
+                      {ingestStatusLabel(run.status)}
+                    </Badge>
+                    {stalled ? (
+                      <Badge variant="destructive">Zawieszony</Badge>
+                    ) : null}
+                  </div>
                 </TableCell>
                 <TableCell className="font-medium">{run.source_type}</TableCell>
                 <TableCell>{run.dataset_id ?? EMPTY_VALUE}</TableCell>
                 <TableCell className="text-muted-foreground">
                   {formatDate(run.snapshot_date)}
+                </TableCell>
+                <TableCell>{ingestPhaseLabel(run.phase)}</TableCell>
+                <TableCell>
+                  <IngestProgress run={run} />
                 </TableCell>
                 <TableCell className="text-right">
                   {formatCount(run.rows_read)}
@@ -83,6 +101,9 @@ export function IngestRunsTable({ runs }: IngestRunsTableProps) {
                 </TableCell>
                 <TableCell className="text-muted-foreground">
                   {formatDateTime(run.finished_at)}
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {formatDateTime(run.last_progress_at)}
                 </TableCell>
                 <TableCell className="text-right">
                   {run.error ? (

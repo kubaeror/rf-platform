@@ -172,19 +172,25 @@ export interface LosResponse {
   los_clear: boolean
 }
 
+export type IngestPhase = 'DOWNLOAD' | 'PARSE' | 'WRITE' | 'DONE'
+
 export interface IngestRunSummary {
   id: number
   source_type: string
   dataset_id: string | null
   snapshot_date: string | null
   status: string
+  phase: IngestPhase
   rows_read: number
+  rows_total: number | null
+  rows_processed: number
   rows_inserted: number
   rows_updated: number
   rows_expired: number
   error: string | null
   started_at: string
   finished_at: string | null
+  last_progress_at: string
 }
 
 export interface StationListParams {
