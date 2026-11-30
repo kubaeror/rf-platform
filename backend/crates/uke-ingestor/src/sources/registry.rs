@@ -39,6 +39,9 @@ const REGISTRY_DATASETS: [&str; 4] = [SHIP_DATASET, COAST_DATASET, AIRCRAFT_DATA
 /// Hertz per megahertz, the unit used by the registry frequency column.
 const MHZ: i64 = 1_000_000;
 
+/// Hertz per gigahertz. The rlok document occasionally quotes GHz ranges.
+const GHZ: i64 = 1_000_000_000;
+
 /// Discovers the four UKE registry snapshots on the BIP page.
 pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
     Ok(UkeBipClient::new()
@@ -368,7 +371,12 @@ fn parse_rlok(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
         rows_read += 1;
 
         match parse_rlok_record(&record, file, ctx) {
-            Ok(entry) => entries.push(entry),
+            Ok(parsed) => {
+                if let Some(message) = parsed.warning {
+                    issues.push(ParseIssue::warning(file, record[0].0, message));
+                }
+                entries.extend(parsed.entries);
+            }
             Err(message) => {
                 rows_skipped += 1;
                 issues.push(ParseIssue::skipped(file, record[0].0, message));
@@ -387,14 +395,15 @@ fn parse_rlok(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
 /// Groups rlok lines into records.
 ///
 /// A record starts on a date-prefixed line and continues until the next such
-/// line. Preamble lines before the first record are ignored.
+/// line. Preamble lines and repeated table headers before or between records
+/// are ignored.
 fn rlok_records(lines: &[String]) -> Vec<Vec<(usize, &str)>> {
     let mut records = Vec::new();
     let mut current: Vec<(usize, &str)> = Vec::new();
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || is_page_or_header(trimmed) {
             continue;
         }
 
@@ -415,122 +424,618 @@ fn rlok_records(lines: &[String]) -> Vec<Vec<(usize, &str)>> {
     records
 }
 
-/// Parses one rlok record: date, permit, user, purpose, and a frequency line
-/// with an optional location.
+/// One parsed rlok record: one entry per frequency, or one entry with no
+/// frequency bounds when the record carries none.
+struct ParsedRlokRecord {
+    entries: Vec<RegistryEntryDraft>,
+    warning: Option<String>,
+}
+
+/// One frequency range in hertz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrequencyRange {
+    min_hz: i64,
+    max_hz: i64,
+}
+
+/// A frequency expression located in a record body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FrequencyMatch {
+    ranges: Vec<FrequencyRange>,
+    start: usize,
+    end: usize,
+    has_unit: bool,
+}
+
+/// Parses one rlok record.
+///
+/// The record can span several lines and the first line may already contain the
+/// purpose, frequency, and location inline. Every line is searched for a
+/// frequency expression, because the `pdftotext -layout` column order varies
+/// between rows. A record with several discrete frequencies or ranges becomes
+/// several entries sharing permit, name, validity, and location.
 fn parse_rlok_record(
     record: &[(usize, &str)],
     file: &str,
     ctx: &ParseContext,
-) -> std::result::Result<RegistryEntryDraft, String> {
+) -> std::result::Result<ParsedRlokRecord, String> {
     let first = record[0].1;
     let tokens: Vec<&str> = first.split_whitespace().collect();
-    if tokens.len() < 3 {
+    if tokens.len() < 2 {
         return Err(format!("rlok record has too few tokens: {first:?}"));
     }
 
     let valid_to = parse_valid_to(tokens[0])?;
     let permit_number = tokens[1].to_string();
-    let name = tokens[2..].join(" ");
+    let (_, permit_end) = token_span(first, 1)
+        .ok_or_else(|| format!("rlok record is missing its permit number: {first:?}"))?;
+    let first_rest = first[permit_end..].trim_start();
 
-    let mut purpose = Vec::new();
-    let mut frequency = None;
-    let mut trailing = Vec::new();
-
+    let mut body = String::new();
+    let mut segments = Vec::new();
+    push_segment(&mut body, &mut segments, first_rest);
     for (_, line) in &record[1..] {
-        if frequency.is_some() {
-            trailing.push(*line);
-            continue;
-        }
-        if let Some((min_hz, max_hz, location)) = parse_frequency_line(line) {
-            frequency = Some((min_hz, max_hz, location));
-        } else {
-            purpose.push(*line);
-        }
+        push_segment(&mut body, &mut segments, line);
     }
 
-    let Some((frequency_min_hz, frequency_max_hz, location)) = frequency else {
-        return Err(format!("rlok record has no frequency: {first:?}"));
+    let frequency = find_frequency_match(&body);
+    let meta_end = frequency.as_ref().map_or(body.len(), |found| found.start);
+    let first_segment_end = segments.first().map_or(0, |segment| segment.end);
+
+    let (name, purpose) = if frequency.is_some() && meta_end <= first_segment_end {
+        split_name_and_purpose(&body[..meta_end])
+    } else {
+        let name = non_empty_string(&body[..first_segment_end]);
+        let purpose = body[first_segment_end..meta_end].trim().to_string();
+        (name, purpose)
     };
 
-    let purpose_text = purpose.join(" ");
-    let registry_type = if contains_radionavigation(&purpose_text) {
+    let registry_type = if contains_radionavigation(&purpose) {
         RegistryType::Radionavigation
     } else {
         RegistryType::Radiolocation
     };
+    let location_name = frequency
+        .as_ref()
+        .and_then(|found| location_for_match(&body, &segments, found));
 
-    let location_name = location.or_else(|| {
-        let joined = trailing.join(" ").trim().to_string();
-        (!joined.is_empty()).then_some(joined)
-    });
+    let mut warning = None;
+    let mut entries = Vec::new();
+    match frequency {
+        Some(found) => {
+            for range in &found.ranges {
+                entries.push(build_rlok_entry(
+                    registry_type,
+                    &permit_number,
+                    &name,
+                    Some(*range),
+                    &location_name,
+                    valid_to,
+                    file,
+                    ctx,
+                ));
+            }
+        }
+        None => {
+            warning = Some(
+                "rlok record has no frequency; imported with empty frequency bounds".to_string(),
+            );
+            entries.push(build_rlok_entry(
+                registry_type,
+                &permit_number,
+                &name,
+                None,
+                &location_name,
+                valid_to,
+                file,
+                ctx,
+            ));
+        }
+    }
 
+    Ok(ParsedRlokRecord { entries, warning })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rlok_entry(
+    registry_type: RegistryType,
+    permit_number: &str,
+    name: &Option<String>,
+    frequency: Option<FrequencyRange>,
+    location_name: &Option<String>,
+    valid_to: NaiveDate,
+    file: &str,
+    ctx: &ParseContext,
+) -> RegistryEntryDraft {
     let mut entry = RegistryEntryDraft::new(registry_type, SourceType::Registry);
-    entry.permit_number = Some(permit_number);
-    entry.name = Some(name);
-    entry.frequency_min_hz = Some(frequency_min_hz);
-    entry.frequency_max_hz = Some(frequency_max_hz);
-    entry.location_name = location_name;
+    entry.permit_number = Some(permit_number.to_string());
+    entry.name = name.clone();
+    entry.frequency_min_hz = frequency.map(|range| range.min_hz);
+    entry.frequency_max_hz = frequency.map(|range| range.max_hz);
+    entry.location_name = location_name.clone();
     entry.valid_to = Some(valid_to);
     entry.status = status_for(valid_to, ctx);
     apply_provenance(&mut entry, RLOC_DATASET, file, ctx);
-    Ok(entry)
+    entry
 }
 
-/// Parses a frequency line such as `9700-10000 Mhz Warszawa`.
+/// Appends a trimmed segment to the record body and remembers its byte span.
+fn push_segment(body: &mut String, segments: &mut Vec<Segment>, text: &str) {
+    let text = text.trim();
+    if !body.is_empty() && !text.is_empty() {
+        body.push(' ');
+    }
+    let start = body.len();
+    body.push_str(text);
+    segments.push(Segment {
+        start,
+        end: body.len(),
+    });
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Segment {
+    start: usize,
+    end: usize,
+}
+
+/// Returns the location text following a frequency expression.
 ///
-/// Returns the inclusive range in hertz and the text after the unit as the
-/// location. A single frequency yields equal minimum and maximum bounds.
-fn parse_frequency_line(line: &str) -> Option<(i64, i64, Option<String>)> {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-
-    for (index, token) in tokens.iter().enumerate() {
-        let (raw, location_start) = if let Some(raw) = strip_mhz_unit(token) {
-            (raw, index + 1)
-        } else if tokens
-            .get(index + 1)
-            .is_some_and(|next| next.eq_ignore_ascii_case("mhz"))
-        {
-            (*token, index + 2)
-        } else {
-            continue;
-        };
-
-        let Some((min_hz, max_hz)) = parse_frequency_value(raw) else {
-            continue;
-        };
-        let location = tokens[location_start..].join(" ");
-        let location = (!location.is_empty()).then_some(location);
-        return Some((min_hz, max_hz, location));
+/// The remainder of the expression's own line wins; when it is empty the lines
+/// below it are joined, which covers records whose frequency and location were
+/// split across lines by `pdftotext`.
+fn location_for_match(body: &str, segments: &[Segment], found: &FrequencyMatch) -> Option<String> {
+    let index = segments
+        .iter()
+        .position(|segment| found.start >= segment.start && found.end <= segment.end)?;
+    let inline = body[found.end..segments[index].end].trim();
+    if !inline.is_empty() {
+        return Some(inline.to_string());
     }
 
+    let trailing = segments[index + 1..]
+        .iter()
+        .map(|segment| body[segment.start..segment.end].trim())
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!trailing.is_empty()).then_some(trailing)
+}
+
+/// Splits an inline `name purpose` prefix at the first purpose keyword.
+///
+/// The PDF has no delimiter between the user name and the purpose column, so a
+/// small keyword set is the only signal available. When nothing matches, the
+/// whole prefix stays the name, preserving the multi-line record behaviour.
+fn split_name_and_purpose(text: &str) -> (Option<String>, String) {
+    let text = text.trim();
+    if text.is_empty() {
+        return (None, String::new());
+    }
+
+    let Some(start) = purpose_start(text) else {
+        return (Some(text.to_string()), String::new());
+    };
+
+    let name = non_empty_string(&text[..start]);
+    let purpose = text[start..].trim().to_string();
+    (name, purpose)
+}
+
+const PURPOSE_MARKERS: &[&str] = &[
+    "badania",
+    "badanie",
+    "detekcja",
+    "do",
+    "dokonuję",
+    "dokonuje",
+    "eksploatacja",
+    "kalibracja",
+    "kontrola",
+    "meteo",
+    "monitoring",
+    "monitorowanie",
+    "obserwacja",
+    "obserwacje",
+    "prace",
+    "praca",
+    "prowadzenie",
+    "przeznaczona",
+    "przeznaczone",
+    "radar",
+    "radary",
+    "stacja",
+    "stacje",
+    "system",
+    "systemu",
+    "test",
+    "testy",
+    "urządzenie",
+    "urządzenia",
+    "używanie",
+    "wsparcie",
+    "wykorzystanie",
+    "wykrywanie",
+    "zezwolenie",
+];
+
+/// Returns the byte offset where the purpose column starts, if recognizable.
+fn purpose_start(text: &str) -> Option<usize> {
+    let mut index = 0;
+    while index < text.len() {
+        let ch = text[index..].chars().next()?;
+        if ch.is_whitespace() {
+            index += ch.len_utf8();
+            continue;
+        }
+
+        let start = index;
+        while index < text.len() {
+            let ch = text[index..].chars().next()?;
+            if ch.is_whitespace() {
+                break;
+            }
+            index += ch.len_utf8();
+        }
+
+        let word = text[start..index].trim_matches(|ch: char| !ch.is_alphanumeric());
+        if PURPOSE_MARKERS.contains(&word.to_lowercase().as_str()) {
+            return Some(start);
+        }
+    }
     None
 }
 
-fn parse_frequency_value(raw: &str) -> Option<(i64, i64)> {
-    let (min, max) = match raw.split_once('-') {
-        Some((min, max)) => (min, max),
-        None => (raw, raw),
-    };
-    let min: i64 = min.parse().ok()?;
-    let max: i64 = max.parse().ok()?;
-    if min < 0 || max < 0 {
+fn non_empty_string(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// Finds the most likely frequency expression in a record body.
+///
+/// Expressions carrying `MHz`/`GHz` win over bare numeric lists. Within each
+/// group the expression that ends last wins; on an equal end offset the longest
+/// list wins so `9170 MHz, 9438 MHz` stays one expression.
+fn find_frequency_match(text: &str) -> Option<FrequencyMatch> {
+    let tokens = frequency_tokens(text);
+    let mut matches = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind == FrequencyTokenKind::Number
+            && let Some(found) = parse_frequency_list(&tokens, index)
+        {
+            matches.push(found);
+        }
+    }
+
+    let with_unit = best_match(matches.iter().filter(|found| found.has_unit));
+    if with_unit.is_some() {
+        return with_unit;
+    }
+
+    best_match(
+        matches
+            .iter()
+            .filter(|found| !found.has_unit && starts_with_location(text, found.end)),
+    )
+}
+
+fn best_match<'a>(matches: impl Iterator<Item = &'a FrequencyMatch>) -> Option<FrequencyMatch> {
+    let mut best: Option<&FrequencyMatch> = None;
+    for candidate in matches {
+        let replace = match best {
+            None => true,
+            Some(current) => {
+                candidate.end > current.end
+                    || (candidate.end == current.end && candidate.start < current.start)
+            }
+        };
+        if replace {
+            best = Some(candidate);
+        }
+    }
+    best.cloned()
+}
+
+fn starts_with_location(text: &str, end: usize) -> bool {
+    text.get(end..)
+        .and_then(|rest| rest.trim_start().chars().next())
+        .is_some_and(|ch| ch.is_alphabetic())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrequencyTokenKind {
+    Number,
+    RangeSeparator,
+    ListSeparator,
+    Unit(i64),
+    Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FrequencyToken<'a> {
+    kind: FrequencyTokenKind,
+    text: &'a str,
+    start: usize,
+    end: usize,
+}
+
+/// Tokenizes a record body for frequency-list parsing.
+///
+/// Numbers keep internal thousands spaces (`10 000`) and decimal commas
+/// (`1327,5`). En and em dashes are range separators, commas/semicolons are
+/// list separators, and `MHz`/`GHz` become unit tokens.
+fn frequency_tokens(text: &str) -> Vec<FrequencyToken<'_>> {
+    let mut tokens = Vec::new();
+    let mut index = 0;
+
+    while index < text.len() {
+        let Some(ch) = text[index..].chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            index += ch.len_utf8();
+            continue;
+        }
+
+        let start = index;
+        if ch.is_ascii_digit() {
+            index = consume_frequency_number(text, index);
+            tokens.push(FrequencyToken {
+                kind: FrequencyTokenKind::Number,
+                text: &text[start..index],
+                start,
+                end: index,
+            });
+        } else if matches!(ch, '-' | '–' | '—' | '−') {
+            index += ch.len_utf8();
+            tokens.push(FrequencyToken {
+                kind: FrequencyTokenKind::RangeSeparator,
+                text: &text[start..index],
+                start,
+                end: index,
+            });
+        } else if matches!(ch, ',' | ';') {
+            index += ch.len_utf8();
+            tokens.push(FrequencyToken {
+                kind: FrequencyTokenKind::ListSeparator,
+                text: &text[start..index],
+                start,
+                end: index,
+            });
+        } else if let Some((unit, end)) = frequency_unit_at(text, index) {
+            index = end;
+            tokens.push(FrequencyToken {
+                kind: FrequencyTokenKind::Unit(unit),
+                text: &text[start..index],
+                start,
+                end: index,
+            });
+        } else {
+            while index < text.len() {
+                let Some(ch) = text[index..].chars().next() else {
+                    break;
+                };
+                if ch.is_whitespace() {
+                    break;
+                }
+                index += ch.len_utf8();
+            }
+            tokens.push(FrequencyToken {
+                kind: FrequencyTokenKind::Other,
+                text: &text[start..index],
+                start,
+                end: index,
+            });
+        }
+    }
+
+    tokens
+}
+
+/// Consumes a number, including decimal commas and space thousands separators.
+fn consume_frequency_number(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut index = start;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+
+    loop {
+        if index < bytes.len()
+            && bytes[index] == b','
+            && bytes
+                .get(index + 1)
+                .is_some_and(|byte| byte.is_ascii_digit())
+        {
+            index += 1;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            continue;
+        }
+
+        if index < bytes.len() && bytes[index] == b' ' {
+            let mut look = index;
+            while look < bytes.len() && bytes[look] == b' ' {
+                look += 1;
+            }
+            let digits_start = look;
+            while look < bytes.len() && bytes[look].is_ascii_digit() {
+                look += 1;
+            }
+            let digits = look - digits_start;
+            if (1..=3).contains(&digits) {
+                index = look;
+                continue;
+            }
+        }
+        break;
+    }
+
+    index
+}
+
+/// Returns the hertz-per-unit and end offset for a `MHz`/`GHz` token.
+fn frequency_unit_at(text: &str, index: usize) -> Option<(i64, usize)> {
+    let rest = &text[index..];
+    for (suffix, hertz) in [("mhz", MHZ), ("ghz", GHZ)] {
+        if rest
+            .get(..suffix.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(suffix))
+        {
+            let after = rest.as_bytes().get(suffix.len()).copied();
+            if after.is_none_or(|byte| !byte.is_ascii_alphabetic()) {
+                return Some((hertz, index + suffix.len()));
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RawFrequencyAtom<'a> {
+    min: &'a str,
+    max: Option<&'a str>,
+    unit: Option<i64>,
+}
+
+/// Parses one comma/semicolon-separated frequency list starting at `start`.
+fn parse_frequency_list(tokens: &[FrequencyToken<'_>], start: usize) -> Option<FrequencyMatch> {
+    let mut atoms = Vec::new();
+    let mut index = start;
+    let mut has_unit = false;
+
+    loop {
+        let (atom, next) = parse_frequency_atom(tokens, index)?;
+        has_unit |= atom.unit.is_some();
+        atoms.push(atom);
+        index = next;
+
+        if tokens
+            .get(index)
+            .is_some_and(|token| token.kind == FrequencyTokenKind::ListSeparator)
+            && tokens
+                .get(index + 1)
+                .is_some_and(|token| token.kind == FrequencyTokenKind::Number)
+        {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+
+    let end = tokens.get(index - 1)?.end;
+    let default_unit = atoms.iter().find_map(|atom| atom.unit).unwrap_or(MHZ);
+    let mut ranges = Vec::new();
+    for atom in &atoms {
+        let unit = atom.unit.unwrap_or(default_unit);
+        let min_hz = parse_hertz(atom.min, unit)?;
+        let max_hz = match atom.max {
+            Some(raw) => parse_hertz(raw, unit)?,
+            None => min_hz,
+        };
+        if min_hz > max_hz {
+            return None;
+        }
+        ranges.push(FrequencyRange { min_hz, max_hz });
+    }
+
+    Some(FrequencyMatch {
+        ranges,
+        start: tokens.get(start)?.start,
+        end,
+        has_unit,
+    })
+}
+
+fn parse_frequency_atom<'a>(
+    tokens: &[FrequencyToken<'a>],
+    index: usize,
+) -> Option<(RawFrequencyAtom<'a>, usize)> {
+    let token = tokens.get(index)?;
+    if token.kind != FrequencyTokenKind::Number {
         return None;
     }
 
-    let min_hz = min.checked_mul(MHZ)?;
-    let max_hz = max.checked_mul(MHZ)?;
-    (min_hz <= max_hz).then_some((min_hz, max_hz))
+    let mut index = index + 1;
+    let mut max = None;
+    if tokens
+        .get(index)
+        .is_some_and(|token| token.kind == FrequencyTokenKind::RangeSeparator)
+    {
+        let next = tokens.get(index + 1)?;
+        if next.kind != FrequencyTokenKind::Number {
+            return None;
+        }
+        max = Some(next.text);
+        index += 2;
+    }
+
+    let mut unit = None;
+    if let Some(token) = tokens.get(index)
+        && let FrequencyTokenKind::Unit(hertz) = token.kind
+    {
+        unit = Some(hertz);
+        index += 1;
+    }
+
+    Some((
+        RawFrequencyAtom {
+            min: token.text,
+            max,
+            unit,
+        },
+        index,
+    ))
 }
 
-/// Strips a case-insensitive `MHz` suffix from a token.
-fn strip_mhz_unit(token: &str) -> Option<&str> {
-    let lower = token.to_ascii_lowercase();
-    let suffix = "mhz";
-    if lower.len() > suffix.len() && lower.ends_with(suffix) {
-        Some(&token[..token.len() - suffix.len()])
-    } else {
-        None
+/// Converts a decimal frequency value to exact hertz.
+fn parse_hertz(raw: &str, unit_hz: i64) -> Option<i64> {
+    let cleaned = raw.replace(' ', "");
+    let (whole, fraction) = match cleaned.split_once(',') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (cleaned.as_str(), None),
+    };
+
+    let whole: i64 = whole.parse().ok()?;
+    let mut value = whole.checked_mul(unit_hz)?;
+    if let Some(fraction) = fraction {
+        let digits = u32::try_from(fraction.len()).ok()?;
+        let fraction: i64 = fraction.parse().ok()?;
+        let scale = 10_i64.checked_pow(digits)?;
+        value = value.checked_add(fraction.checked_mul(unit_hz)? / scale)?;
     }
+
+    (value >= 0).then_some(value)
+}
+
+/// Returns the byte span of the `wanted`th whitespace-separated token.
+fn token_span(text: &str, wanted: usize) -> Option<(usize, usize)> {
+    let mut index = 0;
+    let mut token = 0;
+    let mut start = None;
+
+    while index < text.len() {
+        let ch = text[index..].chars().next()?;
+        if ch.is_whitespace() {
+            if let Some(start) = start.take() {
+                if token == wanted {
+                    return Some((start, index));
+                }
+                token += 1;
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+        index += ch.len_utf8();
+    }
+
+    if let Some(start) = start
+        && token == wanted
+    {
+        return Some((start, text.len()));
+    }
+    None
 }
 
 fn contains_radionavigation(text: &str) -> bool {

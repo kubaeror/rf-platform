@@ -11,7 +11,7 @@ use core_models::keys::registry_entry_business_key;
 use core_models::models::RegistryEntryDraft;
 use uke_ingestor::archive::RawArchive;
 use uke_ingestor::dane::Snapshot;
-use uke_ingestor::drafts::{ParseContext, ParseResult, ParsedData};
+use uke_ingestor::drafts::{IssueSeverity, ParseContext, ParseResult, ParsedData};
 use uke_ingestor::sources::registry;
 use uke_ingestor::{IngestError, Source};
 
@@ -349,7 +349,7 @@ only-one-token
 }
 
 #[test]
-fn skips_rlok_records_without_frequency() {
+fn imports_rlok_records_without_frequency_with_warning() {
     let text = "\
 31.10.2026 DC.WML.5101.7254.2025.3 Advanced Protection Systems S.A.
 stacja radarowa bez częstotliwości
@@ -358,8 +358,225 @@ stacja radarowa bez częstotliwości
     let result = registry::parse_text(text, "BIP_RLOC", &ctx);
 
     assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
     assert_eq!(result.issues.len(), 1);
-    assert!(entries(&result).is_empty());
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(result.issues[0].message.contains("no frequency"));
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].frequency_min_hz, None);
+    assert_eq!(entries[0].frequency_max_hz, None);
+    assert_eq!(
+        entries[0].name.as_deref(),
+        Some("Advanced Protection Systems S.A.")
+    );
+    assert_eq!(
+        entries[0].permit_number.as_deref(),
+        Some("DC.WML.5101.7254.2025.3")
+    );
+    assert_eq!(entries[0].registry_type, RegistryType::Radiolocation);
+}
+
+#[test]
+fn parses_rlok_no_unit_frequency_list_as_mhz() {
+    // Real row: Kongsberg Maritime Poland, Szczecin.
+    let text = "\
+31.12.2028 DC.WML.5101.5397.2024.10 Kongsberg Maritime Poland Sp. z o.o. Stacja radarowa 3035, 3050, 9410 Szczecin
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 3);
+    let frequencies: Vec<(Option<i64>, Option<i64>)> = entries
+        .iter()
+        .map(|entry| (entry.frequency_min_hz, entry.frequency_max_hz))
+        .collect();
+    assert_eq!(
+        frequencies,
+        [
+            (Some(3_035_000_000), Some(3_035_000_000)),
+            (Some(3_050_000_000), Some(3_050_000_000)),
+            (Some(9_410_000_000), Some(9_410_000_000)),
+        ]
+    );
+    for entry in entries {
+        assert_eq!(
+            entry.name.as_deref(),
+            Some("Kongsberg Maritime Poland Sp. z o.o.")
+        );
+        assert_eq!(
+            entry.permit_number.as_deref(),
+            Some("DC.WML.5101.5397.2024.10")
+        );
+        assert_eq!(entry.location_name.as_deref(), Some("Szczecin"));
+        assert_eq!(entry.registry_type, RegistryType::Radiolocation);
+        assert_eq!(entry.valid_to, Some(date(2028, 12, 31)));
+    }
+}
+
+#[test]
+fn parses_rlok_decimal_comma_range() {
+    // Real row: MOLFAR DEFENCE TECHNOLOGIES, Przasnysz.
+    let text = "\
+31.12.2026 DC.WLA.5104.8.2026.4 MOLFAR DEFENCE TECHNOLOGIES spółka z o. o. Zezwolenie na czasowe używanie urządzenia radiowego 1327,5 - 1372,5 MHz Przasnysz
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].name.as_deref(),
+        Some("MOLFAR DEFENCE TECHNOLOGIES spółka z o. o.")
+    );
+    assert_eq!(entries[0].frequency_min_hz, Some(1_327_500_000));
+    assert_eq!(entries[0].frequency_max_hz, Some(1_372_500_000));
+    assert_eq!(entries[0].location_name.as_deref(), Some("Przasnysz"));
+}
+
+#[test]
+fn parses_rlok_ghz_range() {
+    // Real row: Port Lotniczy "Rzeszów-Jasionka", Jasionka.
+    let text = "\
+18.12.2028 DZC.WML.5101.3146.2018.5 Port Lotniczy \"Rzeszów-Jasionka\" Sp. z o.o. radar perymetryczny do ochrony lotniska 76,35-76,67 GHz Jasionka
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].name.as_deref(),
+        Some("Port Lotniczy \"Rzeszów-Jasionka\" Sp. z o.o.")
+    );
+    assert_eq!(entries[0].frequency_min_hz, Some(76_350_000_000));
+    assert_eq!(entries[0].frequency_max_hz, Some(76_670_000_000));
+    assert_eq!(entries[0].location_name.as_deref(), Some("Jasionka"));
+}
+
+#[test]
+fn parses_rlok_multiple_units_in_one_list() {
+    // Real row: Urząd Morski w Szczecinie, Stepnica.
+    let text = "\
+30.06.2029 DC.WML.5101.1581.2019.2 Urząd Morski w Szczecinie stacja Krajowego Systemu Bezpieczeństwa Morskiego 9170 MHz, 9438 MHz Stepnica
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].frequency_min_hz, entries[0].frequency_max_hz);
+    assert_eq!(entries[0].frequency_min_hz, Some(9_170_000_000));
+    assert_eq!(entries[1].frequency_min_hz, Some(9_438_000_000));
+    for entry in entries {
+        assert_eq!(entry.name.as_deref(), Some("Urząd Morski w Szczecinie"));
+        assert_eq!(entry.location_name.as_deref(), Some("Stepnica"));
+    }
+}
+
+#[test]
+fn parses_rlok_semicolon_separated_frequency_list() {
+    // Real row: Polska Agencja Żeglugi Powietrznej, Zabierzów.
+    let text = "\
+17.04.2035 DC.WML.5101.2621.2025.2 Polska Agencja Żeglugi Powietrznej radar pierwotny 2761,66; 2777,66; 2798,99; 2820,33 MHz Zabierzów
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 4);
+    let frequencies: Vec<(Option<i64>, Option<i64>)> = entries
+        .iter()
+        .map(|entry| (entry.frequency_min_hz, entry.frequency_max_hz))
+        .collect();
+    assert_eq!(
+        frequencies,
+        [
+            (Some(2_761_660_000), Some(2_761_660_000)),
+            (Some(2_777_660_000), Some(2_777_660_000)),
+            (Some(2_798_990_000), Some(2_798_990_000)),
+            (Some(2_820_330_000), Some(2_820_330_000)),
+        ]
+    );
+    for entry in entries {
+        assert_eq!(
+            entry.name.as_deref(),
+            Some("Polska Agencja Żeglugi Powietrznej")
+        );
+        assert_eq!(entry.location_name.as_deref(), Some("Zabierzów"));
+    }
+}
+
+#[test]
+fn parses_rlok_frequency_and_location_on_separate_lines() {
+    // Real row: 3Bird, Radom.
+    let text = "\
+11.08.2027 DC.WLA.5101.172.2026.3 3Bird K.Gajko J.Ksepko sp. j.
+Badania ornitologiczne z wykorzystaniem radaru ornitologicznego
+9650 MHz Radom
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].frequency_min_hz, Some(9_650_000_000));
+    assert_eq!(entries[0].frequency_max_hz, Some(9_650_000_000));
+    assert_eq!(entries[0].location_name.as_deref(), Some("Radom"));
+    assert_eq!(
+        entries[0].name.as_deref(),
+        Some("3Bird K.Gajko J.Ksepko sp. j.")
+    );
 }
 
 #[test]
