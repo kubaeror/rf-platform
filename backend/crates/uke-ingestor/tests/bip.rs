@@ -122,16 +122,16 @@ fn plk_discovers_lines_before_gsm_r() {
 
     assert_eq!(snapshots.len(), 2);
 
-    // Any year directory is accepted, so the highest `v.N` wins even though it
-    // belongs to the previous year in this fixture.
+    // The newest year directory wins before the highest `v.N`, so the older
+    // 2025/2026 `v30` link does not beat the 2026/2027 `v22` link.
     let lines = &snapshots[0];
     assert_eq!(lines.dataset_id, "PKP_LINES");
     assert_eq!(lines.source, Source::Pkp);
     assert_eq!(lines.snapshot_date, date(2026, 10, 8));
-    assert_eq!(lines.filename, "ZAL_1_Reg_25-26_v30_publ.xlsx");
+    assert_eq!(lines.filename, "ZAL_1_Reg_26-27_v22_publ.xlsx");
     assert_eq!(
         lines.resource_url,
-        "https://www.plk-sa.pl/files/Regulamin_sieci_2025-2026/ZAL_1_Reg_25-26_v30_publ.xlsx"
+        "https://www.plk-sa.pl/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx"
     );
     assert_eq!(lines.format, "xlsx");
     assert_eq!(lines.license, "PLK");
@@ -165,6 +165,34 @@ fn plk_accepts_2025_2026_directory_links() {
     assert_eq!(snapshots[0].filename, "ZAL_1_Reg_25-26_v3_publ.xlsx");
     assert_eq!(snapshots[1].dataset_id, "PKP_GSM_R");
     assert_eq!(snapshots[1].filename, "ZAL_2.3_Reg_25-26_v3_POL-ANG.xlsx");
+}
+
+#[test]
+fn plk_newest_year_beats_a_higher_version_in_an_older_year() {
+    let html = r#"
+    <html><body>
+    <a href="/files/Regulamin_sieci_2025-2026/ZAL_1_Reg_25-26_v30_publ.xlsx">ZAL_1 old</a>
+    <a href="/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx">ZAL_1 new</a>
+    <a href="/files/Regulamin_sieci_2025-2026/ZAL_2.3_Reg_25-26_v40_POL-ANG.xlsx">ZAL_2.3 old</a>
+    <a href="/files/Regulamin_sieci_2026-2027/ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx">ZAL_2.3 new</a>
+    </body></html>
+    "#;
+
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, html, today()).expect("discovery");
+
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots[0].dataset_id, "PKP_LINES");
+    assert_eq!(snapshots[0].filename, "ZAL_1_Reg_26-27_v22_publ.xlsx");
+    assert_eq!(
+        snapshots[0].resource_url,
+        "https://www.plk-sa.pl/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx"
+    );
+    assert_eq!(snapshots[1].dataset_id, "PKP_GSM_R");
+    assert_eq!(snapshots[1].filename, "ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx");
+    assert_eq!(
+        snapshots[1].resource_url,
+        "https://www.plk-sa.pl/files/Regulamin_sieci_2026-2027/ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx"
+    );
 }
 
 #[test]

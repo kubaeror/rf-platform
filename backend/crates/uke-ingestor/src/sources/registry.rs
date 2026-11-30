@@ -369,17 +369,18 @@ fn parse_rlok(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
             break;
         }
         rows_read += 1;
+        let row = record.lines[0].0;
 
         match parse_rlok_record(&record, file, ctx) {
             Ok(parsed) => {
                 if let Some(message) = parsed.warning {
-                    issues.push(ParseIssue::warning(file, record[0].0, message));
+                    issues.push(ParseIssue::warning(file, row, message));
                 }
                 entries.extend(parsed.entries);
             }
             Err(message) => {
                 rows_skipped += 1;
-                issues.push(ParseIssue::skipped(file, record[0].0, message));
+                issues.push(ParseIssue::skipped(file, row, message));
             }
         }
     }
@@ -392,14 +393,30 @@ fn parse_rlok(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
     }
 }
 
+/// One source record and any frequency fragments that wrapped around its date
+/// line in the `pdftotext -layout` output.
+struct RlokRecord<'a> {
+    lines: Vec<(usize, &'a str)>,
+    /// Frequency numbers printed above the date line, e.g. the first half of a
+    /// wrapped list; these belong to the record whose date follows them.
+    leading_frequency: Vec<&'a str>,
+    /// A unit-only or continuation line printed directly below the date line,
+    /// e.g. the `MHz` tail of a wrapped list.
+    trailing_frequency: Option<&'a str>,
+}
+
 /// Groups rlok lines into records.
 ///
 /// A record starts on a date-prefixed line and continues until the next such
 /// line. Preamble lines and repeated table headers before or between records
-/// are ignored.
-fn rlok_records(lines: &[String]) -> Vec<Vec<(usize, &str)>> {
+/// are ignored. Frequency-only fragments that `pdftotext` placed immediately
+/// above a date line become that record's leading frequency text; a unit
+/// fragment immediately below a date line that carries no frequency becomes
+/// its trailing text.
+fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
     let mut records = Vec::new();
-    let mut current: Vec<(usize, &str)> = Vec::new();
+    let mut current: Option<RlokRecord<'_>> = None;
+    let mut pending_frequency: Vec<&str> = Vec::new();
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -408,20 +425,70 @@ fn rlok_records(lines: &[String]) -> Vec<Vec<(usize, &str)>> {
         }
 
         if is_date_token(first_token(trimmed)) {
-            if !current.is_empty() {
-                records.push(std::mem::take(&mut current));
+            if let Some(record) = current.take() {
+                records.push(record);
             }
-            current.push((index + 1, trimmed));
-        } else if !current.is_empty() {
-            current.push((index + 1, trimmed));
+            current = Some(RlokRecord {
+                lines: vec![(index + 1, trimmed)],
+                leading_frequency: std::mem::take(&mut pending_frequency),
+                trailing_frequency: None,
+            });
+            continue;
+        }
+
+        if is_frequency_fragment(trimmed) {
+            let attach_trailing = current.as_ref().is_some_and(|record| {
+                record.trailing_frequency.is_none()
+                    && !record_date_line_has_frequency(record)
+                    && frequency_fragment_has_unit(trimmed)
+            });
+            if attach_trailing {
+                if let Some(record) = current.as_mut() {
+                    record.trailing_frequency = Some(trimmed);
+                    record.lines.push((index + 1, trimmed));
+                }
+            } else {
+                pending_frequency.push(trimmed);
+            }
+        } else if let Some(record) = current.as_mut() {
+            record.lines.push((index + 1, trimmed));
         }
     }
 
-    if !current.is_empty() {
-        records.push(current);
+    if let Some(record) = current {
+        records.push(record);
     }
-
     records
+}
+
+/// Reports whether a frequency fragment consists only of numbers, list/range
+/// separators, and MHz/GHz units. Purpose and location lines contain words.
+fn is_frequency_fragment(line: &str) -> bool {
+    let tokens = frequency_tokens(line);
+    !tokens.is_empty()
+        && tokens.iter().all(|token| {
+            matches!(
+                token.kind,
+                FrequencyTokenKind::Number
+                    | FrequencyTokenKind::RangeSeparator
+                    | FrequencyTokenKind::ListSeparator
+                    | FrequencyTokenKind::Unit(_)
+            )
+        })
+}
+
+fn frequency_fragment_has_unit(line: &str) -> bool {
+    frequency_tokens(line)
+        .iter()
+        .any(|token| matches!(token.kind, FrequencyTokenKind::Unit(_)))
+}
+
+fn record_date_line_has_frequency(record: &RlokRecord<'_>) -> bool {
+    let first = record.lines[0].1;
+    let Some((_, permit_end)) = token_span(first, 1) else {
+        return false;
+    };
+    find_frequency_match(&first[permit_end..]).is_some()
 }
 
 /// One parsed rlok record: one entry per frequency, or one entry with no
@@ -455,11 +522,11 @@ struct FrequencyMatch {
 /// between rows. A record with several discrete frequencies or ranges becomes
 /// several entries sharing permit, name, validity, and location.
 fn parse_rlok_record(
-    record: &[(usize, &str)],
+    record: &RlokRecord<'_>,
     file: &str,
     ctx: &ParseContext,
 ) -> std::result::Result<ParsedRlokRecord, String> {
-    let first = record[0].1;
+    let first = record.lines[0].1;
     let tokens: Vec<&str> = first.split_whitespace().collect();
     if tokens.len() < 2 {
         return Err(format!("rlok record has too few tokens: {first:?}"));
@@ -474,20 +541,35 @@ fn parse_rlok_record(
     let mut body = String::new();
     let mut segments = Vec::new();
     push_segment(&mut body, &mut segments, first_rest);
-    for (_, line) in &record[1..] {
+    for (_, line) in &record.lines[1..] {
         push_segment(&mut body, &mut segments, line);
     }
 
-    let frequency = find_frequency_match(&body);
-    let meta_end = frequency.as_ref().map_or(body.len(), |found| found.start);
-    let first_segment_end = segments.first().map_or(0, |segment| segment.end);
-
-    let (name, purpose) = if frequency.is_some() && meta_end <= first_segment_end {
-        split_name_and_purpose(&body[..meta_end])
+    let body_frequency = find_frequency_match(&body);
+    let wrapped_frequency = wrapped_frequency_match(record);
+    let use_wrapped = wrapped_frequency.is_some() && !record.leading_frequency.is_empty();
+    let frequency = if use_wrapped {
+        wrapped_frequency
     } else {
-        let name = non_empty_string(&body[..first_segment_end]);
-        let purpose = body[first_segment_end..meta_end].trim().to_string();
-        (name, purpose)
+        body_frequency
+    };
+
+    let (name, purpose, location_name) = if use_wrapped {
+        layout_metadata(first_rest)
+    } else {
+        let meta_end = frequency.as_ref().map_or(body.len(), |found| found.start);
+        let first_segment_end = segments.first().map_or(0, |segment| segment.end);
+        let (name, purpose) = if frequency.is_some() && meta_end <= first_segment_end {
+            split_name_and_purpose(&body[..meta_end])
+        } else {
+            let name = non_empty_string(&body[..first_segment_end]);
+            let purpose = body[first_segment_end..meta_end].trim().to_string();
+            (name, purpose)
+        };
+        let location_name = frequency
+            .as_ref()
+            .and_then(|found| location_for_match(&body, &segments, found));
+        (name, purpose, location_name)
     };
 
     let registry_type = if contains_radionavigation(&purpose) {
@@ -495,9 +577,6 @@ fn parse_rlok_record(
     } else {
         RegistryType::Radiolocation
     };
-    let location_name = frequency
-        .as_ref()
-        .and_then(|found| location_for_match(&body, &segments, found));
 
     let mut warning = None;
     let mut entries = Vec::new();
@@ -600,6 +679,68 @@ fn location_for_match(body: &str, segments: &[Segment], found: &FrequencyMatch) 
         .collect::<Vec<_>>()
         .join(" ");
     (!trailing.is_empty()).then_some(trailing)
+}
+
+/// Joins frequency fragments that wrapped above and below the date line.
+fn wrapped_frequency_match(record: &RlokRecord<'_>) -> Option<FrequencyMatch> {
+    if record.leading_frequency.is_empty() && record.trailing_frequency.is_none() {
+        return None;
+    }
+
+    let mut text = record.leading_frequency.join(" ");
+    if let Some(trailing) = record.trailing_frequency {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(trailing);
+    }
+    find_frequency_match(&text)
+}
+
+/// Splits a layout-preserved date line into name, purpose, and location cells.
+///
+/// Wrapped-frequency rows keep these cells on the date line, separated by the
+/// wide whitespace runs produced by `pdftotext -layout`.
+fn layout_metadata(text: &str) -> (Option<String>, String, Option<String>) {
+    let cells = layout_cells(text);
+    match cells.len() {
+        0 => (None, String::new(), None),
+        1 => (non_empty_string(cells[0]), String::new(), None),
+        2 => (non_empty_string(cells[0]), cells[1].to_string(), None),
+        count => (
+            non_empty_string(cells[0]),
+            cells[1..count - 1].join(" "),
+            non_empty_string(cells[count - 1]),
+        ),
+    }
+}
+
+/// Splits text on runs of two or more whitespace characters.
+fn layout_cells(text: &str) -> Vec<&str> {
+    let mut cells = Vec::new();
+    let mut start = None;
+    let mut spaces = 0;
+
+    for (index, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            spaces += 1;
+            if spaces >= 2
+                && let Some(cell_start) = start.take()
+            {
+                cells.push(text[cell_start..index].trim());
+            }
+        } else {
+            spaces = 0;
+            if start.is_none() {
+                start = Some(index);
+            }
+        }
+    }
+
+    if let Some(cell_start) = start {
+        cells.push(text[cell_start..].trim());
+    }
+    cells.into_iter().filter(|cell| !cell.is_empty()).collect()
 }
 
 /// Splits an inline `name purpose` prefix at the first purpose keyword.

@@ -304,6 +304,132 @@ stacja radarowa
 }
 
 #[test]
+fn parses_rlok_frequency_list_wrapped_around_the_date_line() {
+    // Real layout: the frequency numbers are printed above the date line and
+    // the unit below it.
+    let text = "\
+                                                                                                         2780, 2800, 2820, 2840
+ 8.01.2034 DC.WML.5101.5997.2023.4    Polska Agencja Żeglugi Powietrznej   do kontroli zbliżania                                   Myszkowice
+                                                                                                         MHz
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 4);
+    let frequencies: Vec<Option<i64>> =
+        entries.iter().map(|entry| entry.frequency_min_hz).collect();
+    assert_eq!(
+        frequencies,
+        [
+            Some(2_780_000_000),
+            Some(2_800_000_000),
+            Some(2_820_000_000),
+            Some(2_840_000_000),
+        ]
+    );
+    for entry in entries {
+        assert_eq!(
+            entry.name.as_deref(),
+            Some("Polska Agencja Żeglugi Powietrznej")
+        );
+        assert_eq!(entry.location_name.as_deref(), Some("Myszkowice"));
+    }
+}
+
+#[test]
+fn parses_rlok_semicolon_list_wrapped_around_the_date_line() {
+    // Real layout: the first half of the list is above the date line and the
+    // second half, with the unit, below it.
+    let text = "\
+                                                                                                         2761,66; 2777,66;
+17.04.2035 DC.WML.5101.2621.2025.2    Polska Agencja Żeglugi Powietrznej   radar pierwotny                                         Zabierzów
+                                                                                                         2798,99; 2820,33 MHz
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 4);
+    let frequencies: Vec<Option<i64>> =
+        entries.iter().map(|entry| entry.frequency_min_hz).collect();
+    assert_eq!(
+        frequencies,
+        [
+            Some(2_761_660_000),
+            Some(2_777_660_000),
+            Some(2_798_990_000),
+            Some(2_820_330_000),
+        ]
+    );
+    for entry in entries {
+        assert_eq!(
+            entry.name.as_deref(),
+            Some("Polska Agencja Żeglugi Powietrznej")
+        );
+        assert_eq!(entry.location_name.as_deref(), Some("Zabierzów"));
+    }
+}
+
+#[test]
+fn parses_rlok_thousands_list_wrapped_around_the_date_line() {
+    // Real layout: `15` ends the line above and `575 MHz` starts the line
+    // below, so the wrapped fragments must be joined before parsing.
+    let text = "\
+                                                                                                               15 425, 15 475, 15 525, 15
+23.09.2036 DC.WLA.5101.353.2026.7    Polskie Zakłady Lotnicze Sp. z o. o.   wydziału prób w locie i części                                Mielec
+                                                                                                               575 MHz
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 4);
+    let frequencies: Vec<Option<i64>> =
+        entries.iter().map(|entry| entry.frequency_min_hz).collect();
+    assert_eq!(
+        frequencies,
+        [
+            Some(15_425_000_000),
+            Some(15_475_000_000),
+            Some(15_525_000_000),
+            Some(15_575_000_000),
+        ]
+    );
+    for entry in entries {
+        assert_eq!(
+            entry.name.as_deref(),
+            Some("Polskie Zakłady Lotnicze Sp. z o. o.")
+        );
+        assert_eq!(entry.location_name.as_deref(), Some("Mielec"));
+    }
+}
+
+#[test]
 fn deduplicates_ship_entries_by_business_key() {
     let text = "\
 3.10.2026 PAS-74 SPG4490
