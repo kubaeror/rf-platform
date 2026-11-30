@@ -82,6 +82,9 @@ require README.md "seed-websdr"
 require README.md "/admin/workers"
 require README.md "/admin/web-sdrs"
 require README.md "/admin/alerts"
+require README.md "/admin/data-status"
+require README.md "--batch-size"
+require README.md "ingest-operations.md"
 require README.md "Dockerfile.watchdog"
 require README.md "make watchdog-once"
 require README.md "WATCHDOG_POLL_SECS"
@@ -401,6 +404,7 @@ check_links \
   deploy/db/README.md \
   deploy/scheduler/README.md \
   docs/runbooks/restore-drill.md \
+  docs/runbooks/ingest-operations.md \
   docs/runbooks/post-launch-backlog.md \
   frontend/README.md \
   data/geonames-pl-cities.README.md

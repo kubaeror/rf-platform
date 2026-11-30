@@ -858,7 +858,12 @@ missing rows. Expiration requires a full unfiltered discovery run.
 `--batch-size N` controls how many rows the writer handles per batch inside
 the snapshot's single transaction, default `500` and accepted in the range
 `1`–`2000` (out-of-range values are rejected); it does not change how often run
-progress is flushed to `ingest_runs`.
+progress is flushed to `ingest_runs`. Long runs record `phase` (`DOWNLOAD`,
+`PARSE`, `WRITE`, `DONE`), prepared rows, write progress, and `last_progress_at`
+in `ingest_runs`; `/admin/ingest-runs` and `/admin/data-status` show them live.
+See the [ingest operations runbook](docs/runbooks/ingest-operations.md) for
+symptom triage, stalled/stale thresholds, benchmark criteria, rollout order,
+and rollback.
 
 The committed fixture set lives in
 `backend/crates/uke-ingestor/tests/fixtures/`. Its `manifest.json` lists one
@@ -1043,6 +1048,10 @@ Live worker environment variables:
 
 All pages require the `admin` role and are linked from the user menu:
 
+- `/admin/ingest-runs` — read-only run list with status, phase, prepared/total
+  rows, write progress, inserted/updated/expired counts, and the `Zawieszony`
+  (stalled) badge. See the
+  [ingest operations runbook](docs/runbooks/ingest-operations.md).
 - `/admin/data-status` — read-only dashboard with summary counts, active
   imports (phase, row progress, stalled writes), per-source UKE freshness,
   active-only data quality, live worker health, and database versions. The

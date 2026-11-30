@@ -457,7 +457,11 @@ the API image that expects the new version. If the constant is not bumped,
 if the migration job is skipped, `/ready` stays `503` until it runs.
 
 The API also serves `GET /api/v1/admin/data-status`, the read-only freshness
-view that reports each source's newest run with its phase and row progress.
+view that reports each source's newest run with its phase and row progress, and
+`GET /api/v1/admin/ingest-runs`, the run list with phase and write progress.
+See the [ingest operations
+runbook](../docs/runbooks/ingest-operations.md#panel) for how to read the
+`/admin/ingest-runs` and `/admin/data-status` pages.
 
 After every successful migration run, run `scripts/bootstrap-db-roles.sh` as
 the owner from a psql-capable one-off job (see
@@ -879,6 +883,14 @@ A code change does not need to be deployed on the ingestion schedule; deploy
 the new image manually, then retag it for the host timer as described in
 [`deploy/scheduler/README.md`](../deploy/scheduler/README.md).
 
+### Schema-17 rollout order
+
+Deploy in this order: migration `0017` → API 17 → new ingestor image →
+`run --source rrl --limit 100` → full `run --source rrl` → review the admin
+panel. Do not start a full source or the monthly timer until the limited run
+reaches `DONE`. The full procedure, benchmark criteria, and rollback are in the
+[ingest operations runbook](../docs/runbooks/ingest-operations.md#rollout).
+
 ### Logs and failure handling
 
 - Watch the ingestor container logs for the per-source summary. A source that
@@ -887,12 +899,19 @@ the new image manually, then retag it for the host timer as described in
 - Inspect `ingest_runs` in PostGIS for status, counts, and error text:
 
   ```sql
-  SELECT source_type, dataset_id, snapshot_date, status,
-         rows_read, rows_inserted, rows_updated, rows_expired, error
+  SELECT source_type, dataset_id, snapshot_date, status, phase,
+         rows_read, rows_total, rows_processed, rows_inserted, rows_updated,
+         rows_expired, started_at, finished_at, last_progress_at, error
   FROM ingest_runs
   ORDER BY started_at DESC
   LIMIT 20;
   ```
+
+  A `RUNNING` run in `WRITE` is stalled when `last_progress_at` is more than
+  2 minutes old; only `WRITE` can be stalled. A source is stale when its newest
+  successful run is older than 35 days. See the [ingest operations
+  runbook](../docs/runbooks/ingest-operations.md#fazy) for phase and row-count
+  semantics.
 
 - A failed run leaves an archived raw snapshot in S3, so the failure can be
   diagnosed and the run repeated without re-downloading. Amateur snapshots are
