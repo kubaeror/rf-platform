@@ -133,6 +133,25 @@ fn lenient_packed_dms_still_rejects_out_of_range_axes() {
 }
 
 #[test]
+fn lenient_packed_dms_accepts_seven_digit_values() {
+    let (value, normalized) =
+        parse_packed_dms_value_lenient("0212744").expect("lenient 7-digit value");
+    assert!(!normalized);
+    assert!(close(value, 21.0 + 27.0 / 60.0 + 44.0 / 3600.0));
+
+    let (coordinate, normalized) =
+        parse_packed_coordinate_lenient("0501920", "0212744").expect("lenient 7-digit coordinate");
+    assert!(!normalized);
+    assert!(close(coordinate.lat(), 50.0 + 19.0 / 60.0 + 20.0 / 3600.0));
+    assert!(close(coordinate.lon(), 21.0 + 27.0 / 60.0 + 44.0 / 3600.0));
+
+    let (value, normalized) =
+        parse_packed_dms_value_lenient("0501981").expect("lenient 7-digit carry");
+    assert!(normalized);
+    assert!(close(value, 50.0 + 20.0 / 60.0 + 21.0 / 3600.0));
+}
+
+#[test]
 fn lenient_packed_dms_rejects_non_digit_or_wrong_length_values() {
     assert!(parse_packed_dms_value_lenient("19240X").is_err());
     assert!(parse_packed_dms_value_lenient("1924").is_err());

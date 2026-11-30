@@ -518,9 +518,10 @@ fn is_page_or_header(line: &str) -> bool {
 /// Recognizes a bare page-number footer without discarding wrapped data.
 ///
 /// A bare numeric line is only a page number when it is short (page numbers
-/// are 1-4 digits) and either no record is active or the active record already
-/// ended with its valid-to date. Otherwise it is a wrapped channel width
-/// (`25`) or packed coordinate (`212744`/`501920`) and must stay in the record.
+/// are 1-4 digits) and either no record is active or the active record is
+/// already complete: it ends with a valid-to date or a decision type. Otherwise
+/// it is a wrapped channel width (`25`) or packed coordinate (`212744`/`501920`)
+/// and must stay in the record.
 fn is_page_number_line(line: &str, current: &[String]) -> bool {
     if !is_integer_token(line) || line.len() > 4 {
         return false;
@@ -529,12 +530,33 @@ fn is_page_number_line(line: &str, current: &[String]) -> bool {
     current.is_empty() || record_is_complete(current)
 }
 
-/// Reports whether the accumulated record already ends with its valid-to date.
+/// Reports whether the accumulated record already ends with its valid-to date
+/// or its decision type.
+///
+/// A date-less record ends with `Pozwolenie`, `Zezwolenie`, or the
+/// `Decyzja zmieniająca` pair, so a following bare page number must not be
+/// appended to it.
 fn record_is_complete(lines: &[String]) -> bool {
-    lines
-        .last()
-        .and_then(|line| line.split_whitespace().last())
-        .is_some_and(is_dotted_date)
+    let tokens: Vec<&str> = lines
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    let Some(&last) = tokens.last() else {
+        return false;
+    };
+    if is_dotted_date(last) || is_decision_token(last) {
+        return true;
+    }
+    tokens.len() >= 2
+        && eq_ignore_case(tokens[tokens.len() - 2], "Decyzja")
+        && eq_ignore_case(last, "zmieniająca")
+}
+
+/// Reports whether a token is a one-word decision type.
+fn is_decision_token(token: &str) -> bool {
+    DECISION_TYPES
+        .iter()
+        .any(|decision| eq_ignore_case(token, decision))
 }
 
 fn is_frequency_token(token: &str) -> bool {
