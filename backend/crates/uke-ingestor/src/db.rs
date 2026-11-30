@@ -20,7 +20,10 @@ use uuid::Uuid;
 use crate::dane::Snapshot;
 use crate::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
 use crate::error::Result;
-use crate::progress::{DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, ProgressDelta, ProgressReporter};
+use crate::progress::{
+    CHANNEL_BATCH_MAX, DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, ProgressDelta, ProgressReporter,
+    STATION_BATCH_MAX,
+};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -217,66 +220,141 @@ impl DbWriter {
         let mut tx = self.pool.begin().await?;
         set_snapshot_date(&mut tx, snapshot).await?;
         reset_seen_stations(&mut tx).await?;
-        let mut operators = HashMap::new();
+        reset_seen_channels(&mut tx).await?;
 
-        for parsed in &stations {
-            let business_key = keys::business_key(&parsed.station);
-            mark_seen_station(&mut tx, &business_key).await?;
-
-            let existing: Option<(Uuid, String, String)> = sqlx::query_as(
-                "SELECT id, row_hash, status::text FROM stations WHERE business_key = $1",
-            )
-            .bind(&business_key)
-            .fetch_optional(&mut *tx)
-            .await?;
-
-            let mut effective_storage = None;
-            if existing
-                .as_ref()
-                .is_some_and(|(_, _, status)| status == "CONFIRMED_DEAD")
-            {
-                let mut effective = parsed.clone();
-                effective.station.status = StationStatus::ConfirmedDead;
-                for channel in &mut effective.station.channels {
-                    channel.status = StationStatus::ConfirmedDead;
-                }
-                effective_storage = Some(effective);
+        for batch in chunks(&stations, self.batch_size().min(STATION_BATCH_MAX)) {
+            // `INSERT ... ON CONFLICT` and the seen-key insert cannot process
+            // one business key twice, so collapse duplicates in the batch
+            // first. The pipeline deduplicates already; direct writer callers
+            // get last-row-wins semantics.
+            let mut deduped: HashMap<String, &ParsedStation> = HashMap::new();
+            for parsed in batch {
+                deduped.insert(keys::business_key(&parsed.station), parsed);
             }
-            let effective = effective_storage.as_ref().unwrap_or(parsed);
-            let row_hash = keys::station_row_hash(&effective.station);
-            let operator_id = upsert_operator(
-                &mut operators,
-                &mut tx,
-                effective.station.operator_name.as_deref(),
-            )
-            .await?;
+            if deduped.is_empty() {
+                continue;
+            }
 
-            let Some((station_id, existing_hash, existing_status)) = existing else {
-                let station_id = insert_station(
-                    &mut tx,
-                    snapshot,
-                    effective,
-                    &business_key,
-                    &row_hash,
-                    operator_id,
+            let keys: Vec<String> = deduped.keys().cloned().collect();
+            mark_seen_stations(&mut tx, &keys).await?;
+            let existing: HashMap<String, (Uuid, String, String)> =
+                sqlx::query_as::<_, (Uuid, String, String, String)>(
+                    "SELECT id, business_key::text, row_hash, status::text \
+                 FROM stations WHERE business_key = ANY($1::char(64)[])",
                 )
+                .bind(&keys)
+                .fetch_all(&mut *tx)
+                .await?
+                .into_iter()
+                .map(|(id, business_key, row_hash, status)| {
+                    (business_key.trim().to_string(), (id, row_hash, status))
+                })
+                .collect();
+
+            let names: Vec<String> = deduped
+                .values()
+                .filter_map(|parsed| parsed.station.operator_name.clone())
+                .collect();
+            let operators = load_or_create_operators(&mut tx, &names).await?;
+
+            let mut new_rows = Vec::new();
+            let mut modified_rows = Vec::new();
+            let mut seen_rows = Vec::new();
+            let mut reactivating_ids = HashSet::new();
+            let mut history_before = HashMap::new();
+            let mut effective_by_key = HashMap::with_capacity(deduped.len());
+
+            for (business_key, parsed) in deduped {
+                let existing = existing.get(&business_key);
+                let mut effective = parsed.clone();
+                if existing.is_some_and(|(_, _, status)| status == "CONFIRMED_DEAD") {
+                    effective.station.status = StationStatus::ConfirmedDead;
+                    for channel in &mut effective.station.channels {
+                        channel.status = StationStatus::ConfirmedDead;
+                    }
+                }
+
+                let row_hash = keys::station_row_hash(&effective.station);
+                let operator_id =
+                    operator_id(&operators, effective.station.operator_name.as_deref());
+                let row = match existing {
+                    None => StationBatchRow::new(
+                        None,
+                        &business_key,
+                        &effective.station,
+                        operator_id,
+                        &row_hash,
+                        snapshot.snapshot_date,
+                    ),
+                    Some((station_id, existing_hash, existing_status)) => {
+                        let same_row = existing_hash == &row_hash;
+                        let reactivating = same_row
+                            && existing_status == "EXPIRED"
+                            && effective.station.status == StationStatus::Active;
+                        if !same_row || reactivating {
+                            history_before.insert(
+                                *station_id,
+                                load_station_state(&mut tx, *station_id).await?,
+                            );
+                        }
+                        if reactivating {
+                            reactivating_ids.insert(*station_id);
+                        }
+                        StationBatchRow::new(
+                            Some(*station_id),
+                            &business_key,
+                            &effective.station,
+                            operator_id,
+                            &row_hash,
+                            snapshot.snapshot_date,
+                        )
+                    }
+                };
+                match existing {
+                    None => new_rows.push(row),
+                    Some((_, existing_hash, _)) if existing_hash == &row_hash => {
+                        seen_rows.push(row)
+                    }
+                    Some(_) => modified_rows.push(row),
+                }
+                effective_by_key.insert(business_key, effective);
+            }
+
+            let inserted_ids = insert_stations_batch(&mut tx, &new_rows).await?;
+            update_stations_batch(&mut tx, &modified_rows).await?;
+            update_stations_seen_batch(&mut tx, &seen_rows).await?;
+
+            let mut station_ids_by_key: HashMap<String, Uuid> = existing
+                .iter()
+                .map(|(business_key, (station_id, _, _))| (business_key.clone(), *station_id))
+                .collect();
+            station_ids_by_key.extend(inserted_ids.iter().map(|(key, id)| (key.clone(), *id)));
+
+            let mut channel_rows = Vec::new();
+            let mut source_rows = Vec::new();
+            let mut batch_station_ids = Vec::with_capacity(effective_by_key.len());
+            for (business_key, effective) in &effective_by_key {
+                let station_id = station_ids_by_key[business_key];
+                batch_station_ids.push(station_id);
+                for channel in &effective.station.channels {
+                    channel_rows.push((station_id, channel.clone()));
+                }
+                for source in &effective.sources {
+                    source_rows.push((station_id, source.clone()));
+                }
+            }
+            write_channels_batch(&mut tx, snapshot, &channel_rows, &batch_station_ids, expire)
                 .await?;
-                write_channels(
-                    &mut tx,
-                    snapshot,
-                    station_id,
-                    &effective.station.channels,
-                    expire,
-                )
-                .await?;
-                write_sources(&mut tx, station_id, &effective.sources).await?;
+            write_sources_batch(&mut tx, &source_rows).await?;
+
+            for station_id in inserted_ids.values() {
                 // Read the persisted row so history carries the values the
-                // state-history triggers would record (snapshot defaults for
+                // state-history triggers record (snapshot defaults for
                 // first/last seen, not the draft's parse-time values).
-                let after = load_station_state(&mut tx, station_id).await?;
+                let after = load_station_state(&mut tx, *station_id).await?;
                 insert_history(
                     &mut tx,
-                    station_id,
+                    *station_id,
                     snapshot.snapshot_date,
                     "CREATED",
                     None,
@@ -285,69 +363,60 @@ impl DbWriter {
                     run_id,
                 )
                 .await?;
-                counts.inserted += 1;
-                continue;
-            };
-
-            let same_row = existing_hash == row_hash;
-            let reactivating = same_row
-                && existing_status == "EXPIRED"
-                && effective.station.status == StationStatus::Active;
-            let before = if same_row && !reactivating {
-                None
-            } else {
-                Some(load_station_state(&mut tx, station_id).await?)
-            };
-
-            if same_row {
-                update_station_seen(&mut tx, snapshot, station_id, &effective.station).await?;
-            } else {
-                update_station(
-                    &mut tx,
-                    snapshot,
-                    station_id,
-                    effective,
-                    operator_id,
-                    &row_hash,
-                )
-                .await?;
             }
-            write_channels(
-                &mut tx,
-                snapshot,
-                station_id,
-                &effective.station.channels,
-                expire,
-            )
-            .await?;
-            write_sources(&mut tx, station_id, &effective.sources).await?;
-
-            if let Some(before) = before {
-                // `update_station` preserves `first_seen_snapshot`, and
-                // `update_station_seen` leaves provenance untouched, so the
-                // persisted row is the only correct source for this payload.
-                let after = load_station_state(&mut tx, station_id).await?;
-                let diff = station_diff(&before, &after);
-                let action = if same_row { "REACTIVATED" } else { "MODIFIED" };
+            for (station_id, before) in &history_before {
+                let after = load_station_state(&mut tx, *station_id).await?;
+                let diff = station_diff(before, &after);
+                let action = if reactivating_ids.contains(station_id) {
+                    "REACTIVATED"
+                } else {
+                    "MODIFIED"
+                };
                 insert_history(
                     &mut tx,
-                    station_id,
+                    *station_id,
                     snapshot.snapshot_date,
                     action,
-                    Some(&before),
+                    Some(before),
                     &after,
                     &diff,
                     run_id,
                 )
                 .await?;
-                counts.updated += 1;
+            }
+
+            let inserted = new_rows.len();
+            let updated = modified_rows.len() + reactivating_ids.len();
+            counts.inserted += inserted;
+            counts.updated += updated;
+            if let Some(progress) = self.progress() {
+                progress
+                    .record(ProgressDelta {
+                        processed: batch.len(),
+                        inserted,
+                        updated,
+                        expired: 0,
+                    })
+                    .await;
             }
         }
 
         if expire {
-            counts.expired += expire_stations(&mut tx, snapshot, run_id).await?;
+            let expired = expire_stations(&mut tx, snapshot, run_id).await?;
+            counts.expired += expired;
+            if let Some(progress) = self.progress() {
+                progress
+                    .record(ProgressDelta {
+                        expired,
+                        ..ProgressDelta::default()
+                    })
+                    .await;
+            }
         }
 
+        if let Some(progress) = self.progress() {
+            progress.flush().await;
+        }
         tx.commit().await?;
         Ok(counts)
     }
@@ -629,33 +698,6 @@ async fn set_snapshot_date(tx: &mut Tx<'_>, snapshot: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-/// Resolves an operator name to its id, caching the result for one write call.
-async fn upsert_operator(
-    cache: &mut HashMap<String, i32>,
-    tx: &mut Tx<'_>,
-    name: Option<&str>,
-) -> Result<Option<i32>> {
-    let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
-        return Ok(None);
-    };
-    if let Some(id) = cache.get(name) {
-        return Ok(Some(*id));
-    }
-
-    let normalized = normalize_text(name);
-    let id = sqlx::query_scalar::<_, i32>(
-        "INSERT INTO operators (name, normalized_name, category) VALUES ($1, $2, 'other') \
-         ON CONFLICT (name) DO UPDATE SET normalized_name = EXCLUDED.normalized_name \
-         RETURNING id",
-    )
-    .bind(name)
-    .bind(normalized)
-    .fetch_one(&mut **tx)
-    .await?;
-    cache.insert(name.to_string(), id);
-    Ok(Some(id))
-}
-
 /// Inserts or refreshes every named operator in one statement.
 ///
 /// `ON CONFLICT DO UPDATE` cannot affect the same row twice in one INSERT, so
@@ -715,9 +757,6 @@ async fn reset_seen_stations(tx: &mut Tx<'_>) -> Result<()> {
     Ok(())
 }
 
-// Used by the station writer in the next phase; kept here with the other seen
-// helpers so both writers share one batched implementation.
-#[allow(dead_code)]
 async fn mark_seen_stations(tx: &mut Tx<'_>, keys: &[String]) -> Result<()> {
     sqlx::query(
         "INSERT INTO ingest_seen_stations (business_key) \
@@ -729,13 +768,16 @@ async fn mark_seen_stations(tx: &mut Tx<'_>, keys: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn mark_seen_station(tx: &mut Tx<'_>, business_key: &str) -> Result<()> {
+async fn reset_seen_channels(tx: &mut Tx<'_>) -> Result<()> {
     sqlx::query(
-        "INSERT INTO ingest_seen_stations (business_key) VALUES ($1) ON CONFLICT DO NOTHING",
+        "CREATE TEMP TABLE IF NOT EXISTS ingest_seen_channels \
+         (station_id uuid, channel_key char(64), PRIMARY KEY (station_id, channel_key))",
     )
-    .bind(business_key)
     .execute(&mut **tx)
     .await?;
+    sqlx::query("TRUNCATE ingest_seen_channels")
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -781,17 +823,152 @@ async fn load_network_site_states(
         .collect())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn insert_station(
-    tx: &mut Tx<'_>,
-    snapshot: &Snapshot,
-    parsed: &ParsedStation,
-    business_key: &str,
-    row_hash: &str,
+/// One station row prepared for a batch insert or update.
+#[derive(Debug, Serialize)]
+struct StationBatchRow {
+    id: Option<Uuid>,
+    business_key: String,
+    source_type: String,
+    source_record_id: Option<String>,
+    permit_number: Option<String>,
+    permit_status: Option<String>,
     operator_id: Option<i32>,
-) -> Result<Uuid> {
-    let station = &parsed.station;
-    let id = sqlx::query_scalar::<_, Uuid>(
+    station_name: Option<String>,
+    station_kind: String,
+    network_type: Option<String>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    location_name: Option<String>,
+    location_precision: String,
+    teryt_code: Option<String>,
+    coverage_radius_km: Option<f64>,
+    point_b_lat: Option<f64>,
+    point_b_lon: Option<f64>,
+    link_group_key: Option<String>,
+    link_length_km: Option<f64>,
+    link_bearing_deg: Option<f64>,
+    callsign: Option<String>,
+    status: String,
+    valid_from: Option<NaiveDate>,
+    valid_to: Option<NaiveDate>,
+    first_seen_snapshot: Option<NaiveDate>,
+    last_seen_snapshot: Option<NaiveDate>,
+    data_quality: String,
+    occurrence_count: i32,
+    source_dataset: Option<String>,
+    source_file: Option<String>,
+    source_url: Option<String>,
+    source_license: Option<String>,
+    retrieved_at: Option<String>,
+    row_hash: String,
+}
+
+impl StationBatchRow {
+    fn new(
+        id: Option<Uuid>,
+        business_key: &str,
+        station: &StationDraft,
+        operator_id: Option<i32>,
+        row_hash: &str,
+        snapshot_date: NaiveDate,
+    ) -> Self {
+        Self {
+            id,
+            business_key: business_key.to_string(),
+            source_type: station.source_type.as_str().to_string(),
+            source_record_id: station.source_record_id.clone(),
+            permit_number: station.permit_number.clone(),
+            permit_status: station.permit_status.clone(),
+            operator_id,
+            station_name: station.station_name.clone(),
+            station_kind: station.station_kind.as_str().to_string(),
+            network_type: station.network_type.clone(),
+            lat: station.location.map(|location| location.lat()),
+            lon: station.location.map(|location| location.lon()),
+            location_name: station.location_name.clone(),
+            location_precision: station.location_precision.as_str().to_string(),
+            teryt_code: station.teryt_code.clone(),
+            coverage_radius_km: station.coverage_radius_km,
+            point_b_lat: station.point_b_location.map(|location| location.lat()),
+            point_b_lon: station.point_b_location.map(|location| location.lon()),
+            link_group_key: station.link_group_key.clone(),
+            link_length_km: station.link_length_km,
+            link_bearing_deg: station.link_bearing_deg,
+            callsign: station.callsign.clone(),
+            status: station.status.as_str().to_string(),
+            valid_from: station.valid_from,
+            valid_to: station.valid_to,
+            first_seen_snapshot: Some(snapshot_date),
+            last_seen_snapshot: Some(snapshot_date),
+            data_quality: station.data_quality.as_str().to_string(),
+            occurrence_count: station.occurrence_count as i32,
+            source_dataset: station.source_dataset.clone(),
+            source_file: station.source_file.clone(),
+            source_url: station.source_url.clone(),
+            source_license: station.source_license.clone(),
+            // Postgres keeps microsecond timestamps; truncate here so the
+            // JSON round trip matches what a direct bind would store.
+            retrieved_at: station
+                .retrieved_at
+                .map(|value| value.to_rfc3339_opts(SecondsFormat::Micros, true)),
+            row_hash: row_hash.to_string(),
+        }
+    }
+}
+
+/// One channel row prepared for a batch upsert.
+#[derive(Debug, Serialize)]
+struct ChannelBatchRow {
+    station_id: Uuid,
+    channel_key: String,
+    freq_tx_hz: i64,
+    freq_rx_hz: Option<i64>,
+    bandwidth_hz: Option<i32>,
+    emission_code: Option<String>,
+    modulation: String,
+    is_digital: Option<bool>,
+    modulation_source: String,
+    erp_dbw: Option<f64>,
+    erp_watts: Option<f64>,
+    eirp_dbm: Option<f64>,
+    antenna_height_agl: Option<f64>,
+    azimuth_deg: Option<f64>,
+    elevation_deg: Option<f64>,
+    antenna_gain_db: Option<f64>,
+    polarization: Option<String>,
+    channel_role: String,
+    status: String,
+    valid_from: Option<NaiveDate>,
+    valid_to: Option<NaiveDate>,
+    last_seen_snapshot: NaiveDate,
+    row_hash: String,
+}
+
+/// One station-source row prepared for a batch upsert.
+#[derive(Debug, Serialize)]
+struct SourceBatchRow {
+    station_id: Uuid,
+    source_type: String,
+    source_record_id: Option<String>,
+    source_dataset: Option<String>,
+    source_file: Option<String>,
+    source_url: Option<String>,
+    source_license: Option<String>,
+    retrieved_at: Option<String>,
+    raw: Value,
+    row_hash: String,
+    occurrence_count: i32,
+}
+
+async fn insert_stations_batch(
+    tx: &mut Tx<'_>,
+    rows: &[StationBatchRow],
+) -> Result<HashMap<String, Uuid>> {
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let payload = serde_json::to_value(rows).expect("station batch rows are serializable");
+    let inserted: Vec<(Uuid, String)> = sqlx::query_as(
         "INSERT INTO stations (\
              business_key, source_type, source_record_id, permit_number, permit_status, \
              operator_id, station_name, station_kind, network_type, location, \
@@ -800,154 +977,164 @@ async fn insert_station(
              callsign, status, valid_from, valid_to, first_seen_snapshot, \
              last_seen_snapshot, last_confirmed_at, data_quality, occurrence_count, \
              source_dataset, source_file, source_url, source_license, retrieved_at, row_hash\
-         ) VALUES (\
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, \
-             ST_SetSRID(ST_MakePoint($11, $10), 4326)::geography, \
-             $12, $13::location_precision, $14, $15::numeric, \
-             ST_SetSRID(ST_MakePoint($17, $16), 4326)::geography, \
-             $18, $19::numeric, $20::numeric, $21, $22::station_status, \
-             $23, $24, $25, $26, now(), $27::data_quality, $28, \
-             $29, $30, $31, $32, $33, $34\
-         ) RETURNING id",
+         ) \
+         SELECT r.business_key, r.source_type, r.source_record_id, r.permit_number, \
+                r.permit_status, r.operator_id, r.station_name, r.station_kind, \
+                r.network_type, \
+                CASE WHEN r.lat IS NULL OR r.lon IS NULL THEN NULL \
+                     ELSE ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326)::geography END, \
+                r.location_name, r.location_precision::location_precision, r.teryt_code, \
+                r.coverage_radius_km::numeric, \
+                CASE WHEN r.point_b_lat IS NULL OR r.point_b_lon IS NULL THEN NULL \
+                     ELSE ST_SetSRID(ST_MakePoint(r.point_b_lon, r.point_b_lat), 4326)::geography END, \
+                r.link_group_key, r.link_length_km::numeric, \
+                r.link_bearing_deg::numeric, r.callsign, r.status::station_status, \
+                r.valid_from, r.valid_to, r.first_seen_snapshot, \
+                r.last_seen_snapshot, now(), \
+                r.data_quality::data_quality, r.occurrence_count, r.source_dataset, \
+                r.source_file, r.source_url, r.source_license, r.retrieved_at, r.row_hash \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             id uuid, business_key text, source_type text, source_record_id text, \
+             permit_number text, permit_status text, operator_id int, station_name text, \
+             station_kind text, network_type text, lat float8, lon float8, \
+             location_name text, location_precision text, teryt_code text, \
+             coverage_radius_km float8, point_b_lat float8, point_b_lon float8, \
+             link_group_key text, link_length_km float8, link_bearing_deg float8, \
+             callsign text, status text, valid_from date, valid_to date, \
+             first_seen_snapshot date, last_seen_snapshot date, data_quality text, \
+             occurrence_count int, source_dataset text, source_file text, source_url text, \
+             source_license text, retrieved_at timestamptz, row_hash text\
+         ) \
+         RETURNING id, business_key",
     )
-    .bind(business_key)
-    .bind(station.source_type.as_str())
-    .bind(&station.source_record_id)
-    .bind(&station.permit_number)
-    .bind(&station.permit_status)
-    .bind(operator_id)
-    .bind(&station.station_name)
-    .bind(station.station_kind.as_str())
-    .bind(&station.network_type)
-    .bind(station.location.map(|location| location.lat()))
-    .bind(station.location.map(|location| location.lon()))
-    .bind(&station.location_name)
-    .bind(station.location_precision.as_str())
-    .bind(&station.teryt_code)
-    .bind(station.coverage_radius_km)
-    .bind(station.point_b_location.map(|location| location.lat()))
-    .bind(station.point_b_location.map(|location| location.lon()))
-    .bind(&station.link_group_key)
-    .bind(station.link_length_km)
-    .bind(station.link_bearing_deg)
-    .bind(&station.callsign)
-    .bind(station.status.as_str())
-    .bind(station.valid_from)
-    .bind(station.valid_to)
-    .bind(snapshot.snapshot_date)
-    .bind(snapshot.snapshot_date)
-    .bind(station.data_quality.as_str())
-    .bind(station.occurrence_count as i32)
-    .bind(&station.source_dataset)
-    .bind(&station.source_file)
-    .bind(&station.source_url)
-    .bind(&station.source_license)
-    .bind(station.retrieved_at)
-    .bind(row_hash)
-    .fetch_one(&mut **tx)
+    .bind(payload)
+    .fetch_all(&mut **tx)
     .await?;
-    Ok(id)
+    Ok(inserted
+        .into_iter()
+        .map(|(id, business_key)| (business_key.trim().to_string(), id))
+        .collect())
 }
 
-async fn update_station_seen(
-    tx: &mut Tx<'_>,
-    snapshot: &Snapshot,
-    station_id: Uuid,
-    station: &StationDraft,
-) -> Result<()> {
+async fn update_stations_batch(tx: &mut Tx<'_>, rows: &[StationBatchRow]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let payload = serde_json::to_value(rows).expect("station batch rows are serializable");
     sqlx::query(
-        "UPDATE stations SET last_seen_snapshot = $2, last_confirmed_at = now(), \
-         occurrence_count = $3, retrieved_at = $4, \
-         status = CASE WHEN status = 'EXPIRED' THEN $5::station_status ELSE status END \
-         WHERE id = $1",
+        "UPDATE stations AS s SET \
+             source_record_id = r.source_record_id, permit_number = r.permit_number, \
+             permit_status = r.permit_status, operator_id = r.operator_id, \
+             station_name = r.station_name, station_kind = r.station_kind, \
+             network_type = r.network_type, \
+             location = CASE WHEN r.lat IS NULL OR r.lon IS NULL THEN NULL \
+                             ELSE ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326)::geography END, \
+             location_name = r.location_name, \
+             location_precision = r.location_precision::location_precision, \
+             teryt_code = r.teryt_code, coverage_radius_km = r.coverage_radius_km::numeric, \
+             point_b_location = CASE WHEN r.point_b_lat IS NULL OR r.point_b_lon IS NULL \
+                                     THEN NULL \
+                                     ELSE ST_SetSRID(ST_MakePoint(r.point_b_lon, r.point_b_lat), 4326)::geography END, \
+             link_group_key = r.link_group_key, link_length_km = r.link_length_km::numeric, \
+             link_bearing_deg = r.link_bearing_deg::numeric, callsign = r.callsign, \
+             status = r.status::station_status, valid_from = r.valid_from, \
+             valid_to = r.valid_to, \
+             first_seen_snapshot = COALESCE(s.first_seen_snapshot, r.first_seen_snapshot), \
+             last_seen_snapshot = r.last_seen_snapshot, \
+             last_confirmed_at = now(), data_quality = r.data_quality::data_quality, \
+             occurrence_count = r.occurrence_count, source_dataset = r.source_dataset, \
+             source_file = r.source_file, source_url = r.source_url, \
+             source_license = r.source_license, retrieved_at = r.retrieved_at, \
+             row_hash = r.row_hash \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             id uuid, source_record_id text, permit_number text, permit_status text, \
+             operator_id int, station_name text, station_kind text, network_type text, \
+             lat float8, lon float8, location_name text, location_precision text, \
+             teryt_code text, coverage_radius_km float8, point_b_lat float8, \
+             point_b_lon float8, link_group_key text, link_length_km float8, \
+             link_bearing_deg float8, callsign text, status text, valid_from date, \
+             valid_to date, first_seen_snapshot date, last_seen_snapshot date, \
+             data_quality text, occurrence_count int, source_dataset text, \
+             source_file text, source_url text, source_license text, \
+             retrieved_at timestamptz, row_hash text\
+         ) \
+         WHERE s.id = r.id",
     )
-    .bind(station_id)
-    .bind(snapshot.snapshot_date)
-    .bind(station.occurrence_count as i32)
-    .bind(station.retrieved_at)
-    .bind(station.status.as_str())
+    .bind(payload)
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn update_station(
-    tx: &mut Tx<'_>,
-    snapshot: &Snapshot,
-    station_id: Uuid,
-    parsed: &ParsedStation,
-    operator_id: Option<i32>,
-    row_hash: &str,
-) -> Result<()> {
-    let station = &parsed.station;
+/// Refreshes the seen timestamp and mutable counters of unchanged rows.
+async fn update_stations_seen_batch(tx: &mut Tx<'_>, rows: &[StationBatchRow]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let payload = serde_json::to_value(rows).expect("station batch rows are serializable");
     sqlx::query(
-        "UPDATE stations SET \
-             source_record_id = $2, permit_number = $3, permit_status = $4, \
-             operator_id = $5, station_name = $6, station_kind = $7, network_type = $8, \
-             location = ST_SetSRID(ST_MakePoint($10, $9), 4326)::geography, \
-             location_name = $11, location_precision = $12::location_precision, \
-             teryt_code = $13, coverage_radius_km = $14::numeric, \
-             point_b_location = ST_SetSRID(ST_MakePoint($16, $15), 4326)::geography, \
-             link_group_key = $17, link_length_km = $18::numeric, \
-             link_bearing_deg = $19::numeric, callsign = $20, \
-             status = $21::station_status, valid_from = $22, valid_to = $23, \
-             first_seen_snapshot = COALESCE(first_seen_snapshot, $24), \
-             last_seen_snapshot = $25, last_confirmed_at = now(), \
-             data_quality = $26::data_quality, occurrence_count = $27, \
-             source_dataset = $28, source_file = $29, source_url = $30, \
-             source_license = $31, retrieved_at = $32, row_hash = $33 \
-         WHERE id = $1",
+        "UPDATE stations AS s SET \
+             last_seen_snapshot = r.last_seen_snapshot, \
+             last_confirmed_at = now(), occurrence_count = r.occurrence_count, \
+             retrieved_at = r.retrieved_at, \
+             status = CASE WHEN s.status = 'EXPIRED' THEN r.status::station_status \
+                           ELSE s.status END \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             id uuid, status text, last_seen_snapshot date, occurrence_count int, \
+             retrieved_at timestamptz\
+         ) \
+         WHERE s.id = r.id",
     )
-    .bind(station_id)
-    .bind(&station.source_record_id)
-    .bind(&station.permit_number)
-    .bind(&station.permit_status)
-    .bind(operator_id)
-    .bind(&station.station_name)
-    .bind(station.station_kind.as_str())
-    .bind(&station.network_type)
-    .bind(station.location.map(|location| location.lat()))
-    .bind(station.location.map(|location| location.lon()))
-    .bind(&station.location_name)
-    .bind(station.location_precision.as_str())
-    .bind(&station.teryt_code)
-    .bind(station.coverage_radius_km)
-    .bind(station.point_b_location.map(|location| location.lat()))
-    .bind(station.point_b_location.map(|location| location.lon()))
-    .bind(&station.link_group_key)
-    .bind(station.link_length_km)
-    .bind(station.link_bearing_deg)
-    .bind(&station.callsign)
-    .bind(station.status.as_str())
-    .bind(station.valid_from)
-    .bind(station.valid_to)
-    .bind(snapshot.snapshot_date)
-    .bind(snapshot.snapshot_date)
-    .bind(station.data_quality.as_str())
-    .bind(station.occurrence_count as i32)
-    .bind(&station.source_dataset)
-    .bind(&station.source_file)
-    .bind(&station.source_url)
-    .bind(&station.source_license)
-    .bind(station.retrieved_at)
-    .bind(row_hash)
+    .bind(payload)
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-async fn write_channels(
+async fn write_channels_batch(
     tx: &mut Tx<'_>,
     snapshot: &Snapshot,
-    station_id: Uuid,
-    channels: &[ChannelDraft],
+    rows: &[(Uuid, ChannelDraft)],
+    station_ids: &[Uuid],
     expire: bool,
 ) -> Result<()> {
-    let mut seen = Vec::with_capacity(channels.len());
-    for channel in channels {
-        let channel_key = keys::channel_key(channel);
-        let row_hash = keys::channel_row_hash(channel);
+    // `ON CONFLICT DO UPDATE` cannot touch one row twice in a single INSERT,
+    // so collapse duplicate channel keys first. The last input row wins.
+    let mut deduped: HashMap<(Uuid, String), &ChannelDraft> = HashMap::new();
+    for (station_id, channel) in rows {
+        deduped.insert((*station_id, keys::channel_key(channel)), channel);
+    }
+    let batch: Vec<ChannelBatchRow> = deduped
+        .into_iter()
+        .map(|((station_id, channel_key), channel)| ChannelBatchRow {
+            station_id,
+            channel_key,
+            freq_tx_hz: channel.freq_tx_hz,
+            freq_rx_hz: channel.freq_rx_hz,
+            bandwidth_hz: channel.bandwidth_hz,
+            emission_code: channel.emission_code.clone(),
+            modulation: channel.modulation.as_str().to_string(),
+            is_digital: channel.is_digital,
+            modulation_source: channel.modulation_source.as_str().to_string(),
+            erp_dbw: channel.erp_dbw,
+            erp_watts: channel.erp_watts,
+            eirp_dbm: channel.eirp_dbm,
+            antenna_height_agl: channel.antenna_height_agl,
+            azimuth_deg: channel.azimuth_deg,
+            elevation_deg: channel.elevation_deg,
+            antenna_gain_db: channel.antenna_gain_db,
+            polarization: channel.polarization.map(|value| value.as_str().to_string()),
+            channel_role: channel.channel_role.as_str().to_string(),
+            status: channel.status.as_str().to_string(),
+            valid_from: channel.valid_from,
+            valid_to: channel.valid_to,
+            last_seen_snapshot: snapshot.snapshot_date,
+            row_hash: keys::channel_row_hash(channel),
+        })
+        .collect();
+
+    for batch in chunks(&batch, CHANNEL_BATCH_MAX) {
+        let payload = serde_json::to_value(batch).expect("channel batch rows are serializable");
         sqlx::query(
             "INSERT INTO station_channels (\
                  station_id, channel_key, freq_tx_hz, freq_rx_hz, bandwidth_hz, \
@@ -955,12 +1142,27 @@ async fn write_channels(
                  erp_watts, eirp_dbm, antenna_height_agl, azimuth_deg, elevation_deg, \
                  antenna_gain_db, polarization, channel_role, status, valid_from, \
                  valid_to, last_seen_snapshot, row_hash\
-             ) VALUES (\
-                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11::numeric, \
-                 $12::numeric, $13::numeric, $14::numeric, $15::numeric, $16::numeric, \
-                 $17, $18, $19::station_status, $20, $21, $22, $23\
-             ) ON CONFLICT (station_id, channel_key) DO UPDATE SET \
-                 freq_tx_hz = EXCLUDED.freq_tx_hz, freq_rx_hz = EXCLUDED.freq_rx_hz, \
+             ) \
+             SELECT r.station_id, r.channel_key, r.freq_tx_hz, r.freq_rx_hz, \
+                    r.bandwidth_hz, r.emission_code, r.modulation, r.is_digital, \
+                    r.modulation_source, r.erp_dbw::numeric, r.erp_watts::numeric, \
+                    r.eirp_dbm::numeric, r.antenna_height_agl::numeric, \
+                    r.azimuth_deg::numeric, r.elevation_deg::numeric, \
+                    r.antenna_gain_db::numeric, r.polarization, r.channel_role, \
+                    r.status::station_status, r.valid_from, r.valid_to, \
+                    r.last_seen_snapshot, r.row_hash \
+             FROM jsonb_to_recordset($1::jsonb) AS r(\
+                 station_id uuid, channel_key text, freq_tx_hz bigint, freq_rx_hz bigint, \
+                 bandwidth_hz int, emission_code text, modulation text, is_digital boolean, \
+                 modulation_source text, erp_dbw float8, erp_watts float8, \
+                 eirp_dbm float8, antenna_height_agl float8, azimuth_deg float8, \
+                 elevation_deg float8, antenna_gain_db float8, polarization text, \
+                 channel_role text, status text, valid_from date, valid_to date, \
+                 last_seen_snapshot date, row_hash text\
+             ) \
+             ON CONFLICT (station_id, channel_key) DO UPDATE SET \
+                 freq_tx_hz = EXCLUDED.freq_tx_hz, \
+                 freq_rx_hz = EXCLUDED.freq_rx_hz, \
                  bandwidth_hz = EXCLUDED.bandwidth_hz, \
                  emission_code = EXCLUDED.emission_code, \
                  modulation = EXCLUDED.modulation, is_digital = EXCLUDED.is_digital, \
@@ -977,94 +1179,102 @@ async fn write_channels(
                  last_seen_snapshot = EXCLUDED.last_seen_snapshot, \
                  row_hash = EXCLUDED.row_hash",
         )
-        .bind(station_id)
-        .bind(&channel_key)
-        .bind(channel.freq_tx_hz)
-        .bind(channel.freq_rx_hz)
-        .bind(channel.bandwidth_hz)
-        .bind(&channel.emission_code)
-        .bind(channel.modulation.as_str())
-        .bind(channel.is_digital)
-        .bind(channel.modulation_source.as_str())
-        .bind(channel.erp_dbw)
-        .bind(channel.erp_watts)
-        .bind(channel.eirp_dbm)
-        .bind(channel.antenna_height_agl)
-        .bind(channel.azimuth_deg)
-        .bind(channel.elevation_deg)
-        .bind(channel.antenna_gain_db)
-        .bind(channel.polarization.map(|value| value.as_str()))
-        .bind(channel.channel_role.as_str())
-        .bind(channel.status.as_str())
-        .bind(channel.valid_from)
-        .bind(channel.valid_to)
-        .bind(snapshot.snapshot_date)
-        .bind(row_hash)
+        .bind(payload)
         .execute(&mut **tx)
         .await?;
-        seen.push(channel_key);
+
+        let seen_station_ids: Vec<Uuid> = batch.iter().map(|row| row.station_id).collect();
+        let seen_channel_keys: Vec<String> =
+            batch.iter().map(|row| row.channel_key.clone()).collect();
+        sqlx::query(
+            "INSERT INTO ingest_seen_channels (station_id, channel_key) \
+             SELECT * FROM UNNEST($1::uuid[], $2::text[]) ON CONFLICT DO NOTHING",
+        )
+        .bind(&seen_station_ids)
+        .bind(&seen_channel_keys)
+        .execute(&mut **tx)
+        .await?;
     }
 
-    if expire {
+    if expire && !station_ids.is_empty() {
         // The ingestor never physically deletes a channel. Channels absent from
         // a complete snapshot are marked `EXPIRED`, so persisted state keeps
         // the row and history records a status change instead of a removal.
         sqlx::query(
-            "UPDATE station_channels SET status = 'EXPIRED' \
-             WHERE station_id = $1 AND status = 'ACTIVE' \
-               AND channel_key::text <> ALL($2::text[])",
+            "UPDATE station_channels c SET status = 'EXPIRED' \
+             WHERE c.station_id = ANY($1::uuid[]) AND c.status = 'ACTIVE' \
+               AND NOT EXISTS (SELECT 1 FROM ingest_seen_channels seen \
+                               WHERE seen.station_id = c.station_id \
+                                 AND seen.channel_key = c.channel_key)",
         )
-        .bind(station_id)
-        .bind(&seen)
+        .bind(station_ids)
         .execute(&mut **tx)
         .await?;
     }
     Ok(())
 }
 
-async fn write_sources(
+async fn write_sources_batch(
     tx: &mut Tx<'_>,
-    station_id: Uuid,
-    sources: &[core_models::models::SourceDraft],
+    rows: &[(Uuid, core_models::models::SourceDraft)],
 ) -> Result<()> {
-    for source in sources {
-        let row_hash = keys::source_row_hash(source);
-        sqlx::query(
-            "INSERT INTO station_sources (\
-                 station_id, source_type, source_record_id, source_dataset, source_file, \
-                 source_url, source_license, retrieved_at, raw, row_hash, occurrence_count\
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(station_id)
-        .bind(source.source_type.as_str())
-        .bind(&source.source_record_id)
-        .bind(&source.source_dataset)
-        .bind(&source.source_file)
-        .bind(&source.source_url)
-        .bind(&source.source_license)
-        .bind(source.retrieved_at)
-        .bind(&source.raw)
-        .bind(&row_hash)
-        .bind(source.occurrence_count as i32)
-        .execute(&mut **tx)
-        .await?;
-
-        sqlx::query(
-            "UPDATE station_sources SET occurrence_count = $1, raw = $2, retrieved_at = $3 \
-             WHERE station_id = $4 AND source_type = $5 \
-               AND COALESCE(source_record_id, '') = $6 AND row_hash = $7",
-        )
-        .bind(source.occurrence_count as i32)
-        .bind(&source.raw)
-        .bind(source.retrieved_at)
-        .bind(station_id)
-        .bind(source.source_type.as_str())
-        .bind(source.source_record_id.as_deref().unwrap_or(""))
-        .bind(&row_hash)
-        .execute(&mut **tx)
-        .await?;
+    if rows.is_empty() {
+        return Ok(());
     }
+    let batch: Vec<SourceBatchRow> = rows
+        .iter()
+        .map(|(station_id, source)| SourceBatchRow {
+            station_id: *station_id,
+            source_type: source.source_type.as_str().to_string(),
+            source_record_id: source.source_record_id.clone(),
+            source_dataset: source.source_dataset.clone(),
+            source_file: source.source_file.clone(),
+            source_url: source.source_url.clone(),
+            source_license: source.source_license.clone(),
+            retrieved_at: source
+                .retrieved_at
+                .map(|value| value.to_rfc3339_opts(SecondsFormat::Micros, true)),
+            raw: source.raw.clone(),
+            row_hash: keys::source_row_hash(source),
+            occurrence_count: source.occurrence_count as i32,
+        })
+        .collect();
+    let payload = serde_json::to_value(&batch).expect("source batch rows are serializable");
+    sqlx::query(
+        "INSERT INTO station_sources (\
+             station_id, source_type, source_record_id, source_dataset, source_file, \
+             source_url, source_license, retrieved_at, raw, row_hash, occurrence_count\
+         ) \
+         SELECT r.station_id, r.source_type, r.source_record_id, r.source_dataset, \
+                r.source_file, r.source_url, r.source_license, r.retrieved_at, r.raw, \
+                r.row_hash, r.occurrence_count \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             station_id uuid, source_type text, source_record_id text, \
+             source_dataset text, source_file text, source_url text, \
+             source_license text, retrieved_at timestamptz, raw jsonb, row_hash text, \
+             occurrence_count int\
+         ) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&payload)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE station_sources AS s \
+         SET occurrence_count = r.occurrence_count, raw = r.raw, \
+             retrieved_at = r.retrieved_at \
+         FROM jsonb_to_recordset($1::jsonb) AS r(\
+             station_id uuid, source_type text, source_record_id text, \
+             retrieved_at timestamptz, raw jsonb, row_hash text, occurrence_count int\
+         ) \
+         WHERE s.station_id = r.station_id AND s.source_type = r.source_type \
+           AND COALESCE(s.source_record_id, '') = COALESCE(r.source_record_id, '') \
+           AND s.row_hash = r.row_hash",
+    )
+    .bind(payload)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 

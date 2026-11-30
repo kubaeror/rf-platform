@@ -13,6 +13,7 @@ use core_models::enums::{
     ChannelRole, DataQuality, LocationPrecision, Modulation, ModulationSource, NetworkType,
     Polarization, RegistryType, SourceType, StationKind,
 };
+use core_models::keys;
 use core_models::models::{
     ChannelDraft, NetworkSiteDraft, RegistryEntryDraft, SourceDraft, StationDraft,
 };
@@ -21,6 +22,7 @@ use sqlx::PgPool;
 use uke_ingestor::dane::Snapshot;
 use uke_ingestor::db::DbWriter;
 use uke_ingestor::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
+use uke_ingestor::progress::DEFAULT_BATCH_SIZE;
 use uke_ingestor::sources::Source;
 use uuid::Uuid;
 
@@ -98,7 +100,17 @@ async fn write_stations(
     stations: Vec<ParsedStation>,
     expire: bool,
 ) -> (i64, RunCounts) {
-    let writer = DbWriter::new(pool.clone());
+    write_stations_with_batch(pool, snapshot, stations, expire, DEFAULT_BATCH_SIZE).await
+}
+
+async fn write_stations_with_batch(
+    pool: &PgPool,
+    snapshot: &Snapshot,
+    stations: Vec<ParsedStation>,
+    expire: bool,
+    batch_size: usize,
+) -> (i64, RunCounts) {
+    let writer = DbWriter::new(pool.clone()).with_batch_size(batch_size);
     let run_id = writer.start_run(snapshot).await.expect("run starts");
     writer
         .set_file_sha256(run_id, &"a".repeat(64))
@@ -113,6 +125,115 @@ async fn write_stations(
         .await
         .expect("run finishes");
     (run_id, counts)
+}
+
+type StationRowSnapshot = (
+    String,
+    Option<String>,
+    String,
+    bool,
+    Option<String>,
+    Option<f64>,
+    Option<f64>,
+    String,
+    Option<NaiveDate>,
+    Option<NaiveDate>,
+);
+
+type ChannelRowSnapshot = (String, String, i64, String, String);
+
+type SourceRowSnapshot = (String, String, Option<String>, String, i32);
+
+type NullIdentityRow = (
+    Option<String>,
+    Option<i32>,
+    bool,
+    Option<String>,
+    Option<String>,
+);
+
+type StationBatchOutcome = (
+    RunCounts,
+    RunCounts,
+    Vec<StationRowSnapshot>,
+    Vec<ChannelRowSnapshot>,
+    Vec<SourceRowSnapshot>,
+    Vec<String>,
+    i64,
+);
+
+async fn station_rows(pool: &PgPool) -> Vec<StationRowSnapshot> {
+    sqlx::query_as(
+        "SELECT s.business_key::text, s.station_name, s.status::text, \
+                s.operator_id IS NOT NULL, s.source_record_id, \
+                ST_Y(s.location::geometry)::float8, ST_X(s.location::geometry)::float8, \
+                s.row_hash::text, s.first_seen_snapshot, s.last_seen_snapshot \
+         FROM stations s ORDER BY s.business_key",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("station rows are readable")
+}
+
+async fn channel_rows(pool: &PgPool) -> Vec<ChannelRowSnapshot> {
+    sqlx::query_as(
+        "SELECT s.business_key::text, c.channel_key::text, c.freq_tx_hz, \
+                c.status::text, c.row_hash::text \
+         FROM station_channels c JOIN stations s ON s.id = c.station_id \
+         ORDER BY s.business_key, c.channel_key",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("channel rows are readable")
+}
+
+async fn station_source_rows(pool: &PgPool) -> Vec<SourceRowSnapshot> {
+    sqlx::query_as(
+        "SELECT s.business_key::text, src.source_type, src.source_record_id, \
+                src.row_hash::text, src.occurrence_count \
+         FROM station_sources src JOIN stations s ON s.id = src.station_id \
+         ORDER BY s.business_key, src.source_record_id NULLS FIRST, src.source_type",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("source rows are readable")
+}
+
+async fn history_actions(pool: &PgPool) -> Vec<String> {
+    let mut actions: Vec<String> =
+        sqlx::query_scalar("SELECT action::text FROM station_history ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .expect("history actions are readable");
+    actions.sort();
+    actions
+}
+
+async fn clear_stations_and_operators(pool: &PgPool) {
+    sqlx::query("DELETE FROM stations")
+        .execute(pool)
+        .await
+        .expect("stations are cleared");
+    sqlx::query("DELETE FROM operators")
+        .execute(pool)
+        .await
+        .expect("operators are cleared");
+}
+
+fn station_with_channels(name: &str, frequencies: &[i64]) -> ParsedStation {
+    let mut parsed = parsed_station(name);
+    parsed.station.channels = frequencies
+        .iter()
+        .map(|frequency| {
+            let mut channel = ChannelDraft::new(*frequency);
+            channel.bandwidth_hz = Some(12_500);
+            channel.modulation = Modulation::Fm;
+            channel.modulation_source = ModulationSource::Source;
+            channel.channel_role = ChannelRole::Tx;
+            channel
+        })
+        .collect();
+    parsed
 }
 
 async fn count(pool: &PgPool, table: &str) -> i64 {
@@ -2368,4 +2489,317 @@ async fn load_station_state_preserves_channels_and_empty_lists(pool: PgPool) {
     .await
     .expect("created history for the channel-less station is readable");
     assert_eq!(empty_after["channels"], json!([]));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_batch_sizes_match(pool: PgPool) {
+    let first = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let second = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-02",
+        "https://example.test/1070.zip",
+    );
+    let base = vec![
+        parsed_station("Alpha"),
+        parsed_station("Beta"),
+        parsed_station("Gamma"),
+    ];
+    let mut changed = base[1].clone();
+    changed.station.data_quality = DataQuality::Medium;
+    changed.station.channels[0].freq_tx_hz = 449_000_000;
+    let update = vec![base[0].clone(), changed];
+
+    let mut outcomes: Vec<StationBatchOutcome> = Vec::new();
+    for batch_size in [1, 2, 500] {
+        clear_stations_and_operators(&pool).await;
+        let (_, inserted) =
+            write_stations_with_batch(&pool, &first, base.clone(), false, batch_size).await;
+        let (_, updated) =
+            write_stations_with_batch(&pool, &second, update.clone(), false, batch_size).await;
+        outcomes.push((
+            inserted,
+            updated,
+            station_rows(&pool).await,
+            channel_rows(&pool).await,
+            station_source_rows(&pool).await,
+            history_actions(&pool).await,
+            count(&pool, "operators").await,
+        ));
+    }
+
+    assert_eq!(
+        outcomes[0].0.inserted, 3,
+        "the first snapshot creates three"
+    );
+    assert_eq!(outcomes[0].1.updated, 1, "only Beta changes");
+    assert_eq!(outcomes[0].1.inserted, 0);
+    assert_eq!(
+        outcomes[0].5,
+        vec!["CREATED", "CREATED", "CREATED", "MODIFIED"]
+    );
+    assert_eq!(outcomes[0].6, 1, "one operator row is shared");
+    assert_eq!(outcomes[0], outcomes[1], "batch sizes 1 and 2 must agree");
+    assert_eq!(outcomes[0], outcomes[2], "batch sizes must not change rows");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_batch_handles_duplicate_business_key_across_chunks(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let alpha = parsed_station("Alpha");
+    let mut alpha_changed = alpha.clone();
+    alpha_changed.station.data_quality = DataQuality::Medium;
+    alpha_changed.station.channels[0].freq_tx_hz = 449_000_000;
+    let beta = parsed_station("Beta");
+
+    // Chunk 1 is Alpha/Beta; chunk 2 repeats Alpha with a new channel. The
+    // seen-channel table accumulates, so the first chunk's channel stays active.
+    let (_, counts) =
+        write_stations_with_batch(&pool, &snap, vec![alpha, beta, alpha_changed], true, 2).await;
+
+    assert_eq!(counts.inserted, 2);
+    assert_eq!(counts.updated, 1);
+    assert_eq!(counts.expired, 0);
+    assert_eq!(count(&pool, "stations").await, 2);
+    assert_eq!(count(&pool, "station_channels").await, 3);
+
+    let quality: String =
+        sqlx::query_scalar("SELECT data_quality::text FROM stations WHERE station_name = 'Alpha'")
+            .fetch_one(&pool)
+            .await
+            .expect("Alpha quality is readable");
+    assert_eq!(
+        quality, "MEDIUM",
+        "the last occurrence wins the station row"
+    );
+
+    let alpha_channels: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT c.freq_tx_hz, c.status::text \
+         FROM station_channels c JOIN stations s ON s.id = c.station_id \
+         WHERE s.station_name = 'Alpha' ORDER BY c.freq_tx_hz",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("Alpha channels are readable");
+    assert_eq!(
+        alpha_channels,
+        vec![
+            (448_687_500, "ACTIVE".to_string()),
+            (449_000_000, "ACTIVE".to_string()),
+        ],
+        "a repeated station must not expire channels from an earlier chunk"
+    );
+
+    assert_eq!(
+        history_actions(&pool).await,
+        vec!["CREATED", "CREATED", "MODIFIED"]
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_duplicate_within_batch_updates_once(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let first = parsed_station("Alpha");
+    let mut second = first.clone();
+    second.station.data_quality = DataQuality::Medium;
+
+    let (_, counts) =
+        write_stations_with_batch(&pool, &snap, vec![first, second], false, 500).await;
+
+    assert_eq!(counts.inserted, 1, "the duplicate collapses before insert");
+    assert_eq!(counts.updated, 0, "the duplicate is not an update");
+    assert_eq!(counts.expired, 0);
+    assert_eq!(count(&pool, "stations").await, 1);
+    assert_eq!(count(&pool, "station_history").await, 1);
+
+    let (action, after): (String, Value) =
+        sqlx::query_as("SELECT action::text, after FROM station_history")
+            .fetch_one(&pool)
+            .await
+            .expect("history is readable");
+    assert_eq!(action, "CREATED");
+    assert_eq!(after["data_quality"], json!("MEDIUM"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_batch_preserves_null_operator_location_and_source_identity(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+
+    let blank = |name: &str| {
+        let mut parsed = parsed_station(name);
+        parsed.station.operator_name = None;
+        parsed.station.location = None;
+        parsed.station.location_precision = LocationPrecision::Unknown;
+        parsed.station.source_record_id = None;
+        for source in &mut parsed.sources {
+            source.source_record_id = None;
+        }
+        parsed
+    };
+
+    write_stations_with_batch(
+        &pool,
+        &snap,
+        vec![blank("NullOne"), blank("NullTwo")],
+        false,
+        1,
+    )
+    .await;
+
+    let rows: Vec<NullIdentityRow> = sqlx::query_as(
+        "SELECT s.station_name, s.operator_id, s.location IS NULL, \
+                s.source_record_id, src.source_record_id \
+         FROM stations s JOIN station_sources src ON src.station_id = s.id \
+         ORDER BY s.station_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("station and source identities are readable");
+    assert_eq!(rows.len(), 2);
+    for (name, operator_id, location_is_null, station_record_id, source_record_id) in rows {
+        assert_eq!(operator_id, None, "{name:?} keeps a NULL operator");
+        assert!(location_is_null, "{name:?} keeps a NULL location");
+        assert_eq!(
+            station_record_id, None,
+            "{name:?} keeps a NULL station source record"
+        );
+        assert_eq!(
+            source_record_id, None,
+            "{name:?} keeps a NULL source record identity"
+        );
+    }
+    assert_eq!(count(&pool, "operators").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_batch_channels_and_sources_match_per_row(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+
+    let mut one = station_with_channels("Multi", &[448_000_000, 448_500_000, 449_000_000]);
+    let mut two = station_with_channels("MultiTwo", &[447_000_000, 447_500_000, 448_000_000]);
+    for parsed in [&mut one, &mut two] {
+        let name = parsed
+            .station
+            .station_name
+            .clone()
+            .expect("test station has a name");
+        let mut extra = parsed.sources[0].clone();
+        extra.source_record_id = Some(format!("RRL/{name}/b"));
+        extra.raw = json!({"name": name, "variant": "b"});
+        parsed.sources.push(extra);
+    }
+
+    write_stations_with_batch(&pool, &snap, vec![one.clone(), two.clone()], false, 2).await;
+
+    assert_eq!(count(&pool, "stations").await, 2);
+    assert_eq!(count(&pool, "station_channels").await, 6);
+    assert_eq!(count(&pool, "station_sources").await, 4);
+
+    let mut expected_channels = Vec::new();
+    let mut expected_sources = Vec::new();
+    for parsed in [&one, &two] {
+        let name = parsed
+            .station
+            .station_name
+            .clone()
+            .expect("test station has a name");
+        for channel in &parsed.station.channels {
+            expected_channels.push((
+                name.clone(),
+                keys::channel_key(channel),
+                keys::channel_row_hash(channel),
+            ));
+        }
+        for source in &parsed.sources {
+            expected_sources.push((
+                name.clone(),
+                source.source_type.as_str().to_string(),
+                source.source_record_id.clone(),
+                keys::source_row_hash(source),
+            ));
+        }
+    }
+    expected_channels.sort();
+    expected_sources.sort();
+
+    let actual_channels: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT s.station_name, c.channel_key::text, c.row_hash::text \
+         FROM station_channels c JOIN stations s ON s.id = c.station_id \
+         ORDER BY s.station_name, c.channel_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("channels are readable");
+    assert_eq!(actual_channels, expected_channels);
+
+    let actual_sources: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT s.station_name, src.source_type, src.source_record_id, src.row_hash::text \
+         FROM station_sources src JOIN stations s ON s.id = src.station_id \
+         ORDER BY s.station_name, src.source_type, src.source_record_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("sources are readable");
+    assert_eq!(actual_sources, expected_sources);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn channel_duplicate_within_batch_updates_once(pool: PgPool) {
+    let snap = snapshot(
+        Source::Rrl,
+        "1070",
+        "2026-01-01",
+        "https://example.test/1070.zip",
+    );
+    let mut parsed = parsed_station("ChannelDup");
+    let mut first = parsed.station.channels[0].clone();
+    first.emission_code = Some("11K0F3E".to_string());
+    let mut second = first.clone();
+    second.emission_code = Some("16K0F3E".to_string());
+    parsed.station.channels = vec![first, second];
+
+    write_stations_with_batch(&pool, &snap, vec![parsed], false, 500).await;
+
+    assert_eq!(count(&pool, "station_channels").await, 1);
+    let emission_code: Option<String> =
+        sqlx::query_scalar("SELECT emission_code FROM station_channels")
+            .fetch_one(&pool)
+            .await
+            .expect("channel emission code is readable");
+    assert_eq!(
+        emission_code.as_deref(),
+        Some("16K0F3E"),
+        "the last duplicate channel wins"
+    );
 }
