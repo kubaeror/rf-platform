@@ -1,0 +1,510 @@
+import { act, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse, type JsonBodyType } from 'msw'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { UserMenu } from '@/features/shell/UserMenu'
+import { AdminDataStatusPage } from '@/routes/AdminDataStatusPage'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type {
+  ActiveIngestRun,
+  DataStatusResponse,
+  DataStatusRunRef,
+  DataStatusSource,
+  IngestRunSummary,
+  Role,
+  WorkerStatus,
+} from '@/types/api'
+
+const requests = {
+  dataStatus: [] as URL[],
+  ingestRuns: [] as URL[],
+}
+
+beforeAll(() => {
+  // Radix DropdownMenu uses pointer-capture and scroll APIs that jsdom does not
+  // implement.
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  requests.dataStatus.length = 0
+  requests.ingestRuns.length = 0
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+function makeRunRef(
+  overrides: Partial<DataStatusRunRef> = {},
+): DataStatusRunRef {
+  return {
+    id: 1,
+    status: 'SUCCEEDED',
+    phase: 'DONE',
+    snapshot_date: '2026-11-29',
+    started_at: '2026-11-30T10:00:00Z',
+    finished_at: '2026-11-30T10:05:00Z',
+    rows_read: 100,
+    rows_inserted: 10,
+    rows_updated: 5,
+    rows_expired: 2,
+    age_seconds: 3600,
+    ...overrides,
+  }
+}
+
+function makeSource(
+  overrides: Partial<DataStatusSource> = {},
+): DataStatusSource {
+  return {
+    source_type: 'RRL',
+    expected: true,
+    last_success: makeRunRef(),
+    last_attempt: makeRunRef(),
+    stale: false,
+    ...overrides,
+  }
+}
+
+function makeWorker(overrides: Partial<WorkerStatus> = {}): WorkerStatus {
+  return {
+    worker: 'brandmeister',
+    status: 'OK',
+    expected_interval_secs: 60,
+    last_started_at: '2026-11-30T11:59:00Z',
+    last_finished_at: '2026-11-30T11:59:30Z',
+    last_success_at: '2026-11-30T11:59:30Z',
+    last_error: null,
+    items_seen: 120,
+    items_changed: 4,
+    age_seconds: 30,
+    healthy: true,
+    ...overrides,
+  }
+}
+
+function makeIngestRun(
+  overrides: Partial<IngestRunSummary> = {},
+): IngestRunSummary {
+  return {
+    id: 1,
+    source_type: 'RRL',
+    dataset_id: 'rrl-2026-11-30',
+    snapshot_date: '2026-11-30',
+    status: 'RUNNING',
+    phase: 'WRITE',
+    rows_read: 1000,
+    rows_total: 1000,
+    rows_processed: 250,
+    rows_inserted: 20,
+    rows_updated: 5,
+    rows_expired: 1,
+    error: null,
+    started_at: '2026-11-30T11:50:00Z',
+    finished_at: null,
+    last_progress_at: '2026-11-30T11:55:00Z',
+    ...overrides,
+  }
+}
+
+function makeActiveRun(
+  overrides: Partial<ActiveIngestRun> = {},
+): ActiveIngestRun {
+  return {
+    id: 99,
+    source_type: 'SENTINEL_DATA_STATUS',
+    phase: 'WRITE',
+    rows_total: 10,
+    rows_processed: 5,
+    rows_inserted: 1,
+    rows_updated: 1,
+    rows_expired: 0,
+    started_at: '2026-11-30T11:00:00Z',
+    last_progress_at: '2026-11-30T11:59:00Z',
+    elapsed_seconds: 3600,
+    progress_pct: 50,
+    stalled: false,
+    ...overrides,
+  }
+}
+
+function makeDataStatus(
+  overrides: Partial<DataStatusResponse> = {},
+): DataStatusResponse {
+  return {
+    generated_at: '2026-11-30T12:00:00Z',
+    database: {
+      postgres_version: '16.4',
+      postgis_version: '3.4.2',
+      schema_version: 42,
+      size_bytes: 1_073_741_824,
+    },
+    counts: {
+      stations: 100,
+      stations_active: 90,
+      stations_expired: 8,
+      stations_confirmed_dead: 2,
+      channels: 300,
+      network_sites: 12,
+      registry_entries: 5,
+      reference_channels: 40,
+      live_repeaters: 7,
+      live_sondes: 3,
+      web_sdrs: 4,
+    },
+    source_counts: [{ source_type: 'RRL', stations: 100, channels: 300 }],
+    quality: {
+      stations_missing_location: 6,
+      stations_unknown_precision: 4,
+      stations_without_channels: 2,
+      failed_runs_7d: 1,
+    },
+    active_runs: [makeActiveRun()],
+    sources: [
+      makeSource(),
+      makeSource({
+        source_type: 'PWP',
+        last_success: null,
+        last_attempt: null,
+        stale: true,
+      }),
+    ],
+    workers: [
+      makeWorker(),
+      makeWorker({
+        worker: 'sondehub',
+        status: 'FAILED',
+        healthy: false,
+        age_seconds: 600,
+        items_seen: 7,
+        items_changed: 0,
+        last_error: 'connection refused',
+      }),
+    ],
+    ...overrides,
+  }
+}
+
+function pagePayload(items: IngestRunSummary[]) {
+  return { items, total: items.length, limit: 20, offset: 0 }
+}
+
+function dataStatusHandler(payload: () => DataStatusResponse) {
+  return http.get('/api/v1/admin/data-status', ({ request }) => {
+    requests.dataStatus.push(new URL(request.url))
+
+    return HttpResponse.json(payload())
+  })
+}
+
+function ingestRunsHandler(payload: () => JsonBodyType) {
+  return http.get('/api/v1/admin/ingest-runs', ({ request }) => {
+    requests.ingestRuns.push(new URL(request.url))
+
+    return HttpResponse.json(payload())
+  })
+}
+
+function meHandler(role: Role) {
+  return http.get('/api/v1/auth/me', () =>
+    HttpResponse.json({
+      user: { id: 'admin-1', username: 'tester', role },
+    }),
+  )
+}
+
+function renderPage() {
+  return renderWithProviders(<AdminDataStatusPage />, {
+    route: '/admin/data-status',
+  })
+}
+
+/**
+ * Refetch intervals are faked, so Testing Library's `waitFor` cannot poll with
+ * its own (also faked) interval. Poll with a real timeout instead.
+ */
+async function waitForRequestCount(collected: URL[], expected: number) {
+  const deadline = Date.now() + 2_000
+
+  while (collected.length < expected && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+
+  expect(collected.length).toBe(expected)
+}
+
+describe('AdminDataStatusPage', () => {
+  it('renders counts and database versions', async () => {
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Status danych' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Pełny widok odświeżany co 60 sekund. Aktywne importy co 5 sekund.',
+      ),
+    ).toBeInTheDocument()
+
+    const stations = await screen.findByTestId('summary-stations')
+    expect(within(stations).getByText('100')).toBeInTheDocument()
+    expect(within(stations).getByText('Aktywne: 90')).toBeInTheDocument()
+    expect(within(stations).getByText('Wygasłe: 8')).toBeInTheDocument()
+    expect(
+      within(stations).getByText('Potwierdzona likwidacja: 2'),
+    ).toBeInTheDocument()
+    expect(within(screen.getByTestId('summary-channels')).getByText('300')).toBeInTheDocument()
+    expect(within(screen.getByTestId('summary-live')).getByText('7')).toBeInTheDocument()
+
+    const database = screen.getByTestId('data-status-database')
+    expect(within(database).getByText('16.4')).toBeInTheDocument()
+    expect(within(database).getByText('3.4.2')).toBeInTheDocument()
+    expect(within(database).getByText('42')).toBeInTheDocument()
+    expect(within(database).getByText('1 GB')).toBeInTheDocument()
+  })
+
+  it('renders active run progress and stalled badge', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'))
+
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() =>
+        pagePayload([
+          makeIngestRun({
+            last_progress_at: '2026-11-30T11:55:00Z',
+          }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    const table = await screen.findByTestId('active-ingest-runs-table')
+    const row = within(table).getByTestId('active-ingest-run-row')
+
+    expect(within(row).getByText('RRL')).toBeInTheDocument()
+    expect(within(row).getByText('Zapis')).toBeInTheDocument()
+    expect(within(row).getByText('25%')).toBeInTheDocument()
+    expect(within(row).getAllByText('250')).toHaveLength(2)
+    expect(within(row).getByText('Zawieszony')).toHaveAttribute(
+      'data-variant',
+      'destructive',
+    )
+    expect(screen.queryByText('SENTINEL_DATA_STATUS')).not.toBeInTheDocument()
+  })
+
+  it('renders stale source and missing source', async () => {
+    server.use(
+      dataStatusHandler(() =>
+        makeDataStatus({
+          sources: [
+            makeSource(),
+            makeSource({
+              source_type: 'PWP',
+              last_success: null,
+              last_attempt: null,
+              stale: true,
+            }),
+          ],
+        }),
+      ),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const table = await screen.findByTestId('data-status-sources-table')
+    const rows = within(table).getAllByTestId('data-status-source-row')
+    expect(rows).toHaveLength(2)
+
+    expect(within(rows[0]).getByText('RRL')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('OK')).toBeInTheDocument()
+
+    expect(within(rows[1]).getByText('PWP')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('STALE')).toHaveAttribute(
+      'data-variant',
+      'destructive',
+    )
+    expect(within(rows[1]).getAllByText('Brak')).toHaveLength(2)
+  })
+
+  it('renders quality cards', async () => {
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const quality = await screen.findByTestId('data-quality')
+    expect(
+      within(quality).getByText(
+        'Metryki jakości dotyczą wyłącznie aktywnych stacji; nieudane importy liczone są osobno.',
+      ),
+    ).toBeInTheDocument()
+    expect(within(quality).getByText('6')).toBeInTheDocument()
+    expect(within(quality).getByText('4')).toBeInTheDocument()
+    expect(within(quality).getByText('2')).toBeInTheDocument()
+    expect(within(quality).getByText('1')).toBeInTheDocument()
+  })
+
+  it('renders empty state', async () => {
+    server.use(
+      dataStatusHandler(() =>
+        makeDataStatus({ sources: [], workers: [] }),
+      ),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    await screen.findByRole('heading', { name: 'Status danych' })
+    expect(await screen.findAllByText('Brak danych.')).toHaveLength(3)
+  })
+
+  it('renders error state with retry', async () => {
+    let calls = 0
+    const user = userEvent.setup()
+
+    server.use(
+      http.get('/api/v1/admin/data-status', ({ request }) => {
+        requests.dataStatus.push(new URL(request.url))
+        calls += 1
+
+        if (calls === 1) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'baza danych niedostępna' } },
+            { status: 500 },
+          )
+        }
+
+        return HttpResponse.json(makeDataStatus())
+      }),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nie udało się pobrać statusu danych.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+
+    expect(await screen.findByTestId('summary-stations')).toBeInTheDocument()
+    expect(calls).toBe(2)
+  })
+
+  it('polls active runs every 5 s and full status every 60 s', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([makeIngestRun()])),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('active-ingest-runs-table')).toBeInTheDocument()
+    const initialDataStatus = requests.dataStatus.length
+    const initialIngestRuns = requests.ingestRuns.length
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    await waitForRequestCount(requests.ingestRuns, initialIngestRuns + 1)
+    expect(requests.dataStatus).toHaveLength(initialDataStatus)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(56_000)
+    })
+    await waitForRequestCount(requests.dataStatus, initialDataStatus + 1)
+    expect(requests.ingestRuns.length).toBeGreaterThan(initialIngestRuns + 1)
+  })
+
+  it('does not mark download phase as stalled', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'))
+
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() =>
+        pagePayload([
+          makeIngestRun({
+            phase: 'DOWNLOAD',
+            rows_total: null,
+            rows_processed: 0,
+            last_progress_at: '2026-11-30T11:55:00Z',
+          }),
+        ]),
+      ),
+    )
+
+    renderPage()
+
+    const table = await screen.findByTestId('active-ingest-runs-table')
+    const row = within(table).getByTestId('active-ingest-run-row')
+
+    expect(within(row).getByText('Pobieranie')).toBeInTheDocument()
+    expect(within(row).queryByText('Zawieszony')).not.toBeInTheDocument()
+  })
+
+  it('shows access denied to a normal user', async () => {
+    server.use(
+      meHandler('user'),
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('access-denied')).toHaveTextContent(
+      'Brak dostępu',
+    )
+    expect(screen.queryByTestId('admin-data-status-page')).not.toBeInTheDocument()
+    expect(requests.dataStatus).toHaveLength(0)
+    expect(requests.ingestRuns).toHaveLength(0)
+  })
+})
+
+describe('data status navigation', () => {
+  it('shows the status link to an admin', async () => {
+    server.use(meHandler('admin'))
+    const user = userEvent.setup()
+
+    renderWithProviders(<UserMenu />)
+
+    await user.click(await screen.findByRole('button', { name: /tester/ }))
+
+    expect(
+      await screen.findByRole('menuitem', { name: 'Status danych' }),
+    ).toHaveAttribute('href', '/admin/data-status')
+  })
+
+  it('hides the status link from a normal user', async () => {
+    server.use(meHandler('user'))
+    const user = userEvent.setup()
+
+    renderWithProviders(<UserMenu />)
+
+    await user.click(await screen.findByRole('button', { name: /tester/ }))
+    await screen.findByRole('menuitem', { name: 'Zmień hasło' })
+
+    expect(
+      screen.queryByRole('menuitem', { name: 'Status danych' }),
+    ).not.toBeInTheDocument()
+  })
+})

@@ -1043,8 +1043,10 @@ Live worker environment variables:
 
 All pages require the `admin` role and are linked from the user menu:
 
-- `/admin/data-status` — read-only data freshness and ingest phase per source,
-  including prepared row totals and write progress.
+- `/admin/data-status` — read-only dashboard with summary counts, active
+  imports (phase, row progress, stalled writes), per-source UKE freshness,
+  active-only data quality, live worker health, and database versions. The
+  full snapshot refreshes every 60 s; active imports poll every 5 s.
 - `/admin/workers` — read-only worker cards/table with status, last success,
   expected interval, items seen/changed, and last error; refreshed every 15 s.
 - `/admin/web-sdrs` — create, edit, deactivate, and delete WebSDR receivers,
@@ -1338,7 +1340,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `POST` | `/api/v1/admin/users` | Create `{"username","password","role"}`; role is `admin` or `user`. |
 | `PATCH` | `/api/v1/admin/users/{id}` | Update `role`, `is_active`, or `password`; password resets and deactivation revoke sessions. |
 | `GET` | `/api/v1/admin/ingest-runs` | Read-only ingest status. Query: `status` (`RUNNING`, `SUCCEEDED`, `FAILED`), `source_type`, `limit`, `offset`. |
-| `GET` | `/api/v1/admin/data-status` | Read-only data freshness: the newest ingest run per source with its phase and row progress. |
+| `GET` | `/api/v1/admin/data-status` | Read-only data snapshot: database versions, counts, active-only quality, source freshness, active runs, and workers. |
 | `GET` | `/api/v1/admin/workers` | Worker heartbeats with derived `healthy` and `age_seconds`. |
 | `GET` | `/api/v1/admin/web-sdrs` | All WebSDR receivers, including inactive. |
 | `POST` | `/api/v1/admin/web-sdrs` | Create a receiver; URL is validated and must be http/https. |
