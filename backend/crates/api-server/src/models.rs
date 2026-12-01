@@ -153,6 +153,8 @@ pub struct ListIngestRunsQuery {
     pub offset: Option<u32>,
     pub status: Option<String>,
     pub source_type: Option<String>,
+    pub sort: Option<String>,
+    pub order: Option<String>,
 }
 
 /// One `ingest_runs` row as returned by the admin API.

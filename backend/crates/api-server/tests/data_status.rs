@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use api_server::{EXPECTED_SCHEMA_VERSION, Role, app};
+use core_models::enums::INGEST_SOURCE_NAMES;
 
 use common::{CookieJar, body_json, login_as_admin, login_ok, request, seed_user, send, state};
 
@@ -28,6 +29,7 @@ const IP_DOWNLOAD: &str = "203.0.113.97";
 const IP_SOURCES: &str = "203.0.113.98";
 const IP_SENSITIVE: &str = "203.0.113.99";
 const IP_FAILING: &str = "203.0.113.100";
+const IP_CANONICAL: &str = "203.0.113.101";
 
 const RESOURCE_URL: &str = "https://ingest.example.test/private/data-status.zip";
 const FILE_SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -533,11 +535,76 @@ async fn data_status_counts_and_quality(pool: PgPool) {
     assert_eq!(
         body["source_counts"],
         json!([
-            {"source_type": "GSM", "stations": 1, "channels": 0},
-            {"source_type": "PWP", "stations": 1, "channels": 0},
             {"source_type": "RRL", "stations": 2, "channels": 1},
+            {"source_type": "PWP", "stations": 1, "channels": 0},
+            {"source_type": "GSM", "stations": 1, "channels": 0},
         ])
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn data_status_source_counts_follow_canonical_source_order(pool: PgPool) {
+    let state = state(pool.clone());
+    let app = app(state.clone());
+    let jar = admin(&app, &state, IP_CANONICAL, "canonical-admin").await;
+
+    // One station for every source the platform expects a run for. The
+    // canonical order is not alphabetical, so a fallback to the column's
+    // default collation would fail the assertion below.
+    for source_type in INGEST_SOURCE_NAMES {
+        seed_station(
+            &pool,
+            SeedStation {
+                source_type,
+                status: "ACTIVE",
+                location: None,
+                precision: "UNKNOWN",
+                with_channel: matches!(source_type, "RRL" | "REGISTRY"),
+            },
+        )
+        .await;
+    }
+
+    // Unknown source types rank after every canonical source and keep a stable
+    // alphabetical order among themselves.
+    for source_type in ["wykaz", "osm"] {
+        seed_station(
+            &pool,
+            SeedStation {
+                source_type,
+                status: "ACTIVE",
+                location: None,
+                precision: "UNKNOWN",
+                with_channel: false,
+            },
+        )
+        .await;
+    }
+
+    let body = get_status(&app, &jar, IP_CANONICAL).await;
+    let rows = body["source_counts"].as_array().expect("source counts");
+    let order: Vec<&str> = rows
+        .iter()
+        .map(|row| row["source_type"].as_str().expect("source_type"))
+        .collect();
+
+    let mut expected = INGEST_SOURCE_NAMES.to_vec();
+    expected.extend(["osm", "wykaz"]);
+    assert_eq!(order, expected);
+
+    for row in rows {
+        assert_eq!(row["stations"], 1, "{row}");
+        let expected_channels = if matches!(
+            row["source_type"].as_str().expect("source_type"),
+            "RRL" | "REGISTRY"
+        ) {
+            1
+        } else {
+            0
+        };
+        assert_eq!(row["channels"], expected_channels, "{row}");
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]

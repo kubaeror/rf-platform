@@ -103,6 +103,34 @@ pub async fn list_users(
 /// Statuses allowed by the `ingest_runs_status_chk` constraint.
 const INGEST_STATUSES: [&str; 3] = ["RUNNING", "SUCCEEDED", "FAILED"];
 
+fn parse_ingest_sort(value: Option<&str>) -> Result<ingest::IngestRunSort, ApiError> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(ingest::IngestRunSort::default());
+    };
+
+    ingest::IngestRunSort::parse(raw).ok_or_else(|| {
+        ApiError::bad_request(format!(
+            "sort must be one of {}",
+            ingest::IngestRunSort::VALUES
+        ))
+    })
+}
+
+fn parse_ingest_order(value: Option<&str>) -> Result<Option<ingest::IngestRunDirection>, ApiError> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    ingest::IngestRunDirection::parse(raw)
+        .map(Some)
+        .ok_or_else(|| {
+            ApiError::bad_request(format!(
+                "order must be one of {}",
+                ingest::IngestRunDirection::VALUES
+            ))
+        })
+}
+
 pub async fn list_ingest_runs(
     State(state): State<AppState>,
     Query(query): Query<ListIngestRunsQuery>,
@@ -119,9 +147,15 @@ pub async fn list_ingest_runs(
         ));
     }
 
+    let order = ingest::IngestRunOrder::new(
+        parse_ingest_sort(query.sort.as_deref())?,
+        parse_ingest_order(query.order.as_deref())?,
+    );
+
     let filters = ingest::IngestRunFilters {
         status,
         source_type: normalize_filter(query.source_type),
+        order,
     };
 
     Ok(Json(
