@@ -31,6 +31,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Test Coolify deploy script
+        run: ./scripts/tests/test-coolify-deploy.sh
+
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -774,3 +777,102 @@ jobs:
           path: image-digests/${{ matrix.image }}.txt
           if-no-files-found: error
           retention-days: 30
+
+  deploy-staging:
+    name: deploy-staging
+    # The images job already waits for every release gate. Deploy only after
+    # that job succeeds, on Master, and only when the staging Coolify origin is
+    # configured. An empty repository variable keeps the job skipped.
+    needs: images
+    if: github.ref == 'refs/heads/Master' && vars.COOLIFY_BASE_URL != ''
+    runs-on: ubuntu-24.04
+    # Five bounded 15-minute coolify-deploy polls plus two health checks.
+    timeout-minutes: 90
+    environment: staging
+    permissions:
+      contents: read
+      # docker buildx imagetools inspect authenticates to private GHCR images
+      # with the job-scoped GITHUB_TOKEN.
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download image digests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: image-digest-*
+          path: image-digests
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy to staging
+        env:
+          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+          IMAGE_TAG: sha-${{ github.sha }}
+          GHCR_IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+          COOLIFY_APP_MIGRATE_UUID: ${{ vars.COOLIFY_APP_MIGRATE_UUID }}
+          COOLIFY_APP_API_UUID: ${{ vars.COOLIFY_APP_API_UUID }}
+          COOLIFY_APP_FRONTEND_UUID: ${{ vars.COOLIFY_APP_FRONTEND_UUID }}
+          COOLIFY_APP_LIVE_WORKERS_UUID: ${{ vars.COOLIFY_APP_LIVE_WORKERS_UUID }}
+          COOLIFY_APP_WATCHDOG_UUID: ${{ vars.COOLIFY_APP_WATCHDOG_UUID }}
+          COOLIFY_APP_INGESTOR_UUID: ${{ vars.COOLIFY_APP_INGESTOR_UUID }}
+          COOLIFY_APP_BACKUP_UUID: ${{ vars.COOLIFY_APP_BACKUP_UUID }}
+          API_PUBLIC_URL: ${{ vars.API_PUBLIC_URL }}
+          FRONTEND_PUBLIC_URL: ${{ vars.FRONTEND_PUBLIC_URL }}
+        run: ./scripts/coolify-deploy.sh
+
+  deploy-production:
+    name: deploy-production
+    # Production deploys only from a v* tag after the images job publishes the
+    # matching sha-<commit> images. The production GitHub Environment carries
+    # the required reviewers; approval is configured in GitHub, not in YAML.
+    needs: images
+    if: startsWith(github.ref, 'refs/tags/v') && vars.COOLIFY_PROD_BASE_URL != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download image digests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: image-digest-*
+          path: image-digests
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy to production
+        env:
+          COOLIFY_BASE_URL: ${{ vars.COOLIFY_PROD_BASE_URL }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_PROD_API_TOKEN }}
+          IMAGE_TAG: sha-${{ github.sha }}
+          GHCR_IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+          COOLIFY_APP_MIGRATE_UUID: ${{ vars.COOLIFY_PROD_APP_MIGRATE_UUID }}
+          COOLIFY_APP_API_UUID: ${{ vars.COOLIFY_PROD_APP_API_UUID }}
+          COOLIFY_APP_FRONTEND_UUID: ${{ vars.COOLIFY_PROD_APP_FRONTEND_UUID }}
+          COOLIFY_APP_LIVE_WORKERS_UUID: ${{ vars.COOLIFY_PROD_APP_LIVE_WORKERS_UUID }}
+          COOLIFY_APP_WATCHDOG_UUID: ${{ vars.COOLIFY_PROD_APP_WATCHDOG_UUID }}
+          COOLIFY_APP_INGESTOR_UUID: ${{ vars.COOLIFY_PROD_APP_INGESTOR_UUID }}
+          COOLIFY_APP_BACKUP_UUID: ${{ vars.COOLIFY_PROD_APP_BACKUP_UUID }}
+          API_PUBLIC_URL: ${{ vars.COOLIFY_PROD_API_PUBLIC_URL }}
+          FRONTEND_PUBLIC_URL: ${{ vars.COOLIFY_PROD_FRONTEND_PUBLIC_URL }}
+        run: ./scripts/coolify-deploy.sh
