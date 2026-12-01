@@ -55,26 +55,35 @@ pull them: use a GitHub personal access token with `read:packages` (or an
 equivalent scoped credential), stored only in Coolify's registry settings. Do
 not reuse the CI `GITHUB_TOKEN`; it expires with the workflow run.
 
-The workflow publishes `sha-<full-commit>` on every run. The SHA tag identifies
-the commit, but Docker tags are mutable: a re-run for the same commit can
-overwrite the tag. Only the recorded image digest guarantees byte identity. A
-push to `Master` also moves the human-readable `master` tag, and a `v*` tag
-push adds that Git tag (for example `v1.4.0`). There is no `latest` tag; do not
-add one, and do not deploy a moving tag. `master` exists for inspection only.
+The workflow publishes `sha-<full-commit>` from a `Master` push or a branch
+`workflow_dispatch`. The SHA tag identifies the commit, but Docker tags are
+mutable: a re-run for the same commit can overwrite the tag. Only the recorded
+image digest guarantees byte identity. A push to `Master` also moves the
+human-readable `master` tag. A `v*` tag push does not rebuild anything: the
+`promote` job verifies the existing SHA manifest and retags it as the release
+tag (for example `v1.4.0`) with `docker buildx imagetools create`. The promoted
+tag resolves to the same digest as the SHA tag, so staging and production run
+the same bytes. There is no `latest` tag; do not add one, and do not deploy a
+moving tag. `master` exists for inspection only.
 
-The `images` job runs only for `workflow_dispatch`, a push to `Master`, or a
-push of a `v*` tag. It never runs for `pull_request` or the weekly `schedule`.
-It starts only after all release gates pass: `test`, `frontend`, `migrations`,
+The `images` job runs only for a `workflow_dispatch` on a branch or a push to
+`Master`. It never runs for a tag push, `pull_request`, or the weekly
+`schedule`. The `promote` job runs only for a `v*` tag ref. Both jobs start
+only after the same release gates pass: `test`, `frontend`, `migrations`,
 `backup-restore`, `docker`, and `e2e`.
 
 Each image is built for `linux/amd64`, gets BuildKit provenance and an SBOM,
 and is scanned with Trivy after the push. The scan fails the job on any
 `CRITICAL` or `HIGH` OS or library vulnerability that has a fix; unfixed
-vulnerabilities are ignored. The workflow writes the image name and digest to
-the run summary and uploads an `image-digest-<image>` artifact with 30-day
-retention. Record the digest in the release ticket and verify it at deploy
-time: the matching `sha-<commit>` tag identifies the commit, but only the
-digest proves staging and production run the same bytes.
+vulnerabilities are ignored. The `images` job writes the image name and digest
+to the run summary and uploads an `image-digest-<image>` artifact with 30-day
+retention. The `promote` job verifies the same SHA digest, creates the release
+tag, and uploads the same digest artifact for the production deploy. It does
+not rebuild or rescan. If the SHA image is missing, `promote` fails and
+production does not deploy; tag a commit only after its `Master` `images` run
+has published the SHA tags. Record the digest in the release ticket and verify
+it at deploy time: the matching `sha-<commit>` tag identifies the commit, but
+only the digest proves staging and production run the same bytes.
 
 These resources are **Docker image** applications, not Git applications. Keep
 Git auto-deploy, Git webhooks, and compile/build settings disabled in Coolify.
@@ -199,12 +208,14 @@ add repository-level `COOLIFY_PROD_*` values that point at staging.
 ### Deploy order and health checks
 
 `scripts/coolify-deploy.sh` is the only deploy path. The staging job runs after
-`images` succeeds on `Master`; the production job runs after `images` succeeds
+`images` succeeds on `Master`; the production job runs after `promote` succeeds
 on a `v*` tag and the production environment is approved. Both download the
 `image-digest-*` artifacts, log in to GHCR for digest verification, and pass the
-environment values above to the script. The script needs only `bash`, `curl`,
-`jq`, and `docker buildx`; the `ubuntu-24.04` deploy jobs provide them and
-install no extra packages.
+environment values above to the script. The deploy jobs use separate
+`concurrency` groups with `cancel-in-progress: false`, so overlapping runs
+cannot PATCH the same Coolify applications at the same time. The script needs
+only `bash`, `curl`, `jq`, and `docker buildx`; the `ubuntu-24.04` deploy jobs
+provide them and install no extra packages.
 
 The script verifies every recorded digest with
 `docker buildx imagetools inspect` before the first PATCH. A missing artifact,
@@ -213,37 +224,59 @@ exists for an explicitly documented manual check; the workflow never passes it.
 The script then PATCHes only `docker_registry_image_name` and
 `docker_registry_image_tag=sha-<commit>`; it sends no Git ref, source URL, or
 build command. Run `./scripts/coolify-deploy.sh --dry-run` locally to print the
-exact sequence without contacting Coolify or the registry;
-`scripts/tests/test-coolify-deploy.sh` covers that output in CI.
+exact sequence without contacting Coolify or the registry. The dry run still
+requires every required environment variable and the `image-digests/<image>.txt`
+files; add `--skip-digest-verify` to omit the digest-file preflight. The same
+flag skips registry verification in a real deploy and is intended only for a
+documented manual digest check. `scripts/tests/test-coolify-deploy.sh` covers
+the dry run and the fake-server failure paths in CI.
 
 Order and gates (the script stops at the first failure):
 
 | Step | App | Gate before the next step |
 | --- | --- | --- |
-| 1 | `rf-migrate` | Deployment reaches `finished`. |
+| 1 | `rf-migrate` | The deploy trigger returns a deployment UUID; that deployment reaches `finished`. |
 | 2 | `rf-api` | Deployment reaches `finished`; `GET {API_PUBLIC_URL}/ready` returns 200. |
 | 3 | `rf-frontend` | Deployment reaches `finished`; `GET {FRONTEND_PUBLIC_URL}/` returns 200. |
 | 4 | `rf-live-workers` | Deployment reaches `finished`. |
 | 5 | `rf-watchdog` | Deployment reaches `finished`. |
 
-Each deployment is polled through `GET /api/v1/deployments/{uuid}` for up to 15
-minutes. If the trigger response contains no deployment UUID, the script polls
-`GET /api/v1/applications/{uuid}`: a service must reach `running:healthy`, and
-the one-off migration must exit (`exited` or `exited:healthy`); any
-`exited:unhealthy` fails. That fallback cannot prove a migration's exit code, so
-check `_sqlx_migrations` manually when it is used. After step 5, `rf-ingestor`
-and `rf-backup` image tags are patched when their optional UUIDs are set, but
-those applications are not deployed. If an optional UUID is set, its digest
-artifact must also exist; verification happens before the first PATCH.
+The migration deployment reaching `finished` is not proof that the migration
+ran or succeeded. The API `/ready` check is the schema gate: the API returns
+`503` when the database schema is below its `EXPECTED_SCHEMA_VERSION`, and the
+deploy stops before frontend, live-workers, and watchdog. A one-off app without
+a healthcheck can report `exited:unhealthy` after a successful migration, so
+the script never uses application status as the migration success signal. If
+the migrate trigger returns no deployment UUID, the script fails immediately
+and does not patch or deploy the API.
+
+Each deployment with a UUID is polled through `GET /api/v1/deployments/{uuid}`
+for up to 15 minutes. Service apps may fall back to
+`GET /api/v1/applications/{uuid}` when the trigger has no UUID: the script
+accepts `running` or `running:healthy` and fails on `exited:unhealthy` or any
+other `exited` status. The one-off migration never uses that fallback. After
+step 5, `rf-ingestor` and `rf-backup` image tags are patched when their optional
+UUIDs are set, but those applications are not deployed. If an optional UUID is
+set, its digest artifact must also exist; verification happens before the first
+PATCH.
+
+Before patching the API, the script reads
+`GET /api/v1/applications/{api_uuid}` and records the current
+`docker_registry_image_tag` and `docker_registry_image_name` (when present). If
+the API deployment or the `/ready` gate fails, it PATCHes the previous tag,
+triggers an API deployment, logs the rollback, and stops the deploy. If no
+previous tag was recorded, it logs that a manual rollback is required and
+stops. This is a best-effort code rollback; it cannot undo a forward migration.
 
 ### Digest verification and recording
 
-The `images` job records each digest in an `image-digest-<image>` artifact. The
-deploy job verifies the recorded digest against the registry before patching.
-Record the six `sha256:` digests and the `sha-<commit>` tag in the release
-ticket. The tag identifies the commit, but Docker tags are mutable; the digest
-proves the bytes. Staging and production must run the same digest for a promoted
-release. Inspect any image by hand with:
+The `images` and `promote` jobs record each digest in an
+`image-digest-<image>` artifact. The deploy job verifies the recorded digest
+against the registry before patching. Record the six `sha256:` digests and the
+`sha-<commit>` tag in the release ticket. The tag identifies the commit, but
+Docker tags are mutable; the digest proves the bytes. A `v*` tag promotes the
+same SHA manifest without rebuilding, so staging and production must run the
+same digest for a promoted release. Inspect any image by hand with:
 
 ```bash
 docker buildx imagetools inspect \
@@ -684,12 +717,15 @@ The image already contains the pinned `sqlx` binary and `/app/migrations`
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, and `0020_source_worker_catalog.sql` for the source/worker catalogs
-and worker run history). The deploy script runs the migration job first,
-requires it to return a deployment UUID, then deploys the API and gates the
-frontend on `/ready`. If the API or readiness check fails, it attempts to
-restore the previous API tag and stops before the frontend. When running the
-job by hand, confirm it exits `0` before deploying the API. If a migration
-fails, fix it and re-run the job.
+and worker run history). The deploy script requires the migration trigger to
+return a deployment UUID and waits for that deployment to finish; it never uses
+application status as the migration success signal. That finish is not proof of
+the schema: the API `/ready` gate returns `503` when the database is below
+`EXPECTED_SCHEMA_VERSION`, so a failed or skipped migration stops the deploy
+before the frontend and workers. If the API deploy or `/ready` gate fails, the
+script attempts to restore the previous API image tag and stops. When running
+the migration job by hand, confirm it exits `0` before deploying the API. If a
+migration fails, fix it and re-run the job.
 
 `EXPECTED_SCHEMA_VERSION` in
 `backend/crates/api-server/src/lib.rs` must be bumped in the same change that
@@ -1790,20 +1826,23 @@ traffic.
   separate project. Never point staging at the production database, Redis,
   `rf-raw` bucket, or production backup prefix.
 - **Same image digests and migrations:** deploy the exact `sha-<commit>` tags
-  that CI published from the commit that passed on `Master`. The staging and
-  production Coolify applications pull the same GHCR images; do not rebuild on
-  a host or in Coolify. Use the same migration job (`sqlx migrate run
+  that CI published from the commit that passed on `Master`. A `v*` tag push
+  promotes the same SHA manifest to the release tag without rebuilding it, so
+  staging and production resolve to the same digest. The staging and production
+  Coolify applications pull the same GHCR images; do not rebuild on a host or
+  in Coolify. Use the same migration job (`sqlx migrate run
   --source /app/migrations`) and `scripts/bootstrap-db-roles.sh` +
   `scripts/check-db-roles.sh` sequence as production. Record the commit SHA and
   the six image digests for the release. Do not build a staging-only image,
   hand-edit schema, use `:latest`, or skip the migration job. Staging may be
   ahead of production only by the one commit being promoted.
 - **Deployment path:** staging is deployed by the `deploy-staging` job after
-  `images` succeeds on `Master`, or by running `scripts/coolify-deploy.sh` with
-  the staging environment values. Coolify's own **Manual deployments only**
-  setting stays selected, and auto-deploy, Git webhooks, and preview
-  deployments stay disabled. Never point a deploy at a branch head that moved
-  after review.
+  `images` succeeds on `Master`; production is deployed by
+  `deploy-production` after `promote` succeeds on the tag. Both can also be run
+  by hand with `scripts/coolify-deploy.sh` and the matching environment values.
+  Coolify's own **Manual deployments only** setting stays selected, and
+  auto-deploy, Git webhooks, and preview deployments stay disabled. Never point
+  a deploy at a branch head that moved after review.
 - **Sanitized recent backup:** never restore a raw production dump directly
   into staging. Restore it into a restricted, owner-only scratch database,
   sanitize it there, dump that sanitized database, and restore only the
@@ -2075,10 +2114,13 @@ from Git.
    deployment or health check.
 3. Run the [Post-deploy checks](#post-deploy-checks), then tag the commit
    `v<version>`.
-4. Approve the `production` environment for the tag. `deploy-production` runs
-   the same script with the `COOLIFY_PROD_*` values.
+4. The tag push runs `promote`, which verifies that the `sha-<commit>` images
+   exist and retags those exact manifests with the release tag. It does not
+   rebuild. After `promote` succeeds, approve the `production` environment;
+   `deploy-production` runs the same script with the `COOLIFY_PROD_*` values
+   and `IMAGE_TAG=sha-<commit>`.
 5. Record the six image digests and the `sha-<commit>` tag in the release
-   ticket.
+   ticket. The release tag and the SHA tag resolve to the same digest.
 
 ### Rollback
 
@@ -2096,6 +2138,13 @@ from Git.
   rollback still checks `image-digests/<image>.txt`; download the previous
   run's artifacts first, or pass `--skip-digest-verify` only after a manual
   `docker buildx imagetools inspect` of every image.
+- A `v*` release tag is a manifest retag of the SHA image, not a separate
+  build. Roll back by deploying the previous `sha-<commit>` tag; do not retag a
+  release tag onto a different digest.
+- The deploy script attempts an automatic API rollback when the API deploy or
+  `/ready` gate fails. That is best-effort: confirm the API is back on the
+  previous tag and `/ready` recovers before treating the release as rolled
+  back.
 - Migrations are forward-only. The rollback restores the previous **image**,
   not the previous schema. An older image runs only if it is compatible with
   the schema already applied. If a migration is incompatible, fix forward with

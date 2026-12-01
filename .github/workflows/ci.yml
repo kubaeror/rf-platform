@@ -31,6 +31,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+
       - name: Test Coolify deploy script
         run: ./scripts/tests/test-coolify-deploy.sh
 
@@ -662,13 +667,14 @@ jobs:
 
   images:
     name: images (${{ matrix.image }})
-    # Publishing is a release action. Publish only from a manual dispatch, a
-    # push to Master, or a v* tag push; never from a pull request or the
-    # weekly schedule.
+    # Building is a release action. Build and publish only from a manual
+    # dispatch on a branch or a push to Master; never from a tag push, a pull
+    # request, or the weekly schedule. Tags promote the existing SHA manifest
+    # in the separate promote job and are never rebuilt.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' &&
-      (github.ref == 'refs/heads/Master' || startsWith(github.ref, 'refs/tags/v')))
+      github.ref_type == 'branch' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/Master'))
     needs: [test, frontend, migrations, backup-restore, docker, e2e]
     runs-on: ubuntu-24.04
     # Six cold Rust/frontend builds plus Trivy scans. Four images share the
@@ -719,13 +725,13 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}/${{ matrix.image }}
-          # Never emit `latest`; only the immutable SHA, the Master pointer,
-          # and the Git tag itself.
+          # Never emit `latest`; only the immutable SHA and the Master pointer.
+          # A v* tag is created by the promote job from this SHA manifest, not
+          # by rebuilding here.
           flavor: latest=false
           tags: |
             type=sha,prefix=sha-,format=long
             type=raw,value=master,enable=${{ github.ref == 'refs/heads/Master' }}
-            type=ref,event=tag
 
       - name: Build and push image
         id: build
@@ -778,6 +784,72 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  promote:
+    name: promote (${{ matrix.image }})
+    # A v* tag promotes the already-built and scanned sha-<commit> manifest.
+    # It never rebuilds, so staging and production run the same image bytes.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, frontend, migrations, backup-restore, docker, e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, frontend, ingestor, live-workers, watchdog, backup]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify and promote SHA image
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          source_ref="ghcr.io/${GITHUB_REPOSITORY}/${IMAGE}:sha-${GITHUB_SHA}"
+          release_ref="ghcr.io/${GITHUB_REPOSITORY}/${IMAGE}:${GITHUB_REF_NAME}"
+
+          # Fail if the SHA image is missing or unreadable. This proves the
+          # exact manifest exists before the release tag is created.
+          digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$source_ref" | jq -r '.digest // empty')
+          test -n "$digest"
+
+          docker buildx imagetools create -t "$release_ref" "$source_ref"
+
+          # The promoted tag must resolve to the same digest; otherwise fail
+          # before recording it for the production deploy.
+          promoted_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$release_ref" | jq -r '.digest // empty')
+          test "$promoted_digest" = "$digest"
+
+          mkdir -p image-digests
+          printf '%s\n' "$digest" > "image-digests/${IMAGE}.txt"
+          {
+            echo "### ${IMAGE}"
+            echo
+            echo "- Source: \`${source_ref}\`"
+            echo "- Release tag: \`${release_ref}\`"
+            echo "- Digest: \`${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload image digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-${{ matrix.image }}
+          path: image-digests/${{ matrix.image }}.txt
+          if-no-files-found: error
+          retention-days: 30
+
   deploy-staging:
     name: deploy-staging
     # The images job already waits for every release gate. Deploy only after
@@ -789,6 +861,11 @@ jobs:
     # Five bounded 15-minute coolify-deploy polls plus two health checks.
     timeout-minutes: 90
     environment: staging
+    # Serialize deploys even when two Master pushes overlap; two runs must not
+    # PATCH the same Coolify applications at the same time.
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
     permissions:
       contents: read
       # docker buildx imagetools inspect authenticates to private GHCR images
@@ -831,14 +908,20 @@ jobs:
 
   deploy-production:
     name: deploy-production
-    # Production deploys only from a v* tag after the images job publishes the
-    # matching sha-<commit> images. The production GitHub Environment carries
-    # the required reviewers; approval is configured in GitHub, not in YAML.
-    needs: images
+    # Production deploys only from a v* tag after the promote job has verified
+    # the sha-<commit> images and created the release tags. The production
+    # GitHub Environment carries the required reviewers; approval is configured
+    # in GitHub, not in YAML.
+    needs: promote
     if: startsWith(github.ref, 'refs/tags/v') && vars.COOLIFY_PROD_BASE_URL != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: production
+    # Serialize production deploys; a later tag must not PATCH the same apps
+    # while an earlier production deploy is still running.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: read

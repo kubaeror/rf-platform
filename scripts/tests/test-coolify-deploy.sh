@@ -32,7 +32,6 @@ else
 fi
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/rf-coolify-deploy-test.XXXXXX")
-trap 'rm -rf "$tmp_dir"' EXIT
 
 digest_dir="$tmp_dir/image-digests"
 empty_digest_dir="$tmp_dir/empty-digests"
@@ -44,6 +43,8 @@ done
 
 dummy_commit=$(printf 'b%.0s' {1..40})
 dummy_tag="sha-${dummy_commit}"
+fake_image_prefix="ghcr.io/example/rf-platform"
+previous_tag="sha-$(printf 'e%.0s' {1..40})"
 
 set_dummy_env() {
     local image_digest_dir="${1:-$digest_dir}"
@@ -65,6 +66,121 @@ set_dummy_env() {
     unset COOLIFY_HEALTH_TIMEOUT_SECS COOLIFY_HEALTH_INTERVAL_SECS
 }
 
+fake_server="$tmp_dir/fake-coolify.py"
+cat >"$fake_server" <<'PY'
+#!/usr/bin/env python3
+"""Minimal fake Coolify API for test-coolify-deploy.sh."""
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+SCENARIO = os.environ["SCENARIO"]
+LOG_PATH = os.environ["LOG_PATH"]
+PORT_FILE = os.environ["PORT_FILE"]
+PREVIOUS_TAG = os.environ["PREVIOUS_TAG"]
+PREVIOUS_NAME = os.environ.get("PREVIOUS_NAME", "ghcr.io/example/rf-platform/api")
+deploy_counts = {}
+
+
+def record(line):
+    with open(LOG_PATH, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return
+
+    def send_json(self, status, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_status(self, status):
+        self.send_response(status)
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+    def do_PATCH(self):
+        length = int(self.headers.get("content-length", "0"))
+        body = self.rfile.read(length).decode()
+        record(f"PATCH {self.path} {body}")
+        self.send_json(200, {"ok": True})
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        record(f"GET {self.path}")
+
+        if path == "/ready":
+            self.send_status(503 if SCENARIO == "ready-fail" else 200)
+            return
+        if path == "/":
+            self.send_status(200)
+            return
+
+        if path == "/api/v1/deploy":
+            uuid = parse_qs(parsed.query).get("uuid", [""])[0]
+            if SCENARIO == "migrate-no-uuid" and uuid == "migrateuuid":
+                self.send_json(200, {"deployments": []})
+                return
+            deploy_counts[uuid] = deploy_counts.get(uuid, 0) + 1
+            self.send_json(200, {"deployments": [
+                {"deployment_uuid": f"dep-{uuid}-{deploy_counts[uuid]}"}
+            ]})
+            return
+
+        if path.startswith("/api/v1/deployments/"):
+            self.send_json(200, {"status": "finished"})
+            return
+
+        if path.startswith("/api/v1/applications/"):
+            uuid = path.rsplit("/", 1)[-1]
+            if uuid == "apiuuid":
+                self.send_json(200, {
+                    "status": "running:healthy",
+                    "docker_registry_image_name": PREVIOUS_NAME,
+                    "docker_registry_image_tag": PREVIOUS_TAG,
+                })
+                return
+            self.send_json(200, {"status": "running:healthy"})
+            return
+
+        self.send_json(404, {"message": "not found"})
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    with open(PORT_FILE, "w", encoding="utf-8") as fh:
+        fh.write(str(server.server_address[1]))
+    server.serve_forever()
+PY
+
+server_pid=""
+FAKE_RC=1
+FAKE_LOG=""
+FAKE_OUT=""
+FAKE_PORT=""
+
+cleanup() {
+    if [[ -n "${server_pid:-}" ]]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+    fi
+    rm -rf "$tmp_dir"
+}
+trap cleanup EXIT
+
+for command_name in python3 jq curl; do
+    if ! command -v "$command_name" >/dev/null 2>&1; then
+        fail "fake-server tests require ${command_name}"
+    fi
+done
+
 line_of() {
     awk -v needle="$1" 'index($0, needle) { print NR; exit }' <<<"$output"
 }
@@ -83,6 +199,67 @@ assert_before() {
 
 count_lines() {
     grep -c "$1" <<<"$output" || true
+}
+
+count_lines_in_file() {
+    grep -c "$1" "$2" || true
+}
+
+count_fixed_in_file() {
+    grep -Fc "$1" "$2" || true
+}
+
+run_fake_scenario() {
+    local scenario="$1" port_file i
+    FAKE_LOG="$tmp_dir/${scenario}.log"
+    FAKE_OUT="$tmp_dir/${scenario}.out"
+    port_file="$tmp_dir/${scenario}.port"
+    FAKE_RC=1
+    : >"$FAKE_LOG"
+    rm -f "$port_file"
+
+    SCENARIO="$scenario" \
+        LOG_PATH="$FAKE_LOG" \
+        PORT_FILE="$port_file" \
+        PREVIOUS_TAG="$previous_tag" \
+        PREVIOUS_NAME="${fake_image_prefix}/api" \
+        python3 "$fake_server" 2>"$tmp_dir/${scenario}.server.err" &
+    server_pid=$!
+
+    for ((i = 0; i < 100; i++)); do
+        [[ -s "$port_file" ]] && break
+        sleep 0.05
+    done
+    if [[ ! -s "$port_file" ]]; then
+        fail "fake server did not start for ${scenario}: $(cat "$tmp_dir/${scenario}.server.err" 2>/dev/null || true)"
+    fi
+    FAKE_PORT=$(cat "$port_file")
+
+    if env \
+        COOLIFY_BASE_URL="http://127.0.0.1:${FAKE_PORT}" \
+        COOLIFY_API_TOKEN='do-not-print-this-token' \
+        IMAGE_TAG="$dummy_tag" \
+        GHCR_IMAGE_PREFIX="$fake_image_prefix" \
+        COOLIFY_APP_MIGRATE_UUID='migrateuuid' \
+        COOLIFY_APP_API_UUID='apiuuid' \
+        COOLIFY_APP_FRONTEND_UUID='frontenduuid' \
+        COOLIFY_APP_LIVE_WORKERS_UUID='liveworkersuuid' \
+        COOLIFY_APP_WATCHDOG_UUID='watchdoguuid' \
+        API_PUBLIC_URL="http://127.0.0.1:${FAKE_PORT}" \
+        FRONTEND_PUBLIC_URL="http://127.0.0.1:${FAKE_PORT}" \
+        COOLIFY_POLL_INTERVAL_SECS=1 \
+        COOLIFY_DEPLOY_TIMEOUT_SECS=5 \
+        COOLIFY_HEALTH_TIMEOUT_SECS=2 \
+        COOLIFY_HEALTH_INTERVAL_SECS=1 \
+        "$script" --skip-digest-verify >"$FAKE_OUT" 2>&1; then
+        FAKE_RC=0
+    else
+        FAKE_RC=$?
+    fi
+
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
+    server_pid=""
 }
 
 # 1. The dry run succeeds and prints the ordered apps, PATCH lines, deploy
@@ -192,5 +369,49 @@ if ! output=$(set_dummy_env; "$script" --help 2>&1); then
 fi
 grep -Fq 'Usage: scripts/coolify-deploy.sh' <<<"$output" || fail "missing usage text"
 pass "argument handling"
+
+# 7. Fake Coolify server: normal order, migration gate, and API rollback.
+run_fake_scenario normal
+if [[ "$FAKE_RC" != "0" ]]; then
+    fail "normal fake deploy failed (rc=${FAKE_RC}): $(cat "$FAKE_OUT")"
+fi
+[[ "$(count_lines_in_file '^PATCH ' "$FAKE_LOG")" == "5" ]] \
+    || fail "normal fake deploy did not patch five apps"
+[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=' "$FAKE_LOG")" == "5" ]] \
+    || fail "normal fake deploy did not trigger five deployments"
+[[ "$(count_fixed_in_file 'PATCH /api/v1/applications/apiuuid' "$FAKE_LOG")" == "1" ]] \
+    || fail "normal fake deploy unexpectedly rolled back the API"
+grep -Fq "Deploy complete: ${dummy_tag}" "$FAKE_OUT" || fail "normal fake deploy did not complete"
+if grep -Fq 'do-not-print-this-token' "$FAKE_OUT"; then
+    fail "the real deploy path leaked COOLIFY_API_TOKEN"
+fi
+pass "fake server: normal order"
+
+run_fake_scenario migrate-no-uuid
+if [[ "$FAKE_RC" == "0" ]]; then
+    fail "a migration without a deployment UUID was accepted"
+fi
+grep -Fq 'no deployment UUID' "$FAKE_OUT" || fail "missing migration deployment UUID error"
+[[ "$(count_fixed_in_file 'PATCH /api/v1/applications/apiuuid' "$FAKE_LOG")" == "0" ]] \
+    || fail "the API was patched after the migration trigger returned no deployment UUID"
+[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=apiuuid' "$FAKE_LOG")" == "0" ]] \
+    || fail "the API was deployed after the migration trigger returned no deployment UUID"
+[[ "$(count_fixed_in_file 'GET /api/v1/applications/apiuuid' "$FAKE_LOG")" == "0" ]] \
+    || fail "the API previous image was read after the migration trigger failed"
+pass "fake server: migration requires a deployment UUID"
+
+run_fake_scenario ready-fail
+if [[ "$FAKE_RC" == "0" ]]; then
+    fail "an API /ready failure was accepted"
+fi
+grep -Fq 'ROLLBACK api' "$FAKE_OUT" || fail "missing API rollback log"
+[[ "$(count_fixed_in_file 'PATCH /api/v1/applications/apiuuid' "$FAKE_LOG")" == "2" ]] \
+    || fail "the API was not patched back to the previous tag"
+[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=apiuuid' "$FAKE_LOG")" == "2" ]] \
+    || fail "the API rollback deployment was not triggered"
+grep -Fq "$previous_tag" "$FAKE_LOG" || fail "the rollback did not use the previous tag"
+[[ "$(count_fixed_in_file 'PATCH /api/v1/applications/frontenduuid' "$FAKE_LOG")" == "0" ]] \
+    || fail "the frontend was patched after the API /ready failure"
+pass "fake server: API /ready failure rolls back and stops"
 
 printf 'coolify deploy tests ok\n'
