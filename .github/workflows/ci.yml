@@ -765,6 +765,10 @@ jobs:
           IMAGE: ${{ matrix.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "invalid or empty image digest for ${IMAGE}: '${DIGEST}'" >&2
+            exit 1
+          fi
           mkdir -p image-digests
           printf '%s\n' "${DIGEST}" > "image-digests/${IMAGE}.txt"
           {
@@ -786,14 +790,16 @@ jobs:
 
   promote:
     name: promote (${{ matrix.image }})
-    # A v* tag promotes the already-built and scanned sha-<commit> manifest.
-    # It never rebuilds, so staging and production run the same image bytes.
+    # A v* tag promotes only after the Master images job and its Trivy scan
+    # passed, this job's Trivy rescan passes, and the SHA digest matches the
+    # successful Master run's artifact. It never rebuilds.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test, frontend, migrations, backup-restore, docker, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
       packages: write
     strategy:
       fail-fast: false
@@ -813,33 +819,83 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify and promote SHA image
+      - name: Scan SHA image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.image }}:sha-${{ github.sha }}
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+
+      - name: Download Master digest artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&branch=Master&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if [[ -z "$run_id" ]]; then
+            echo "no successful Master push run found for ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+
+          rm -rf master-digests
+          mkdir -p master-digests
+          if ! gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "image-digest-${IMAGE}" --dir master-digests; then
+            echo "run ${run_id} has no image-digest-${IMAGE} artifact" >&2
+            exit 1
+          fi
+
+          recorded_file=$(find master-digests -type f -name "${IMAGE}.txt" -print -quit)
+          if [[ -z "$recorded_file" ]]; then
+            echo "image-digest-${IMAGE} artifact does not contain ${IMAGE}.txt" >&2
+            exit 1
+          fi
+          recorded_digest=$(tr -d '\r\n' < "$recorded_file")
+          if [[ ! "$recorded_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "invalid digest in Master artifact: ${recorded_digest}" >&2
+            exit 1
+          fi
+          printf '%s\n' "$recorded_digest" > master-digest.txt
+          echo "Master run ${run_id} recorded ${recorded_digest}"
+
+      - name: Verify Master digest and promote SHA image
         env:
           IMAGE: ${{ matrix.image }}
         run: |
           source_ref="ghcr.io/${GITHUB_REPOSITORY}/${IMAGE}:sha-${GITHUB_SHA}"
           release_ref="ghcr.io/${GITHUB_REPOSITORY}/${IMAGE}:${GITHUB_REF_NAME}"
+          recorded_digest=$(tr -d '\r\n' < master-digest.txt)
 
-          # Fail if the SHA image is missing or unreadable. This proves the
-          # exact manifest exists before the release tag is created.
-          digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$source_ref" | jq -r '.digest // empty')
-          test -n "$digest"
+          # The tag must still point at the digest staging tested. A re-run or
+          # overwrite of sha-<commit> fails here instead of shipping new bytes.
+          current_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$source_ref" | jq -r '.digest // empty')
+          if [[ ! "$current_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "cannot read a valid digest for ${source_ref}" >&2
+            exit 1
+          fi
+          if [[ "$current_digest" != "$recorded_digest" ]]; then
+            echo "SHA image digest ${current_digest} does not match the successful Master artifact ${recorded_digest}" >&2
+            exit 1
+          fi
 
           docker buildx imagetools create -t "$release_ref" "$source_ref"
 
-          # The promoted tag must resolve to the same digest; otherwise fail
-          # before recording it for the production deploy.
           promoted_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$release_ref" | jq -r '.digest // empty')
-          test "$promoted_digest" = "$digest"
+          if [[ "$promoted_digest" != "$recorded_digest" ]]; then
+            echo "promoted tag digest ${promoted_digest} does not match the verified Master digest ${recorded_digest}" >&2
+            exit 1
+          fi
 
           mkdir -p image-digests
-          printf '%s\n' "$digest" > "image-digests/${IMAGE}.txt"
+          printf '%s\n' "$recorded_digest" > "image-digests/${IMAGE}.txt"
           {
             echo "### ${IMAGE}"
             echo
             echo "- Source: \`${source_ref}\`"
             echo "- Release tag: \`${release_ref}\`"
-            echo "- Digest: \`${digest}\`"
+            echo "- Master artifact digest: \`${recorded_digest}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload image digest

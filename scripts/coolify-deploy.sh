@@ -7,10 +7,10 @@
 # optional UUIDs are set, only their image tags are patched and they are not
 # deployed.
 #
-# The migrate app must return a deployment UUID: its success is not inferred
-# from application status. The API /ready check is the schema gate, and if the
-# API deploy or /ready check fails the script restores the API's previous image
-# tag when one was recorded.
+# Every app must return a deployment UUID: there is no status-only success.
+# The API /ready check is the schema gate. Before the first PATCH the script
+# reads every application and requires a Docker-image source; it reuses the
+# API GET to record the previous image tag for rollback.
 #
 # Required environment:
 #   COOLIFY_BASE_URL               Coolify origin, for example https://coolify.example.com
@@ -335,32 +335,51 @@ trigger_deploy() {
         fi
         log "  deployment=${DEPLOYMENT_UUID}"
     else
-        log "  no deployment UUID returned"
+        fail "${name}: deploy trigger returned no deployment UUID; refusing status-only success"
     fi
 }
 
-capture_previous_api_image() {
-    local url="${COOLIFY_BASE_URL}/api/v1/applications/${COOLIFY_APP_API_UUID}"
+verify_application_source() {
+    local name="$1" uuid="$2"
+    local url="${COOLIFY_BASE_URL}/api/v1/applications/${uuid}"
+    local image_name git_repository build_pack
 
-    PREVIOUS_API_IMAGE_NAME=""
-    PREVIOUS_API_IMAGE_TAG=""
+    log "CHECK ${name}: GET ${url} (Docker-image source)"
     if ((DRY_RUN)); then
-        log "READ ${url} (dry-run: previous API image is not read)"
+        log "  ${name}: source check skipped in dry-run"
         return 0
     fi
 
-    log "READ ${url} (previous API image)"
     request_api GET "$url"
-    expect_2xx "GET application api (${COOLIFY_APP_API_UUID})"
-    validate_json_response "application api (${COOLIFY_APP_API_UUID})"
+    expect_2xx "GET application ${name} (${uuid})"
+    validate_json_response "application ${name} (${uuid})"
 
-    PREVIOUS_API_IMAGE_NAME=$(jq -r '.docker_registry_image_name // empty' "$API_BODY_FILE")
-    PREVIOUS_API_IMAGE_TAG=$(jq -r '.docker_registry_image_tag // empty' "$API_BODY_FILE")
-    if [[ -n "$PREVIOUS_API_IMAGE_TAG" ]]; then
-        log "  previous api image: ${PREVIOUS_API_IMAGE_NAME:-<unchanged image>}:${PREVIOUS_API_IMAGE_TAG}"
-    else
-        log "  no previous api image tag recorded; rollback will require manual action"
+    image_name=$(jq -r '.docker_registry_image_name // empty' "$API_BODY_FILE")
+    git_repository=$(jq -r '.git_repository // empty' "$API_BODY_FILE")
+    build_pack=$(jq -r '.build_pack // empty' "$API_BODY_FILE")
+
+    if [[ "$uuid" == "$COOLIFY_APP_API_UUID" ]]; then
+        PREVIOUS_API_IMAGE_NAME="$image_name"
+        PREVIOUS_API_IMAGE_TAG=$(jq -r '.docker_registry_image_tag // empty' "$API_BODY_FILE")
+        if [[ -n "$PREVIOUS_API_IMAGE_TAG" ]]; then
+            log "  previous api image: ${PREVIOUS_API_IMAGE_NAME:-<unchanged image>}:${PREVIOUS_API_IMAGE_TAG}"
+        else
+            log "  no previous api image tag recorded; rollback will require manual action"
+        fi
     fi
+
+    if [[ -n "$image_name" && -z "$git_repository" ]]; then
+        log "  ${name}: Docker-image source ok"
+        return 0
+    fi
+    case "$build_pack" in
+        dockerimage | docker_image)
+            log "  ${name}: Docker-image build pack ok"
+            return 0
+            ;;
+    esac
+
+    fail "${name} (${uuid}) is not a Docker-image application (git_repository='${git_repository:-<empty>}', build_pack='${build_pack:-<empty>}'). Convert it using the checklist in deploy/coolify.md#converting-a-git-application-to-a-docker-image before deploying."
 }
 
 rollback_api() {
@@ -428,79 +447,6 @@ wait_for_deployment() {
     fail "${name}: deployment ${deployment_uuid} did not finish within ${DEPLOY_TIMEOUT_SECS}s (last status: ${last_status:-unknown})"
 }
 
-application_status_is_success() {
-    local name="$1" status="$2"
-
-    case "$status" in
-        *exited:unhealthy*)
-            fail "${name}: application status is ${status}"
-            ;;
-        running:healthy | running)
-            log "  ${name}: ${status}"
-            return 0
-            ;;
-        exited*)
-            fail "${name}: application status is ${status}"
-            ;;
-    esac
-    return 1
-}
-
-wait_for_application_status() {
-    local name="$1" uuid="$2"
-    local url="${COOLIFY_BASE_URL}/api/v1/applications/${uuid}"
-    local deadline=$((SECONDS + DEPLOY_TIMEOUT_SECS))
-    local status="" last_status="" remaining=""
-
-    log "WAIT ${name}: application status (timeout ${DEPLOY_TIMEOUT_SECS}s)"
-    while ((SECONDS < deadline)); do
-        request_api GET "$url"
-        expect_2xx "GET application ${name} (${uuid})"
-        validate_json_response "application ${name} (${uuid})"
-
-        status=$(jq -r '.status // empty' "$API_BODY_FILE")
-        if application_status_is_success "$name" "$status"; then
-            return 0
-        fi
-
-        if [[ "$status" != "$last_status" ]]; then
-            log "  ${name}: ${status:-unknown}"
-            last_status="$status"
-        fi
-
-        remaining=$((deadline - SECONDS))
-        if ((remaining > 0)); then
-            if ((remaining < POLL_INTERVAL_SECS)); then
-                sleep "$remaining"
-            else
-                sleep "$POLL_INTERVAL_SECS"
-            fi
-        fi
-    done
-
-    fail "${name}: application did not reach a successful status within ${DEPLOY_TIMEOUT_SECS}s (last status: ${last_status:-unknown})"
-}
-
-wait_for_app() {
-    local name="$1" uuid="$2" kind="$3"
-
-    if ((DRY_RUN)); then
-        if [[ "$kind" == "one-off" ]]; then
-            log "WAIT ${name}: deployment (timeout ${DEPLOY_TIMEOUT_SECS}s)"
-        else
-            log "WAIT ${name}: deployment and application status (timeout ${DEPLOY_TIMEOUT_SECS}s)"
-        fi
-        return 0
-    fi
-    if [[ -n "$DEPLOYMENT_UUID" ]]; then
-        wait_for_deployment "$name" "$DEPLOYMENT_UUID"
-    elif [[ "$kind" == "one-off" ]]; then
-        fail "${name}: no deployment UUID; refusing to use application status for a one-off"
-    else
-        wait_for_application_status "$name" "$uuid"
-    fi
-}
-
 health_check() {
     local name="$1" url="$2"
     local deadline=$((SECONDS + HEALTH_TIMEOUT_SECS))
@@ -537,16 +483,17 @@ health_check() {
 }
 
 deploy_app() {
-    local step="$1" name="$2" uuid="$3" image="$4" kind="$5"
+    local step="$1" name="$2" uuid="$3" image="$4"
 
     log ""
     log "== [${step}/${TOTAL_APPS}] ${name} =="
     patch_application "$name" "$uuid" "$image"
     trigger_deploy "$name" "$uuid"
-    if ((DRY_RUN == 0)) && [[ "$kind" == "one-off" && -z "$DEPLOYMENT_UUID" ]]; then
-        fail "${name}: deploy trigger returned no deployment UUID; one-off deployments must not use application status"
+    if ((DRY_RUN)); then
+        log "WAIT ${name}: deployment (timeout ${DEPLOY_TIMEOUT_SECS}s)"
+        return 0
     fi
-    wait_for_app "$name" "$uuid" "$kind"
+    wait_for_deployment "$name" "$DEPLOYMENT_UUID"
 }
 
 patch_image_only() {
@@ -644,19 +591,30 @@ main() {
 
     verify_digests "${images[@]}"
 
-    deploy_app 1 migrate "$COOLIFY_APP_MIGRATE_UUID" "${GHCR_IMAGE_PREFIX}/api" one-off
-    capture_previous_api_image
+    verify_application_source migrate "$COOLIFY_APP_MIGRATE_UUID"
+    verify_application_source api "$COOLIFY_APP_API_UUID"
+    verify_application_source frontend "$COOLIFY_APP_FRONTEND_UUID"
+    verify_application_source live-workers "$COOLIFY_APP_LIVE_WORKERS_UUID"
+    verify_application_source watchdog "$COOLIFY_APP_WATCHDOG_UUID"
+    if [[ -n "${COOLIFY_APP_INGESTOR_UUID:-}" ]]; then
+        verify_application_source ingestor "$COOLIFY_APP_INGESTOR_UUID"
+    fi
+    if [[ -n "${COOLIFY_APP_BACKUP_UUID:-}" ]]; then
+        verify_application_source backup "$COOLIFY_APP_BACKUP_UUID"
+    fi
+
+    deploy_app 1 migrate "$COOLIFY_APP_MIGRATE_UUID" "${GHCR_IMAGE_PREFIX}/api"
     if ! (
-        deploy_app 2 api "$COOLIFY_APP_API_UUID" "${GHCR_IMAGE_PREFIX}/api" service
+        deploy_app 2 api "$COOLIFY_APP_API_UUID" "${GHCR_IMAGE_PREFIX}/api"
         health_check api "${API_PUBLIC_URL}/ready"
     ); then
         rollback_api "API deployment or /ready failed"
         fail "API deployment or /ready failed; deploy stopped before frontend"
     fi
-    deploy_app 3 frontend "$COOLIFY_APP_FRONTEND_UUID" "${GHCR_IMAGE_PREFIX}/frontend" service
+    deploy_app 3 frontend "$COOLIFY_APP_FRONTEND_UUID" "${GHCR_IMAGE_PREFIX}/frontend"
     health_check frontend "${FRONTEND_PUBLIC_URL}/"
-    deploy_app 4 live-workers "$COOLIFY_APP_LIVE_WORKERS_UUID" "${GHCR_IMAGE_PREFIX}/live-workers" service
-    deploy_app 5 watchdog "$COOLIFY_APP_WATCHDOG_UUID" "${GHCR_IMAGE_PREFIX}/watchdog" service
+    deploy_app 4 live-workers "$COOLIFY_APP_LIVE_WORKERS_UUID" "${GHCR_IMAGE_PREFIX}/live-workers"
+    deploy_app 5 watchdog "$COOLIFY_APP_WATCHDOG_UUID" "${GHCR_IMAGE_PREFIX}/watchdog"
 
     patch_image_only ingestor "${COOLIFY_APP_INGESTOR_UUID:-}" "${GHCR_IMAGE_PREFIX}/ingestor"
     patch_image_only backup "${COOLIFY_APP_BACKUP_UUID:-}" "${GHCR_IMAGE_PREFIX}/backup"

@@ -128,6 +128,9 @@ class Handler(BaseHTTPRequestHandler):
             if SCENARIO == "migrate-no-uuid" and uuid == "migrateuuid":
                 self.send_json(200, {"deployments": []})
                 return
+            if SCENARIO == "frontend-no-uuid" and uuid == "frontenduuid":
+                self.send_json(200, {"deployments": []})
+                return
             deploy_counts[uuid] = deploy_counts.get(uuid, 0) + 1
             self.send_json(200, {"deployments": [
                 {"deployment_uuid": f"dep-{uuid}-{deploy_counts[uuid]}"}
@@ -140,14 +143,31 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/v1/applications/"):
             uuid = path.rsplit("/", 1)[-1]
+            if SCENARIO == "git-source" and uuid == "frontenduuid":
+                self.send_json(200, {
+                    "status": "running:healthy",
+                    "docker_registry_image_name": "",
+                    "docker_registry_image_tag": "",
+                    "git_repository": "https://github.com/example/repo.git",
+                    "build_pack": "nixpacks",
+                })
+                return
             if uuid == "apiuuid":
                 self.send_json(200, {
                     "status": "running:healthy",
                     "docker_registry_image_name": PREVIOUS_NAME,
                     "docker_registry_image_tag": PREVIOUS_TAG,
+                    "git_repository": None,
+                    "build_pack": "dockerimage",
                 })
                 return
-            self.send_json(200, {"status": "running:healthy"})
+            self.send_json(200, {
+                "status": "running:healthy",
+                "docker_registry_image_name": "ghcr.io/example/rf-platform/app",
+                "docker_registry_image_tag": PREVIOUS_TAG,
+                "git_repository": None,
+                "build_pack": "dockerimage",
+            })
             return
 
         self.send_json(404, {"message": "not found"})
@@ -396,9 +416,34 @@ grep -Fq 'no deployment UUID' "$FAKE_OUT" || fail "missing migration deployment 
     || fail "the API was patched after the migration trigger returned no deployment UUID"
 [[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=apiuuid' "$FAKE_LOG")" == "0" ]] \
     || fail "the API was deployed after the migration trigger returned no deployment UUID"
-[[ "$(count_fixed_in_file 'GET /api/v1/applications/apiuuid' "$FAKE_LOG")" == "0" ]] \
-    || fail "the API previous image was read after the migration trigger failed"
 pass "fake server: migration requires a deployment UUID"
+
+run_fake_scenario frontend-no-uuid
+if [[ "$FAKE_RC" == "0" ]]; then
+    fail "a service app without a deployment UUID was accepted"
+fi
+grep -Fq 'no deployment UUID' "$FAKE_OUT" || fail "missing service deployment UUID error"
+[[ "$(count_lines_in_file '^PATCH ' "$FAKE_LOG")" == "3" ]] \
+    || fail "unexpected PATCH count after the frontend trigger returned no deployment UUID"
+[[ "$(count_fixed_in_file 'PATCH /api/v1/applications/liveworkersuuid' "$FAKE_LOG")" == "0" ]] \
+    || fail "live-workers was patched after the frontend trigger returned no deployment UUID"
+[[ "$(count_fixed_in_file 'PATCH /api/v1/applications/watchdoguuid' "$FAKE_LOG")" == "0" ]] \
+    || fail "watchdog was patched after the frontend trigger returned no deployment UUID"
+[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=liveworkersuuid' "$FAKE_LOG")" == "0" ]] \
+    || fail "live-workers was deployed after the frontend trigger returned no deployment UUID"
+pass "fake server: every app requires a deployment UUID"
+
+run_fake_scenario git-source
+if [[ "$FAKE_RC" == "0" ]]; then
+    fail "a Git-sourced application was accepted"
+fi
+grep -Fq 'not a Docker-image application' "$FAKE_OUT" \
+    || fail "missing Git-source rejection error"
+[[ "$(count_lines_in_file '^PATCH ' "$FAKE_LOG")" == "0" ]] \
+    || fail "a Git-sourced application was patched before failing"
+[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=' "$FAKE_LOG")" == "0" ]] \
+    || fail "a Git-sourced application was deployed before failing"
+pass "fake server: Git-sourced applications fail before PATCH"
 
 run_fake_scenario ready-fail
 if [[ "$FAKE_RC" == "0" ]]; then
