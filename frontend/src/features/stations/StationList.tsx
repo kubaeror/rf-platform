@@ -3,11 +3,19 @@ import { Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { formatCount, formatDate, kindLabel, statusLabel } from '@/lib/format'
 import { useUiStore } from '@/stores/ui'
 import type {
   Page,
   StationListParams,
+  StationSort,
   StationSummary,
 } from '@/types/api'
 
@@ -19,6 +27,19 @@ import { useStationList } from './useStations'
 
 export const STATION_PAGE_SIZE = 100
 export const SEARCH_DEBOUNCE_MS = 250
+export const DEFAULT_STATION_SORT: StationSort = 'name'
+
+export const STATION_SORT_OPTIONS: ReadonlyArray<{
+  value: StationSort
+  label: string
+}> = [
+  { value: 'name', label: 'Nazwa A–Z' },
+  { value: 'name_desc', label: 'Nazwa Z–A' },
+  { value: 'status', label: 'Status' },
+  { value: 'source_type', label: 'Źródło' },
+  { value: 'kind', label: 'Rodzaj' },
+  { value: 'valid_to', label: 'Ważne do' },
+]
 
 const EMPTY_FILTERS: StationFilterValues = {
   kind: '',
@@ -57,6 +78,7 @@ export function StationList({ asOf }: StationListProps) {
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [filters, setFilters] = useState<StationFilterValues>(EMPTY_FILTERS)
+  const [sort, setSort] = useState<StationSort>(DEFAULT_STATION_SORT)
   const [offset, setOffset] = useState(0)
   const [pagesState, setPagesState] = useState<PagesState>({
     key: '',
@@ -96,6 +118,8 @@ export function StationList({ asOf }: StationListProps) {
       kind: filters.kind || undefined,
       status: filters.status || undefined,
       source_type: filters.sourceType || undefined,
+      // Always sent, including the default, so request behavior is explicit.
+      sort,
       bbox: trimmedQuery ? undefined : bbox || undefined,
       as_of: asOf ?? undefined,
       limit: STATION_PAGE_SIZE,
@@ -108,6 +132,7 @@ export function StationList({ asOf }: StationListProps) {
       filters.sourceType,
       filters.status,
       offset,
+      sort,
       trimmedQuery,
     ],
   )
@@ -119,6 +144,7 @@ export function StationList({ asOf }: StationListProps) {
         kind: filters.kind,
         status: filters.status,
         sourceType: filters.sourceType,
+        sort,
         bbox: trimmedQuery ? '' : bbox,
         asOf,
       }),
@@ -128,6 +154,7 @@ export function StationList({ asOf }: StationListProps) {
       filters.kind,
       filters.sourceType,
       filters.status,
+      sort,
       trimmedQuery,
     ],
   )
@@ -199,6 +226,11 @@ export function StationList({ asOf }: StationListProps) {
     setOffset(0)
   }
 
+  function updateSort(next: string) {
+    setSort(next as StationSort)
+    setOffset(0)
+  }
+
   function selectStation(stationId: string) {
     setSelectedStationId(stationId)
     setPanelOpen(true)
@@ -223,6 +255,26 @@ export function StationList({ asOf }: StationListProps) {
       </div>
 
       <StationFilters value={filters} onChange={updateFilters} />
+
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">Sortuj według</span>
+        <Select value={sort} onValueChange={updateSort}>
+          <SelectTrigger
+            aria-label="Sortowanie stacji"
+            size="sm"
+            className="w-40 max-lg:min-h-11"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {STATION_SORT_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
 
       <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span>{isFetching ? 'Ładowanie…' : `Znaleziono: ${formatCount(total)}`}</span>

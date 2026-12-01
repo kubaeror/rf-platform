@@ -5,6 +5,7 @@
 
 mod common;
 
+use axum::Router;
 use axum::http::{Method, StatusCode};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -22,6 +23,9 @@ const IP_PROGRESS_INGEST: &str = "203.0.113.33";
 const IP_LEGACY_INGEST: &str = "203.0.113.34";
 const IP_NEW_FORMAT_INGEST: &str = "203.0.113.36";
 const IP_SENSITIVE_INGEST: &str = "203.0.113.35";
+const IP_SORT_FIELDS: &str = "203.0.113.37";
+const IP_SORT_PAGES: &str = "203.0.113.38";
+const IP_SORT_INVALID: &str = "203.0.113.39";
 
 /// The `resource_url` and `file_sha256` written by [`seed_run`]. Both values are
 /// distinctive so a leak into the response body is easy to detect.
@@ -77,6 +81,48 @@ fn item_ids(body: &Value) -> Vec<i64> {
         .iter()
         .map(|item| item["id"].as_i64().expect("id"))
         .collect()
+}
+
+/// Seeds a run whose counters are enough for the sorting tests, without
+/// repeating every [`SeedRun`] field at each call site.
+async fn seed_sort_run(
+    pool: &PgPool,
+    source_type: &str,
+    status: &str,
+    rows_read: i64,
+    started_at: &str,
+) -> i64 {
+    seed_run(
+        pool,
+        SeedRun {
+            source_type,
+            dataset_id: "sort-run",
+            snapshot_date: "2026-04-01",
+            status,
+            phase: if status == "RUNNING" {
+                "DOWNLOAD"
+            } else {
+                "DONE"
+            },
+            rows_read,
+            rows_total: Some(rows_read),
+            rows_processed: rows_read,
+            error: None,
+            started_at,
+        },
+    )
+    .await
+}
+
+async fn list_runs(app: &Router, jar: &CookieJar, ip: &str, query: &str) -> Value {
+    let uri = if query.is_empty() {
+        "/api/v1/admin/ingest-runs".to_string()
+    } else {
+        format!("/api/v1/admin/ingest-runs?{query}")
+    };
+    let response = send(app, request(Method::GET, &uri, ip, jar, false, None)).await;
+    assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    body_json(response).await
 }
 
 fn assert_no_sensitive_columns(body: &Value) {
@@ -626,6 +672,210 @@ async fn ingest_runs_require_admin_and_authentication(pool: PgPool) {
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ingest_runs_sort_by_each_field_and_direction(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SORT_FIELDS,
+        "ingest-sort-admin",
+        "ingest sort password",
+    )
+    .await;
+
+    // Insert out of every sort order; ids are unique so the id tie-breaker is
+    // deterministic for equal primary keys.
+    let alpha = seed_sort_run(&state.db, "PWP", "FAILED", 10, "2026-04-01T10:00:00Z").await;
+    let bravo = seed_sort_run(&state.db, "RRL", "SUCCEEDED", 300, "2026-04-02T10:00:00Z").await;
+    let charlie = seed_sort_run(&state.db, "GSM", "RUNNING", 20, "2026-04-03T10:00:00Z").await;
+    let delta = seed_sort_run(&state.db, "RRL", "SUCCEEDED", 100, "2026-04-04T10:00:00Z").await;
+
+    let cases = [
+        ("", vec![delta, charlie, bravo, alpha]),
+        ("sort=started_at", vec![delta, charlie, bravo, alpha]),
+        (
+            "sort=started_at&order=desc",
+            vec![delta, charlie, bravo, alpha],
+        ),
+        (
+            "sort=started_at&order=asc",
+            vec![alpha, bravo, charlie, delta],
+        ),
+        ("sort=", vec![delta, charlie, bravo, alpha]),
+        ("sort=&order=", vec![delta, charlie, bravo, alpha]),
+        // An order without a sort applies to the default started_at field.
+        ("order=asc", vec![alpha, bravo, charlie, delta]),
+        ("order=desc", vec![delta, charlie, bravo, alpha]),
+        // Ties on the primary key break on id in the same direction.
+        ("sort=source_type", vec![charlie, alpha, bravo, delta]),
+        (
+            "sort=source_type&order=desc",
+            vec![delta, bravo, alpha, charlie],
+        ),
+        ("sort=status", vec![alpha, charlie, bravo, delta]),
+        ("sort=status&order=desc", vec![delta, bravo, charlie, alpha]),
+        ("sort=rows_read", vec![alpha, charlie, delta, bravo]),
+        (
+            "sort=rows_read&order=desc",
+            vec![bravo, delta, charlie, alpha],
+        ),
+    ];
+
+    for (query, expected) in cases {
+        let body = list_runs(&app, &jar, IP_SORT_FIELDS, query).await;
+        assert_eq!(body["total"], 4, "?{query}");
+        assert_eq!(item_ids(&body), expected, "?{query}");
+    }
+
+    // Sorting composes with filters and pagination; total still counts every
+    // matching row regardless of the page.
+    let body = list_runs(
+        &app,
+        &jar,
+        IP_SORT_FIELDS,
+        "sort=rows_read&order=desc&status=SUCCEEDED",
+    )
+    .await;
+    assert_eq!(body["total"], 2);
+    assert_eq!(item_ids(&body), vec![bravo, delta]);
+
+    let body = list_runs(
+        &app,
+        &jar,
+        IP_SORT_FIELDS,
+        "sort=rows_read&status=SUCCEEDED&limit=1&offset=1",
+    )
+    .await;
+    assert_eq!(body["total"], 2);
+    assert_eq!(body["limit"], 1);
+    assert_eq!(body["offset"], 1);
+    assert_eq!(item_ids(&body), vec![bravo]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ingest_runs_paginate_equal_started_at_without_gaps_or_repeats(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SORT_PAGES,
+        "ingest-sort-pages-admin",
+        "ingest sort pages password",
+    )
+    .await;
+
+    // Every run shares a started_at, so the id tie-breaker alone defines the
+    // order and pagination must not repeat or skip a row.
+    let alpha = seed_sort_run(&state.db, "RRL", "SUCCEEDED", 50, "2026-05-01T10:00:00Z").await;
+    let bravo = seed_sort_run(&state.db, "PWP", "SUCCEEDED", 10, "2026-05-01T10:00:00Z").await;
+    let charlie = seed_sort_run(&state.db, "RRL", "FAILED", 30, "2026-05-01T10:00:00Z").await;
+    let delta = seed_sort_run(&state.db, "GSM", "SUCCEEDED", 20, "2026-05-01T10:00:00Z").await;
+    let echo = seed_sort_run(&state.db, "PWP", "SUCCEEDED", 40, "2026-05-01T10:00:00Z").await;
+
+    let mut ascending = vec![alpha, bravo, charlie, delta, echo];
+    ascending.sort_unstable();
+    let mut descending = ascending.clone();
+    descending.reverse();
+
+    let cases: [(&str, &[i64]); 4] = [
+        ("sort=started_at&order=asc", ascending.as_slice()),
+        ("sort=started_at&order=desc", descending.as_slice()),
+        (
+            "sort=rows_read&order=asc",
+            &[bravo, delta, charlie, echo, alpha],
+        ),
+        (
+            "sort=rows_read&order=desc",
+            &[alpha, echo, charlie, delta, bravo],
+        ),
+    ];
+
+    for (query, expected) in cases {
+        let mut paged = Vec::new();
+        for offset in [0, 2, 4] {
+            let body = list_runs(
+                &app,
+                &jar,
+                IP_SORT_PAGES,
+                &format!("{query}&limit=2&offset={offset}"),
+            )
+            .await;
+            assert_eq!(body["total"], 5, "{query}");
+            let page = item_ids(&body);
+            assert_eq!(page.len(), if offset == 4 { 1 } else { 2 }, "{query}");
+            paged.extend(page);
+        }
+
+        assert_eq!(
+            paged.as_slice(),
+            expected,
+            "{query} must page every row exactly once"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ingest_runs_reject_unknown_sort_or_order(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SORT_INVALID,
+        "ingest-sort-invalid-admin",
+        "ingest sort invalid password",
+    )
+    .await;
+
+    for sort in [
+        "id",
+        "started_at_desc",
+        "ROWS_READ",
+        "rows_read,status",
+        "rows_read.asc",
+    ] {
+        let uri = format!("/api/v1/admin/ingest-runs?sort={sort}");
+        let response = send(
+            &app,
+            request(Method::GET, &uri, IP_SORT_INVALID, &jar, false, None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "bad_request", "{uri}");
+        assert_eq!(
+            body["error"]["message"],
+            "sort must be one of started_at, source_type, status, rows_read",
+            "{uri}"
+        );
+    }
+
+    for order in ["ascending", "DESC", "0", "asc,desc"] {
+        let uri = format!("/api/v1/admin/ingest-runs?sort=rows_read&order={order}");
+        let response = send(
+            &app,
+            request(Method::GET, &uri, IP_SORT_INVALID, &jar, false, None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "bad_request", "{uri}");
+        assert_eq!(
+            body["error"]["message"], "order must be one of asc, desc",
+            "{uri}"
+        );
+    }
 }
 
 async fn seed_city_centroid(pool: &PgPool, name: &str, normalized_name: &str, lat: f64, lon: f64) {

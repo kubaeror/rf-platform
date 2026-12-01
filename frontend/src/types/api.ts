@@ -44,9 +44,42 @@ export interface UsersResponse {
   total: number
 }
 
-/** One worker heartbeat with derived freshness and health. */
+/** Allowlisted orderings of the admin worker catalog. */
+export type WorkerSort =
+  | 'worker'
+  | 'category'
+  | 'data_category'
+  | 'kind'
+  | 'status'
+  | 'last_success_at'
+  | 'items_seen'
+  | 'priority'
+  | 'expected_interval_secs'
+  | 'items_changed'
+
+/**
+ * One catalog worker joined with its latest heartbeat, plus derived freshness
+ * and health. Heartbeat-only workers use the `UNCATEGORIZED` fallback.
+ */
 export interface WorkerStatus {
   worker: string
+  source_key: string | null
+  source_name: string | null
+  category: string
+  data_category: string
+  worker_kind: string
+  fetch_mode: string
+  deployment_kind: string
+  health_mode: string
+  /** Sensitive query keys and URL userinfo are stripped by the API. */
+  endpoint: string | null
+  schedule: string | null
+  priority: number
+  enabled: boolean
+  needs_network: boolean
+  needs_secrets: boolean
+  secret_env_prefix: string | null
+  retention_days: number | null
   status: string
   expected_interval_secs: number
   last_started_at: string | null
@@ -58,10 +91,32 @@ export interface WorkerStatus {
   age_seconds: number | null
   /** `null` when the worker has no declared cadence, so health is unknown. */
   healthy: boolean | null
+  /** `false` for a catalog row that has never written a heartbeat. */
+  has_run: boolean
+  /** `false` for a heartbeat-only row with no `worker_catalog` entry. */
+  has_catalog: boolean
 }
 
 export interface WorkersResponse {
   workers: WorkerStatus[]
+}
+
+/** One recorded worker run from `worker_runs`. */
+export interface WorkerRunSummary {
+  id: number
+  worker: string
+  started_at: string
+  finished_at: string | null
+  status: string
+  items_seen: number
+  items_changed: number
+  error: string | null
+}
+
+/** A catalog worker plus its newest recorded runs. */
+export interface WorkerDetailResponse {
+  worker: WorkerStatus
+  runs: WorkerRunSummary[]
 }
 
 export interface GeoPoint {
@@ -174,6 +229,16 @@ export interface LosResponse {
 
 export type IngestPhase = 'DOWNLOAD' | 'PARSE' | 'WRITE' | 'DONE'
 
+/** Direction used by list endpoints that expose an explicit `order` parameter. */
+export type SortDirection = 'asc' | 'desc'
+
+/** Allowlisted orderings of the admin ingest-run history. */
+export type IngestRunSort =
+  | 'started_at'
+  | 'source_type'
+  | 'status'
+  | 'rows_read'
+
 export interface IngestRunSummary {
   id: number
   source_type: string
@@ -195,12 +260,22 @@ export interface IngestRunSummary {
   last_progress_at: string
 }
 
+/** Allowlisted orderings of the station list. */
+export type StationSort =
+  | 'name'
+  | 'name_desc'
+  | 'status'
+  | 'source_type'
+  | 'kind'
+  | 'valid_to'
+
 export interface StationListParams {
   bbox?: string
   q?: string
   kind?: string
   status?: string
   source_type?: string
+  sort?: StationSort
   as_of?: string
   limit?: number
   offset?: number

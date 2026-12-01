@@ -37,7 +37,9 @@ pub async fn load_data_status(pool: &PgPool) -> Result<DataStatusResponse, ApiEr
     // Derive the current-failure count from the same latest-attempt data the
     // per-source view reports, so the two cannot disagree.
     let quality = load_quality(pool, failing_sources(&sources)).await?;
-    let workers = live::list_workers(pool).await?.workers;
+    let workers = live::list_workers(pool, &live::WorkerFilters::default())
+        .await?
+        .workers;
 
     Ok(DataStatusResponse {
         generated_at: now,
@@ -167,7 +169,7 @@ struct SourceCountRow {
 }
 
 async fn load_source_counts(pool: &PgPool) -> Result<Vec<DataStatusSourceCount>, ApiError> {
-    let rows = sqlx::query_as::<_, SourceCountRow>(
+    let mut rows = sqlx::query_as::<_, SourceCountRow>(
         "SELECT station_counts.source_type, station_counts.stations, \
                 COALESCE(channel_counts.channels, 0) AS channels \
          FROM ( \
@@ -187,6 +189,15 @@ async fn load_source_counts(pool: &PgPool) -> Result<Vec<DataStatusSourceCount>,
     .await
     .map_err(|error| query_error("data status source counts", error))?;
 
+    // The canonical `INGEST_SOURCE_NAMES` order is not alphabetical, so rank
+    // the known sources in Rust. Unknown source types rank after every known
+    // one and fall back to the stable alphabetical order the query returns.
+    rows.sort_by(|left, right| {
+        source_count_rank(&left.source_type)
+            .cmp(&source_count_rank(&right.source_type))
+            .then_with(|| left.source_type.cmp(&right.source_type))
+    });
+
     Ok(rows
         .into_iter()
         .map(|row| DataStatusSourceCount {
@@ -195,6 +206,16 @@ async fn load_source_counts(pool: &PgPool) -> Result<Vec<DataStatusSourceCount>,
             channels: row.channels,
         })
         .collect())
+}
+
+/// Rank of a source type in the canonical `INGEST_SOURCE_NAMES` order.
+///
+/// Sources outside the canonical list share the final rank.
+fn source_count_rank(source_type: &str) -> usize {
+    INGEST_SOURCE_NAMES
+        .iter()
+        .position(|known| *known == source_type)
+        .unwrap_or(INGEST_SOURCE_NAMES.len())
 }
 
 #[derive(Debug, sqlx::FromRow)]

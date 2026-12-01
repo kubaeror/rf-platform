@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -27,9 +29,16 @@ import { IngestProgress } from '../IngestProgress'
 import { ingestPhaseLabel, isIngestRunStalled } from '../useIngestRuns'
 import {
   formatWorkerAge,
+  groupWorkersByCategory,
   workerHealthLabel,
+  workerHealthVariant,
   workerStatusLabel,
   workerStatusVariant,
+  WorkerCategoryBadge,
+  WorkerEnabledBadge,
+  WorkerFetchModeBadge,
+  WorkerKindBadge,
+  WorkerNotRunBadge,
 } from '../workers/useWorkers'
 import { DataQualityCards, DataStatusSummaryCards } from './DataStatusCards'
 import {
@@ -39,14 +48,6 @@ import {
   useActiveIngestRuns,
   useDataStatus,
 } from './useDataStatus'
-
-function healthVariant(healthy: boolean | null) {
-  if (healthy === null) {
-    return 'outline' as const
-  }
-
-  return healthy ? ('success' as const) : ('destructive' as const)
-}
 
 function ErrorPanel({
   message,
@@ -225,49 +226,100 @@ function SourcesTable({ sources }: { sources: DataStatusSource[] }) {
 }
 
 function WorkersTable({ workers }: { workers: WorkerStatus[] }) {
+  const groups = groupWorkersByCategory(workers)
+
   return (
     <div className="rounded-lg border border-border">
       <Table data-testid="data-status-workers-table">
         <TableHeader>
           <TableRow>
             <TableHead>Worker</TableHead>
+            <TableHead>Kategoria</TableHead>
+            <TableHead>Kind</TableHead>
+            <TableHead>Tryb</TableHead>
             <TableHead>Status</TableHead>
-            <TableHead>Wiek</TableHead>
             <TableHead>Ostatni sukces</TableHead>
             <TableHead className="text-right">Widziane</TableHead>
-            <TableHead className="text-right">Zmienione</TableHead>
             <TableHead>Zdrowie</TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody>
-          {workers.map((worker) => (
-            <TableRow key={worker.worker} data-testid="data-status-worker-row">
-              <TableCell className="font-medium">{worker.worker}</TableCell>
-              <TableCell>
-                <Badge variant={workerStatusVariant(worker.status)}>
-                  {workerStatusLabel(worker.status)}
-                </Badge>
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatWorkerAge(worker.age_seconds)}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatDateTime(worker.last_success_at)}
-              </TableCell>
-              <TableCell className="text-right">
-                {formatCount(worker.items_seen)}
-              </TableCell>
-              <TableCell className="text-right">
-                {formatCount(worker.items_changed)}
-              </TableCell>
-              <TableCell>
-                <Badge variant={healthVariant(worker.healthy)}>
-                  {workerHealthLabel(worker.healthy)}
-                </Badge>
-              </TableCell>
+        {groups.map((group) => (
+          <TableBody
+            key={group.category}
+            data-testid="data-status-worker-category-group"
+            data-category={group.category}
+          >
+            <TableRow className="bg-muted/40 hover:bg-muted/40">
+              <TableHead
+                scope="colgroup"
+                colSpan={8}
+                data-testid="data-status-worker-category-heading"
+                data-category={group.category}
+                className="py-2"
+              >
+                <div className="flex items-center gap-2">
+                  <WorkerCategoryBadge category={group.category} />
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {formatCount(group.workers.length)}
+                  </span>
+                </div>
+              </TableHead>
             </TableRow>
-          ))}
-        </TableBody>
+            {group.workers.map((worker) => (
+              <TableRow
+                key={worker.worker}
+                data-testid="data-status-worker-row"
+                data-worker={worker.worker}
+              >
+                <TableCell>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="font-medium">{worker.worker}</span>
+                    <WorkerEnabledBadge
+                      enabled={worker.enabled}
+                      hasCatalog={worker.has_catalog}
+                    />
+                    {!worker.has_run ? <WorkerNotRunBadge /> : null}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <WorkerCategoryBadge category={worker.category} />
+                </TableCell>
+                <TableCell>
+                  <WorkerKindBadge workerKind={worker.worker_kind} />
+                </TableCell>
+                <TableCell>
+                  <WorkerFetchModeBadge fetchMode={worker.fetch_mode} />
+                </TableCell>
+                <TableCell>
+                  <Badge variant={workerStatusVariant(worker.status)}>
+                    {workerStatusLabel(worker.status)}
+                  </Badge>
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {worker.has_run && worker.last_success_at ? (
+                    formatWorkerAge(worker.age_seconds)
+                  ) : worker.has_run ? (
+                    'Brak sukcesu'
+                  ) : (
+                    'Jeszcze nie uruchomiono'
+                  )}
+                </TableCell>
+                <TableCell className="text-right">
+                  {worker.has_run ? formatCount(worker.items_seen) : EMPTY_VALUE}
+                </TableCell>
+                <TableCell>
+                  {worker.has_run ? (
+                    <Badge variant={workerHealthVariant(worker.healthy)}>
+                      {workerHealthLabel(worker.healthy)}
+                    </Badge>
+                  ) : (
+                    <span className="text-muted-foreground">{EMPTY_VALUE}</span>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        ))}
       </Table>
     </div>
   )
@@ -481,11 +533,19 @@ export function DataStatusPage() {
             aria-labelledby="data-status-workers-title"
             className="flex flex-col gap-2"
           >
-            <SectionHeading
-              id="data-status-workers-title"
-              title="Live workers"
-              description="Ostatni heartbeat, wiek i zdrowie workerów live."
-            />
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <SectionHeading
+                id="data-status-workers-title"
+                title="Workery"
+                description="Ostatni heartbeat, wiek i zdrowie workerów pogrupowane według kategorii."
+              />
+              <Link
+                to="/admin/workers"
+                className="text-sm underline underline-offset-4"
+              >
+                Otwórz katalog workerów
+              </Link>
+            </div>
             {data.workers.length === 0 ? (
               <EmptyHint />
             ) : (

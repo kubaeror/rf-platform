@@ -6,6 +6,7 @@
 use chrono::{DateTime, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
+use url::Url;
 use uuid::Uuid;
 
 use super::like_pattern;
@@ -13,8 +14,8 @@ use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
     AdminWebSdrSummary, GeoPoint, LiveRepeaterDetail, LiveRepeaterSummary, LiveSondeDetail,
-    LiveSondeSummary, LiveSummary, Page, SondePosition, WebSdrSummary, WorkerStatus,
-    WorkersResponse,
+    LiveSondeSummary, LiveSummary, Page, SondePosition, WebSdrSummary, WorkerDetailResponse,
+    WorkerRunSummary, WorkerStatus, WorkersResponse,
 };
 
 /// Filters for the live repeater list.
@@ -96,36 +97,270 @@ const SONDE_POSITIONS_SQL: &str = "\
     ) p \
     ORDER BY p.observed_at ASC";
 
-/// Worker heartbeats with the same freshness rule as the 6b health loop.
+/// Worker catalog rows joined with their latest heartbeat.
 ///
-/// `age_seconds` and `healthy` are derived by the database so every reader sees
-/// the same clock. A worker without a successful run is unknown, except when its
-/// first run already ended `FAILED` or `DEGRADED`, which is unhealthy and must
-/// alert. A recent success is fresh regardless of the row's status, matching the
-/// 6b health loop, so a `DEGRADED` worker that just succeeded stays healthy.
-/// A NULL or non-positive `expected_interval_secs` otherwise means unknown
-/// health. `expected_interval_secs` is
-/// still coalesced to zero for display so the UI can render a missing cadence.
-const WORKER_HEARTBEATS_SQL: &str = "\
-    SELECT worker, status, \
-           COALESCE(expected_interval_secs, 0) AS expected_interval_secs, \
-           last_started_at, last_finished_at, last_success_at, last_error, \
-           items_seen, items_changed, \
-           CASE WHEN last_success_at IS NULL THEN NULL \
-                ELSE floor(extract(epoch FROM now() - last_success_at))::bigint \
-           END AS age_seconds, \
-           CASE \
-               WHEN last_success_at IS NULL \
-                    AND status IN ('FAILED', 'DEGRADED') THEN FALSE \
-               WHEN last_success_at IS NULL THEN NULL \
-               WHEN expected_interval_secs IS NULL OR expected_interval_secs <= 0 \
-                   THEN NULL \
-               WHEN floor(extract(epoch FROM now() - last_success_at)) \
-                    <= expected_interval_secs * 2 + 60 THEN TRUE \
-               ELSE FALSE \
-           END AS healthy \
-    FROM worker_heartbeats \
-    ORDER BY worker ASC";
+/// `age_seconds` and `healthy` keep the same freshness rule as the 6b health
+/// loop. A worker without a successful run is unknown, except when its first run
+/// already ended `FAILED` or `DEGRADED`, which is unhealthy and must alert. A
+/// recent success is fresh regardless of the row's status, matching the 6b
+/// health loop, so a `DEGRADED` worker that just succeeded stays healthy. A
+/// NULL or non-positive `expected_interval_secs` otherwise means unknown health.
+/// `expected_interval_secs` is still coalesced to zero for display so the UI can
+/// render a missing cadence.
+///
+/// The join is a FULL OUTER JOIN: a catalog row without a heartbeat still
+/// appears (`has_run = false`), and an unseeded heartbeat does not disappear
+/// (it uses the `UNCATEGORIZED` fallback and `has_catalog = false`).
+const WORKER_SUMMARY_SELECT: &str = "\
+    SELECT x.worker, x.source_key, x.source_name, x.category, x.data_category, \
+           x.worker_kind, x.fetch_mode, x.deployment_kind, x.health_mode, \
+           x.endpoint, x.schedule, x.priority, x.enabled, x.needs_network, \
+           x.needs_secrets, x.secret_env_prefix, x.retention_days, x.status, \
+           x.expected_interval_secs, x.last_started_at, x.last_finished_at, \
+           x.last_success_at, x.last_error, x.items_seen, x.items_changed, \
+           x.age_seconds, x.healthy, x.has_run, x.has_catalog \
+    FROM ( \
+        SELECT COALESCE(w.worker, h.worker) AS worker, \
+               w.source_key, s.name AS source_name, \
+               COALESCE(w.category, 'UNCATEGORIZED') AS category, \
+               COALESCE(w.data_category, 'UNCATEGORIZED') AS data_category, \
+               COALESCE(w.worker_kind, 'UNKNOWN') AS worker_kind, \
+               COALESCE(w.fetch_mode, 'UNKNOWN') AS fetch_mode, \
+               COALESCE(w.deployment_kind, 'UNKNOWN') AS deployment_kind, \
+               COALESCE(w.health_mode, 'UNKNOWN') AS health_mode, \
+               w.endpoint, w.schedule, \
+               COALESCE(w.priority, 100::smallint) AS priority, \
+               COALESCE(w.enabled, false) AS enabled, \
+               COALESCE(w.needs_network, false) AS needs_network, \
+               COALESCE(w.needs_secrets, false) AS needs_secrets, \
+               w.secret_env_prefix, w.retention_days, \
+               COALESCE(h.status, 'UNKNOWN') AS status, \
+               COALESCE(h.expected_interval_secs, 0) AS expected_interval_secs, \
+               h.last_started_at, h.last_finished_at, h.last_success_at, \
+               h.last_error, \
+               COALESCE(h.items_seen, 0) AS items_seen, \
+               COALESCE(h.items_changed, 0) AS items_changed, \
+               CASE WHEN h.last_success_at IS NULL THEN NULL \
+                    ELSE floor(extract(epoch FROM now() - h.last_success_at))::bigint \
+               END AS age_seconds, \
+               CASE \
+                   WHEN h.last_success_at IS NULL \
+                        AND h.status IN ('FAILED', 'DEGRADED') THEN FALSE \
+                   WHEN h.last_success_at IS NULL THEN NULL \
+                   WHEN h.expected_interval_secs IS NULL \
+                        OR h.expected_interval_secs <= 0 THEN NULL \
+                   WHEN floor(extract(epoch FROM now() - h.last_success_at)) \
+                        <= h.expected_interval_secs * 2 + 60 THEN TRUE \
+                   ELSE FALSE \
+               END AS healthy, \
+               (h.worker IS NOT NULL) AS has_run, \
+               (w.worker IS NOT NULL) AS has_catalog \
+        FROM worker_catalog w \
+        FULL OUTER JOIN worker_heartbeats h ON h.worker = w.worker \
+        LEFT JOIN source_catalog s ON s.key = w.source_key \
+    ) x";
+
+/// The newest `worker_runs` rows for one worker.
+const WORKER_RUNS_SQL: &str = "\
+    SELECT id, worker, started_at, finished_at, status, items_seen, \
+           items_changed, error \
+    FROM worker_runs \
+    WHERE worker = $1 \
+    ORDER BY started_at DESC, id DESC \
+    LIMIT 20";
+
+/// Category labels accepted by `GET /api/v1/admin/workers?category=`.
+///
+/// `UNCATEGORIZED` is an API fallback for heartbeat-only rows, not a database
+/// catalog value.
+pub const WORKER_CATEGORIES: [&str; 10] = [
+    "UKE_PL",
+    "UKE_OPEN_DATA",
+    "EXTERNAL_STATIC",
+    "LIVE_RF",
+    "MESH_LORA",
+    "DMR_NETWORKS",
+    "ENVIRONMENT",
+    "GEOSPATIAL",
+    "DERIVED",
+    "UNCATEGORIZED",
+];
+
+/// Data-category labels accepted by `GET /api/v1/admin/workers?data_category=`.
+pub const WORKER_DATA_CATEGORIES: [&str; 15] = [
+    "STATIONS",
+    "NETWORK_SITES",
+    "REGISTRY",
+    "EXTERNAL_SITES",
+    "CALLSIGNS",
+    "LIVE_NODES",
+    "LIVE_AIRCRAFT",
+    "LIVE_VESSELS",
+    "HF_SPOTS",
+    "WEATHER",
+    "GEOSPATIAL",
+    "BROADCAST",
+    "SATELLITES",
+    "ANALYTICS",
+    "UNCATEGORIZED",
+];
+
+/// Worker kinds accepted by `GET /api/v1/admin/workers?kind=`.
+pub const WORKER_KINDS: [&str; 6] = [
+    "BATCH_INGEST",
+    "FETCH_SYNC",
+    "LIVE_STREAM",
+    "LIVE_POLL",
+    "DERIVED",
+    "EXPORT",
+];
+
+/// Status labels accepted by `GET /api/v1/admin/workers?status=`.
+pub const WORKER_STATUSES: [&str; 5] = ["RUNNING", "OK", "DEGRADED", "FAILED", "UNKNOWN"];
+
+/// The allowlisted sort fields for the admin worker list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerSort {
+    Worker,
+    Category,
+    DataCategory,
+    Kind,
+    Status,
+    LastSuccessAt,
+    ItemsSeen,
+    Priority,
+    ExpectedIntervalSecs,
+    ItemsChanged,
+}
+
+impl WorkerSort {
+    /// The accepted `sort` values, in the order shown to clients.
+    pub const VALUES: &'static str = "worker, category, data_category, kind, status, \
+         last_success_at, items_seen, priority, expected_interval_secs, items_changed";
+
+    /// Parses an allowlisted `sort` value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "worker" => Some(Self::Worker),
+            "category" => Some(Self::Category),
+            "data_category" => Some(Self::DataCategory),
+            "kind" => Some(Self::Kind),
+            "status" => Some(Self::Status),
+            "last_success_at" => Some(Self::LastSuccessAt),
+            "items_seen" => Some(Self::ItemsSeen),
+            "priority" => Some(Self::Priority),
+            "expected_interval_secs" => Some(Self::ExpectedIntervalSecs),
+            "items_changed" => Some(Self::ItemsChanged),
+            _ => None,
+        }
+    }
+
+    fn column(self) -> &'static str {
+        match self {
+            Self::Worker => "x.worker",
+            Self::Category => "x.category",
+            Self::DataCategory => "x.data_category",
+            Self::Kind => "x.worker_kind",
+            Self::Status => "x.status",
+            Self::LastSuccessAt => "x.last_success_at",
+            Self::ItemsSeen => "x.items_seen",
+            Self::Priority => "x.priority",
+            // The subquery already coalesces these heartbeat columns to zero;
+            // keep the explicit form so the null-ordering intent is local.
+            Self::ExpectedIntervalSecs => "COALESCE(x.expected_interval_secs, 0)",
+            Self::ItemsChanged => "COALESCE(x.items_changed, 0)",
+        }
+    }
+}
+
+/// A validated sort direction for the admin worker list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerDirection {
+    Asc,
+    Desc,
+}
+
+impl WorkerDirection {
+    /// The accepted `order` values, in the order shown to clients.
+    pub const VALUES: &'static str = "asc, desc";
+
+    /// Parses an allowlisted `order` value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "asc" => Some(Self::Asc),
+            "desc" => Some(Self::Desc),
+            _ => None,
+        }
+    }
+
+    fn as_sql(self) -> &'static str {
+        match self {
+            Self::Asc => "ASC",
+            Self::Desc => "DESC",
+        }
+    }
+}
+
+/// The validated ordering for the admin worker list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerOrder {
+    pub sort: Option<WorkerSort>,
+    pub direction: WorkerDirection,
+}
+
+impl WorkerOrder {
+    /// Builds an ordering from a parsed sort and an optional direction.
+    ///
+    /// The default (no `sort`) is `category ASC, priority ASC, worker ASC`.
+    /// Explicit sorts append `worker ASC` as the stable tie-breaker.
+    pub fn new(sort: Option<WorkerSort>, direction: Option<WorkerDirection>) -> Self {
+        Self {
+            sort,
+            direction: direction.unwrap_or(WorkerDirection::Asc),
+        }
+    }
+
+    fn push(self, builder: &mut QueryBuilder<Postgres>) {
+        builder.push(" ORDER BY ");
+
+        let Some(sort) = self.sort else {
+            builder.push("x.category ASC, x.priority ASC, x.worker ASC");
+            return;
+        };
+
+        builder.push(sort.column());
+        builder.push(" ");
+        builder.push(self.direction.as_sql());
+
+        if sort == WorkerSort::LastSuccessAt {
+            builder.push(" NULLS LAST");
+        }
+        if sort != WorkerSort::Worker {
+            builder.push(", x.worker ASC");
+        }
+    }
+}
+
+impl Default for WorkerOrder {
+    fn default() -> Self {
+        Self {
+            sort: None,
+            direction: WorkerDirection::Asc,
+        }
+    }
+}
+
+/// Filters for the admin worker list.
+#[derive(Debug, Clone, Default)]
+pub struct WorkerFilters {
+    pub category: Option<String>,
+    pub data_category: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub enabled: Option<bool>,
+    pub q: Option<String>,
+    pub order: WorkerOrder,
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct RepeaterSummaryRow {
@@ -423,8 +658,24 @@ struct SummaryRow {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct WorkerHeartbeatRow {
+struct WorkerSummaryRow {
     worker: String,
+    source_key: Option<String>,
+    source_name: Option<String>,
+    category: String,
+    data_category: String,
+    worker_kind: String,
+    fetch_mode: String,
+    deployment_kind: String,
+    health_mode: String,
+    endpoint: Option<String>,
+    schedule: Option<String>,
+    priority: i16,
+    enabled: bool,
+    needs_network: bool,
+    needs_secrets: bool,
+    secret_env_prefix: Option<String>,
+    retention_days: Option<i32>,
     status: String,
     expected_interval_secs: i32,
     last_started_at: Option<DateTime<Utc>>,
@@ -435,12 +686,30 @@ struct WorkerHeartbeatRow {
     items_changed: i64,
     age_seconds: Option<i64>,
     healthy: Option<bool>,
+    has_run: bool,
+    has_catalog: bool,
 }
 
-impl From<WorkerHeartbeatRow> for WorkerStatus {
-    fn from(row: WorkerHeartbeatRow) -> Self {
+impl From<WorkerSummaryRow> for WorkerStatus {
+    fn from(row: WorkerSummaryRow) -> Self {
         Self {
             worker: row.worker,
+            source_key: row.source_key,
+            source_name: row.source_name,
+            category: row.category,
+            data_category: row.data_category,
+            worker_kind: row.worker_kind,
+            fetch_mode: row.fetch_mode,
+            deployment_kind: row.deployment_kind,
+            health_mode: row.health_mode,
+            endpoint: redact_endpoint(row.endpoint.as_deref()),
+            schedule: row.schedule,
+            priority: row.priority,
+            enabled: row.enabled,
+            needs_network: row.needs_network,
+            needs_secrets: row.needs_secrets,
+            secret_env_prefix: row.secret_env_prefix,
+            retention_days: row.retention_days,
             status: row.status,
             expected_interval_secs: row.expected_interval_secs,
             last_started_at: row.last_started_at,
@@ -451,6 +720,35 @@ impl From<WorkerHeartbeatRow> for WorkerStatus {
             items_changed: row.items_changed,
             age_seconds: row.age_seconds,
             healthy: row.healthy,
+            has_run: row.has_run,
+            has_catalog: row.has_catalog,
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct WorkerRunRow {
+    id: i64,
+    worker: String,
+    started_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+    status: String,
+    items_seen: i64,
+    items_changed: i64,
+    error: Option<String>,
+}
+
+impl From<WorkerRunRow> for WorkerRunSummary {
+    fn from(row: WorkerRunRow) -> Self {
+        Self {
+            id: row.id,
+            worker: row.worker,
+            started_at: row.started_at,
+            finished_at: row.finished_at,
+            status: row.status,
+            items_seen: row.items_seen,
+            items_changed: row.items_changed,
+            error: row.error,
         }
     }
 }
@@ -811,16 +1109,133 @@ pub async fn summary(pool: &PgPool) -> Result<LiveSummary, ApiError> {
     })
 }
 
-/// List every worker heartbeat, ordered by worker name.
-pub async fn list_workers(pool: &PgPool) -> Result<WorkersResponse, ApiError> {
-    let rows = sqlx::query_as::<_, WorkerHeartbeatRow>(WORKER_HEARTBEATS_SQL)
+/// List catalog workers and unseeded heartbeats with the requested filters.
+pub async fn list_workers(
+    pool: &PgPool,
+    filters: &WorkerFilters,
+) -> Result<WorkersResponse, ApiError> {
+    let mut query = QueryBuilder::<Postgres>::new(WORKER_SUMMARY_SELECT);
+    query.push(" WHERE TRUE");
+    push_worker_filters(&mut query, filters);
+    filters.order.push(&mut query);
+
+    let rows = query
+        .build_query_as::<WorkerSummaryRow>()
         .fetch_all(pool)
         .await
-        .map_err(|error| query_error("worker heartbeat list", error))?;
+        .map_err(|error| query_error("worker list", error))?;
 
     Ok(WorkersResponse {
         workers: rows.into_iter().map(WorkerStatus::from).collect(),
     })
+}
+
+/// Fetch one worker summary by id. Returns `None` for an unknown worker.
+pub async fn get_worker(
+    pool: &PgPool,
+    worker: &str,
+) -> Result<Option<WorkerDetailResponse>, ApiError> {
+    let Some(summary) = fetch_worker_summary(pool, worker).await? else {
+        return Ok(None);
+    };
+
+    let runs = sqlx::query_as::<_, WorkerRunRow>(WORKER_RUNS_SQL)
+        .bind(worker)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| query_error("worker runs", error))?;
+
+    Ok(Some(WorkerDetailResponse {
+        worker: summary,
+        runs: runs.into_iter().map(WorkerRunSummary::from).collect(),
+    }))
+}
+
+/// The result of an admin catalog enable/disable request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerEnableOutcome {
+    /// The requested state was stored.
+    Updated,
+    /// No catalog row has this worker id.
+    NotFound,
+    /// Enabling was refused because the worker's source is not license-clear.
+    SourceNotApproved,
+}
+
+/// Enable or disable one catalog worker.
+///
+/// Disabling is always accepted for an existing row. Enabling is accepted for a
+/// derived worker (`source_key IS NULL`) or when its source is approved,
+/// key-free, and uses a free auth mode; otherwise the stored state is left
+/// unchanged and the caller receives [`WorkerEnableOutcome::SourceNotApproved`].
+pub async fn set_worker_enabled(
+    pool: &PgPool,
+    worker: &str,
+    enabled: bool,
+) -> Result<WorkerEnableOutcome, ApiError> {
+    let (found, updated): (bool, bool) = sqlx::query_as(
+        "WITH target AS ( \
+             SELECT w.worker, w.source_key, s.license_status, s.key_free, s.auth_mode \
+             FROM worker_catalog w \
+             LEFT JOIN source_catalog s ON s.key = w.source_key \
+             WHERE w.worker = $1 \
+         ), updated AS ( \
+             UPDATE worker_catalog w \
+             SET enabled = $2 \
+             FROM target t \
+             WHERE w.worker = t.worker \
+               AND ( \
+                   NOT $2 \
+                   OR t.source_key IS NULL \
+                   OR ( \
+                       t.license_status = 'approved' \
+                       AND t.key_free \
+                       AND t.auth_mode IN ( \
+                           'FREE_NO_KEY', 'FREE_KEY', 'FREE_ACCOUNT', \
+                           'FREE_APPROVAL', 'RECIPROCITY' \
+                       ) \
+                   ) \
+               ) \
+             RETURNING w.worker \
+         ) \
+         SELECT EXISTS (SELECT 1 FROM target), EXISTS (SELECT 1 FROM updated)",
+    )
+    .bind(worker)
+    .bind(enabled)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| query_error("worker update", error))?;
+
+    Ok(match (found, updated) {
+        (false, _) => WorkerEnableOutcome::NotFound,
+        (true, true) => WorkerEnableOutcome::Updated,
+        (true, false) => WorkerEnableOutcome::SourceNotApproved,
+    })
+}
+
+/// Fetch one worker summary by id. Returns `None` for an unknown worker.
+pub async fn get_worker_status(
+    pool: &PgPool,
+    worker: &str,
+) -> Result<Option<WorkerStatus>, ApiError> {
+    fetch_worker_summary(pool, worker).await
+}
+
+async fn fetch_worker_summary(
+    pool: &PgPool,
+    worker: &str,
+) -> Result<Option<WorkerStatus>, ApiError> {
+    let mut query = QueryBuilder::<Postgres>::new(WORKER_SUMMARY_SELECT);
+    query.push(" WHERE x.worker = ");
+    query.push_bind(worker);
+
+    let row = query
+        .build_query_as::<WorkerSummaryRow>()
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| query_error("worker detail", error))?;
+
+    Ok(row.map(WorkerStatus::from))
 }
 
 async fn repeater_count(pool: &PgPool, filters: &RepeaterFilters) -> Result<i64, ApiError> {
@@ -927,6 +1342,44 @@ fn push_sonde_filters(builder: &mut QueryBuilder<Postgres>, filters: &SondeFilte
     }
 }
 
+fn push_worker_filters(builder: &mut QueryBuilder<Postgres>, filters: &WorkerFilters) {
+    if let Some(category) = filters.category.as_deref() {
+        builder.push(" AND x.category = ");
+        builder.push_bind(category);
+    }
+
+    if let Some(data_category) = filters.data_category.as_deref() {
+        builder.push(" AND x.data_category = ");
+        builder.push_bind(data_category);
+    }
+
+    if let Some(kind) = filters.kind.as_deref() {
+        builder.push(" AND x.worker_kind = ");
+        builder.push_bind(kind);
+    }
+
+    if let Some(status) = filters.status.as_deref() {
+        builder.push(" AND x.status = ");
+        builder.push_bind(status);
+    }
+
+    if let Some(enabled) = filters.enabled {
+        builder.push(" AND x.enabled = ");
+        builder.push_bind(enabled);
+    }
+
+    if let Some(query) = filters.q.as_deref() {
+        let pattern = like_pattern(query);
+        builder.push(" AND (x.worker ILIKE ");
+        builder.push_bind(pattern.clone());
+        builder.push(" ESCAPE '\\' OR x.source_key ILIKE ");
+        builder.push_bind(pattern.clone());
+        builder.push(" ESCAPE '\\' OR x.source_name ILIKE ");
+        builder.push_bind(pattern);
+        builder.push(" ESCAPE '\\')");
+    }
+}
+
 fn push_web_sdr_filters(builder: &mut QueryBuilder<Postgres>, filters: &WebSdrFilters) {
     if let Some(status) = filters.status.as_deref() {
         builder.push(" AND w.status = ");
@@ -947,6 +1400,97 @@ fn push_web_sdr_filters(builder: &mut QueryBuilder<Postgres>, filters: &WebSdrFi
         builder.push_bind(bbox.max_lat);
         builder.push(", 4326))");
     }
+}
+
+/// Remove URL userinfo, credential-bearing query parameters, fragments, and
+/// token-like path segments.
+///
+/// Endpoints may point at feeds whose query string carries a token. Returning
+/// only a parsed, stripped URL is safer than trying to mask an opaque string;
+/// an unparseable endpoint is omitted entirely.
+fn redact_endpoint(endpoint: Option<&str>) -> Option<String> {
+    let endpoint = endpoint?;
+    let mut url = Url::parse(endpoint).ok()?;
+
+    if url.set_username("").is_err() {
+        return None;
+    }
+    let _ = url.set_password(None);
+    url.set_fragment(None);
+
+    let path = redact_path(url.path());
+    url.set_path(&path);
+
+    let filtered: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| !is_sensitive_query_key(key))
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+
+    if filtered.is_empty() {
+        url.set_query(None);
+    } else {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(
+                filtered
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            )
+            .finish();
+        url.set_query(Some(&query));
+    }
+
+    Some(url.into())
+}
+
+/// Replace credential-bearing path segments with `REDACTED`.
+///
+/// This mirrors `live-workers`' error-text redaction so an endpoint that carries
+/// a token in the path does not leak it through the admin API.
+fn redact_path(path: &str) -> String {
+    let mut output = String::with_capacity(path.len());
+    for (index, segment) in path.split('/').enumerate() {
+        if index > 0 {
+            output.push('/');
+        }
+        if is_token_path_segment(segment) {
+            output.push_str("REDACTED");
+        } else {
+            output.push_str(segment);
+        }
+    }
+    output
+}
+
+/// Whether a path segment looks like a credential rather than a route name.
+fn is_token_path_segment(segment: &str) -> bool {
+    const KEYWORDS: [&str; 8] = [
+        "token",
+        "secret",
+        "password",
+        "api_key",
+        "apikey",
+        "signature",
+        "credential",
+        "auth",
+    ];
+
+    let lower = segment.to_ascii_lowercase();
+    if KEYWORDS.iter().any(|keyword| lower.contains(keyword)) {
+        return true;
+    }
+
+    let long = segment.len() >= 24;
+    let mixed = segment.chars().any(|c| c.is_ascii_alphabetic())
+        && segment.chars().any(|c| c.is_ascii_digit());
+    long && (mixed || segment.chars().filter(|c| matches!(c, '-' | '_')).count() >= 2)
+}
+
+fn is_sensitive_query_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "token" | "key" | "apikey" | "api_key" | "password" | "secret" | "access_token"
+    )
 }
 
 fn geo_point(lat: Option<f64>, lon: Option<f64>) -> Option<GeoPoint> {
@@ -970,4 +1514,89 @@ fn web_sdr_write_error(context: &'static str, error: sqlx::Error) -> ApiError {
 
     tracing::error!(%error, context = context, "web sdr write failed");
     ApiError::internal("aktualizacja odbiornika WebSDR jest niedostępna")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_redaction_strips_userinfo_and_sensitive_query_keys() {
+        let redacted = redact_endpoint(Some(
+            "https://alice:s3cret@api.example.test/feed?token=abc&band=2m\
+             &key=def&apikey=ghi&api_key=jkl&password=mno&secret=pqr\
+             &access_token=stu",
+        ))
+        .expect("URL parses");
+
+        for secret in [
+            "alice", "s3cret", "abc", "def", "ghi", "jkl", "mno", "pqr", "stu",
+        ] {
+            assert!(
+                !redacted.contains(secret),
+                "{redacted} must not contain {secret}"
+            );
+        }
+        assert!(redacted.contains("api.example.test/feed"), "{redacted}");
+        assert!(redacted.contains("band=2m"), "{redacted}");
+    }
+
+    #[test]
+    fn endpoint_redaction_strips_fragments_and_token_path_segments() {
+        let redacted = redact_endpoint(Some(
+            "https://api.example.test/token/0123456789abcdef0123456789abcdef/feed\
+             #access_token=fragment-secret",
+        ))
+        .expect("URL parses");
+
+        for secret in ["0123456789abcdef", "fragment-secret"] {
+            assert!(
+                !redacted.contains(secret),
+                "{redacted} must not contain {secret}"
+            );
+        }
+        assert!(redacted.contains("/REDACTED/"), "{redacted}");
+        assert!(redacted.contains("/feed"), "{redacted}");
+        assert!(!redacted.contains('#'), "{redacted}");
+
+        assert_eq!(
+            redact_endpoint(Some("https://api.example.test/token/super-secret")),
+            Some("https://api.example.test/REDACTED/REDACTED".to_string())
+        );
+    }
+
+    #[test]
+    fn endpoint_redaction_handles_empty_and_invalid_endpoints() {
+        assert_eq!(
+            redact_endpoint(Some("https://api.example.test/feed")),
+            Some("https://api.example.test/feed".to_string())
+        );
+        assert_eq!(redact_endpoint(Some("not a url")), None);
+        assert_eq!(redact_endpoint(None), None);
+    }
+
+    #[test]
+    fn worker_sort_and_order_allowlists_are_exact() {
+        for value in [
+            "worker",
+            "category",
+            "data_category",
+            "kind",
+            "status",
+            "last_success_at",
+            "items_seen",
+            "priority",
+            "expected_interval_secs",
+            "items_changed",
+        ] {
+            assert!(WorkerSort::parse(value).is_some(), "{value}");
+            assert!(WorkerSort::VALUES.contains(value), "{value} is advertised");
+        }
+        for value in ["Worker", "name", "started_at", "priority desc"] {
+            assert!(WorkerSort::parse(value).is_none(), "{value}");
+        }
+        assert!(WorkerDirection::parse("asc").is_some());
+        assert!(WorkerDirection::parse("desc").is_some());
+        assert!(WorkerDirection::parse("ASC").is_none());
+    }
 }

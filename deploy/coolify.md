@@ -369,7 +369,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 18), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 20), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -444,9 +444,11 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0018`, including `0017_ingest_progress.sql` for run phase
-and row progress and `0018_ingest_quality_and_site_category.sql` for quality
-counters and BTS site categories). Run the migration job manually and confirm
+(migrations `0001`–`0020`, including `0017_ingest_progress.sql` for run phase
+and row progress, `0018_ingest_quality_and_site_category.sql` for quality
+counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
+ordering, and `0020_source_worker_catalog.sql` for the source/worker catalogs
+and worker run history). Run the migration job manually and confirm
 it exits `0` before deploying the API. If a migration fails, fix it and re-run
 the job; the API is not replaced until you deploy it separately.
 
@@ -1816,11 +1818,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 18). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 20). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0018_ingest_quality_and_site_category.sql`.
+`0020_source_worker_catalog.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

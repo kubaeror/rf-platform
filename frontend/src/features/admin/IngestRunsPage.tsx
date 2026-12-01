@@ -10,6 +10,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { formatCount } from '@/lib/format'
+import type { IngestRunSort, SortDirection } from '@/types/api'
 
 import { IngestRunsTable } from './IngestRunsTable'
 import {
@@ -22,19 +23,42 @@ export const INGEST_RUNS_PAGE_SIZE = 20
 
 const ALL_STATUSES = 'ALL'
 
+interface IngestRunSorting {
+  sort: IngestRunSort
+  order: SortDirection
+}
+
+/** Newest runs first, matching the historical default. */
+const DEFAULT_SORTING: IngestRunSorting = {
+  sort: 'started_at',
+  order: 'desc',
+}
+
+/** The direction a column starts with when it becomes the active sort. */
+const INITIAL_ORDER: Record<IngestRunSort, SortDirection> = {
+  started_at: 'desc',
+  source_type: 'asc',
+  status: 'asc',
+  rows_read: 'asc',
+}
+
 export function IngestRunsPage() {
   const [status, setStatus] = useState<string>(ALL_STATUSES)
   const [sourceType, setSourceType] = useState('')
+  const [sorting, setSorting] = useState<IngestRunSorting>(DEFAULT_SORTING)
   const [offset, setOffset] = useState(0)
+  const { sort, order } = sorting
 
   const params = useMemo<IngestRunsParams>(
     () => ({
       status: status === ALL_STATUSES ? undefined : status,
       source_type: sourceType.trim() || undefined,
+      sort,
+      order,
       limit: INGEST_RUNS_PAGE_SIZE,
       offset,
     }),
-    [offset, sourceType, status],
+    [offset, order, sort, sourceType, status],
   )
 
   const { data, isPending, isError, isFetching, refetch } =
@@ -46,6 +70,18 @@ export function IngestRunsPage() {
   const page = Math.floor(offset / INGEST_RUNS_PAGE_SIZE) + 1
   const canGoPrevious = offset > 0
   const canGoNext = offset + INGEST_RUNS_PAGE_SIZE < total
+
+  function changeSort(nextSort: IngestRunSort) {
+    setOffset(0)
+    setSorting((current) =>
+      current.sort === nextSort
+        ? {
+            sort: current.sort,
+            order: current.order === 'asc' ? 'desc' : 'asc',
+          }
+        : { sort: nextSort, order: INITIAL_ORDER[nextSort] },
+    )
+  }
 
   return (
     <section
@@ -132,7 +168,12 @@ export function IngestRunsPage() {
 
       {!isError && runs.length > 0 ? (
         <div className="rounded-lg border border-border">
-          <IngestRunsTable runs={runs} />
+          <IngestRunsTable
+            runs={runs}
+            sort={sort}
+            order={order}
+            onSort={changeSort}
+          />
         </div>
       ) : null}
 

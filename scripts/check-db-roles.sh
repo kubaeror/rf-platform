@@ -78,6 +78,8 @@ DECLARE
         'sonde_positions', 'web_sdr_receivers', 'web_sdr_checks',
         'worker_heartbeats'
     ];
+    live_read_tables text[] := ARRAY['worker_catalog'];
+    live_insert_delete_tables text[] := ARRAY['worker_runs'];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
     ];
@@ -178,7 +180,7 @@ BEGIN
         WHERE granted.rolname = ANY (service_roles)
            OR member.rolname = ANY (service_roles)
     ) THEN
-        failures := failures || 'service roles must not have role memberships';
+        failures := failures || 'service roles must not have role memberships'::text;
     END IF;
 
     -- PUBLIC must not have the default TEMP privilege on this database.
@@ -190,7 +192,7 @@ BEGIN
           AND acl.grantee = 0
           AND acl.privilege_type IN ('TEMPORARY', 'TEMP')
     ) THEN
-        failures := failures || 'PUBLIC must not have TEMP on the database';
+        failures := failures || 'PUBLIC must not have TEMP on the database'::text;
     END IF;
 
     -- PUBLIC must not create objects in the public schema.
@@ -202,7 +204,7 @@ BEGIN
           AND acl.grantee = 0
           AND acl.privilege_type = 'CREATE'
     ) THEN
-        failures := failures || 'PUBLIC must not have CREATE on schema public';
+        failures := failures || 'PUBLIC must not have CREATE on schema public'::text;
     END IF;
 
     -- PUBLIC must not read the bookkeeping tables directly.
@@ -230,7 +232,7 @@ BEGIN
         WHERE n.nspname = 'public'
           AND p.prosecdef
     ) THEN
-        failures := failures || 'public functions must not be SECURITY DEFINER';
+        failures := failures || 'public functions must not be SECURITY DEFINER'::text;
     END IF;
 
     FOREACH function_name IN ARRAY ARRAY[
@@ -338,11 +340,15 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- rf_live: live tables and heartbeats only.
+    -- rf_live: live tables, heartbeats, and the worker catalog/run history.
     IF NOT ('rf_live' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (live_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+            ELSIF relation_name = ANY (live_insert_delete_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'DELETE'];
+            ELSIF relation_name = ANY (live_read_tables) THEN
+                expected := ARRAY['SELECT'];
             ELSE
                 expected := ARRAY[]::text[];
             END IF;

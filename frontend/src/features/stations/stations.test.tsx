@@ -3,7 +3,15 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, delay } from 'msw'
 import { flushSync } from 'react-dom'
 import { toast } from 'sonner'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 
 import {
   formatDate,
@@ -59,6 +67,15 @@ vi.mock('sonner', () => ({
     error: vi.fn(),
   },
 }))
+
+beforeAll(() => {
+  // Radix Select uses pointer-capture and scroll APIs that jsdom does not
+  // implement.
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
 
 function makeStation(overrides: Partial<StationSummary> = {}): StationSummary {
   return {
@@ -381,6 +398,105 @@ describe('StationList', () => {
       expect(last?.searchParams.get('kind')).toBe('FB')
       expect(last?.searchParams.get('status')).toBe('ACTIVE')
       expect(last?.searchParams.get('source_type')).toBe('RRL')
+    })
+  })
+
+  it('always sends the default name sort', async () => {
+    const requests: URL[] = []
+    server.use(stationListHandler(() => page([makeStation()]), requests))
+
+    renderStationPanel()
+
+    await screen.findByText('Alpha FM')
+    expect(
+      screen.getByRole('combobox', { name: 'Sortowanie stacji' }),
+    ).toHaveTextContent('Nazwa A–Z')
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('sort')).toBe('name')
+    })
+  })
+
+  it('sorts by name descending, resets offset, and clears prefetched pages', async () => {
+    const requests: URL[] = []
+    const firstPage = Array.from({ length: 100 }, (_, index) =>
+      makeStation({
+        id: `station-${index + 1}`,
+        station_name: `Stacja ${index + 1}`,
+      }),
+    )
+
+    server.use(
+      stationListHandler((url) => {
+        const sort = url.searchParams.get('sort')
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+
+        if (offset === 100) {
+          return page(
+            [
+              makeStation({
+                id: 'station-101',
+                station_name: 'Ostatnia stacja',
+              }),
+            ],
+            { total: 101, offset: 100 },
+          )
+        }
+
+        if (sort === 'name_desc') {
+          return page(
+            [
+              makeStation({
+                id: 'station-z',
+                station_name: 'Żuraw',
+              }),
+            ],
+            { total: 1 },
+          )
+        }
+
+        return page(firstPage, { total: 101 })
+      }, requests),
+    )
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByText('Stacja 1')
+    await user.click(screen.getByRole('button', { name: 'Wczytaj więcej' }))
+    await screen.findByText('Ostatnia stacja')
+    expect(screen.getAllByTestId('station-row')).toHaveLength(101)
+
+    await user.click(
+      screen.getByRole('combobox', { name: 'Sortowanie stacji' }),
+    )
+
+    for (const label of [
+      'Nazwa A–Z',
+      'Nazwa Z–A',
+      'Status',
+      'Źródło',
+      'Rodzaj',
+      'Ważne do',
+    ]) {
+      expect(
+        await screen.findByRole('option', { name: label }),
+      ).toBeInTheDocument()
+    }
+
+    await user.click(screen.getByRole('option', { name: 'Nazwa Z–A' }))
+
+    expect(await screen.findByText('Żuraw')).toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: 'Sortowanie stacji' }),
+    ).toHaveTextContent('Nazwa Z–A')
+    expect(screen.getAllByTestId('station-row')).toHaveLength(1)
+    expect(screen.queryByText('Stacja 1')).not.toBeInTheDocument()
+    expect(screen.queryByText('Ostatnia stacja')).not.toBeInTheDocument()
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('name_desc')
+      expect(last?.searchParams.get('offset')).toBe('0')
     })
   })
 
