@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0018_ingest_quality_and_site_category.sql.
+-- 0019_sorting_indexes.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2414,6 +2414,33 @@ BEGIN
           AND pg_get_indexdef(i.indexrelid) LIKE '%id DESC%'
     ) THEN
         RAISE EXCEPTION 'ingest_runs_source_started_idx must be (source_type, started_at DESC, id DESC)';
+    END IF;
+END
+$$;
+
+-- 0019: the default station list order sorts station_name with the ICU
+-- pl-PL collation. The index must carry that collation and keep the query's
+-- partial predicate so the planner can use it.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        JOIN pg_collation coll ON coll.oid = i.indcollation[0]
+        WHERE ic.relname = 'stations_name_pl_idx'
+          AND tc.relname = 'stations'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 1
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'station_name'
+          AND coll.collname = 'pl-PL-x-icu'
+          AND i.indpred IS NOT NULL
+          AND pg_get_expr(i.indpred, i.indrelid) =
+              '(station_name IS NOT NULL)'
+    ) THEN
+        RAISE EXCEPTION 'stations_name_pl_idx must be a partial btree index on (station_name COLLATE "pl-PL-x-icu") WHERE station_name IS NOT NULL';
     END IF;
 END
 $$;

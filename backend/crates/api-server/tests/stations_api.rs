@@ -26,6 +26,11 @@ const ROW_HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const ROW_HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ROW_HASH_SOURCE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
+const IP_SORT_NAMES: &str = "203.0.113.46";
+const IP_SORT_FIELDS: &str = "203.0.113.47";
+const IP_SORT_PAGES: &str = "203.0.113.48";
+const IP_SORT_INVALID: &str = "203.0.113.49";
+
 struct Fixtures {
     alpha: Uuid,
     beta: Uuid,
@@ -192,6 +197,47 @@ async fn insert_history(
     .expect("station history is inserted");
 }
 
+/// A minimal station row for the sort tests. All rows share the same snapshot
+/// and differ only in the fields exercised by a sort.
+struct SortStation<'a> {
+    id: Uuid,
+    name: Option<&'a str>,
+    status: &'a str,
+    source_type: &'a str,
+    kind: &'a str,
+    valid_to: Option<&'a str>,
+}
+
+async fn insert_sort_station(tx: &mut Transaction<'_, Postgres>, seed: SortStation<'_>) {
+    sqlx::query(
+        "INSERT INTO stations (\
+             id, business_key, source_type, source_record_id, station_name, station_kind, \
+             location_name, location_precision, status, valid_to, first_seen_snapshot, \
+             last_seen_snapshot, data_quality, occurrence_count, source_dataset, source_file, \
+             source_url, source_license, retrieved_at, row_hash\
+         ) VALUES (\
+             $1, $2, $3, $2, $4, $5, $4, 'UNKNOWN', $6::station_status, $7::date, \
+             '2026-09-30', '2026-09-30', 'HIGH', 1, 'test', 'test.xlsx', \
+             'https://example.test/test.xlsx', 'CC BY 4.0', now(), $8\
+         )",
+    )
+    .bind(seed.id)
+    .bind(format!("sort-{}", seed.id))
+    .bind(seed.source_type)
+    .bind(seed.name)
+    .bind(seed.kind)
+    .bind(seed.status)
+    .bind(seed.valid_to)
+    .bind(format!("{:<64}", seed.id))
+    .execute(&mut **tx)
+    .await
+    .expect("sort station is inserted");
+}
+
+fn uuid(value: u128) -> Uuid {
+    Uuid::from_u128(value)
+}
+
 /// Seeds two stations with channels and provenance, then moves station alpha
 /// to a newer snapshot so current and historical reads differ.
 async fn seed_fixtures(pool: &PgPool) -> Fixtures {
@@ -312,6 +358,19 @@ fn item_names(body: &Value) -> Vec<String> {
                 .as_str()
                 .expect("station name")
                 .to_string()
+        })
+        .collect()
+}
+
+fn item_ids(body: &Value) -> Vec<Uuid> {
+    items(body)
+        .iter()
+        .map(|item| {
+            item["id"]
+                .as_str()
+                .expect("station id")
+                .parse::<Uuid>()
+                .expect("station id is a uuid")
         })
         .collect()
 }
@@ -492,6 +551,309 @@ async fn station_list_supports_filters_bbox_and_pagination(pool: PgPool) {
         assert_eq!(response.status(), status, "{query}");
         let body = body_json(response).await;
         assert_eq!(body["error"]["code"], code, "{query}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_list_sorts_polish_names_with_icu_collation(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SORT_NAMES,
+        "station-sort-names-admin",
+        "station sort names password",
+    )
+    .await;
+
+    // Polish alphabet order. Ł after L and Ż after Z are the cases the
+    // cluster's en_US.utf8 collation gets wrong (Łódź sorts before Lublin
+    // under libc); Ą/Ć/Ę/Ś sit after their base letters.
+    let ordered_names = [
+        "A", "Ą", "C", "Ć", "E", "Ę", "L", "Lublin", "Ł", "Łódź", "S", "Ś", "Z", "Ź", "Ż",
+    ];
+    let ordered_ids: Vec<Uuid> = (0..ordered_names.len())
+        .map(|index| uuid(1_000 + index as u128))
+        .collect();
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    // Insert in reverse so the physical order cannot mask a missing ORDER BY.
+    for (name, id) in ordered_names.iter().zip(&ordered_ids).rev() {
+        insert_sort_station(
+            &mut tx,
+            SortStation {
+                id: *id,
+                name: Some(*name),
+                status: "ACTIVE",
+                source_type: "RRL",
+                kind: "FB",
+                valid_to: None,
+            },
+        )
+        .await;
+    }
+    let unnamed = uuid(2_000);
+    insert_sort_station(
+        &mut tx,
+        SortStation {
+            id: unnamed,
+            name: None,
+            status: "ACTIVE",
+            source_type: "RRL",
+            kind: "FB",
+            valid_to: None,
+        },
+    )
+    .await;
+    tx.commit().await.expect("transaction commits");
+
+    let mut ascending = ordered_ids.clone();
+    ascending.push(unnamed);
+    let mut descending = ordered_ids.clone();
+    descending.reverse();
+    // NULLS LAST for both directions.
+    descending.push(unnamed);
+
+    let uri = |query: &str, as_of: bool| {
+        let mut uri = String::from("/api/v1/stations");
+        if as_of {
+            uri.push_str("?as_of=2026-09-30");
+            if !query.is_empty() {
+                uri.push('&');
+                uri.push_str(query);
+            }
+        } else if !query.is_empty() {
+            uri.push('?');
+            uri.push_str(query);
+        }
+        uri
+    };
+
+    for (query, expected) in [
+        ("sort=name", ascending.as_slice()),
+        ("sort=name_desc", descending.as_slice()),
+        // An absent or empty sort keeps the default name ordering.
+        ("", ascending.as_slice()),
+        ("sort=", ascending.as_slice()),
+    ] {
+        for as_of in [false, true] {
+            let uri = uri(query, as_of);
+            let response = get(&app, &uri, &jar, IP_SORT_NAMES).await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = body_json(response).await;
+            assert_eq!(body["total"], 16, "{uri}");
+            assert_eq!(
+                item_ids(&body).as_slice(),
+                expected,
+                "{uri} must use the Polish ICU ordering"
+            );
+            assert!(
+                items(&body).last().expect("last item")["station_name"].is_null(),
+                "{uri} must sort unnamed stations last"
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_list_sorts_by_each_metadata_field(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SORT_FIELDS,
+        "station-sort-fields-admin",
+        "station sort fields password",
+    )
+    .await;
+
+    let alpha = uuid(3_001);
+    let bravo = uuid(3_002);
+    let charlie = uuid(3_003);
+    let delta = uuid(3_004);
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    // Insert out of every sort order; ids are unique so the tie-breaker is
+    // deterministic for equal primary keys.
+    for seed in [
+        SortStation {
+            id: charlie,
+            name: Some("Charlie"),
+            status: "EXPIRED",
+            source_type: "BROADCAST_TV",
+            kind: "BROADCAST",
+            valid_to: Some("2026-06-30"),
+        },
+        SortStation {
+            id: alpha,
+            name: Some("Alpha"),
+            status: "ACTIVE",
+            source_type: "RRL",
+            kind: "FB",
+            valid_to: Some("2027-01-01"),
+        },
+        SortStation {
+            id: delta,
+            name: Some("Delta"),
+            status: "CONFIRMED_DEAD",
+            source_type: "RRL",
+            kind: "FB",
+            valid_to: None,
+        },
+        SortStation {
+            id: bravo,
+            name: Some("Bravo"),
+            status: "ACTIVE",
+            source_type: "RRL",
+            kind: "LINK",
+            valid_to: Some("2026-12-31"),
+        },
+    ] {
+        insert_sort_station(&mut tx, seed).await;
+    }
+    tx.commit().await.expect("transaction commits");
+
+    // status uses the station_status enum order (ACTIVE, EXPIRED,
+    // CONFIRMED_DEAD), not the alphabetical label order.
+    let cases = [
+        ("status", vec![alpha, bravo, charlie, delta]),
+        ("source_type", vec![charlie, alpha, bravo, delta]),
+        ("kind", vec![charlie, alpha, delta, bravo]),
+        ("valid_to", vec![charlie, bravo, alpha, delta]),
+        ("name", vec![alpha, bravo, charlie, delta]),
+        ("name_desc", vec![delta, charlie, bravo, alpha]),
+    ];
+
+    for (sort, expected) in cases {
+        for as_of in [false, true] {
+            let uri = if as_of {
+                format!("/api/v1/stations?as_of=2026-09-30&sort={sort}")
+            } else {
+                format!("/api/v1/stations?sort={sort}")
+            };
+            let response = get(&app, &uri, &jar, IP_SORT_FIELDS).await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = body_json(response).await;
+            assert_eq!(body["total"], 4, "{uri}");
+            assert_eq!(item_ids(&body), expected, "{uri}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_list_paginates_duplicate_names_without_gaps_or_repeats(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SORT_PAGES,
+        "station-sort-pages-admin",
+        "station sort pages password",
+    )
+    .await;
+
+    const DUPLICATE: &str = "Stacja Duplikat";
+    let inserted_ids = [
+        uuid(5_003),
+        uuid(5_001),
+        uuid(5_005),
+        uuid(5_002),
+        uuid(5_004),
+    ];
+
+    let mut tx = begin_snapshot(&state.db, "2026-09-30").await;
+    for id in inserted_ids {
+        insert_sort_station(
+            &mut tx,
+            SortStation {
+                id,
+                name: Some(DUPLICATE),
+                status: "ACTIVE",
+                source_type: "RRL",
+                kind: "FB",
+                valid_to: None,
+            },
+        )
+        .await;
+    }
+    tx.commit().await.expect("transaction commits");
+
+    let mut ascending = inserted_ids.to_vec();
+    ascending.sort();
+    let mut descending = ascending.clone();
+    descending.reverse();
+
+    for (sort, expected) in [
+        ("name", ascending.as_slice()),
+        ("name_desc", descending.as_slice()),
+    ] {
+        for as_of in [false, true] {
+            let mut paged = Vec::new();
+            for offset in [0, 2, 4] {
+                let uri = if as_of {
+                    format!("/api/v1/stations?as_of=2026-09-30&sort={sort}&limit=2&offset={offset}")
+                } else {
+                    format!("/api/v1/stations?sort={sort}&limit=2&offset={offset}")
+                };
+                let response = get(&app, &uri, &jar, IP_SORT_PAGES).await;
+                assert_eq!(response.status(), StatusCode::OK, "{uri}");
+                let body = body_json(response).await;
+                assert_eq!(body["total"], 5, "{uri}");
+                let page = item_ids(&body);
+                assert_eq!(page.len(), if offset == 4 { 1 } else { 2 }, "{uri}");
+                paged.extend(page);
+            }
+
+            assert_eq!(
+                paged.as_slice(),
+                expected,
+                "sort={sort} as_of={as_of} must page every row exactly once"
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn station_list_rejects_unknown_sort(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SORT_INVALID,
+        "station-sort-invalid-admin",
+        "station sort invalid password",
+    )
+    .await;
+
+    for sort in [
+        "id",
+        "status_desc",
+        "name_desc,status",
+        "NAME",
+        "valid_to.asc",
+    ] {
+        let uri = format!("/api/v1/stations?sort={sort}");
+        let response = get(&app, &uri, &jar, IP_SORT_INVALID).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "bad_request", "{uri}");
+        assert_eq!(
+            body["error"]["message"],
+            "sort must be one of name, name_desc, status, source_type, kind, valid_to",
+            "{uri}"
+        );
     }
 }
 

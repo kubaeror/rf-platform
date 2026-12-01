@@ -34,6 +34,75 @@ pub struct Pagination {
     pub offset: i64,
 }
 
+/// A validated ordering for the station list.
+///
+/// `Name` is the default. Every variant ends with the stable id tie-breaker so
+/// pagination cannot repeat or skip rows that share a sort key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StationSort {
+    #[default]
+    Name,
+    NameDesc,
+    Status,
+    SourceType,
+    Kind,
+    ValidTo,
+}
+
+impl StationSort {
+    /// The accepted `sort` values, in the order shown to clients.
+    pub const VALUES: &'static str = "name, name_desc, status, source_type, kind, valid_to";
+
+    /// Parses an allowlisted `sort` value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "name" => Some(Self::Name),
+            "name_desc" => Some(Self::NameDesc),
+            "status" => Some(Self::Status),
+            "source_type" => Some(Self::SourceType),
+            "kind" => Some(Self::Kind),
+            "valid_to" => Some(Self::ValidTo),
+            _ => None,
+        }
+    }
+
+    /// The primary `ORDER BY` expression.
+    ///
+    /// Station names use the Polish ICU collation so diacritics follow the
+    /// Polish alphabet instead of the en_US cluster default.
+    fn order_by(self) -> &'static str {
+        match self {
+            Self::Name => "s.station_name COLLATE \"pl-PL-x-icu\" ASC NULLS LAST",
+            Self::NameDesc => "s.station_name COLLATE \"pl-PL-x-icu\" DESC NULLS LAST",
+            Self::Status => "s.status ASC",
+            Self::SourceType => "s.source_type ASC",
+            Self::Kind => "s.station_kind ASC",
+            Self::ValidTo => "s.valid_to ASC NULLS LAST",
+        }
+    }
+
+    /// The direction shared by the primary key and its id tie-breaker.
+    fn direction(self) -> &'static str {
+        match self {
+            Self::NameDesc => "DESC",
+            _ => "ASC",
+        }
+    }
+}
+
+/// Pushes the `ORDER BY` clause for the station summary list.
+///
+/// `id_column` is the stable identity column of the queried relation: `s.id`
+/// for the live table and `s.station_id` for the state-history subquery.
+fn push_station_order(builder: &mut QueryBuilder<Postgres>, sort: StationSort, id_column: &str) {
+    builder.push(" ORDER BY ");
+    builder.push(sort.order_by());
+    builder.push(", ");
+    builder.push(id_column);
+    builder.push(" ");
+    builder.push(sort.direction());
+}
+
 /// Filters shared by the current and historical station list.
 #[derive(Debug, Clone, Default)]
 pub struct StationFilters {
@@ -42,6 +111,7 @@ pub struct StationFilters {
     pub status: Option<String>,
     pub source_type: Option<String>,
     pub bbox: Option<Bbox>,
+    pub sort: StationSort,
     pub as_of: Option<NaiveDate>,
 }
 
@@ -347,7 +417,8 @@ pub async fn list_stations(
     let (rows, total) = match filters.as_of {
         Some(_) => {
             let mut query = historical_summary_query(filters);
-            query.push(" ORDER BY s.station_name ASC NULLS LAST, s.station_id ASC LIMIT ");
+            push_station_order(&mut query, filters.sort, "s.station_id");
+            query.push(" LIMIT ");
             query.push_bind(page.limit);
             query.push(" OFFSET ");
             query.push_bind(page.offset);
@@ -368,7 +439,8 @@ pub async fn list_stations(
         }
         None => {
             let mut query = current_summary_query(filters);
-            query.push(" ORDER BY s.station_name ASC NULLS LAST, s.id ASC LIMIT ");
+            push_station_order(&mut query, filters.sort, "s.id");
+            query.push(" LIMIT ");
             query.push_bind(page.limit);
             query.push(" OFFSET ");
             query.push_bind(page.offset);
@@ -704,6 +776,89 @@ mod tests {
             !predicate.contains("::geography"),
             "{query} must not use a geography envelope: {sql}"
         );
+    }
+
+    #[test]
+    fn station_sort_parses_allowlisted_values() {
+        for (value, expected) in [
+            ("name", StationSort::Name),
+            ("name_desc", StationSort::NameDesc),
+            ("status", StationSort::Status),
+            ("source_type", StationSort::SourceType),
+            ("kind", StationSort::Kind),
+            ("valid_to", StationSort::ValidTo),
+        ] {
+            assert_eq!(StationSort::parse(value), Some(expected), "{value}");
+        }
+
+        for value in ["", "NAME", "name,status", "valid_to DESC", "id"] {
+            assert_eq!(StationSort::parse(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn station_sort_defaults_to_name() {
+        assert_eq!(StationSort::default(), StationSort::Name);
+        assert_eq!(StationFilters::default().sort, StationSort::Name);
+    }
+
+    fn station_order_sql(sort: StationSort, id_column: &str) -> String {
+        let mut builder = QueryBuilder::<Postgres>::new("SELECT 1");
+        push_station_order(&mut builder, sort, id_column);
+        builder.sql().as_str().to_string()
+    }
+
+    #[test]
+    fn station_order_is_allowlisted_with_id_tie_breaker() {
+        for (sort, expected) in [
+            (
+                StationSort::Name,
+                "s.station_name COLLATE \"pl-PL-x-icu\" ASC NULLS LAST, s.id ASC",
+            ),
+            (
+                StationSort::NameDesc,
+                "s.station_name COLLATE \"pl-PL-x-icu\" DESC NULLS LAST, s.id DESC",
+            ),
+            (StationSort::Status, "s.status ASC, s.id ASC"),
+            (StationSort::SourceType, "s.source_type ASC, s.id ASC"),
+            (StationSort::Kind, "s.station_kind ASC, s.id ASC"),
+            (StationSort::ValidTo, "s.valid_to ASC NULLS LAST, s.id ASC"),
+        ] {
+            assert_eq!(
+                station_order_sql(sort, "s.id"),
+                format!("SELECT 1 ORDER BY {expected}"),
+                "{sort:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_station_order_ties_break_on_station_id() {
+        for (sort, expected) in [
+            (
+                StationSort::Name,
+                "s.station_name COLLATE \"pl-PL-x-icu\" ASC NULLS LAST",
+            ),
+            (
+                StationSort::NameDesc,
+                "s.station_name COLLATE \"pl-PL-x-icu\" DESC NULLS LAST",
+            ),
+            (StationSort::Status, "s.status ASC"),
+            (StationSort::SourceType, "s.source_type ASC"),
+            (StationSort::Kind, "s.station_kind ASC"),
+            (StationSort::ValidTo, "s.valid_to ASC NULLS LAST"),
+        ] {
+            let direction = if sort == StationSort::NameDesc {
+                "DESC"
+            } else {
+                "ASC"
+            };
+            assert_eq!(
+                station_order_sql(sort, "s.station_id"),
+                format!("SELECT 1 ORDER BY {expected}, s.station_id {direction}"),
+                "{sort:?}"
+            );
+        }
     }
 
     #[test]

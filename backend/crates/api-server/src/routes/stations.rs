@@ -8,7 +8,7 @@ use chrono::NaiveDate;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::db::stations::{self, Bbox, StationFilters};
+use crate::db::stations::{self, Bbox, StationFilters, StationSort};
 use crate::error::ApiError;
 use crate::models::{
     HistoryItem, Page, StationDetail, StationDetailQuery, StationHistoryQuery, StationListQuery,
@@ -36,6 +36,7 @@ pub async fn list_stations(
         status: normalize(query.status),
         source_type: normalize(query.source_type),
         bbox: parse_bbox(query.bbox.as_deref())?,
+        sort: parse_sort(query.sort.as_deref())?,
         as_of: parse_as_of(query.as_of.as_deref())?,
     };
     let page = pagination(query.limit, query.offset);
@@ -69,6 +70,16 @@ pub async fn get_station_history(
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("station not found"))
+}
+
+fn parse_sort(value: Option<&str>) -> Result<StationSort, ApiError> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(StationSort::default());
+    };
+
+    StationSort::parse(raw).ok_or_else(|| {
+        ApiError::bad_request(format!("sort must be one of {}", StationSort::VALUES))
+    })
 }
 
 fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {

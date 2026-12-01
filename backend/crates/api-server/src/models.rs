@@ -510,6 +510,7 @@ pub struct StationListQuery {
     pub kind: Option<String>,
     pub status: Option<String>,
     pub source_type: Option<String>,
+    pub sort: Option<String>,
     pub as_of: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
