@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,18 +6,28 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import {
   formatWorkerAge,
   formatWorkerInterval,
+  formatWorkerRetention,
+  groupWorkersByCategory,
+  workerFetchModeLabel,
   workerHealthLabel,
+  workerKindBadgeLabel,
+  WORKER_CATEGORY_ORDER,
 } from '@/features/admin/workers/useWorkers'
 import { AdminWorkersPage } from '@/routes/AdminWorkersPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
-import type { Role, WorkerStatus } from '@/types/api'
+import type {
+  Role,
+  WorkerRunSummary,
+  WorkerStatus,
+} from '@/types/api'
 
 const requests: URL[] = []
+const detailRequests: URL[] = []
 
 beforeAll(() => {
-  // Radix DropdownMenu uses pointer-capture and scroll APIs that jsdom does not
-  // implement.
+  // Radix Dialog, Sheet, and Select use pointer-capture and scroll APIs that
+  // jsdom does not implement.
   Element.prototype.hasPointerCapture = () => false
   Element.prototype.setPointerCapture = () => {}
   Element.prototype.releasePointerCapture = () => {}
@@ -26,26 +36,60 @@ beforeAll(() => {
 
 beforeEach(() => {
   requests.length = 0
+  detailRequests.length = 0
 })
 
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  document.cookie = 'rf_csrf=; Max-Age=0; path=/'
 })
 
 function makeWorker(overrides: Partial<WorkerStatus> = {}): WorkerStatus {
-  return {
+  const base: WorkerStatus = {
     worker: 'brandmeister',
+    source_key: 'BRANDMEISTER',
+    source_name: 'BrandMeister',
+    category: 'LIVE_RF',
+    data_category: 'LIVE_NODES',
+    worker_kind: 'LIVE_POLL',
+    fetch_mode: 'HTTP_JSON',
+    deployment_kind: 'interval',
+    health_mode: 'interval',
+    endpoint: 'https://api.example.test/v2/device?***',
+    schedule: 'every 90s',
+    priority: 10,
+    enabled: true,
+    needs_network: true,
+    needs_secrets: false,
+    secret_env_prefix: null,
+    retention_days: 7,
     status: 'OK',
-    expected_interval_secs: 60,
-    last_started_at: '2026-11-01T12:00:00Z',
-    last_finished_at: '2026-11-01T12:00:30Z',
-    last_success_at: '2026-11-01T12:00:30Z',
+    expected_interval_secs: 90,
+    last_started_at: '2026-11-30T11:58:00Z',
+    last_finished_at: '2026-11-30T11:58:30Z',
+    last_success_at: '2026-11-30T11:58:30Z',
     last_error: null,
     items_seen: 120,
     items_changed: 4,
     age_seconds: 30,
     healthy: true,
+    has_run: true,
+  }
+
+  return Object.assign(base, overrides)
+}
+
+function makeRun(overrides: Partial<WorkerRunSummary> = {}): WorkerRunSummary {
+  return {
+    id: 1,
+    worker: 'brandmeister',
+    started_at: '2026-11-30T11:58:00Z',
+    finished_at: '2026-11-30T11:58:30Z',
+    status: 'OK',
+    items_seen: 120,
+    items_changed: 4,
+    error: null,
     ...overrides,
   }
 }
@@ -58,11 +102,31 @@ function meHandler(role: Role) {
   )
 }
 
-function workersHandler(workers: WorkerStatus[]) {
+function workersHandler(getWorkers: () => WorkerStatus[]) {
   return http.get('/api/v1/admin/workers', ({ request }) => {
     requests.push(new URL(request.url))
 
-    return HttpResponse.json({ workers })
+    return HttpResponse.json({ workers: getWorkers() })
+  })
+}
+
+function workerDetailHandler(
+  getWorker: (worker: string) => WorkerStatus | undefined,
+  getRuns: (worker: string) => WorkerRunSummary[] = () => [],
+) {
+  return http.get('/api/v1/admin/workers/:worker', ({ params, request }) => {
+    const name = String(params.worker)
+    detailRequests.push(new URL(request.url))
+    const worker = getWorker(name)
+
+    if (!worker) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'nie znaleziono workera' } },
+        { status: 404 },
+      )
+    }
+
+    return HttpResponse.json({ worker, runs: getRuns(name) })
   })
 }
 
@@ -84,46 +148,306 @@ async function waitForRequestCount(expected: number) {
   expect(requests.length).toBe(expected)
 }
 
+async function selectOption(
+  user: ReturnType<typeof userEvent.setup>,
+  combobox: string,
+  option: string,
+) {
+  await user.click(screen.getByRole('combobox', { name: combobox }))
+  await user.click(await screen.findByRole('option', { name: option }))
+}
+
+describe('groupWorkersByCategory', () => {
+  it('orders categories canonically and keeps unknown categories last', () => {
+    const groups = groupWorkersByCategory([
+      makeWorker({ worker: 'unknown-b', category: 'UNCATEGORIZED' }),
+      makeWorker({ worker: 'derived', category: 'DERIVED' }),
+      makeWorker({ worker: 'unknown-a', category: 'SOMETHING_NEW' }),
+      makeWorker({ worker: 'uke', category: 'UKE_PL' }),
+      makeWorker({ worker: 'unknown-c', category: 'UNCATEGORIZED' }),
+    ])
+
+    expect(groups.map((group) => group.category)).toEqual([
+      'UKE_PL',
+      'DERIVED',
+      'UNCATEGORIZED',
+      'SOMETHING_NEW',
+    ])
+    expect(groups[2].workers.map((worker) => worker.worker)).toEqual([
+      'unknown-b',
+      'unknown-c',
+    ])
+  })
+
+  it('keeps the rows inside a group in API order', () => {
+    const groups = groupWorkersByCategory([
+      makeWorker({ worker: 'z-worker', category: 'LIVE_RF' }),
+      makeWorker({ worker: 'a-worker', category: 'LIVE_RF' }),
+    ])
+
+    expect(groups[0].workers.map((worker) => worker.worker)).toEqual([
+      'z-worker',
+      'a-worker',
+    ])
+  })
+})
+
+describe('worker formatting helpers', () => {
+  it('formats heartbeat ages and missing intervals', () => {
+    expect(workerHealthLabel(true)).toBe('Zdrowy')
+    expect(workerHealthLabel(false)).toBe('Niesprawny')
+    expect(workerHealthLabel(null)).toBe('Nieznany')
+    expect(formatWorkerAge(null)).toBe('—')
+    expect(formatWorkerAge(undefined)).toBe('—')
+    expect(formatWorkerAge(Number.NaN)).toBe('—')
+    expect(formatWorkerAge(-5)).toBe('0 s temu')
+    expect(formatWorkerAge(59)).toBe('59 s temu')
+    expect(formatWorkerAge(60)).toBe('1 min temu')
+    expect(formatWorkerAge(3_599)).toBe('59 min temu')
+    expect(formatWorkerAge(3_600)).toBe('1 godz. temu')
+    expect(formatWorkerAge(7_200)).toBe('2 godz. temu')
+    expect(formatWorkerAge(86_400)).toBe('1 dzień temu')
+    expect(formatWorkerAge(172_800)).toBe('2 dni temu')
+    expect(formatWorkerInterval(0)).toBe('—')
+    expect(formatWorkerInterval(null)).toBe('—')
+    expect(formatWorkerInterval(60)).toBe('60 s')
+  })
+
+  it('maps worker kinds and fetch modes to compact labels', () => {
+    expect(workerKindBadgeLabel('DERIVED')).toBe('DERIVED')
+    expect(workerKindBadgeLabel('EXPORT')).toBe('FETCH')
+    expect(workerKindBadgeLabel('BATCH_INGEST')).toBe('FETCH')
+    expect(workerFetchModeLabel('HTTP_JSON')).toBe('HTTP')
+    expect(workerFetchModeLabel('HTTP_PAGE')).toBe('HTTP')
+    expect(workerFetchModeLabel('WEBSOCKET')).toBe('WS')
+    expect(workerFetchModeLabel('MQTT')).toBe('MQTT')
+    expect(workerFetchModeLabel('DATABASE')).toBe('DB')
+    expect(workerFetchModeLabel('COMPUTE')).toBe('COMPUTE')
+    expect(workerFetchModeLabel('FILE')).toBe('FILE')
+    expect(workerFetchModeLabel('S3')).toBe('S3')
+    expect(workerFetchModeLabel('MANUAL')).toBe('UPLOAD')
+    expect(workerFetchModeLabel('CUSTOM_MODE')).toBe('CUSTOM_MODE')
+  })
+
+  it('formats retention windows', () => {
+    expect(formatWorkerRetention(1)).toBe('1 dzień')
+    expect(formatWorkerRetention(7)).toBe('7 dni')
+    expect(formatWorkerRetention(null)).toBe('—')
+    expect(formatWorkerRetention(0)).toBe('—')
+  })
+})
+
 describe('AdminWorkersPage', () => {
-  it('shows the worker table to an admin', async () => {
+  it('groups workers by category in canonical order with UNCATEGORIZED last', async () => {
+    const categories = [
+      'DERIVED',
+      'UKE_OPEN_DATA',
+      'LIVE_RF',
+      'UKE_PL',
+      'GEOSPATIAL',
+      'EXTERNAL_STATIC',
+      'DMR_NETWORKS',
+      'MESH_LORA',
+      'ENVIRONMENT',
+      'UNCATEGORIZED',
+    ]
+
     server.use(
-      workersHandler([
-        makeWorker(),
+      workersHandler(() =>
+        categories.map((category, index) =>
+          makeWorker({ worker: `worker-${index}`, category }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Workery' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByTestId('workers-table')).toBeInTheDocument()
+
+    expect(
+      screen.getAllByTestId('worker-category-heading').map((heading) =>
+        heading.getAttribute('data-category'),
+      ),
+    ).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
+    expect(screen.getAllByTestId('worker-row')).toHaveLength(10)
+  })
+
+  it('sends the selected filters and the debounced search to the API', async () => {
+    server.use(workersHandler(() => [makeWorker()]))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+
+    await selectOption(user, 'Filtr kategorii', 'UKE_PL')
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('category')).toBe('UKE_PL'),
+    )
+
+    await selectOption(user, 'Filtr danych', 'STATIONS')
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('data_category')).toBe(
+        'STATIONS',
+      ),
+    )
+
+    await selectOption(user, 'Filtr rodzaju', 'BATCH_INGEST')
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('kind')).toBe('BATCH_INGEST'),
+    )
+
+    await selectOption(user, 'Filtr statusu', 'Nieudany')
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('status')).toBe('FAILED'),
+    )
+
+    await selectOption(user, 'Filtr flagi', 'Wyłączone')
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('enabled')).toBe('false'),
+    )
+
+    await user.type(screen.getByLabelText('Szukaj workera'), 'brand')
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('q')).toBe('brand')
+      expect(last?.searchParams.get('category')).toBe('UKE_PL')
+      expect(last?.searchParams.get('data_category')).toBe('STATIONS')
+      expect(last?.searchParams.get('kind')).toBe('BATCH_INGEST')
+      expect(last?.searchParams.get('status')).toBe('FAILED')
+      expect(last?.searchParams.get('enabled')).toBe('false')
+      expect(last?.searchParams.get('sort')).toBeNull()
+      expect(last?.searchParams.get('order')).toBeNull()
+    })
+  })
+
+  it('sorts from column headers, toggles direction, and sets aria-sort', async () => {
+    server.use(workersHandler(() => [makeWorker()]))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+
+    const workerHeader = screen.getByRole('columnheader', { name: /Worker/ })
+    const categoryHeader = screen.getByRole('columnheader', {
+      name: /Kategoria/,
+    })
+    const intervalHeader = screen.getByRole('columnheader', { name: 'Interwał' })
+
+    expect(categoryHeader).toHaveAttribute('aria-sort', 'none')
+    expect(workerHeader).toHaveAttribute('aria-sort', 'none')
+    expect(intervalHeader).not.toHaveAttribute('aria-sort')
+
+    await user.click(screen.getByRole('button', { name: 'Worker — sortuj' }))
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('worker')
+      expect(last?.searchParams.get('order')).toBe('asc')
+    })
+    expect(
+      screen.getByRole('columnheader', { name: /Worker/ }),
+    ).toHaveAttribute('aria-sort', 'ascending')
+    expect(
+      screen.getByRole('columnheader', { name: /Kategoria/ }),
+    ).toHaveAttribute('aria-sort', 'none')
+
+    await user.click(screen.getByRole('button', { name: 'Worker — sortuj' }))
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('worker')
+      expect(last?.searchParams.get('order')).toBe('desc')
+    })
+    expect(
+      screen.getByRole('columnheader', { name: /Worker/ }),
+    ).toHaveAttribute('aria-sort', 'descending')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Ostatni sukces — sortuj' }),
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('last_success_at')
+      expect(last?.searchParams.get('order')).toBe('desc')
+    })
+    expect(
+      screen.getByRole('columnheader', { name: /Ostatni sukces/ }),
+    ).toHaveAttribute('aria-sort', 'descending')
+
+    await user.click(screen.getByRole('button', { name: 'Widziane — sortuj' }))
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('items_seen')
+      expect(last?.searchParams.get('order')).toBe('desc')
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Kategoria — sortuj' }),
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('category')
+      expect(last?.searchParams.get('order')).toBe('asc')
+    })
+  })
+
+  it('shows FETCH and DERIVED badges plus compact fetch modes', async () => {
+    server.use(
+      workersHandler(() => [
         makeWorker({
-          worker: 'sondehub',
-          status: 'FAILED',
-          last_error: 'connection refused',
-          items_seen: 7,
-          items_changed: 0,
-          age_seconds: 600,
-          healthy: false,
+          worker: 'fetch-worker',
+          category: 'LIVE_RF',
+          worker_kind: 'LIVE_POLL',
+          fetch_mode: 'HTTP_JSON',
         }),
         makeWorker({
-          worker: 'web-sdr',
-          last_success_at: '2026-11-01T11:45:00Z',
-          age_seconds: 900,
-          healthy: false,
+          worker: 'derived-worker',
+          category: 'GEOSPATIAL',
+          worker_kind: 'DERIVED',
+          fetch_mode: 'COMPUTE',
         }),
+      ]),
+    )
+
+    renderPage()
+
+    const rows = await screen.findAllByTestId('worker-row')
+    const fetchRow = rows.find(
+      (row) => row.getAttribute('data-worker') === 'fetch-worker',
+    )
+    const derivedRow = rows.find(
+      (row) => row.getAttribute('data-worker') === 'derived-worker',
+    )
+
+    expect(fetchRow).toBeDefined()
+    expect(derivedRow).toBeDefined()
+
+    expect(within(fetchRow!).getByText('FETCH')).toHaveAttribute(
+      'data-variant',
+      'default',
+    )
+    expect(within(fetchRow!).getByText('HTTP')).toBeInTheDocument()
+    expect(within(derivedRow!).getByText('DERIVED')).toHaveAttribute(
+      'data-variant',
+      'secondary',
+    )
+    expect(within(derivedRow!).getByText('COMPUTE')).toBeInTheDocument()
+  })
+
+  it('keeps not-yet-run catalog rows visible', async () => {
+    server.use(
+      workersHandler(() => [
         makeWorker({
-          worker: 'no-interval',
-          expected_interval_secs: 0,
-          age_seconds: 30,
-          healthy: null,
-        }),
-        makeWorker({
-          worker: 'running-fresh',
-          status: 'RUNNING',
-          age_seconds: 10,
-          healthy: true,
-        }),
-        makeWorker({
-          worker: 'running-stale',
-          status: 'RUNNING',
-          age_seconds: 600,
-          healthy: false,
-        }),
-        makeWorker({
-          worker: 'unknown-worker',
+          worker: 'catalog-only',
           status: 'UNKNOWN',
           expected_interval_secs: 0,
           last_started_at: null,
@@ -133,94 +457,264 @@ describe('AdminWorkersPage', () => {
           items_changed: 0,
           age_seconds: null,
           healthy: null,
+          has_run: false,
         }),
       ]),
     )
 
     renderPage()
 
-    expect(
-      await screen.findByRole('heading', { name: 'Workery' }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        'Status workerów odświeżany co 15 sekund. Widok tylko do odczytu.',
-      ),
-    ).toBeInTheDocument()
-    expect(await screen.findByTestId('workers-table')).toBeInTheDocument()
+    const row = await screen.findByTestId('worker-row')
+    expect(within(row).getByText('catalog-only')).toBeInTheDocument()
+    expect(within(row).getAllByText('Jeszcze nie uruchomiono')).toHaveLength(2)
+    expect(within(row).getAllByText('—').length).toBeGreaterThan(0)
+  })
 
-    for (const column of [
-      'Worker',
-      'Status',
-      'Zdrowie',
-      'Ostatni sukces',
-      'Interwał',
-      'Widziane',
-      'Zmienione',
-      'Ostatni błąd',
-    ]) {
+  it('opens the detail drawer with a redacted endpoint and recent runs', async () => {
+    const worker = makeWorker({
+      worker: 'web-sdr',
+      source_key: 'WEBSDR',
+      source_name: 'WebSDR',
+      endpoint: 'https://sdr.example.test/api?token=***',
+      schedule: 'every 300s',
+      retention_days: 14,
+      last_error: 'connection refused',
+    })
+    const runs = [
+      makeRun({
+        id: 2,
+        worker: 'web-sdr',
+        status: 'FAILED',
+        items_seen: 0,
+        items_changed: 0,
+        error: 'timeout',
+        started_at: '2026-11-30T12:00:00Z',
+        finished_at: '2026-11-30T12:01:00Z',
+      }),
+      makeRun({ id: 1, worker: 'web-sdr' }),
+    ]
+
+    server.use(
+      workersHandler(() => [worker]),
+      workerDetailHandler(() => worker, () => runs),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+    await user.click(
+      screen.getByRole('button', { name: 'Szczegóły workera web-sdr' }),
+    )
+
+    const drawer = await screen.findByTestId('worker-detail-drawer')
+    expect(within(drawer).getByText('web-sdr')).toBeInTheDocument()
+    expect(within(drawer).getAllByText('WebSDR').length).toBeGreaterThan(0)
+    expect(within(drawer).getByText('WEBSDR')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('https://sdr.example.test/api?token=***'),
+    ).toBeInTheDocument()
+    expect(within(drawer).getByText('every 300s')).toBeInTheDocument()
+    expect(within(drawer).getByText('14 dni')).toBeInTheDocument()
+    expect(within(drawer).getByText('connection refused')).toBeInTheDocument()
+
+    const runsTable = within(drawer).getByTestId('worker-runs-table')
+    const runRows = within(runsTable).getAllByTestId('worker-run-row')
+    expect(runRows).toHaveLength(2)
+    expect(within(runRows[0]).getByText('Nieudany')).toBeInTheDocument()
+    expect(within(runRows[0]).getByText('timeout')).toBeInTheDocument()
+    expect(within(runRows[1]).getByText('Działa')).toBeInTheDocument()
+
+    expect(detailRequests).toHaveLength(1)
+    expect(detailRequests[0].pathname).toBe(
+      '/api/v1/admin/workers/web-sdr',
+    )
+  })
+
+  it('shows a not-yet-run worker in the detail drawer', async () => {
+    const worker = makeWorker({
+      worker: 'catalog-only',
+      last_started_at: null,
+      last_finished_at: null,
+      last_success_at: null,
+      age_seconds: null,
+      healthy: null,
+      has_run: false,
+    })
+
+    server.use(
+      workersHandler(() => [worker]),
+      workerDetailHandler(() => worker),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Szczegóły workera catalog-only',
+      }),
+    )
+
+    const drawer = await screen.findByTestId('worker-detail-drawer')
+    expect(
+      within(drawer).getByText('Worker jeszcze nie był uruchamiany.'),
+    ).toBeInTheDocument()
+    expect(
+      within(drawer).getAllByText('Jeszcze nie uruchomiono').length,
+    ).toBeGreaterThan(0)
+    expect(
+      within(drawer).queryByTestId('worker-runs-table'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('requires confirmation before toggling the catalog flag', async () => {
+    let patchCalls = 0
+
+    server.use(
+      workersHandler(() => [makeWorker()]),
+      workerDetailHandler(() => makeWorker()),
+      http.patch('/api/v1/admin/workers/:worker', () => {
+        patchCalls += 1
+
+        return HttpResponse.json(makeWorker({ enabled: false }))
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+    await user.click(
+      screen.getByRole('button', { name: 'Szczegóły workera brandmeister' }),
+    )
+    await screen.findByTestId('worker-detail-drawer')
+
+    await user.click(screen.getByRole('button', { name: 'Wyłącz flagę' }))
+
+    expect(
+      await screen.findByTestId('worker-flag-confirm'),
+    ).toBeInTheDocument()
+    expect(patchCalls).toBe(0)
+
+    await user.click(screen.getByRole('button', { name: 'Anuluj' }))
+
+    await waitFor(() =>
       expect(
-        screen.getByRole('columnheader', { name: column }),
-      ).toBeInTheDocument()
-    }
-
-    const rows = screen.getAllByTestId('worker-row')
-    expect(rows).toHaveLength(7)
-
-    const healthy = rows[0]
-    expect(within(healthy).getByText('brandmeister')).toBeInTheDocument()
-    expect(within(healthy).getByText('Działa')).toHaveAttribute(
-      'data-variant',
-      'success',
+        screen.queryByTestId('worker-flag-confirm'),
+      ).not.toBeInTheDocument(),
     )
-    expect(within(healthy).getByText('Zdrowy')).toHaveAttribute(
-      'data-variant',
-      'success',
+    expect(patchCalls).toBe(0)
+  })
+
+  it('sends the catalog flag PATCH with CSRF and updates after refetch', async () => {
+    document.cookie = 'rf_csrf=csrf-123'
+    let enabled = true
+    let captured: Request | null = null
+
+    const currentWorker = () => makeWorker({ enabled })
+
+    server.use(
+      workersHandler(() => [currentWorker()]),
+      workerDetailHandler(() => currentWorker()),
+      http.patch('/api/v1/admin/workers/:worker', async ({ request }) => {
+        captured = request.clone()
+        const body = (await request.json()) as { enabled: boolean }
+        enabled = body.enabled
+
+        return HttpResponse.json(currentWorker())
+      }),
     )
-    expect(within(healthy).getByText('30 s temu')).toBeInTheDocument()
-    expect(within(healthy).getByText(/01\.11\.2026/)).toBeInTheDocument()
-    expect(within(healthy).getByText('60 s')).toBeInTheDocument()
-    expect(within(healthy).getByText('120')).toBeInTheDocument()
-    expect(within(healthy).getByText('4')).toBeInTheDocument()
-    expect(within(healthy).getByText('—')).toBeInTheDocument()
 
-    const failed = rows[1]
-    expect(within(failed).getByText('Nieudany')).toBeInTheDocument()
-    expect(within(failed).getByText('Niesprawny')).toBeInTheDocument()
-    expect(within(failed).getByText('10 min temu')).toBeInTheDocument()
-    expect(within(failed).getByText('connection refused')).toBeInTheDocument()
+    const user = userEvent.setup()
+    renderPage()
 
-    const stale = rows[2]
-    expect(within(stale).getByText('Działa')).toBeInTheDocument()
-    expect(within(stale).getByText('Niesprawny')).toBeInTheDocument()
-    expect(within(stale).getByText('15 min temu')).toBeInTheDocument()
-
-    const noInterval = rows[3]
-    expect(within(noInterval).getByText('Działa')).toBeInTheDocument()
-    expect(within(noInterval).getByText('Nieznany')).toHaveAttribute(
-      'data-variant',
-      'outline',
+    await screen.findByTestId('workers-table')
+    await user.click(
+      screen.getByRole('button', { name: 'Szczegóły workera brandmeister' }),
     )
-    expect(within(noInterval).getByText('30 s temu')).toBeInTheDocument()
+    const drawer = await screen.findByTestId('worker-detail-drawer')
+    expect(within(drawer).getByText('Włączony')).toBeInTheDocument()
 
-    const runningFresh = rows[4]
-    expect(within(runningFresh).getByText('W toku')).toBeInTheDocument()
-    expect(within(runningFresh).getByText('Zdrowy')).toBeInTheDocument()
-    expect(within(runningFresh).getByText('10 s temu')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Wyłącz flagę' }))
+    await screen.findByTestId('worker-flag-confirm')
+    await user.click(screen.getByRole('button', { name: 'Zapisz flagę' }))
 
-    const runningStale = rows[5]
-    expect(within(runningStale).getByText('W toku')).toBeInTheDocument()
-    expect(within(runningStale).getByText('Niesprawny')).toBeInTheDocument()
-    expect(within(runningStale).getByText('10 min temu')).toBeInTheDocument()
+    await waitFor(() => expect(captured).not.toBeNull())
+    expect(captured!.method).toBe('PATCH')
+    expect(captured!.headers.get('x-csrf-token')).toBe('csrf-123')
+    expect(await captured!.json()).toEqual({ enabled: false })
 
-    const unknown = rows[6]
-    expect(within(unknown).getAllByText('Nieznany')).toHaveLength(2)
-    expect(within(unknown).queryByText('0 s')).not.toBeInTheDocument()
-    expect(within(unknown).getAllByText('—').length).toBeGreaterThan(0)
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId('worker-detail-drawer')).getByText(
+          'Wyłączony',
+        ),
+      ).toBeInTheDocument(),
+    )
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId('worker-row')).getByText('Wyłączony'),
+      ).toBeInTheDocument(),
+    )
+  })
+
+  it('disables the confirmation while the PATCH is pending', async () => {
+    document.cookie = 'rf_csrf=csrf-123'
+    let release: (() => void) | null = null
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let enabled = true
+
+    const currentWorker = () => makeWorker({ enabled })
+
+    server.use(
+      workersHandler(() => [currentWorker()]),
+      workerDetailHandler(() => currentWorker()),
+      http.patch('/api/v1/admin/workers/:worker', async ({ request }) => {
+        const body = (await request.json()) as { enabled: boolean }
+        await gate
+        enabled = body.enabled
+
+        return HttpResponse.json(currentWorker())
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+    await user.click(
+      screen.getByRole('button', { name: 'Szczegóły workera brandmeister' }),
+    )
+    await screen.findByTestId('worker-detail-drawer')
+    await user.click(screen.getByRole('button', { name: 'Wyłącz flagę' }))
+    await screen.findByTestId('worker-flag-confirm')
+    await user.click(screen.getByRole('button', { name: 'Zapisz flagę' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Zapisywanie…' }),
+    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Anuluj' })).toBeDisabled()
+
+    release!()
+
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId('worker-detail-drawer')).getByText(
+          'Wyłączony',
+        ),
+      ).toBeInTheDocument(),
+    )
   })
 
   it('shows access denied to a normal user', async () => {
-    server.use(meHandler('user'), workersHandler([makeWorker()]))
+    server.use(meHandler('user'), workersHandler(() => [makeWorker()]))
 
     renderPage()
 
@@ -233,7 +727,7 @@ describe('AdminWorkersPage', () => {
 
   it('refetches every 15 seconds', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    server.use(workersHandler([makeWorker()]))
+    server.use(workersHandler(() => [makeWorker()]))
 
     renderPage()
 
@@ -259,7 +753,7 @@ describe('AdminWorkersPage', () => {
 
   it('stops polling after unmount', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    server.use(workersHandler([makeWorker()]))
+    server.use(workersHandler(() => [makeWorker()]))
 
     const { unmount } = renderPage()
 
@@ -307,7 +801,7 @@ describe('AdminWorkersPage', () => {
 
     expect(
       await screen.findByText(
-        'Nie udało się odświeżyć statusu workerów. Pokazuję ostatnie znane dane.',
+        'Nie udało się odświeżyć katalogu workerów. Pokazuję ostatnie znane dane.',
       ),
     ).toBeInTheDocument()
     expect(screen.getByTestId('workers-table')).toBeInTheDocument()
@@ -336,7 +830,7 @@ describe('AdminWorkersPage', () => {
     renderPage()
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać statusu workerów.',
+      'Nie udało się pobrać katalogu workerów.',
     )
 
     await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
@@ -346,24 +840,56 @@ describe('AdminWorkersPage', () => {
     expect(calls).toBe(2)
   })
 
-  it('formats heartbeat ages and missing intervals', () => {
-    expect(workerHealthLabel(true)).toBe('Zdrowy')
-    expect(workerHealthLabel(false)).toBe('Niesprawny')
-    expect(workerHealthLabel(null)).toBe('Nieznany')
-    expect(formatWorkerAge(null)).toBe('—')
-    expect(formatWorkerAge(undefined)).toBe('—')
-    expect(formatWorkerAge(Number.NaN)).toBe('—')
-    expect(formatWorkerAge(-5)).toBe('0 s temu')
-    expect(formatWorkerAge(59)).toBe('59 s temu')
-    expect(formatWorkerAge(60)).toBe('1 min temu')
-    expect(formatWorkerAge(3_599)).toBe('59 min temu')
-    expect(formatWorkerAge(3_600)).toBe('1 godz. temu')
-    expect(formatWorkerAge(7_200)).toBe('2 godz. temu')
-    expect(formatWorkerAge(86_400)).toBe('1 dzień temu')
-    expect(formatWorkerAge(172_800)).toBe('2 dni temu')
-    expect(formatWorkerInterval(0)).toBe('—')
-    expect(formatWorkerInterval(null)).toBe('—')
-    expect(formatWorkerInterval(60)).toBe('60 s')
+  it('shows a loading state before the catalog arrives', async () => {
+    let release: (() => void) | null = null
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    server.use(
+      http.get('/api/v1/admin/workers', async () => {
+        await gate
+
+        return HttpResponse.json({ workers: [] })
+      }),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByText('Ładowanie katalogu workerów…'),
+    ).toBeInTheDocument()
+
+    release!()
+
+    expect(
+      await screen.findByText('Katalog workerów jest pusty.'),
+    ).toBeInTheDocument()
+  })
+
+  it('shows a clear empty state', async () => {
+    server.use(workersHandler(() => []))
+
+    renderPage()
+
+    expect(
+      await screen.findByText('Katalog workerów jest pusty.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('workers-table')).not.toBeInTheDocument()
+  })
+
+  it('shows a filtered empty state', async () => {
+    server.use(workersHandler(() => []))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByText('Katalog workerów jest pusty.')
+    await selectOption(user, 'Filtr kategorii', 'UKE_PL')
+
+    expect(
+      await screen.findByText('Brak workerów spełniających wybrane filtry.'),
+    ).toBeInTheDocument()
   })
 
   it('shows an alert when the workers request fails', async () => {
@@ -379,21 +905,10 @@ describe('AdminWorkersPage', () => {
     renderPage()
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nie udało się pobrać statusu workerów.',
+      'Nie udało się pobrać katalogu workerów.',
     )
     expect(
       screen.getByRole('button', { name: 'Spróbuj ponownie' }),
     ).toBeInTheDocument()
-  })
-
-  it('shows a clear empty state', async () => {
-    server.use(workersHandler([]))
-
-    renderPage()
-
-    expect(
-      await screen.findByText('Brak danych o workerach.'),
-    ).toBeInTheDocument()
-    expect(screen.queryByTestId('workers-table')).not.toBeInTheDocument()
   })
 })

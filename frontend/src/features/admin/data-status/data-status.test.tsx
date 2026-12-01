@@ -77,8 +77,24 @@ function makeSource(
 }
 
 function makeWorker(overrides: Partial<WorkerStatus> = {}): WorkerStatus {
-  return {
+  const base: WorkerStatus = {
     worker: 'brandmeister',
+    source_key: 'BRANDMEISTER',
+    source_name: 'BrandMeister',
+    category: 'LIVE_RF',
+    data_category: 'LIVE_NODES',
+    worker_kind: 'LIVE_POLL',
+    fetch_mode: 'HTTP_JSON',
+    deployment_kind: 'interval',
+    health_mode: 'interval',
+    endpoint: 'https://api.example.test/v2/device?***',
+    schedule: 'every 90s',
+    priority: 10,
+    enabled: true,
+    needs_network: true,
+    needs_secrets: false,
+    secret_env_prefix: null,
+    retention_days: 7,
     status: 'OK',
     expected_interval_secs: 60,
     last_started_at: '2026-11-30T11:59:00Z',
@@ -89,8 +105,10 @@ function makeWorker(overrides: Partial<WorkerStatus> = {}): WorkerStatus {
     items_changed: 4,
     age_seconds: 30,
     healthy: true,
-    ...overrides,
+    has_run: true,
   }
+
+  return Object.assign(base, overrides)
 }
 
 function makeIngestRun(
@@ -187,6 +205,11 @@ function makeDataStatus(
       makeWorker(),
       makeWorker({
         worker: 'sondehub',
+        source_key: 'SONDEHUB',
+        source_name: 'SondeHub',
+        data_category: 'LIVE_AIRCRAFT',
+        worker_kind: 'LIVE_STREAM',
+        fetch_mode: 'WEBSOCKET',
         status: 'FAILED',
         healthy: false,
         age_seconds: 600,
@@ -563,6 +586,9 @@ describe('AdminDataStatusPage', () => {
     expect(rows).toHaveLength(2)
 
     expect(within(rows[0]).getByText('brandmeister')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Włączony')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('FETCH')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('HTTP')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Działa')).toHaveAttribute(
       'data-variant',
       'success',
@@ -574,6 +600,8 @@ describe('AdminDataStatusPage', () => {
     expect(within(rows[0]).getByText('30 s temu')).toBeInTheDocument()
 
     expect(within(rows[1]).getByText('sondehub')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('FETCH')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('WS')).toBeInTheDocument()
     expect(within(rows[1]).getByText('Nieudany')).toHaveAttribute(
       'data-variant',
       'destructive',
@@ -583,6 +611,49 @@ describe('AdminDataStatusPage', () => {
       'destructive',
     )
     expect(within(rows[1]).getByText('10 min temu')).toBeInTheDocument()
+  })
+
+  it('groups workers in canonical category order and links to the workers page', async () => {
+    server.use(
+      dataStatusHandler(() =>
+        makeDataStatus({
+          workers: [
+            makeWorker({
+              worker: 'derived-worker',
+              category: 'DERIVED',
+              worker_kind: 'DERIVED',
+              fetch_mode: 'COMPUTE',
+            }),
+            makeWorker({
+              worker: 'catalog-only',
+              category: 'UNCATEGORIZED',
+              has_run: false,
+            }),
+            makeWorker({ worker: 'uke-worker', category: 'UKE_PL' }),
+          ],
+        }),
+      ),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const table = await screen.findByTestId('data-status-workers-table')
+    expect(
+      within(table)
+        .getAllByTestId('data-status-worker-category-heading')
+        .map((heading) => heading.getAttribute('data-category')),
+    ).toEqual(['UKE_PL', 'DERIVED', 'UNCATEGORIZED'])
+
+    const rows = within(table).getAllByTestId('data-status-worker-row')
+    expect(rows).toHaveLength(3)
+    expect(
+      within(rows[2]).getAllByText('Jeszcze nie uruchomiono').length,
+    ).toBeGreaterThan(0)
+
+    expect(
+      screen.getByRole('link', { name: 'Otwórz katalog workerów' }),
+    ).toHaveAttribute('href', '/admin/workers')
   })
 
   it('refreshes both queries when Odśwież is clicked', async () => {

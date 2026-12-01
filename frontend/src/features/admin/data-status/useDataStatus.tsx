@@ -9,10 +9,13 @@ import { useIngestRuns } from '../useIngestRuns'
 /** The full data-status snapshot is deliberately cheap to poll at this rate. */
 export const DATA_STATUS_REFETCH_MS = 60_000
 
+/** Shared key so worker mutations can invalidate the snapshot. */
+export const DATA_STATUS_QUERY_KEY = ['data-status'] as const
+
 /** Fetch the complete read-only data-status snapshot. */
 export function useDataStatus() {
   return useQuery<DataStatusResponse>({
-    queryKey: ['data-status'],
+    queryKey: DATA_STATUS_QUERY_KEY,
     queryFn: ({ signal }) =>
       apiFetch<DataStatusResponse>('/api/v1/admin/data-status', { signal }),
     refetchInterval: DATA_STATUS_REFETCH_MS,
