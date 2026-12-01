@@ -1792,3 +1792,47 @@ fn text_path_accepts_four_digit_and_bare_frequency_rows() {
     assert_eq!(stations[0].station.channels[0].freq_tx_hz, 1_030_000_000);
     assert_eq!(stations[1].station.channels[0].freq_tx_hz, 2_740_000_000);
 }
+
+#[test]
+fn bbox_long_callsign_moves_to_station_name() {
+    let ctx = context();
+    let callsign = "WARSZAWA RADAR / WARSZAWA KONTROLA";
+    assert!(callsign.chars().count() > 30);
+
+    let mut words = bbox_header(1);
+    words.extend(bbox_row(
+        1,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "118,025"),
+            (BBOX_COLUMN_CALLSIGN, callsign),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "205600"),
+            (BBOX_COLUMN_LATITUDE, "532905"),
+            (BBOX_COLUMN_ADDRESS, "Warszawa"),
+            (BBOX_COLUMN_DOCUMENT, "DZC.WML.5101.508.2017.2"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    let station = &stations[0].station;
+    assert!(station.callsign.is_none());
+    assert_eq!(station.station_name.as_deref(), Some(callsign));
+    assert!(station.station_name.as_ref().unwrap().chars().count() <= 255);
+    assert_eq!(stations[0].sources[0].raw["cells"]["callsign"], callsign);
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0]
+            .message
+            .contains("over the 30 character schema limit"),
+        "unexpected issue: {}",
+        result.issues[0].message
+    );
+}
