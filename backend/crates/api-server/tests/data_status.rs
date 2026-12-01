@@ -358,7 +358,18 @@ async fn data_status_empty_database(pool: PgPool) {
             .expect("active runs")
             .is_empty()
     );
-    assert!(body["workers"].as_array().expect("workers").is_empty());
+    let workers = body["workers"].as_array().expect("workers");
+    assert_eq!(
+        workers.len(),
+        4,
+        "the seeded catalog workers appear before their first heartbeat"
+    );
+    for worker in workers {
+        assert_eq!(worker["status"], "UNKNOWN");
+        assert_eq!(worker["has_run"], false);
+        assert!(worker["last_started_at"].is_null());
+        assert!(worker["healthy"].is_null());
+    }
 
     let sources = body["sources"].as_array().expect("sources");
     assert_eq!(sources.len(), 10);

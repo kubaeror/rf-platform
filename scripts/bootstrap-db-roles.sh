@@ -222,7 +222,8 @@ GRANT INSERT ON TABLE
 TO rf_ingestor;
 GRANT SELECT ON TABLE city_centroids, city_centroid_unique TO rf_ingestor;
 
--- rf_live: live tables and heartbeats only.
+-- rf_live: live tables, heartbeats, the worker catalog (read-only), and
+-- append-only run history.
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     live_repeaters,
     live_repeater_history,
@@ -232,6 +233,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     web_sdr_checks,
     worker_heartbeats
 TO rf_live;
+GRANT SELECT ON TABLE source_catalog, worker_catalog TO rf_live;
+GRANT SELECT, INSERT, DELETE ON TABLE worker_runs TO rf_live;
 
 -- rf_watchdog: owns alert state and reads the history streams and current
 -- station rows it matches. Runtime only reads worker_heartbeats and history.

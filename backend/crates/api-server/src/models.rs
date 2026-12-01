@@ -289,10 +289,28 @@ pub struct DataStatusRunRef {
     pub age_seconds: Option<i64>,
 }
 
-/// One `worker_heartbeats` row plus derived freshness and health.
+/// One catalog worker joined with its latest heartbeat, plus derived freshness
+/// and health. Heartbeat-only workers use the `UNCATEGORIZED` fallback.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerStatus {
     pub worker: String,
+    pub source_key: Option<String>,
+    pub source_name: Option<String>,
+    pub category: String,
+    pub data_category: String,
+    pub worker_kind: String,
+    pub fetch_mode: String,
+    pub deployment_kind: String,
+    pub health_mode: String,
+    /// Sensitive query keys and URL userinfo are stripped before serialization.
+    pub endpoint: Option<String>,
+    pub schedule: Option<String>,
+    pub priority: i16,
+    pub enabled: bool,
+    pub needs_network: bool,
+    pub needs_secrets: bool,
+    pub secret_env_prefix: Option<String>,
+    pub retention_days: Option<i32>,
     pub status: String,
     pub expected_interval_secs: i32,
     pub last_started_at: Option<DateTime<Utc>>,
@@ -304,11 +322,51 @@ pub struct WorkerStatus {
     pub age_seconds: Option<i64>,
     /// `None` when the worker has no declared cadence, so health is unknown.
     pub healthy: Option<bool>,
+    /// `false` for a catalog row that has never written a heartbeat.
+    pub has_run: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkersResponse {
     pub workers: Vec<WorkerStatus>,
+}
+
+/// A catalog worker plus its newest finished runs.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerDetailResponse {
+    pub worker: WorkerStatus,
+    pub runs: Vec<WorkerRunSummary>,
+}
+
+/// One `worker_runs` row. `started_at`/`finished_at` bracket a single run.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerRunSummary {
+    pub id: i64,
+    pub worker: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub items_seen: i64,
+    pub items_changed: i64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorkerListQuery {
+    pub category: Option<String>,
+    pub data_category: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub enabled: Option<bool>,
+    pub q: Option<String>,
+    pub sort: Option<String>,
+    pub order: Option<String>,
+}
+
+/// The only mutable worker-catalog field exposed by the admin API.
+#[derive(Debug, Deserialize)]
+pub struct WorkerUpdateRequest {
+    pub enabled: bool,
 }
 
 /// A WGS84 point in the API wire shape.

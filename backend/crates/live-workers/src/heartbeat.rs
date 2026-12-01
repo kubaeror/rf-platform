@@ -1,14 +1,16 @@
 //! Worker heartbeats, advisory locks, and live retention.
 //!
 //! Every source task records its outcome in `worker_heartbeats` so the admin
-//! page and the 6b health loop can detect a stalled worker. Source tasks also
-//! take a Postgres advisory lock named after the source, which keeps two
-//! replicas from ingesting the same feed at once.
+//! page and the 6b health loop can detect a stalled worker, and appends one
+//! `worker_runs` row per finished run for history. Source tasks also take a
+//! Postgres advisory lock named after the source, which keeps two replicas from
+//! ingesting the same feed at once.
 
 use std::future::Future;
 use std::time::Duration;
 
 use anyhow::bail;
+use chrono::{DateTime, Utc};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres};
 
@@ -84,11 +86,45 @@ pub async fn upsert_heartbeat(
     Ok(())
 }
 
+/// Insert one finished run for a catalogued worker.
+///
+/// The `WHERE EXISTS` guard keeps an unseeded worker (for example a locally
+/// renamed heartbeat) from failing the insert with a foreign-key error. Returns
+/// `true` when a row was written.
+pub async fn record_worker_run(
+    pool: &PgPool,
+    worker: &str,
+    started_at: DateTime<Utc>,
+    finished_at: DateTime<Utc>,
+    status: HeartbeatStatus,
+    stats: RunStats,
+    error: Option<&str>,
+) -> anyhow::Result<bool> {
+    let inserted = sqlx::query(
+        "INSERT INTO worker_runs
+             (worker, started_at, finished_at, status, items_seen, items_changed, error)
+         SELECT $1, $2, $3, $4, $5, $6, $7
+         WHERE EXISTS (SELECT 1 FROM worker_catalog WHERE worker = $1)",
+    )
+    .bind(worker)
+    .bind(started_at)
+    .bind(finished_at)
+    .bind(status.as_str())
+    .bind(stats.seen)
+    .bind(stats.changed)
+    .bind(error)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    Ok(inserted > 0)
+}
+
 /// Delete live rows past their retention window.
 ///
 /// Retention follows the design's table: sonde positions and WebSDR checks are
-/// kept for 7 days, sondes 7 days after their last position, and repeater
-/// history for 90 days. The whole prune runs in one transaction.
+/// kept for 7 days, sondes 7 days after their last position, repeater history
+/// and worker runs for 90 days. The whole prune runs in one transaction.
 pub async fn run_maintenance(pool: &PgPool) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
 
@@ -117,6 +153,14 @@ pub async fn run_maintenance(pool: &PgPool) -> anyhow::Result<()> {
     .await?
     .rows_affected();
 
+    let worker_runs = sqlx::query(
+        "DELETE FROM worker_runs \
+         WHERE COALESCE(finished_at, started_at) < now() - interval '90 days'",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
     tx.commit().await?;
 
     tracing::info!(
@@ -124,6 +168,7 @@ pub async fn run_maintenance(pool: &PgPool) -> anyhow::Result<()> {
         live_sondes,
         web_sdr_checks,
         repeater_history,
+        worker_runs,
         "live retention complete"
     );
 
@@ -288,6 +333,102 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore]
+    async fn worker_runs_record_ok_and_failed_rows(pool: PgPool) {
+        let started_at = Utc::now() - chrono::Duration::seconds(5);
+        let finished_at = Utc::now();
+
+        assert!(
+            record_worker_run(
+                &pool,
+                "brandmeister",
+                started_at,
+                finished_at,
+                HeartbeatStatus::Ok,
+                RunStats {
+                    seen: 10,
+                    changed: 2,
+                },
+                None,
+            )
+            .await
+            .expect("record OK run")
+        );
+        assert!(
+            record_worker_run(
+                &pool,
+                "brandmeister",
+                started_at,
+                finished_at,
+                HeartbeatStatus::Failed,
+                RunStats {
+                    seen: 3,
+                    changed: 0,
+                },
+                Some("upstream returned 503"),
+            )
+            .await
+            .expect("record failed run")
+        );
+
+        let rows: Vec<(String, i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT status, items_seen, items_changed, error \
+             FROM worker_runs ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("worker run rows");
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "OK");
+        assert_eq!(rows[0].1, 10);
+        assert_eq!(rows[0].2, 2);
+        assert!(rows[0].3.is_none());
+        assert_eq!(rows[1].0, "FAILED");
+        assert_eq!(rows[1].1, 3);
+        assert_eq!(rows[1].2, 0);
+        assert_eq!(rows[1].3.as_deref(), Some("upstream returned 503"));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn unseeded_worker_run_does_not_break_the_heartbeat(pool: PgPool) {
+        let now = Utc::now();
+        let inserted = record_worker_run(
+            &pool,
+            "unseeded-worker",
+            now,
+            now,
+            HeartbeatStatus::Ok,
+            RunStats::default(),
+            None,
+        )
+        .await
+        .expect("an unseeded worker is skipped, not an error");
+        assert!(!inserted);
+        assert_eq!(count(&pool, "worker_runs").await, 0);
+
+        upsert_heartbeat(
+            &pool,
+            "unseeded-worker",
+            HeartbeatStatus::Ok,
+            Duration::from_secs(60),
+            RunStats::default(),
+            None,
+        )
+        .await
+        .expect("the heartbeat still works");
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM worker_heartbeats WHERE worker = $1")
+                .bind("unseeded-worker")
+                .fetch_one(&pool)
+                .await
+                .expect("heartbeat row");
+        assert_eq!(status, "OK");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
     async fn maintenance_prunes_only_old_live_rows(pool: PgPool) {
         sqlx::query(
             "INSERT INTO sonde_positions (serial, observed_at) VALUES
@@ -338,12 +479,23 @@ mod tests {
         .await
         .expect("repeater history");
 
+        sqlx::query(
+            "INSERT INTO worker_runs (worker, started_at, finished_at, status) VALUES
+                ('brandmeister', now() - interval '100 days',
+                 now() - interval '99 days', 'OK'),
+                ('brandmeister', now() - interval '1 hour', now(), 'FAILED')",
+        )
+        .execute(&pool)
+        .await
+        .expect("worker runs");
+
         run_maintenance(&pool).await.expect("maintenance");
 
         assert_eq!(count(&pool, "sonde_positions").await, 1);
         assert_eq!(count(&pool, "live_sondes").await, 1);
         assert_eq!(count(&pool, "web_sdr_checks").await, 1);
         assert_eq!(count(&pool, "live_repeater_history").await, 1);
+        assert_eq!(count(&pool, "worker_runs").await, 1);
 
         let sonde_serial: String = sqlx::query_scalar("SELECT serial FROM sonde_positions")
             .fetch_one(&pool)
@@ -363,6 +515,12 @@ mod tests {
                 .await
                 .expect("remaining history");
         assert_eq!(history_source, "new");
+
+        let run_status: String = sqlx::query_scalar("SELECT status FROM worker_runs")
+            .fetch_one(&pool)
+            .await
+            .expect("remaining worker run");
+        assert_eq!(run_status, "FAILED");
 
         // The surviving WebSDR check must be the fresh ONLINE row for this
         // receiver, not merely any one row.

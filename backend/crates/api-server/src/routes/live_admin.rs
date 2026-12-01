@@ -9,18 +9,22 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use axum::Extension;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch};
 use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::db::live::{self, NewWebSdr, WebSdrChanges};
+use crate::db::live::{
+    self, NewWebSdr, WORKER_CATEGORIES, WORKER_DATA_CATEGORIES, WORKER_KINDS, WORKER_STATUSES,
+    WebSdrChanges, WorkerDirection, WorkerFilters, WorkerOrder, WorkerSort,
+};
 use crate::error::ApiError;
 use crate::models::{
     AdminWebSdrSummary, CurrentUser, GeoPoint, WebSdrCreateRequest, WebSdrUpdateRequest,
-    WebSdrsResponse, WorkersResponse,
+    WebSdrsResponse, WorkerDetailResponse, WorkerListQuery, WorkerStatus, WorkerUpdateRequest,
+    WorkersResponse,
 };
 
 const MAX_NAME_CHARS: usize = 255;
@@ -29,6 +33,10 @@ const MAX_LOCATION_NAME_CHARS: usize = 255;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/admin/workers", get(list_workers))
+        .route(
+            "/api/v1/admin/workers/{worker}",
+            get(get_worker).patch(update_worker),
+        )
         .route(
             "/api/v1/admin/web-sdrs",
             get(list_web_sdrs).post(create_web_sdr),
@@ -39,11 +47,76 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-/// Worker heartbeats with derived `age_seconds` and `healthy`.
+/// Catalog workers plus unseeded heartbeats, with filters and ordering.
 pub async fn list_workers(
     State(state): State<AppState>,
+    Query(query): Query<WorkerListQuery>,
 ) -> Result<Json<WorkersResponse>, ApiError> {
-    Ok(Json(live::list_workers(&state.db).await?))
+    let category = normalize_filter(query.category);
+    validate_worker_filter(category.as_deref(), &WORKER_CATEGORIES, "category")?;
+
+    let data_category = normalize_filter(query.data_category);
+    validate_worker_filter(
+        data_category.as_deref(),
+        &WORKER_DATA_CATEGORIES,
+        "data_category",
+    )?;
+
+    let kind = normalize_filter(query.kind);
+    validate_worker_filter(kind.as_deref(), &WORKER_KINDS, "kind")?;
+
+    let status = normalize_filter(query.status);
+    validate_worker_filter(status.as_deref(), &WORKER_STATUSES, "status")?;
+
+    let q = normalize_filter(query.q);
+    let order = WorkerOrder::new(
+        parse_worker_sort(query.sort.as_deref())?,
+        parse_worker_order(query.order.as_deref())?,
+    );
+
+    let filters = WorkerFilters {
+        category,
+        data_category,
+        kind,
+        status,
+        enabled: query.enabled,
+        q,
+        order,
+    };
+
+    Ok(Json(live::list_workers(&state.db, &filters).await?))
+}
+
+/// One worker summary plus its newest runs.
+pub async fn get_worker(
+    State(state): State<AppState>,
+    Path(worker): Path<String>,
+) -> Result<Json<WorkerDetailResponse>, ApiError> {
+    live::get_worker(&state.db, &worker)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("nie znaleziono workera"))
+}
+
+/// Enable or disable one catalog worker.
+pub async fn update_worker(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(worker): Path<String>,
+    Json(payload): Json<WorkerUpdateRequest>,
+) -> Result<Json<WorkerStatus>, ApiError> {
+    let updated = live::set_worker_enabled(&state.db, &worker, payload.enabled)
+        .await?
+        .ok_or_else(|| ApiError::not_found("nie znaleziono workera"))?;
+
+    tracing::info!(
+        admin_user_id = %user.id,
+        worker = %worker,
+        enabled = payload.enabled,
+        "admin worker enabled state changed"
+    );
+
+    Ok(Json(updated))
 }
 
 /// Every curated receiver, including inactive ones.
@@ -140,6 +213,51 @@ pub async fn delete_web_sdr(
     } else {
         Err(ApiError::not_found("nie znaleziono odbiornika WebSDR"))
     }
+}
+
+fn normalize_filter(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn validate_worker_filter(
+    value: Option<&str>,
+    allowed: &[&str],
+    field: &str,
+) -> Result<(), ApiError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+
+    if !allowed.contains(&value) {
+        return Err(ApiError::bad_request(format!(
+            "{field} must be one of {}",
+            allowed.join(", ")
+        )));
+    }
+
+    Ok(())
+}
+
+fn parse_worker_sort(value: Option<&str>) -> Result<Option<WorkerSort>, ApiError> {
+    let Some(raw) = normalize_filter(value.map(str::to_string)) else {
+        return Ok(None);
+    };
+
+    WorkerSort::parse(&raw)
+        .map(Some)
+        .ok_or_else(|| ApiError::bad_request(format!("sort must be one of {}", WorkerSort::VALUES)))
+}
+
+fn parse_worker_order(value: Option<&str>) -> Result<Option<WorkerDirection>, ApiError> {
+    let Some(raw) = normalize_filter(value.map(str::to_string)) else {
+        return Ok(None);
+    };
+
+    WorkerDirection::parse(&raw).map(Some).ok_or_else(|| {
+        ApiError::bad_request(format!("order must be one of {}", WorkerDirection::VALUES))
+    })
 }
 
 fn validate_name(raw: &str) -> Result<String, ApiError> {

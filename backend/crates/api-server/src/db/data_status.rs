@@ -37,7 +37,9 @@ pub async fn load_data_status(pool: &PgPool) -> Result<DataStatusResponse, ApiEr
     // Derive the current-failure count from the same latest-attempt data the
     // per-source view reports, so the two cannot disagree.
     let quality = load_quality(pool, failing_sources(&sources)).await?;
-    let workers = live::list_workers(pool).await?.workers;
+    let workers = live::list_workers(pool, &live::WorkerFilters::default())
+        .await?
+        .workers;
 
     Ok(DataStatusResponse {
         generated_at: now,

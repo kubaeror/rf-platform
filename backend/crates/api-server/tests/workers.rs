@@ -1,0 +1,917 @@
+//! Worker catalog, detail, patch, and run-history API tests.
+//!
+//! Run with a local PostGIS database and Redis:
+//! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
+//!     REDIS_URL=redis://127.0.0.1:6379 \
+//!     cargo test -p api-server --test workers -- --ignored`
+
+mod common;
+
+use axum::Router;
+use axum::http::header::CACHE_CONTROL;
+use axum::http::{Method, StatusCode};
+use axum::response::Response;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use api_server::{Role, app};
+
+use common::{CookieJar, body_json, login_as_admin, login_ok, request, seed_user, send, state};
+
+const IP_DEFAULT: &str = "203.0.113.91";
+const IP_HEALTH: &str = "203.0.113.90";
+const IP_FILTERS: &str = "203.0.113.92";
+const IP_SORTS: &str = "203.0.113.93";
+const IP_DETAIL: &str = "203.0.113.94";
+const IP_PATCH_ADMIN: &str = "203.0.113.95";
+const IP_PATCH_USER: &str = "203.0.113.96";
+const IP_PATCH_ANON: &str = "203.0.113.97";
+
+async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
+    send(app, request(Method::GET, uri, ip, jar, false, None)).await
+}
+
+async fn send_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    jar: &CookieJar,
+    ip: &str,
+    body: Value,
+) -> Response {
+    send(app, request(method, uri, ip, jar, true, Some(body))).await
+}
+
+fn names(body: &Value) -> Vec<String> {
+    body["workers"]
+        .as_array()
+        .expect("workers array")
+        .iter()
+        .map(|worker| worker["worker"].as_str().expect("worker name").to_string())
+        .collect()
+}
+
+fn worker<'a>(body: &'a Value, name: &str) -> &'a Value {
+    body["workers"]
+        .as_array()
+        .expect("workers array")
+        .iter()
+        .find(|worker| worker["worker"] == name)
+        .unwrap_or_else(|| panic!("missing worker {name}: {body}"))
+}
+
+async fn list_names(app: &Router, jar: &CookieJar, ip: &str, query: &str) -> Vec<String> {
+    let response = get(app, &format!("/api/v1/admin/workers?{query}"), jar, ip).await;
+    assert_eq!(response.status(), StatusCode::OK, "{query}");
+    names(&body_json(response).await)
+}
+
+async fn assert_bad_request(app: &Router, jar: &CookieJar, ip: &str, query: &str) {
+    let response = get(app, &format!("/api/v1/admin/workers?{query}"), jar, ip).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "{query} must be rejected"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: PgPool) {
+    let source_keys: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM source_catalog ORDER BY key")
+            .fetch_all(&pool)
+            .await
+            .expect("source catalog");
+
+    let mut expected_sources = vec![
+        "AMATEUR",
+        "AIRPORT",
+        "BRANDMEISTER",
+        "BROADCAST_RADIO",
+        "BROADCAST_TV",
+        "FM_POLAND",
+        "GSM",
+        "PKP",
+        "PWP",
+        "RADIOLINK",
+        "REGISTRY",
+        "RRL",
+        "SONDEHUB",
+        "WEBSDR",
+    ];
+    expected_sources.sort_unstable();
+    assert_eq!(
+        source_keys, expected_sources,
+        "only the ten ingest and four live sources are seeded"
+    );
+
+    #[allow(clippy::type_complexity)]
+    let workers: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i16,
+        bool,
+        bool,
+        bool,
+        Option<i32>,
+    )> = sqlx::query_as(
+        "SELECT worker, source_key, category, data_category, worker_kind, fetch_mode, \
+                deployment_kind, health_mode, priority, enabled, needs_network, \
+                needs_secrets, retention_days \
+         FROM worker_catalog ORDER BY worker",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("worker catalog");
+
+    assert_eq!(workers.len(), 4, "only deployed workers are seeded");
+    let expected = [
+        (
+            "brandmeister",
+            "BRANDMEISTER",
+            "LIVE_NODES",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "interval",
+            Some(90),
+        ),
+        (
+            "fm-poland",
+            "FM_POLAND",
+            "LIVE_NODES",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "interval",
+            Some(90),
+        ),
+        (
+            "sondehub",
+            "SONDEHUB",
+            "LIVE_AIRCRAFT",
+            "LIVE_STREAM",
+            "WEBSOCKET",
+            "stream",
+            Some(7),
+        ),
+        (
+            "web-sdr",
+            "WEBSDR",
+            "LIVE_NODES",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "interval",
+            Some(7),
+        ),
+    ];
+
+    for (row, expected) in workers.iter().zip(expected) {
+        assert_eq!(row.0, expected.0);
+        assert_eq!(row.1, expected.1);
+        assert_eq!(row.2, "LIVE_RF");
+        assert_eq!(row.3, expected.2);
+        assert_eq!(row.4, expected.3);
+        assert_eq!(row.5, expected.4);
+        assert_eq!(row.6, "service");
+        assert_eq!(row.7, expected.5);
+        assert_eq!(row.8, 100);
+        assert!(row.9, "seeded workers are enabled");
+        assert!(row.10, "seeded live workers need the network");
+        assert!(!row.11, "seeded live workers need no secrets");
+        assert_eq!(row.12, expected.6);
+    }
+
+    // Re-running the seed statements must not duplicate rows or overwrite a
+    // local operator edit.
+    sqlx::query("UPDATE worker_catalog SET priority = 55 WHERE worker = 'brandmeister'")
+        .execute(&pool)
+        .await
+        .expect("local edit");
+
+    let migration = include_str!("../../../migrations/0020_source_worker_catalog.sql");
+    let seed = migration
+        .split_once("INSERT INTO source_catalog")
+        .map(|(_, rest)| format!("INSERT INTO source_catalog{rest}"))
+        .expect("migration has a source seed section");
+    // The SQL is the checked-in seed section, not request data.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(seed))
+        .execute(&pool)
+        .await
+        .expect("the seed is idempotent");
+
+    let source_count: i64 = sqlx::query_scalar("SELECT count(*) FROM source_catalog")
+        .fetch_one(&pool)
+        .await
+        .expect("source count");
+    let worker_count: i64 = sqlx::query_scalar("SELECT count(*) FROM worker_catalog")
+        .fetch_one(&pool)
+        .await
+        .expect("worker count");
+    let priority: i16 =
+        sqlx::query_scalar("SELECT priority FROM worker_catalog WHERE worker = 'brandmeister'")
+            .fetch_one(&pool)
+            .await
+            .expect("priority");
+
+    assert_eq!(source_count, 14);
+    assert_eq!(worker_count, 4);
+    assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DEFAULT,
+        "workers-default-admin",
+        "workers default password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO worker_catalog
+             (worker, category, data_category, worker_kind, fetch_mode,
+              deployment_kind, health_mode, priority, enabled)
+         VALUES
+             ('derived-a', 'DERIVED', 'ANALYTICS', 'DERIVED', 'COMPUTE',
+              'scheduled_task', 'interval', 10, false),
+             ('future-b', 'GEOSPATIAL', 'GEOSPATIAL', 'BATCH_INGEST', 'HTTP_CSV',
+              'scheduled_task', 'interval', 5, false)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("extra catalog rows");
+
+    sqlx::query(
+        "INSERT INTO worker_heartbeats
+             (worker, status, expected_interval_secs, last_started_at,
+              last_finished_at, last_success_at, last_error, items_seen, items_changed)
+         VALUES
+             ('legacy-worker', 'OK', 60, now() - interval '1 minute',
+              now() - interval '30 seconds', now() - interval '30 seconds',
+              NULL, 12, 3)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("heartbeat-only worker");
+
+    let response = get(&app, "/api/v1/admin/workers", &jar, IP_DEFAULT).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+
+    let body = body_json(response).await;
+    assert_eq!(
+        names(&body),
+        vec![
+            "derived-a",
+            "future-b",
+            "brandmeister",
+            "fm-poland",
+            "sondehub",
+            "web-sdr",
+            "legacy-worker"
+        ],
+        "default order is category ASC, priority ASC, worker ASC"
+    );
+
+    let brandmeister = worker(&body, "brandmeister");
+    assert_eq!(brandmeister["source_key"], "BRANDMEISTER");
+    assert_eq!(brandmeister["source_name"], "BrandMeister");
+    assert_eq!(brandmeister["category"], "LIVE_RF");
+    assert_eq!(brandmeister["data_category"], "LIVE_NODES");
+    assert_eq!(brandmeister["worker_kind"], "LIVE_POLL");
+    assert_eq!(brandmeister["fetch_mode"], "HTTP_JSON");
+    assert_eq!(brandmeister["deployment_kind"], "service");
+    assert_eq!(brandmeister["health_mode"], "interval");
+    assert_eq!(brandmeister["schedule"], "900s");
+    assert_eq!(brandmeister["priority"], 100);
+    assert_eq!(brandmeister["enabled"], true);
+    assert_eq!(brandmeister["needs_network"], true);
+    assert_eq!(brandmeister["needs_secrets"], false);
+    assert_eq!(brandmeister["retention_days"], 90);
+    assert_eq!(brandmeister["status"], "UNKNOWN");
+    assert_eq!(brandmeister["expected_interval_secs"], 0);
+    assert_eq!(brandmeister["has_run"], false);
+    assert!(brandmeister["last_started_at"].is_null());
+    assert!(brandmeister["last_finished_at"].is_null());
+    assert!(brandmeister["last_success_at"].is_null());
+    assert!(brandmeister["last_error"].is_null());
+    assert!(brandmeister["age_seconds"].is_null());
+    assert!(brandmeister["healthy"].is_null());
+    assert!(
+        brandmeister.get("api_key_env").is_none(),
+        "source env column names are not part of the worker response"
+    );
+
+    let legacy = worker(&body, "legacy-worker");
+    assert_eq!(legacy["category"], "UNCATEGORIZED");
+    assert_eq!(legacy["data_category"], "UNCATEGORIZED");
+    assert_eq!(legacy["worker_kind"], "UNKNOWN");
+    assert_eq!(legacy["fetch_mode"], "UNKNOWN");
+    assert_eq!(legacy["deployment_kind"], "UNKNOWN");
+    assert_eq!(legacy["health_mode"], "UNKNOWN");
+    assert_eq!(legacy["enabled"], false);
+    assert_eq!(legacy["priority"], 100);
+    assert_eq!(legacy["has_run"], true);
+    assert_eq!(legacy["status"], "OK");
+    assert_eq!(legacy["expected_interval_secs"], 60);
+    assert_eq!(legacy["items_seen"], 12);
+    assert_eq!(legacy["items_changed"], 3);
+    assert_eq!(legacy["healthy"], true);
+    assert!(legacy["source_key"].is_null());
+    assert!(legacy["source_name"].is_null());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_list_derives_health_for_heartbeats_without_catalog(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_HEALTH,
+        "workers-health-admin",
+        "workers health password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO worker_heartbeats
+             (worker, status, expected_interval_secs, last_started_at,
+              last_finished_at, last_success_at, last_error, items_seen, items_changed)
+         VALUES
+             ('health-ok', 'OK', 60, now() - interval '1 minute',
+              now() - interval '30 seconds', now() - interval '30 seconds', NULL, 120, 4),
+             ('health-degraded', 'DEGRADED', 60, now() - interval '1 minute',
+              now() - interval '45 seconds', now() - interval '30 seconds', NULL, 8, 2),
+             ('health-failed-first', 'FAILED', NULL, now() - interval '2 minutes',
+              now() - interval '1 minute', NULL, 'invalid token', 0, 0),
+             ('health-no-interval', 'OK', NULL, now() - interval '2 minutes',
+              now() - interval '1 minute', now() - interval '30 seconds', NULL, 3, 1),
+             ('health-running-first', 'RUNNING', 60, now() - interval '1 minute',
+              NULL, NULL, NULL, 0, 0),
+             ('health-failed', 'FAILED', 60, now() - interval '10 minutes',
+              now() - interval '9 minutes', now() - interval '10 minutes',
+              'connection refused', 7, 0),
+             ('health-unknown-first', 'UNKNOWN', 120, now() - interval '1 minute',
+              NULL, NULL, NULL, 0, 0),
+             ('health-stale', 'OK', 60, now() - interval '31 minutes',
+              now() - interval '30 minutes', now() - interval '30 minutes', NULL, 10, 1),
+             ('health-unknown', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, 0, 0),
+             ('health-zero', 'OK', 0, now() - interval '2 minutes',
+              now() - interval '1 minute', now() - interval '30 seconds', NULL, 5, 1)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("health heartbeats");
+
+    let response = get(&app, "/api/v1/admin/workers?q=health-", &jar, IP_HEALTH).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+
+    let ok = worker(&body, "health-ok");
+    assert_eq!(ok["status"], "OK");
+    assert_eq!(ok["category"], "UNCATEGORIZED");
+    assert_eq!(ok["has_run"], true);
+    assert_eq!(ok["expected_interval_secs"], 60);
+    assert_eq!(ok["items_seen"], 120);
+    assert_eq!(ok["items_changed"], 4);
+    let age = ok["age_seconds"].as_i64().expect("age_seconds");
+    assert!((20..=120).contains(&age), "unexpected age_seconds: {age}");
+    assert_eq!(ok["healthy"], true);
+
+    // A recent success is fresh regardless of status, matching the health loop.
+    let degraded = worker(&body, "health-degraded");
+    assert_eq!(degraded["status"], "DEGRADED");
+    assert_eq!(degraded["healthy"], true);
+
+    // A failed first run is unhealthy even without a declared cadence.
+    let failed_first = worker(&body, "health-failed-first");
+    assert_eq!(failed_first["status"], "FAILED");
+    assert_eq!(failed_first["expected_interval_secs"], 0);
+    assert!(failed_first["last_success_at"].is_null());
+    assert!(failed_first["age_seconds"].is_null());
+    assert_eq!(failed_first["healthy"], false);
+    assert_eq!(failed_first["last_error"], "invalid token");
+
+    // A success with no declared cadence has unknown health.
+    let no_interval = worker(&body, "health-no-interval");
+    assert_eq!(no_interval["expected_interval_secs"], 0);
+    assert!(no_interval["age_seconds"].as_i64().is_some());
+    assert_eq!(no_interval["healthy"], Value::Null);
+
+    // A first run that has not succeeded yet is unknown, not unhealthy.
+    let running_first = worker(&body, "health-running-first");
+    assert_eq!(running_first["status"], "RUNNING");
+    assert!(running_first["last_success_at"].is_null());
+    assert_eq!(running_first["healthy"], Value::Null);
+
+    let failed = worker(&body, "health-failed");
+    assert_eq!(failed["status"], "FAILED");
+    assert!(failed["age_seconds"].as_i64().is_some_and(|age| age >= 600));
+    assert_eq!(failed["healthy"], false);
+
+    let unknown_first = worker(&body, "health-unknown-first");
+    assert_eq!(unknown_first["status"], "UNKNOWN");
+    assert_eq!(unknown_first["expected_interval_secs"], 120);
+    assert_eq!(unknown_first["healthy"], Value::Null);
+
+    let stale = worker(&body, "health-stale");
+    assert_eq!(stale["healthy"], false, "a stale success is unhealthy");
+
+    let unknown = worker(&body, "health-unknown");
+    assert_eq!(unknown["expected_interval_secs"], 0);
+    assert!(unknown["last_success_at"].is_null());
+    assert_eq!(unknown["healthy"], Value::Null);
+
+    // A non-positive declared cadence is unknown, not healthy.
+    let zero = worker(&body, "health-zero");
+    assert_eq!(zero["expected_interval_secs"], 0);
+    assert!(zero["age_seconds"].as_i64().is_some());
+    assert_eq!(zero["healthy"], Value::Null);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_FILTERS,
+        "workers-filter-admin",
+        "workers filter password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO worker_heartbeats
+             (worker, status, expected_interval_secs, last_started_at,
+              last_finished_at, last_success_at, last_error, items_seen, items_changed)
+         VALUES
+             ('brandmeister', 'OK', 900, now() - interval '1 minute',
+              now() - interval '30 seconds', now() - interval '30 seconds',
+              NULL, 10, 1),
+             ('legacy-worker', 'FAILED', 60, now() - interval '2 minutes',
+              now() - interval '1 minute', NULL, 'upstream down', 0, 0)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("heartbeats");
+
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=LIVE_RF")
+            .await
+            .len(),
+        4
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=UNCATEGORIZED").await,
+        vec!["legacy-worker"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=LIVE_AIRCRAFT").await,
+        vec!["sondehub"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "kind=LIVE_STREAM").await,
+        vec!["sondehub"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "status=OK").await,
+        vec!["brandmeister"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "status=FAILED").await,
+        vec!["legacy-worker"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "status=UNKNOWN").await,
+        vec!["fm-poland", "sondehub", "web-sdr"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "enabled=false").await,
+        vec!["legacy-worker"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "enabled=true")
+            .await
+            .len(),
+        4
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "q=brand").await,
+        vec!["brandmeister"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "q=WebSDR").await,
+        vec!["web-sdr"],
+        "q searches the source name"
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "q=fm-pol").await,
+        vec!["fm-poland"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=LIVE_RF&kind=LIVE_POLL").await,
+        vec!["brandmeister", "fm-poland"]
+    );
+    assert!(
+        list_names(&app, &jar, IP_FILTERS, "q=does-not-exist")
+            .await
+            .is_empty()
+    );
+
+    for query in [
+        "category=NOPE",
+        "data_category=NOPE",
+        "kind=NOPE",
+        "status=NOPE",
+        "sort=NOPE",
+        "order=NOPE",
+        "enabled=maybe",
+    ] {
+        assert_bad_request(&app, &jar, IP_FILTERS, query).await;
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_list_sorts_each_field_in_both_directions(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SORTS,
+        "workers-sort-admin",
+        "workers sort password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO worker_catalog
+             (worker, category, data_category, worker_kind, fetch_mode,
+              deployment_kind, health_mode, priority, enabled)
+         VALUES
+             ('sort-a', 'LIVE_RF', 'STATIONS', 'BATCH_INGEST', 'HTTP_CSV',
+              'scheduled_task', 'interval', 30, true),
+             ('sort-b', 'DERIVED', 'ANALYTICS', 'DERIVED', 'COMPUTE',
+              'scheduled_task', 'interval', 10, false),
+             ('sort-c', 'GEOSPATIAL', 'GEOSPATIAL', 'EXPORT', 'COMPUTE',
+              'scheduled_task', 'interval', 20, true),
+             ('sort-d', 'LIVE_RF', 'LIVE_NODES', 'LIVE_POLL', 'HTTP_JSON',
+              'service', 'interval', 5, true)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("sort workers");
+
+    sqlx::query(
+        "INSERT INTO worker_heartbeats
+             (worker, status, expected_interval_secs, last_started_at,
+              last_finished_at, last_success_at, last_error, items_seen, items_changed)
+         VALUES
+             ('sort-a', 'OK', 60, now() - interval '10 minutes',
+              now() - interval '10 minutes', now() - interval '10 minutes', NULL, 5, 1),
+             ('sort-b', 'FAILED', 60, now() - interval '10 minutes',
+              now() - interval '9 minutes', NULL, 'failed', 50, 0),
+             ('sort-c', 'DEGRADED', 60, now() - interval '2 minutes',
+              now() - interval '1 minute', now() - interval '1 minute', NULL, 7, 2)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("sort heartbeats");
+
+    let cases = [
+        (
+            "sort=worker&order=asc",
+            vec!["sort-a", "sort-b", "sort-c", "sort-d"],
+        ),
+        (
+            "sort=worker&order=desc",
+            vec!["sort-d", "sort-c", "sort-b", "sort-a"],
+        ),
+        (
+            "sort=category&order=asc",
+            vec!["sort-b", "sort-c", "sort-a", "sort-d"],
+        ),
+        (
+            "sort=category&order=desc",
+            vec!["sort-a", "sort-d", "sort-c", "sort-b"],
+        ),
+        (
+            "sort=data_category&order=asc",
+            vec!["sort-b", "sort-c", "sort-d", "sort-a"],
+        ),
+        (
+            "sort=data_category&order=desc",
+            vec!["sort-a", "sort-d", "sort-c", "sort-b"],
+        ),
+        (
+            "sort=kind&order=asc",
+            vec!["sort-a", "sort-b", "sort-c", "sort-d"],
+        ),
+        (
+            "sort=kind&order=desc",
+            vec!["sort-d", "sort-c", "sort-b", "sort-a"],
+        ),
+        (
+            "sort=status&order=asc",
+            vec!["sort-c", "sort-b", "sort-a", "sort-d"],
+        ),
+        (
+            "sort=status&order=desc",
+            vec!["sort-d", "sort-a", "sort-b", "sort-c"],
+        ),
+        (
+            "sort=last_success_at&order=asc",
+            vec!["sort-a", "sort-c", "sort-b", "sort-d"],
+        ),
+        (
+            "sort=last_success_at&order=desc",
+            vec!["sort-c", "sort-a", "sort-b", "sort-d"],
+        ),
+        (
+            "sort=items_seen&order=asc",
+            vec!["sort-d", "sort-a", "sort-c", "sort-b"],
+        ),
+        (
+            "sort=items_seen&order=desc",
+            vec!["sort-b", "sort-c", "sort-a", "sort-d"],
+        ),
+        (
+            "sort=priority&order=asc",
+            vec!["sort-d", "sort-b", "sort-c", "sort-a"],
+        ),
+        (
+            "sort=priority&order=desc",
+            vec!["sort-a", "sort-c", "sort-b", "sort-d"],
+        ),
+        // Default category/priority/worker order within the sort- subset.
+        ("", vec!["sort-b", "sort-c", "sort-d", "sort-a"]),
+    ];
+
+    for (query, expected) in cases {
+        let uri = if query.is_empty() {
+            "q=sort-".to_string()
+        } else {
+            format!("q=sort-&{query}")
+        };
+        assert_eq!(
+            list_names(&app, &jar, IP_SORTS, &uri).await,
+            expected,
+            "{uri}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_detail_returns_newest_runs_and_redacts_endpoint(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DETAIL,
+        "workers-detail-admin",
+        "workers detail password",
+    )
+    .await;
+
+    let endpoint = "https://alice:s3cret@api.example.test/feed\
+                    ?token=secret-token&band=2m&key=secret-key";
+    sqlx::query(
+        "INSERT INTO worker_catalog
+             (worker, source_key, category, data_category, worker_kind, fetch_mode,
+              deployment_kind, health_mode, endpoint, schedule, priority, enabled,
+              needs_network, needs_secrets, secret_env_prefix, retention_days)
+         VALUES
+             ('detail-worker', 'RRL', 'UKE_PL', 'STATIONS', 'BATCH_INGEST',
+              'HTTP_JSON', 'scheduled_task', 'interval', $1, 'daily', 10, true,
+              true, true, 'RRL_', 30)",
+    )
+    .bind(endpoint)
+    .execute(&state.db)
+    .await
+    .expect("detail worker");
+
+    sqlx::query(
+        "INSERT INTO worker_runs
+             (worker, started_at, finished_at, status, items_seen, items_changed, error)
+         SELECT 'detail-worker',
+                now() - (g || ' minutes')::interval,
+                now() - (g || ' minutes')::interval + interval '10 seconds',
+                CASE WHEN g = 1 THEN 'FAILED' ELSE 'OK' END,
+                g, g / 2,
+                CASE WHEN g = 1 THEN 'run failed' ELSE NULL END
+         FROM generate_series(1, 25) AS g",
+    )
+    .execute(&state.db)
+    .await
+    .expect("worker runs");
+
+    let response = get(&app, "/api/v1/admin/workers/detail-worker", &jar, IP_DETAIL).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+
+    let summary = &body["worker"];
+    assert_eq!(summary["worker"], "detail-worker");
+    assert_eq!(summary["source_key"], "RRL");
+    assert_eq!(summary["source_name"], "RRL registry");
+    assert_eq!(summary["category"], "UKE_PL");
+    assert_eq!(summary["endpoint"], "https://api.example.test/feed?band=2m");
+    assert_eq!(summary["secret_env_prefix"], "RRL_");
+    assert_eq!(summary["retention_days"], 30);
+    assert_eq!(summary["has_run"], false);
+
+    let runs = body["runs"].as_array().expect("runs array");
+    assert_eq!(runs.len(), 20, "detail returns the 20 newest runs");
+    assert_eq!(runs[0]["status"], "FAILED");
+    assert_eq!(runs[0]["items_seen"], 1);
+    assert_eq!(runs[0]["error"], "run failed");
+    assert_eq!(runs[19]["items_seen"], 20);
+    assert!(runs[19]["finished_at"].is_string());
+
+    let raw = body.to_string();
+    for secret in [
+        "alice",
+        "s3cret",
+        "secret-token",
+        "secret-key",
+        "token=",
+        "key=",
+    ] {
+        assert!(!raw.contains(secret), "response leaked {secret}: {raw}");
+    }
+
+    let response = get(&app, "/api/v1/admin/workers/nope", &jar, IP_DETAIL).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body_json(response).await["error"]["code"], "not_found");
+
+    // A heartbeat-only worker is still addressable and has no run history.
+    sqlx::query(
+        "INSERT INTO worker_heartbeats
+             (worker, status, expected_interval_secs, last_started_at,
+              last_finished_at, last_success_at, last_error, items_seen, items_changed)
+         VALUES ('legacy-worker', 'OK', 60, now(), now(), now(), NULL, 1, 0)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("legacy heartbeat");
+
+    let response = get(&app, "/api/v1/admin/workers/legacy-worker", &jar, IP_DETAIL).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["worker"]["category"], "UNCATEGORIZED");
+    assert_eq!(body["worker"]["has_run"], true);
+    assert!(body["runs"].as_array().expect("runs").is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_patch_requires_admin_csrf_and_an_existing_worker(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (admin_jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_PATCH_ADMIN,
+        "workers-patch-admin",
+        "workers patch password",
+    )
+    .await;
+
+    seed_user(
+        &state.db,
+        "workers-patch-user",
+        "workers patch user password",
+        Role::User,
+        true,
+    )
+    .await;
+    let mut user_jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut user_jar,
+        IP_PATCH_USER,
+        "workers-patch-user",
+        "workers patch user password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/workers/brandmeister",
+        &user_jar,
+        IP_PATCH_USER,
+        json!({"enabled": false}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/workers/brandmeister",
+        &CookieJar::default(),
+        IP_PATCH_ANON,
+        json!({"enabled": false}),
+    )
+    .await;
+    assert!(
+        matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ),
+        "anonymous patch must be rejected"
+    );
+
+    // Admin without the CSRF header must fail before touching the database.
+    let response = send(
+        &app,
+        request(
+            Method::PATCH,
+            "/api/v1/admin/workers/brandmeister",
+            IP_PATCH_ADMIN,
+            &admin_jar,
+            false,
+            Some(json!({"enabled": false})),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/workers/nope",
+        &admin_jar,
+        IP_PATCH_ADMIN,
+        json!({"enabled": false}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/workers/brandmeister",
+        &admin_jar,
+        IP_PATCH_ADMIN,
+        json!({"enabled": false}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["worker"], "brandmeister");
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["has_run"], false);
+
+    let stored: bool =
+        sqlx::query_scalar("SELECT enabled FROM worker_catalog WHERE worker = 'brandmeister'")
+            .fetch_one(&state.db)
+            .await
+            .expect("stored enabled");
+    assert!(!stored);
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/workers/brandmeister",
+        &admin_jar,
+        IP_PATCH_ADMIN,
+        json!({"enabled": true}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["enabled"], true);
+}

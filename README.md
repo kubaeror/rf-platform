@@ -126,7 +126,9 @@ rf-platform/
     │   ├── 0015_city_centroids.sql
     │   ├── 0016_station_source_identity.sql
     │   ├── 0017_ingest_progress.sql
-    │   └── 0018_ingest_quality_and_site_category.sql
+    │   ├── 0018_ingest_quality_and_site_category.sql
+    │   ├── 0019_sorting_indexes.sql
+    │   └── 0020_source_worker_catalog.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types

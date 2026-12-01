@@ -4,11 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::bail;
+use chrono::Utc;
 use clap::Parser;
 use live_workers::cli::{Cli, Command, RunArgs, SeedWebsdrArgs};
 use live_workers::config::Config;
 use live_workers::context::WorkerContext;
-use live_workers::heartbeat::{HeartbeatStatus, run_locked, run_maintenance, upsert_heartbeat};
+use live_workers::heartbeat::{
+    HeartbeatStatus, record_worker_run, run_locked, run_maintenance, upsert_heartbeat,
+};
 use live_workers::redact::short_error;
 use live_workers::{RunStats, SourceKind, run_source};
 use sqlx::PgPool;
@@ -136,6 +139,8 @@ async fn run_locked_source(
     let expected_interval = kind.expected_interval(&ctx.config);
 
     run_locked(&ctx.pool, name, async {
+        let started_at = Utc::now();
+
         upsert_heartbeat(
             &ctx.pool,
             name,
@@ -157,10 +162,32 @@ async fn run_locked_source(
                     None,
                 )
                 .await?;
+
+                if let Err(error) = record_worker_run(
+                    &ctx.pool,
+                    name,
+                    started_at,
+                    Utc::now(),
+                    HeartbeatStatus::Ok,
+                    stats,
+                    None,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        source = name,
+                        %error,
+                        "could not record successful worker run"
+                    );
+                }
+
                 Ok(stats)
             }
             Err(error) => {
                 let message = short_error(&error);
+
+                // Prefer recording the failed run even when the heartbeat write
+                // also fails, so the history still shows the attempt.
                 if let Err(heartbeat_error) = upsert_heartbeat(
                     &ctx.pool,
                     name,
@@ -177,6 +204,25 @@ async fn run_locked_source(
                         "could not record failed heartbeat"
                     );
                 }
+
+                if let Err(run_error) = record_worker_run(
+                    &ctx.pool,
+                    name,
+                    started_at,
+                    Utc::now(),
+                    HeartbeatStatus::Failed,
+                    RunStats::default(),
+                    Some(&message),
+                )
+                .await
+                {
+                    tracing::warn!(
+                        source = name,
+                        %run_error,
+                        "could not record failed worker run"
+                    );
+                }
+
                 Err(error)
             }
         }

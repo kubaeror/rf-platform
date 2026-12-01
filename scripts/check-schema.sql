@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0019_sorting_indexes.sql.
+-- 0020_source_worker_catalog.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2428,10 +2428,12 @@ BEGIN
         FROM pg_index i
         JOIN pg_class ic ON ic.oid = i.indexrelid
         JOIN pg_class tc ON tc.oid = i.indrelid
+        JOIN pg_am am ON am.oid = ic.relam
         JOIN pg_collation coll ON coll.oid = i.indcollation[0]
         WHERE ic.relname = 'stations_name_pl_idx'
           AND tc.relname = 'stations'
           AND tc.relnamespace = 'public'::regnamespace
+          AND am.amname = 'btree'
           AND i.indisvalid
           AND i.indnkeyatts = 1
           AND pg_get_indexdef(i.indexrelid, 1, true) = 'station_name'
@@ -2442,6 +2444,313 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'stations_name_pl_idx must be a partial btree index on (station_name COLLATE "pl-PL-x-icu") WHERE station_name IS NOT NULL';
     END IF;
+END
+$$;
+
+-- 0020: source catalog, worker catalog/run history, manual imports, and the
+-- Phase B1 external-data tables. External tables stay empty in Phase A; the
+-- catalog seeds are asserted by presence so local operator rows can be added.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'source_catalog', 'worker_catalog', 'worker_runs', 'manual_imports',
+        'external_sites', 'external_site_channels', 'external_operators',
+        'callsign_directory'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'source_catalog:key,name,category,enabled,auth_mode,key_free,license_status,data_freshness,updated_at',
+        'worker_catalog:worker,source_key,category,data_category,worker_kind,fetch_mode,deployment_kind,health_mode,endpoint,priority,enabled,needs_network,needs_secrets,updated_at',
+        'worker_runs:worker,started_at,finished_at,status,items_seen,items_changed,error',
+        'manual_imports:source_key,filename,content_sha256,bytes,uploaded_by,status',
+        'external_sites:source,external_id,category,name,location,tags,updated_at',
+        'external_site_channels:site_id,freq_tx_hz,freq_rx_hz,status',
+        'external_operators:source,external_id,name,nip,updated_at',
+        'callsign_directory:source,dmr_id,callsign,name,country,updated_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'external_sites'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.external_sites.location';
+    END IF;
+END
+$$;
+
+-- Every catalog label list is a closed allowlist. Compare the sorted label set
+-- rather than the deparsed expression text so a pg_dump round trip cannot fail
+-- the check spuriously.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED',
+        'source_catalog:source_catalog_auth_mode_chk:FREE_NO_KEY,FREE_KEY,FREE_ACCOUNT,FREE_APPROVAL,RECIPROCITY,RESTRICTED,NO_API,PAID',
+        'source_catalog:source_catalog_license_status_chk:pending,approved,rejected',
+        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED',
+        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS',
+        'worker_catalog:worker_catalog_kind_chk:BATCH_INGEST,FETCH_SYNC,LIVE_STREAM,LIVE_POLL,DERIVED,EXPORT',
+        'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
+        'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
+        'worker_catalog:worker_catalog_health_mode_chk:interval,stream',
+        'worker_runs:worker_runs_status_chk:RUNNING,OK,DEGRADED,FAILED',
+        'manual_imports:manual_imports_status_chk:UPLOADED,PARSING,SUCCEEDED,FAILED'
+    ];
+    tbl text;
+    con text;
+    expected_labels text[];
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        expected_labels := string_to_array(split_part(spec, ':', 3), ',');
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint c
+            WHERE c.conname = con
+              AND c.conrelid = to_regclass(format('public.%I', tbl))
+              AND c.contype = 'c'
+              AND (
+                  SELECT array_agg(m[1] ORDER BY m[1])
+                  FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Za-z0-9_]+)''', 'g') AS m
+              ) = (
+                  SELECT array_agg(label ORDER BY label)
+                  FROM unnest(expected_labels) AS label
+              )
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must allow exactly %', tbl, con, expected_labels;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'source_catalog:source_catalog_pkey:PRIMARY KEY (key)',
+        'worker_catalog:worker_catalog_pkey:PRIMARY KEY (worker)',
+        'worker_runs:worker_runs_pkey:PRIMARY KEY (id)',
+        'manual_imports:manual_imports_pkey:PRIMARY KEY (id)',
+        'external_sites:external_sites_source_external_id_uq:UNIQUE (source, external_id)',
+        'external_operators:external_operators_source_external_id_uq:UNIQUE (source, external_id)',
+        'callsign_directory:callsign_directory_source_dmr_id_uq:UNIQUE (source, dmr_id)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+
+    -- Foreign keys and their delete action.
+    specs := ARRAY[
+        'worker_catalog:worker_catalog_source_key_fkey:source_catalog:n',
+        'worker_runs:worker_runs_worker_fkey:worker_catalog:c',
+        'manual_imports:manual_imports_source_key_fkey:source_catalog:a',
+        'manual_imports:manual_imports_uploaded_by_fkey:users:a',
+        'external_site_channels:external_site_channels_site_id_fkey:external_sites:c'
+    ];
+
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'f'
+              AND confrelid = to_regclass(format('public.%I', split_part(spec, ':', 3)))
+              AND confdeltype = split_part(spec, ':', 4)
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be a foreign key to % with delete action %',
+                tbl, con, split_part(spec, ':', 3), split_part(spec, ':', 4);
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'source_catalog_category_idx:source_catalog:btree:category',
+        'worker_catalog_source_key_idx:worker_catalog:btree:source_key',
+        'worker_catalog_category_idx:worker_catalog:btree:category',
+        'worker_runs_finished_idx:worker_runs:btree:finished_at',
+        'manual_imports_source_idx:manual_imports:btree:source_key',
+        'external_sites_location_gist:external_sites:gist:location',
+        'external_sites_source_idx:external_sites:btree:source',
+        'external_sites_category_idx:external_sites:btree:category',
+        'external_site_channels_site_idx:external_site_channels:btree:site_id',
+        'external_operators_source_idx:external_operators:btree:source',
+        'external_operators_nip_idx:external_operators:btree:nip',
+        'callsign_directory_callsign_idx:callsign_directory:btree:callsign',
+        'callsign_directory_source_idx:callsign_directory:btree:source'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using % (first column %)',
+                idx, tbl, method, first_col;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'worker_runs_worker_started_idx'
+          AND tc.relname = 'worker_runs'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 3
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'worker'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'started_at'
+          AND pg_get_indexdef(i.indexrelid, 3, true) = 'id'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%started_at DESC%'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%id DESC%'
+    ) THEN
+        RAISE EXCEPTION 'worker_runs_worker_started_idx must be (worker, started_at DESC, id DESC)';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'source_catalog:source_catalog_set_updated_at',
+        'worker_catalog:worker_catalog_set_updated_at',
+        'external_sites:external_sites_set_updated_at',
+        'external_site_channels:external_site_channels_set_updated_at',
+        'external_operators:external_operators_set_updated_at',
+        'callsign_directory:callsign_directory_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1   -- FOR EACH ROW
+              AND (t.tgtype & 2) = 2   -- BEFORE
+              AND (t.tgtype & 16) = 16 -- UPDATE
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    source_key text;
+    worker_name text;
+BEGIN
+    FOREACH source_key IN ARRAY ARRAY[
+        'RRL', 'RADIOLINK', 'PWP', 'BROADCAST_RADIO', 'BROADCAST_TV',
+        'AMATEUR', 'AIRPORT', 'GSM', 'PKP', 'REGISTRY',
+        'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB', 'WEBSDR'
+    ] LOOP
+        IF NOT EXISTS (SELECT 1 FROM source_catalog WHERE key = source_key) THEN
+            RAISE EXCEPTION 'missing seeded source_catalog row %', source_key;
+        END IF;
+    END LOOP;
+
+    FOREACH worker_name IN ARRAY ARRAY[
+        'brandmeister', 'fm-poland', 'sondehub', 'web-sdr'
+    ] LOOP
+        IF NOT EXISTS (SELECT 1 FROM worker_catalog WHERE worker = worker_name) THEN
+            RAISE EXCEPTION 'missing seeded worker_catalog row %', worker_name;
+        END IF;
+    END LOOP;
 END
 $$;
 
