@@ -155,7 +155,8 @@ pub async fn run_maintenance(pool: &PgPool) -> anyhow::Result<()> {
 
     let worker_runs = sqlx::query(
         "DELETE FROM worker_runs \
-         WHERE COALESCE(finished_at, started_at) < now() - interval '90 days'",
+         WHERE finished_at < now() - interval '90 days' \
+            OR (finished_at IS NULL AND started_at < now() - interval '90 days')",
     )
     .execute(&mut *tx)
     .await?

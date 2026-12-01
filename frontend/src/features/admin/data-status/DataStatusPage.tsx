@@ -274,7 +274,10 @@ function WorkersTable({ workers }: { workers: WorkerStatus[] }) {
                 <TableCell>
                   <div className="flex flex-wrap items-center gap-1">
                     <span className="font-medium">{worker.worker}</span>
-                    <WorkerEnabledBadge enabled={worker.enabled} />
+                    <WorkerEnabledBadge
+                      enabled={worker.enabled}
+                      hasCatalog={worker.has_catalog}
+                    />
                     {!worker.has_run ? <WorkerNotRunBadge /> : null}
                   </div>
                 </TableCell>

@@ -290,7 +290,8 @@ pub struct DataStatusRunRef {
 }
 
 /// One catalog worker joined with its latest heartbeat, plus derived freshness
-/// and health. Heartbeat-only workers use the `UNCATEGORIZED` fallback.
+/// and health. Heartbeat-only workers use the `UNCATEGORIZED` fallback and
+/// expose `has_catalog = false`.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerStatus {
     pub worker: String,
@@ -324,6 +325,8 @@ pub struct WorkerStatus {
     pub healthy: Option<bool>,
     /// `false` for a catalog row that has never written a heartbeat.
     pub has_run: bool,
+    /// `false` for a heartbeat-only row with no `worker_catalog` entry.
+    pub has_catalog: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -357,7 +360,9 @@ pub struct WorkerListQuery {
     pub data_category: Option<String>,
     pub kind: Option<String>,
     pub status: Option<String>,
-    pub enabled: Option<bool>,
+    /// Parsed by the route so a malformed value gets the standard API error
+    /// envelope instead of a framework query-rejection response.
+    pub enabled: Option<String>,
     pub q: Option<String>,
     pub sort: Option<String>,
     pub order: Option<String>,

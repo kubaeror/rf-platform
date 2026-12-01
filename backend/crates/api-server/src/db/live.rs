@@ -110,7 +110,7 @@ const SONDE_POSITIONS_SQL: &str = "\
 ///
 /// The join is a FULL OUTER JOIN: a catalog row without a heartbeat still
 /// appears (`has_run = false`), and an unseeded heartbeat does not disappear
-/// (it uses the `UNCATEGORIZED` fallback).
+/// (it uses the `UNCATEGORIZED` fallback and `has_catalog = false`).
 const WORKER_SUMMARY_SELECT: &str = "\
     SELECT x.worker, x.source_key, x.source_name, x.category, x.data_category, \
            x.worker_kind, x.fetch_mode, x.deployment_kind, x.health_mode, \
@@ -118,7 +118,7 @@ const WORKER_SUMMARY_SELECT: &str = "\
            x.needs_secrets, x.secret_env_prefix, x.retention_days, x.status, \
            x.expected_interval_secs, x.last_started_at, x.last_finished_at, \
            x.last_success_at, x.last_error, x.items_seen, x.items_changed, \
-           x.age_seconds, x.healthy, x.has_run \
+           x.age_seconds, x.healthy, x.has_run, x.has_catalog \
     FROM ( \
         SELECT COALESCE(w.worker, h.worker) AS worker, \
                w.source_key, s.name AS source_name, \
@@ -153,7 +153,8 @@ const WORKER_SUMMARY_SELECT: &str = "\
                         <= h.expected_interval_secs * 2 + 60 THEN TRUE \
                    ELSE FALSE \
                END AS healthy, \
-               (h.worker IS NOT NULL) AS has_run \
+               (h.worker IS NOT NULL) AS has_run, \
+               (w.worker IS NOT NULL) AS has_catalog \
         FROM worker_catalog w \
         FULL OUTER JOIN worker_heartbeats h ON h.worker = w.worker \
         LEFT JOIN source_catalog s ON s.key = w.source_key \
@@ -228,12 +229,14 @@ pub enum WorkerSort {
     LastSuccessAt,
     ItemsSeen,
     Priority,
+    ExpectedIntervalSecs,
+    ItemsChanged,
 }
 
 impl WorkerSort {
     /// The accepted `sort` values, in the order shown to clients.
-    pub const VALUES: &'static str =
-        "worker, category, data_category, kind, status, last_success_at, items_seen, priority";
+    pub const VALUES: &'static str = "worker, category, data_category, kind, status, \
+         last_success_at, items_seen, priority, expected_interval_secs, items_changed";
 
     /// Parses an allowlisted `sort` value.
     pub fn parse(value: &str) -> Option<Self> {
@@ -246,6 +249,8 @@ impl WorkerSort {
             "last_success_at" => Some(Self::LastSuccessAt),
             "items_seen" => Some(Self::ItemsSeen),
             "priority" => Some(Self::Priority),
+            "expected_interval_secs" => Some(Self::ExpectedIntervalSecs),
+            "items_changed" => Some(Self::ItemsChanged),
             _ => None,
         }
     }
@@ -260,6 +265,10 @@ impl WorkerSort {
             Self::LastSuccessAt => "x.last_success_at",
             Self::ItemsSeen => "x.items_seen",
             Self::Priority => "x.priority",
+            // The subquery already coalesces these heartbeat columns to zero;
+            // keep the explicit form so the null-ordering intent is local.
+            Self::ExpectedIntervalSecs => "COALESCE(x.expected_interval_secs, 0)",
+            Self::ItemsChanged => "COALESCE(x.items_changed, 0)",
         }
     }
 }
@@ -678,6 +687,7 @@ struct WorkerSummaryRow {
     age_seconds: Option<i64>,
     healthy: Option<bool>,
     has_run: bool,
+    has_catalog: bool,
 }
 
 impl From<WorkerSummaryRow> for WorkerStatus {
@@ -711,6 +721,7 @@ impl From<WorkerSummaryRow> for WorkerStatus {
             age_seconds: row.age_seconds,
             healthy: row.healthy,
             has_run: row.has_run,
+            has_catalog: row.has_catalog,
         }
     }
 }
@@ -1140,12 +1151,12 @@ pub async fn get_worker(
     }))
 }
 
-/// Enable or disable one catalog worker. Returns `None` for an unknown worker.
+/// Enable or disable one catalog worker. Returns `false` for an unknown worker.
 pub async fn set_worker_enabled(
     pool: &PgPool,
     worker: &str,
     enabled: bool,
-) -> Result<Option<WorkerStatus>, ApiError> {
+) -> Result<bool, ApiError> {
     let updated: Option<String> = sqlx::query_scalar(
         "UPDATE worker_catalog SET enabled = $2 WHERE worker = $1 RETURNING worker",
     )
@@ -1155,11 +1166,15 @@ pub async fn set_worker_enabled(
     .await
     .map_err(|error| query_error("worker update", error))?;
 
-    let Some(worker) = updated else {
-        return Ok(None);
-    };
+    Ok(updated.is_some())
+}
 
-    fetch_worker_summary(pool, &worker).await
+/// Fetch one worker summary by id. Returns `None` for an unknown worker.
+pub async fn get_worker_status(
+    pool: &PgPool,
+    worker: &str,
+) -> Result<Option<WorkerStatus>, ApiError> {
+    fetch_worker_summary(pool, worker).await
 }
 
 async fn fetch_worker_summary(
@@ -1343,7 +1358,8 @@ fn push_web_sdr_filters(builder: &mut QueryBuilder<Postgres>, filters: &WebSdrFi
     }
 }
 
-/// Remove URL userinfo and credential-bearing query parameters.
+/// Remove URL userinfo, credential-bearing query parameters, fragments, and
+/// token-like path segments.
 ///
 /// Endpoints may point at feeds whose query string carries a token. Returning
 /// only a parsed, stripped URL is safer than trying to mask an opaque string;
@@ -1356,6 +1372,10 @@ fn redact_endpoint(endpoint: Option<&str>) -> Option<String> {
         return None;
     }
     let _ = url.set_password(None);
+    url.set_fragment(None);
+
+    let path = redact_path(url.path());
+    url.set_path(&path);
 
     let filtered: Vec<(String, String)> = url
         .query_pairs()
@@ -1377,6 +1397,49 @@ fn redact_endpoint(endpoint: Option<&str>) -> Option<String> {
     }
 
     Some(url.into())
+}
+
+/// Replace credential-bearing path segments with `REDACTED`.
+///
+/// This mirrors `live-workers`' error-text redaction so an endpoint that carries
+/// a token in the path does not leak it through the admin API.
+fn redact_path(path: &str) -> String {
+    let mut output = String::with_capacity(path.len());
+    for (index, segment) in path.split('/').enumerate() {
+        if index > 0 {
+            output.push('/');
+        }
+        if is_token_path_segment(segment) {
+            output.push_str("REDACTED");
+        } else {
+            output.push_str(segment);
+        }
+    }
+    output
+}
+
+/// Whether a path segment looks like a credential rather than a route name.
+fn is_token_path_segment(segment: &str) -> bool {
+    const KEYWORDS: [&str; 8] = [
+        "token",
+        "secret",
+        "password",
+        "api_key",
+        "apikey",
+        "signature",
+        "credential",
+        "auth",
+    ];
+
+    let lower = segment.to_ascii_lowercase();
+    if KEYWORDS.iter().any(|keyword| lower.contains(keyword)) {
+        return true;
+    }
+
+    let long = segment.len() >= 24;
+    let mixed = segment.chars().any(|c| c.is_ascii_alphabetic())
+        && segment.chars().any(|c| c.is_ascii_digit());
+    long && (mixed || segment.chars().filter(|c| matches!(c, '-' | '_')).count() >= 2)
 }
 
 fn is_sensitive_query_key(key: &str) -> bool {
@@ -1435,6 +1498,30 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_redaction_strips_fragments_and_token_path_segments() {
+        let redacted = redact_endpoint(Some(
+            "https://api.example.test/token/0123456789abcdef0123456789abcdef/feed\
+             #access_token=fragment-secret",
+        ))
+        .expect("URL parses");
+
+        for secret in ["0123456789abcdef", "fragment-secret"] {
+            assert!(
+                !redacted.contains(secret),
+                "{redacted} must not contain {secret}"
+            );
+        }
+        assert!(redacted.contains("/REDACTED/"), "{redacted}");
+        assert!(redacted.contains("/feed"), "{redacted}");
+        assert!(!redacted.contains('#'), "{redacted}");
+
+        assert_eq!(
+            redact_endpoint(Some("https://api.example.test/token/super-secret")),
+            Some("https://api.example.test/REDACTED/REDACTED".to_string())
+        );
+    }
+
+    #[test]
     fn endpoint_redaction_handles_empty_and_invalid_endpoints() {
         assert_eq!(
             redact_endpoint(Some("https://api.example.test/feed")),
@@ -1455,8 +1542,11 @@ mod tests {
             "last_success_at",
             "items_seen",
             "priority",
+            "expected_interval_secs",
+            "items_changed",
         ] {
             assert!(WorkerSort::parse(value).is_some(), "{value}");
+            assert!(WorkerSort::VALUES.contains(value), "{value} is advertised");
         }
         for value in ["Worker", "name", "started_at", "priority desc"] {
             assert!(WorkerSort::parse(value).is_none(), "{value}");

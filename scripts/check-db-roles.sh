@@ -78,7 +78,7 @@ DECLARE
         'sonde_positions', 'web_sdr_receivers', 'web_sdr_checks',
         'worker_heartbeats'
     ];
-    live_read_tables text[] := ARRAY['source_catalog', 'worker_catalog'];
+    live_read_tables text[] := ARRAY['worker_catalog'];
     live_insert_delete_tables text[] := ARRAY['worker_runs'];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'

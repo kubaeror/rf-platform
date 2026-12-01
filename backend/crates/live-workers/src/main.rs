@@ -1,5 +1,6 @@
 //! Binary entry point for the live feed workers.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -129,6 +130,24 @@ async fn run_once(kinds: &[SourceKind], ctx: &WorkerContext) -> anyhow::Result<(
     Ok(())
 }
 
+/// Attempt both success writes in order, recording the run before the OK
+/// heartbeat so a heartbeat failure cannot lose the history row.
+async fn record_success<FR, FH>(source: &str, record_run: FR, heartbeat: FH) -> anyhow::Result<()>
+where
+    FR: Future<Output = anyhow::Result<bool>>,
+    FH: Future<Output = anyhow::Result<()>>,
+{
+    if let Err(error) = record_run.await {
+        tracing::warn!(
+            source = source,
+            %error,
+            "could not record successful worker run"
+        );
+    }
+
+    heartbeat.await
+}
+
 /// Take the source lock, record `RUNNING`, run the source, then record
 /// `OK` or `FAILED` while still holding the lock.
 async fn run_locked_source(
@@ -153,33 +172,27 @@ async fn run_locked_source(
 
         match run_source(kind, ctx).await {
             Ok(stats) => {
-                upsert_heartbeat(
-                    &ctx.pool,
+                record_success(
                     name,
-                    HeartbeatStatus::Ok,
-                    expected_interval,
-                    stats,
-                    None,
+                    record_worker_run(
+                        &ctx.pool,
+                        name,
+                        started_at,
+                        Utc::now(),
+                        HeartbeatStatus::Ok,
+                        stats,
+                        None,
+                    ),
+                    upsert_heartbeat(
+                        &ctx.pool,
+                        name,
+                        HeartbeatStatus::Ok,
+                        expected_interval,
+                        stats,
+                        None,
+                    ),
                 )
                 .await?;
-
-                if let Err(error) = record_worker_run(
-                    &ctx.pool,
-                    name,
-                    started_at,
-                    Utc::now(),
-                    HeartbeatStatus::Ok,
-                    stats,
-                    None,
-                )
-                .await
-                {
-                    tracing::warn!(
-                        source = name,
-                        %error,
-                        "could not record successful worker run"
-                    );
-                }
 
                 Ok(stats)
             }
@@ -411,6 +424,52 @@ mod tests {
 
         let error = selected_sources(&args, &config).expect_err("no enabled source");
         assert!(error.to_string().contains("no live sources are enabled"));
+    }
+
+    #[tokio::test]
+    async fn successful_run_is_recorded_before_the_heartbeat() {
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let run_order = std::sync::Arc::clone(&order);
+        let heartbeat_order = std::sync::Arc::clone(&order);
+
+        record_success(
+            "test-source",
+            async move {
+                run_order.lock().expect("order").push("run");
+                Ok(true)
+            },
+            async move {
+                heartbeat_order.lock().expect("order").push("heartbeat");
+                Ok(())
+            },
+        )
+        .await
+        .expect("both writes");
+
+        assert_eq!(*order.lock().expect("order"), vec!["run", "heartbeat"]);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_is_attempted_after_a_failed_run_write() {
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let run_order = std::sync::Arc::clone(&order);
+        let heartbeat_order = std::sync::Arc::clone(&order);
+
+        record_success(
+            "test-source",
+            async move {
+                run_order.lock().expect("order").push("run");
+                Err(anyhow::anyhow!("run history unavailable"))
+            },
+            async move {
+                heartbeat_order.lock().expect("order").push("heartbeat");
+                Ok(())
+            },
+        )
+        .await
+        .expect("the heartbeat write still runs");
+
+        assert_eq!(*order.lock().expect("order"), vec!["run", "heartbeat"]);
     }
 
     #[test]

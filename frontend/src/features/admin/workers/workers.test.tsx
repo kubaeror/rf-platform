@@ -75,6 +75,7 @@ function makeWorker(overrides: Partial<WorkerStatus> = {}): WorkerStatus {
     age_seconds: 30,
     healthy: true,
     has_run: true,
+    has_catalog: true,
   }
 
   return Object.assign(base, overrides)
@@ -190,6 +191,25 @@ describe('groupWorkersByCategory', () => {
       'a-worker',
     ])
   })
+
+  it('reverses only the canonical groups for desc and keeps unknowns last', () => {
+    const groups = groupWorkersByCategory(
+      [
+        makeWorker({ worker: 'unknown-b', category: 'UNCATEGORIZED' }),
+        makeWorker({ worker: 'derived', category: 'DERIVED' }),
+        makeWorker({ worker: 'new', category: 'SOMETHING_NEW' }),
+        makeWorker({ worker: 'uke', category: 'UKE_PL' }),
+      ],
+      'desc',
+    )
+
+    expect(groups.map((group) => group.category)).toEqual([
+      'DERIVED',
+      'UKE_PL',
+      'UNCATEGORIZED',
+      'SOMETHING_NEW',
+    ])
+  })
 })
 
 describe('worker formatting helpers', () => {
@@ -217,6 +237,7 @@ describe('worker formatting helpers', () => {
     expect(workerKindBadgeLabel('DERIVED')).toBe('DERIVED')
     expect(workerKindBadgeLabel('EXPORT')).toBe('FETCH')
     expect(workerKindBadgeLabel('BATCH_INGEST')).toBe('FETCH')
+    expect(workerKindBadgeLabel('UNKNOWN')).toBe('UNKNOWN')
     expect(workerFetchModeLabel('HTTP_JSON')).toBe('HTTP')
     expect(workerFetchModeLabel('HTTP_PAGE')).toBe('HTTP')
     expect(workerFetchModeLabel('WEBSOCKET')).toBe('WS')
@@ -273,6 +294,56 @@ describe('AdminWorkersPage', () => {
       ),
     ).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
     expect(screen.getAllByTestId('worker-row')).toHaveLength(10)
+  })
+
+  it('renders category groups in canonical order for asc and reversed for desc', async () => {
+    const categories = [...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED']
+
+    server.use(
+      workersHandler(() =>
+        categories.map((category, index) =>
+          makeWorker({ worker: `worker-${index}`, category }),
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+
+    const headings = () =>
+      screen
+        .getAllByTestId('worker-category-heading')
+        .map((heading) => heading.getAttribute('data-category'))
+
+    expect(headings()).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
+
+    await user.click(
+      screen.getByRole('button', { name: 'Kategoria — sortuj' }),
+    )
+
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('sort')).toBe('category')
+      expect(requests.at(-1)?.searchParams.get('order')).toBe('asc')
+    })
+    await screen.findByTestId('workers-table')
+    expect(headings()).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
+
+    await user.click(
+      screen.getByRole('button', { name: 'Kategoria — sortuj' }),
+    )
+
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('sort')).toBe('category')
+      expect(requests.at(-1)?.searchParams.get('order')).toBe('desc')
+    })
+    await waitFor(() =>
+      expect(headings()).toEqual([
+        ...[...WORKER_CATEGORY_ORDER].reverse(),
+        'UNCATEGORIZED',
+      ]),
+    )
   })
 
   it('sends the selected filters and the debounced search to the API', async () => {
@@ -337,11 +408,17 @@ describe('AdminWorkersPage', () => {
     const categoryHeader = screen.getByRole('columnheader', {
       name: /Kategoria/,
     })
-    const intervalHeader = screen.getByRole('columnheader', { name: 'Interwał' })
+    const intervalHeader = screen.getByRole('columnheader', {
+      name: /Interwał/,
+    })
+    const changedHeader = screen.getByRole('columnheader', {
+      name: /Zmienione/,
+    })
 
     expect(categoryHeader).toHaveAttribute('aria-sort', 'none')
     expect(workerHeader).toHaveAttribute('aria-sort', 'none')
-    expect(intervalHeader).not.toHaveAttribute('aria-sort')
+    expect(intervalHeader).toHaveAttribute('aria-sort', 'none')
+    expect(changedHeader).toHaveAttribute('aria-sort', 'none')
 
     await user.click(screen.getByRole('button', { name: 'Worker — sortuj' }))
 
@@ -388,6 +465,28 @@ describe('AdminWorkersPage', () => {
       expect(last?.searchParams.get('sort')).toBe('items_seen')
       expect(last?.searchParams.get('order')).toBe('desc')
     })
+
+    await user.click(screen.getByRole('button', { name: 'Interwał — sortuj' }))
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('expected_interval_secs')
+      expect(last?.searchParams.get('order')).toBe('asc')
+    })
+    expect(
+      screen.getByRole('columnheader', { name: /Interwał/ }),
+    ).toHaveAttribute('aria-sort', 'ascending')
+
+    await user.click(screen.getByRole('button', { name: 'Zmienione — sortuj' }))
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('items_changed')
+      expect(last?.searchParams.get('order')).toBe('desc')
+    })
+    expect(
+      screen.getByRole('columnheader', { name: /Zmienione/ }),
+    ).toHaveAttribute('aria-sort', 'descending')
 
     await user.click(
       screen.getByRole('button', { name: 'Kategoria — sortuj' }),
@@ -468,6 +567,54 @@ describe('AdminWorkersPage', () => {
     expect(within(row).getByText('catalog-only')).toBeInTheDocument()
     expect(within(row).getAllByText('Jeszcze nie uruchomiono')).toHaveLength(2)
     expect(within(row).getAllByText('—').length).toBeGreaterThan(0)
+  })
+
+  it('labels a heartbeat-only row neutrally and hides the catalog toggle', async () => {
+    const worker = makeWorker({
+      worker: 'legacy-worker',
+      source_key: null,
+      source_name: null,
+      category: 'UNCATEGORIZED',
+      data_category: 'UNCATEGORIZED',
+      worker_kind: 'UNKNOWN',
+      fetch_mode: 'UNKNOWN',
+      deployment_kind: 'UNKNOWN',
+      health_mode: 'UNKNOWN',
+      enabled: false,
+      has_catalog: false,
+      status: 'OK',
+      healthy: true,
+    })
+
+    server.use(
+      workersHandler(() => [worker]),
+      workerDetailHandler(() => worker),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    const row = await screen.findByTestId('worker-row')
+    expect(within(row).getByText('Brak wpisu w katalogu')).toBeInTheDocument()
+    expect(within(row).queryByText('Wyłączony')).not.toBeInTheDocument()
+    expect(within(row).queryByText('FETCH')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('UNKNOWN')).toHaveLength(2)
+
+    await user.click(
+      screen.getByRole('button', { name: 'Szczegóły workera legacy-worker' }),
+    )
+
+    const drawer = await screen.findByTestId('worker-detail-drawer')
+    expect(
+      within(drawer).getByTestId('worker-no-catalog-note'),
+    ).toHaveTextContent('Worker nie ma wpisu w katalogu')
+    expect(
+      within(drawer).queryByTestId('worker-catalog-flag'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(drawer).queryByRole('button', { name: /flagę/ }),
+    ).not.toBeInTheDocument()
+    expect(within(drawer).getByText('Brak wpisu w katalogu')).toBeInTheDocument()
   })
 
   it('opens the detail drawer with a redacted endpoint and recent runs', async () => {

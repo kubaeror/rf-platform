@@ -309,6 +309,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
     assert_eq!(brandmeister["status"], "UNKNOWN");
     assert_eq!(brandmeister["expected_interval_secs"], 0);
     assert_eq!(brandmeister["has_run"], false);
+    assert_eq!(brandmeister["has_catalog"], true);
     assert!(brandmeister["last_started_at"].is_null());
     assert!(brandmeister["last_finished_at"].is_null());
     assert!(brandmeister["last_success_at"].is_null());
@@ -330,6 +331,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
     assert_eq!(legacy["enabled"], false);
     assert_eq!(legacy["priority"], 100);
     assert_eq!(legacy["has_run"], true);
+    assert_eq!(legacy["has_catalog"], false);
     assert_eq!(legacy["status"], "OK");
     assert_eq!(legacy["expected_interval_secs"], 60);
     assert_eq!(legacy["items_seen"], 12);
@@ -392,6 +394,7 @@ async fn worker_list_derives_health_for_heartbeats_without_catalog(pool: PgPool)
     assert_eq!(ok["status"], "OK");
     assert_eq!(ok["category"], "UNCATEGORIZED");
     assert_eq!(ok["has_run"], true);
+    assert_eq!(ok["has_catalog"], false);
     assert_eq!(ok["expected_interval_secs"], 60);
     assert_eq!(ok["items_seen"], 120);
     assert_eq!(ok["items_changed"], 4);
@@ -554,6 +557,24 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     ] {
         assert_bad_request(&app, &jar, IP_FILTERS, query).await;
     }
+
+    let response = get(
+        &app,
+        "/api/v1/admin/workers?enabled=maybe",
+        &jar,
+        IP_FILTERS,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "bad_request");
+    assert_eq!(body["error"]["message"], "enabled must be true or false");
+
+    let response = get(&app, "/api/v1/admin/workers?order=desc", &jar, IP_FILTERS).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "bad_request");
+    assert_eq!(body["error"]["message"], "order requires sort");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -594,9 +615,9 @@ async fn worker_list_sorts_each_field_in_both_directions(pool: PgPool) {
              (worker, status, expected_interval_secs, last_started_at,
               last_finished_at, last_success_at, last_error, items_seen, items_changed)
          VALUES
-             ('sort-a', 'OK', 60, now() - interval '10 minutes',
+             ('sort-a', 'OK', 300, now() - interval '10 minutes',
               now() - interval '10 minutes', now() - interval '10 minutes', NULL, 5, 1),
-             ('sort-b', 'FAILED', 60, now() - interval '10 minutes',
+             ('sort-b', 'FAILED', 120, now() - interval '10 minutes',
               now() - interval '9 minutes', NULL, 'failed', 50, 0),
              ('sort-c', 'DEGRADED', 60, now() - interval '2 minutes',
               now() - interval '1 minute', now() - interval '1 minute', NULL, 7, 2)",
@@ -669,6 +690,23 @@ async fn worker_list_sorts_each_field_in_both_directions(pool: PgPool) {
         (
             "sort=priority&order=desc",
             vec!["sort-a", "sort-c", "sort-b", "sort-d"],
+        ),
+        // sort-d has no heartbeat, so both coalesce to zero.
+        (
+            "sort=expected_interval_secs&order=asc",
+            vec!["sort-d", "sort-c", "sort-b", "sort-a"],
+        ),
+        (
+            "sort=expected_interval_secs&order=desc",
+            vec!["sort-a", "sort-b", "sort-c", "sort-d"],
+        ),
+        (
+            "sort=items_changed&order=asc",
+            vec!["sort-b", "sort-d", "sort-a", "sort-c"],
+        ),
+        (
+            "sort=items_changed&order=desc",
+            vec!["sort-c", "sort-a", "sort-b", "sort-d"],
         ),
         // Default category/priority/worker order within the sort- subset.
         ("", vec!["sort-b", "sort-c", "sort-d", "sort-a"]),
@@ -748,6 +786,7 @@ async fn worker_detail_returns_newest_runs_and_redacts_endpoint(pool: PgPool) {
     assert_eq!(summary["secret_env_prefix"], "RRL_");
     assert_eq!(summary["retention_days"], 30);
     assert_eq!(summary["has_run"], false);
+    assert_eq!(summary["has_catalog"], true);
 
     let runs = body["runs"].as_array().expect("runs array");
     assert_eq!(runs.len(), 20, "detail returns the 20 newest runs");
@@ -789,6 +828,7 @@ async fn worker_detail_returns_newest_runs_and_redacts_endpoint(pool: PgPool) {
     let body = body_json(response).await;
     assert_eq!(body["worker"]["category"], "UNCATEGORIZED");
     assert_eq!(body["worker"]["has_run"], true);
+    assert_eq!(body["worker"]["has_catalog"], false);
     assert!(body["runs"].as_array().expect("runs").is_empty());
 }
 
@@ -895,6 +935,7 @@ async fn worker_patch_requires_admin_csrf_and_an_existing_worker(pool: PgPool) {
     assert_eq!(body["worker"], "brandmeister");
     assert_eq!(body["enabled"], false);
     assert_eq!(body["has_run"], false);
+    assert_eq!(body["has_catalog"], true);
 
     let stored: bool =
         sqlx::query_scalar("SELECT enabled FROM worker_catalog WHERE worker = 'brandmeister'")

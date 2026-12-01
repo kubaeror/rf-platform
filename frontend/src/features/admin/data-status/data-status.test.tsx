@@ -106,6 +106,7 @@ function makeWorker(overrides: Partial<WorkerStatus> = {}): WorkerStatus {
     age_seconds: 30,
     healthy: true,
     has_run: true,
+    has_catalog: true,
   }
 
   return Object.assign(base, overrides)

@@ -54,6 +54,8 @@ export type WorkerSort =
   | 'last_success_at'
   | 'items_seen'
   | 'priority'
+  | 'expected_interval_secs'
+  | 'items_changed'
 
 /**
  * One catalog worker joined with its latest heartbeat, plus derived freshness
@@ -91,6 +93,8 @@ export interface WorkerStatus {
   healthy: boolean | null
   /** `false` for a catalog row that has never written a heartbeat. */
   has_run: boolean
+  /** `false` for a heartbeat-only row with no `worker_catalog` entry. */
+  has_catalog: boolean
 }
 
 export interface WorkersResponse {

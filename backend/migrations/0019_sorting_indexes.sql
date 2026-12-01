@@ -2,9 +2,11 @@
 -- libc collation does not place Ł between L and M, so station names must be
 -- ordered with an explicit Polish ICU collation.
 --
--- The API orders station_name with COLLATE "pl-PL-x-icu"; this partial index
--- backs the default station list order. It is partial because unnamed
--- stations sort last regardless of the collation.
+-- The API orders station_name with COLLATE "pl-PL-x-icu". This partial index
+-- supports ordered access only when the query filters to named stations
+-- (station_name IS NOT NULL). It cannot serve the unfiltered list, which
+-- includes unnamed stations (NULL sorts last) and therefore needs the full
+-- table.
 
 DO $$
 BEGIN

@@ -91,6 +91,8 @@ const INITIAL_ORDER: Record<WorkerSort, SortDirection> = {
   last_success_at: 'desc',
   items_seen: 'desc',
   priority: 'asc',
+  expected_interval_secs: 'asc',
+  items_changed: 'desc',
 }
 
 type EnabledFilter = 'ALL' | 'true' | 'false'
@@ -196,7 +198,13 @@ function WorkerTableHeader({
           sorting={sorting}
           onSort={onSort}
         />
-        <TableHead className="text-right">Interwał</TableHead>
+        <SortableHead
+          field="expected_interval_secs"
+          label="Interwał"
+          sorting={sorting}
+          onSort={onSort}
+          className="text-right"
+        />
         <SortableHead
           field="items_seen"
           label="Widziane"
@@ -204,7 +212,13 @@ function WorkerTableHeader({
           onSort={onSort}
           className="text-right"
         />
-        <TableHead className="text-right">Zmienione</TableHead>
+        <SortableHead
+          field="items_changed"
+          label="Zmienione"
+          sorting={sorting}
+          onSort={onSort}
+          className="text-right"
+        />
         <TableHead className="text-right">Akcje</TableHead>
       </TableRow>
     </TableHeader>
@@ -228,7 +242,10 @@ function WorkerRow({
             {worker.source_name ? ` · ${worker.source_name}` : ''}
           </span>
           <div className="flex flex-wrap gap-1">
-            <WorkerEnabledBadge enabled={worker.enabled} />
+            <WorkerEnabledBadge
+              enabled={worker.enabled}
+              hasCatalog={worker.has_catalog}
+            />
             {!worker.has_run ? <WorkerNotRunBadge /> : null}
           </div>
         </div>
@@ -306,7 +323,14 @@ function WorkersTable({
   onSort: (sort: WorkerSort) => void
   onOpenDetails: (worker: WorkerStatus) => void
 }) {
-  const groups = useMemo(() => groupWorkersByCategory(workers), [workers])
+  const groups = useMemo(
+    () =>
+      groupWorkersByCategory(
+        workers,
+        sorting.sort === 'category' ? sorting.order : 'asc',
+      ),
+    [sorting.order, sorting.sort, workers],
+  )
 
   return (
     <div className="rounded-lg border border-border">
@@ -426,7 +450,7 @@ function WorkerDetailDrawer({
   const runs = data?.runs ?? []
 
   async function confirmToggle() {
-    if (!worker) {
+    if (!worker || !worker.has_catalog) {
       return
     }
 
@@ -485,7 +509,10 @@ function WorkerDetailDrawer({
         {worker ? (
           <div className="flex flex-col gap-4 px-4 pb-6">
             <div className="flex flex-wrap items-center gap-2">
-              <WorkerEnabledBadge enabled={worker.enabled} />
+              <WorkerEnabledBadge
+                enabled={worker.enabled}
+                hasCatalog={worker.has_catalog}
+              />
               <Badge variant={workerStatusVariant(worker.status)}>
                 {workerStatusLabel(worker.status)}
               </Badge>
@@ -581,33 +608,43 @@ function WorkerDetailDrawer({
               </DetailItem>
             </dl>
 
-            <div
-              className="flex flex-col gap-2 rounded-lg border border-border p-3"
-              data-testid="worker-catalog-flag"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="flex flex-col gap-1">
-                  <span className="text-sm font-medium">Flag katalogowy</span>
-                  <span className="max-w-96 text-xs text-muted-foreground">
-                    Steruje tylko flagą w katalogu. Egzekwowanie flagi przez
-                    runtime workera pojawi się wraz z wdrożeniem worker
-                    runtime.
-                  </span>
+            {worker.has_catalog ? (
+              <div
+                className="flex flex-col gap-2 rounded-lg border border-border p-3"
+                data-testid="worker-catalog-flag"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-sm font-medium">Flag katalogowy</span>
+                    <span className="max-w-96 text-xs text-muted-foreground">
+                      Steruje tylko flagą w katalogu. Egzekwowanie flagi przez
+                      runtime workera pojawi się wraz z wdrożeniem worker
+                      runtime.
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={updateWorker.isPending}
+                    onClick={() => {
+                      setConfirmError(null)
+                      setConfirmOpen(true)
+                    }}
+                  >
+                    {worker.enabled ? 'Wyłącz flagę' : 'Włącz flagę'}
+                  </Button>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={updateWorker.isPending}
-                  onClick={() => {
-                    setConfirmError(null)
-                    setConfirmOpen(true)
-                  }}
-                >
-                  {worker.enabled ? 'Wyłącz flagę' : 'Włącz flagę'}
-                </Button>
               </div>
-            </div>
+            ) : (
+              <p
+                data-testid="worker-no-catalog-note"
+                className="rounded-lg border border-border p-3 text-sm text-muted-foreground"
+              >
+                Worker nie ma wpisu w katalogu — flagi katalogowej nie można
+                zmienić. Dane pochodzą wyłącznie z ostatniego heartbeatu.
+              </p>
+            )}
 
             <div className="flex flex-col gap-2">
               <h4 className="text-sm font-semibold">Ostatnie uruchomienia</h4>

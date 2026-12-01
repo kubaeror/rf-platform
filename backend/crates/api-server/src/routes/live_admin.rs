@@ -68,20 +68,26 @@ pub async fn list_workers(
     let status = normalize_filter(query.status);
     validate_worker_filter(status.as_deref(), &WORKER_STATUSES, "status")?;
 
+    let sort = parse_worker_sort(query.sort.as_deref())?;
+    let order = parse_worker_order(query.order.as_deref())?;
+    // Without a sort, `order` would silently change nothing; reject it instead
+    // of returning a response that contradicts the request.
+    if order.is_some() && sort.is_none() {
+        return Err(ApiError::bad_request("order requires sort"));
+    }
+
+    let enabled = parse_worker_enabled(query.enabled.as_deref())?;
+
     let q = normalize_filter(query.q);
-    let order = WorkerOrder::new(
-        parse_worker_sort(query.sort.as_deref())?,
-        parse_worker_order(query.order.as_deref())?,
-    );
 
     let filters = WorkerFilters {
         category,
         data_category,
         kind,
         status,
-        enabled: query.enabled,
+        enabled,
         q,
-        order,
+        order: WorkerOrder::new(sort, order),
     };
 
     Ok(Json(live::list_workers(&state.db, &filters).await?))
@@ -105,10 +111,13 @@ pub async fn update_worker(
     Path(worker): Path<String>,
     Json(payload): Json<WorkerUpdateRequest>,
 ) -> Result<Json<WorkerStatus>, ApiError> {
-    let updated = live::set_worker_enabled(&state.db, &worker, payload.enabled)
-        .await?
-        .ok_or_else(|| ApiError::not_found("nie znaleziono workera"))?;
+    if !live::set_worker_enabled(&state.db, &worker, payload.enabled).await? {
+        return Err(ApiError::not_found("nie znaleziono workera"));
+    }
 
+    // Log the audit event right after the committed update, before the
+    // read-back. A read-back failure must not erase the record of a change
+    // that already happened.
     tracing::info!(
         admin_user_id = %user.id,
         worker = %worker,
@@ -116,7 +125,10 @@ pub async fn update_worker(
         "admin worker enabled state changed"
     );
 
-    Ok(Json(updated))
+    live::get_worker_status(&state.db, &worker)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("nie znaleziono workera"))
 }
 
 /// Every curated receiver, including inactive ones.
@@ -258,6 +270,18 @@ fn parse_worker_order(value: Option<&str>) -> Result<Option<WorkerDirection>, Ap
     WorkerDirection::parse(&raw).map(Some).ok_or_else(|| {
         ApiError::bad_request(format!("order must be one of {}", WorkerDirection::VALUES))
     })
+}
+
+fn parse_worker_enabled(value: Option<&str>) -> Result<Option<bool>, ApiError> {
+    let Some(raw) = normalize_filter(value.map(str::to_string)) else {
+        return Ok(None);
+    };
+
+    match raw.as_str() {
+        "true" => Ok(Some(true)),
+        "false" => Ok(Some(false)),
+        _ => Err(ApiError::bad_request("enabled must be true or false")),
+    }
 }
 
 fn validate_name(raw: &str) -> Result<String, ApiError> {

@@ -87,13 +87,16 @@ export interface WorkerCategoryGroup {
 }
 
 /**
- * Group workers by category in canonical order.
+ * Group workers by category.
  *
- * Rows inside each group keep the API's current sort/order; unknown categories
- * are appended after the canonical ones in first-appearance order.
+ * Canonical categories are ordered as `WORKER_CATEGORY_ORDER`; `desc` reverses
+ * only that canonical sequence. Unknown categories (including
+ * `UNCATEGORIZED`) always stay last, in first-appearance order. Rows inside
+ * each group keep the API's current sort/order.
  */
 export function groupWorkersByCategory(
   workers: WorkerStatus[],
+  direction: SortDirection = 'asc',
 ): WorkerCategoryGroup[] {
   const byCategory = new Map<string, WorkerStatus[]>()
 
@@ -107,8 +110,12 @@ export function groupWorkersByCategory(
   }
 
   const groups: WorkerCategoryGroup[] = []
+  const canonical =
+    direction === 'desc'
+      ? [...WORKER_CATEGORY_ORDER].reverse()
+      : WORKER_CATEGORY_ORDER
 
-  for (const category of WORKER_CATEGORY_ORDER) {
+  for (const category of canonical) {
     const group = byCategory.get(category)
     if (group) {
       groups.push({ category, workers: group })
@@ -168,9 +175,19 @@ export function workerHealthVariant(healthy: boolean | null) {
   return healthy ? ('success' as const) : ('destructive' as const)
 }
 
-/** A fetcher is everything that is not explicitly marked as derived. */
-export function workerKindBadgeLabel(workerKind: string): 'FETCH' | 'DERIVED' {
-  return workerKind === 'DERIVED' ? 'DERIVED' : 'FETCH'
+/** A fetcher is everything that is not explicitly marked as derived or unknown. */
+export function workerKindBadgeLabel(
+  workerKind: string,
+): 'FETCH' | 'DERIVED' | 'UNKNOWN' {
+  if (workerKind === 'DERIVED') {
+    return 'DERIVED'
+  }
+
+  if (workerKind === 'UNKNOWN') {
+    return 'UNKNOWN'
+  }
+
+  return 'FETCH'
 }
 
 const FETCH_MODE_LABELS: Record<string, string> = {
@@ -206,14 +223,19 @@ export function WorkerCategoryBadge({ category }: { category: string }) {
   )
 }
 
-/** FETCH vs DERIVED badge derived from `worker_kind`. */
+/** FETCH, DERIVED, or UNKNOWN badge derived from `worker_kind`. */
 export function WorkerKindBadge({ workerKind }: { workerKind: string }) {
+  const label = workerKindBadgeLabel(workerKind)
+  const variant =
+    label === 'DERIVED'
+      ? 'secondary'
+      : label === 'UNKNOWN'
+        ? 'outline'
+        : 'default'
+
   return (
-    <Badge
-      variant={workerKind === 'DERIVED' ? 'secondary' : 'default'}
-      title={workerKind}
-    >
-      {workerKindBadgeLabel(workerKind)}
+    <Badge variant={variant} title={workerKind}>
+      {label}
     </Badge>
   )
 }
@@ -228,7 +250,25 @@ export function WorkerFetchModeBadge({ fetchMode }: { fetchMode: string }) {
 }
 
 /** The catalog enabled flag as a visible badge. */
-export function WorkerEnabledBadge({ enabled }: { enabled: boolean }) {
+export function WorkerEnabledBadge({
+  enabled,
+  hasCatalog,
+}: {
+  enabled: boolean
+  hasCatalog: boolean
+}) {
+  if (!hasCatalog) {
+    return (
+      <Badge
+        variant="outline"
+        title="Brak wpisu w katalogu workerów"
+        data-catalog-entry="missing"
+      >
+        Brak wpisu w katalogu
+      </Badge>
+    )
+  }
+
   return (
     <Badge variant={enabled ? 'success' : 'secondary'}>
       {workerEnabledLabel(enabled)}
