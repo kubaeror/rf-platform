@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use scraper::{Html, Selector};
 use tempfile::NamedTempFile;
 
 use crate::error::{IngestError, Result};
@@ -40,6 +41,23 @@ impl Default for PdfLimits {
     }
 }
 
+/// One word from `pdftotext -bbox` together with its page and box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfWord {
+    /// One-based page number in document order.
+    pub page: usize,
+    /// Decoded word text.
+    pub text: String,
+    /// Left edge of the word box in PDF points.
+    pub x_min: f64,
+    /// Right edge of the word box in PDF points.
+    pub x_max: f64,
+    /// Top edge of the word box in PDF points.
+    pub y_min: f64,
+    /// Bottom edge of the word box in PDF points.
+    pub y_max: f64,
+}
+
 /// Extracts layout-preserved UTF-8 text from a PDF.
 ///
 /// `pdftotext` is invoked through `timeout` as
@@ -51,6 +69,47 @@ impl Default for PdfLimits {
 /// run becomes [`IngestError::Pdf`]. A missing binary is reported with an
 /// actionable message.
 pub fn extract_text(bytes: &[u8], limits: &PdfLimits) -> Result<String> {
+    let text = extract_output(bytes, limits, ExtractionMode::Layout)?;
+    String::from_utf8(text)
+        .map_err(|error| IngestError::Pdf(format!("pdftotext returned invalid UTF-8: {error}")))
+}
+
+/// Extracts word boxes from a PDF with `pdftotext -bbox -enc UTF-8`.
+///
+/// The same input size, output cap, timeout, and temporary-file rules as
+/// [`extract_text`] apply. Words are returned in document order; blank words
+/// emitted by Poppler are skipped.
+pub fn extract_words(bytes: &[u8], limits: &PdfLimits) -> Result<Vec<PdfWord>> {
+    let html = extract_output(bytes, limits, ExtractionMode::BoundingBox)?;
+    let html = String::from_utf8(html)
+        .map_err(|error| IngestError::Pdf(format!("pdftotext returned invalid UTF-8: {error}")))?;
+    parse_bbox_words(&html)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ExtractionMode {
+    Layout,
+    BoundingBox,
+}
+
+impl ExtractionMode {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Layout => "-layout",
+            Self::BoundingBox => "-bbox",
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Layout => "pdf-text",
+            Self::BoundingBox => "pdf-words",
+        }
+    }
+}
+
+/// Runs `pdftotext` through the bounded pipeline and returns the raw output.
+fn extract_output(bytes: &[u8], limits: &PdfLimits, mode: ExtractionMode) -> Result<Vec<u8>> {
     if bytes.len() as u64 > limits.max_input_bytes {
         return Err(IngestError::Pdf(format!(
             "PDF input is {} bytes, over the {} byte limit",
@@ -72,7 +131,7 @@ pub fn extract_text(bytes: &[u8], limits: &PdfLimits) -> Result<String> {
         .flush()
         .map_err(|error| IngestError::Pdf(format!("failed to flush PDF input file: {error}")))?;
 
-    let output = create_temp_file(&limits.temp_dir, "pdf-output")?;
+    let output = create_temp_file(&limits.temp_dir, mode.prefix())?;
     let output_path = output.path().to_path_buf();
     let stdin = input
         .reopen()
@@ -81,7 +140,7 @@ pub fn extract_text(bytes: &[u8], limits: &PdfLimits) -> Result<String> {
     let timeout_secs = limits.timeout.as_secs().max(1);
     let output_cap = limits.max_output_bytes.saturating_add(1);
     let pipeline = "set -o pipefail; \
-        timeout --kill-after=5s \"$1\" pdftotext -layout -enc UTF-8 - - \
+        timeout --kill-after=5s \"$1\" pdftotext \"$4\" -enc UTF-8 - - \
         | head -c \"$2\" > \"$3\"";
     let result = Command::new("bash")
         .arg("-c")
@@ -90,6 +149,7 @@ pub fn extract_text(bytes: &[u8], limits: &PdfLimits) -> Result<String> {
         .arg(timeout_secs.to_string())
         .arg(output_cap.to_string())
         .arg(&output_path)
+        .arg(mode.argument())
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -137,10 +197,49 @@ pub fn extract_text(bytes: &[u8], limits: &PdfLimits) -> Result<String> {
         }));
     }
 
-    let text = std::fs::read(&output_path)
-        .map_err(|error| IngestError::Pdf(format!("failed to read pdftotext output: {error}")))?;
-    String::from_utf8(text)
-        .map_err(|error| IngestError::Pdf(format!("pdftotext returned invalid UTF-8: {error}")))
+    std::fs::read(&output_path)
+        .map_err(|error| IngestError::Pdf(format!("failed to read pdftotext output: {error}")))
+}
+
+/// Parses the XHTML produced by `pdftotext -bbox`.
+fn parse_bbox_words(html: &str) -> Result<Vec<PdfWord>> {
+    let document = Html::parse_document(html);
+    let page_selector = Selector::parse("page")
+        .map_err(|error| IngestError::Pdf(format!("invalid bbox page selector: {error}")))?;
+    let word_selector = Selector::parse("word")
+        .map_err(|error| IngestError::Pdf(format!("invalid bbox word selector: {error}")))?;
+
+    let mut words = Vec::new();
+    for (page_index, page) in document.select(&page_selector).enumerate() {
+        for word in page.select(&word_selector) {
+            let text = word.text().collect::<String>();
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            words.push(PdfWord {
+                page: page_index + 1,
+                text: text.to_string(),
+                x_min: bbox_attribute(&word, "xMin")?,
+                x_max: bbox_attribute(&word, "xMax")?,
+                y_min: bbox_attribute(&word, "yMin")?,
+                y_max: bbox_attribute(&word, "yMax")?,
+            });
+        }
+    }
+
+    Ok(words)
+}
+
+fn bbox_attribute(element: &scraper::ElementRef<'_>, name: &str) -> Result<f64> {
+    let value = element
+        .value()
+        .attr(name)
+        .or_else(|| element.value().attr(&name.to_ascii_lowercase()))
+        .ok_or_else(|| IngestError::Pdf(format!("bbox word is missing the {name} attribute")))?;
+    value
+        .parse()
+        .map_err(|_| IngestError::Pdf(format!("bbox word has an invalid {name}: {value:?}")))
 }
 
 /// Creates a mode-0600 temporary file under the configured ingest directory.
@@ -221,12 +320,55 @@ mod tests {
     }
 
     #[test]
+    fn parses_bbox_words_in_page_and_document_order() {
+        let html = r#"<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><doc>
+  <page width="100" height="100">
+    <word xMin="10.5" yMin="20" xMax="30" yMax="30">A&amp;B</word>
+    <word xMin="40" yMin="20" xMax="50" yMax="30">&#261;</word>
+    <word xMin="60" yMin="20" xMax="70" yMax="30">   </word>
+    <word xMin="80" yMin="20" xMax="90" yMax="30"></word>
+  </page>
+  <page width="100" height="100">
+    <word xMin="1" yMin="2" xMax="3" yMax="4">next</word>
+  </page>
+</doc></body></html>"#;
+
+        let words = parse_bbox_words(html).expect("parse bbox html");
+
+        assert_eq!(words.len(), 3);
+        assert_eq!(words[0].text, "A&B");
+        assert_eq!(words[0].page, 1);
+        assert_eq!(words[0].x_min, 10.5);
+        assert_eq!(words[0].x_max, 30.0);
+        assert_eq!(words[0].y_min, 20.0);
+        assert_eq!(words[0].y_max, 30.0);
+        assert_eq!(words[1].text, "ą");
+        assert_eq!(words[2].text, "next");
+        assert_eq!(words[2].page, 2);
+    }
+
+    #[test]
+    fn rejects_bbox_word_without_coordinates() {
+        let html = r#"<html><body><doc><page>
+            <word xMin="1" yMin="2" xMax="3">broken</word>
+        </page></doc></body></html>"#;
+
+        let error = parse_bbox_words(html).expect_err("missing yMax must fail");
+        assert!(matches!(error, IngestError::Pdf(message) if message.contains("yMax")));
+    }
+
+    #[test]
     fn rejects_zero_timeout_before_spawning() {
         let limits = PdfLimits {
             timeout: std::time::Duration::ZERO,
             ..PdfLimits::default()
         };
         let error = extract_text(b"%PDF-1.4", &limits).expect_err("zero timeout must be rejected");
+        assert!(
+            matches!(error, IngestError::Pdf(message) if message.contains("greater than zero"))
+        );
+        let error = extract_words(b"%PDF-1.4", &limits).expect_err("zero timeout must be rejected");
         assert!(
             matches!(error, IngestError::Pdf(message) if message.contains("greater than zero"))
         );
@@ -239,6 +381,8 @@ mod tests {
             ..PdfLimits::default()
         };
         let error = extract_text(b"abcd", &limits).expect_err("input must be rejected");
+        assert!(matches!(error, IngestError::Pdf(message) if message.contains("limit")));
+        let error = extract_words(b"abcd", &limits).expect_err("input must be rejected");
         assert!(matches!(error, IngestError::Pdf(message) if message.contains("limit")));
     }
 }
