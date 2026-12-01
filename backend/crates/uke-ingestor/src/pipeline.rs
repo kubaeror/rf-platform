@@ -33,7 +33,8 @@ use crate::config::Config;
 use crate::dane::Snapshot;
 use crate::db::DbWriter;
 use crate::drafts::{
-    ParseIssue, ParseResult, ParsedData, ParsedStation, RunCounts, StationAccumulator,
+    IssueSeverity, ParseIssue, ParseResult, ParsedData, ParsedStation, RunCounts,
+    StationAccumulator,
 };
 use crate::error::{IngestError, Result};
 use crate::http::HttpClient;
@@ -288,14 +289,15 @@ fn eligible_snapshots(
 ///
 /// Expiration is destructive, so it requires all of: a latest-snapshot
 /// candidate, a non-dry and unlimited run, non-empty prepared data, and no
-/// parse or validation issue (which could mean rows were skipped).
+/// skipped rows. Warnings do not block expiration because their rows were
+/// retained.
 fn expire_allowed(
     options: &RunOptions,
     latest: bool,
     data: &ParsedData,
-    issues: &[ParseIssue],
+    rows_skipped: usize,
 ) -> bool {
-    latest && options.should_expire() && !data.is_empty() && issues.is_empty()
+    latest && options.should_expire() && !data.is_empty() && rows_skipped == 0
 }
 
 /// Counters and problems reported for one source.
@@ -307,6 +309,10 @@ pub struct SourceReport {
     pub snapshots: usize,
     /// Source rows read.
     pub rows_read: usize,
+    /// Source rows dropped while parsing or validating.
+    pub rows_skipped: usize,
+    /// Source rows collapsed into an existing unique row.
+    pub rows_deduplicated: usize,
     /// Rows inserted.
     pub inserted: usize,
     /// Rows updated.
@@ -326,6 +332,8 @@ impl SourceReport {
             source,
             snapshots: 0,
             rows_read: 0,
+            rows_skipped: 0,
+            rows_deduplicated: 0,
             inserted: 0,
             updated: 0,
             expired: 0,
@@ -497,6 +505,8 @@ async fn seed_reference(ctx: &IngestContext, reports: &mut [SourceReport]) {
     match result {
         Ok(counts) => {
             report.rows_read += counts.rows_read;
+            report.rows_skipped += counts.rows_skipped;
+            report.rows_deduplicated += counts.rows_deduplicated;
             report.inserted += counts.inserted;
             report.updated += counts.updated;
         }
@@ -624,6 +634,8 @@ async fn run_snapshot_group(
         };
 
         report.rows_read += counts.rows_read;
+        report.rows_skipped += counts.rows_skipped;
+        report.rows_deduplicated += counts.rows_deduplicated;
         report.inserted += counts.inserted;
         report.updated += counts.updated;
         report.expired += counts.expired;
@@ -812,19 +824,33 @@ async fn run_parsed_in_run(
     writer: Option<&DbWriter>,
     progress: Option<&ProgressReporter>,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
-    if !ctx.options.skip_invalid
-        && let Some(issue) = parsed.issues.first()
-    {
-        return Err(IngestError::Parse(format!(
-            "{} row {}: {}; rerun with --skip-invalid to continue",
-            issue.file, issue.row, issue.message
-        )));
+    if !ctx.options.skip_invalid {
+        let skipped_issue = parsed
+            .issues
+            .iter()
+            .find(|issue| issue.severity == IssueSeverity::Skipped);
+        if let Some(issue) = skipped_issue {
+            let counter = if parsed.rows_skipped > 0 {
+                format!("{} source row(s) were skipped; ", parsed.rows_skipped)
+            } else {
+                String::new()
+            };
+            return Err(IngestError::Parse(format!(
+                "{}: {counter}first skipped row: {} row {}: {}; rerun with --skip-invalid to continue",
+                snapshot.filename, issue.file, issue.row, issue.message
+            )));
+        }
+        if parsed.rows_skipped > 0 {
+            return Err(IngestError::Parse(format!(
+                "{}: {} source row(s) were skipped; rerun with --skip-invalid to continue",
+                snapshot.filename, parsed.rows_skipped
+            )));
+        }
     }
 
-    let data_len = parsed.data.len();
     let rows_read = match ctx.options.limit {
-        Some(limit) => parsed.rows_read.max(data_len).min(limit),
-        None => parsed.rows_read.max(data_len),
+        Some(limit) => parsed.rows_read.min(limit),
+        None => parsed.rows_read,
     };
 
     let geocoder = if ctx.options.dry_run {
@@ -832,13 +858,20 @@ async fn run_parsed_in_run(
     } else {
         crate::db::load_city_geocoder(ctx.writer()?.pool()).await?
     };
-    let (data, issues) = prepare_data(ctx, snapshot, parsed.data, parsed.issues, &geocoder)?;
-    let expire = expire_allowed(&ctx.options, expire_candidate, &data, &issues);
+    let (data, issues, validation_skipped) =
+        prepare_data(ctx, snapshot, parsed.data, parsed.issues, &geocoder)?;
+    let rows_skipped = parsed.rows_skipped.saturating_add(validation_skipped);
+    let rows_deduplicated = rows_read
+        .saturating_sub(rows_skipped)
+        .saturating_sub(data.len());
+    let expire = expire_allowed(&ctx.options, expire_candidate, &data, rows_skipped);
 
     if ctx.options.dry_run {
         return Ok((
             RunCounts {
                 rows_read,
+                rows_skipped,
+                rows_deduplicated,
                 ..RunCounts::default()
             },
             issues,
@@ -879,6 +912,8 @@ async fn run_parsed_in_run(
     };
 
     counts.rows_read = rows_read;
+    counts.rows_skipped = rows_skipped;
+    counts.rows_deduplicated = rows_deduplicated;
     if let Some(progress) = progress {
         progress.flush().await;
     }
@@ -887,18 +922,22 @@ async fn run_parsed_in_run(
 }
 
 /// Applies the row limit, validation, accumulation, and deduplication.
+///
+/// Returns the number of rows dropped by validation so the caller can add it
+/// to the parser-reported skipped count.
 fn prepare_data(
     ctx: &IngestContext,
     snapshot: &Snapshot,
     data: ParsedData,
     issues: Vec<ParseIssue>,
     geocoder: &CityGeocoder,
-) -> Result<(ParsedData, Vec<ParseIssue>)> {
+) -> Result<(ParsedData, Vec<ParseIssue>, usize)> {
     let file = snapshot.filename.clone();
     let limit = ctx.options.limit;
     let skip_invalid = ctx.options.skip_invalid;
 
     let mut issues = issues;
+    let mut rows_skipped: usize = 0;
     let data = match data {
         ParsedData::Stations(stations) => {
             let mut accumulator = StationAccumulator::new();
@@ -910,11 +949,14 @@ fn prepare_data(
                 }
                 match validate_station(&parsed) {
                     Ok(()) => accumulator.add(parsed),
-                    Err(message) if skip_invalid => issues.push(ParseIssue {
-                        file: file.clone(),
-                        row: index + 1,
-                        message,
-                    }),
+                    Err(message) if skip_invalid => {
+                        // PWP and radiolink groups fold several source rows
+                        // into one prepared station; their `occurrence_count`
+                        // is that source span.
+                        let span = parsed.station.occurrence_count.max(1);
+                        rows_skipped = rows_skipped.saturating_add(span as usize);
+                        issues.push(ParseIssue::skipped(&file, index + 1, message));
+                    }
                     Err(message) => return Err(IngestError::Validation(message)),
                 }
             }
@@ -925,26 +967,28 @@ fn prepare_data(
             for (index, site) in truncate(sites, limit).into_iter().enumerate() {
                 match site.validate() {
                     Ok(()) => valid.push(site),
-                    Err(error) if skip_invalid => issues.push(ParseIssue {
-                        file: file.clone(),
-                        row: index + 1,
-                        message: error.to_string(),
-                    }),
+                    Err(error) if skip_invalid => {
+                        rows_skipped += 1;
+                        issues.push(ParseIssue::skipped(&file, index + 1, error.to_string()));
+                    }
                     Err(error) => return Err(IngestError::Validation(error.to_string())),
                 }
             }
             ParsedData::NetworkSites(deduplicate_network_sites(valid))
         }
         ParsedData::Registry(entries) => {
+            // Registry parsers already apply `--limit` per source record, but
+            // one record may expand into several entries (rlok frequencies).
+            // Validation skips therefore count prepared entries, not source
+            // rows.
             let mut valid = Vec::new();
-            for (index, entry) in truncate(entries, limit).into_iter().enumerate() {
+            for (index, entry) in entries.into_iter().enumerate() {
                 match entry.validate() {
                     Ok(()) => valid.push(entry),
-                    Err(error) if skip_invalid => issues.push(ParseIssue {
-                        file: file.clone(),
-                        row: index + 1,
-                        message: error.to_string(),
-                    }),
+                    Err(error) if skip_invalid => {
+                        rows_skipped += 1;
+                        issues.push(ParseIssue::skipped(&file, index + 1, error.to_string()));
+                    }
                     Err(error) => return Err(IngestError::Validation(error.to_string())),
                 }
             }
@@ -960,11 +1004,12 @@ fn prepare_data(
             file = issue.file,
             row = issue.row,
             message = issue.message,
+            severity = ?issue.severity,
             "parse issue"
         );
     }
 
-    Ok((data, issues))
+    Ok((data, issues, rows_skipped))
 }
 
 /// Provenance for a centroid applied during ingest.
@@ -1112,20 +1157,15 @@ mod tests {
     }
 
     #[test]
-    fn expiration_is_gated_by_latest_data_and_issues() {
+    fn expiration_is_gated_by_latest_data_and_skipped_rows() {
         let options = RunOptions::default();
         let data = ParsedData::Reference(vec![crate::drafts::ReferenceChannelRow::default()]);
         let empty = ParsedData::Reference(Vec::new());
-        let issues = vec![ParseIssue {
-            file: "rrl.xlsx".to_string(),
-            row: 2,
-            message: "skipped".to_string(),
-        }];
 
-        assert!(expire_allowed(&options, true, &data, &[]));
-        assert!(!expire_allowed(&options, false, &data, &[]));
-        assert!(!expire_allowed(&options, true, &empty, &[]));
-        assert!(!expire_allowed(&options, true, &data, &issues));
+        assert!(expire_allowed(&options, true, &data, 0));
+        assert!(!expire_allowed(&options, false, &data, 0));
+        assert!(!expire_allowed(&options, true, &empty, 0));
+        assert!(!expire_allowed(&options, true, &data, 1));
         assert!(!expire_allowed(
             &RunOptions {
                 dry_run: true,
@@ -1133,7 +1173,7 @@ mod tests {
             },
             true,
             &data,
-            &[]
+            0
         ));
         assert!(!expire_allowed(
             &RunOptions {
@@ -1142,7 +1182,7 @@ mod tests {
             },
             true,
             &data,
-            &[]
+            0
         ));
     }
 
@@ -1197,11 +1237,8 @@ mod tests {
         let parsed = ParseResult {
             data: ParsedData::Reference(vec![crate::drafts::ReferenceChannelRow::default()]),
             rows_read: 1,
-            issues: vec![ParseIssue {
-                file: "rrl.xlsx".to_string(),
-                row: 7,
-                message: "invalid frequency".to_string(),
-            }],
+            rows_skipped: 1,
+            issues: vec![ParseIssue::skipped("rrl.xlsx", 7, "invalid frequency")],
         };
         let config = Config::from_lookup(|_| None).unwrap();
         let strict = IngestContext::new(
@@ -1222,7 +1259,7 @@ mod tests {
         );
 
         let skip_invalid = IngestContext::new(
-            config,
+            config.clone(),
             RunOptions {
                 dry_run: true,
                 skip_invalid: true,
@@ -1232,14 +1269,123 @@ mod tests {
             None,
         )
         .unwrap();
-        let (_, issues) =
+        let (counts, issues) =
             run_parsed_in_run(&skip_invalid, &snapshot, None, parsed, true, None, None)
                 .await
                 .expect("skip-invalid continues");
+        assert_eq!(counts.rows_skipped, 1);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].file, "rrl.xlsx");
         assert_eq!(issues[0].row, 7);
         assert_eq!(issues[0].message, "invalid frequency");
+        assert_eq!(issues[0].severity, IssueSeverity::Skipped);
+
+        let skipped_without_issue = ParseResult {
+            data: ParsedData::Reference(vec![crate::drafts::ReferenceChannelRow::default()]),
+            rows_read: 2,
+            rows_skipped: 1,
+            issues: Vec::new(),
+        };
+        let error = run_parsed_in_run(
+            &strict,
+            &snapshot,
+            None,
+            skipped_without_issue,
+            true,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, IngestError::Parse(message) if message.contains("1 source row(s) were skipped") && message.contains("--skip-invalid"))
+        );
+    }
+
+    #[tokio::test]
+    async fn warnings_do_not_block_strict_runs() {
+        let snapshot = snapshot("1070", "2026-10-01");
+        let parsed = ParseResult {
+            data: ParsedData::Reference(vec![crate::drafts::ReferenceChannelRow::default()]),
+            rows_read: 1,
+            rows_skipped: 0,
+            issues: vec![ParseIssue::warning("rrl.xlsx", 7, "invalid coordinates")],
+        };
+        let ctx = IngestContext::new(
+            Config::from_lookup(|_| None).unwrap(),
+            RunOptions {
+                dry_run: true,
+                ..RunOptions::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+
+        let (counts, issues) = run_parsed_in_run(&ctx, &snapshot, None, parsed, true, None, None)
+            .await
+            .expect("warnings do not fail a strict run");
+
+        assert_eq!(counts.rows_read, 1);
+        assert_eq!(counts.rows_skipped, 0);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, IssueSeverity::Warning);
+    }
+
+    #[test]
+    fn limit_does_not_truncate_expanded_registry_entries() {
+        use crate::drafts::ParseContext;
+        use crate::sources::registry;
+
+        // One source record whose frequency column lists four values.
+        let text = "\
+31.10.2026 DC.WML.5101.7254.2025.3 Advanced Protection Systems S.A. stacja radarowa 2780, 2800, 2820, 2840 MHz Gdynia
+";
+        let parsed = registry::parse_text(
+            text,
+            "BIP_RLOC",
+            &ParseContext::new(snapshot("BIP_RLOC", "2026-10-01"), chrono::Utc::now()),
+        );
+        assert_eq!(parsed.rows_read, 1);
+        assert_eq!(parsed.rows_skipped, 0);
+        assert!(parsed.issues.is_empty());
+        let ParsedData::Registry(entries) = parsed.data else {
+            panic!("expected registry data");
+        };
+        assert_eq!(entries.len(), 4, "one rlok record expands to four entries");
+
+        let config = Config::from_lookup(|_| None).expect("config defaults");
+        let ctx = IngestContext::new(
+            config,
+            RunOptions {
+                dry_run: true,
+                limit: Some(1),
+                ..RunOptions::default()
+            },
+            None,
+            None,
+        )
+        .expect("context");
+
+        let (data, issues, skipped) = prepare_data(
+            &ctx,
+            &snapshot("BIP_RLOC", "2026-10-01"),
+            ParsedData::Registry(entries),
+            Vec::new(),
+            &CityGeocoder::empty(),
+        )
+        .expect("prepare registry entries");
+
+        let ParsedData::Registry(entries) = data else {
+            panic!("expected registry data, got {data:?}");
+        };
+        assert_eq!(
+            entries.len(),
+            4,
+            "one rlok source record expands to four entries despite --limit 1"
+        );
+        assert!(issues.is_empty());
+        assert_eq!(skipped, 0);
     }
 
     fn snapshot(dataset_id: &str, snapshot_date: &str) -> Snapshot {

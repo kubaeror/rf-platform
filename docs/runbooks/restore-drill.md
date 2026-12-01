@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 17) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 18) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -225,7 +225,7 @@ Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 17) and `success` is true;
+  (currently 18) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore.

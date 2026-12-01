@@ -182,6 +182,8 @@ export interface IngestRunSummary {
   status: string
   phase: IngestPhase
   rows_read: number
+  rows_skipped: number | null
+  rows_deduplicated: number | null
   rows_total: number | null
   rows_processed: number
   rows_inserted: number
@@ -498,6 +500,7 @@ export interface DataStatusCounts {
   stations_confirmed_dead: number
   channels: number
   network_sites: number
+  bts_sites: number
   registry_entries: number
   reference_channels: number
   live_repeaters: number
@@ -512,11 +515,14 @@ export interface DataStatusSourceCount {
   channels: number
 }
 
-/** Active-only quality metrics, plus the separate recent failure count. */
+/** Active-only quality metrics, plus the current and recent failure counts. */
 export interface DataStatusQuality {
   stations_missing_location: number
   stations_unknown_precision: number
   stations_without_channels: number
+  /** Expected sources whose latest attempt failed. */
+  sources_failing: number
+  /** All failed ingest runs started in the last seven days. */
   failed_runs_7d: number
 }
 
@@ -529,6 +535,8 @@ export interface DataStatusRunRef {
   started_at: string
   finished_at: string | null
   rows_read: number
+  rows_skipped: number | null
+  rows_deduplicated: number | null
   rows_inserted: number
   rows_updated: number
   rows_expired: number

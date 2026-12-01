@@ -164,6 +164,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let mut stations = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
 
     'files: for (file, kind) in files {
         let table = read_amateur_csv(&file.name, &file.bytes)?;
@@ -188,11 +189,10 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
                     }
                     stations.push(parsed);
                 }
-                Err(message) if ctx.skip_invalid => issues.push(ParseIssue {
-                    file: file.name.clone(),
-                    row: index + 1,
-                    message,
-                }),
+                Err(message) if ctx.skip_invalid => {
+                    rows_skipped += 1;
+                    issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
+                }
                 Err(message) => {
                     return Err(IngestError::Parse(format!(
                         "{} row {}: {message}",
@@ -207,6 +207,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     Ok(ParseResult {
         data: ParsedData::Stations(stations),
         rows_read,
+        rows_skipped,
         issues,
     })
 }
@@ -647,11 +648,11 @@ fn location_for(
         Err(error) => (
             None,
             LocationPrecision::Unknown,
-            Some(ParseIssue {
-                file: file.to_string(),
-                row: row_number,
-                message: format!("invalid coordinates (lat={lat:?}, lng={lng:?}): {error}"),
-            }),
+            Some(ParseIssue::warning(
+                file,
+                row_number,
+                format!("invalid coordinates (lat={lat:?}, lng={lng:?}): {error}"),
+            )),
         ),
     }
 }

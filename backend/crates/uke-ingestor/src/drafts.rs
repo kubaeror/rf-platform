@@ -54,18 +54,54 @@ pub struct ParsedStation {
     pub sources: Vec<SourceDraft>,
 }
 
+/// How a parse issue affects the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueSeverity {
+    /// The row was retained; the issue is informational and never blocks.
+    Warning,
+    /// A skipped issue is expected to accompany a dropped row and a non-zero
+    /// `rows_skipped`. The pipeline gates strict mode and expiration on the
+    /// counter, not on this enum alone.
+    Skipped,
+}
+
 /// A non-fatal problem found while parsing a source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseIssue {
     pub file: String,
     pub row: usize,
     pub message: String,
+    pub severity: IssueSeverity,
+}
+
+impl ParseIssue {
+    /// Builds a warning: the row was kept despite the problem.
+    pub fn warning(file: impl Into<String>, row: usize, message: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            row,
+            message: message.into(),
+            severity: IssueSeverity::Warning,
+        }
+    }
+
+    /// Builds a skipped-row issue: the row was dropped.
+    pub fn skipped(file: impl Into<String>, row: usize, message: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            row,
+            message: message.into(),
+            severity: IssueSeverity::Skipped,
+        }
+    }
 }
 
 /// Row counters for one ingest run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunCounts {
     pub rows_read: usize,
+    pub rows_skipped: usize,
+    pub rows_deduplicated: usize,
     pub inserted: usize,
     pub updated: usize,
     pub expired: usize,
@@ -75,6 +111,8 @@ impl RunCounts {
     /// Adds another set of counts into this one.
     pub fn add(&mut self, other: Self) {
         self.rows_read += other.rows_read;
+        self.rows_skipped += other.rows_skipped;
+        self.rows_deduplicated += other.rows_deduplicated;
         self.inserted += other.inserted;
         self.updated += other.updated;
         self.expired += other.expired;
@@ -127,16 +165,19 @@ pub struct ParseResult {
     pub data: ParsedData,
     /// Number of source rows read, including skipped rows.
     pub rows_read: usize,
+    /// Source rows dropped by the parser.
+    pub rows_skipped: usize,
     /// Non-fatal problems found while parsing.
     pub issues: Vec<ParseIssue>,
 }
 
 impl ParseResult {
-    /// Builds a result with no issues.
+    /// Builds a result with no skipped rows or issues.
     pub fn new(data: ParsedData, rows_read: usize) -> Self {
         Self {
             data,
             rows_read,
+            rows_skipped: 0,
             issues: Vec::new(),
         }
     }

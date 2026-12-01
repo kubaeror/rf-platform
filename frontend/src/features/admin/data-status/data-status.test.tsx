@@ -52,6 +52,8 @@ function makeRunRef(
     started_at: '2026-11-30T10:00:00Z',
     finished_at: '2026-11-30T10:05:00Z',
     rows_read: 100,
+    rows_skipped: 3,
+    rows_deduplicated: 4,
     rows_inserted: 10,
     rows_updated: 5,
     rows_expired: 2,
@@ -102,6 +104,8 @@ function makeIngestRun(
     status: 'RUNNING',
     phase: 'WRITE',
     rows_read: 1000,
+    rows_skipped: 0,
+    rows_deduplicated: 0,
     rows_total: 1000,
     rows_processed: 250,
     rows_inserted: 20,
@@ -154,6 +158,7 @@ function makeDataStatus(
       stations_confirmed_dead: 2,
       channels: 300,
       network_sites: 12,
+      bts_sites: 10,
       registry_entries: 5,
       reference_channels: 40,
       live_repeaters: 7,
@@ -165,6 +170,7 @@ function makeDataStatus(
       stations_missing_location: 6,
       stations_unknown_precision: 4,
       stations_without_channels: 2,
+      sources_failing: 3,
       failed_runs_7d: 1,
     },
     active_runs: [makeActiveRun()],
@@ -278,6 +284,21 @@ describe('AdminDataStatusPage', () => {
     expect(within(database).getByText('1 GB')).toBeInTheDocument()
   })
 
+  it('renders the BTS card with the network total as secondary text', async () => {
+    server.use(
+      dataStatusHandler(() => makeDataStatus()),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const bts = await screen.findByTestId('summary-bts')
+    expect(within(bts).getByText('BTS / stacje bazowe')).toBeInTheDocument()
+    expect(within(bts).getByText('10')).toBeInTheDocument()
+    expect(within(bts).getByText('Wszystkie sieci: 12')).toBeInTheDocument()
+    expect(screen.queryByTestId('summary-networks')).not.toBeInTheDocument()
+  })
+
   it('renders active run progress and stalled badge', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-11-30T12:00:00Z'))
@@ -335,7 +356,12 @@ describe('AdminDataStatusPage', () => {
 
     expect(within(rows[0]).getByText('RRL')).toBeInTheDocument()
     expect(within(rows[0]).getByText('OK')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Odczytane: 100')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Pominięte: 3')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Scalone: 4')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Wstawione: 10')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Zaktualizowane: 5')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Wygaszone: 2')).toBeInTheDocument()
 
     expect(within(rows[1]).getByText('PWP')).toBeInTheDocument()
     expect(within(rows[1]).getByText('STALE')).toHaveAttribute(
@@ -358,6 +384,8 @@ describe('AdminDataStatusPage', () => {
                 started_at: '2026-11-30T10:00:00',
                 finished_at: '2026-11-30T10:05:00',
                 rows_read: 55,
+                rows_skipped: null,
+                rows_deduplicated: null,
                 rows_inserted: 6,
                 rows_updated: 4,
                 rows_expired: 1,
@@ -370,6 +398,8 @@ describe('AdminDataStatusPage', () => {
                 started_at: '2026-11-30T11:00:00',
                 finished_at: '2026-11-30T11:01:00',
                 rows_read: 0,
+                rows_skipped: 0,
+                rows_deduplicated: 0,
                 rows_inserted: 0,
                 rows_updated: 0,
                 rows_expired: 0,
@@ -398,6 +428,8 @@ describe('AdminDataStatusPage', () => {
     )
     expect(within(rows[0]).getByText('01.10.2026')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Odczytane: 55')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Pominięte: —')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('Scalone: —')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Wstawione: 6')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Zaktualizowane: 4')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Wygaszone: 1')).toBeInTheDocument()
@@ -459,12 +491,15 @@ describe('AdminDataStatusPage', () => {
     const quality = await screen.findByTestId('data-quality')
     expect(
       within(quality).getByText(
-        'Metryki jakości dotyczą wyłącznie aktywnych stacji; nieudane importy liczone są osobno.',
+        'Metryki jakości stacji dotyczą wyłącznie aktywnych stacji; błędy źródeł i importów liczone są osobno.',
       ),
     ).toBeInTheDocument()
     expect(within(quality).getByText('6')).toBeInTheDocument()
     expect(within(quality).getByText('4')).toBeInTheDocument()
     expect(within(quality).getByText('2')).toBeInTheDocument()
+    expect(within(quality).getByText('Źródła z błędem')).toBeInTheDocument()
+    const sourcesFailing = within(quality).getByTestId('quality-sources-failing')
+    expect(within(sourcesFailing).getByText('3')).toBeInTheDocument()
     expect(within(quality).getByText('1')).toBeInTheDocument()
   })
 

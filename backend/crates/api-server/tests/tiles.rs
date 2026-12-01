@@ -122,6 +122,7 @@ async fn insert_link(
 async fn insert_network_site(
     tx: &mut Transaction<'_, Postgres>,
     business_key: &str,
+    site_category: &str,
     lon: f64,
     lat: f64,
     row_hash: &str,
@@ -129,17 +130,18 @@ async fn insert_network_site(
     sqlx::query_scalar(
         "INSERT INTO network_sites (\
              business_key, source_type, source_record_id, network_type, band_min_hz, \
-             band_max_hz, center_hz, site_ref, location, location_name, teryt_code, status, \
-             valid_from, valid_to, last_seen_snapshot, source_dataset, source_file, \
-             source_url, source_license, retrieved_at, row_hash\
+             band_max_hz, center_hz, site_ref, location, location_name, teryt_code, \
+             site_category, status, valid_from, valid_to, last_seen_snapshot, \
+             source_dataset, source_file, source_url, source_license, retrieved_at, row_hash\
          ) VALUES (\
              $1, 'GSM', 'GSM/1', 'GSM', 880000000, 915000000, 897500000, 'SITE-1', \
-             ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, 'Warszawa', '146501', \
-             'ACTIVE', '2026-01-01', '2027-01-01', '2026-09-01', '1075', 'gsm.xlsx', \
-             'https://example.test/gsm.xlsx', 'CC BY 4.0', now(), $4\
+             ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, 'Warszawa', '146501', \
+             $2, 'ACTIVE', '2026-01-01', '2027-01-01', '2026-09-01', '1075', 'gsm.xlsx', \
+             'https://example.test/gsm.xlsx', 'CC BY 4.0', now(), $5\
          ) RETURNING id",
     )
     .bind(business_key)
+    .bind(site_category)
     .bind(lon)
     .bind(lat)
     .bind(row_hash)
@@ -171,7 +173,7 @@ async fn seed_fixtures(pool: &PgPool) {
         ROW_HASH_LINK,
     )
     .await;
-    let site = insert_network_site(&mut tx, "tile-site", 21.0, 52.1, ROW_HASH_SITE).await;
+    let site = insert_network_site(&mut tx, "tile-site", "OTHER", 21.0, 52.1, ROW_HASH_SITE).await;
     tx.commit().await.expect("transaction commits");
 
     let mut tx = begin_snapshot(pool, "2026-10-05").await;
@@ -280,6 +282,16 @@ async fn tiles_render_station_link_and_network_site_layers(pool: PgPool) {
             body_contains(&bytes, feature_name),
             "{uri} must contain the seeded feature {feature_name}"
         );
+        if layer == "network_sites" {
+            assert!(
+                body_contains(&bytes, "site_category"),
+                "{uri} must expose the site_category property"
+            );
+            assert!(
+                body_contains(&bytes, "OTHER"),
+                "{uri} must expose the seeded site category"
+            );
+        }
     }
 
     // The suffix-free URL still resolves.
@@ -605,7 +617,16 @@ async fn as_of_tile_returns_historical_state(pool: PgPool) {
     )
     .await;
     assert_eq!(sites.status(), StatusCode::OK);
-    assert!(body_contains(&body_bytes(sites).await, "network_sites"));
+    let sites = body_bytes(sites).await;
+    assert!(body_contains(&sites, "network_sites"));
+    assert!(
+        body_contains(&sites, "site_category"),
+        "historical network sites must expose the site_category property"
+    );
+    assert!(
+        body_contains(&sites, "OTHER"),
+        "historical network sites must read the category from the current row"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

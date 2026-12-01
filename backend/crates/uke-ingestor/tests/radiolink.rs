@@ -429,6 +429,10 @@ fn parses_radiolink_zip_into_canonical_link_groups() {
     assert_eq!(station.link_group_key.as_deref(), Some(group_key.as_str()));
     assert_eq!(station.location_precision, LocationPrecision::Exact);
     assert_eq!(station.data_quality, DataQuality::High);
+    assert_eq!(
+        station.occurrence_count, 3,
+        "the canonical link group spans three source rows"
+    );
     assert_eq!(station.callsign, None);
     assert_eq!(station.coverage_radius_km, None);
     assert_eq!(station.operator_name.as_deref(), Some("Operator AB"));
@@ -809,6 +813,7 @@ fn missing_coordinates_are_reported_and_skipped() {
         .expect("a missing coordinate must not abort the snapshot");
 
     assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 1);
     assert_eq!(result.issues.len(), 1);
     assert!(
         result.issues[0].message.contains("coordinates"),
@@ -832,6 +837,7 @@ fn unparseable_coordinates_are_reported_and_skipped() {
         .expect("an unparseable coordinate must not abort the snapshot");
 
     assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 1);
     assert_eq!(result.issues.len(), 1);
     assert!(
         result.issues[0].message.contains("coordinates"),
@@ -901,6 +907,7 @@ fn skip_invalid_collects_issues() {
     };
     let result = parse_archive(archive(&[row]), &ctx).expect("skip invalid row");
     assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 1);
     assert_eq!(result.issues.len(), 1);
     assert!(
         result.issues[0].message.contains("polaryzacja"),

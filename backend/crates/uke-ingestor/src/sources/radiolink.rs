@@ -67,6 +67,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let mut order: Vec<String> = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
     let mut workbook_count = 0;
 
     for file in &archive.files {
@@ -99,16 +100,14 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
                         }
                     }
                 }
-                Err(RowError::Coordinates(message)) => issues.push(ParseIssue {
-                    file: file.name.clone(),
-                    row: index + 1,
-                    message,
-                }),
-                Err(RowError::Row(message)) if ctx.skip_invalid => issues.push(ParseIssue {
-                    file: file.name.clone(),
-                    row: index + 1,
-                    message,
-                }),
+                Err(RowError::Coordinates(message)) => {
+                    rows_skipped += 1;
+                    issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
+                }
+                Err(RowError::Row(message)) if ctx.skip_invalid => {
+                    rows_skipped += 1;
+                    issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
+                }
                 Err(RowError::Row(message)) => {
                     return Err(IngestError::Parse(format!(
                         "{} row {}: {message}",
@@ -146,6 +145,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     Ok(ParseResult {
         data: ParsedData::Stations(stations),
         rows_read,
+        rows_skipped,
         issues,
     })
 }
@@ -265,7 +265,7 @@ impl LinkGroup {
         station.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
         station.last_confirmed_at = Some(ctx.now);
         station.data_quality = DataQuality::High;
-        station.occurrence_count = 1;
+        station.occurrence_count = u32::try_from(self.rows.len()).unwrap_or(u32::MAX);
         station.source_dataset = Some(ctx.snapshot.dataset_id.clone());
         station.source_file = Some(canonical.file.clone());
         station.source_url = Some(ctx.snapshot.resource_url.clone());

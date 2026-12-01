@@ -6,7 +6,7 @@
 //! [`Snapshot`] per selected document. Parsing the documents themselves is
 //! handled by the source-specific parsers.
 
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use scraper::{Html, Selector};
 
 use crate::dane::Snapshot;
@@ -17,17 +17,17 @@ use crate::sources::Source;
 /// UKE BIP page listing the airport and registry documents.
 pub const UKE_BIP_PAGE_URL: &str = "https://bip.uke.gov.pl/pozwolenia-radiowe/wykaz-pozwolen-radiowych-tresci/stacje-morskie-lotnicze-radiolokacyjne-i-radionawigacyjne,15.html";
 
-/// PLK page listing the 2026/2027 network statement attachments.
-pub const PLK_PAGE_URL: &str = "https://www.plk-sa.pl/klienci-i-kontrahenci/warunki-udostepniania-infrastruktury-i-regulaminy/regulamin-sieci/regulamin-sieci-2026/2027";
+/// Stable PLK network-statement index page.
+///
+/// The index links to the year pages (`regulamin-sieci-20XX/20XX`); the year
+/// pages carry the actual `ZAL_1_`/`ZAL_2.3_` attachments.
+pub const PLK_PAGE_URL: &str = "https://www.plk-sa.pl/udostepnianie-infrastruktury-kolejowej/zasady-udostepniania-infrastruktury-kolejowej/regulamin-sieci/";
 
 /// Licence declared for UKE BIP documents.
 pub const UKE_BIP_LICENSE: &str = "UKE BIP";
 
 /// Licence declared for PLK documents.
 pub const PLK_LICENSE: &str = "PLK";
-
-/// Directory PLK keeps the 2026/2027 network statement attachments in.
-const PLK_REGULAMIN_DIRECTORY: &str = "/Regulamin_sieci_2026-2027/";
 
 /// UKE datasets in the order discovery returns them.
 ///
@@ -100,10 +100,25 @@ impl PlkClient {
     ///
     /// `PKP_LINES` is always returned before `PKP_GSM_R` so the segment rows
     /// can reference their line. Documents without a page date fall back to
-    /// the current UTC date.
+    /// the current UTC date. When the landing page has no attachments, the
+    /// client follows the newest year page once.
     pub async fn discover(&self, http: &HttpClient) -> Result<Vec<Snapshot>> {
+        let today = Utc::now().date_naive();
         let html = http.get_text(&self.page_url).await?;
-        discover_plk_from_html(&self.page_url, &html, Utc::now().date_naive())
+        let snapshots = discover_plk_from_html(&self.page_url, &html, today)?;
+        if !snapshots.is_empty() {
+            return Ok(snapshots);
+        }
+
+        let Some(year_page_url) = newest_plk_year_page_url(&self.page_url, &html) else {
+            return Ok(Vec::new());
+        };
+        if year_page_url == self.page_url {
+            return Ok(Vec::new());
+        }
+
+        let html = http.get_text(&year_page_url).await?;
+        discover_plk_from_html(&year_page_url, &html, today)
     }
 }
 
@@ -183,8 +198,9 @@ pub fn discover_plk_from_html(
     let document = Html::parse_document(html);
     let selector = link_selector()?;
     let snapshot_date = parse_plk_page_date(html).unwrap_or(today);
-    let mut lines: Option<(u32, Snapshot)> = None;
-    let mut gsm_r: Option<(u32, Snapshot)> = None;
+    let page_year = u32::try_from(today.year()).unwrap_or_default();
+    let mut lines: Option<(u32, u32, Snapshot)> = None;
+    let mut gsm_r: Option<(u32, u32, Snapshot)> = None;
 
     for element in document.select(&selector) {
         let Some(href) = element.value().attr("href") else {
@@ -196,10 +212,6 @@ pub fn discover_plk_from_html(
         }
 
         let resource_url = resolve_url(page_url, href);
-        if !path_of(&resource_url).contains(PLK_REGULAMIN_DIRECTORY) {
-            continue;
-        }
-
         let filename = filename_of(&resource_url);
         let dataset_id = if filename.contains("ZAL_1_") {
             "PKP_LINES"
@@ -227,23 +239,111 @@ pub fn discover_plk_from_html(
             license: PLK_LICENSE.to_string(),
         };
 
-        // The highest `v.N` wins; `>=` keeps the last link on a version tie.
+        // Version numbers reset per year, so the newest year pair wins first.
+        // A year-less link belongs to the page's publication year: it beats
+        // older year-qualified attachments and competes by version with the
+        // current-year attachment. `>=` keeps the last link on a version tie.
+        let year = plk_attachment_year(&snapshot.resource_url).unwrap_or(page_year);
         let version = version_of(&snapshot.resource_url);
         let slot = if dataset_id == "PKP_LINES" {
             &mut lines
         } else {
             &mut gsm_r
         };
-        if slot.as_ref().is_none_or(|(best, _)| version >= *best) {
-            *slot = Some((version, snapshot));
+        let replace = match slot {
+            None => true,
+            Some((best_year, best_version, _)) => {
+                year > *best_year || (year == *best_year && version >= *best_version)
+            }
+        };
+        if replace {
+            *slot = Some((year, version, snapshot));
         }
     }
 
     Ok([lines, gsm_r]
         .into_iter()
         .flatten()
-        .map(|(_, snapshot)| snapshot)
+        .map(|(_, _, snapshot)| snapshot)
         .collect())
+}
+
+/// Extracts the starting year of a PLK attachment's year pair.
+///
+/// Prefers the `Regulamin_sieci_YYYY-YYYY` directory. Falls back to the
+/// abbreviated `..._Reg_YY-YY_...` filename used on older pages.
+pub fn plk_attachment_year(url: &str) -> Option<u32> {
+    let path = path_of(url);
+    for segment in path.split('/') {
+        let lower = segment.to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix("regulamin_sieci_") else {
+            continue;
+        };
+        let Some((start, end)) = rest.split_once('-') else {
+            continue;
+        };
+        if is_four_digit_year(start) && is_four_digit_year(end) {
+            return start.parse().ok();
+        }
+    }
+
+    let filename = filename_of(url).to_ascii_lowercase();
+    let (_, rest) = filename.split_once("_reg_")?;
+    let pair = rest.get(..5)?;
+    let (start, end) = pair.split_once('-')?;
+    if start.len() == 2 && end.len() == 2 {
+        let start: u32 = start.parse().ok()?;
+        let end: u32 = end.parse().ok()?;
+        if end == start + 1 {
+            return Some(2000 + start);
+        }
+    }
+    None
+}
+
+/// Returns the newest `regulamin-sieci-20XX/20XX` year-page URL.
+///
+/// The stable PLK index links to every year page, including archive years.
+/// Following the highest starting year gives the newest network statement.
+pub fn newest_plk_year_page_url(page_url: &str, html: &str) -> Option<String> {
+    let document = Html::parse_document(html);
+    let selector = link_selector().ok()?;
+    let mut newest: Option<(u32, String)> = None;
+
+    for element in document.select(&selector) {
+        let Some(href) = element.value().attr("href") else {
+            continue;
+        };
+        let href = href.trim();
+        if href.is_empty() {
+            continue;
+        }
+
+        let resource_url = resolve_url(page_url, href);
+        let Some(year) = year_page_of(&resource_url) else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(best, _)| year > *best) {
+            newest = Some((year, resource_url));
+        }
+    }
+
+    newest.map(|(_, url)| url)
+}
+
+/// Extracts the first year from a `regulamin-sieci-20XX/20XX` URL path.
+fn year_page_of(url: &str) -> Option<u32> {
+    let path = path_of(url).to_ascii_lowercase();
+    let marker = "regulamin-sieci-";
+    let start = path.find(marker)? + marker.len();
+    let digits: String = path[start..]
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    if digits.len() != 4 {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 fn link_selector() -> Result<Selector> {
@@ -545,5 +645,67 @@ mod tests {
         assert_eq!(version_of("ZAL_1_Reg_26-27_v22_publ.xlsx"), 22);
         assert_eq!(version_of("ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx"), 7);
         assert_eq!(version_of("Regulamin_sieci_2026-2027.pdf"), 0);
+    }
+
+    #[test]
+    fn attachment_year_prefers_the_directory_then_the_filename() {
+        assert_eq!(
+            plk_attachment_year(
+                "https://www.plk-sa.pl/fileadmin/Regulamin_sieci_2026-2027/v.22/\
+                 ZAL_1_Reg_26-27_v22_publ.xlsx"
+            ),
+            Some(2026)
+        );
+        assert_eq!(
+            plk_attachment_year("https://www.plk-sa.pl/files/ZAL_1_Reg_25-26_v30_publ.xlsx"),
+            Some(2025)
+        );
+        assert_eq!(
+            plk_attachment_year("https://www.plk-sa.pl/files/ZAL_1_Reg_v30_publ.xlsx"),
+            None
+        );
+    }
+
+    #[test]
+    fn newest_year_page_chooses_the_highest_start_year() {
+        let html = r#"
+        <html><body>
+        <a href="/udostepnianie/regulamin-sieci-2025/2026/">2025/2026</a>
+        <a href="/udostepnianie/regulamin-sieci-2027/2028/">2027/2028</a>
+        <a href="/udostepnianie/regulamin-sieci-2026/2027/">2026/2027</a>
+        <a href="/fileadmin/ZAL_1_Reg_26-27_v22_publ.xlsx">ZAL_1</a>
+        </body></html>
+        "#;
+
+        assert_eq!(
+            newest_plk_year_page_url(PLK_PAGE_URL, html).as_deref(),
+            Some("https://www.plk-sa.pl/udostepnianie/regulamin-sieci-2027/2028/")
+        );
+    }
+
+    #[test]
+    fn newest_year_page_accepts_a_single_year_and_ignores_attachments() {
+        let html = r#"
+        <html><body>
+        <a href="/udostepnianie/regulamin-sieci-2025/2026/">2025/2026</a>
+        <a href="/fileadmin/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx">ZAL_1</a>
+        </body></html>
+        "#;
+
+        assert_eq!(
+            newest_plk_year_page_url(PLK_PAGE_URL, html).as_deref(),
+            Some("https://www.plk-sa.pl/udostepnianie/regulamin-sieci-2025/2026/")
+        );
+    }
+
+    #[test]
+    fn newest_year_page_is_none_without_year_links() {
+        let html = r#"
+        <html><body>
+        <a href="/fileadmin/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx">ZAL_1</a>
+        </body></html>
+        "#;
+
+        assert_eq!(newest_plk_year_page_url(PLK_PAGE_URL, html), None);
     }
 }

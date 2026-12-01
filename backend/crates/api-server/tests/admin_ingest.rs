@@ -158,6 +158,12 @@ async fn admin_lists_ingest_runs_with_filters_pagination_and_no_sensitive_column
     )
     .await;
 
+    sqlx::query("UPDATE ingest_runs SET rows_skipped = 9, rows_deduplicated = 4 WHERE id = $1")
+        .bind(newest)
+        .execute(&state.db)
+        .await
+        .expect("quality counters are seeded");
+
     let response = send(
         &app,
         request(
@@ -187,6 +193,8 @@ async fn admin_lists_ingest_runs_with_filters_pagination_and_no_sensitive_column
     assert_eq!(item["snapshot_date"], "2026-03-03");
     assert_eq!(item["status"], "SUCCEEDED");
     assert_eq!(item["rows_read"], 42);
+    assert_eq!(item["rows_skipped"], 9);
+    assert_eq!(item["rows_deduplicated"], 4);
     assert_eq!(item["rows_inserted"], 1);
     assert_eq!(item["rows_updated"], 2);
     assert_eq!(item["rows_expired"], 3);

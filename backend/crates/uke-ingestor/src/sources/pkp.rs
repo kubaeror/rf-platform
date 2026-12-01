@@ -71,21 +71,24 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
 
 /// Parses the PLK line register.
 pub fn parse_lines(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
-    let (rows, rows_read, issues) = parse_rows(archive, ctx, &LINE_HEADER_MARKERS, parse_line_row)?;
+    let (rows, rows_read, rows_skipped, issues) =
+        parse_rows(archive, ctx, &LINE_HEADER_MARKERS, parse_line_row)?;
     Ok(ParseResult {
         data: ParsedData::PkpLines(rows),
         rows_read,
+        rows_skipped,
         issues,
     })
 }
 
 /// Parses the PLK GSM-R coverage register.
 pub fn parse_gsm_r(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
-    let (rows, rows_read, issues) =
+    let (rows, rows_read, rows_skipped, issues) =
         parse_rows(archive, ctx, &GSM_R_HEADER_MARKERS, parse_gsm_r_row)?;
     Ok(ParseResult {
         data: ParsedData::PkpGsmR(rows),
         rows_read,
+        rows_skipped,
         issues,
     })
 }
@@ -109,10 +112,11 @@ fn parse_rows<T>(
         &HashMap<String, usize>,
         &ParseContext,
     ) -> std::result::Result<T, String>,
-) -> Result<(Vec<T>, usize, Vec<ParseIssue>)> {
+) -> Result<(Vec<T>, usize, usize, Vec<ParseIssue>)> {
     let mut parsed = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
 
     for (file, bytes) in select_workbooks(archive)? {
         let sheet = read_dane_sheet(archive, file, bytes)?;
@@ -142,11 +146,10 @@ fn parse_rows<T>(
 
             match parse_row(row, &columns, ctx) {
                 Ok(value) => parsed.push(value),
-                Err(message) => issues.push(ParseIssue {
-                    file: file.to_string(),
-                    row: header + offset + 2,
-                    message,
-                }),
+                Err(message) => {
+                    rows_skipped += 1;
+                    issues.push(ParseIssue::skipped(file, header + offset + 2, message));
+                }
             }
         }
 
@@ -155,7 +158,7 @@ fn parse_rows<T>(
         }
     }
 
-    Ok((parsed, rows_read, issues))
+    Ok((parsed, rows_read, rows_skipped, issues))
 }
 
 /// Selects the XLSX workbooks in `archive`.

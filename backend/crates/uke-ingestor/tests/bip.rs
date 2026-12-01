@@ -4,10 +4,12 @@
 //! PLK network statement page, so discovery is exercised without the network.
 
 use chrono::NaiveDate;
-use uke_ingestor::Source;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use uke_ingestor::bip::{
-    PLK_PAGE_URL, UKE_BIP_PAGE_URL, discover_bip_from_html, discover_plk_from_html,
+    PLK_PAGE_URL, PlkClient, UKE_BIP_PAGE_URL, discover_bip_from_html, discover_plk_from_html,
 };
+use uke_ingestor::{Config, HttpClient, Source};
 
 const UKE_PAGE: &str = include_str!("fixtures/bip/uke_page.html");
 const PLK_PAGE: &str = include_str!("fixtures/bip/plk_page.html");
@@ -18,6 +20,67 @@ fn date(year: i32, month: u32, day: u32) -> NaiveDate {
 
 fn today() -> NaiveDate {
     date(2026, 10, 26)
+}
+
+/// Serves an index page for `/index` and a year page for every other path.
+async fn start_plk_server(
+    index: &'static str,
+    year_page: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test listener");
+    let address = listener.local_addr().expect("listener address");
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                match socket.read(&mut buffer).await {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        request.extend_from_slice(&buffer[..read]);
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            let request = String::from_utf8_lossy(&request);
+            let body = if request.starts_with("GET /index ") {
+                index
+            } else {
+                year_page
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            if socket.write_all(head.as_bytes()).await.is_err() {
+                continue;
+            }
+            let _ = socket.write_all(body.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    (format!("http://{address}/index"), handle)
+}
+
+fn http_config() -> Config {
+    Config::from_lookup(|key| match key {
+        "INGEST_MAX_RETRIES" => Some("0".to_string()),
+        "INGEST_HTTP_TIMEOUT_SECS" => Some("5".to_string()),
+        _ => None,
+    })
+    .expect("test configuration")
 }
 
 #[test]
@@ -122,6 +185,8 @@ fn plk_discovers_lines_before_gsm_r() {
 
     assert_eq!(snapshots.len(), 2);
 
+    // The newest year directory wins before the highest `v.N`, so the older
+    // 2025/2026 `v30` link does not beat the 2026/2027 `v22` link.
     let lines = &snapshots[0];
     assert_eq!(lines.dataset_id, "PKP_LINES");
     assert_eq!(lines.source, Source::Pkp);
@@ -145,6 +210,140 @@ fn plk_discovers_lines_before_gsm_r() {
     );
     assert_eq!(gsm_r.format, "xlsx");
     assert_eq!(gsm_r.license, "PLK");
+}
+
+#[test]
+fn plk_accepts_2025_2026_directory_links() {
+    let html = r#"
+    <html><body>
+    <a href="/files/Regulamin_sieci_2025-2026/ZAL_1_Reg_25-26_v3_publ.xlsx">ZAL_1</a>
+    <a href="/files/Regulamin_sieci_2025-2026/ZAL_2.3_Reg_25-26_v3_POL-ANG.xlsx">ZAL_2.3</a>
+    </body></html>
+    "#;
+
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, html, today()).expect("discovery");
+
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots[0].dataset_id, "PKP_LINES");
+    assert_eq!(snapshots[0].filename, "ZAL_1_Reg_25-26_v3_publ.xlsx");
+    assert_eq!(snapshots[1].dataset_id, "PKP_GSM_R");
+    assert_eq!(snapshots[1].filename, "ZAL_2.3_Reg_25-26_v3_POL-ANG.xlsx");
+}
+
+#[test]
+fn plk_newest_year_beats_a_higher_version_in_an_older_year() {
+    let html = r#"
+    <html><body>
+    <a href="/files/Regulamin_sieci_2025-2026/ZAL_1_Reg_25-26_v30_publ.xlsx">ZAL_1 old</a>
+    <a href="/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx">ZAL_1 new</a>
+    <a href="/files/Regulamin_sieci_2025-2026/ZAL_2.3_Reg_25-26_v40_POL-ANG.xlsx">ZAL_2.3 old</a>
+    <a href="/files/Regulamin_sieci_2026-2027/ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx">ZAL_2.3 new</a>
+    </body></html>
+    "#;
+
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, html, today()).expect("discovery");
+
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots[0].dataset_id, "PKP_LINES");
+    assert_eq!(snapshots[0].filename, "ZAL_1_Reg_26-27_v22_publ.xlsx");
+    assert_eq!(
+        snapshots[0].resource_url,
+        "https://www.plk-sa.pl/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx"
+    );
+    assert_eq!(snapshots[1].dataset_id, "PKP_GSM_R");
+    assert_eq!(snapshots[1].filename, "ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx");
+    assert_eq!(
+        snapshots[1].resource_url,
+        "https://www.plk-sa.pl/files/Regulamin_sieci_2026-2027/ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx"
+    );
+}
+
+#[test]
+fn plk_year_less_attachment_uses_the_page_year() {
+    // The page date is 26.10.2026, so a year-less attachment is a 2026
+    // candidate: it beats an older year pair, but a 2026/2027 attachment with
+    // a higher version still wins the same-year tie.
+    let older_year = r#"
+    <html><body>
+    <a href="/files/Regulamin_sieci_2024-2025/ZAL_1_Reg_24-25_v99_publ.xlsx">ZAL_1 2024</a>
+    <a href="/files/ZAL_1_v1_publ.xlsx">ZAL_1 current</a>
+    </body></html>
+    "#;
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, older_year, today()).expect("discovery");
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].filename, "ZAL_1_v1_publ.xlsx");
+
+    let current_year = r#"
+    <html><body>
+    <a href="/files/ZAL_1_v1_publ.xlsx">ZAL_1 current</a>
+    <a href="/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v2_publ.xlsx">ZAL_1 2026</a>
+    </body></html>
+    "#;
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, current_year, today()).expect("discovery");
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].filename, "ZAL_1_Reg_26-27_v2_publ.xlsx");
+}
+
+#[test]
+fn plk_year_less_attachments_still_rank_by_version() {
+    let html = r#"
+    <html><body>
+    <a href="/files/ZAL_1_v3_publ.xlsx">ZAL_1 v3</a>
+    <a href="/files/ZAL_1_v9_publ.xlsx">ZAL_1 v9</a>
+    <a href="/files/ZAL_1_v5_publ.xlsx">ZAL_1 v5</a>
+    </body></html>
+    "#;
+
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, html, today()).expect("discovery");
+
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].filename, "ZAL_1_v9_publ.xlsx");
+}
+
+#[tokio::test]
+async fn plk_client_follows_the_newest_year_page_when_the_index_has_no_attachments() {
+    const INDEX: &str = r#"
+    <html><body>
+    <a href="/regulamin-sieci-2025/2026/">2025/2026</a>
+    <a href="/regulamin-sieci-2026/2027/">2026/2027</a>
+    </body></html>
+    "#;
+    const YEAR_PAGE: &str = r#"
+    <html><body>
+    <p>Data wydruku / Print Date: 08.10.2026</p>
+    <a href="/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx">ZAL_1</a>
+    <a href="/files/Regulamin_sieci_2026-2027/ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx">ZAL_2.3</a>
+    </body></html>
+    "#;
+
+    let (page_url, server) = start_plk_server(INDEX, YEAR_PAGE).await;
+    let http = HttpClient::new(&http_config()).expect("HTTP client");
+    let snapshots = PlkClient::with_page_url(page_url)
+        .discover(&http)
+        .await
+        .expect("PLK discovery");
+    server.abort();
+
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots[0].dataset_id, "PKP_LINES");
+    assert!(
+        snapshots[0]
+            .filename
+            .ends_with("ZAL_1_Reg_26-27_v22_publ.xlsx")
+    );
+    assert!(
+        snapshots[0]
+            .resource_url
+            .contains("/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v22_publ.xlsx")
+    );
+    assert_eq!(snapshots[1].dataset_id, "PKP_GSM_R");
+    assert!(
+        snapshots[1]
+            .filename
+            .ends_with("ZAL_2.3_Reg_26-27_v7_POL-ANG.xlsx")
+    );
+    assert_eq!(snapshots[0].snapshot_date, date(2026, 10, 8));
+    assert_eq!(snapshots[1].snapshot_date, date(2026, 10, 8));
 }
 
 #[test]

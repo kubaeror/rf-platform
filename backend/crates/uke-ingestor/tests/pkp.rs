@@ -299,6 +299,7 @@ fn skips_malformed_rows_as_issues() {
     let result = pkp::parse_lines(&archive, &context(PKP_LINES)).expect("parse PKP lines");
 
     assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 1, "one malformed source row");
     assert_eq!(result.issues.len(), 1);
     assert_eq!(result.issues[0].row, 8);
     assert!(result.issues[0].message.contains("km początku"));

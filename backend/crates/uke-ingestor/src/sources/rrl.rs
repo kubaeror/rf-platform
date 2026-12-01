@@ -65,6 +65,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let mut stations = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
     let mut workbook_count = 0;
 
     for file in &archive.files {
@@ -85,11 +86,10 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
 
             match parse_row(&file.name, index + 1, &table.headers, row, ctx, &mut issues) {
                 Ok(parsed) => stations.push(parsed),
-                Err(message) if ctx.skip_invalid => issues.push(ParseIssue {
-                    file: file.name.clone(),
-                    row: index + 1,
-                    message,
-                }),
+                Err(message) if ctx.skip_invalid => {
+                    rows_skipped += 1;
+                    issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
+                }
                 Err(message) => {
                     return Err(IngestError::Parse(format!(
                         "{} row {}: {message}",
@@ -115,6 +115,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     Ok(ParseResult {
         data: ParsedData::Stations(stations),
         rows_read,
+        rows_skipped,
         issues,
     })
 }
@@ -251,11 +252,11 @@ fn build_channels(
             (Some(tx), rx) => (*tx, rx.copied(), ChannelRole::Tx),
             (None, Some(rx)) => (*rx, None, ChannelRole::Rx),
             (None, None) => {
-                issues.push(ParseIssue {
-                    file: file.to_string(),
-                    row: row_number,
-                    message: format!("channel {} has no frequency", index + 1),
-                });
+                issues.push(ParseIssue::warning(
+                    file,
+                    row_number,
+                    format!("channel {} has no frequency", index + 1),
+                ));
                 continue;
             }
         };
@@ -501,13 +502,13 @@ fn location(
     match parsed {
         Ok(coordinate) => (Some(coordinate), LocationPrecision::Exact),
         Err(error) => {
-            issues.push(ParseIssue {
-                file: file.to_string(),
-                row: row_number,
-                message: format!(
+            issues.push(ParseIssue::warning(
+                file,
+                row_number,
+                format!(
                     "invalid coordinates (dł geo={longitude:?}, szer geo={latitude:?}): {error}"
                 ),
-            });
+            ));
             (None, LocationPrecision::Unknown)
         }
     }

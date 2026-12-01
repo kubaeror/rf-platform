@@ -125,7 +125,8 @@ rf-platform/
     │   ├── 0014_station_bbox_geometry.sql
     │   ├── 0015_city_centroids.sql
     │   ├── 0016_station_source_identity.sql
-    │   └── 0017_ingest_progress.sql
+    │   ├── 0017_ingest_progress.sql
+    │   └── 0018_ingest_quality_and_site_category.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── core-models/    # shared domain types
@@ -861,9 +862,20 @@ the snapshot's single transaction, default `500` and accepted in the range
 progress is flushed to `ingest_runs`. Long runs record `phase` (`DOWNLOAD`,
 `PARSE`, `WRITE`, `DONE`), prepared rows, write progress, and `last_progress_at`
 in `ingest_runs`; `/admin/ingest-runs` and `/admin/data-status` show them live.
-See the [ingest operations runbook](docs/runbooks/ingest-operations.md) for
-symptom triage, stalled/stale thresholds, benchmark criteria, rollout order,
-and rollback.
+Each completed run also records `rows_skipped` (rows intentionally not imported,
+including validation drops under `--skip-invalid`) and `rows_deduplicated`
+(source rows collapsed or grouped into unique records, not only exact
+duplicates); runs recorded before migration 0018 keep `NULL` and the admin UI
+renders `—`. Cellular sites stay in `network_sites` with
+`site_category = 'BTS'` (or `OTHER`); BTS is a category and map layer, not a
+separate source, while `network_type` continues to distinguish GSM, LTE, NR
+(5G), IOT, and the other generations. GSM, PWP, broadcast radio/TV, and airport
+rows with missing coordinates import with `location = NULL` and a warning;
+RADIOLINK link rows still require both endpoints and remain skipped when one is
+missing. See the [ingest operations runbook](docs/runbooks/ingest-operations.md)
+for the source-specific behaviour, symptom triage, stalled/stale thresholds,
+benchmark criteria, rollout order, rollback, and the read-only
+`scripts/verify-ingest-phase0.sql` verification query set.
 
 The committed fixture set lives in
 `backend/crates/uke-ingestor/tests/fixtures/`. Its `manifest.json` lists one
@@ -1223,7 +1235,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `17`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `18`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is

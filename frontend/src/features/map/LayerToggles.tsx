@@ -18,7 +18,7 @@ interface LayerToggle {
 const LAYER_TOGGLES: LayerToggle[] = [
   { key: 'showStations', label: 'Stacje' },
   { key: 'showLinks', label: 'Łącza' },
-  { key: 'showNetworkSites', label: 'Sieci' },
+  { key: 'showNetworkSites', label: 'BTS' },
   { key: 'showLiveRepeaters', label: 'Przemienniki' },
   { key: 'showSondes', label: 'Sondy' },
   { key: 'showWebSdrs', label: 'WebSDR' },

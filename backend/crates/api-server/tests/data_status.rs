@@ -27,6 +27,7 @@ const IP_ACTIVE: &str = "203.0.113.96";
 const IP_DOWNLOAD: &str = "203.0.113.97";
 const IP_SOURCES: &str = "203.0.113.98";
 const IP_SENSITIVE: &str = "203.0.113.99";
+const IP_FAILING: &str = "203.0.113.100";
 
 const RESOURCE_URL: &str = "https://ingest.example.test/private/data-status.zip";
 const FILE_SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -128,13 +129,15 @@ async fn seed_run(pool: &PgPool, run: SeedRun<'_>) -> i64 {
     .expect("ingest run is seeded")
 }
 
-async fn seed_network_site(pool: &PgPool, source_type: &str) {
+async fn seed_network_site(pool: &PgPool, source_type: &str, site_category: &str) {
     sqlx::query(
-        "INSERT INTO network_sites (business_key, source_type, network_type, row_hash)
-         VALUES ($1, $2, 'GSM', $3)",
+        "INSERT INTO network_sites
+             (business_key, source_type, network_type, site_category, row_hash)
+         VALUES ($1, $2, 'GSM', $3, $4)",
     )
     .bind(Uuid::new_v4().simple().to_string())
     .bind(source_type)
+    .bind(site_category)
     .bind(ROW_HASH)
     .execute(pool)
     .await
@@ -321,6 +324,7 @@ async fn data_status_empty_database(pool: PgPool) {
         "stations_confirmed_dead",
         "channels",
         "network_sites",
+        "bts_sites",
         "registry_entries",
         "reference_channels",
         "live_repeaters",
@@ -334,6 +338,7 @@ async fn data_status_empty_database(pool: PgPool) {
         "stations_missing_location",
         "stations_unknown_precision",
         "stations_without_channels",
+        "sources_failing",
         "failed_runs_7d",
     ] {
         assert_eq!(body["quality"][field], 0, "quality.{field} must be zero");
@@ -445,8 +450,8 @@ async fn data_status_counts_and_quality(pool: PgPool) {
     )
     .await;
 
-    seed_network_site(&pool, "RRL").await;
-    seed_network_site(&pool, "PWP").await;
+    seed_network_site(&pool, "RRL", "BTS").await;
+    seed_network_site(&pool, "PWP", "OTHER").await;
     seed_registry_entry(&pool).await;
     seed_reference_channel(&pool, "PKP-1", 100_000_000).await;
     seed_reference_channel(&pool, "PKP-2", 200_000_000).await;
@@ -503,6 +508,10 @@ async fn data_status_counts_and_quality(pool: PgPool) {
     assert_eq!(body["counts"]["stations_confirmed_dead"], 1);
     assert_eq!(body["counts"]["channels"], 1);
     assert_eq!(body["counts"]["network_sites"], 2);
+    assert_eq!(
+        body["counts"]["bts_sites"], 1,
+        "only BTS sites are counted separately"
+    );
     assert_eq!(body["counts"]["registry_entries"], 1);
     assert_eq!(body["counts"]["reference_channels"], 2);
     assert_eq!(body["counts"]["live_repeaters"], 2);
@@ -515,6 +524,10 @@ async fn data_status_counts_and_quality(pool: PgPool) {
     assert_eq!(body["quality"]["stations_missing_location"], 1);
     assert_eq!(body["quality"]["stations_unknown_precision"], 1);
     assert_eq!(body["quality"]["stations_without_channels"], 1);
+    assert_eq!(
+        body["quality"]["sources_failing"], 1,
+        "RRL's latest attempt failed"
+    );
     assert_eq!(body["quality"]["failed_runs_7d"], 1);
 
     assert_eq!(
@@ -525,6 +538,121 @@ async fn data_status_counts_and_quality(pool: PgPool) {
             {"source_type": "RRL", "stations": 2, "channels": 1},
         ])
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn data_status_sources_failing_uses_the_latest_attempt(pool: PgPool) {
+    let state = state(pool.clone());
+    let app = app(state.clone());
+    let jar = admin(&app, &state, IP_FAILING, "failing-admin").await;
+
+    // RRL failed earlier but its latest attempt succeeded.
+    seed_run(
+        &pool,
+        SeedRun {
+            source_type: "RRL",
+            status: "FAILED",
+            phase: "DONE",
+            snapshot_date: None,
+            rows_read: 2,
+            rows_total: Some(2),
+            rows_processed: 2,
+            error: Some("earlier failure"),
+            started_secs_ago: 7200,
+            finished_secs_ago: Some(7140),
+            last_progress_secs_ago: 7140,
+        },
+    )
+    .await;
+    seed_run(
+        &pool,
+        SeedRun {
+            source_type: "RRL",
+            status: "SUCCEEDED",
+            phase: "DONE",
+            snapshot_date: Some("2026-11-30"),
+            rows_read: 10,
+            rows_total: Some(10),
+            rows_processed: 10,
+            error: None,
+            started_secs_ago: 3600,
+            finished_secs_ago: Some(3540),
+            last_progress_secs_ago: 3540,
+        },
+    )
+    .await;
+
+    // PWP succeeded earlier but its latest attempt failed.
+    seed_run(
+        &pool,
+        SeedRun {
+            source_type: "PWP",
+            status: "SUCCEEDED",
+            phase: "DONE",
+            snapshot_date: Some("2026-11-29"),
+            rows_read: 8,
+            rows_total: Some(8),
+            rows_processed: 8,
+            error: None,
+            started_secs_ago: 10_800,
+            finished_secs_ago: Some(10_740),
+            last_progress_secs_ago: 10_740,
+        },
+    )
+    .await;
+    seed_run(
+        &pool,
+        SeedRun {
+            source_type: "PWP",
+            status: "FAILED",
+            phase: "DONE",
+            snapshot_date: None,
+            rows_read: 0,
+            rows_total: Some(0),
+            rows_processed: 0,
+            error: Some("latest failure"),
+            started_secs_ago: 3600,
+            finished_secs_ago: Some(3540),
+            last_progress_secs_ago: 3540,
+        },
+    )
+    .await;
+
+    // GSM has only a failing attempt.
+    seed_run(
+        &pool,
+        SeedRun {
+            source_type: "GSM",
+            status: "FAILED",
+            phase: "DONE",
+            snapshot_date: None,
+            rows_read: 1,
+            rows_total: Some(1),
+            rows_processed: 1,
+            error: Some("only failure"),
+            started_secs_ago: 3600,
+            finished_secs_ago: Some(3540),
+            last_progress_secs_ago: 3540,
+        },
+    )
+    .await;
+
+    let body = get_status(&app, &jar, IP_FAILING).await;
+
+    assert_eq!(
+        body["quality"]["sources_failing"], 2,
+        "PWP and GSM have a failing latest attempt"
+    );
+    assert_eq!(
+        body["quality"]["failed_runs_7d"], 3,
+        "the historical count still includes RRL's earlier failure"
+    );
+
+    assert_eq!(source(&body, "RRL")["last_attempt"]["status"], "SUCCEEDED");
+    assert_eq!(source(&body, "PWP")["last_attempt"]["status"], "FAILED");
+    assert_eq!(source(&body, "GSM")["last_attempt"]["status"], "FAILED");
+    assert!(source(&body, "AIRPORT")["last_attempt"].is_null());
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -757,8 +885,18 @@ async fn data_status_latest_success_and_stale_source(pool: PgPool) {
     )
     .await;
 
+    sqlx::query("UPDATE ingest_runs SET rows_skipped = 7, rows_deduplicated = 3 WHERE id = $1")
+        .bind(rrl_success)
+        .execute(&pool)
+        .await
+        .expect("quality counters are seeded");
+
     let body = get_status(&app, &jar, IP_SOURCES).await;
     assert_eq!(body["sources"].as_array().expect("sources").len(), 10);
+    assert_eq!(
+        body["quality"]["sources_failing"], 2,
+        "RRL and AIRPORT have a failing latest attempt"
+    );
 
     let rrl = source(&body, "RRL");
     assert_eq!(rrl["last_success"]["id"], rrl_success);
@@ -766,6 +904,8 @@ async fn data_status_latest_success_and_stale_source(pool: PgPool) {
     assert_eq!(rrl["last_success"]["phase"], "DONE");
     assert_eq!(rrl["last_success"]["snapshot_date"], "2026-01-15");
     assert_eq!(rrl["last_success"]["rows_read"], 100);
+    assert_eq!(rrl["last_success"]["rows_skipped"], 7);
+    assert_eq!(rrl["last_success"]["rows_deduplicated"], 3);
     let age = rrl["last_success"]["age_seconds"]
         .as_i64()
         .expect("success age");
@@ -795,6 +935,11 @@ async fn data_status_latest_success_and_stale_source(pool: PgPool) {
         "legacy DOWNLOAD success is normalized to DONE"
     );
     assert_eq!(pwp["last_success"]["rows_read"], 12);
+    assert!(
+        pwp["last_success"]["rows_skipped"].is_null(),
+        "historical runs keep NULL counters"
+    );
+    assert!(pwp["last_success"]["rows_deduplicated"].is_null());
     assert_eq!(pwp["stale"], false);
 }
 

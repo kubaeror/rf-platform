@@ -55,6 +55,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     let mut stations = Vec::new();
     let mut issues = Vec::new();
     let mut rows_read = 0;
+    let mut rows_skipped = 0;
     let mut csv_count = 0;
 
     for file in &archive.files {
@@ -73,18 +74,17 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
             rows_read += 1;
 
             match parse_row(&table, &layout, row, ctx) {
-                Ok(parsed) => stations.push(parsed),
-                Err(RowError::Coordinates(message)) => issues.push(ParseIssue {
-                    file: file.name.clone(),
-                    row: index + 1,
-                    message,
-                }),
-                Err(RowError::Row(message)) if ctx.skip_invalid => issues.push(ParseIssue {
-                    file: file.name.clone(),
-                    row: index + 1,
-                    message,
-                }),
-                Err(RowError::Row(message)) => {
+                Ok((parsed, warning)) => {
+                    if let Some(message) = warning {
+                        issues.push(ParseIssue::warning(file.name.clone(), index + 1, message));
+                    }
+                    stations.push(parsed);
+                }
+                Err(message) if ctx.skip_invalid => {
+                    rows_skipped += 1;
+                    issues.push(ParseIssue::skipped(file.name.clone(), index + 1, message));
+                }
+                Err(message) => {
                     return Err(IngestError::Parse(format!(
                         "{} row {}: {message}",
                         file.name,
@@ -115,6 +115,7 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
     Ok(ParseResult {
         data: ParsedData::Stations(stations),
         rows_read,
+        rows_skipped,
         issues,
     })
 }
@@ -678,20 +679,15 @@ pub(crate) struct BroadcastRowOptions<'a> {
     pub direction_policy: DirectionPolicy,
 }
 
-/// A row-level parse failure.
-pub(crate) enum RowError {
-    /// Missing or unparseable coordinates: always non-fatal.
-    Coordinates(String),
-    /// Any other malformed row: fatal unless `skip_invalid` is set.
-    Row(String),
-}
+/// A row-level parse failure: fatal unless `skip_invalid` is set.
+pub(crate) type RowError = String;
 
 fn parse_row(
     table: &BroadcastTable,
     layout: &BroadcastLayout,
     row: &[String],
     ctx: &ParseContext,
-) -> std::result::Result<ParsedStation, RowError> {
+) -> std::result::Result<(ParsedStation, Option<String>), RowError> {
     parse_broadcast_row(
         table,
         layout,
@@ -706,44 +702,34 @@ fn parse_row(
 }
 
 /// Maps one broadcast-family CSV row to a station draft.
+///
+/// Missing or unparseable coordinates do not drop the row: the station keeps
+/// no location, uses [`LocationPrecision::Unknown`] and [`DataQuality::Medium`],
+/// and the returned warning explains the degradation. The frequency is still
+/// required.
 pub(crate) fn parse_broadcast_row(
     table: &BroadcastTable,
     layout: &BroadcastLayout,
     row: &[String],
     ctx: &ParseContext,
     options: BroadcastRowOptions<'_>,
-) -> std::result::Result<ParsedStation, RowError> {
-    let longitude = text_at(row, Some(layout.longitude));
-    let latitude = text_at(row, Some(layout.latitude));
-    let (Some(longitude), Some(latitude)) = (longitude, latitude) else {
-        return Err(RowError::Coordinates(format!(
-            "missing coordinates ({} , {})",
-            table.headers[layout.longitude].raw, table.headers[layout.latitude].raw
-        )));
-    };
-    let location = parse_broadcast_coordinate(&longitude, &latitude).map_err(|error| {
-        RowError::Coordinates(format!(
-            "invalid coordinates ({}={longitude:?}, {}={latitude:?}): {error}",
-            table.headers[layout.longitude].raw, table.headers[layout.latitude].raw
-        ))
-    })?;
+) -> std::result::Result<(ParsedStation, Option<String>), RowError> {
+    let (location, coordinate_warning) = broadcast_coordinates(table, layout, row);
 
     let unit = match layout.schema {
         BroadcastSchema::Lw => FrequencyUnit::KHz,
         BroadcastSchema::UkfMw | BroadcastSchema::DabTv => FrequencyUnit::MHz,
     };
-    let freq_hz = frequency_at(row, Some(layout.frequency), unit)
-        .map_err(RowError::Row)?
-        .ok_or_else(|| {
-            RowError::Row(format!(
-                "missing frequency in {:?}",
-                table.headers[layout.frequency].raw
-            ))
-        })?;
-    let bandwidth_hz = bandwidth_at(row, layout.bandwidth).map_err(RowError::Row)?;
+    let freq_hz = frequency_at(row, Some(layout.frequency), unit)?.ok_or_else(|| {
+        format!(
+            "missing frequency in {:?}",
+            table.headers[layout.frequency].raw
+        )
+    })?;
+    let bandwidth_hz = bandwidth_at(row, layout.bandwidth)?;
 
-    let erp_dbw_value = number_at(row, layout.erp_dbw).map_err(RowError::Row)?;
-    let erp_kw = number_at(row, layout.erp_kw).map_err(RowError::Row)?;
+    let erp_dbw_value = number_at(row, layout.erp_dbw)?;
+    let erp_kw = number_at(row, layout.erp_kw)?;
     let (erp_dbw, erp_watts) = match (erp_dbw_value, erp_kw) {
         (Some(dbw), _) => (Some(dbw), Some(dbw_to_watts(dbw))),
         (None, Some(kw)) => {
@@ -754,25 +740,26 @@ pub(crate) fn parse_broadcast_row(
         (None, None) => (None, None),
     };
 
-    let antenna_height_agl = number_at(row, layout.antenna_height).map_err(RowError::Row)?;
-    let polarization =
-        match text_at(row, layout.polarization) {
-            Some(value) => Some(value.parse::<Polarization>().map_err(|error| {
-                RowError::Row(format!("invalid polarization {value:?}: {error}"))
-            })?),
-            None => None,
-        };
+    let antenna_height_agl = number_at(row, layout.antenna_height)?;
+    let polarization = match text_at(row, layout.polarization) {
+        Some(value) => Some(
+            value
+                .parse::<Polarization>()
+                .map_err(|error| format!("invalid polarization {value:?}: {error}"))?,
+        ),
+        None => None,
+    };
 
     let modulation = broadcast_modulation(text_at(row, layout.system).as_deref());
     let characteristic = text_at(row, Some(layout.characteristic));
-    let values = direction_values(row, &layout.directions).map_err(RowError::Row)?;
+    let values = direction_values(row, &layout.directions)?;
     let omnidirectional = match options.direction_policy {
         DirectionPolicy::Broadcast => is_omnidirectional(characteristic.as_deref(), &values),
         DirectionPolicy::Tv => !tv_is_directional(characteristic.as_deref(), &values),
     };
 
-    let valid_from = date_at(row, layout.valid_from).map_err(RowError::Row)?;
-    let valid_to = date_at(row, layout.valid_to).map_err(RowError::Row)?;
+    let valid_from = date_at(row, layout.valid_from)?;
+    let valid_to = date_at(row, layout.valid_to)?;
     let status = status_for(valid_to, ctx.snapshot.snapshot_date);
 
     let template = BroadcastChannelTemplate {
@@ -804,16 +791,24 @@ pub(crate) fn parse_broadcast_row(
     station.operator_name = text_at(row, layout.operator);
     station.station_name = station_name;
     station.network_type = options.network_type.map(str::to_string);
-    station.location = Some(location);
+    station.location = location;
     station.location_name = text_at(row, layout.location_name);
-    station.location_precision = LocationPrecision::Exact;
+    station.location_precision = if location.is_some() {
+        LocationPrecision::Exact
+    } else {
+        LocationPrecision::Unknown
+    };
     station.status = status;
     station.valid_from = valid_from;
     station.valid_to = valid_to;
     station.first_seen_snapshot = Some(ctx.snapshot.snapshot_date);
     station.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
     station.last_confirmed_at = Some(ctx.now);
-    station.data_quality = DataQuality::High;
+    station.data_quality = if location.is_some() {
+        DataQuality::High
+    } else {
+        DataQuality::Medium
+    };
     station.occurrence_count = 1;
     station.source_dataset = Some(ctx.snapshot.dataset_id.clone());
     station.source_file = Some(table.file.clone());
@@ -830,10 +825,45 @@ pub(crate) fn parse_broadcast_row(
     source.source_license = Some(ctx.snapshot.license.clone());
     source.retrieved_at = Some(ctx.now);
 
-    Ok(ParsedStation {
-        station,
-        sources: vec![source],
-    })
+    Ok((
+        ParsedStation {
+            station,
+            sources: vec![source],
+        },
+        coordinate_warning,
+    ))
+}
+
+/// Parses the optional coordinate pair for one broadcast-family row.
+///
+/// A missing or unparseable pair yields `None` plus a warning; the row itself
+/// is always retained.
+fn broadcast_coordinates(
+    table: &BroadcastTable,
+    layout: &BroadcastLayout,
+    row: &[String],
+) -> (Option<Coordinate>, Option<String>) {
+    let longitude = text_at(row, Some(layout.longitude));
+    let latitude = text_at(row, Some(layout.latitude));
+    let (Some(longitude), Some(latitude)) = (longitude, latitude) else {
+        return (
+            None,
+            Some(format!(
+                "missing coordinates ({} , {})",
+                table.headers[layout.longitude].raw, table.headers[layout.latitude].raw
+            )),
+        );
+    };
+    match parse_broadcast_coordinate(&longitude, &latitude) {
+        Ok(coordinate) => (Some(coordinate), None),
+        Err(error) => (
+            None,
+            Some(format!(
+                "invalid coordinates ({}={longitude:?}, {}={latitude:?}): {error}",
+                table.headers[layout.longitude].raw, table.headers[layout.latitude].raw
+            )),
+        ),
+    }
 }
 
 /// Returns the network type for a schema, using the filename for band hints.

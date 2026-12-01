@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0017_ingest_progress.sql.
+-- 0018_ingest_quality_and_site_category.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -306,7 +306,7 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'network_sites:business_key,source_type,network_type,operator_id,band_min_hz,band_max_hz,center_hz,site_ref,location,status,row_hash',
+        'network_sites:business_key,source_type,network_type,operator_id,band_min_hz,band_max_hz,center_hz,site_ref,location,site_category,status,row_hash',
         'registry_entries:business_key,registry_type,permit_number,name,callsign,mmsi,atis,aircraft_type,frequency_min_hz,frequency_max_hz,status,row_hash',
         'reference_channels:channel_group,channel_name,freq_hz,bandwidth_hz,mode,geometry,line_ids,confidence',
         'reference_sectors:sector_type,name,airport_icao,freq_hz,geometry,airac,confidence',
@@ -373,6 +373,7 @@ DECLARE
     specs text[] := ARRAY[
         'network_sites:network_sites_business_key_uq',
         'network_sites:network_sites_band_chk',
+        'network_sites:network_sites_site_category_chk',
         'registry_entries:registry_entries_business_key_uq',
         'registry_entries:registry_entries_type_chk',
         'registry_entries:registry_entries_freq_chk',
@@ -468,6 +469,53 @@ BEGIN
               'FOREIGN KEY (line_number) REFERENCES pkp_lines(line_number)%'
     ) THEN
         RAISE EXCEPTION 'missing foreign key pkp_gsm_r_segments.line_number -> pkp_lines.line_number with ON DELETE CASCADE';
+    END IF;
+END
+$$;
+
+-- Migration 0018 site category: text, NOT NULL, defaulted, and limited to the
+-- two supported values.
+DO $$
+DECLARE
+    data_type text;
+    is_nullable text;
+    column_default text;
+    definition text;
+    normalized text;
+    expected constant text :=
+        'CHECK((site_category=ANY(ARRAY[''BTS''::text,''OTHER''::text])))';
+BEGIN
+    SELECT c.data_type, c.is_nullable, c.column_default
+    INTO data_type, is_nullable, column_default
+    FROM information_schema.columns c
+    WHERE c.table_schema = 'public'
+      AND c.table_name = 'network_sites'
+      AND c.column_name = 'site_category';
+
+    IF data_type IS DISTINCT FROM 'text' THEN
+        RAISE EXCEPTION 'network_sites.site_category must be text, found %', data_type;
+    END IF;
+    IF is_nullable IS DISTINCT FROM 'NO' THEN
+        RAISE EXCEPTION 'network_sites.site_category must be NOT NULL, found nullable %', is_nullable;
+    END IF;
+    IF column_default IS DISTINCT FROM '''BTS''::text' THEN
+        RAISE EXCEPTION 'network_sites.site_category must default to ''BTS''::text, found %', column_default;
+    END IF;
+
+    SELECT pg_get_constraintdef(oid)
+    INTO definition
+    FROM pg_constraint
+    WHERE conname = 'network_sites_site_category_chk'
+      AND conrelid = to_regclass('public.network_sites')
+      AND contype = 'c';
+
+    IF definition IS NULL THEN
+        RAISE EXCEPTION 'missing check constraint network_sites.network_sites_site_category_chk';
+    END IF;
+
+    normalized := regexp_replace(definition, '\s+', '', 'g');
+    IF normalized IS DISTINCT FROM expected THEN
+        RAISE EXCEPTION 'network_sites_site_category_chk must allow exactly BTS and OTHER, found %', definition;
     END IF;
 END
 $$;
@@ -622,6 +670,7 @@ DECLARE
         'network_sites_teryt_idx:network_sites:btree',
         'network_sites_network_type_idx:network_sites:btree',
         'network_sites_site_ref_idx:network_sites:btree',
+        'network_sites_site_category_idx:network_sites:btree',
         'registry_entries_type_idx:registry_entries:btree',
         'registry_entries_callsign_idx:registry_entries:btree',
         'registry_entries_mmsi_idx:registry_entries:btree',
@@ -2220,9 +2269,10 @@ BEGIN
 END
 $$;
 
--- Ingest progress (0017): the run carries its current phase, the prepared row
--- total, and write progress that can be polled from another connection while
--- the snapshot transaction is still open.
+-- Ingest progress (0017) and quality counters (0018): the run carries its
+-- current phase, the prepared row total, write progress that can be polled
+-- from another connection while the snapshot transaction is still open, and
+-- optional counts of skipped and deduplicated rows.
 DO $$
 DECLARE
     spec text;
@@ -2230,7 +2280,9 @@ DECLARE
         'phase:text:NO',
         'rows_total:bigint:YES',
         'rows_processed:bigint:NO',
-        'last_progress_at:timestamp with time zone:NO'
+        'last_progress_at:timestamp with time zone:NO',
+        'rows_skipped:bigint:YES',
+        'rows_deduplicated:bigint:YES'
     ];
     col text;
     typ text;
@@ -2294,7 +2346,9 @@ DECLARE
     con text;
     expected text[] := ARRAY[
         'ingest_runs_phase_chk',
-        'ingest_runs_progress_bounds_chk'
+        'ingest_runs_progress_bounds_chk',
+        'ingest_runs_rows_skipped_chk',
+        'ingest_runs_rows_deduplicated_chk'
     ];
 BEGIN
     FOREACH con IN ARRAY expected LOOP

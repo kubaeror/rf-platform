@@ -1,6 +1,6 @@
 use core_models::enums::{
     ChannelRole, DataQuality, LocationPrecision, Modulation, ModulationSource, NetworkType,
-    Polarization, RegistryType, SourceType, StationKind, StationStatus,
+    Polarization, RegistryType, SiteCategory, SourceType, StationKind, StationStatus,
 };
 
 #[test]
@@ -20,6 +20,38 @@ fn enum_strings_match_database_values() {
     assert_eq!(StationStatus::ConfirmedDead.as_str(), "CONFIRMED_DEAD");
     assert_eq!(NetworkType::Nr.as_str(), "NR");
     assert_eq!(NetworkType::GsmR.as_str(), "GSM-R");
+    assert_eq!(NetworkType::Iot.as_str(), "IOT");
+    assert_eq!(SiteCategory::Bts.as_str(), "BTS");
+    assert_eq!(SiteCategory::Other.as_str(), "OTHER");
+}
+
+#[test]
+fn site_category_round_trips_and_defaults_to_bts() {
+    let values: Vec<&str> = SiteCategory::ALL.iter().map(|v| v.as_str()).collect();
+    assert_eq!(values, vec!["BTS", "OTHER"]);
+    assert_eq!(SiteCategory::default(), SiteCategory::Bts);
+
+    for value in SiteCategory::ALL {
+        let json = serde_json::to_string(value).unwrap();
+        assert_eq!(json, format!("\"{}\"", value.as_str()));
+        let back: SiteCategory = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, *value);
+        assert_eq!(value.as_str().parse::<SiteCategory>().unwrap(), *value);
+    }
+
+    assert_eq!(
+        "other".parse::<SiteCategory>().unwrap(),
+        SiteCategory::Other
+    );
+}
+
+#[test]
+fn network_type_iot_round_trips_through_serde_json() {
+    let json = serde_json::to_string(&NetworkType::Iot).unwrap();
+    assert_eq!(json, "\"IOT\"");
+    let back: NetworkType = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, NetworkType::Iot);
+    assert_eq!("IOT".parse::<NetworkType>().unwrap(), NetworkType::Iot);
 }
 
 #[test]

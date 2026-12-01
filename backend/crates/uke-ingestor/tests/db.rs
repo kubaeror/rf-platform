@@ -11,7 +11,7 @@ use chrono::{NaiveDate, Utc};
 use core_models::coords::Coordinate;
 use core_models::enums::{
     ChannelRole, DataQuality, LocationPrecision, Modulation, ModulationSource, NetworkType,
-    Polarization, RegistryType, SourceType, StationKind,
+    Polarization, RegistryType, SiteCategory, SourceType, StationKind,
 };
 use core_models::keys;
 use core_models::models::{
@@ -368,6 +368,13 @@ async fn network_site_rows(pool: &PgPool) -> Vec<NetworkSiteRowSnapshot> {
     .fetch_all(pool)
     .await
     .expect("network sites are readable")
+}
+
+async fn site_category(pool: &PgPool) -> String {
+    sqlx::query_scalar("SELECT site_category FROM network_sites")
+        .fetch_one(pool)
+        .await
+        .expect("site category is readable")
 }
 
 async fn clear_network_sites_and_operators(pool: &PgPool) {
@@ -1833,6 +1840,174 @@ async fn network_sites_upsert_and_expire(pool: PgPool) {
         .await
         .expect("network site is readable");
     assert_eq!(status, "EXPIRED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn site_category_migration_reaches_version_18(pool: PgPool) {
+    let applied: Option<bool> =
+        sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version = 18")
+            .fetch_optional(&pool)
+            .await
+            .expect("migration 18 is readable");
+    assert_eq!(
+        applied,
+        Some(true),
+        "migration 18 must be recorded as successful"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_site_site_category_persists_on_insert_update_and_seen(pool: PgPool) {
+    let snap = snapshot(
+        Source::Gsm,
+        "1075",
+        "2026-01-01",
+        "https://example.test/1075.zip",
+    );
+    let writer = DbWriter::new(pool.clone());
+
+    let mut site = network_site("SITE-1", "OP A");
+    site.site_category = SiteCategory::Other;
+
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let inserted = writer
+        .write_network_sites(&snap, run, vec![site.clone()], true)
+        .await
+        .expect("sites are written");
+    writer
+        .finish_run(run, inserted)
+        .await
+        .expect("run finishes");
+    assert_eq!(inserted.inserted, 1);
+    assert_eq!(site_category(&pool).await, "OTHER");
+
+    // Changing a hashed field goes through the update batch.
+    let mut changed = site.clone();
+    changed.center_hz = Some(900_000_000);
+    changed.site_category = SiteCategory::Bts;
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let updated = writer
+        .write_network_sites(&snap, run, vec![changed.clone()], true)
+        .await
+        .expect("sites are written");
+    writer.finish_run(run, updated).await.expect("run finishes");
+    assert_eq!(updated.updated, 1);
+    assert_eq!(site_category(&pool).await, "BTS");
+
+    // The category is not part of the row hash, so a category-only change
+    // lands in the seen batch and still has to sync the column.
+    let mut seen_only = changed;
+    seen_only.site_category = SiteCategory::Other;
+    let run = writer.start_run(&snap).await.expect("run starts");
+    let seen = writer
+        .write_network_sites(&snap, run, vec![seen_only], true)
+        .await
+        .expect("sites are written");
+    writer.finish_run(run, seen).await.expect("run finishes");
+    assert_eq!(seen.updated, 0);
+    assert_eq!(site_category(&pool).await, "OTHER");
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore]
+async fn migration_0018_backfills_existing_network_sites_and_ingest_runs(pool: PgPool) {
+    let migrations_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&migrations_dir)
+        .expect("migrations directory is readable")
+        .map(|entry| entry.expect("migration directory entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
+        .collect();
+    paths.sort();
+
+    for path in &paths {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("migration file name is UTF-8");
+        if name.starts_with("0018_") {
+            break;
+        }
+        let sql = std::fs::read_to_string(path).expect("migration is readable");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|error| panic!("{name} applies: {error}"));
+    }
+
+    sqlx::query(
+        "INSERT INTO network_sites (business_key, source_type, network_type, row_hash) \
+         VALUES (repeat('a', 64), 'GSM', 'GSM', repeat('a', 64))",
+    )
+    .execute(&pool)
+    .await
+    .expect("legacy network site is inserted");
+    sqlx::query("INSERT INTO ingest_runs (source_type, status) VALUES ('GSM', 'RUNNING')")
+        .execute(&pool)
+        .await
+        .expect("legacy ingest run is inserted");
+
+    let migration =
+        std::fs::read_to_string(migrations_dir.join("0018_ingest_quality_and_site_category.sql"))
+            .expect("migration 0018 is readable");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(migration))
+        .execute(&pool)
+        .await
+        .expect("migration 0018 applies on a version-17 database");
+
+    let category: String = sqlx::query_scalar("SELECT site_category FROM network_sites")
+        .fetch_one(&pool)
+        .await
+        .expect("legacy network site is readable");
+    assert_eq!(category, "BTS");
+
+    let counters: (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT rows_skipped, rows_deduplicated FROM ingest_runs")
+            .fetch_one(&pool)
+            .await
+            .expect("legacy ingest run is readable");
+    assert_eq!(counters, (None, None));
+
+    let category: String = sqlx::query_scalar(
+        "INSERT INTO network_sites (business_key, source_type, network_type, row_hash) \
+         VALUES (repeat('b', 64), 'GSM', 'GSM', repeat('b', 64)) RETURNING site_category",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("new network site is inserted");
+    assert_eq!(category, "BTS");
+
+    let counters: (Option<i64>, Option<i64>) = sqlx::query_as(
+        "INSERT INTO ingest_runs (source_type) VALUES ('GSM') \
+         RETURNING rows_skipped, rows_deduplicated",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("new ingest run is inserted");
+    assert_eq!(counters, (None, None));
+
+    assert!(
+        sqlx::query("UPDATE network_sites SET site_category = 'UNKNOWN'")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "site_category check constraint must reject unknown categories"
+    );
+    assert!(
+        sqlx::query("UPDATE ingest_runs SET rows_skipped = -1")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "rows_skipped check constraint must reject negative counters"
+    );
+    assert!(
+        sqlx::query("UPDATE ingest_runs SET rows_deduplicated = -1")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "rows_deduplicated check constraint must reject negative counters"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

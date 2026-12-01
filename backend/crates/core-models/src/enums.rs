@@ -173,7 +173,25 @@ string_enum! {
         Lte => "LTE",
         Nr => "NR",
         Cdma => "CDMA",
+        Iot => "IOT",
         Unknown => "UNKNOWN",
+    }
+}
+
+string_enum! {
+    /// Classification of a network site.
+    pub enum SiteCategory {
+        Bts => "BTS",
+        Other => "OTHER",
+    }
+}
+
+// The `string_enum!` macro does not support variant attributes, so `Bts`
+// cannot be marked with `#[default]` and derived here.
+#[allow(clippy::derivable_impls)]
+impl Default for SiteCategory {
+    fn default() -> Self {
+        Self::Bts
     }
 }
 

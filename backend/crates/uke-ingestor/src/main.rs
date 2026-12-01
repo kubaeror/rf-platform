@@ -101,11 +101,13 @@ fn print_reports(reports: &[SourceReport]) {
         match &report.error {
             Some(error) => eprintln!("{:<18} FAILED  {error}", report.source.as_str()),
             None => println!(
-                "{:<18} {:>3} snapshot(s)  {:>6} read  {:>6} inserted  {:>6} updated  \
-                 {:>6} expired  {:>4} issue(s)",
+                "{:<18} {:>3} snapshot(s)  {:>6} read  {:>6} skipped  {:>6} deduplicated  \
+                 {:>6} inserted  {:>6} updated  {:>6} expired  {:>4} issue(s)",
                 report.source.as_str(),
                 report.snapshots,
                 report.rows_read,
+                report.rows_skipped,
+                report.rows_deduplicated,
                 report.inserted,
                 report.updated,
                 report.expired,

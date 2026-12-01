@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use core_models::enums::{NetworkType, SourceType, StationStatus};
+use core_models::enums::{NetworkType, SiteCategory, SourceType, StationStatus};
 use core_models::models::{NetworkSiteDraft, SourceDraft};
 use serde_json::json;
 
@@ -16,6 +16,7 @@ fn source_defaults_and_validation() {
 fn network_site_defaults_and_validation() {
     let mut site = NetworkSiteDraft::new(SourceType::Gsm, NetworkType::Lte);
     assert_eq!(site.status, StationStatus::Active);
+    assert_eq!(site.site_category, SiteCategory::Bts);
     assert!(site.validate().is_ok());
 
     site.band_min_hz = Some(2_100_000_000);

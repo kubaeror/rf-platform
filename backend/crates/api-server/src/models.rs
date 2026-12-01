@@ -167,6 +167,8 @@ pub struct IngestRunSummary {
     pub status: String,
     pub phase: String,
     pub rows_read: i64,
+    pub rows_skipped: Option<i64>,
+    pub rows_deduplicated: Option<i64>,
     pub rows_total: Option<i64>,
     pub rows_processed: i64,
     pub rows_inserted: i64,
@@ -210,6 +212,7 @@ pub struct DataStatusCounts {
     pub stations_confirmed_dead: i64,
     pub channels: i64,
     pub network_sites: i64,
+    pub bts_sites: i64,
     pub registry_entries: i64,
     pub reference_channels: i64,
     pub live_repeaters: i64,
@@ -225,12 +228,15 @@ pub struct DataStatusSourceCount {
     pub channels: i64,
 }
 
-/// Active-only data quality metrics, plus the separate recent failure count.
+/// Active-only data quality metrics, plus the current and recent failure counts.
 #[derive(Debug, Clone, Serialize)]
 pub struct DataStatusQuality {
     pub stations_missing_location: i64,
     pub stations_unknown_precision: i64,
     pub stations_without_channels: i64,
+    /// Expected sources whose latest attempt failed.
+    pub sources_failing: i64,
+    /// All failed ingest runs started in the last seven days.
     pub failed_runs_7d: i64,
 }
 
@@ -272,6 +278,8 @@ pub struct DataStatusRunRef {
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub rows_read: i64,
+    pub rows_skipped: Option<i64>,
+    pub rows_deduplicated: Option<i64>,
     pub rows_inserted: i64,
     pub rows_updated: i64,
     pub rows_expired: i64,

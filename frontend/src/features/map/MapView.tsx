@@ -148,6 +148,7 @@ function networkSitePopupHtml(
   properties: Record<string, unknown>,
 ): string {
   const rows: [string, unknown][] = [
+    ['Kategoria', properties.site_category],
     ['Typ sieci', properties.network_type],
     ['Identyfikator', properties.site_ref],
     ['Status', properties.status],
