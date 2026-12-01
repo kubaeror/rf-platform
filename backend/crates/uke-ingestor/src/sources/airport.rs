@@ -212,6 +212,20 @@ const HEADER_Y_TOLERANCE: f64 = 20.0;
 /// Maximum y-center distance between words of one visual line.
 const ROW_Y_TOLERANCE: f64 = 2.0;
 
+// Schema widths for the varchar columns the airport parser writes. PostgreSQL
+// counts characters, not bytes, so the helpers below use `chars().count()`.
+const CALLSIGN_MAX_CHARS: usize = 30;
+const PERMIT_STATUS_MAX_CHARS: usize = 30;
+const NETWORK_TYPE_MAX_CHARS: usize = 30;
+const EMISSION_CODE_MAX_CHARS: usize = 20;
+const STATION_NAME_MAX_CHARS: usize = 255;
+const LOCATION_NAME_MAX_CHARS: usize = 255;
+const PERMIT_NUMBER_MAX_CHARS: usize = 100;
+const SOURCE_RECORD_ID_MAX_CHARS: usize = 100;
+const SOURCE_DATASET_MAX_CHARS: usize = 100;
+const SOURCE_FILE_MAX_CHARS: usize = 255;
+const SOURCE_LICENSE_MAX_CHARS: usize = 50;
+
 /// Column centers derived from one page's table header.
 #[derive(Debug, Clone, Copy)]
 struct ColumnLayout {
@@ -916,6 +930,7 @@ fn parse_cell_record(
         valid_to,
         ctx,
     )];
+    sanitize_station_limits(&mut station, &mut warnings);
 
     let emission_code = emission.as_ref().map(|code| code.raw.clone());
     let valid_to_raw = parse_valid_to_cell(&cells[AirportColumn::ValidTo as usize])
@@ -975,6 +990,7 @@ fn parse_cell_record(
     source.source_url = Some(ctx.snapshot.resource_url.clone());
     source.source_license = Some(ctx.snapshot.license.clone());
     source.retrieved_at = Some(ctx.now);
+    sanitize_source_limits(&mut source, &mut warnings);
 
     Ok((
         ParsedStation {
@@ -1248,6 +1264,151 @@ fn meaningful_text(text: &str) -> Option<String> {
     }
 }
 
+/// Keeps the airport station draft inside the foundation schema's varchar
+/// widths before the writer binds it.
+///
+/// A callsign over 30 characters is dropped rather than truncated because a
+/// clipped call sign is misleading; the full value is retained in
+/// `station_name` and in the raw `cells` payload. Other oversized values are
+/// either dropped (decision) or truncated on a character boundary with a
+/// warning.
+fn sanitize_station_limits(station: &mut StationDraft, warnings: &mut Vec<String>) {
+    if let Some(callsign) = station.callsign.take() {
+        let length = callsign.chars().count();
+        if length > CALLSIGN_MAX_CHARS {
+            warnings.push(format!(
+                "callsign {callsign:?} is {length} characters, over the \
+                 {CALLSIGN_MAX_CHARS} character schema limit; imported without a \
+                 callsign and kept in station_name"
+            ));
+            if station.station_name.is_none()
+                || station.station_name.as_deref() == Some(callsign.as_str())
+            {
+                station.station_name = Some(callsign);
+            }
+        } else {
+            station.callsign = Some(callsign);
+        }
+    }
+
+    if let Some(decision) = station.permit_status.take() {
+        let length = decision.chars().count();
+        if length > PERMIT_STATUS_MAX_CHARS {
+            warnings.push(format!(
+                "decision type {decision:?} is {length} characters, over the \
+                 {PERMIT_STATUS_MAX_CHARS} character schema limit; imported \
+                 without a permit status"
+            ));
+        } else {
+            station.permit_status = Some(decision);
+        }
+    }
+
+    truncate_optional(
+        &mut station.station_name,
+        STATION_NAME_MAX_CHARS,
+        "station name",
+        warnings,
+    );
+    truncate_optional(
+        &mut station.location_name,
+        LOCATION_NAME_MAX_CHARS,
+        "location name",
+        warnings,
+    );
+    truncate_optional(
+        &mut station.permit_number,
+        PERMIT_NUMBER_MAX_CHARS,
+        "permit number",
+        warnings,
+    );
+    truncate_optional(
+        &mut station.source_record_id,
+        SOURCE_RECORD_ID_MAX_CHARS,
+        "source record id",
+        warnings,
+    );
+    truncate_optional(
+        &mut station.network_type,
+        NETWORK_TYPE_MAX_CHARS,
+        "network type",
+        warnings,
+    );
+    truncate_optional(
+        &mut station.source_dataset,
+        SOURCE_DATASET_MAX_CHARS,
+        "source dataset",
+        warnings,
+    );
+    truncate_optional(
+        &mut station.source_file,
+        SOURCE_FILE_MAX_CHARS,
+        "source file",
+        warnings,
+    );
+    truncate_optional(
+        &mut station.source_license,
+        SOURCE_LICENSE_MAX_CHARS,
+        "source license",
+        warnings,
+    );
+    for channel in &mut station.channels {
+        truncate_optional(
+            &mut channel.emission_code,
+            EMISSION_CODE_MAX_CHARS,
+            "emission code",
+            warnings,
+        );
+    }
+}
+
+fn truncate_optional(
+    value: &mut Option<String>,
+    max: usize,
+    label: &str,
+    warnings: &mut Vec<String>,
+) {
+    let Some(text) = value else {
+        return;
+    };
+    let length = text.chars().count();
+    if length > max {
+        *text = text.chars().take(max).collect();
+        warnings.push(format!(
+            "{label} is {length} characters, over the {max} character schema \
+             limit; truncated"
+        ));
+    }
+}
+
+/// Applies the same varchar widths to a station's source provenance row.
+fn sanitize_source_limits(source: &mut SourceDraft, warnings: &mut Vec<String>) {
+    truncate_optional(
+        &mut source.source_record_id,
+        SOURCE_RECORD_ID_MAX_CHARS,
+        "source record id",
+        warnings,
+    );
+    truncate_optional(
+        &mut source.source_dataset,
+        SOURCE_DATASET_MAX_CHARS,
+        "source dataset",
+        warnings,
+    );
+    truncate_optional(
+        &mut source.source_file,
+        SOURCE_FILE_MAX_CHARS,
+        "source file",
+        warnings,
+    );
+    truncate_optional(
+        &mut source.source_license,
+        SOURCE_LICENSE_MAX_CHARS,
+        "source license",
+        warnings,
+    );
+}
+
 /// A frequency row split from the layout.
 ///
 /// `pdftotext -layout` can put wrapped fragments before or after the
@@ -1479,6 +1640,7 @@ fn parse_record(
         valid_to,
         ctx,
     )];
+    sanitize_station_limits(&mut station, &mut warnings);
 
     let emission_code = emission.as_ref().map(|code| code.raw.clone());
     let raw = serde_json::json!({
@@ -1506,6 +1668,7 @@ fn parse_record(
     source.source_url = Some(ctx.snapshot.resource_url.clone());
     source.source_license = Some(ctx.snapshot.license.clone());
     source.retrieved_at = Some(ctx.now);
+    sanitize_source_limits(&mut source, &mut warnings);
 
     Ok((
         ParsedStation {
@@ -1953,4 +2116,80 @@ fn is_txt(name: &str) -> bool {
 
 fn reached_limit(rows_read: usize, limit: Option<usize>) -> bool {
     limit.is_some_and(|limit| rows_read >= limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_fields_to_foundation_schema_widths() {
+        let mut station = StationDraft::new(SourceType::Airport, StationKind::Airport);
+        station.callsign = Some("C".repeat(40));
+        station.station_name = Some("S".repeat(300));
+        station.permit_status = Some("D".repeat(40));
+        station.permit_number = Some("P".repeat(150));
+        station.source_record_id = Some("R".repeat(150));
+        station.network_type = Some("N".repeat(40));
+        station.location_name = Some("L".repeat(300));
+        station.source_dataset = Some("A".repeat(150));
+        station.source_file = Some("F".repeat(300));
+        station.source_license = Some("L".repeat(80));
+        let mut channel = ChannelDraft::new(100_000_000);
+        channel.emission_code = Some("E".repeat(25));
+        station.channels = vec![channel];
+        let mut source = SourceDraft::new(SourceType::Airport, serde_json::json!({}));
+        source.source_record_id = Some("R".repeat(150));
+        source.source_dataset = Some("A".repeat(150));
+        source.source_file = Some("F".repeat(300));
+        source.source_license = Some("L".repeat(80));
+
+        let mut warnings = Vec::new();
+        sanitize_station_limits(&mut station, &mut warnings);
+        sanitize_source_limits(&mut source, &mut warnings);
+
+        assert!(station.callsign.is_none());
+        assert!(station.permit_status.is_none());
+        assert!(station.station_name.as_ref().unwrap().chars().count() <= STATION_NAME_MAX_CHARS);
+        assert!(station.location_name.as_ref().unwrap().chars().count() <= LOCATION_NAME_MAX_CHARS);
+        assert!(station.permit_number.as_ref().unwrap().chars().count() <= PERMIT_NUMBER_MAX_CHARS);
+        assert!(
+            station.source_record_id.as_ref().unwrap().chars().count()
+                <= SOURCE_RECORD_ID_MAX_CHARS
+        );
+        assert!(station.network_type.as_ref().unwrap().chars().count() <= NETWORK_TYPE_MAX_CHARS);
+        assert!(
+            station.channels[0]
+                .emission_code
+                .as_ref()
+                .unwrap()
+                .chars()
+                .count()
+                <= EMISSION_CODE_MAX_CHARS
+        );
+        assert!(
+            station.source_dataset.as_ref().unwrap().chars().count() <= SOURCE_DATASET_MAX_CHARS
+        );
+        assert!(station.source_file.as_ref().unwrap().chars().count() <= SOURCE_FILE_MAX_CHARS);
+        assert!(
+            station.source_license.as_ref().unwrap().chars().count() <= SOURCE_LICENSE_MAX_CHARS
+        );
+        assert!(
+            source.source_record_id.as_ref().unwrap().chars().count() <= SOURCE_RECORD_ID_MAX_CHARS
+        );
+        assert!(
+            source.source_dataset.as_ref().unwrap().chars().count() <= SOURCE_DATASET_MAX_CHARS
+        );
+        assert!(source.source_file.as_ref().unwrap().chars().count() <= SOURCE_FILE_MAX_CHARS);
+        assert!(
+            source.source_license.as_ref().unwrap().chars().count() <= SOURCE_LICENSE_MAX_CHARS
+        );
+        assert!(warnings.iter().any(|warning| warning.contains("callsign")));
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("decision type"))
+        );
+        assert!(warnings.len() >= 8, "warnings: {warnings:?}");
+    }
 }
