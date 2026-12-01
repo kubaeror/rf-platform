@@ -1,0 +1,10 @@
+# One-off migration image built from the already-tested API image.
+#
+# Coolify Docker-image applications do not reliably apply a custom start
+# command, so the migration command must be the image entrypoint. Keeping this
+# as a separate image avoids a second Rust build and guarantees the migrations
+# in the image match the API binary that will run afterwards.
+ARG API_IMAGE=ghcr.io/kubaeror/rf-platform/api:sha-68a23beaf18c24fd5101086e0155a3c1a527134b
+FROM ${API_IMAGE}
+
+ENTRYPOINT ["/usr/local/bin/sqlx", "migrate", "run", "--source", "/app/migrations"]
