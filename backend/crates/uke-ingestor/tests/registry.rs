@@ -557,6 +557,58 @@ Wykaz Nazwa Numer Dokument Rodzaj Decyzja Ważności Użytkownik Częstotliwoś�
 }
 
 #[test]
+fn page_number_directly_above_a_date_line_is_not_a_frequency() {
+    let text = "\
+31.10.2026 DC.WML.5101.7254.2025.3 Advanced Protection Systems S.A. stacja radarowa 9170 MHz Warszawa
+2
+31.10.2026 DC.WML.5101.7255.2025.3 Other User stacja radarowa 9700 MHz Gdynia
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "a footer must not become a leading frequency: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].frequency_min_hz, Some(9_170_000_000));
+    assert_eq!(entries[1].frequency_min_hz, Some(9_700_000_000));
+}
+
+#[test]
+fn page_number_directly_above_a_frequency_less_record_is_still_a_footer() {
+    let text = "\
+31.10.2026 DC.WML.5101.7254.2025.3 Advanced Protection Systems S.A. stacja radarowa 9170 MHz Warszawa
+2
+31.10.2026 DC.WML.5101.7255.2025.3 Other User stacja radarowa Gdynia
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 0);
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].frequency_min_hz, Some(9_170_000_000));
+    assert_eq!(
+        entries[1].frequency_min_hz, None,
+        "page number 2 must not import as a 2 MHz frequency"
+    );
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0].message.contains("no frequency"),
+        "issue: {:?}",
+        result.issues[0]
+    );
+}
+
+#[test]
 fn prefers_the_date_line_frequency_over_a_later_purpose_mention() {
     // Real MOLFAR block: the purpose below the date line repeats the band.
     let text = "\

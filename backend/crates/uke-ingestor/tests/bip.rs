@@ -259,21 +259,29 @@ fn plk_newest_year_beats_a_higher_version_in_an_older_year() {
 }
 
 #[test]
-fn plk_year_qualified_attachment_beats_a_year_less_link() {
-    // The year-less link is newer but carries no year pair; it must not rank
-    // as year zero and beat the year-qualified selection.
-    let html = r#"
+fn plk_year_less_attachment_uses_the_page_year() {
+    // The page date is 26.10.2026, so a year-less attachment is a 2026
+    // candidate: it beats an older year pair, but a 2026/2027 attachment with
+    // a higher version still wins the same-year tie.
+    let older_year = r#"
     <html><body>
-    <a href="/files/Regulamin_sieci_2025-2026/ZAL_1_Reg_25-26_v3_publ.xlsx">ZAL_1 2025</a>
-    <a href="/files/ZAL_1_v9_publ.xlsx">ZAL_1 current</a>
+    <a href="/files/Regulamin_sieci_2024-2025/ZAL_1_Reg_24-25_v99_publ.xlsx">ZAL_1 2024</a>
+    <a href="/files/ZAL_1_v1_publ.xlsx">ZAL_1 current</a>
     </body></html>
     "#;
-
-    let snapshots = discover_plk_from_html(PLK_PAGE_URL, html, today()).expect("discovery");
-
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, older_year, today()).expect("discovery");
     assert_eq!(snapshots.len(), 1);
-    assert_eq!(snapshots[0].dataset_id, "PKP_LINES");
-    assert_eq!(snapshots[0].filename, "ZAL_1_Reg_25-26_v3_publ.xlsx");
+    assert_eq!(snapshots[0].filename, "ZAL_1_v1_publ.xlsx");
+
+    let current_year = r#"
+    <html><body>
+    <a href="/files/ZAL_1_v1_publ.xlsx">ZAL_1 current</a>
+    <a href="/files/Regulamin_sieci_2026-2027/ZAL_1_Reg_26-27_v2_publ.xlsx">ZAL_1 2026</a>
+    </body></html>
+    "#;
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, current_year, today()).expect("discovery");
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].filename, "ZAL_1_Reg_26-27_v2_publ.xlsx");
 }
 
 #[test]

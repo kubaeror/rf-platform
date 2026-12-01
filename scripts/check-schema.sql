@@ -481,7 +481,9 @@ DECLARE
     is_nullable text;
     column_default text;
     definition text;
-    allowed text[];
+    normalized text;
+    expected constant text :=
+        'CHECK((site_category=ANY(ARRAY[''BTS''::text,''OTHER''::text])))';
 BEGIN
     SELECT c.data_type, c.is_nullable, c.column_default
     INTO data_type, is_nullable, column_default
@@ -511,11 +513,8 @@ BEGIN
         RAISE EXCEPTION 'missing check constraint network_sites.network_sites_site_category_chk';
     END IF;
 
-    SELECT array_agg(DISTINCT literal[1] ORDER BY literal[1])
-    INTO allowed
-    FROM regexp_matches(definition, '''([^'']*)''', 'g') AS m(literal);
-
-    IF allowed IS DISTINCT FROM ARRAY['BTS', 'OTHER']::text[] THEN
+    normalized := regexp_replace(definition, '\s+', '', 'g');
+    IF normalized IS DISTINCT FROM expected THEN
         RAISE EXCEPTION 'network_sites_site_category_chk must allow exactly BTS and OTHER, found %', definition;
     END IF;
 END

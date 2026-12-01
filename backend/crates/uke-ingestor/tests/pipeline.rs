@@ -226,6 +226,33 @@ async fn strict_skip_error_identifies_the_snapshot_and_first_skipped_row() {
 }
 
 #[tokio::test]
+async fn strict_skip_error_does_not_report_a_zero_counter() {
+    let parsed = ParseResult {
+        data: ParsedData::Stations(Vec::new()),
+        rows_read: 1,
+        rows_skipped: 0,
+        issues: vec![ParseIssue::skipped("rrl.xlsx", 7, "bad row")],
+    };
+    let ctx = context(RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    });
+
+    let error = run_parsed(&ctx, &snapshot(), parsed).await.unwrap_err();
+    let IngestError::Parse(message) = error else {
+        panic!("expected parse error, got {error:?}");
+    };
+
+    assert!(message.contains("rrl.zip"), "message: {message}");
+    assert!(message.contains("rrl.xlsx"), "message: {message}");
+    assert!(message.contains("row 7"), "message: {message}");
+    assert!(
+        !message.contains("0 source row(s)"),
+        "a skipped row must not be reported as zero skips: {message}"
+    );
+}
+
+#[tokio::test]
 async fn strict_skip_fallback_identifies_the_snapshot() {
     let parsed = ParseResult {
         data: ParsedData::Stations(Vec::new()),

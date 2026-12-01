@@ -399,10 +399,19 @@ struct RlokRecord<'a> {
     lines: Vec<(usize, &'a str)>,
     /// Frequency numbers printed above the date line, e.g. the first half of a
     /// wrapped list; these belong to the record whose date follows them.
-    leading_frequency: Vec<&'a str>,
+    leading_frequency: Vec<FrequencyFragment<'a>>,
     /// A unit-only or continuation line printed directly below the date line,
     /// e.g. the `MHz` tail of a wrapped list.
-    trailing_frequency: Option<&'a str>,
+    trailing_frequency: Option<FrequencyFragment<'a>>,
+}
+
+/// One frequency-only line that wrapped around its date line.
+#[derive(Clone, Copy)]
+struct FrequencyFragment<'a> {
+    text: &'a str,
+    /// The original line was indented as a layout column, which makes a bare
+    /// sub-1000 MHz value plausible instead of a page footer.
+    layout_column: bool,
 }
 
 /// Groups rlok lines into records.
@@ -416,20 +425,31 @@ struct RlokRecord<'a> {
 fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
     let mut records = Vec::new();
     let mut current: Option<RlokRecord<'_>> = None;
-    let mut pending_frequency: Vec<&str> = Vec::new();
+    let mut pending_frequency: Vec<FrequencyFragment<'_>> = Vec::new();
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            pending_frequency.clear();
+            // Keep a wrapped fragment when the next content line is the date
+            // it belongs to; otherwise the blank ends any dangling fragment.
+            if !next_content_line(lines, index).is_some_and(|next| is_date_token(first_token(next)))
+            {
+                pending_frequency.clear();
+            }
             continue;
         }
 
         // A page-number-shaped line is normally chrome, but directly above a
-        // date line the same shape is a wrapped bare frequency cell.
+        // date line a plausible frequency value is a wrapped bare cell. Small
+        // numbers stay footers unless layout indentation marks the column.
         if is_page_number(trimmed) {
-            if is_bare_frequency_above_date(lines, index) {
-                pending_frequency.push(trimmed);
+            let fragment = FrequencyFragment {
+                text: trimmed,
+                layout_column: has_layout_indent(line),
+            };
+            let plausible = fragment.layout_column || bare_number_is_frequency(trimmed);
+            if plausible && is_bare_frequency_above_date(lines, index) {
+                pending_frequency.push(fragment);
             } else {
                 pending_frequency.clear();
             }
@@ -461,7 +481,10 @@ fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
             });
             if attach_trailing {
                 if let Some(record) = current.as_mut() {
-                    record.trailing_frequency = Some(trimmed);
+                    record.trailing_frequency = Some(FrequencyFragment {
+                        text: trimmed,
+                        layout_column: has_layout_indent(line),
+                    });
                     // A wrapped leading list uses the combined fragment text
                     // and layout metadata. A trailing-only fragment stays in
                     // the body so the normal location logic can follow it.
@@ -470,7 +493,10 @@ fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
                     }
                 }
             } else {
-                pending_frequency.push(trimmed);
+                pending_frequency.push(FrequencyFragment {
+                    text: trimmed,
+                    layout_column: has_layout_indent(line),
+                });
             }
         } else if let Some(record) = current.as_mut() {
             pending_frequency.clear();
@@ -484,18 +510,30 @@ fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
     records
 }
 
-/// Reports whether a bare numeric line is a wrapped frequency cell rather than
-/// a page footer.
-///
-/// The only signal is position: a number-only line directly above the next
-/// record's date line belongs to that record. A number followed by page chrome
-/// or the end of the document stays a page number.
+/// Reports whether a number-only line is directly above the next record's
+/// date line, ignoring extractor blank lines.
 fn is_bare_frequency_above_date(lines: &[String], index: usize) -> bool {
+    next_content_line(lines, index).is_some_and(|line| is_date_token(first_token(line)))
+}
+
+/// Returns the next non-empty trimmed line after `index`.
+fn next_content_line(lines: &[String], index: usize) -> Option<&str> {
     lines[index + 1..]
         .iter()
         .map(|line| line.trim())
         .find(|line| !line.is_empty())
-        .is_some_and(|line| is_date_token(first_token(line)))
+}
+
+/// Reports whether a layout line starts in a column, which is the
+/// frequency-column signal used for sub-1000 MHz bare values.
+fn has_layout_indent(line: &str) -> bool {
+    line.chars().take_while(|ch| ch.is_whitespace()).count() >= 2
+}
+
+/// Reports whether a bare number is large enough to be a frequency without
+/// layout-column context. `pdftotext` layout values default to MHz.
+fn bare_number_is_frequency(text: &str) -> bool {
+    text.parse::<i64>().is_ok_and(|value| value >= 1_000)
 }
 
 /// Reports whether a frequency fragment consists only of numbers, list/range
@@ -740,14 +778,26 @@ fn wrapped_frequency_match(record: &RlokRecord<'_>) -> Option<FrequencyMatch> {
         return None;
     }
 
-    let mut text = record.leading_frequency.join(" ");
+    let layout_column = record
+        .leading_frequency
+        .iter()
+        .any(|fragment| fragment.layout_column)
+        || record
+            .trailing_frequency
+            .is_some_and(|fragment| fragment.layout_column);
+    let mut text = record
+        .leading_frequency
+        .iter()
+        .map(|fragment| fragment.text)
+        .collect::<Vec<_>>()
+        .join(" ");
     if let Some(trailing) = record.trailing_frequency {
         if !text.is_empty() {
             text.push(' ');
         }
-        text.push_str(trailing);
+        text.push_str(trailing.text);
     }
-    find_frequency_match(&text).or_else(|| find_standalone_frequency(&text))
+    find_frequency_match(&text).or_else(|| find_standalone_frequency(&text, layout_column))
 }
 
 /// Parses a frequency-only fragment that has no location text after it.
@@ -755,15 +805,22 @@ fn wrapped_frequency_match(record: &RlokRecord<'_>) -> Option<FrequencyMatch> {
 /// `find_frequency_match` rejects a bare value without a following location so
 /// a body number like `Nr 2` is not mistaken for a frequency. A wrapped
 /// fragment is already restricted to numbers, separators, and units, so its
-/// position above or below the date line is enough context.
-fn find_standalone_frequency(text: &str) -> Option<FrequencyMatch> {
+/// position above or below the date line is enough context. Without a unit or
+/// layout column, a bare value below 1000 MHz is still treated as a page
+/// footer rather than a frequency.
+fn find_standalone_frequency(text: &str, layout_column: bool) -> Option<FrequencyMatch> {
     let tokens = frequency_tokens(text);
     let first = tokens.first()?;
     if first.kind != FrequencyTokenKind::Number {
         return None;
     }
     let found = parse_frequency_list(&tokens, 0)?;
-    (found.end == text.trim_end().len()).then_some(found)
+    if found.end != text.trim_end().len() {
+        return None;
+    }
+    let below_floor =
+        !found.has_unit && found.ranges.iter().all(|range| range.max_hz < 1_000 * MHZ);
+    (!below_floor || layout_column).then_some(found)
 }
 
 /// Splits a layout-preserved date line into name, purpose, and location cells.
@@ -1417,4 +1474,28 @@ fn is_txt(name: &str) -> bool {
 
 fn reached_limit(rows_read: usize, limit: Option<usize>) -> bool {
     limit.is_some_and(|limit| rows_read >= limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapped_frequency_survives_a_blank_line_before_its_date() {
+        let lines: Vec<String> = [
+            "                                                                                                         9410",
+            "",
+            "31.10.2026 DC.WML.5101.7254.2025.3    Advanced Protection Systems S.A.   stacja radarowa do detekcji           Gdynia",
+        ]
+        .map(str::to_string)
+        .to_vec();
+
+        let records = rlok_records(&lines);
+
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].leading_frequency.len(), 1);
+        assert_eq!(records[0].leading_frequency[0].text, "9410");
+        let found = wrapped_frequency_match(&records[0]).expect("wrapped frequency");
+        assert_eq!(found.ranges[0].min_hz, 9_410_000_000);
+    }
 }

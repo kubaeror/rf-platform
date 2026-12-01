@@ -6,7 +6,7 @@
 //! [`Snapshot`] per selected document. Parsing the documents themselves is
 //! handled by the source-specific parsers.
 
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use scraper::{Html, Selector};
 
 use crate::dane::Snapshot;
@@ -198,8 +198,9 @@ pub fn discover_plk_from_html(
     let document = Html::parse_document(html);
     let selector = link_selector()?;
     let snapshot_date = parse_plk_page_date(html).unwrap_or(today);
-    let mut lines: Option<(Option<u32>, u32, Snapshot)> = None;
-    let mut gsm_r: Option<(Option<u32>, u32, Snapshot)> = None;
+    let page_year = u32::try_from(today.year()).unwrap_or_default();
+    let mut lines: Option<(u32, u32, Snapshot)> = None;
+    let mut gsm_r: Option<(u32, u32, Snapshot)> = None;
 
     for element in document.select(&selector) {
         let Some(href) = element.value().attr("href") else {
@@ -239,10 +240,10 @@ pub fn discover_plk_from_html(
         };
 
         // Version numbers reset per year, so the newest year pair wins first.
-        // Year-qualified attachments outrank year-less ones, but a year-less
-        // link is not year zero: when only year-less links exist, the highest
-        // `v.N` wins. `>=` keeps the last link on a version tie.
-        let year = plk_attachment_year(&snapshot.resource_url);
+        // A year-less link belongs to the page's publication year: it beats
+        // older year-qualified attachments and competes by version with the
+        // current-year attachment. `>=` keeps the last link on a version tie.
+        let year = plk_attachment_year(&snapshot.resource_url).unwrap_or(page_year);
         let version = version_of(&snapshot.resource_url);
         let slot = if dataset_id == "PKP_LINES" {
             &mut lines
@@ -252,7 +253,7 @@ pub fn discover_plk_from_html(
         let replace = match slot {
             None => true,
             Some((best_year, best_version, _)) => {
-                replaces_attachment(*best_year, *best_version, year, version)
+                year > *best_year || (year == *best_year && version >= *best_version)
             }
         };
         if replace {
@@ -298,25 +299,6 @@ pub fn plk_attachment_year(url: &str) -> Option<u32> {
         }
     }
     None
-}
-
-/// Reports whether a candidate PLK attachment replaces the current selection.
-///
-/// Year-qualified attachments outrank year-less ones, newest year first. A
-/// year-less link is not treated as year zero, so year-less links still rank
-/// among themselves by version. Ties keep the last link (`>=`).
-fn replaces_attachment(
-    best_year: Option<u32>,
-    best_version: u32,
-    year: Option<u32>,
-    version: u32,
-) -> bool {
-    match (year, best_year) {
-        (Some(year), Some(best)) => year > best || (year == best && version >= best_version),
-        (Some(_), None) => true,
-        (None, Some(_)) => false,
-        (None, None) => version >= best_version,
-    }
 }
 
 /// Returns the newest `regulamin-sieci-20XX/20XX` year-page URL.

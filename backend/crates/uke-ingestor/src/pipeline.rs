@@ -829,19 +829,22 @@ async fn run_parsed_in_run(
             .issues
             .iter()
             .find(|issue| issue.severity == IssueSeverity::Skipped);
-        if parsed.rows_skipped > 0 || skipped_issue.is_some() {
-            let mut message = format!(
-                "{}: {} source row(s) were skipped",
+        if let Some(issue) = skipped_issue {
+            let counter = if parsed.rows_skipped > 0 {
+                format!("{} source row(s) were skipped; ", parsed.rows_skipped)
+            } else {
+                String::new()
+            };
+            return Err(IngestError::Parse(format!(
+                "{}: {counter}first skipped row: {} row {}: {}; rerun with --skip-invalid to continue",
+                snapshot.filename, issue.file, issue.row, issue.message
+            )));
+        }
+        if parsed.rows_skipped > 0 {
+            return Err(IngestError::Parse(format!(
+                "{}: {} source row(s) were skipped; rerun with --skip-invalid to continue",
                 snapshot.filename, parsed.rows_skipped
-            );
-            if let Some(issue) = skipped_issue {
-                message.push_str(&format!(
-                    "; first skipped row: {} row {}: {}",
-                    issue.file, issue.row, issue.message
-                ));
-            }
-            message.push_str("; rerun with --skip-invalid to continue");
-            return Err(IngestError::Parse(message));
+            )));
         }
     }
 
@@ -1331,18 +1334,25 @@ mod tests {
 
     #[test]
     fn limit_does_not_truncate_expanded_registry_entries() {
-        use core_models::enums::{RegistryType, SourceType};
+        use crate::drafts::ParseContext;
+        use crate::sources::registry;
 
-        let entries: Vec<RegistryEntryDraft> = (0..4)
-            .map(|index| {
-                let mut entry =
-                    RegistryEntryDraft::new(RegistryType::Radiolocation, SourceType::Registry);
-                entry.permit_number = Some(format!("DC.WML.5101.{index}.2026.1"));
-                entry.frequency_min_hz = Some(9_410_000_000);
-                entry.frequency_max_hz = Some(9_410_000_000);
-                entry
-            })
-            .collect();
+        // One source record whose frequency column lists four values.
+        let text = "\
+31.10.2026 DC.WML.5101.7254.2025.3 Advanced Protection Systems S.A. stacja radarowa 2780, 2800, 2820, 2840 MHz Gdynia
+";
+        let parsed = registry::parse_text(
+            text,
+            "BIP_RLOC",
+            &ParseContext::new(snapshot("BIP_RLOC", "2026-10-01"), chrono::Utc::now()),
+        );
+        assert_eq!(parsed.rows_read, 1);
+        assert_eq!(parsed.rows_skipped, 0);
+        assert!(parsed.issues.is_empty());
+        let ParsedData::Registry(entries) = parsed.data else {
+            panic!("expected registry data");
+        };
+        assert_eq!(entries.len(), 4, "one rlok record expands to four entries");
 
         let config = Config::from_lookup(|_| None).expect("config defaults");
         let ctx = IngestContext::new(
