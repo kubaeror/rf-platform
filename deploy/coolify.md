@@ -43,7 +43,8 @@ Container Registry. Coolify pulls these images; it does not build from Git.
 
 | Image | GHCR repository |
 | --- | --- |
-| API (also the migration job) | `ghcr.io/kubaeror/rf-platform/api` |
+| API | `ghcr.io/kubaeror/rf-platform/api` |
+| Migration job | `ghcr.io/kubaeror/rf-platform/migrate` |
 | Frontend | `ghcr.io/kubaeror/rf-platform/frontend` |
 | Ingestor | `ghcr.io/kubaeror/rf-platform/ingestor` |
 | Live workers | `ghcr.io/kubaeror/rf-platform/live-workers` |
@@ -101,9 +102,10 @@ These resources are **Docker image** applications, not Git applications. Keep
 Git auto-deploy, Git webhooks, and compile/build settings disabled in Coolify.
 Application UUIDs are deployment configuration: store staging and production
 values in GitHub repository or environment variables, never in the workflow or
-this guide. The `api` image also serves the one-off migration job
-(`sqlx migrate run --source /app/migrations`), so there is no separate migration
-image. The `ingestor` and `backup` images stay image-only resources for the host
+this guide. The one-off migration job uses the dedicated `migrate` image, whose
+entrypoint is `sqlx migrate run --source /app/migrations`; Coolify Docker-image
+applications do not reliably apply a custom start command, so the entrypoint is
+part of the image. The `ingestor` and `backup` images stay image-only resources for the host
 systemd timers described in [6. Scheduled ingestion](#6-scheduled-ingestion) and
 [Backups](#backups).
 
@@ -135,7 +137,7 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 
 | Coolify app | Image repository | Runtime settings |
 | --- | --- | --- |
-| `rf-migrate` | `ghcr.io/kubaeror/rf-platform/api` | One-off; start command `sqlx migrate run --source /app/migrations`; no port or domain. |
+| `rf-migrate` | `ghcr.io/kubaeror/rf-platform/migrate` | One-off; image entrypoint runs `sqlx migrate run --source /app/migrations`; no custom start command, port or domain. |
 | `rf-api` | `ghcr.io/kubaeror/rf-platform/api` | Default entrypoint; port `8080`; healthcheck `/ready`. |
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
@@ -143,8 +145,8 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
-`rf-migrate` uses the **same `api` image** as `rf-api`; there is no separate
-migration image. The per-resource sections below keep the ports, healthchecks,
+`rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
+`api` image. The per-resource sections below keep the ports, healthchecks,
 environment variables, volumes, and start commands that must survive the
 conversion.
 
@@ -294,7 +296,8 @@ happens before the first PATCH.
 
 The `images` and `promote` jobs record each digest in an
 `image-digest-<image>` artifact. The deploy job verifies the recorded digest
-against the registry before patching. Record the six `sha256:` digests and the
+against the registry before patching. Record the five required `sha256:` digests
+(and the optional ingestor/backup digests when those UUIDs are set) and the
 `sha-<commit>` tag in the release ticket. The default deploy verifies the four
 required images it patches (`api`, `frontend`, `live-workers`, `watchdog`);
 the `ingestor` and `backup` digests are verified only when their optional UUIDs
@@ -726,9 +729,9 @@ Run migrations in a separate Coolify Docker image application (`rf-migrate`)
 that uses the same CI-built `api` image as `rf-api`. Coolify does not build it:
 
 - **Type:** Docker image application (`rf-migrate`); image-only one-off.
-- **Image:** `ghcr.io/kubaeror/rf-platform/api:sha-<commit>`.
-- **CI Dockerfile:** `backend/Dockerfile`; Coolify does not build it.
-- **Custom start command:** the command below
+- **Image:** `ghcr.io/kubaeror/rf-platform/migrate:sha-<commit>`.
+- **CI Dockerfile:** `backend/Dockerfile.migrate`; Coolify does not build it.
+- **Custom start command:** none; the image entrypoint runs the command below
 - **Ports/domains:** none
 - **Restart policy:** no restart; the job exits after migrating
 - **Environment:** `DATABASE_URL` set to the `rf_owner` connection string, and
@@ -1860,7 +1863,7 @@ traffic.
   rebuild on a host or in Coolify. Use the same migration job (`sqlx migrate run
   --source /app/migrations`) and `scripts/bootstrap-db-roles.sh` +
   `scripts/check-db-roles.sh` sequence as production. Record the commit SHA and
-  all six image digests for the release. Do not build a staging-only image,
+  all seven image digests for the release. Do not build a staging-only image,
   hand-edit schema, use `:latest`, or skip the migration job. Staging may be
   ahead of production only by the one commit being promoted.
 - **Deployment path:** staging is deployed by the `deploy-staging` job after
@@ -2136,7 +2139,7 @@ from Git.
 1. Merge the reviewed commit to `Master` and wait for `test`, `frontend`,
    `migrations`, `backup-restore`, `docker`, `e2e`, and `images` to pass.
 2. `deploy-staging` downloads all `image-digest-*` artifacts and verifies the
-   four required images it patches (six when the optional ingestor/backup UUIDs
+   five required images it patches (seven when the optional ingestor/backup UUIDs
    are set), then runs `scripts/coolify-deploy.sh` in the order migrate → api
    (with `/ready`) → frontend (with `/`) → live-workers → watchdog. It stops at
    the first failed deployment or health check.
@@ -2148,7 +2151,7 @@ from Git.
    rebuild. After `promote` succeeds, approve the `production` environment;
    `deploy-production` runs the same script with the `COOLIFY_PROD_*` values
    and `IMAGE_TAG=sha-<commit>`.
-5. Record all six image digests and the `sha-<commit>` tag in the release
+5. Record all seven image digests and the `sha-<commit>` tag in the release
    ticket. The release tag and the SHA tag resolve to the same digest.
 
 ### Rollback

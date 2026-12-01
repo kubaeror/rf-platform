@@ -748,12 +748,43 @@ jobs:
           provenance: true
           sbom: true
 
+      # The migration image is derived from the API image: Coolify Docker-image
+      # applications do not reliably apply a custom start command, so the
+      # migration command must be the image entrypoint. Build it only after the
+      # API image is pushed.
+      - name: Build and push migration image
+        if: matrix.image == 'api'
+        id: build_migrate
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          file: backend/Dockerfile.migrate
+          platforms: linux/amd64
+          push: true
+          build-args: API_IMAGE=ghcr.io/${{ github.repository }}/api:sha-${{ github.sha }}
+          tags: ghcr.io/${{ github.repository }}/migrate:sha-${{ github.sha }}
+          cache-from: type=gha,scope=migrate
+          cache-to: type=gha,mode=max,scope=migrate
+          provenance: true
+          sbom: true
+
       # Scan the immutable SHA tag that was just pushed. The workflow is
       # already logged in to GHCR, so Trivy can pull the private package.
       - name: Scan image with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ghcr.io/${{ github.repository }}/${{ matrix.image }}:sha-${{ github.sha }}
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+
+      - name: Scan migration image with Trivy
+        if: matrix.image == 'api'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/migrate:sha-${{ github.sha }}
           format: table
           exit-code: '1'
           severity: CRITICAL,HIGH
@@ -788,6 +819,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Record migration image digest
+        if: matrix.image == 'api'
+        env:
+          DIGEST: ${{ steps.build_migrate.outputs.digest }}
+        run: |
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "invalid or empty migration image digest: '${DIGEST}'" >&2
+            exit 1
+          fi
+          mkdir -p image-digests
+          printf '%s\n' "${DIGEST}" > "image-digests/migrate.txt"
+          {
+            echo "### migrate"
+            echo
+            echo "- Image: \`ghcr.io/${GITHUB_REPOSITORY}/migrate\`"
+            echo "- Tag: \`sha-${GITHUB_SHA}\`"
+            echo "- Digest: \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload migration image digest
+        if: matrix.image == 'api'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-migrate
+          path: image-digests/migrate.txt
+          if-no-files-found: error
+          retention-days: 30
+
   promote:
     name: promote (${{ matrix.image }})
     # A v* tag promotes only after the Master images job and its Trivy scan
@@ -804,7 +863,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [api, frontend, ingestor, live-workers, watchdog, backup]
+        image: [api, frontend, ingestor, live-workers, watchdog, backup, migrate]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

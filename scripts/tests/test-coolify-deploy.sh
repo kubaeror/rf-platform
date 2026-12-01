@@ -37,7 +37,7 @@ digest_dir="$tmp_dir/image-digests"
 empty_digest_dir="$tmp_dir/empty-digests"
 mkdir -p "$digest_dir" "$empty_digest_dir"
 dummy_digest="sha256:$(printf 'a%.0s' {1..64})"
-for image in api frontend live-workers watchdog ingestor backup; do
+for image in migrate api frontend live-workers watchdog ingestor backup; do
     printf '%s\n' "$dummy_digest" >"$digest_dir/${image}.txt"
 done
 
@@ -301,7 +301,7 @@ pass "dry run app order"
 [[ "$(count_lines '^HEALTH ')" == "2" ]] || fail "expected 2 HEALTH lines"
 pass "dry run action counts"
 
-for image in api frontend live-workers watchdog; do
+for image in migrate api frontend live-workers watchdog; do
     grep -Fq "docker_registry_image_name=ghcr.io/example/rf-platform/${image}" <<<"$output" \
         || fail "missing PATCH image for ${image}"
 done

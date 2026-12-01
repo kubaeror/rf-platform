@@ -568,7 +568,7 @@ verify_digests() {
 }
 
 main() {
-    local -a images=(api frontend live-workers watchdog)
+    local -a images=(migrate api frontend live-workers watchdog)
 
     parse_args "$@"
     require_env
@@ -603,7 +603,7 @@ main() {
         verify_application_source backup "$COOLIFY_APP_BACKUP_UUID"
     fi
 
-    deploy_app 1 migrate "$COOLIFY_APP_MIGRATE_UUID" "${GHCR_IMAGE_PREFIX}/api"
+    deploy_app 1 migrate "$COOLIFY_APP_MIGRATE_UUID" "${GHCR_IMAGE_PREFIX}/migrate"
     if ! (
         deploy_app 2 api "$COOLIFY_APP_API_UUID" "${GHCR_IMAGE_PREFIX}/api"
         health_check api "${API_PUBLIC_URL}/ready"
