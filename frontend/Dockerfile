@@ -24,6 +24,8 @@ RUN npm run build
 # Digest-pinned for the same reason as the build stage (Nginx 1.31.8 on Alpine).
 FROM nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 
+RUN apk upgrade --no-cache
+
 ENV API_UPSTREAM=http://api:8080
 
 COPY --from=build /app/dist /usr/share/nginx/html

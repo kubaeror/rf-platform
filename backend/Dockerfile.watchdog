@@ -9,6 +9,7 @@ RUN cargo build --release -p watchdog-bot --locked
 
 FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home rf
 WORKDIR /app

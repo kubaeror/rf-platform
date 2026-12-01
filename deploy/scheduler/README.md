@@ -25,19 +25,35 @@ All timers use explicit `UTC` calendar events, so the host timezone does not
 change the schedule. `Persistent=true` runs a missed job once after downtime.
 `RandomizedDelaySec` avoids two jobs starting at the same second.
 
-## 1. Build and tag the images
+## 1. Pull and tag the CI-built images
 
 The units reference local tags because Coolify's image names are generated.
-Rebuild and retag after every reviewed deploy of the repository:
+The host never builds first-party images: CI publishes immutable
+`sha-<commit>` tags and the release ticket records their digests. Pull the
+exact release tags from GHCR and retag them for the units:
 
 ```bash
-cd /opt/rf-platform   # repository checkout on the Coolify host
-docker build -t rf-backup deploy/backup
-docker build -t rf-ingestor -f backend/Dockerfile.ingestor backend
+docker login ghcr.io   # once per host; use a PAT with read:packages
+
+docker pull ghcr.io/kubaeror/rf-platform/backup:sha-<commit>
+docker pull ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>
+
+# Compare these digests with the ones recorded in the release ticket. The
+# `Digest:` line printed by docker pull is also acceptable.
+docker buildx imagetools inspect ghcr.io/kubaeror/rf-platform/backup:sha-<commit>
+docker buildx imagetools inspect ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>
+
+docker tag ghcr.io/kubaeror/rf-platform/backup:sha-<commit> rf-backup
+docker tag ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit> rf-ingestor
 
 # Coolify's network name: use the output in the units if it is not "coolify".
 docker network ls | grep -i coolify
 ```
+
+Do not run `docker build` for these images, and do not use `latest` or a moving
+tag: a host build bypasses the CI scan and can differ from the bytes Coolify
+runs. Pull and retag after every reviewed release on every host that runs the
+timers.
 
 If the network is not `coolify`, edit `--network coolify` in the three job
 units. The containers must reach the PostGIS/SeaweedFS service names on that

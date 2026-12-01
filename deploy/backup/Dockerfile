@@ -6,13 +6,19 @@
 # connection URLs without putting passwords in argv.
 FROM postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 
+# The postgres base image ships gosu (a Go binary) only for its own
+# docker-entrypoint.sh. This image uses the backup script as its entrypoint and
+# runs as postgres, so remove gosu: leaving it in the final image would add
+# unfixed Go stdlib CVEs to the Trivy gate without any runtime benefit.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
         awscli=2.23.6-1 \
         ca-certificates \
         curl \
         python3 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /usr/local/bin/gosu
 
 COPY backup-postgis.sh restore-postgis.sh backup-seaweedfs.sh /usr/local/bin/
 COPY lib-db.sh /usr/local/lib/rf/lib-db.sh

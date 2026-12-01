@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [Master]
+    tags: ['v*']
   pull_request:
   schedule:
     # Weekly dependency audit even when nothing changed: new advisories land
@@ -29,6 +30,14 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: Test Coolify deploy script
+        run: ./scripts/tests/test-coolify-deploy.sh
 
       - name: Install native build dependencies
         run: |
@@ -655,3 +664,413 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+
+  images:
+    name: images (${{ matrix.image }})
+    # Building is a release action. Build and publish only from a manual
+    # dispatch on a branch or a push to Master; never from a tag push, a pull
+    # request, or the weekly schedule. Tags promote the existing SHA manifest
+    # in the separate promote job and are never rebuilt.
+    if: >-
+      github.ref_type == 'branch' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/Master'))
+    needs: [test, frontend, migrations, backup-restore, docker, e2e]
+    runs-on: ubuntu-24.04
+    # Six cold Rust/frontend builds plus Trivy scans. Four images share the
+    # backend context, so the GHA cache keeps repeat runs shorter.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      # One image failing must not cancel the other five mid-push.
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: backend
+            file: Dockerfile
+          - image: frontend
+            context: frontend
+            file: Dockerfile
+          - image: ingestor
+            context: backend
+            file: Dockerfile.ingestor
+          - image: live-workers
+            context: backend
+            file: Dockerfile.live-workers
+          - image: watchdog
+            context: backend
+            file: Dockerfile.watchdog
+          - image: backup
+            context: deploy/backup
+            file: Dockerfile
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.image }}
+          # Never emit `latest`; only the immutable SHA and the Master pointer.
+          # A v* tag is created by the promote job from this SHA manifest, not
+          # by rebuilding here.
+          flavor: latest=false
+          tags: |
+            type=sha,prefix=sha-,format=long
+            type=raw,value=master,enable=${{ github.ref == 'refs/heads/Master' }}
+
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.context }}/${{ matrix.file }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          provenance: true
+          sbom: true
+
+      # The migration image is derived from the API image: Coolify Docker-image
+      # applications do not reliably apply a custom start command, so the
+      # migration command must be the image entrypoint. Build it only after the
+      # API image is pushed.
+      - name: Build and push migration image
+        if: matrix.image == 'api'
+        id: build_migrate
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          file: backend/Dockerfile.migrate
+          platforms: linux/amd64
+          push: true
+          build-args: API_IMAGE=ghcr.io/${{ github.repository }}/api:sha-${{ github.sha }}
+          tags: ghcr.io/${{ github.repository }}/migrate:sha-${{ github.sha }}
+          cache-from: type=gha,scope=migrate
+          cache-to: type=gha,mode=max,scope=migrate
+          provenance: true
+          sbom: true
+
+      # Scan the immutable SHA tag that was just pushed. The workflow is
+      # already logged in to GHCR, so Trivy can pull the private package.
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.image }}:sha-${{ github.sha }}
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+
+      - name: Scan migration image with Trivy
+        if: matrix.image == 'api'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/migrate:sha-${{ github.sha }}
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+
+      - name: Record image digest
+        env:
+          IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "invalid or empty image digest for ${IMAGE}: '${DIGEST}'" >&2
+            exit 1
+          fi
+          mkdir -p image-digests
+          printf '%s\n' "${DIGEST}" > "image-digests/${IMAGE}.txt"
+          {
+            echo "### ${IMAGE}"
+            echo
+            echo "- Image: \`ghcr.io/${GITHUB_REPOSITORY}/${IMAGE}\`"
+            echo "- Tag: \`sha-${GITHUB_SHA}\`"
+            echo "- Digest: \`${DIGEST}\`"
+            echo "- Reference: \`ghcr.io/${GITHUB_REPOSITORY}/${IMAGE}@${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload image digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-${{ matrix.image }}
+          path: image-digests/${{ matrix.image }}.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Record migration image digest
+        if: matrix.image == 'api'
+        env:
+          DIGEST: ${{ steps.build_migrate.outputs.digest }}
+        run: |
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "invalid or empty migration image digest: '${DIGEST}'" >&2
+            exit 1
+          fi
+          mkdir -p image-digests
+          printf '%s\n' "${DIGEST}" > "image-digests/migrate.txt"
+          {
+            echo "### migrate"
+            echo
+            echo "- Image: \`ghcr.io/${GITHUB_REPOSITORY}/migrate\`"
+            echo "- Tag: \`sha-${GITHUB_SHA}\`"
+            echo "- Digest: \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload migration image digest
+        if: matrix.image == 'api'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-migrate
+          path: image-digests/migrate.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  promote:
+    name: promote (${{ matrix.image }})
+    # A v* tag promotes only after the Master images job and its Trivy scan
+    # passed, this job's Trivy rescan passes, and the SHA digest matches the
+    # successful Master run's artifact. It never rebuilds.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, frontend, migrations, backup-restore, docker, e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, frontend, ingestor, live-workers, watchdog, backup, migrate]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan SHA image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.image }}:sha-${{ github.sha }}
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+
+      - name: Download Master digest artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&branch=Master&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if [[ -z "$run_id" ]]; then
+            echo "no successful Master push run found for ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+
+          rm -rf master-digests
+          mkdir -p master-digests
+          if ! gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "image-digest-${IMAGE}" --dir master-digests; then
+            echo "run ${run_id} has no image-digest-${IMAGE} artifact" >&2
+            exit 1
+          fi
+
+          recorded_file=$(find master-digests -type f -name "${IMAGE}.txt" -print -quit)
+          if [[ -z "$recorded_file" ]]; then
+            echo "image-digest-${IMAGE} artifact does not contain ${IMAGE}.txt" >&2
+            exit 1
+          fi
+          recorded_digest=$(tr -d '\r\n' < "$recorded_file")
+          if [[ ! "$recorded_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "invalid digest in Master artifact: ${recorded_digest}" >&2
+            exit 1
+          fi
+          printf '%s\n' "$recorded_digest" > master-digest.txt
+          echo "Master run ${run_id} recorded ${recorded_digest}"
+
+      - name: Verify Master digest and promote SHA image
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          source_ref="ghcr.io/${GITHUB_REPOSITORY}/${IMAGE}:sha-${GITHUB_SHA}"
+          release_ref="ghcr.io/${GITHUB_REPOSITORY}/${IMAGE}:${GITHUB_REF_NAME}"
+          recorded_digest=$(tr -d '\r\n' < master-digest.txt)
+
+          # The tag must still point at the digest staging tested. A re-run or
+          # overwrite of sha-<commit> fails here instead of shipping new bytes.
+          current_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$source_ref" | jq -r '.digest // empty')
+          if [[ ! "$current_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "cannot read a valid digest for ${source_ref}" >&2
+            exit 1
+          fi
+          if [[ "$current_digest" != "$recorded_digest" ]]; then
+            echo "SHA image digest ${current_digest} does not match the successful Master artifact ${recorded_digest}" >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create -t "$release_ref" "$source_ref"
+
+          promoted_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$release_ref" | jq -r '.digest // empty')
+          if [[ "$promoted_digest" != "$recorded_digest" ]]; then
+            echo "promoted tag digest ${promoted_digest} does not match the verified Master digest ${recorded_digest}" >&2
+            exit 1
+          fi
+
+          mkdir -p image-digests
+          printf '%s\n' "$recorded_digest" > "image-digests/${IMAGE}.txt"
+          {
+            echo "### ${IMAGE}"
+            echo
+            echo "- Source: \`${source_ref}\`"
+            echo "- Release tag: \`${release_ref}\`"
+            echo "- Master artifact digest: \`${recorded_digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload image digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-${{ matrix.image }}
+          path: image-digests/${{ matrix.image }}.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  deploy-staging:
+    name: deploy-staging
+    # The images job already waits for every release gate. Deploy only after
+    # that job succeeds, on Master, and only when the staging Coolify origin is
+    # configured. An empty repository variable keeps the job skipped.
+    needs: images
+    if: github.ref == 'refs/heads/Master' && vars.COOLIFY_BASE_URL != ''
+    runs-on: ubuntu-24.04
+    # Five bounded 15-minute coolify-deploy polls plus two health checks.
+    timeout-minutes: 90
+    environment: staging
+    # Serialize deploys even when two Master pushes overlap; two runs must not
+    # PATCH the same Coolify applications at the same time.
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      # docker buildx imagetools inspect authenticates to private GHCR images
+      # with the job-scoped GITHUB_TOKEN.
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download image digests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: image-digest-*
+          path: image-digests
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy to staging
+        env:
+          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+          IMAGE_TAG: sha-${{ github.sha }}
+          GHCR_IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+          COOLIFY_APP_MIGRATE_UUID: ${{ vars.COOLIFY_APP_MIGRATE_UUID }}
+          COOLIFY_APP_API_UUID: ${{ vars.COOLIFY_APP_API_UUID }}
+          COOLIFY_APP_FRONTEND_UUID: ${{ vars.COOLIFY_APP_FRONTEND_UUID }}
+          COOLIFY_APP_LIVE_WORKERS_UUID: ${{ vars.COOLIFY_APP_LIVE_WORKERS_UUID }}
+          COOLIFY_APP_WATCHDOG_UUID: ${{ vars.COOLIFY_APP_WATCHDOG_UUID }}
+          COOLIFY_APP_INGESTOR_UUID: ${{ vars.COOLIFY_APP_INGESTOR_UUID }}
+          COOLIFY_APP_BACKUP_UUID: ${{ vars.COOLIFY_APP_BACKUP_UUID }}
+          API_PUBLIC_URL: ${{ vars.API_PUBLIC_URL }}
+          FRONTEND_PUBLIC_URL: ${{ vars.FRONTEND_PUBLIC_URL }}
+        run: ./scripts/coolify-deploy.sh
+
+  deploy-production:
+    name: deploy-production
+    # Production deploys only from a v* tag after the promote job has verified
+    # the sha-<commit> images and created the release tags. The production
+    # GitHub Environment carries the required reviewers; approval is configured
+    # in GitHub, not in YAML.
+    needs: promote
+    if: startsWith(github.ref, 'refs/tags/v') && vars.COOLIFY_PROD_BASE_URL != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: production
+    # Serialize production deploys; a later tag must not PATCH the same apps
+    # while an earlier production deploy is still running.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download image digests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: image-digest-*
+          path: image-digests
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy to production
+        env:
+          COOLIFY_BASE_URL: ${{ vars.COOLIFY_PROD_BASE_URL }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_PROD_API_TOKEN }}
+          IMAGE_TAG: sha-${{ github.sha }}
+          GHCR_IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+          COOLIFY_APP_MIGRATE_UUID: ${{ vars.COOLIFY_PROD_APP_MIGRATE_UUID }}
+          COOLIFY_APP_API_UUID: ${{ vars.COOLIFY_PROD_APP_API_UUID }}
+          COOLIFY_APP_FRONTEND_UUID: ${{ vars.COOLIFY_PROD_APP_FRONTEND_UUID }}
+          COOLIFY_APP_LIVE_WORKERS_UUID: ${{ vars.COOLIFY_PROD_APP_LIVE_WORKERS_UUID }}
+          COOLIFY_APP_WATCHDOG_UUID: ${{ vars.COOLIFY_PROD_APP_WATCHDOG_UUID }}
+          COOLIFY_APP_INGESTOR_UUID: ${{ vars.COOLIFY_PROD_APP_INGESTOR_UUID }}
+          COOLIFY_APP_BACKUP_UUID: ${{ vars.COOLIFY_PROD_APP_BACKUP_UUID }}
+          API_PUBLIC_URL: ${{ vars.COOLIFY_PROD_API_PUBLIC_URL }}
+          FRONTEND_PUBLIC_URL: ${{ vars.COOLIFY_PROD_FRONTEND_PUBLIC_URL }}
+        run: ./scripts/coolify-deploy.sh

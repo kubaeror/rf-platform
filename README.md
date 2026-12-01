@@ -1215,11 +1215,15 @@ than 90 days are pruned daily; `PENDING` alerts are never pruned.
 
 ### Watchdog deployment
 
-`backend/Dockerfile.watchdog` builds `watchdog-bot` in release mode, copies it
-into `debian:trixie-slim` with `ca-certificates`, and runs as the unprivileged
-`rf` user (uid 10001). The entrypoint is `/app/watchdog-bot`; the default
-command is `run`. In Coolify it is a separate Git application with **no public
-port** and no domain, restart always, one replica, and manual deployments only.
+The CI build of `backend/Dockerfile.watchdog` produces `watchdog-bot` in
+release mode, copies it into `debian:trixie-slim` with `ca-certificates`, and
+runs as the unprivileged `rf` user (uid 10001). The entrypoint is
+`/app/watchdog-bot`; the default command is `run`. In Coolify it is a Docker
+image application (`rf-watchdog`,
+`ghcr.io/kubaeror/rf-platform/watchdog:sha-<commit>`) with **no public port**
+and no domain, restart always, one replica, and manual deployments only.
+Coolify does not build it; see the
+[conversion checklist](deploy/coolify.md#converting-a-git-application-to-a-docker-image).
 Secrets belong in Coolify, never in the repository. See
 [`deploy/coolify.md`](deploy/coolify.md).
 

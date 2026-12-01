@@ -1,7 +1,8 @@
 # Coolify deployment guide
 
-Production runs on a single Coolify instance with manually triggered
-deployments. This guide covers the foundation stack and the map frontend:
+Production runs on a single Coolify instance with image-only deployments
+driven by CI and, for production, a manual environment approval. This guide
+covers the foundation stack and the map frontend:
 PostGIS, Redis, SeaweedFS, the migration job, the API, the scheduled ingestor,
 the live workers, the watchdog, and the frontend.
 
@@ -12,17 +13,17 @@ the live workers, the watchdog, and the frontend.
 | PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
-| Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role, then the role bootstrap. |
-| API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
-| Ingestor image | Git application (image only) | `backend/Dockerfile.ingestor` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
-| Backup image | Git application (image only) | `deploy/backup/Dockerfile` | PostGIS dump and SeaweedFS archive; run by host systemd timers. |
-| Live workers | Git application | `backend/Dockerfile.live-workers` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
-| Watchdog | Git application | `backend/Dockerfile.watchdog` | Alert matching, Discord/Telegram delivery, and health notifications; no public port. |
-| Frontend | Git application | `frontend/Dockerfile` | Nginx-served SPA; proxies `/api` to the API. |
+| Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Runs schema migrations with the owner role, then the role bootstrap. |
+| API | Docker image application | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Axum HTTP API on port 8080. |
+| Ingestor image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
+| Backup image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/backup:sha-<commit>` | PostGIS dump and SeaweedFS archive; run by host systemd timers. |
+| Live workers | Docker image application | `ghcr.io/kubaeror/rf-platform/live-workers:sha-<commit>` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
+| Watchdog | Docker image application | `ghcr.io/kubaeror/rf-platform/watchdog:sha-<commit>` | Alert matching, Discord/Telegram delivery, and health notifications; no public port. |
+| Frontend | Docker image application | `ghcr.io/kubaeror/rf-platform/frontend:sha-<commit>` | Nginx-served SPA; proxies `/api` to the API. |
 
 Create the resources in that order so the API can reach its dependencies on
-first boot. The ingestor and backup resources exist only to build and store
-images; their jobs are started by the host scheduler described in
+first boot. The ingestor and backup resources exist only to supply images for
+host-started jobs; their jobs are started by the host scheduler described in
 [`deploy/scheduler/`](../deploy/scheduler/README.md) and
 [Backups](#backups).
 
@@ -33,6 +34,301 @@ references, not the floating tags. The tag stays in front of the digest only
 for readability, and the digest is what Docker resolves. SeaweedFS is a
 Coolify one-click service, not a locally pinned database image; record the
 resolved SeaweedFS image digest in the release ticket when it changes.
+
+## CI-built images (deploy-only)
+
+The `images` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+builds every first-party image in GitHub Actions and pushes it to GitHub
+Container Registry. Coolify pulls these images; it does not build from Git.
+
+| Image | GHCR repository |
+| --- | --- |
+| API | `ghcr.io/kubaeror/rf-platform/api` |
+| Migration job | `ghcr.io/kubaeror/rf-platform/migrate` |
+| Frontend | `ghcr.io/kubaeror/rf-platform/frontend` |
+| Ingestor | `ghcr.io/kubaeror/rf-platform/ingestor` |
+| Live workers | `ghcr.io/kubaeror/rf-platform/live-workers` |
+| Watchdog | `ghcr.io/kubaeror/rf-platform/watchdog` |
+| Backup | `ghcr.io/kubaeror/rf-platform/backup` |
+
+GHCR packages are private by default. Coolify needs registry credentials to
+pull them: use a GitHub personal access token with `read:packages` (or an
+equivalent scoped credential), stored only in Coolify's registry settings. Do
+not reuse the CI `GITHUB_TOKEN`; it expires with the workflow run.
+
+The workflow publishes `sha-<full-commit>` from a `Master` push or a branch
+`workflow_dispatch`. The SHA tag identifies the commit, but Docker tags are
+mutable: a re-run for the same commit can overwrite the tag. Only the recorded
+image digest guarantees byte identity. A push to `Master` also moves the
+human-readable `master` tag. A `v*` tag push does not rebuild anything: the
+`promote` job re-runs the same Trivy gate, finds the latest successful `Master`
+push run for the commit, downloads its `image-digest-<image>` artifact, and
+requires the current SHA tag digest to equal that recorded digest before it
+retags the manifest as the release tag (for example `v1.4.0`) with
+`docker buildx imagetools create`. The promoted tag resolves to the same digest
+as the SHA tag, so staging and production run the same bytes. There is no
+`latest` tag; do not add one, and do not deploy a moving tag. `master` exists
+for inspection only.
+
+The `images` job runs only for a `workflow_dispatch` on a branch or a push to
+`Master`. It never runs for a tag push, `pull_request`, or the weekly
+`schedule`. The `promote` job runs only for a `v*` tag ref. Both jobs start
+only after the same release gates pass: `test`, `frontend`, `migrations`,
+`backup-restore`, `docker`, and `e2e`.
+
+Each image is built for `linux/amd64`, gets BuildKit provenance and an SBOM,
+and is scanned with Trivy after the push. The scan fails the job on any
+`CRITICAL` or `HIGH` OS or library vulnerability that has a fix; unfixed
+vulnerabilities are ignored. The `images` job writes the image name and digest
+to the run summary and uploads an `image-digest-<image>` artifact with 30-day
+retention.
+
+The `promote` job does not rebuild. It re-runs the same Trivy gate against the
+existing SHA image and fails on the same `CRITICAL`/`HIGH` findings. It also
+finds the latest successful `Master` push run for the commit; a successful run
+means the `images` job and its Trivy scan passed. If no such run exists,
+promotion fails. It downloads that run's `image-digest-<image>` artifact and
+fails if the artifact is missing or if the current SHA tag digest differs from
+the digest staging used. Only after those
+checks does it create the release tag and upload the same digest artifact for
+the production deploy. Production therefore deploys the digest from the
+successful `Master` build that staging deployed; the same-bytes guarantee is
+enforced, not assumed. Tag a commit only after its `Master` `images` run has
+published the SHA tags. Record the digest in the release ticket and verify it
+at deploy time: the matching `sha-<commit>` tag identifies the commit, but only
+the digest proves staging and production run the same bytes.
+
+These resources are **Docker image** applications, not Git applications. Keep
+Git auto-deploy, Git webhooks, and compile/build settings disabled in Coolify.
+Application UUIDs are deployment configuration: store staging and production
+values in GitHub repository or environment variables, never in the workflow or
+this guide. The one-off migration job uses the dedicated `migrate` image, whose
+entrypoint is `sqlx migrate run --source /app/migrations`; Coolify Docker-image
+applications do not reliably apply a custom start command, so the entrypoint is
+part of the image. The `ingestor` and `backup` images stay image-only resources for the host
+systemd timers described in [6. Scheduled ingestion](#6-scheduled-ingestion) and
+[Backups](#backups).
+
+### Converting a Git application to a Docker image
+
+Coolify must never clone or build this repository for a first-party resource.
+Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
+`rf-watchdog`, `rf-ingestor`, and `rf-backup` once:
+
+1. Open the application in Coolify and set the source/build pack to **Docker
+   image**. Do not leave a Git repository, Dockerfile, Nixpacks, or static-site
+   build selected.
+2. Set **Image name** to the GHCR repository from the table above, for example
+   `ghcr.io/kubaeror/rf-platform/api`.
+3. Set **Image tag** to an immutable `sha-<full-commit>` for the release. Never
+   use `latest`, `master`, a branch name, or another moving tag.
+4. Remove the Git repository URL, branch, base directory, Dockerfile path,
+   build command, and any "build and store" setting.
+5. Turn off **Auto deploy**, Git webhooks, preview deployments, and any
+   "deploy on push" setting. Deploy through the workflow or press **Deploy**
+   manually; Coolify never builds.
+6. Keep the existing start command, ports, domains, healthcheck, environment
+   variables, volumes, restart policy, and resource limits. Changing the image
+   source must not change runtime wiring.
+7. Add the GHCR credential from [GHCR registry credentials](#ghcr-registry-credentials)
+   so the Coolify server can pull the private image.
+8. Deploy once and confirm the deployment log shows a
+   `Pulling ghcr.io/...:sha-...` step and no `git clone` or image build.
+
+| Coolify app | Image repository | Runtime settings |
+| --- | --- | --- |
+| `rf-migrate` | `ghcr.io/kubaeror/rf-platform/migrate` | One-off; image entrypoint runs `sqlx migrate run --source /app/migrations`; no custom start command, port or domain. |
+| `rf-api` | `ghcr.io/kubaeror/rf-platform/api` | Default entrypoint; port `8080`; healthcheck `/ready`. |
+| `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
+| `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
+| `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
+| `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
+| `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
+
+`rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
+`api` image. The per-resource sections below keep the ports, healthchecks,
+environment variables, volumes, and start commands that must survive the
+conversion.
+
+The deploy script enforces this source type before the first PATCH: it GETs
+every application and fails if it still has a Git repository/build pack instead
+of a Docker-image source. The manual checklist remains defense in depth.
+
+### GHCR registry credentials
+
+GHCR packages are private by default. Create a GitHub token with
+`read:packages` for the `kubaeror` owner (a fine-grained token limited to
+`rf-platform`, or a classic token with `read:packages`), and store it in
+Coolify's **Registry** settings for `ghcr.io`; do not put it in an application
+environment. The CI `GITHUB_TOKEN` cannot be reused because it expires with the
+workflow run. Test the pull from the Coolify host with `docker login ghcr.io`
+and `docker pull ghcr.io/kubaeror/rf-platform/api:sha-<commit>` before the first
+image deploy.
+
+### GitHub Environment secrets and variables
+
+Both deploy jobs use a GitHub Environment, so values can be scoped without
+hardcoding UUIDs in the workflow. Create `staging` and `production` under
+**Settings > Environments**, then add the gates as repository variables under
+**Settings > Secrets and variables > Actions > Variables**:
+
+| Repository variable | Purpose |
+| --- | --- |
+| `COOLIFY_BASE_URL` | Staging Coolify origin. When empty, `deploy-staging` is skipped. |
+| `COOLIFY_PROD_BASE_URL` | Production Coolify origin. When empty, `deploy-production` is skipped. |
+
+The `staging` environment supplies:
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `COOLIFY_API_TOKEN` | secret | Staging API token with deploy/update permission. |
+| `COOLIFY_APP_MIGRATE_UUID` | variable | `rf-migrate` application UUID. |
+| `COOLIFY_APP_API_UUID` | variable | `rf-api` application UUID. |
+| `COOLIFY_APP_FRONTEND_UUID` | variable | `rf-frontend` application UUID. |
+| `COOLIFY_APP_LIVE_WORKERS_UUID` | variable | `rf-live-workers` application UUID. |
+| `COOLIFY_APP_WATCHDOG_UUID` | variable | `rf-watchdog` application UUID. |
+| `COOLIFY_APP_INGESTOR_UUID` | optional variable | `rf-ingestor`; patch-only, never deployed. |
+| `COOLIFY_APP_BACKUP_UUID` | optional variable | `rf-backup`; patch-only, never deployed. |
+| `API_PUBLIC_URL` | variable | Origin checked at `/ready`; must be reachable from GitHub Actions. |
+| `FRONTEND_PUBLIC_URL` | variable | Public frontend origin checked at `/`. |
+
+The `production` environment supplies the same inputs under deliberately
+different names, so a missing production value fails closed instead of falling
+back to a staging value:
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `COOLIFY_PROD_API_TOKEN` | secret | Production API token; never reuse the staging token. |
+| `COOLIFY_PROD_APP_MIGRATE_UUID` | variable | Production `rf-migrate` UUID. |
+| `COOLIFY_PROD_APP_API_UUID` | variable | Production `rf-api` UUID. |
+| `COOLIFY_PROD_APP_FRONTEND_UUID` | variable | Production `rf-frontend` UUID. |
+| `COOLIFY_PROD_APP_LIVE_WORKERS_UUID` | variable | Production `rf-live-workers` UUID. |
+| `COOLIFY_PROD_APP_WATCHDOG_UUID` | variable | Production `rf-watchdog` UUID. |
+| `COOLIFY_PROD_APP_INGESTOR_UUID` | optional variable | Production `rf-ingestor`; patch-only. |
+| `COOLIFY_PROD_APP_BACKUP_UUID` | optional variable | Production `rf-backup`; patch-only. |
+| `COOLIFY_PROD_API_PUBLIC_URL` | variable | Production API or frontend origin checked at `/ready`. |
+| `COOLIFY_PROD_FRONTEND_PUBLIC_URL` | variable | Production frontend origin checked at `/`. |
+
+`COOLIFY_BASE_URL` and `COOLIFY_PROD_BASE_URL` are also the values passed to the
+script. The API health check needs an origin reachable from the GitHub runner.
+If the API has no public domain, set `API_PUBLIC_URL` (or
+`COOLIFY_PROD_API_PUBLIC_URL`) to the frontend origin, which proxies `/ready`.
+On the first API-only deploy, use the temporary API domain from
+[Domains](#domains); when that domain is removed, switch the variable to the
+frontend origin. Use a Coolify token limited to the deploy/update ability for
+the relevant team/project, not a team-admin or root token. Rotate it after
+exposure.
+
+Configure **required reviewers** on the `production` environment. That approval
+is the production gate; the workflow does not contain an approval step. Do not
+add repository-level `COOLIFY_PROD_*` values that point at staging.
+
+### Deploy order and health checks
+
+`scripts/coolify-deploy.sh` is the only deploy path. The staging job runs after
+`images` succeeds on `Master`; the production job runs after `promote` succeeds
+on a `v*` tag and the production environment is approved. Both download the
+`image-digest-*` artifacts, log in to GHCR for digest verification, and pass the
+environment values above to the script. The deploy jobs use separate
+`concurrency` groups with `cancel-in-progress: false`, so overlapping runs
+cannot PATCH the same Coolify applications at the same time. The script needs
+only `bash`, `curl`, `jq`, and `docker buildx`; the `ubuntu-24.04` deploy jobs
+provide them and install no extra packages.
+
+The script verifies every recorded digest with
+`docker buildx imagetools inspect` before the first PATCH. A missing artifact,
+missing buildx, or digest mismatch stops the deploy. `--skip-digest-verify`
+exists for an explicitly documented manual check; the workflow never passes it.
+The script then PATCHes only `docker_registry_image_name` and
+`docker_registry_image_tag=sha-<commit>`; it sends no Git ref, source URL, or
+build command. Run `./scripts/coolify-deploy.sh --dry-run` locally to print the
+exact sequence without contacting Coolify or the registry. The dry run still
+requires every required environment variable and the `image-digests/<image>.txt`
+files; add `--skip-digest-verify` to omit the digest-file preflight. The same
+flag skips registry verification in a real deploy and is intended only for a
+documented manual digest check. `scripts/tests/test-coolify-deploy.sh` covers
+the dry run and the fake-server failure paths in CI.
+
+Order and gates (the script stops at the first failure):
+
+| Step | App | Gate before the next step |
+| --- | --- | --- |
+| 0 | all apps | Each application is a Docker-image source; no PATCH happens until this passes. |
+| 1 | `rf-migrate` | The deploy trigger returns a deployment UUID; that deployment reaches `finished`. |
+| 2 | `rf-api` | Deployment reaches `finished`; `GET {API_PUBLIC_URL}/ready` returns 200. |
+| 3 | `rf-frontend` | Deployment reaches `finished`; `GET {FRONTEND_PUBLIC_URL}/` returns 200. |
+| 4 | `rf-live-workers` | Deployment reaches `finished`. |
+| 5 | `rf-watchdog` | Deployment reaches `finished`. |
+
+Every deploy trigger must return a deployment UUID. If Coolify returns no
+UUID, the script fails immediately and does not continue; it never treats
+application status alone as success. Each deployment is polled through
+`GET /api/v1/deployments/{uuid}` for up to 15 minutes.
+
+Before the first PATCH, the script reads each application and requires a
+Docker-image source: a non-empty `docker_registry_image_name` with no
+`git_repository`, or a `build_pack` of `dockerimage`/`docker_image`. A
+Git-sourced application fails with a message pointing to
+[Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image),
+so the manual checklist is defense in depth. The same API GET records the
+current `docker_registry_image_tag` and `docker_registry_image_name` (when
+present) for rollback.
+
+The migration deployment reaching `finished` is not proof that the migration
+ran or succeeded. The API `/ready` check is the schema gate: the API returns
+`503` when the database schema is below its `EXPECTED_SCHEMA_VERSION`, and the
+deploy stops before frontend, live-workers, and watchdog. A one-off app without
+a healthcheck can report `exited:unhealthy` after a successful migration, so
+the script never uses application status as the migration success signal.
+
+If the API deployment or the `/ready` gate fails, the script PATCHes the
+previous API tag from the source preflight, triggers an API deployment, logs
+the rollback, and stops the deploy. If no previous tag was recorded, it logs
+that a manual rollback is required and stops. This is a best-effort code
+rollback; it cannot undo a forward migration.
+
+After step 5, `rf-ingestor` and `rf-backup` image tags are patched when their
+optional UUIDs are set, but those applications are not deployed. If an
+optional UUID is set, its digest artifact must also exist; verification
+happens before the first PATCH.
+
+### Digest verification and recording
+
+The `images` and `promote` jobs record each digest in an
+`image-digest-<image>` artifact. The deploy job verifies the recorded digest
+against the registry before patching. Record the five required `sha256:` digests
+(and the optional ingestor/backup digests when those UUIDs are set) and the
+`sha-<commit>` tag in the release ticket. The default deploy verifies the four
+required images it patches (`api`, `frontend`, `live-workers`, `watchdog`);
+the `ingestor` and `backup` digests are verified only when their optional UUIDs
+are set. The tag identifies the commit, but Docker tags are mutable; the digest
+proves the bytes. A `v*` tag promotes the same SHA manifest without rebuilding;
+`promote` records a digest only after it matches the successful `Master` build
+artifact, so staging and production must run the same digest for a promoted
+release. Inspect any image by hand with:
+
+```bash
+docker buildx imagetools inspect \
+  ghcr.io/kubaeror/rf-platform/api:sha-<commit>
+```
+
+### Current staging application UUIDs (examples only)
+
+These values are examples from the staging project while the conversion is
+tested. They are not defaults and must never be copied to production.
+
+| App | Staging UUID |
+| --- | --- |
+| `rf-migrate` | `hyiu8ygmeudxu9ahjrfzo22r` |
+| `rf-api` | `vxjksfs9g17tjzkpogh2zjkc` |
+| `rf-frontend` | `k1utec6ltdzikqez0lk1z6rl` |
+| `rf-live-workers` | `h9cteqvcwfw5goekkxtu0asy` |
+| `rf-watchdog` | `7vtnns2n4khxkmvk7bdm1xqo` |
+| `rf-ingestor` | `bak1fsrvyukrbyvs1jzc1oxy` |
+| `rf-backup` | `ykcjt3zchro11ganwp3nmpal` |
+
+Production must use its own `COOLIFY_PROD_APP_*` variables. Never reuse a
+staging UUID, token, database, bucket, or domain in production.
 
 ## Resource limits, log rotation, and disk alerts
 
@@ -359,9 +655,10 @@ sanitized parsed records and provenance are stored for Amateur.
 
 ## 4. API
 
-- **Type:** Git application pointing at this repository.
-- **Base directory:** `backend`
-- **Dockerfile:** `Dockerfile`
+- **Type:** Docker image application (`rf-api`).
+- **Image:** `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` (CI-built; see
+  [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
+- **CI Dockerfile:** `backend/Dockerfile`; Coolify does not build it.
 - **Port:** `8080`
 - **Healthcheck path:** `/ready`
 - **Restart policy:** unless stopped.
@@ -376,11 +673,11 @@ must be bumped in the same change that adds a migration under
 database is missing the newest migration. Coolify should gate
 traffic on `/ready`; a `503` means the API is up but must not receive requests.
 
-The Dockerfile builds `api-server` in release mode, installs the pinned
-`sqlx` binary, and copies migrations to `/app/migrations`. The runtime image
-contains no Rust toolchain. It runs as the unprivileged `rf` user (uid 10001);
-`/app` holds only the migrations, and the API keeps no on-disk state, using
-`/tmp` (`TMPDIR=/tmp`) for any scratch files.
+The CI build of `backend/Dockerfile` produces `api-server` in release mode,
+installs the pinned `sqlx` binary, and copies migrations to `/app/migrations`.
+The runtime image contains no Rust toolchain. It runs as the unprivileged `rf`
+user (uid 10001); `/app` holds only the migrations, and the API keeps no on-disk
+state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 
 ### Environment variables
 
@@ -428,12 +725,13 @@ the API resource is available to the running API container. Do not configure a
 pre-deployment command on the API resource and do not put the owner connection
 string in its environment.
 
-Run migrations in a separate Coolify application (the migration job), built
-from the same repository:
+Run migrations in a separate Coolify Docker image application (`rf-migrate`)
+that uses the same CI-built `api` image as `rf-api`. Coolify does not build it:
 
-- **Base directory:** `backend`
-- **Dockerfile:** `Dockerfile`
-- **Custom start command:** the command below
+- **Type:** Docker image application (`rf-migrate`); image-only one-off.
+- **Image:** `ghcr.io/kubaeror/rf-platform/migrate:sha-<commit>`.
+- **CI Dockerfile:** `backend/Dockerfile.migrate`; Coolify does not build it.
+- **Custom start command:** none; the image entrypoint runs the command below
 - **Ports/domains:** none
 - **Restart policy:** no restart; the job exits after migrating
 - **Environment:** `DATABASE_URL` set to the `rf_owner` connection string, and
@@ -448,9 +746,15 @@ The image already contains the pinned `sqlx` binary and `/app/migrations`
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, and `0020_source_worker_catalog.sql` for the source/worker catalogs
-and worker run history). Run the migration job manually and confirm
-it exits `0` before deploying the API. If a migration fails, fix it and re-run
-the job; the API is not replaced until you deploy it separately.
+and worker run history). The deploy script requires every deploy trigger to
+return a deployment UUID and waits for each deployment to finish; it never uses
+application status as a success signal. The migration deployment finishing is
+not proof of the schema: the API `/ready` gate returns `503` when the database
+is below `EXPECTED_SCHEMA_VERSION`, so a failed or skipped migration stops the
+deploy before the frontend and workers. If the API deploy or `/ready` gate
+fails, the script attempts to restore the previous API image tag and stops.
+When running the migration job by hand, confirm it exits `0` before deploying
+the API. If a migration fails, fix it and re-run the job.
 
 `EXPECTED_SCHEMA_VERSION` in
 `backend/crates/api-server/src/lib.rs` must be bumped in the same change that
@@ -509,7 +813,7 @@ command with the same `rf_api` `DATABASE_URL`):
 
 ```bash
 # The password is read from stdin. Keep it in the secret manager and never put
-# it in a command argument, the repository, or Coolify's build logs.
+# it in a command argument, the repository, or Coolify's deployment logs.
 api-server admin create --username <admin-username> --password-stdin
 ```
 
@@ -586,7 +890,8 @@ This is required:
 - No auto-deploy on push.
 - No Git webhooks.
 - No preview deployments (leave Preview Deployments disabled).
-- Deploy only by pressing **Deploy** in Coolify after reviewing the commit.
+- Deploy through the image deploy workflow, or by pressing **Deploy** in
+  Coolify after reviewing the commit.
 
 Coolify may still show a webhook URL; leave it unconfigured in the Git
 provider.
@@ -637,9 +942,10 @@ This policy depends on the proxy assumption, so preserve it:
 
 ## 5. Frontend
 
-- **Type:** Git application pointing at this repository.
-- **Base directory:** `frontend`
-- **Dockerfile:** `Dockerfile`
+- **Type:** Docker image application (`rf-frontend`).
+- **Image:** `ghcr.io/kubaeror/rf-platform/frontend:sha-<commit>` (CI-built; see
+  [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
+- **CI Dockerfile:** `frontend/Dockerfile`; Coolify does not build it.
 - **Port:** `80`
 - **Healthcheck path:** `/` (static shell)
 - **Restart policy:** unless stopped.
@@ -653,19 +959,19 @@ unreachable PostGIS or Redis, and a database whose schema is behind the
 deployed binary. The same `/ready` path is the API resource's internal
 healthcheck.
 
-The Dockerfile builds the static bundle with Node 24 (`npm ci` and
-`npm run build`) and copies `dist/` into Nginx. Both base images are
-digest-pinned: `node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530`
+The CI build of `frontend/Dockerfile` produces the static bundle with Node 24
+(`npm ci` and `npm run build`) and copies `dist/` into Nginx. Both base images
+are digest-pinned:
+`node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530`
 for the build stage and
 `nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae`
-for the runtime (digests confirmed on 2026-11-29). Do not add a separate
-build command when using the Dockerfile; the image build already runs it.
+for the runtime (digests confirmed on 2026-11-29). Coolify has no build command:
+the CI image already contains the built bundle.
 
-If you prefer Coolify's static-site build instead of the Dockerfile, set the
-build command to `npm ci && npm run build` and publish `dist`. You then lose
-the bundled Nginx proxy and must route `/api`, `/health`, and `/ready` to the
-API in Coolify/Traefik yourself. The Dockerfile is recommended because it keeps
-the SPA and API on one origin.
+Do not use Coolify's static-site build or a Git build for the frontend. The
+CI-built image contains the built `dist/` and the Nginx proxy; a static-site
+build would lose the same-origin `/api`, `/health`, and `/ready` routing and
+would reintroduce a Git build path.
 
 Compression is gzip-only: brotli is an accepted risk. The deployed
 `nginx:alpine` base (digest-pinned in `frontend/Dockerfile`) is Nginx 1.31.8.
@@ -723,10 +1029,11 @@ In **Advanced > Deployment > Auto deploy**, select **Manual deployments only**:
 - No auto-deploy on push.
 - No Git webhooks.
 - No preview deployments (leave Preview Deployments disabled).
-- Deploy only by pressing **Deploy** in Coolify after reviewing the commit.
+- Deploy through the image deploy workflow, or by pressing **Deploy** in
+  Coolify after reviewing the commit.
 
-The frontend build is static; rebuild and redeploy manually when frontend code
-or the API contract changes.
+CI rebuilds the static frontend image on every published commit; deploy it
+through the workflow when frontend code or the API contract changes.
 
 ### Frontend post-deploy checks
 
@@ -762,20 +1069,21 @@ exited, so the task fails with `No containers running` and monthly ingestion
 silently stops. The exact unit and timer are in
 [`deploy/scheduler/`](../deploy/scheduler/README.md).
 
-- **Type:** Git application pointing at this repository. Use it to build and
-  store the image; it stays stopped.
-- **Base directory:** `backend`
-- **Dockerfile:** `Dockerfile.ingestor`
+- **Type:** Docker image application (`rf-ingestor`); image only, stays stopped.
+- **Image:** `ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>` (CI-built; see
+  [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
+- **CI Dockerfile:** `backend/Dockerfile.ingestor`; Coolify does not build it.
 - **Ports/domains:** none. Do not publish a port or attach a domain.
 - **Restart policy:** no restart. The job is started with `docker run --rm` by
   `rf-ingest-monthly.service`.
 - **Deployment:** manual deployments only.
 
-The image builds `uke-ingestor` in release mode, installs `poppler-utils` for
-the PDF sources, and runs as the unprivileged `rf` user (uid 10001). Debian's
-coreutils supply the `timeout` and `head` commands used to bound `pdftotext`;
-PDF input/output scratch files live under `INGEST_TEMP_DIR`. The bundled
-reference CSV is copied to `/app/data/reference/pkp_channels.csv`.
+The CI build of `backend/Dockerfile.ingestor` produces `uke-ingestor` in
+release mode, installs `poppler-utils` for the PDF sources, and runs as the
+unprivileged `rf` user (uid 10001). Debian's coreutils supply the `timeout` and
+`head` commands used to bound `pdftotext`; PDF input/output scratch files live
+under `INGEST_TEMP_DIR`. The bundled reference CSV is copied to
+`/app/data/reference/pkp_channels.csv`.
 
 ### Environment variables
 
@@ -811,6 +1119,18 @@ and must not be shared with any other resource, in particular not with the API
 or the backup jobs.
 
 ### Host timer and manual runs
+
+The host does not build the ingestor image. Pull the CI-built tag and give it
+the local name the unit uses:
+
+```bash
+docker pull ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>
+docker tag ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit> rf-ingestor
+```
+
+The optional `COOLIFY_APP_INGESTOR_UUID` deploy variable only patches the
+image-only Coolify application; it does not update the host tag, so run these
+two commands after each ingestor release on every host that runs the timer.
 
 The monthly job is `rf-ingest-monthly.timer`, installed on the Coolify host as
 described in [`deploy/scheduler/README.md`](../deploy/scheduler/README.md). It
@@ -880,11 +1200,13 @@ In **Advanced > Deployment > Auto deploy**, select **Manual deployments only**:
 - No auto-deploy on push.
 - No Git webhooks.
 - No preview deployments (leave Preview Deployments disabled).
-- Deploy only by pressing **Deploy** in Coolify after reviewing the commit.
+- Deploy through the image deploy workflow, or by pressing **Deploy** in
+  Coolify after reviewing the commit.
 
-A code change does not need to be deployed on the ingestion schedule; deploy
-the new image manually, then retag it for the host timer as described in
-[`deploy/scheduler/README.md`](../deploy/scheduler/README.md).
+A code change does not need to be deployed on the ingestion schedule. The
+workflow patches the image-only `rf-ingestor` application when
+`COOLIFY_APP_INGESTOR_UUID` is set; pull and retag the new image for the host
+timer as described in [Host timer and manual runs](#host-timer-and-manual-runs).
 
 ### Schema-18 rollout order
 
@@ -938,9 +1260,11 @@ streams SondeHub over MQTT/WebSocket, checks the curated WebSDR receivers, and
 runs daily retention. It writes the live tables and `worker_heartbeats`; it
 never touches the regulatory `stations`/`station_channels` rows.
 
-- **Type:** Git application pointing at this repository.
-- **Base directory:** `backend`
-- **Dockerfile:** `Dockerfile.live-workers`
+- **Type:** Docker image application (`rf-live-workers`).
+- **Image:** `ghcr.io/kubaeror/rf-platform/live-workers:sha-<commit>` (CI-built;
+  see [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
+- **CI Dockerfile:** `backend/Dockerfile.live-workers`; Coolify does not build
+  it.
 - **Ports/domains:** none. This resource has **no public port** and no domain;
   it only makes outbound HTTPS/WSS connections.
 - **Restart policy:** always.
@@ -949,7 +1273,7 @@ never touches the regulatory `stations`/`station_channels` rows.
   replica skips a source instead of double-ingesting; one replica also keeps
   heartbeats and retention simple.
 
-The image builds `live-workers` in release mode. The runtime is
+The CI build of `live-workers` runs in release mode. The runtime is
 `debian:trixie-slim` with `ca-certificates` and runs as the unprivileged `rf`
 user (uid 10001). The entrypoint is `/app/live-workers` and the default command
 is `run`, which starts every enabled source and the maintenance loop.
@@ -996,7 +1320,8 @@ DNS rebinding for the pinned path. See the
 ### Deployment and first run
 
 1. Run the migration job and confirm it exits `0`.
-2. Deploy the live workers resource manually and watch the container logs.
+2. Deploy the live workers resource through the workflow and watch the
+   container logs.
 3. Confirm `worker_heartbeats` rows appear and the source tasks log their first
    successful poll. The SondeHub stream may take a few minutes to receive its
    first in-bbox sonde; that is normal.
@@ -1016,8 +1341,8 @@ DNS rebinding for the pinned path. See the
    `/admin/web-sdrs`.
 
 There is no in-binary scheduler for the live sources: `run` is the service and
-loops on its configured intervals. Deploy a new image manually after reviewing
-the commit; do not enable auto-deploy or preview deployments.
+loops on its configured intervals. Deploy a new image through the workflow after
+reviewing the commit; do not enable Coolify auto-deploy or preview deployments.
 
 ### Live worker post-deploy checks
 
@@ -1052,9 +1377,10 @@ repeater history rows against user watchdogs, delivers Discord/Telegram alerts
 from the `alert_events` outbox, sends admin health notifications, and prunes old
 alerts daily.
 
-- **Type:** Git application pointing at this repository.
-- **Base directory:** `backend`
-- **Dockerfile:** `Dockerfile.watchdog`
+- **Type:** Docker image application (`rf-watchdog`).
+- **Image:** `ghcr.io/kubaeror/rf-platform/watchdog:sha-<commit>` (CI-built; see
+  [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
+- **CI Dockerfile:** `backend/Dockerfile.watchdog`; Coolify does not build it.
 - **Ports/domains:** none. This resource has **no public port** and no domain;
   it only makes outbound HTTPS requests to Discord, Telegram, and the API.
 - **Restart policy:** always.
@@ -1063,7 +1389,7 @@ alerts daily.
   claims rows with `FOR UPDATE SKIP LOCKED`, and one replica keeps health
   transitions and maintenance simple.
 
-The image builds `watchdog-bot` in release mode. The runtime is
+The CI build of `watchdog-bot` runs in release mode. The runtime is
 `debian:trixie-slim` with `ca-certificates` and runs as the unprivileged `rf`
 user (uid 10001). The entrypoint is `/app/watchdog-bot` and the default command
 is `run`, which starts the matcher, dispatcher, health, and maintenance loops.
@@ -1168,8 +1494,8 @@ alerts are never pruned.
 ### Deployment and first run
 
 1. Run the migration job and confirm it exits `0`.
-2. Deploy the watchdog resource manually and watch the container logs for the
-   first matcher, dispatcher, health, and maintenance passes.
+2. Deploy the watchdog resource through the workflow and watch the container
+   logs for the first matcher, dispatcher, health, and maintenance passes.
 3. Confirm the scan-state cursors exist:
 
    ```bash
@@ -1185,8 +1511,8 @@ alerts are never pruned.
    keep it as an operations canary.
 
 There is no in-binary scheduler: `run` is the service and loops on its
-configured intervals. Deploy a new image manually after reviewing the commit;
-do not enable auto-deploy or preview deployments.
+configured intervals. Deploy a new image through the workflow after reviewing
+the commit; do not enable Coolify auto-deploy or preview deployments.
 
 ### Watchdog post-deploy checks
 
@@ -1252,12 +1578,14 @@ systemd timers** that start a fresh `docker run --rm` container on every run.
 Exact units, timers, env-file templates, log/alert behavior, and release checks
 are in [`deploy/scheduler/`](../deploy/scheduler/README.md).
 
-Create a dedicated Coolify **Git application** only to build and store the
-backup image, separately from the API and migration jobs:
+Create a dedicated Coolify **Docker image application** (`rf-backup`) for the
+CI-built backup image, separately from the API and migration jobs. It is
+image-only and stays stopped; Coolify does not build it:
 
-- **Base directory:** `deploy/backup` (the Dockerfile copies scripts relative to
-  that directory)
-- **Dockerfile:** `Dockerfile`
+- **Type:** Docker image application (`rf-backup`); image only, stays stopped.
+- **Image:** `ghcr.io/kubaeror/rf-platform/backup:sha-<commit>` (CI-built; see
+  [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
+- **CI Dockerfile:** `deploy/backup/Dockerfile`; Coolify does not build it.
 - **Ports/domains:** none
 - **Restart policy:** no restart; the resource only supplies the image
 - **Deployment:** manual deployments only
@@ -1265,16 +1593,24 @@ backup image, separately from the API and migration jobs:
   script refuses any other role. Never give the backup resource the owner URL
   or a runtime role.
 
-On the host, tag the image and install the units:
+On the host, pull the CI-built images, give them the local tags the units use,
+and install the units. Log in to GHCR once with a `read:packages` token if the
+host does not already have credentials:
 
 ```bash
-docker build -t rf-backup deploy/backup
-docker build -t rf-ingestor -f backend/Dockerfile.ingestor backend
+docker pull ghcr.io/kubaeror/rf-platform/backup:sha-<commit>
+docker tag ghcr.io/kubaeror/rf-platform/backup:sha-<commit> rf-backup
+docker pull ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>
+docker tag ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit> rf-ingestor
 docker network ls | grep -i coolify   # use the real name in the units
 sudo ./deploy/scheduler/install.sh
 sudo systemctl enable --now \
   rf-backup-postgis.timer rf-backup-seaweedfs.timer rf-ingest-monthly.timer
 ```
+
+The optional `COOLIFY_APP_BACKUP_UUID` deploy variable only patches the
+image-only Coolify application; it does not update the host tag. Repeat the
+pull and tag after each backup release on every host that runs the timers.
 
 PostGIS and SeaweedFS run daily at **02:00 UTC** and **02:30 UTC**; ingestion
 runs on the **first day of the month at 04:00 UTC**. The timers are
@@ -1518,19 +1854,25 @@ traffic.
   separate volumes, networks, database names, and credentials; still keep it a
   separate project. Never point staging at the production database, Redis,
   `rf-raw` bucket, or production backup prefix.
-- **Same source and migrations:** deploy the exact commit SHA that passed CI
-  on `Master`. Use the same source tree, Dockerfiles, pinned base images,
-  migration job (`sqlx migrate run --source /app/migrations`), and
-  `scripts/bootstrap-db-roles.sh` + `scripts/check-db-roles.sh` sequence as
-  production. A staging build is independently built from the same source; if
-  you need a byte-identical image, promote the same image digest rather than
-  rebuilding. Record the commit SHA and image digest for the release. Do not
-  build a staging-only image, hand-edit schema, use `:latest`, or skip the
-  migration job. Staging may be ahead of production only by the one commit
-  being promoted.
-- **Manual deployments only:** configure **Manual deployments only**, with no
-  auto-deploy, no Git webhooks, and no preview deployments. Deploy the exact
-  reviewed SHA, never a branch head that moved after review.
+- **Same image digests and migrations:** deploy the exact `sha-<commit>` tags
+  that CI published from the commit that passed on `Master`. A `v*` tag push
+  promotes the same SHA manifest to the release tag without rebuilding it, and
+  production uses the digest recorded by the successful `Master` run that
+  staging deployed, so staging and production resolve to the same digest. The
+  staging and production Coolify applications pull the same GHCR images; do not
+  rebuild on a host or in Coolify. Use the same migration job (`sqlx migrate run
+  --source /app/migrations`) and `scripts/bootstrap-db-roles.sh` +
+  `scripts/check-db-roles.sh` sequence as production. Record the commit SHA and
+  all seven image digests for the release. Do not build a staging-only image,
+  hand-edit schema, use `:latest`, or skip the migration job. Staging may be
+  ahead of production only by the one commit being promoted.
+- **Deployment path:** staging is deployed by the `deploy-staging` job after
+  `images` succeeds on `Master`; production is deployed by
+  `deploy-production` after `promote` succeeds on the tag. Both can also be run
+  by hand with `scripts/coolify-deploy.sh` and the matching environment values.
+  Coolify's own **Manual deployments only** setting stays selected, and
+  auto-deploy, Git webhooks, and preview deployments stay disabled. Never point
+  a deploy at a branch head that moved after review.
 - **Sanitized recent backup:** never restore a raw production dump directly
   into staging. Restore it into a restricted, owner-only scratch database,
   sanitize it there, dump that sanitized database, and restore only the
@@ -1554,6 +1896,12 @@ traffic.
   an `https://` `PUBLIC_BASE_URL` so the staging deployment exercises the same
   fail-closed guards as production. Do not use the production hostname or
   certificate, and do not publish the API port.
+  The deploy health checks require `API_PUBLIC_URL` and `FRONTEND_PUBLIC_URL`
+  to be reachable from the GitHub-hosted runner and to return `200`. If Basic
+  Auth or a VPN-only allowlist blocks the runner, provide an unauthenticated
+  health-check route for `/` and `/ready` (or run the deploy job on a runner
+  inside the network) and point the variables at it; otherwise `deploy-staging`
+  fails its health gate even when the containers are healthy.
 - **Promotion gate before production:** run every item below on staging and
   record the result in the release ticket; deploy only the same SHA to
   production:
@@ -1780,29 +2128,67 @@ admin-authenticated `gh`:
 ```
 
 Then merge only after every required check is green and the branch is current.
-CI still never deploys: production remains a manual Coolify action.
+CI deploys staging only after the release gates and the `images` job pass;
+production waits for the `production` environment approval and never builds
+from Git.
 
 ## Upgrades and rollback
 
-1. Review the commit and any new migration locally.
-2. Run the migration job and confirm it exits `0`; for the `0010`
-   `alert_events` indexes, see the maintenance-window note under
-   [Migrations](#migrations).
-3. Deploy the API in Coolify (manual only) and watch the `/ready` healthcheck.
-   A `503` after the deploy usually means the migration job did not complete or
-   the API binary expects a newer `EXPECTED_SCHEMA_VERSION` than the database
-   has applied.
-4. Deploy the live workers (manual only) when the commit changes them or the
-   live schema, then check `/admin/workers` and the container logs.
-5. Deploy the watchdog (manual only) when the commit changes it or the watchdog
-   schema, then check the recent alerts table and `/admin/alerts`.
-6. Deploy the frontend (manual only) and check the SPA, login, map, Live tab,
-   and `/watchdogs`.
-7. If the API, live workers, watchdog, or frontend fails readiness, roll back
-   to the previous image in Coolify.
+### Normal upgrade
 
-Migrations are forward-only. Take a PostGIS backup before deploying a commit
-that adds a migration, because rollback restores code, not schema.
+1. Merge the reviewed commit to `Master` and wait for `test`, `frontend`,
+   `migrations`, `backup-restore`, `docker`, `e2e`, and `images` to pass.
+2. `deploy-staging` downloads all `image-digest-*` artifacts and verifies the
+   five required images it patches (seven when the optional ingestor/backup UUIDs
+   are set), then runs `scripts/coolify-deploy.sh` in the order migrate → api
+   (with `/ready`) → frontend (with `/`) → live-workers → watchdog. It stops at
+   the first failed deployment or health check.
+3. Run the [Post-deploy checks](#post-deploy-checks), then tag the commit
+   `v<version>`.
+4. The tag push runs `promote`, which rescans the SHA image with Trivy,
+   requires its digest to match the successful `Master` artifact staging used,
+   and then retags those exact manifests with the release tag. It does not
+   rebuild. After `promote` succeeds, approve the `production` environment;
+   `deploy-production` runs the same script with the `COOLIFY_PROD_*` values
+   and `IMAGE_TAG=sha-<commit>`.
+5. Record all seven image digests and the `sha-<commit>` tag in the release
+   ticket. The release tag and the SHA tag resolve to the same digest.
+
+### Rollback
+
+- Roll back code by deploying the previous `sha-<commit>` tag through the same
+  script. With the environment values loaded in the shell (never echo
+  `COOLIFY_API_TOKEN`):
+
+  ```bash
+  IMAGE_TAG="sha-<previous-commit>" ./scripts/coolify-deploy.sh
+  ```
+
+  The script patches and redeploys in the same order; it never builds. The
+  previous image is usually still cached in Coolify; otherwise it pulls the
+  retained SHA tag from GHCR. Verify the digest before rolling back. The
+  rollback still checks `image-digests/<image>.txt`; download the previous
+  run's artifacts first, or pass `--skip-digest-verify` only after a manual
+  `docker buildx imagetools inspect` of every image.
+- A `v*` release tag is a manifest retag of the SHA image, not a separate
+  build. Roll back by deploying the previous `sha-<commit>` tag; do not retag a
+  release tag onto a different digest.
+- The deploy script attempts an automatic API rollback when the API deploy or
+  `/ready` gate fails. That is best-effort: confirm the API is back on the
+  previous tag and `/ready` recovers before treating the release as rolled
+  back.
+- Migrations are forward-only. The rollback restores the previous **image**,
+  not the previous schema. An older image runs only if it is compatible with
+  the schema already applied. If a migration is incompatible, fix forward with
+  a new migration and image, or restore the pre-migration PostGIS backup; do
+  not edit `_sqlx_migrations` or run a reverse migration.
+- Take a PostGIS backup before deploying any commit that adds a migration.
+- A failed deploy stops at the first app. Earlier apps keep the new image and
+  later apps keep their previous image; fix the cause and re-run from the
+  failed step, or roll the earlier apps back.
+- The host-run `rf-ingestor` and `rf-backup` tags are not moved by the deploy
+  script. Retag them to the previous SHA image if the rollback includes those
+  images.
 
 ## Post-deploy checks
 
