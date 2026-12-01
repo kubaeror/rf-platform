@@ -75,7 +75,7 @@ FROM network_sites
 GROUP BY network_type, site_category
 ORDER BY network_type, site_category;
 
-\echo '== network_sites with a NULL location =='
+\echo '== network_sites with a NULL location (counts) =='
 
 SELECT source_type,
        network_type,

@@ -19,7 +19,7 @@ Start here when an ingest looks slow, stuck, or missing.
 | Snapshot skipped after a failure | `ingest_runs` for that snapshot | Reruns skip a snapshot that already succeeded; a failed snapshot is retried. |
 | A run finishes but station/channel counts look unchanged | `rows_read`, `rows_total`, `rows_inserted`, `rows_updated`, `rows_expired` | The run was idempotent, or a limited/snapshot-filtered run never expires missing rows. |
 | Quality counters show `—` on an old run | Run date and the applied migration | Expected for runs recorded before migration 0018; `NULL` means “not recorded”, not zero. |
-| A full run did not expire missing rows | `rows_skipped` and parser warnings | A skipped row or validation error disables expiration for that snapshot; review the issue first. |
+| A full run did not expire missing rows | `rows_skipped` / skipped-row issues | A non-zero `rows_skipped` (a dropped row or validation error under `--skip-invalid`) disables expiration for that snapshot; warnings do not. |
 | “Źródła z błędem” differs from `failed_runs_7d` | Latest attempt per source versus all failed runs | They measure different things: current failing sources versus failed runs in the last 7 days. |
 | BTS card or map layer is empty | `network_sites.site_category` and the GSM run | BTS is a category over `network_sites`, not a separate source; check that a GSM run succeeded and wrote `BTS` rows. |
 
@@ -53,18 +53,25 @@ Row semantics:
   prepared records after validation. This is **not only exact duplicates**: it
   includes exact duplicate rows, multiple source rows merged into one station
   by `StationAccumulator`, duplicate network sites, and duplicate registry
-  entries. The per-snapshot relationship is
-  `rows_read - rows_skipped - rows_deduplicated = prepared unique rows`.
-- `rows_total` — rows prepared for writing after validation, accumulation, and
-  deduplication (`StationAccumulator`). It is `NULL` until `WRITE` starts and
-  therefore equals `rows_read - rows_skipped - rows_deduplicated` for the
-  snapshot; it is not necessarily equal to `rows_read`.
+  entries. It is computed as
+  `rows_read.saturating_sub(rows_skipped).saturating_sub(prepared_rows)`.
+  For sources where each source row produces at most one prepared row, this
+  gives the identity
+  `rows_read - rows_skipped - rows_deduplicated = prepared rows`. Registry
+  `rlok` can emit several entries per source record, so its
+  `rows_deduplicated` is clamped at zero when entries exceed source records.
+- `rows_total` — prepared rows written for the snapshot (for `REGISTRY`, the
+  emitted registry entries). It is `NULL` until `WRITE` starts. For sources
+  where each source row produces at most one prepared row it equals
+  `rows_read - rows_skipped - rows_deduplicated`; registry `rlok` can exceed
+  that because one record expands to several frequency entries.
 - `rows_processed` — rows handled by completed write batches in this run. It is
-  monotonic in normal production use, never exceeds `rows_total` (database
-  check constraint), and for pipeline input satisfies
-  `rows_processed <= rows_read`. A lowered `set_total` can reduce it: the
-  reporter clamps accumulated progress to the new total so the database
-  constraint still holds.
+  monotonic in normal production use and never exceeds `rows_total` (database
+  check constraint). For sources where each source row produces at most one
+  prepared row it also satisfies `rows_processed <= rows_read`; registry `rlok`
+  expansion can make `rows_processed` exceed `rows_read`. A lowered
+  `set_total` can reduce it: the reporter clamps accumulated progress to the
+  new total so the database constraint still holds.
 - `last_progress_at` — last time any phase or batch progress was written. It is
   set at run start, on every flush, and on finish/failure.
 
@@ -150,10 +157,14 @@ and location. For example `3035, 3050, 9410 Szczecin`, `9170 MHz, 9438 MHz`, a
 `1327,5 - 1372,5 MHz` range, and a `76,35-76,67 GHz` range each produce
 separate entries; a range keeps its inclusive bounds.
 
-`rows_read` stays the number of source records, so `registry_entries` can
-contain more rows than `rows_read`. A record with no parseable frequency still
-imports as one entry with `frequency_min_hz = NULL` and
-`frequency_max_hz = NULL` and emits a warning; it is not skipped.
+`rows_read` stays the number of source records, so `registry_entries` and
+`rows_total`/`rows_processed` can exceed `rows_read`. `rows_deduplicated` is
+clamped at zero when the emitted entries exceed the source-record count. For
+example, one record with two frequencies records `rows_read = 1`,
+`rows_total = 2`, `rows_processed = 2`, and `rows_deduplicated = 0`. A record
+with no parseable frequency still imports as one entry with
+`frequency_min_hz = NULL` and `frequency_max_hz = NULL` and emits a warning; it
+is not skipped.
 
 ### PLK discovery
 
@@ -348,7 +359,8 @@ then prints:
 - the latest successful run per source and dataset, with
   `rows_skipped`/`rows_deduplicated`;
 - `network_sites` grouped by `network_type` and `site_category`;
-- network sites with a `NULL` location;
+- counts of network sites with a `NULL` location, grouped by source type,
+  network type, and site category;
 - the 20 most recent runs with phase and counters;
 - the expected ten sources with `last_success`, the latest attempt status, and
   `failed_runs_7d`.
@@ -363,8 +375,8 @@ including a GSM-like site with no coordinates, a non-default `site_category`,
 and a duplicate row reported through `rows_deduplicated`:
 
 ```bash
-DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
-  cargo test -p uke-ingestor --test acceptance -- --ignored
+(cd backend && DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
+  cargo test -p uke-ingestor --test acceptance -- --ignored)
 ```
 
 ## Rollout
@@ -376,8 +388,11 @@ Deploy in this order; do not start a full ingest before the limited run passes.
    staging. Confirm `0018_ingest_quality_and_site_category.sql` is applied and
    `scripts/check-schema.sql` passes. The migration is additive: it adds
    nullable counters and a defaulted site category, with no table rewrite.
-2. **API 18** — deploy the API that expects `EXPECTED_SCHEMA_VERSION = 18`
-   and check `/ready` reports schema version 18.
+2. **API 18** — deploy the API that expects `EXPECTED_SCHEMA_VERSION = 18`.
+   `/ready` must return `200` with
+   `{"status":"ready","db":"ok","redis":"ok"}`; the response does not include
+   the schema version. Confirm `0018` from the migration job output or with
+   `SELECT max(version) FROM _sqlx_migrations WHERE success`.
 3. **New ingestor** — deploy the Phase 0 image and retag it for the host
    timer.
 4. **Limited run** — `run --source rrl --limit 100`; verify `phase`,
