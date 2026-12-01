@@ -42,10 +42,17 @@ const DECISION_PAIRS: [(&str, &str); 2] = [("Decyzja", "zmieniająca"), ("Zmiana
 ///
 /// Longer phrases must win when they start at the same position
 /// (`radiodalmierz DME` over `radiodalmierz`).
-const STATION_TYPES: [&str; 10] = [
+const STATION_TYPES: [&str; 21] = [
+    "multilateracyjne systemy dozorowania obszarowego WAM",
+    "system kontroli ruchu pojazdów na lotnisku",
+    "radar kontroli powierzchni lotniska",
+    "radiolatarnia ścieżki schodzenia ILS",
     "radiolatarnia kierunku ILS",
+    "nadawczo-odbiorcza transmisja cyfrowa",
+    "nadawczo-odbiorcza zdalnie sterowana",
     "radiolatarnia DVOR",
     "radiodalmierz DME",
+    "radioodległościomierz DME",
     "radiolatarnia",
     "radiodalmierz",
     "nadawczo-odbiorcza",
@@ -53,6 +60,10 @@ const STATION_TYPES: [&str; 10] = [
     "radiodalmierz VOR",
     "radiolatarnia NDB",
     "radiodalmierz TACAN",
+    "radar pierwotny",
+    "radar wtórny",
+    "system MLAT/ADS-B",
+    "nadawcza",
 ];
 
 /// Discovers the UKE BIP airport snapshot (`BIP_AIRPORT`).
@@ -198,8 +209,6 @@ const COLUMN_LABELS: [&[&str]; 14] = [
 
 /// Maximum vertical distance of a header word from the `Częstotliwość` anchor.
 const HEADER_Y_TOLERANCE: f64 = 20.0;
-/// Maximum horizontal gap between words of the same header label.
-const HEADER_CLUSTER_GAP: f64 = 9.5;
 /// Maximum y-center distance between words of one visual line.
 const ROW_Y_TOLERANCE: f64 = 2.0;
 
@@ -269,6 +278,12 @@ impl PendingRecord {
             .find(|(y, text)| (y - self.main_y).abs() < 0.5 && !text.is_empty())
             .map(|(_, text)| text.as_str())
     }
+
+    /// Reports whether this record has any fragment (main or wrapped) in a
+    /// column.
+    fn has_fragments(&self, column: usize) -> bool {
+        !self.fragments[column].is_empty()
+    }
 }
 
 /// Parses a bbox word set with the column-aware airport table reconstruction.
@@ -296,10 +311,12 @@ pub fn parse_words(words: &[pdf::PdfWord], file: &str, ctx: &ParseContext) -> Re
         }
 
         let detected = column_layout(&page_words);
-        let Some(layout) = detected.or(previous_layout) else {
-            return Err(IngestError::Parse(format!(
-                "airport PDF page {page} has no recognizable table header"
-            )));
+        let layout = match (detected, previous_layout) {
+            (Some(layout), _) => layout,
+            (None, Some(layout)) => layout,
+            // Cover/title pages before the first table page have no layout to
+            // reuse; skip them instead of failing the whole import.
+            (None, None) => continue,
         };
         previous_layout = Some(layout);
 
@@ -333,8 +350,14 @@ pub fn parse_words(words: &[pdf::PdfWord], file: &str, ctx: &ParseContext) -> Re
         }
         rows_read += 1;
 
-        let cells = assemble_record(record);
-        match parse_cell_record(&cells, file, index + 1, ctx) {
+        let assembled = assemble_record(record);
+        match parse_cell_record(
+            &assembled.cells,
+            &assembled.address_fragments,
+            file,
+            index + 1,
+            ctx,
+        ) {
             Ok((parsed, warnings)) => {
                 for message in warnings {
                     issues.push(ParseIssue::warning(file, index + 1, message));
@@ -367,9 +390,13 @@ fn empty_parse_result() -> ParseResult {
 
 /// Derives column centers from one page's header words.
 ///
-/// The header labels are clustered by x-overlap/gap, then validated against
-/// [`COLUMN_LABELS`]. A missing or malformed header returns `None` so the
-/// caller can reuse the previous page's layout.
+/// Header words are sorted by x and partitioned into the known label groups
+/// ([`COLUMN_LABELS`]) rather than clustered by an arbitrary gap. Column
+/// headers in the real PDF are contiguous in x even when individual labels are
+/// spread apart vertically, and a gap threshold would merge or split the
+/// narrow `Długość`/`Szerokość geograficzna` pair incorrectly. A missing or
+/// malformed header returns `None` so the caller can reuse the previous page's
+/// layout.
 fn column_layout(words: &[&pdf::PdfWord]) -> Option<ColumnLayout> {
     let anchor = words.iter().find(|word| word.text == "Częstotliwość")?;
     let anchor_y = anchor.y_min;
@@ -386,38 +413,44 @@ fn column_layout(words: &[&pdf::PdfWord]) -> Option<ColumnLayout> {
         })
         .collect();
 
+    let expected_count: usize = COLUMN_LABELS.iter().map(|labels| labels.len()).sum();
+    if candidates.len() != expected_count {
+        return None;
+    }
+
     let header_bottom = candidates
         .iter()
         .map(|word| word.y_max)
         .fold(f64::NEG_INFINITY, f64::max);
 
-    candidates.sort_by(|left, right| left.x_min.total_cmp(&right.x_min));
-
-    let mut clusters: Vec<(f64, f64, Vec<&str>)> = Vec::new();
-    for word in candidates {
-        if let Some(last) = clusters.last_mut()
-            && word.x_min - last.1 <= HEADER_CLUSTER_GAP
-        {
-            last.1 = last.1.max(word.x_max);
-            last.2.push(word.text.as_str());
-        } else {
-            clusters.push((word.x_min, word.x_max, vec![word.text.as_str()]));
-        }
-    }
-
-    if clusters.len() != AIRPORT_COLUMNS.len() {
-        return None;
-    }
+    candidates.sort_by(|left, right| {
+        left.x_min
+            .total_cmp(&right.x_min)
+            .then(left.x_max.total_cmp(&right.x_max))
+    });
 
     let mut centers = [0.0; 14];
-    for (index, (left, right, labels)) in clusters.iter().enumerate() {
-        let mut got = labels.clone();
+    let mut offset = 0;
+    for (index, labels) in COLUMN_LABELS.iter().enumerate() {
+        let group = &candidates[offset..offset + labels.len()];
+        offset += labels.len();
+
+        let mut got: Vec<&str> = group.iter().map(|word| word.text.as_str()).collect();
         got.sort_unstable();
-        let mut expected = COLUMN_LABELS[index].to_vec();
+        let mut expected = labels.to_vec();
         expected.sort_unstable();
         if got != expected {
             return None;
         }
+
+        let left = group
+            .iter()
+            .map(|word| word.x_min)
+            .fold(f64::INFINITY, f64::min);
+        let right = group
+            .iter()
+            .map(|word| word.x_max)
+            .fold(f64::NEG_INFINITY, f64::max);
         centers[index] = (left + right) / 2.0;
     }
 
@@ -523,10 +556,13 @@ fn append_page_records(records: &mut Vec<PendingRecord>, page: usize, rows: &[Vi
 
 /// Attaches a row above the first frequency row on a page.
 ///
-/// Such a row is normally the first record's wrapped header cell. It is only
-/// carried to the previous page's last record when that record is missing the
-/// cell and the first record on this page already has it, which makes the
-/// assignment unambiguous.
+/// Such a row is normally the first record's wrapped cell. Cross-page carrying
+/// is restricted to the address column and to records with no address
+/// fragments at all: the info/purpose columns legitimately overflow into each
+/// other and an apparently blank main cell does not mean the previous record
+/// is missing that column (it may have wrapped fragments). Address is the one
+/// column where a leading fragment is safe when the previous record has no
+/// address fragment and the first record on this page does.
 fn append_leading_row(records: &mut [PendingRecord], start: usize, page: usize, row: &VisualRow) {
     let first = start;
     let previous = if page > 1 && start > 0 && records[start - 1].page + 1 == page {
@@ -541,8 +577,9 @@ fn append_leading_row(records: &mut [PendingRecord], start: usize, page: usize, 
         }
         let target = match previous {
             Some(previous)
-                if records[previous].main_cell(column).is_none()
-                    && records[first].main_cell(column).is_some() =>
+                if column == AirportColumn::Address as usize
+                    && !records[previous].has_fragments(column)
+                    && records[first].has_fragments(column) =>
             {
                 previous
             }
@@ -582,13 +619,12 @@ fn append_interstitial_row(
             Ordering::Less => start + previous,
             Ordering::Greater => start + next,
             Ordering::Equal => {
-                // At an exact midpoint prefer the record whose own cell is
-                // blank; otherwise keep the fragment with the earlier row.
+                // At an exact midpoint prefer the record with no fragment at
+                // all in this column; otherwise keep the fragment with the
+                // earlier row.
                 let previous_record = &records[start + previous];
                 let next_record = &records[start + next];
-                if previous_record.main_cell(column).is_none()
-                    && next_record.main_cell(column).is_some()
-                {
+                if !previous_record.has_fragments(column) && next_record.has_fragments(column) {
                     start + previous
                 } else {
                     start + next
@@ -605,15 +641,25 @@ fn push_row(record: &mut PendingRecord, row: &VisualRow) {
     }
 }
 
+/// Final assembled cells plus the raw address fragments for auditability.
+struct AssembledRecord {
+    cells: [String; 14],
+    address_fragments: Vec<String>,
+}
+
 /// Joins a record's fragments into final cell strings.
-fn assemble_record(record: &PendingRecord) -> [String; 14] {
-    std::array::from_fn(|column| {
+fn assemble_record(record: &PendingRecord) -> AssembledRecord {
+    let address_fragments = sorted_fragments(record, AirportColumn::Address as usize)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+
+    let cells = std::array::from_fn(|column| {
         if AIRPORT_COLUMNS[column] == AirportColumn::Frequency {
             return record.main_cell(column).unwrap_or_default().to_string();
         }
 
-        let mut fragments = record.fragments[column].clone();
-        fragments.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let fragments = sorted_fragments(record, column);
 
         if AIRPORT_COLUMNS[column] == AirportColumn::Address
             && let Some((_, main)) = fragments
@@ -630,7 +676,18 @@ fn assemble_record(record: &PendingRecord) -> [String; 14] {
                 .collect::<Vec<_>>()
                 .join(" "),
         )
-    })
+    });
+
+    AssembledRecord {
+        cells,
+        address_fragments,
+    }
+}
+
+fn sorted_fragments(record: &PendingRecord, column: usize) -> Vec<(f64, String)> {
+    let mut fragments = record.fragments[column].clone();
+    fragments.sort_by(|left, right| left.0.total_cmp(&right.0));
+    fragments
 }
 
 fn y_center(word: &pdf::PdfWord) -> f64 {
@@ -709,6 +766,7 @@ fn is_page_number_row(row: &VisualRow) -> bool {
 /// Parses one reconstructed cell map into a station.
 fn parse_cell_record(
     cells: &[String; 14],
+    address_fragments: &[String],
     file: &str,
     row: usize,
     ctx: &ParseContext,
@@ -792,11 +850,11 @@ fn parse_cell_record(
         }
     };
 
-    let callsign = non_empty(callsign);
-    let station_type = non_empty(station_type);
-    let purpose = non_empty(purpose);
-    let address = non_empty(address);
-    let info = non_empty(info);
+    let callsign = meaningful_text(&callsign);
+    let station_type = meaningful_text(&station_type);
+    let purpose = meaningful_text(&purpose);
+    let address = meaningful_text(&address);
+    let info = meaningful_text(&info);
 
     let station_name = callsign
         .clone()
@@ -864,7 +922,7 @@ fn parse_cell_record(
         .ok()
         .flatten()
         .map(|(_, raw)| raw);
-    let cell_map = AIRPORT_COLUMNS
+    let mut cell_map = AIRPORT_COLUMNS
         .iter()
         .map(|column| {
             (
@@ -873,6 +931,15 @@ fn parse_cell_record(
             )
         })
         .collect::<serde_json::Map<_, _>>();
+    cell_map.insert(
+        "address_fragments".to_string(),
+        serde_json::Value::Array(
+            address_fragments
+                .iter()
+                .map(|fragment| serde_json::Value::String(fragment.clone()))
+                .collect(),
+        ),
+    );
     let reconstructed = AIRPORT_COLUMNS
         .iter()
         .map(|column| cells[*column as usize].as_str())
@@ -1171,8 +1238,14 @@ fn parse_bandwidth_cell(text: &str) -> Option<i32> {
     khz_to_hz(token).ok()
 }
 
-fn non_empty(text: String) -> Option<String> {
-    (!text.is_empty()).then_some(text)
+/// Normalizes a cell and treats the published no-data markers as absent.
+fn meaningful_text(text: &str) -> Option<String> {
+    let normalized = normalize_cell(text);
+    if normalized.is_empty() || normalized.split_whitespace().all(is_no_data) {
+        None
+    } else {
+        Some(normalized)
+    }
 }
 
 /// A frequency row split from the layout.
@@ -1764,14 +1837,9 @@ fn is_decision_token(token: &str) -> bool {
         .any(|decision| eq_ignore_case(token, decision))
 }
 
+/// Frequency token shared by the legacy layout parser and the bbox path.
 fn is_frequency_token(token: &str) -> bool {
-    let Some((integer, fraction)) = token.split_once(',') else {
-        return false;
-    };
-    (1..=3).contains(&integer.len())
-        && integer.bytes().all(|byte| byte.is_ascii_digit())
-        && !fraction.is_empty()
-        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+    is_airport_frequency_token(token)
 }
 
 fn is_numeric_token(token: &str) -> bool {

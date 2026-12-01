@@ -57,6 +57,7 @@ const BBOX_COLUMN_PURPOSE: usize = 6;
 const BBOX_COLUMN_LONGITUDE: usize = 7;
 const BBOX_COLUMN_LATITUDE: usize = 8;
 const BBOX_COLUMN_ADDRESS: usize = 9;
+const BBOX_COLUMN_INFO: usize = 10;
 const BBOX_COLUMN_DOCUMENT: usize = 11;
 const BBOX_COLUMN_DECISION: usize = 12;
 const BBOX_COLUMN_VALID_TO: usize = 13;
@@ -972,6 +973,21 @@ fn bbox_main_line_address_wins_over_continuations() {
         Some("Mielec"),
         "a non-empty main-line address is authoritative"
     );
+    let fragments = stations(&result)[0].sources[0].raw["cells"]["address_fragments"]
+        .as_array()
+        .expect("address fragments are preserved in raw cells");
+    assert!(
+        fragments
+            .iter()
+            .any(|fragment| fragment.as_str() == Some("Port Lotniczy")),
+        "wrapped leading address is still auditable: {fragments:?}"
+    );
+    assert!(
+        fragments
+            .iter()
+            .any(|fragment| fragment.as_str() == Some("Łódź")),
+        "wrapped trailing address is still auditable: {fragments:?}"
+    );
 }
 
 #[test]
@@ -1356,4 +1372,423 @@ fn bbox_accepts_four_digit_and_bare_integer_frequencies() {
         Some(145_000),
         "a bare four-digit frequency is not a wrapped channel width"
     );
+}
+
+#[test]
+fn bbox_normalizes_no_data_callsign_to_none() {
+    let ctx = context();
+    let mut words = bbox_header(1);
+    words.extend(bbox_row(
+        1,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "329,600"),
+            (BBOX_COLUMN_CALLSIGN, "-"),
+            (
+                BBOX_COLUMN_STATION_TYPE,
+                "radiolatarnia ścieżki schodzenia ILS",
+            ),
+            (BBOX_COLUMN_PURPOSE, "do radionawigacji lotniczej"),
+            (BBOX_COLUMN_LONGITUDE, "145408"),
+            (BBOX_COLUMN_LATITUDE, "533505"),
+            (BBOX_COLUMN_ADDRESS, "Glewice"),
+            (BBOX_COLUMN_DOCUMENT, "DC.WML.5101.5581.2024.7"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "16.10.2034"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    let station = &stations[0].station;
+    assert_eq!(station.callsign, None);
+    assert_eq!(
+        station.station_name.as_deref(),
+        Some("radiolatarnia ścieżki schodzenia ILS"),
+        "the station type is the fallback name"
+    );
+    assert_eq!(
+        stations[0].sources[0].raw["cells"]["callsign"], "-",
+        "the published marker stays in raw cells"
+    );
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].severity, IssueSeverity::Warning);
+    assert!(
+        result.issues[0].message.contains("missing callsign"),
+        "unexpected issue: {}",
+        result.issues[0].message
+    );
+}
+
+#[test]
+fn bbox_missing_decision_warns_without_permit_status() {
+    let ctx = context();
+    let mut words = bbox_header(1);
+    words.extend(bbox_row(
+        1,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "118,025"),
+            (BBOX_COLUMN_CALLSIGN, "NO DECISION"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "205600"),
+            (BBOX_COLUMN_LATITUDE, "532905"),
+            (BBOX_COLUMN_ADDRESS, "Olsztyn"),
+            (BBOX_COLUMN_DOCUMENT, "DZC.WML.5101.508.2017.2"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let station = &stations(&result)[0].station;
+    assert_eq!(station.permit_status, None);
+    assert_eq!(station.valid_to, Some(date(2027, 4, 12)));
+    assert_eq!(result.issues.len(), 1);
+    assert!(result.issues[0].message.contains("decision"));
+}
+
+#[test]
+fn bbox_no_data_and_missing_coordinates_warn() {
+    let ctx = context();
+    let mut words = bbox_header(1);
+    words.extend(bbox_row(
+        1,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "118,025"),
+            (BBOX_COLUMN_CALLSIGN, "NO DATA"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "n/d"),
+            (BBOX_COLUMN_LATITUDE, "n/d"),
+            (BBOX_COLUMN_ADDRESS, "Olsztyn"),
+            (BBOX_COLUMN_DOCUMENT, "DZC.WML.5101.508.2017.2"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+    words.extend(bbox_row(
+        1,
+        140.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "118,050"),
+            (BBOX_COLUMN_CALLSIGN, "NO COORDS"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_ADDRESS, "Mielec"),
+            (BBOX_COLUMN_DOCUMENT, "DZC.WML.5101.508.2017.3"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    for station in stations {
+        assert_eq!(station.station.location, None);
+        assert_eq!(
+            station.station.location_precision,
+            LocationPrecision::Unknown
+        );
+    }
+    assert_eq!(result.issues.len(), 2);
+    assert!(
+        result
+            .issues
+            .iter()
+            .all(|issue| issue.message.contains("missing packed DMS coordinates")),
+        "issues: {:?}",
+        result.issues
+    );
+}
+
+#[test]
+fn bbox_page_25_leading_info_belongs_to_next_record() {
+    let ctx = context();
+    let mut words = bbox_header(1);
+    words.extend(bbox_row(
+        1,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "128,805"),
+            (BBOX_COLUMN_CALLSIGN, "PECICE"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "205843"),
+            (BBOX_COLUMN_LATITUDE, "520833"),
+            (BBOX_COLUMN_ADDRESS, "Pęcice"),
+            (BBOX_COLUMN_DOCUMENT, "DC.WML.5101.1.2026.1"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+    words.extend(bbox_header(2));
+    words.extend(bbox_row(2, 100.0, &[(BBOX_COLUMN_INFO, "Port Lotniczy")]));
+    words.extend(bbox_row(
+        2,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "128,925"),
+            (BBOX_COLUMN_CALLSIGN, "WROCLAW"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "165309"),
+            (BBOX_COLUMN_LATITUDE, "510610"),
+            (BBOX_COLUMN_ADDRESS, "Wrocław"),
+            (BBOX_COLUMN_INFO, "Wrocław-"),
+            (BBOX_COLUMN_DOCUMENT, "DC.WML.5101.2.2026.1"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 2);
+    assert_eq!(stations[0].sources[0].raw["info"], serde_json::Value::Null);
+    assert_eq!(stations[1].sources[0].raw["info"], "Port Lotniczy Wrocław-");
+}
+
+#[test]
+fn bbox_page_26_leading_info_is_not_attached_to_wrapped_previous_info() {
+    let ctx = context();
+    let mut words = bbox_header(1);
+    words.extend(bbox_row(
+        1,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "129,805"),
+            (BBOX_COLUMN_CALLSIGN, "SUWALKI"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "225650"),
+            (BBOX_COLUMN_LATITUDE, "540508"),
+            (BBOX_COLUMN_ADDRESS, "Suwałki"),
+            (BBOX_COLUMN_DOCUMENT, "DC.WML.5101.3.2026.1"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+    words.extend(bbox_row(
+        1,
+        128.0,
+        &[(BBOX_COLUMN_INFO, "Lotnisko Suwałki, ul. WOJCZYŃSKIEGO 2A")],
+    ));
+    words.extend(bbox_header(2));
+    words.extend(bbox_row(
+        2,
+        100.0,
+        &[(BBOX_COLUMN_INFO, "Lotnicze Pogotowie")],
+    ));
+    words.extend(bbox_row(
+        2,
+        108.0,
+        &[(BBOX_COLUMN_INFO, "Ratunkowe Filia w")],
+    ));
+    words.extend(bbox_row(
+        2,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "129,805"),
+            (BBOX_COLUMN_CALLSIGN, "LUBLIN"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "223558"),
+            (BBOX_COLUMN_LATITUDE, "511515"),
+            (BBOX_COLUMN_ADDRESS, "Lublin"),
+            (BBOX_COLUMN_DOCUMENT, "DC.WML.5101.4.2026.1"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 2);
+    assert_eq!(
+        stations[0].sources[0].raw["info"],
+        "Lotnisko Suwałki, ul. WOJCZYŃSKIEGO 2A"
+    );
+    assert!(
+        !stations[0].sources[0].raw["info"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Lotnicze Pogotowie"),
+        "leading info must not be appended to the previous record"
+    );
+    assert_eq!(
+        stations[1].sources[0].raw["info"],
+        "Lotnicze Pogotowie Ratunkowe Filia w"
+    );
+}
+
+#[test]
+fn bbox_page_32_leading_info_belongs_to_next_record() {
+    let ctx = context();
+    let mut words = bbox_header(1);
+    words.extend(bbox_row(
+        1,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "131,825"),
+            (BBOX_COLUMN_CALLSIGN, "PYRZOWICE"),
+            (
+                BBOX_COLUMN_STATION_TYPE,
+                "nadawczo-odbiorcza transmisja cyfrowa",
+            ),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "190448"),
+            (BBOX_COLUMN_LATITUDE, "502827"),
+            (BBOX_COLUMN_ADDRESS, "Pyrzowice"),
+            (BBOX_COLUMN_DOCUMENT, "DC.WML.5101.5.2026.1"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+    words.extend(bbox_row(
+        1,
+        128.0,
+        &[(
+            BBOX_COLUMN_INFO,
+            "Międzynarodowy Port Lotniczy Katowice w Pyrzowicach",
+        )],
+    ));
+    words.extend(bbox_header(2));
+    words.extend(bbox_row(2, 100.0, &[(BBOX_COLUMN_INFO, "Port Lotniczy")]));
+    words.extend(bbox_row(
+        2,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "131,825"),
+            (BBOX_COLUMN_CALLSIGN, "WROCLAW"),
+            (
+                BBOX_COLUMN_STATION_TYPE,
+                "nadawczo-odbiorcza transmisja cyfrowa",
+            ),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "165309"),
+            (BBOX_COLUMN_LATITUDE, "510610"),
+            (BBOX_COLUMN_ADDRESS, "Wrocław"),
+            (BBOX_COLUMN_INFO, "Wrocław- Strachowice"),
+            (BBOX_COLUMN_DOCUMENT, "DC.WML.5101.6.2026.1"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 2);
+    assert_eq!(
+        stations[0].sources[0].raw["info"],
+        "Międzynarodowy Port Lotniczy Katowice w Pyrzowicach"
+    );
+    assert_eq!(
+        stations[1].sources[0].raw["info"],
+        "Port Lotniczy Wrocław- Strachowice"
+    );
+}
+
+#[test]
+fn bbox_handles_header_label_gaps_beyond_cluster_threshold() {
+    let ctx = context();
+    let mut words = bbox_header(1);
+    for word in &mut words {
+        if word.text == "Ważna" {
+            word.x_min = 740.0;
+            word.x_max = 748.0;
+        } else if word.text == "do" {
+            word.x_min = 760.0;
+            word.x_max = 768.0;
+        }
+    }
+    words.extend(bbox_row(
+        1,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "118,025"),
+            (BBOX_COLUMN_CALLSIGN, "WIDE HEADER"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "205600"),
+            (BBOX_COLUMN_LATITUDE, "532905"),
+            (BBOX_COLUMN_ADDRESS, "Olsztyn"),
+            (BBOX_COLUMN_DOCUMENT, "DZC.WML.5101.508.2017.2"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    assert_eq!(
+        stations(&result)[0].station.valid_to,
+        Some(date(2027, 4, 12))
+    );
+}
+
+#[test]
+fn bbox_skips_cover_page_before_first_table_header() {
+    let ctx = context();
+    let mut words = vec![
+        bbox_word(1, "WYKAZ", 75.0, 20.0),
+        bbox_word(1, "POZWOLEŃ", 111.0, 20.0),
+        bbox_word(1, "STACJE", 227.0, 20.0),
+    ];
+    words.extend(bbox_header(2));
+    words.extend(bbox_row(
+        2,
+        120.0,
+        &[
+            (BBOX_COLUMN_FREQUENCY, "118,025"),
+            (BBOX_COLUMN_CALLSIGN, "COVER PAGE"),
+            (BBOX_COLUMN_STATION_TYPE, "nadawczo-odbiorcza"),
+            (BBOX_COLUMN_PURPOSE, "do łączności ze statkami powietrznymi"),
+            (BBOX_COLUMN_LONGITUDE, "205600"),
+            (BBOX_COLUMN_LATITUDE, "532905"),
+            (BBOX_COLUMN_ADDRESS, "Olsztyn"),
+            (BBOX_COLUMN_DOCUMENT, "DZC.WML.5101.508.2017.2"),
+            (BBOX_COLUMN_DECISION, "Pozwolenie"),
+            (BBOX_COLUMN_VALID_TO, "12.04.2027"),
+        ],
+    ));
+
+    let result = parse_bbox(&words, &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    assert_eq!(stations(&result).len(), 1);
+}
+
+#[test]
+fn text_path_accepts_four_digit_and_bare_frequency_rows() {
+    let text = "\
+1030,000 V1DBN RADAR ONE nadawczo-odbiorcza do radiolokacji lotniczej 205802 520957 Warszawa DC.WML.5101.1.2026.1 Pozwolenie 12.04.2027
+2740 145 P0N RADAR TWO nadawczo-odbiorcza do radionawigacji lotniczej 182739 542258 Gdańsk DC.WML.5101.2.2026.1 Pozwolenie 12.04.2027
+";
+
+    let result = airport::parse_text(text, &context());
+
+    assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 2);
+    assert_eq!(stations[0].station.channels[0].freq_tx_hz, 1_030_000_000);
+    assert_eq!(stations[1].station.channels[0].freq_tx_hz, 2_740_000_000);
 }
