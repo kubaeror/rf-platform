@@ -1,0 +1,9 @@
+# Repository-wide owner. CODEOWNERS routes reviews; branch protection decides
+# whether code-owner approval is required.
+* @kubaeror
+
+/.github/   @kubaeror
+/backend/   @kubaeror
+/frontend/  @kubaeror
+/deploy/    @kubaeror
+/docs/      @kubaeror
