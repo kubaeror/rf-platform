@@ -174,6 +174,16 @@ export interface LosResponse {
 
 export type IngestPhase = 'DOWNLOAD' | 'PARSE' | 'WRITE' | 'DONE'
 
+/** Direction used by list endpoints that expose an explicit `order` parameter. */
+export type SortDirection = 'asc' | 'desc'
+
+/** Allowlisted orderings of the admin ingest-run history. */
+export type IngestRunSort =
+  | 'started_at'
+  | 'source_type'
+  | 'status'
+  | 'rows_read'
+
 export interface IngestRunSummary {
   id: number
   source_type: string
@@ -195,12 +205,22 @@ export interface IngestRunSummary {
   last_progress_at: string
 }
 
+/** Allowlisted orderings of the station list. */
+export type StationSort =
+  | 'name'
+  | 'name_desc'
+  | 'status'
+  | 'source_type'
+  | 'kind'
+  | 'valid_to'
+
 export interface StationListParams {
   bbox?: string
   q?: string
   kind?: string
   status?: string
   source_type?: string
+  sort?: StationSort
   as_of?: string
   limit?: number
   offset?: number

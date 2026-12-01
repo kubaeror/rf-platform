@@ -141,7 +141,7 @@ describe('AdminIngestRunsPage', () => {
       screen.getByText('Historia importów jest tylko do odczytu.'),
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('columnheader', { name: 'Rozpoczęto' }),
+      screen.getByRole('columnheader', { name: /Rozpoczęto/ }),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('columnheader', { name: 'Zakończono' }),
@@ -414,6 +414,154 @@ describe('AdminIngestRunsPage', () => {
         String(INGEST_RUNS_PAGE_SIZE),
       )
     })
+  })
+
+  it('sorts from column headers, toggles direction, resets offset, and sets aria-sort', async () => {
+    const runs = Array.from({ length: INGEST_RUNS_PAGE_SIZE }, (_, index) =>
+      makeRun({ id: index + 1, dataset_id: `dataset-${index}` }),
+    )
+    server.use(ingestHandler(() => pagePayload(runs, 25)))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByText('dataset-0')
+
+    const startedHeader = screen.getByRole('columnheader', {
+      name: /Rozpoczęto/,
+    })
+    const statusHeader = screen.getByRole('columnheader', {
+      name: /Status/,
+    })
+    const readsHeader = screen.getByRole('columnheader', {
+      name: /Odczytane/,
+    })
+
+    expect(startedHeader).toHaveAttribute('aria-sort', 'descending')
+    expect(statusHeader).toHaveAttribute('aria-sort', 'none')
+    expect(readsHeader).toHaveAttribute('aria-sort', 'none')
+    expect(
+      screen.getByRole('columnheader', { name: 'Zakończono' }),
+    ).not.toHaveAttribute('aria-sort')
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('started_at')
+      expect(last?.searchParams.get('order')).toBe('desc')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Następna strona' }))
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('offset')).toBe(
+        String(INGEST_RUNS_PAGE_SIZE),
+      ),
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Status — sortuj' }),
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('status')
+      expect(last?.searchParams.get('order')).toBe('asc')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await screen.findByTestId('ingest-runs-table')
+    expect(
+      screen.getByRole('columnheader', { name: /Status/ }),
+    ).toHaveAttribute('aria-sort', 'ascending')
+    expect(
+      screen.getByRole('columnheader', { name: /Rozpoczęto/ }),
+    ).toHaveAttribute('aria-sort', 'none')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Status — sortuj' }),
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('status')
+      expect(last?.searchParams.get('order')).toBe('desc')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await screen.findByTestId('ingest-runs-table')
+    expect(
+      screen.getByRole('columnheader', { name: /Status/ }),
+    ).toHaveAttribute('aria-sort', 'descending')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Źródło — sortuj' }),
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('source_type')
+      expect(last?.searchParams.get('order')).toBe('asc')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await screen.findByTestId('ingest-runs-table')
+    expect(
+      screen.getByRole('columnheader', { name: /Źródło/ }),
+    ).toHaveAttribute('aria-sort', 'ascending')
+    expect(
+      screen.getByRole('columnheader', { name: /Status/ }),
+    ).toHaveAttribute('aria-sort', 'none')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Odczytane — sortuj' }),
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('rows_read')
+      expect(last?.searchParams.get('order')).toBe('asc')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await screen.findByTestId('ingest-runs-table')
+    expect(
+      screen.getByRole('columnheader', { name: /Odczytane/ }),
+    ).toHaveAttribute('aria-sort', 'ascending')
+    expect(
+      screen.getByRole('columnheader', { name: /Status/ }),
+    ).toHaveAttribute('aria-sort', 'none')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Rozpoczęto — sortuj' }),
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('started_at')
+      expect(last?.searchParams.get('order')).toBe('desc')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await screen.findByTestId('ingest-runs-table')
+    expect(
+      screen.getByRole('columnheader', { name: /Rozpoczęto/ }),
+    ).toHaveAttribute('aria-sort', 'descending')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Rozpoczęto — sortuj' }),
+    )
+
+    await waitFor(() => {
+      const last = requests.at(-1)
+      expect(last?.searchParams.get('sort')).toBe('started_at')
+      expect(last?.searchParams.get('order')).toBe('asc')
+      expect(last?.searchParams.get('offset')).toBe('0')
+    })
+
+    await screen.findByTestId('ingest-runs-table')
+    expect(
+      screen.getByRole('columnheader', { name: /Rozpoczęto/ }),
+    ).toHaveAttribute('aria-sort', 'ascending')
   })
 
   it('polls every 5 seconds while a run is active and stops once it finishes', async () => {

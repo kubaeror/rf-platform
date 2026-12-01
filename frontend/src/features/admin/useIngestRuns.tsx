@@ -1,11 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { apiFetch } from '@/lib/api'
-import type { IngestPhase, IngestRunSummary, Page } from '@/types/api'
+import type {
+  IngestPhase,
+  IngestRunSort,
+  IngestRunSummary,
+  Page,
+  SortDirection,
+} from '@/types/api'
 
 export interface IngestRunsParams {
   status?: string
   source_type?: string
+  sort?: IngestRunSort
+  order?: SortDirection
   limit?: number
   offset?: number
   /** Poll even when the current page has no `RUNNING` run. */
