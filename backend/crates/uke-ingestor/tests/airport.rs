@@ -587,6 +587,148 @@ Mielec EPML DC.WML.5101.3328.2026.6 Pozwolenie 25.06.2036
 }
 
 #[test]
+fn parses_record_with_wrapped_address_after_main_line() {
+    // The real UKE PDF wraps long addresses onto lines *after* the main row.
+    // The trailing document/decision/date must still be read from the main
+    // line, not from the address fragments that follow it.
+    let text = "\
+  108,300   20K0A9W  IMDX  radiodalmierz DME  do radionawigacji lotniczej  203907  522704  Nowy Dwór Mazowiecki  Lotniczy Warszawa-  DC.WML.5101.4355.2022.9  Pozwolenie  20.12.2032
+                                                                                                                                                    Mazowiecki
+                                                                                                                                                Modlin
+";
+
+    let result = airport::parse_text(text, &context());
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 1);
+    let station = &stations[0].station;
+    assert_eq!(station.callsign.as_deref(), Some("IMDX"));
+    assert_eq!(
+        station.permit_number.as_deref(),
+        Some("DC.WML.5101.4355.2022.9")
+    );
+    assert_eq!(station.permit_status.as_deref(), Some("Pozwolenie"));
+    assert_eq!(station.valid_to, Some(date(2032, 12, 20)));
+    assert_eq!(station.status, StationStatus::Active);
+    assert_eq!(
+        station.location,
+        Some(parse_packed_coordinate("522704", "203907").expect("valid packed coordinate"))
+    );
+    let address = station.location_name.as_deref().expect("address");
+    assert!(address.contains("Lotniczy Warszawa-"), "address: {address}");
+    assert_eq!(station.channels[0].freq_tx_hz, 108_300_000);
+    assert_eq!(station.channels[0].valid_to, Some(date(2032, 12, 20)));
+}
+
+#[test]
+fn parses_date_less_main_line_with_wrapped_continuations() {
+    // The six date-less rows in the real PDF carry their date on a later
+    // line. The main line is authoritative: the station is imported active
+    // and the wrapped date must not be mistaken for the valid-to date.
+    let text = "\
+  118,440                  8,33      5K00A3EJN       UNISŁAW DISPLAY         nadawczo-odbiorcza                                             182117        531225           Unisław                                DC.WML.5103.23.2026.6       Zezwolenie
+                                                                                                                  powietrznymi                                                                                                                                do 29.08.2026
+  125,860                  8,33       5K00A3E        RUDNIKI DISPLAY          nadawczo-odbiorcza                                        191211        505305              Ułęż                                DC.WML.5103.9.2026.9       Zezwolenie           do
+                                                                                                                     powietrznymi                                                                                                                               01.09.2026
+";
+
+    let result = airport::parse_text(text, &context());
+
+    assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 2);
+    let station = &stations[0].station;
+    assert_eq!(station.callsign.as_deref(), Some("UNISŁAW DISPLAY"));
+    assert_eq!(station.permit_status.as_deref(), Some("Zezwolenie"));
+    assert_eq!(station.status, StationStatus::Active);
+    assert_eq!(station.valid_to, None);
+    assert_eq!(station.channels[0].valid_to, None);
+
+    let station = &stations[1].station;
+    assert_eq!(station.callsign.as_deref(), Some("RUDNIKI DISPLAY"));
+    assert_eq!(station.permit_status.as_deref(), Some("Zezwolenie"));
+    assert_eq!(station.status, StationStatus::Active);
+    assert_eq!(station.valid_to, None);
+
+    assert_eq!(result.issues.len(), 2);
+    assert!(
+        result
+            .issues
+            .iter()
+            .all(|issue| issue.severity == IssueSeverity::Warning),
+        "issues: {:?}",
+        result.issues
+    );
+    assert!(
+        result
+            .issues
+            .iter()
+            .all(|issue| issue.message.contains("valid-to")),
+        "issues: {:?}",
+        result.issues
+    );
+}
+
+#[test]
+fn parses_wrapped_changing_decision_around_main_line() {
+    // In the real PDF the `Decyzja` / `zmieniająca` pair is split into the
+    // decision column above and below the main row when it wraps.
+    let text = "\
+118,025 25 5K00A3EJN PREV TOWER nadawczo-odbiorcza wieża mobilna 205600 532905 Olsztyn DZC.WML.5101.508.2017.2 Pozwolenie 12.04.2027
+                                                                                                                  Warszawa Okęcie                                      Decyzja
+  110,300                              A8XXF             WA           radiolatarnia kierunku ILS   do radionawigacji lotniczej     205802         520957           Warszawa                                 DC.WML.5101.5076.2023.5                      30.08.2033
+                                                                                                                                                     im. Fryderyka                                   zmieniająca
+";
+
+    let result = airport::parse_text(text, &context());
+
+    assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 2);
+    let station = &stations[1].station;
+    assert_eq!(station.callsign.as_deref(), Some("WA"));
+    assert_eq!(
+        station.permit_status.as_deref(),
+        Some("Decyzja zmieniająca")
+    );
+    assert_eq!(station.valid_to, Some(date(2033, 8, 30)));
+    assert_eq!(station.status, StationStatus::Active);
+}
+
+#[test]
+fn parses_wrapped_operator_change_decision_around_main_line() {
+    // `Zmiana operatora` wraps the same way in the 131,725 MHz rows.
+    let text = "\
+118,025 25 5K00A3EJN PREV TOWER nadawczo-odbiorcza wieża mobilna 205600 532905 Olsztyn DZC.WML.5101.508.2017.2 Pozwolenie 12.04.2027
+                                                                                                                                                                                                                                         Zmiana
+  131,725                   25          A2D              WAW1               nadawczo-odbiorcza                                       n/d            n/d                     Warszawa, Al. Krakowska 106                                 DC.WML.5101.1442.2021.7                     19.07.2031
+                                                                                                                                                                                                                                        operatora
+";
+
+    let result = airport::parse_text(text, &context());
+
+    assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 0, "issues: {:?}", result.issues);
+    let stations = stations(&result);
+    assert_eq!(stations.len(), 2);
+    let station = &stations[1].station;
+    assert_eq!(station.callsign.as_deref(), Some("WAW1"));
+    assert_eq!(station.permit_status.as_deref(), Some("Zmiana operatora"));
+    assert_eq!(station.valid_to, Some(date(2031, 7, 19)));
+    assert_eq!(station.status, StationStatus::Active);
+}
+
+#[test]
 fn drops_bare_page_number_after_complete_record() {
     let text = "\
 118,025 25 5K00A3EJN MAZURY TOWER nadawczo-odbiorcza wieża mobilna 205600 532905 Olsztyn-Mazury DZC.WML.5101.508.2017.2 Pozwolenie 12.04.2027

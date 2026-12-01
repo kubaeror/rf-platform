@@ -4,8 +4,9 @@
 //! output is one row per licensed station: frequency in MHz, an optional
 //! offset and channel width, an ITU emission designator, callsign, station
 //! type and purpose, packed DMS coordinates, address, document number,
-//! decision type, and valid-to date. Rows wrap across lines, so continuation
-//! lines are joined until the next row starts with a frequency.
+//! decision type, and valid-to date. Rows wrap across lines: a row starts with
+//! a frequency and wrapped address/decision fragments can appear both above
+//! and below it, so the main line is parsed on its own.
 
 use chrono::NaiveDate;
 use core_models::coords::parse_packed_coordinate;
@@ -28,6 +29,9 @@ use crate::pipeline::IngestContext;
 
 /// One-word decision types accepted before the valid-to date.
 const DECISION_TYPES: [&str; 2] = ["Pozwolenie", "Zezwolenie"];
+
+/// Two-word decision types, in the order their words appear.
+const DECISION_PAIRS: [(&str, &str); 2] = [("Decyzja", "zmieniająca"), ("Zmiana", "operatora")];
 
 /// Station-type phrases used to split the callsign from the purpose.
 ///
@@ -132,17 +136,60 @@ fn parse_lines(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult 
     }
 }
 
+/// A frequency row split from the layout.
+///
+/// `pdftotext -layout` can put wrapped fragments before or after the
+/// frequency-starting line, so an interstitial line is shared between the
+/// previous record's [`trailing`](Self::trailing) lines and the next record's
+/// [`leading`](Self::leading) lines.
+struct Record {
+    /// Non-frequency lines before the main line.
+    leading: Vec<String>,
+    /// The frequency-starting line.
+    main: String,
+    /// Non-frequency lines after the main line.
+    trailing: Vec<String>,
+}
+
+impl Record {
+    /// Joins the main line with the lines after it, main line first.
+    ///
+    /// This is the legacy wrapped layout, where a row's remaining fields
+    /// (including document/decision/date) can continue below the frequency.
+    fn main_and_trailing(&self) -> String {
+        let mut text = self.main.clone();
+        for line in &self.trailing {
+            text.push(' ');
+            text.push_str(line);
+        }
+        collapse_whitespace(&text)
+    }
+
+    /// Returns every continuation token in reading order.
+    fn continuation_tokens(&self) -> impl Iterator<Item = &str> {
+        self.leading
+            .iter()
+            .chain(&self.trailing)
+            .flat_map(|line| line.split_whitespace())
+    }
+}
+
 /// Groups layout lines into one record per frequency-starting line.
-fn records(lines: &[String]) -> Vec<String> {
+fn records(lines: &[String]) -> Vec<Record> {
     let mut records = Vec::new();
-    let mut current: Vec<String> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    let mut current: Option<(Vec<String>, String)> = None;
 
     for line in lines {
         let trimmed = line.trim();
         if trimmed.is_empty() || is_page_or_header(trimmed) {
             continue;
         }
-        if is_page_number_line(trimmed, &current) {
+        if is_page_number_line(
+            trimmed,
+            current.as_ref().map(|(_, main)| main.as_str()),
+            &pending,
+        ) {
             continue;
         }
 
@@ -152,35 +199,70 @@ fn records(lines: &[String]) -> Vec<String> {
             .is_some_and(is_frequency_token);
 
         if starts_record {
-            if !current.is_empty() {
-                records.push(collapse_whitespace(&current.join(" ")));
-                current.clear();
+            // Lines between two frequency rows may be the previous row's
+            // trailing text or the next row's leading text; keep both.
+            let leading = if current.is_some() {
+                pending.clone()
+            } else {
+                Vec::new()
+            };
+            if let Some((leading, main)) = current.take() {
+                records.push(Record {
+                    leading,
+                    main,
+                    trailing: pending.clone(),
+                });
             }
-            current.push(trimmed.to_string());
-        } else if !current.is_empty() {
-            current.push(trimmed.to_string());
+            pending.clear();
+            current = Some((leading, trimmed.to_string()));
+        } else if current.is_some() {
+            pending.push(trimmed.to_string());
         }
     }
 
-    if !current.is_empty() {
-        records.push(collapse_whitespace(&current.join(" ")));
+    if let Some((leading, main)) = current {
+        records.push(Record {
+            leading,
+            main,
+            trailing: pending,
+        });
     }
 
     records
 }
 
 fn parse_record(
-    record: &str,
+    record: &Record,
     file: &str,
     row: usize,
     ctx: &ParseContext,
 ) -> std::result::Result<(ParsedStation, Vec<String>), String> {
-    let tokens: Vec<&str> = record.split_whitespace().collect();
-    let Some(freq_token) = tokens.first().copied() else {
+    let main_tokens: Vec<&str> = record.main.split_whitespace().collect();
+    let Some(freq_token) = main_tokens.first().copied() else {
         return Err("empty record".to_string());
     };
     let freq_hz = parse_frequency_hz(freq_token, FrequencyUnit::MHz)
         .map_err(|error| format!("invalid frequency {freq_token:?}: {error}"))?;
+
+    // The real PDF puts the complete document/decision/date tail on the main
+    // line. Wrapped fixtures put it below the frequency instead, so only fall
+    // back to joining the continuation lines when the main line is incomplete.
+    let wrapped_decision = find_wrapped_decision(record);
+    let main_has_tail = main_tokens.iter().any(|token| is_document_token(token))
+        && (main_tokens
+            .last()
+            .is_some_and(|token| is_dotted_date(token) || is_decision_token(token))
+            || wrapped_decision.is_some());
+
+    let joined = record.main_and_trailing();
+    let joined_tokens: Vec<&str> = joined.split_whitespace().collect();
+    let (tokens, trailing) = if main_has_tail {
+        let trailing = parse_trailing_fields(&main_tokens, wrapped_decision.as_deref())?;
+        (&main_tokens, trailing)
+    } else {
+        let trailing = parse_trailing_fields(&joined_tokens, wrapped_decision.as_deref())?;
+        (&joined_tokens, trailing)
+    };
 
     let mut warnings = Vec::new();
     let TrailingFields {
@@ -189,11 +271,11 @@ fn parse_record(
         decision,
         document,
         document_index,
-    } = parse_trailing_fields(&tokens)?;
+    } = trailing;
     if valid_to.is_none() {
         warnings.push("missing valid-to date; imported as active".to_string());
     }
-    let (emission, bandwidth_hz, left_end) = parse_leading_fields(&tokens, document_index)?;
+    let (emission, bandwidth_hz, left_end) = parse_leading_fields(tokens, document_index)?;
 
     let middle = &tokens[left_end..document_index];
     let Some((phrase_start, phrase_end, phrase)) = find_station_phrase(middle) else {
@@ -278,7 +360,7 @@ fn parse_record(
 
     let emission_code = emission.as_ref().map(|code| code.raw.clone());
     let raw = serde_json::json!({
-        "record": record,
+        "record": joined,
         "frequency_mhz": freq_token,
         "frequency_hz": freq_hz,
         "bandwidth_hz": bandwidth_hz,
@@ -330,9 +412,12 @@ struct TrailingFields<'a> {
 /// the end of a record.
 ///
 /// The date is optional; when it is absent the decision and document are read
-/// from the last tokens and the caller imports the station as active.
+/// from the last tokens and the caller imports the station as active. When the
+/// decision wrapped away from the main line, `wrapped_decision` supplies it and
+/// the document is the last token before the optional date.
 fn parse_trailing_fields<'a>(
     tokens: &[&'a str],
+    wrapped_decision: Option<&str>,
 ) -> std::result::Result<TrailingFields<'a>, String> {
     let (valid_to, valid_to_raw, before_date) = match tokens.last() {
         Some(&last) if is_dotted_date(last) => {
@@ -343,7 +428,13 @@ fn parse_trailing_fields<'a>(
         _ => (None, None, tokens),
     };
 
-    let (decision_start, decision) = split_decision(before_date)?;
+    let (decision_start, decision) = match split_decision(before_date) {
+        Ok((start, decision)) => (start, decision),
+        Err(message) => match wrapped_decision {
+            Some(decision) => (before_date.len(), decision.to_string()),
+            None => return Err(message),
+        },
+    };
     let document_index = before_date[..decision_start]
         .iter()
         .rposition(|token| is_document_token(token))
@@ -359,11 +450,50 @@ fn parse_trailing_fields<'a>(
     })
 }
 
+/// Recovers a decision that is present in the row but not at the tail of the
+/// main line.
+///
+/// A one-word decision on the main line can be followed by a wrapped `do`
+/// label; a two-word decision can have its words split above and below the
+/// main line. A decision already present on the main line wins over a wrapped
+/// pair.
+fn find_wrapped_decision(record: &Record) -> Option<String> {
+    let main_tokens: Vec<&str> = record.main.split_whitespace().collect();
+    if let Some(decision) = DECISION_TYPES.iter().find(|decision| {
+        main_tokens
+            .iter()
+            .any(|token| eq_ignore_case(token, decision))
+    }) {
+        return Some((*decision).to_string());
+    }
+
+    let tokens: Vec<&str> = main_tokens
+        .iter()
+        .copied()
+        .chain(record.continuation_tokens())
+        .collect();
+
+    for (first, second) in DECISION_PAIRS {
+        let has_first = tokens.iter().any(|token| eq_ignore_case(token, first));
+        let has_second = tokens.iter().any(|token| eq_ignore_case(token, second));
+        if has_first && has_second {
+            return Some(format!("{first} {second}"));
+        }
+    }
+
+    DECISION_TYPES
+        .iter()
+        .find(|decision| tokens.iter().any(|token| eq_ignore_case(token, decision)))
+        .map(|decision| (*decision).to_string())
+}
+
 fn split_decision(tokens: &[&str]) -> std::result::Result<(usize, String), String> {
     if tokens.len() >= 2 {
         let pair = &tokens[tokens.len() - 2..];
-        if eq_ignore_case(pair[0], "Decyzja") && eq_ignore_case(pair[1], "zmieniająca") {
-            return Ok((tokens.len() - 2, format!("{} {}", pair[0], pair[1])));
+        if let Some((first, second)) = DECISION_PAIRS.iter().find(|(first, second)| {
+            eq_ignore_case(pair[0], first) && eq_ignore_case(pair[1], second)
+        }) {
+            return Ok((tokens.len() - 2, format!("{first} {second}")));
         }
     }
 
@@ -526,12 +656,12 @@ fn is_page_or_header(line: &str) -> bool {
 /// already complete: it ends with a valid-to date or a decision type. Otherwise
 /// it is a wrapped channel width (`25`) or packed coordinate (`212744`/`501920`)
 /// and must stay in the record.
-fn is_page_number_line(line: &str, current: &[String]) -> bool {
+fn is_page_number_line(line: &str, main: Option<&str>, pending: &[String]) -> bool {
     if !is_integer_token(line) || line.len() > 4 {
         return false;
     }
 
-    current.is_empty() || record_is_complete(current)
+    main.is_none_or(|main| record_is_complete(main, pending))
 }
 
 /// Reports whether the accumulated record already ends with its valid-to date
@@ -540,10 +670,10 @@ fn is_page_number_line(line: &str, current: &[String]) -> bool {
 /// A date-less record ends with `Pozwolenie`, `Zezwolenie`, or the
 /// `Decyzja zmieniająca` pair, so a following bare page number must not be
 /// appended to it.
-fn record_is_complete(lines: &[String]) -> bool {
-    let tokens: Vec<&str> = lines
-        .iter()
-        .flat_map(|line| line.split_whitespace())
+fn record_is_complete(main: &str, pending: &[String]) -> bool {
+    let tokens: Vec<&str> = main
+        .split_whitespace()
+        .chain(pending.iter().flat_map(|line| line.split_whitespace()))
         .collect();
     let Some(&last) = tokens.last() else {
         return false;
