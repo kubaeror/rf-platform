@@ -258,6 +258,40 @@ fn plk_newest_year_beats_a_higher_version_in_an_older_year() {
     );
 }
 
+#[test]
+fn plk_year_qualified_attachment_beats_a_year_less_link() {
+    // The year-less link is newer but carries no year pair; it must not rank
+    // as year zero and beat the year-qualified selection.
+    let html = r#"
+    <html><body>
+    <a href="/files/Regulamin_sieci_2025-2026/ZAL_1_Reg_25-26_v3_publ.xlsx">ZAL_1 2025</a>
+    <a href="/files/ZAL_1_v9_publ.xlsx">ZAL_1 current</a>
+    </body></html>
+    "#;
+
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, html, today()).expect("discovery");
+
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].dataset_id, "PKP_LINES");
+    assert_eq!(snapshots[0].filename, "ZAL_1_Reg_25-26_v3_publ.xlsx");
+}
+
+#[test]
+fn plk_year_less_attachments_still_rank_by_version() {
+    let html = r#"
+    <html><body>
+    <a href="/files/ZAL_1_v3_publ.xlsx">ZAL_1 v3</a>
+    <a href="/files/ZAL_1_v9_publ.xlsx">ZAL_1 v9</a>
+    <a href="/files/ZAL_1_v5_publ.xlsx">ZAL_1 v5</a>
+    </body></html>
+    "#;
+
+    let snapshots = discover_plk_from_html(PLK_PAGE_URL, html, today()).expect("discovery");
+
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].filename, "ZAL_1_v9_publ.xlsx");
+}
+
 #[tokio::test]
 async fn plk_client_follows_the_newest_year_page_when_the_index_has_no_attachments() {
     const INDEX: &str = r#"

@@ -411,6 +411,7 @@ fn strict_mode_fails_on_malformed_row_and_skip_invalid_collects_issue() {
     let mut ctx = context();
     ctx.skip_invalid = true;
     let result = parse_archive(bytes, &ctx).expect("skip_invalid parse must succeed");
+    assert_eq!(result.rows_skipped, 1, "one malformed source row");
     assert!(sites(&result).is_empty());
     assert_eq!(result.issues.len(), 1);
     assert_eq!(result.issues[0].row, 1);

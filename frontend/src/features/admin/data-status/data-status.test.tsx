@@ -498,7 +498,8 @@ describe('AdminDataStatusPage', () => {
     expect(within(quality).getByText('4')).toBeInTheDocument()
     expect(within(quality).getByText('2')).toBeInTheDocument()
     expect(within(quality).getByText('Źródła z błędem')).toBeInTheDocument()
-    expect(within(quality).getByText('3')).toBeInTheDocument()
+    const sourcesFailing = within(quality).getByTestId('quality-sources-failing')
+    expect(within(sourcesFailing).getByText('3')).toBeInTheDocument()
     expect(within(quality).getByText('1')).toBeInTheDocument()
   })
 

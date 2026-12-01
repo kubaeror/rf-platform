@@ -825,21 +825,23 @@ async fn run_parsed_in_run(
     progress: Option<&ProgressReporter>,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
     if !ctx.options.skip_invalid {
-        if let Some(issue) = parsed
+        let skipped_issue = parsed
             .issues
             .iter()
-            .find(|issue| issue.severity == IssueSeverity::Skipped)
-        {
-            return Err(IngestError::Parse(format!(
-                "{} row {}: {}; rerun with --skip-invalid to continue",
-                issue.file, issue.row, issue.message
-            )));
-        }
-        if parsed.rows_skipped > 0 {
-            return Err(IngestError::Parse(format!(
-                "{} source row(s) were skipped; rerun with --skip-invalid to continue",
-                parsed.rows_skipped
-            )));
+            .find(|issue| issue.severity == IssueSeverity::Skipped);
+        if parsed.rows_skipped > 0 || skipped_issue.is_some() {
+            let mut message = format!(
+                "{}: {} source row(s) were skipped",
+                snapshot.filename, parsed.rows_skipped
+            );
+            if let Some(issue) = skipped_issue {
+                message.push_str(&format!(
+                    "; first skipped row: {} row {}: {}",
+                    issue.file, issue.row, issue.message
+                ));
+            }
+            message.push_str("; rerun with --skip-invalid to continue");
+            return Err(IngestError::Parse(message));
         }
     }
 
@@ -932,7 +934,7 @@ fn prepare_data(
     let skip_invalid = ctx.options.skip_invalid;
 
     let mut issues = issues;
-    let mut rows_skipped = 0;
+    let mut rows_skipped: usize = 0;
     let data = match data {
         ParsedData::Stations(stations) => {
             let mut accumulator = StationAccumulator::new();
@@ -945,7 +947,11 @@ fn prepare_data(
                 match validate_station(&parsed) {
                     Ok(()) => accumulator.add(parsed),
                     Err(message) if skip_invalid => {
-                        rows_skipped += 1;
+                        // PWP and radiolink groups fold several source rows
+                        // into one prepared station; their `occurrence_count`
+                        // is that source span.
+                        let span = parsed.station.occurrence_count.max(1);
+                        rows_skipped = rows_skipped.saturating_add(span as usize);
                         issues.push(ParseIssue::skipped(&file, index + 1, message));
                     }
                     Err(message) => return Err(IngestError::Validation(message)),
@@ -968,8 +974,12 @@ fn prepare_data(
             ParsedData::NetworkSites(deduplicate_network_sites(valid))
         }
         ParsedData::Registry(entries) => {
+            // Registry parsers already apply `--limit` per source record, but
+            // one record may expand into several entries (rlok frequencies).
+            // Validation skips therefore count prepared entries, not source
+            // rows.
             let mut valid = Vec::new();
-            for (index, entry) in truncate(entries, limit).into_iter().enumerate() {
+            for (index, entry) in entries.into_iter().enumerate() {
                 match entry.validate() {
                     Ok(()) => valid.push(entry),
                     Err(error) if skip_invalid => {
@@ -1317,6 +1327,55 @@ mod tests {
         assert_eq!(counts.rows_skipped, 0);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].severity, IssueSeverity::Warning);
+    }
+
+    #[test]
+    fn limit_does_not_truncate_expanded_registry_entries() {
+        use core_models::enums::{RegistryType, SourceType};
+
+        let entries: Vec<RegistryEntryDraft> = (0..4)
+            .map(|index| {
+                let mut entry =
+                    RegistryEntryDraft::new(RegistryType::Radiolocation, SourceType::Registry);
+                entry.permit_number = Some(format!("DC.WML.5101.{index}.2026.1"));
+                entry.frequency_min_hz = Some(9_410_000_000);
+                entry.frequency_max_hz = Some(9_410_000_000);
+                entry
+            })
+            .collect();
+
+        let config = Config::from_lookup(|_| None).expect("config defaults");
+        let ctx = IngestContext::new(
+            config,
+            RunOptions {
+                dry_run: true,
+                limit: Some(1),
+                ..RunOptions::default()
+            },
+            None,
+            None,
+        )
+        .expect("context");
+
+        let (data, issues, skipped) = prepare_data(
+            &ctx,
+            &snapshot("BIP_RLOC", "2026-10-01"),
+            ParsedData::Registry(entries),
+            Vec::new(),
+            &CityGeocoder::empty(),
+        )
+        .expect("prepare registry entries");
+
+        let ParsedData::Registry(entries) = data else {
+            panic!("expected registry data, got {data:?}");
+        };
+        assert_eq!(
+            entries.len(),
+            4,
+            "one rlok source record expands to four entries despite --limit 1"
+        );
+        assert!(issues.is_empty());
+        assert_eq!(skipped, 0);
     }
 
     fn snapshot(dataset_id: &str, snapshot_date: &str) -> Snapshot {

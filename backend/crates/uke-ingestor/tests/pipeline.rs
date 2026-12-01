@@ -174,6 +174,83 @@ async fn validation_skips_are_added_to_parser_skips() {
 }
 
 #[tokio::test]
+async fn validation_skips_count_a_grouped_stations_source_span() {
+    let mut grouped = station("Grouped");
+    grouped.station.occurrence_count = 3;
+    grouped.station.valid_from = Some(date(2027, 1, 1));
+    grouped.station.valid_to = Some(date(2026, 1, 1));
+    let parsed = ParseResult {
+        data: ParsedData::Stations(vec![grouped]),
+        rows_read: 3,
+        rows_skipped: 0,
+        issues: Vec::new(),
+    };
+    let ctx = context(RunOptions {
+        dry_run: true,
+        skip_invalid: true,
+        ..RunOptions::default()
+    });
+
+    let counts = run_parsed(&ctx, &snapshot(), parsed).await.unwrap();
+
+    assert_eq!(counts.rows_read, 3);
+    assert_eq!(
+        counts.rows_skipped, 3,
+        "one invalid group drops its whole source span"
+    );
+    assert_eq!(counts.rows_deduplicated, 0);
+}
+
+#[tokio::test]
+async fn strict_skip_error_identifies_the_snapshot_and_first_skipped_row() {
+    let parsed = ParseResult {
+        data: ParsedData::Stations(Vec::new()),
+        rows_read: 1,
+        rows_skipped: 1,
+        issues: vec![ParseIssue::skipped("rrl.xlsx", 7, "bad row")],
+    };
+    let ctx = context(RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    });
+
+    let error = run_parsed(&ctx, &snapshot(), parsed).await.unwrap_err();
+    let IngestError::Parse(message) = error else {
+        panic!("expected parse error, got {error:?}");
+    };
+
+    assert!(message.contains("rrl.zip"), "message: {message}");
+    assert!(message.contains("rrl.xlsx"), "message: {message}");
+    assert!(message.contains("row 7"), "message: {message}");
+    assert!(message.contains("bad row"), "message: {message}");
+}
+
+#[tokio::test]
+async fn strict_skip_fallback_identifies_the_snapshot() {
+    let parsed = ParseResult {
+        data: ParsedData::Stations(Vec::new()),
+        rows_read: 1,
+        rows_skipped: 1,
+        issues: Vec::new(),
+    };
+    let ctx = context(RunOptions {
+        dry_run: true,
+        ..RunOptions::default()
+    });
+
+    let error = run_parsed(&ctx, &snapshot(), parsed).await.unwrap_err();
+    let IngestError::Parse(message) = error else {
+        panic!("expected parse error, got {error:?}");
+    };
+
+    assert!(message.contains("rrl.zip"), "message: {message}");
+    assert!(
+        message.contains("1 source row(s) were skipped"),
+        "message: {message}"
+    );
+}
+
+#[tokio::test]
 async fn warning_issues_do_not_block_a_strict_dry_run() {
     let parsed = ParseResult {
         data: ParsedData::Stations(vec![station("Alpha")]),

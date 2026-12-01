@@ -511,6 +511,7 @@ fn malformed_row_values_respect_skip_invalid() {
     let result = parse_archive(zip_bytes(&[("pozwolenia_ntc_h1.csv", &bytes)]), &ctx)
         .expect("skip invalid row");
     assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 1, "one malformed source row");
     assert!(stations(&result).is_empty());
     assert_eq!(result.issues.len(), 1);
     assert_eq!(result.issues[0].row, 1);

@@ -6,13 +6,13 @@
 --
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify-ingest-phase0.sql
 --
--- The script fails unless the newest successful migration is exactly 18.
+-- The script fails unless the newest successful migration is 18 or newer.
 -- Every other query is diagnostic: after a fresh deployment the expected ten
 -- sources legitimately show NULL last_success until their first successful
 -- run, and `rows_skipped`/`rows_deduplicated` are NULL for runs recorded
 -- before migration 0018.
 
-\echo '== schema version (must be 18) =='
+\echo '== schema version (must be 18 or newer) =='
 
 DO $$
 DECLARE
@@ -23,8 +23,8 @@ BEGIN
     FROM _sqlx_migrations
     WHERE success;
 
-    IF applied IS DISTINCT FROM 18 THEN
-        RAISE EXCEPTION 'expected schema version 18, found %', applied;
+    IF applied IS NULL OR applied < 18 THEN
+        RAISE EXCEPTION 'expected schema version 18 or newer, found %', applied;
     END IF;
 END
 $$;

@@ -215,12 +215,20 @@ fn missing_coordinates_warn_but_still_import() {
     assert_eq!(station.callsign.as_deref(), Some("BROKEN TOWER"));
     assert_eq!(station.location, None);
     assert_eq!(station.location_precision, LocationPrecision::Unknown);
-    assert_eq!(station.location_name, None);
+    assert_eq!(
+        station.location_name.as_deref(),
+        Some("bez wspolrzednych"),
+        "the coordinate-less tail is kept as the address"
+    );
     assert_eq!(station.valid_to, Some(date(2030, 7, 28)));
     assert_eq!(station.channels[0].valid_to, Some(date(2030, 7, 28)));
     assert_eq!(
         stations[0].sources[0].raw["purpose"], "bez wspolrzednych",
         "purpose comes from the remaining middle tokens"
+    );
+    assert_eq!(
+        stations[0].sources[0].raw["address"], "bez wspolrzednych",
+        "address mirrors the purpose when no coordinates mark the split"
     );
 
     assert_eq!(result.issues.len(), 2);
@@ -366,7 +374,11 @@ fn missing_coordinates_import_with_null_location() {
     assert_eq!(station.callsign.as_deref(), Some("NO COORDS TOWER"));
     assert_eq!(station.location, None);
     assert_eq!(station.location_precision, LocationPrecision::Unknown);
-    assert_eq!(station.location_name, None);
+    assert_eq!(
+        station.location_name.as_deref(),
+        Some("wieża mobilna Olsztyn"),
+        "the coordinate-less tail is kept as the address"
+    );
     assert_eq!(station.valid_to, Some(date(2027, 4, 12)));
     assert_eq!(station.channels.len(), 1);
     assert_eq!(station.channels[0].freq_tx_hz, 118_025_000);
@@ -382,6 +394,10 @@ fn missing_coordinates_import_with_null_location() {
     assert_eq!(
         stations[0].sources[0].raw["purpose"], "wieża mobilna Olsztyn",
         "purpose comes from the remaining middle tokens"
+    );
+    assert_eq!(
+        stations[0].sources[0].raw["address"], "wieża mobilna Olsztyn",
+        "address mirrors the purpose when no coordinates mark the split"
     );
 }
 

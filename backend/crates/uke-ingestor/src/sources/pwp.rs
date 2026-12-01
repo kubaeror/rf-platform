@@ -132,8 +132,12 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
 
 /// Station identity: permit, operator, and packed latitude/longitude. The
 /// packed strings are absent only when the source row has no coordinate text;
-/// malformed text is kept so distinct sites stay separate.
+/// malformed text is kept so distinct sites stay separate. When both packed
+/// strings are absent, the city and TERYT extend the key so coordinate-less
+/// sites under one permit/operator do not merge.
 type GroupKey = (
+    Option<String>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -165,11 +169,19 @@ struct PwpRow {
 
 impl PwpRow {
     fn group_key(&self) -> GroupKey {
+        let coordinate_less = self.packed_lat.is_none() && self.packed_lon.is_none();
+        let (city, teryt) = if coordinate_less {
+            (self.city.clone(), self.teryt.clone())
+        } else {
+            (None, None)
+        };
         (
             self.permit.clone(),
             self.operator.clone(),
             self.packed_lat.clone(),
             self.packed_lon.clone(),
+            city,
+            teryt,
         )
     }
 
@@ -248,7 +260,7 @@ impl StationGroup {
         station.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
         station.last_confirmed_at = Some(ctx.now);
         station.data_quality = DataQuality::Medium;
-        station.occurrence_count = 1;
+        station.occurrence_count = u32::try_from(self.rows.len()).unwrap_or(u32::MAX);
         station.source_dataset = Some(ctx.snapshot.dataset_id.clone());
         station.source_file = Some(canonical.file.clone());
         station.source_url = Some(ctx.snapshot.resource_url.clone());

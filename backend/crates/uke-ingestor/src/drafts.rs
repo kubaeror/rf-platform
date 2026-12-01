@@ -59,8 +59,9 @@ pub struct ParsedStation {
 pub enum IssueSeverity {
     /// The row was retained; the issue is informational and never blocks.
     Warning,
-    /// The issue blocks strict runs and disables expiration. Most such issues
-    /// belong to a row that was dropped.
+    /// A skipped issue is expected to accompany a dropped row and a non-zero
+    /// `rows_skipped`. The pipeline gates strict mode and expiration on the
+    /// counter, not on this enum alone.
     Skipped,
 }
 

@@ -353,7 +353,7 @@ Use the read-only Phase 0 check against the database the ingestor writes to:
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify-ingest-phase0.sql
 ```
 
-It fails unless the newest successful migration version is exactly `18`. It
+It fails unless the newest successful migration version is `18` or newer. It
 then prints:
 
 - the latest successful run per source and dataset, with

@@ -228,7 +228,11 @@ fn parse_record(
             None => {
                 warnings.push("missing packed DMS coordinates".to_string());
                 let purpose = middle[phrase_end..].join(" ");
-                (None, purpose, None, None, None)
+                // Without a coordinate pair there is no column boundary
+                // between the purpose and the address. Keeping the same tail
+                // in both fields preserves `location_name` for geocoding.
+                let address = (!purpose.is_empty()).then(|| purpose.clone());
+                (None, purpose, address, None, None)
             }
         };
 

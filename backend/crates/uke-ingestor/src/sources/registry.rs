@@ -420,8 +420,19 @@ fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || is_page_or_header(trimmed) {
+        if trimmed.is_empty() {
             pending_frequency.clear();
+            continue;
+        }
+
+        // A page-number-shaped line is normally chrome, but directly above a
+        // date line the same shape is a wrapped bare frequency cell.
+        if is_page_number(trimmed) {
+            if is_bare_frequency_above_date(lines, index) {
+                pending_frequency.push(trimmed);
+            } else {
+                pending_frequency.clear();
+            }
             continue;
         }
 
@@ -434,6 +445,11 @@ fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
                 leading_frequency: std::mem::take(&mut pending_frequency),
                 trailing_frequency: None,
             });
+            continue;
+        }
+
+        if is_page_or_header(trimmed) {
+            pending_frequency.clear();
             continue;
         }
 
@@ -466,6 +482,20 @@ fn rlok_records(lines: &[String]) -> Vec<RlokRecord<'_>> {
         records.push(record);
     }
     records
+}
+
+/// Reports whether a bare numeric line is a wrapped frequency cell rather than
+/// a page footer.
+///
+/// The only signal is position: a number-only line directly above the next
+/// record's date line belongs to that record. A number followed by page chrome
+/// or the end of the document stays a page number.
+fn is_bare_frequency_above_date(lines: &[String], index: usize) -> bool {
+    lines[index + 1..]
+        .iter()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| is_date_token(first_token(line)))
 }
 
 /// Reports whether a frequency fragment consists only of numbers, list/range
@@ -717,7 +747,23 @@ fn wrapped_frequency_match(record: &RlokRecord<'_>) -> Option<FrequencyMatch> {
         }
         text.push_str(trailing);
     }
-    find_frequency_match(&text)
+    find_frequency_match(&text).or_else(|| find_standalone_frequency(&text))
+}
+
+/// Parses a frequency-only fragment that has no location text after it.
+///
+/// `find_frequency_match` rejects a bare value without a following location so
+/// a body number like `Nr 2` is not mistaken for a frequency. A wrapped
+/// fragment is already restricted to numbers, separators, and units, so its
+/// position above or below the date line is enough context.
+fn find_standalone_frequency(text: &str) -> Option<FrequencyMatch> {
+    let tokens = frequency_tokens(text);
+    let first = tokens.first()?;
+    if first.kind != FrequencyTokenKind::Number {
+        return None;
+    }
+    let found = parse_frequency_list(&tokens, 0)?;
+    (found.end == text.trim_end().len()).then_some(found)
 }
 
 /// Splits a layout-preserved date line into name, purpose, and location cells.

@@ -265,7 +265,7 @@ impl LinkGroup {
         station.last_seen_snapshot = Some(ctx.snapshot.snapshot_date);
         station.last_confirmed_at = Some(ctx.now);
         station.data_quality = DataQuality::High;
-        station.occurrence_count = 1;
+        station.occurrence_count = u32::try_from(self.rows.len()).unwrap_or(u32::MAX);
         station.source_dataset = Some(ctx.snapshot.dataset_id.clone());
         station.source_file = Some(canonical.file.clone());
         station.source_url = Some(ctx.snapshot.resource_url.clone());

@@ -501,6 +501,62 @@ fn wrapped_frequency_attaches_to_a_date_line_starting_with_3bird() {
 }
 
 #[test]
+fn parses_a_wrapped_bare_single_frequency_above_the_date_line() {
+    // The frequency cell wrapped to a line of its own, so the standalone
+    // number must be captured before the page-number check drops it.
+    let text = "\
+                                                                                                         9410
+31.10.2026 DC.WML.5101.7254.2025.3    Advanced Protection Systems S.A.   stacja radarowa do detekcji           Gdynia
+1
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].frequency_min_hz, Some(9_410_000_000));
+    assert_eq!(entries[0].frequency_max_hz, Some(9_410_000_000));
+    assert_eq!(
+        entries[0].name.as_deref(),
+        Some("Advanced Protection Systems S.A.")
+    );
+    assert_eq!(entries[0].location_name.as_deref(), Some("Gdynia"));
+}
+
+#[test]
+fn page_number_footers_are_not_treated_as_wrapped_frequencies() {
+    let text = "\
+31.10.2026 DC.WML.5101.7254.2025.3 Advanced Protection Systems S.A. stacja radarowa 9170 MHz Warszawa
+2
+Wykaz Nazwa Numer Dokument Rodzaj Decyzja Ważności Użytkownik Częstotliwość Miejscowość
+31.10.2026 DC.WML.5101.7255.2025.3 Other User stacja radarowa 9700 MHz Gdynia
+";
+    let ctx = context("BIP_RLOC", "rlok_10_2026.txt", date(2026, 10, 1));
+    let result = registry::parse_text(text, "BIP_RLOC", &ctx);
+
+    assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(
+        result.issues.is_empty(),
+        "a footer must not become the next record's leading frequency: {:?}",
+        result.issues
+    );
+
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].frequency_min_hz, Some(9_170_000_000));
+    assert_eq!(entries[1].frequency_min_hz, Some(9_700_000_000));
+}
+
+#[test]
 fn prefers_the_date_line_frequency_over_a_later_purpose_mention() {
     // Real MOLFAR block: the purpose below the date line repeats the band.
     let text = "\
@@ -648,6 +704,7 @@ only-one-token
     let result = registry::parse_text(text, "BIP_SHIP", &ctx);
 
     assert_eq!(result.rows_read, 3);
+    assert_eq!(result.rows_skipped, 2, "two malformed source rows");
     assert_eq!(result.issues.len(), 2);
     let entries = entries(&result);
     assert_eq!(entries.len(), 1);

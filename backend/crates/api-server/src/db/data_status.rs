@@ -205,6 +205,11 @@ struct QualityRow {
     failed_runs_7d: i64,
 }
 
+/// Loads the station-quality counters and copies in `sources_failing`.
+///
+/// `sources_failing` is derived from the caller's latest-attempt `sources`
+/// view and must be passed in, so the quality tile and the per-source table
+/// cannot disagree.
 async fn load_quality(pool: &PgPool, sources_failing: i64) -> Result<DataStatusQuality, ApiError> {
     let row = sqlx::query_as::<_, QualityRow>(
         "SELECT \

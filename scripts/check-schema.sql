@@ -473,6 +473,54 @@ BEGIN
 END
 $$;
 
+-- Migration 0018 site category: text, NOT NULL, defaulted, and limited to the
+-- two supported values.
+DO $$
+DECLARE
+    data_type text;
+    is_nullable text;
+    column_default text;
+    definition text;
+    allowed text[];
+BEGIN
+    SELECT c.data_type, c.is_nullable, c.column_default
+    INTO data_type, is_nullable, column_default
+    FROM information_schema.columns c
+    WHERE c.table_schema = 'public'
+      AND c.table_name = 'network_sites'
+      AND c.column_name = 'site_category';
+
+    IF data_type IS DISTINCT FROM 'text' THEN
+        RAISE EXCEPTION 'network_sites.site_category must be text, found %', data_type;
+    END IF;
+    IF is_nullable IS DISTINCT FROM 'NO' THEN
+        RAISE EXCEPTION 'network_sites.site_category must be NOT NULL, found nullable %', is_nullable;
+    END IF;
+    IF column_default IS DISTINCT FROM '''BTS''::text' THEN
+        RAISE EXCEPTION 'network_sites.site_category must default to ''BTS''::text, found %', column_default;
+    END IF;
+
+    SELECT pg_get_constraintdef(oid)
+    INTO definition
+    FROM pg_constraint
+    WHERE conname = 'network_sites_site_category_chk'
+      AND conrelid = to_regclass('public.network_sites')
+      AND contype = 'c';
+
+    IF definition IS NULL THEN
+        RAISE EXCEPTION 'missing check constraint network_sites.network_sites_site_category_chk';
+    END IF;
+
+    SELECT array_agg(DISTINCT literal[1] ORDER BY literal[1])
+    INTO allowed
+    FROM regexp_matches(definition, '''([^'']*)''', 'g') AS m(literal);
+
+    IF allowed IS DISTINCT FROM ARRAY['BTS', 'OTHER']::text[] THEN
+        RAISE EXCEPTION 'network_sites_site_category_chk must allow exactly BTS and OTHER, found %', definition;
+    END IF;
+END
+$$;
+
 -- Auth, community, and watchdog tables (Task 6).
 DO $$
 DECLARE

@@ -1845,11 +1845,16 @@ async fn network_sites_upsert_and_expire(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn site_category_migration_reaches_version_18(pool: PgPool) {
-    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
-        .fetch_one(&pool)
-        .await
-        .expect("migration version is readable");
-    assert_eq!(version, 18);
+    let applied: Option<bool> =
+        sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version = 18")
+            .fetch_optional(&pool)
+            .await
+            .expect("migration 18 is readable");
+    assert_eq!(
+        applied,
+        Some(true),
+        "migration 18 must be recorded as successful"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -1995,6 +2000,13 @@ async fn migration_0018_backfills_existing_network_sites_and_ingest_runs(pool: P
             .await
             .is_err(),
         "rows_skipped check constraint must reject negative counters"
+    );
+    assert!(
+        sqlx::query("UPDATE ingest_runs SET rows_deduplicated = -1")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "rows_deduplicated check constraint must reject negative counters"
     );
 }
 

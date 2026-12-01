@@ -81,11 +81,12 @@ export function DataStatusSummaryCards({ counts }: { counts: DataStatusCounts })
 interface QualityCardProps {
   title: string
   value: number
+  testId?: string
 }
 
-function QualityCard({ title, value }: QualityCardProps) {
+function QualityCard({ title, value, testId }: QualityCardProps) {
   return (
-    <Card>
+    <Card data-testid={testId}>
       <CardHeader className="gap-1">
         <CardTitle className="text-sm font-medium text-muted-foreground">
           {title}
@@ -117,7 +118,11 @@ export function DataQualityCards({ quality }: { quality: DataStatusQuality }) {
           title="Stacje bez kanałów"
           value={quality.stations_without_channels}
         />
-        <QualityCard title="Źródła z błędem" value={quality.sources_failing} />
+        <QualityCard
+          title="Źródła z błędem"
+          value={quality.sources_failing}
+          testId="quality-sources-failing"
+        />
         <QualityCard title="Nieudane importy (7 dni)" value={quality.failed_runs_7d} />
       </div>
     </div>

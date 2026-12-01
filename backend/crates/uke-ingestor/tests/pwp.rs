@@ -335,7 +335,7 @@ fn parses_grouped_pwp_rows() {
     assert_eq!(station.valid_to, Some(date(2031, 1, 13)));
     assert_eq!(station.status, StationStatus::Active);
     assert_eq!(station.data_quality, DataQuality::Medium);
-    assert_eq!(station.occurrence_count, 1);
+    assert_eq!(station.occurrence_count, 3, "one occurrence per source row");
     assert_eq!(station.first_seen_snapshot, Some(snapshot_date()));
     assert_eq!(station.last_seen_snapshot, Some(snapshot_date()));
     assert_eq!(station.last_confirmed_at, Some(now()));
@@ -670,6 +670,7 @@ fn skip_invalid_collects_row_issues() {
     };
     let result = parse_archive(bytes, &ctx).expect("skip invalid row");
     assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 1, "one skipped source row");
     assert_eq!(result.issues.len(), 1);
     assert!(
         result.issues[0].message.contains("f nad [ghz]"),
@@ -677,6 +678,44 @@ fn skip_invalid_collects_row_issues() {
         result.issues[0]
     );
     assert!(stations(&result).is_empty());
+}
+
+#[test]
+fn coordinate_less_rows_with_distinct_cities_stay_separate() {
+    let mut first = row_cells(&row(6246.04, 45.0));
+    replace_cell(&mut first, "Szer geogr stacji", text(""));
+    replace_cell(&mut first, "Dł geogr stacji", text(""));
+    replace_cell(&mut first, "Miejscowość", text("Chrzanów"));
+    replace_cell(&mut first, "Kod GUS gminy", text("120303"));
+
+    let mut second = row_cells(&row(6253.04, 45.0));
+    replace_cell(&mut second, "Szer geogr stacji", text(""));
+    replace_cell(&mut second, "Dł geogr stacji", text(""));
+    replace_cell(&mut second, "Miejscowość", text("Trzebinia"));
+    replace_cell(&mut second, "Kod GUS gminy", text("120305"));
+
+    let bytes = zip_bytes(&[(WORKBOOK, &build_xlsx(&HEADERS, &[first, second]))]);
+    let result = parse_archive(bytes, &context()).expect("parse coordinate-less PWP");
+
+    assert_eq!(result.rows_read, 2);
+    assert_eq!(result.rows_skipped, 0);
+    let stations = stations(&result);
+    assert_eq!(
+        stations.len(),
+        2,
+        "city and TERYT split coordinate-less sites"
+    );
+    assert!(
+        stations
+            .iter()
+            .all(|parsed| parsed.station.location.is_none())
+    );
+    let mut locations: Vec<&str> = stations
+        .iter()
+        .filter_map(|parsed| parsed.station.location_name.as_deref())
+        .collect();
+    locations.sort_unstable();
+    assert_eq!(locations, ["Chrzanów", "Trzebinia"]);
 }
 
 #[test]
