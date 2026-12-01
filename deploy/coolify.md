@@ -12,17 +12,17 @@ the live workers, the watchdog, and the frontend.
 | PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
-| Migration job | Git application (one-off) | `backend/Dockerfile` | Runs schema migrations with the owner role, then the role bootstrap. |
-| API | Git application | `backend/Dockerfile` | Axum HTTP API on port 8080. |
-| Ingestor image | Git application (image only) | `backend/Dockerfile.ingestor` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
-| Backup image | Git application (image only) | `deploy/backup/Dockerfile` | PostGIS dump and SeaweedFS archive; run by host systemd timers. |
-| Live workers | Git application | `backend/Dockerfile.live-workers` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
-| Watchdog | Git application | `backend/Dockerfile.watchdog` | Alert matching, Discord/Telegram delivery, and health notifications; no public port. |
-| Frontend | Git application | `frontend/Dockerfile` | Nginx-served SPA; proxies `/api` to the API. |
+| Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Runs schema migrations with the owner role, then the role bootstrap. |
+| API | Docker image application | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Axum HTTP API on port 8080. |
+| Ingestor image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
+| Backup image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/backup:sha-<commit>` | PostGIS dump and SeaweedFS archive; run by host systemd timers. |
+| Live workers | Docker image application | `ghcr.io/kubaeror/rf-platform/live-workers:sha-<commit>` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
+| Watchdog | Docker image application | `ghcr.io/kubaeror/rf-platform/watchdog:sha-<commit>` | Alert matching, Discord/Telegram delivery, and health notifications; no public port. |
+| Frontend | Docker image application | `ghcr.io/kubaeror/rf-platform/frontend:sha-<commit>` | Nginx-served SPA; proxies `/api` to the API. |
 
 Create the resources in that order so the API can reach its dependencies on
-first boot. The ingestor and backup resources exist only to build and store
-images; their jobs are started by the host scheduler described in
+first boot. The ingestor and backup resources exist only to supply images for
+host-started jobs; their jobs are started by the host scheduler described in
 [`deploy/scheduler/`](../deploy/scheduler/README.md) and
 [Backups](#backups).
 
@@ -33,6 +33,52 @@ references, not the floating tags. The tag stays in front of the digest only
 for readability, and the digest is what Docker resolves. SeaweedFS is a
 Coolify one-click service, not a locally pinned database image; record the
 resolved SeaweedFS image digest in the release ticket when it changes.
+
+## CI-built images (deploy-only)
+
+The `images` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+builds every first-party image in GitHub Actions and pushes it to GitHub
+Container Registry. Coolify pulls these images; it does not build from Git.
+
+| Image | GHCR repository |
+| --- | --- |
+| API (also the migration job) | `ghcr.io/kubaeror/rf-platform/api` |
+| Frontend | `ghcr.io/kubaeror/rf-platform/frontend` |
+| Ingestor | `ghcr.io/kubaeror/rf-platform/ingestor` |
+| Live workers | `ghcr.io/kubaeror/rf-platform/live-workers` |
+| Watchdog | `ghcr.io/kubaeror/rf-platform/watchdog` |
+| Backup | `ghcr.io/kubaeror/rf-platform/backup` |
+
+The workflow publishes `sha-<full-commit>` on every run: that tag is immutable
+and is the only tag a Coolify deployment should use. A push to `Master` also
+moves the human-readable `master` tag, and a `v*` tag push adds that Git tag
+(for example `v1.4.0`). There is no `latest` tag; do not add one, and do not
+deploy a moving tag. `master` exists for inspection only.
+
+The `images` job runs only for `workflow_dispatch`, a push to `Master`, or a
+push of a `v*` tag. It never runs for `pull_request` or the weekly `schedule`.
+It starts only after all release gates pass: `test`, `frontend`, `migrations`,
+`backup-restore`, `docker`, and `e2e`.
+
+Each image is built for `linux/amd64`, gets BuildKit provenance and an SBOM,
+and is scanned with Trivy after the push. The scan fails the job on any unfixed
+`CRITICAL` or `HIGH` OS or library vulnerability. The workflow writes the
+image name and digest to the run summary and uploads an `image-digest-<image>`
+artifact with 30-day retention. Record the digest in the release ticket and
+deploy by digest, or by the matching `sha-<commit>` tag, so staging and
+production run the same bytes.
+
+These resources are **Docker image** applications, not Git applications. Keep
+Git auto-deploy, Git webhooks, and compile/build settings disabled in Coolify.
+Application UUIDs are deployment configuration: store staging and production
+values in GitHub repository or environment variables (for example
+`vars.COOLIFY_APP_API`), never in the workflow or this guide. Staging UUIDs may
+be recorded as examples when testing a deploy, but production must read its own
+repository variables. The `api` image also serves the one-off migration job
+(`sqlx migrate run --source /app/migrations`), so there is no separate migration
+image. The `ingestor` and `backup` images stay image-only resources for the host
+systemd timers described in [6. Scheduled ingestion](#6-scheduled-ingestion) and
+[Backups](#backups).
 
 ## Resource limits, log rotation, and disk alerts
 
