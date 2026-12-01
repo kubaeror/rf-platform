@@ -49,11 +49,17 @@ Container Registry. Coolify pulls these images; it does not build from Git.
 | Watchdog | `ghcr.io/kubaeror/rf-platform/watchdog` |
 | Backup | `ghcr.io/kubaeror/rf-platform/backup` |
 
-The workflow publishes `sha-<full-commit>` on every run: that tag is immutable
-and is the only tag a Coolify deployment should use. A push to `Master` also
-moves the human-readable `master` tag, and a `v*` tag push adds that Git tag
-(for example `v1.4.0`). There is no `latest` tag; do not add one, and do not
-deploy a moving tag. `master` exists for inspection only.
+GHCR packages are private by default. Coolify needs registry credentials to
+pull them: use a GitHub personal access token with `read:packages` (or an
+equivalent scoped credential), stored only in Coolify's registry settings. Do
+not reuse the CI `GITHUB_TOKEN`; it expires with the workflow run.
+
+The workflow publishes `sha-<full-commit>` on every run. The SHA tag identifies
+the commit, but Docker tags are mutable: a re-run for the same commit can
+overwrite the tag. Only the recorded image digest guarantees byte identity. A
+push to `Master` also moves the human-readable `master` tag, and a `v*` tag
+push adds that Git tag (for example `v1.4.0`). There is no `latest` tag; do not
+add one, and do not deploy a moving tag. `master` exists for inspection only.
 
 The `images` job runs only for `workflow_dispatch`, a push to `Master`, or a
 push of a `v*` tag. It never runs for `pull_request` or the weekly `schedule`.
@@ -61,12 +67,13 @@ It starts only after all release gates pass: `test`, `frontend`, `migrations`,
 `backup-restore`, `docker`, and `e2e`.
 
 Each image is built for `linux/amd64`, gets BuildKit provenance and an SBOM,
-and is scanned with Trivy after the push. The scan fails the job on any unfixed
-`CRITICAL` or `HIGH` OS or library vulnerability. The workflow writes the
-image name and digest to the run summary and uploads an `image-digest-<image>`
-artifact with 30-day retention. Record the digest in the release ticket and
-deploy by digest, or by the matching `sha-<commit>` tag, so staging and
-production run the same bytes.
+and is scanned with Trivy after the push. The scan fails the job on any
+`CRITICAL` or `HIGH` OS or library vulnerability that has a fix; unfixed
+vulnerabilities are ignored. The workflow writes the image name and digest to
+the run summary and uploads an `image-digest-<image>` artifact with 30-day
+retention. Record the digest in the release ticket and verify it at deploy
+time: the matching `sha-<commit>` tag identifies the commit, but only the
+digest proves staging and production run the same bytes.
 
 These resources are **Docker image** applications, not Git applications. Keep
 Git auto-deploy, Git webhooks, and compile/build settings disabled in Coolify.
