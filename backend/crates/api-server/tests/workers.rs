@@ -26,6 +26,7 @@ const IP_DETAIL: &str = "203.0.113.94";
 const IP_PATCH_ADMIN: &str = "203.0.113.95";
 const IP_PATCH_USER: &str = "203.0.113.96";
 const IP_PATCH_ANON: &str = "203.0.113.97";
+const IP_PATCH_LICENSE: &str = "203.0.113.98";
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
     send(app, request(Method::GET, uri, ip, jar, false, None)).await
@@ -222,6 +223,200 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     assert_eq!(source_count, 14);
     assert_eq!(worker_count, 4);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: PgPool) {
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, String, String, bool, String, String, bool)> = sqlx::query_as(
+        "SELECT key, category, auth_mode, key_free, license_status, data_freshness, enabled \
+         FROM source_catalog ORDER BY key",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("source catalog metadata");
+
+    let expected = [
+        (
+            "AIRPORT",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "AMATEUR",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "BRANDMEISTER",
+            "LIVE_RF",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "LIVE",
+            true,
+        ),
+        (
+            "BROADCAST_RADIO",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "BROADCAST_TV",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "FM_POLAND",
+            "LIVE_RF",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "LIVE",
+            true,
+        ),
+        (
+            "GSM",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "PKP",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "PWP",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "RADIOLINK",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "REGISTRY",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "RRL",
+            "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "SONDEHUB",
+            "LIVE_RF",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "LIVE",
+            true,
+        ),
+        (
+            "WEBSDR",
+            "LIVE_RF",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "LIVE",
+            true,
+        ),
+    ];
+
+    assert_eq!(
+        rows.len(),
+        expected.len(),
+        "fourteen source rows are seeded"
+    );
+    for (row, expected) in rows.iter().zip(expected) {
+        assert_eq!(
+            (
+                row.0.as_str(),
+                row.1.as_str(),
+                row.2.as_str(),
+                row.3,
+                row.4.as_str(),
+                row.5.as_str(),
+                row.6
+            ),
+            expected,
+            "seeded source metadata drift"
+        );
+    }
+
+    let uke: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'UKE_PL'")
+            .fetch_one(&pool)
+            .await
+            .expect("UKE source count");
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'LIVE_RF'")
+            .fetch_one(&pool)
+            .await
+            .expect("live source count");
+    assert_eq!(uke, 10, "ten UKE sources are seeded");
+    assert_eq!(live, 4, "four live sources are seeded");
+
+    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+             (SELECT count(*) FROM external_sites), \
+             (SELECT count(*) FROM external_site_channels), \
+             (SELECT count(*) FROM external_operators), \
+             (SELECT count(*) FROM callsign_directory), \
+             (SELECT count(*) FROM manual_imports)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("external table counts");
+
+    assert_eq!(
+        counts,
+        (0, 0, 0, 0, 0),
+        "external data tables and manual_imports must start empty after migrations"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -955,4 +1150,105 @@ async fn worker_patch_requires_admin_csrf_and_an_existing_worker(pool: PgPool) {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_json(response).await["enabled"], true);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_patch_enforces_source_license_on_enable(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_PATCH_LICENSE,
+        "workers-license-admin",
+        "workers license password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO source_catalog
+             (key, name, category, enabled, auth_mode, key_free, license_status,
+              data_freshness)
+         VALUES
+             ('LICENSE_REJECTED', 'Rejected source', 'EXTERNAL_STATIC', false,
+              'PAID', true, 'rejected', 'UNKNOWN')",
+    )
+    .execute(&state.db)
+    .await
+    .expect("rejected source");
+
+    sqlx::query(
+        "INSERT INTO worker_catalog
+             (worker, source_key, category, data_category, worker_kind, fetch_mode,
+              deployment_kind, health_mode, priority, enabled)
+         VALUES
+             ('blocked-worker', 'LICENSE_REJECTED', 'EXTERNAL_STATIC', 'STATIONS',
+              'BATCH_INGEST', 'HTTP_CSV', 'scheduled_task', 'interval', 10, false),
+             ('derived-worker', NULL, 'DERIVED', 'ANALYTICS', 'DERIVED', 'COMPUTE',
+              'scheduled_task', 'interval', 20, false)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("license gate workers");
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/workers/blocked-worker",
+        &jar,
+        IP_PATCH_LICENSE,
+        json!({"enabled": true}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(
+        body["error"]["message"],
+        "worker source is not approved for enabling"
+    );
+
+    let stored: bool =
+        sqlx::query_scalar("SELECT enabled FROM worker_catalog WHERE worker = 'blocked-worker'")
+            .fetch_one(&state.db)
+            .await
+            .expect("blocked worker state");
+    assert!(!stored, "a refused enable must not change the stored state");
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/workers/blocked-worker",
+        &jar,
+        IP_PATCH_LICENSE,
+        json!({"enabled": false}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["enabled"], false);
+
+    let response = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/admin/workers/derived-worker",
+        &jar,
+        IP_PATCH_LICENSE,
+        json!({"enabled": true}),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a derived worker has no source license to clear"
+    );
+    assert_eq!(body_json(response).await["enabled"], true);
+
+    let stored: bool =
+        sqlx::query_scalar("SELECT enabled FROM worker_catalog WHERE worker = 'derived-worker'")
+            .fetch_one(&state.db)
+            .await
+            .expect("derived worker state");
+    assert!(stored);
 }

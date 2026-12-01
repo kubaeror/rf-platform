@@ -2,11 +2,9 @@
 -- libc collation does not place Ł between L and M, so station names must be
 -- ordered with an explicit Polish ICU collation.
 --
--- The API orders station_name with COLLATE "pl-PL-x-icu". This partial index
--- supports ordered access only when the query filters to named stations
--- (station_name IS NOT NULL). It cannot serve the unfiltered list, which
--- includes unnamed stations (NULL sorts last) and therefore needs the full
--- table.
+-- The API orders station_name with COLLATE "pl-PL-x-icu". This full index
+-- serves both the filtered and the unfiltered station list. Unnamed stations
+-- are included and sort last, matching the query's ASC NULLS LAST ordering.
 
 DO $$
 BEGIN
@@ -21,5 +19,4 @@ END
 $$;
 
 CREATE INDEX stations_name_pl_idx
-    ON stations (station_name COLLATE "pl-PL-x-icu" ASC NULLS LAST)
-    WHERE station_name IS NOT NULL;
+    ON stations (station_name COLLATE "pl-PL-x-icu" ASC NULLS LAST);

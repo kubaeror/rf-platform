@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::db::live::{
     self, NewWebSdr, WORKER_CATEGORIES, WORKER_DATA_CATEGORIES, WORKER_KINDS, WORKER_STATUSES,
-    WebSdrChanges, WorkerDirection, WorkerFilters, WorkerOrder, WorkerSort,
+    WebSdrChanges, WorkerDirection, WorkerEnableOutcome, WorkerFilters, WorkerOrder, WorkerSort,
 };
 use crate::error::ApiError;
 use crate::models::{
@@ -111,8 +111,16 @@ pub async fn update_worker(
     Path(worker): Path<String>,
     Json(payload): Json<WorkerUpdateRequest>,
 ) -> Result<Json<WorkerStatus>, ApiError> {
-    if !live::set_worker_enabled(&state.db, &worker, payload.enabled).await? {
-        return Err(ApiError::not_found("nie znaleziono workera"));
+    match live::set_worker_enabled(&state.db, &worker, payload.enabled).await? {
+        WorkerEnableOutcome::Updated => {}
+        WorkerEnableOutcome::NotFound => {
+            return Err(ApiError::not_found("nie znaleziono workera"));
+        }
+        WorkerEnableOutcome::SourceNotApproved => {
+            return Err(ApiError::conflict(
+                "worker source is not approved for enabling",
+            ));
+        }
     }
 
     // Log the audit event right after the committed update, before the

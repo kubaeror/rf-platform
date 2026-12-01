@@ -1151,22 +1151,66 @@ pub async fn get_worker(
     }))
 }
 
-/// Enable or disable one catalog worker. Returns `false` for an unknown worker.
+/// The result of an admin catalog enable/disable request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerEnableOutcome {
+    /// The requested state was stored.
+    Updated,
+    /// No catalog row has this worker id.
+    NotFound,
+    /// Enabling was refused because the worker's source is not license-clear.
+    SourceNotApproved,
+}
+
+/// Enable or disable one catalog worker.
+///
+/// Disabling is always accepted for an existing row. Enabling is accepted for a
+/// derived worker (`source_key IS NULL`) or when its source is approved,
+/// key-free, and uses a free auth mode; otherwise the stored state is left
+/// unchanged and the caller receives [`WorkerEnableOutcome::SourceNotApproved`].
 pub async fn set_worker_enabled(
     pool: &PgPool,
     worker: &str,
     enabled: bool,
-) -> Result<bool, ApiError> {
-    let updated: Option<String> = sqlx::query_scalar(
-        "UPDATE worker_catalog SET enabled = $2 WHERE worker = $1 RETURNING worker",
+) -> Result<WorkerEnableOutcome, ApiError> {
+    let (found, updated): (bool, bool) = sqlx::query_as(
+        "WITH target AS ( \
+             SELECT w.worker, w.source_key, s.license_status, s.key_free, s.auth_mode \
+             FROM worker_catalog w \
+             LEFT JOIN source_catalog s ON s.key = w.source_key \
+             WHERE w.worker = $1 \
+         ), updated AS ( \
+             UPDATE worker_catalog w \
+             SET enabled = $2 \
+             FROM target t \
+             WHERE w.worker = t.worker \
+               AND ( \
+                   NOT $2 \
+                   OR t.source_key IS NULL \
+                   OR ( \
+                       t.license_status = 'approved' \
+                       AND t.key_free \
+                       AND t.auth_mode IN ( \
+                           'FREE_NO_KEY', 'FREE_KEY', 'FREE_ACCOUNT', \
+                           'FREE_APPROVAL', 'RECIPROCITY' \
+                       ) \
+                   ) \
+               ) \
+             RETURNING w.worker \
+         ) \
+         SELECT EXISTS (SELECT 1 FROM target), EXISTS (SELECT 1 FROM updated)",
     )
     .bind(worker)
     .bind(enabled)
-    .fetch_optional(pool)
+    .fetch_one(pool)
     .await
     .map_err(|error| query_error("worker update", error))?;
 
-    Ok(updated.is_some())
+    Ok(match (found, updated) {
+        (false, _) => WorkerEnableOutcome::NotFound,
+        (true, true) => WorkerEnableOutcome::Updated,
+        (true, false) => WorkerEnableOutcome::SourceNotApproved,
+    })
 }
 
 /// Fetch one worker summary by id. Returns `None` for an unknown worker.

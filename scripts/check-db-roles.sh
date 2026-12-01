@@ -180,7 +180,7 @@ BEGIN
         WHERE granted.rolname = ANY (service_roles)
            OR member.rolname = ANY (service_roles)
     ) THEN
-        failures := failures || 'service roles must not have role memberships';
+        failures := failures || 'service roles must not have role memberships'::text;
     END IF;
 
     -- PUBLIC must not have the default TEMP privilege on this database.
@@ -192,7 +192,7 @@ BEGIN
           AND acl.grantee = 0
           AND acl.privilege_type IN ('TEMPORARY', 'TEMP')
     ) THEN
-        failures := failures || 'PUBLIC must not have TEMP on the database';
+        failures := failures || 'PUBLIC must not have TEMP on the database'::text;
     END IF;
 
     -- PUBLIC must not create objects in the public schema.
@@ -204,7 +204,7 @@ BEGIN
           AND acl.grantee = 0
           AND acl.privilege_type = 'CREATE'
     ) THEN
-        failures := failures || 'PUBLIC must not have CREATE on schema public';
+        failures := failures || 'PUBLIC must not have CREATE on schema public'::text;
     END IF;
 
     -- PUBLIC must not read the bookkeeping tables directly.
@@ -232,7 +232,7 @@ BEGIN
         WHERE n.nspname = 'public'
           AND p.prosecdef
     ) THEN
-        failures := failures || 'public functions must not be SECURITY DEFINER';
+        failures := failures || 'public functions must not be SECURITY DEFINER'::text;
     END IF;
 
     FOREACH function_name IN ARRAY ARRAY[

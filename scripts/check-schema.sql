@@ -2419,8 +2419,13 @@ END
 $$;
 
 -- 0019: the default station list order sorts station_name with the ICU
--- pl-PL collation. The index must carry that collation and keep the query's
--- partial predicate so the planner can use it.
+-- pl-PL collation. The index must carry that collation, cover every station
+-- (NULL names sort last), and be usable by both filtered and unfiltered lists.
+--
+-- PostgreSQL omits the default ASC NULLS LAST from pg_get_indexdef, so the
+-- explicit rendering is accepted when present and the equivalent ASC +
+-- NULLS-LAST indoption bits otherwise. NULLS FIRST (bit 2) and DESC (bit 1)
+-- must both be unset.
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -2438,11 +2443,14 @@ BEGIN
           AND i.indnkeyatts = 1
           AND pg_get_indexdef(i.indexrelid, 1, true) = 'station_name'
           AND coll.collname = 'pl-PL-x-icu'
-          AND i.indpred IS NOT NULL
-          AND pg_get_expr(i.indpred, i.indrelid) =
-              '(station_name IS NOT NULL)'
+          AND i.indpred IS NULL
+          AND (i.indoption[0] & 1) = 0
+          AND (
+              pg_get_indexdef(i.indexrelid) LIKE '%NULLS LAST%'
+              OR (i.indoption[0] & 2) = 0
+          )
     ) THEN
-        RAISE EXCEPTION 'stations_name_pl_idx must be a partial btree index on (station_name COLLATE "pl-PL-x-icu") WHERE station_name IS NOT NULL';
+        RAISE EXCEPTION 'stations_name_pl_idx must be a full btree index on (station_name COLLATE "pl-PL-x-icu" ASC NULLS LAST)';
     END IF;
 END
 $$;
@@ -2471,14 +2479,14 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'source_catalog:key,name,category,enabled,auth_mode,key_free,license_status,data_freshness,updated_at',
-        'worker_catalog:worker,source_key,category,data_category,worker_kind,fetch_mode,deployment_kind,health_mode,endpoint,priority,enabled,needs_network,needs_secrets,updated_at',
-        'worker_runs:worker,started_at,finished_at,status,items_seen,items_changed,error',
-        'manual_imports:source_key,filename,content_sha256,bytes,uploaded_by,status',
-        'external_sites:source,external_id,category,name,location,tags,updated_at',
-        'external_site_channels:site_id,freq_tx_hz,freq_rx_hz,status',
-        'external_operators:source,external_id,name,nip,updated_at',
-        'callsign_directory:source,dmr_id,callsign,name,country,updated_at'
+        'source_catalog:key,name,category,license,attribution,enabled,auth_mode,key_free,api_key_env,terms_url,license_status,privacy_review,data_freshness,refresh_interval_secs,daily_budget,bulk_source_url,stale_after_secs,confidence,updated_at',
+        'worker_catalog:worker,source_key,category,data_category,worker_kind,fetch_mode,deployment_kind,health_mode,endpoint,schedule,priority,enabled,needs_network,needs_secrets,secret_env_prefix,retention_days,updated_at',
+        'worker_runs:id,worker,started_at,finished_at,status,items_seen,items_changed,error',
+        'manual_imports:id,source_key,filename,content_sha256,bytes,content_type,storage_key,uploaded_by,uploaded_at,status,error,processed_at',
+        'external_sites:id,source,external_id,category,name,operator,location,tags,license,attribution,confidence,fetched_at,updated_at',
+        'external_site_channels:id,site_id,freq_tx_hz,freq_rx_hz,bandwidth_hz,mode,ctcss_hz,offset_hz,status,valid_from,valid_to,updated_at',
+        'external_operators:id,source,external_id,name,nip,status,services,raw,updated_at',
+        'callsign_directory:id,source,dmr_id,callsign,name,country,updated_at'
     ];
     tbl text;
     cols text[];
@@ -2515,6 +2523,40 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'missing geography(Point,4326) column public.external_sites.location';
     END IF;
+END
+$$;
+
+-- 0020: catalog and external tables carry bounds and cross-column checks that
+-- the admin gate and future workers rely on.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'worker_catalog:worker_catalog_priority_chk',
+        'worker_catalog:worker_catalog_retention_chk',
+        'worker_runs:worker_runs_finished_chk',
+        'worker_runs:worker_runs_items_chk',
+        'manual_imports:manual_imports_bytes_chk',
+        'external_site_channels:external_site_channels_freq_tx_chk',
+        'external_site_channels:external_site_channels_freq_rx_chk',
+        'external_site_channels:external_site_channels_valid_window_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'missing CHECK constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
 END
 $$;
 
