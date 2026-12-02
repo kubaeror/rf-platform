@@ -17,7 +17,8 @@ const SOURCE_SELECT: &str = "\
            s.auth_mode, s.key_free, s.api_key_env, s.terms_url,
            s.license_status, s.privacy_review, s.data_freshness,
            s.refresh_interval_secs, s.daily_budget, s.bulk_source_url,
-           s.stale_after_secs, s.confidence, s.updated_at,
+           s.stale_after_secs, s.confidence, s.acquisition_mode,
+           s.manual_file_types, s.manual_max_bytes, s.updated_at,
            f.last_success_at, f.last_attempt_at, f.last_error,
            COALESCE(f.stale, false) AS stale, f.last_snapshot_key,
            COALESCE(b.used_today, 0) AS budget_used_today,
@@ -54,6 +55,15 @@ pub const SOURCE_AUTH_MODES: [&str; 8] = [
 
 /// License statuses accepted by `GET /api/v1/admin/sources?license_status=`.
 pub const SOURCE_LICENSE_STATUSES: [&str; 3] = ["pending", "approved", "rejected"];
+
+/// Acquisition modes accepted by `GET /api/v1/admin/sources?acquisition_mode=`.
+pub const SOURCE_ACQUISITION_MODES: [&str; 5] = [
+    "AUTO_BULK",
+    "AUTO_KEY",
+    "SEMI_MANUAL",
+    "MANUAL_ONLY",
+    "DROP",
+];
 
 /// The allowlisted sort fields for the admin source list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +191,7 @@ impl Default for SourceOrder {
 pub struct SourceFilters {
     pub category: Option<String>,
     pub auth_mode: Option<String>,
+    pub acquisition_mode: Option<String>,
     pub key_free: Option<bool>,
     pub license_status: Option<String>,
     pub enabled: Option<bool>,
@@ -209,6 +220,9 @@ struct SourceRow {
     bulk_source_url: Option<String>,
     stale_after_secs: Option<i32>,
     confidence: String,
+    acquisition_mode: String,
+    manual_file_types: Option<Vec<String>>,
+    manual_max_bytes: Option<i64>,
     updated_at: DateTime<Utc>,
     last_success_at: Option<DateTime<Utc>>,
     last_attempt_at: Option<DateTime<Utc>>,
@@ -241,6 +255,9 @@ impl From<SourceRow> for SourceStatus {
             bulk_source_url: row.bulk_source_url,
             stale_after_secs: row.stale_after_secs,
             confidence: row.confidence,
+            acquisition_mode: row.acquisition_mode,
+            manual_file_types: row.manual_file_types,
+            manual_max_bytes: row.manual_max_bytes,
             updated_at: row.updated_at,
             last_success_at: row.last_success_at,
             last_attempt_at: row.last_attempt_at,
@@ -376,6 +393,10 @@ fn push_source_filters(query: &mut QueryBuilder<Postgres>, filters: &SourceFilte
     if let Some(auth_mode) = &filters.auth_mode {
         query.push(" AND s.auth_mode = ");
         query.push_bind(auth_mode);
+    }
+    if let Some(acquisition_mode) = &filters.acquisition_mode {
+        query.push(" AND s.acquisition_mode = ");
+        query.push_bind(acquisition_mode);
     }
     if let Some(license_status) = &filters.license_status {
         query.push(" AND s.license_status = ");

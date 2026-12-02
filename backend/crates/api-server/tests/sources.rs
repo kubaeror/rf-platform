@@ -105,9 +105,9 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     let names = source_names(&body);
-    assert_eq!(names.len(), 14);
-    // Default order is category ASC, key ASC: LIVE_RF sorts before UKE_PL.
-    assert_eq!(names.first().map(String::as_str), Some("BRANDMEISTER"));
+    assert_eq!(names.len(), 16);
+    // Default order is category ASC, key ASC: EXTERNAL_STATIC sorts first.
+    assert_eq!(names.first().map(String::as_str), Some("KRRIT"));
     assert_eq!(names.last().map(String::as_str), Some("RRL"));
     assert!(body["sources"][0].get("api_key_env").is_some());
 
@@ -155,6 +155,16 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
 
     let response = get(
         &app,
+        "/api/v1/admin/sources?acquisition_mode=MANUAL_ONLY",
+        &jar,
+        IP_FILTER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(source_names(&body_json(response).await), vec!["KRRIT"]);
+
+    let response = get(
+        &app,
         "/api/v1/admin/sources?sort=name&order=desc",
         &jar,
         IP_SORT,
@@ -164,7 +174,13 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
     let names = source_names(&body_json(response).await);
     assert_eq!(names.first().map(String::as_str), Some("WEBSDR"));
 
-    for query in ["category=NOPE", "auth_mode=NOPE", "sort=nope", "order=desc"] {
+    for query in [
+        "category=NOPE",
+        "auth_mode=NOPE",
+        "acquisition_mode=NOPE",
+        "sort=nope",
+        "order=desc",
+    ] {
         let response = get(
             &app,
             &format!("/api/v1/admin/sources?{query}"),
@@ -263,6 +279,17 @@ async fn source_detail_returns_freshness_and_404_for_unknown(pool: PgPool) {
     assert_eq!(body["key"], "RRL");
     assert_eq!(body["data_freshness"], "DAILY");
     assert_eq!(body["stale"], false);
+    assert_eq!(body["acquisition_mode"], "AUTO_BULK");
+
+    let response = get(&app, "/api/v1/admin/sources/REPEATERBOOK", &jar, IP_LIST).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["acquisition_mode"], "SEMI_MANUAL");
+    assert_eq!(body["manual_max_bytes"], 67_108_864_i64);
+    assert_eq!(
+        body["manual_file_types"],
+        serde_json::json!(["csv", "json", "zip"])
+    );
 
     let response = get(&app, "/api/v1/admin/sources/NOPE", &jar, IP_LIST).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);

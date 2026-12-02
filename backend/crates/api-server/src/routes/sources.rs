@@ -11,8 +11,8 @@ use axum::routing::get;
 
 use crate::AppState;
 use crate::db::sources::{
-    self, SOURCE_AUTH_MODES, SOURCE_CATEGORIES, SOURCE_LICENSE_STATUSES, SourceDirection,
-    SourceEnableOutcome, SourceFilters, SourceOrder, SourceSort,
+    self, SOURCE_ACQUISITION_MODES, SOURCE_AUTH_MODES, SOURCE_CATEGORIES, SOURCE_LICENSE_STATUSES,
+    SourceDirection, SourceEnableOutcome, SourceFilters, SourceOrder, SourceSort,
 };
 use crate::error::ApiError;
 use crate::models::{
@@ -39,6 +39,13 @@ pub async fn list_sources(
     let auth_mode = normalize(query.auth_mode);
     validate_filter(auth_mode.as_deref(), &SOURCE_AUTH_MODES, "auth_mode")?;
 
+    let acquisition_mode = normalize(query.acquisition_mode);
+    validate_filter(
+        acquisition_mode.as_deref(),
+        &SOURCE_ACQUISITION_MODES,
+        "acquisition_mode",
+    )?;
+
     let license_status = normalize(query.license_status);
     validate_filter(
         license_status.as_deref(),
@@ -61,6 +68,7 @@ pub async fn list_sources(
     let filters = SourceFilters {
         category,
         auth_mode,
+        acquisition_mode,
         key_free,
         license_status,
         enabled,

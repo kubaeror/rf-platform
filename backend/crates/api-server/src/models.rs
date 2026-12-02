@@ -396,6 +396,9 @@ pub struct SourceStatus {
     pub bulk_source_url: Option<String>,
     pub stale_after_secs: Option<i32>,
     pub confidence: String,
+    pub acquisition_mode: String,
+    pub manual_file_types: Option<Vec<String>>,
+    pub manual_max_bytes: Option<i64>,
     pub updated_at: DateTime<Utc>,
     pub last_success_at: Option<DateTime<Utc>>,
     pub last_attempt_at: Option<DateTime<Utc>>,
@@ -416,6 +419,7 @@ pub struct SourcesResponse {
 pub struct SourceListQuery {
     pub category: Option<String>,
     pub auth_mode: Option<String>,
+    pub acquisition_mode: Option<String>,
     pub key_free: Option<String>,
     pub license_status: Option<String>,
     pub enabled: Option<String>,
