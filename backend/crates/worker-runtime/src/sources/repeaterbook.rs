@@ -75,6 +75,19 @@ fn parse_zip(bytes: &[u8]) -> Result<ParseReport> {
     anyhow::bail!("ZIP archive contains no CSV or JSON entry")
 }
 
+const FREQ_HZ_ALIASES: &[&str] = &["frequency_hz"];
+const FREQ_MHZ_ALIASES: &[&str] = &["frequency", "freq", "output", "output_frequency"];
+const INPUT_HZ_ALIASES: &[&str] = &["input_frequency_hz"];
+const INPUT_MHZ_ALIASES: &[&str] = &["input", "input_frequency", "input_freq"];
+const MIN_FREQ_HZ: f64 = 100_000.0;
+const MAX_FREQ_HZ: f64 = 10_000_000_000.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrequencyUnit {
+    Hz,
+    Mhz,
+}
+
 fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
@@ -84,6 +97,15 @@ fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
     if !headers.iter().any(|h| is_callsign(h)) {
         anyhow::bail!("CSV has no callsign column");
     }
+    let Some(frequency_index) =
+        find_header(&headers, FREQ_HZ_ALIASES).or_else(|| find_header(&headers, FREQ_MHZ_ALIASES))
+    else {
+        anyhow::bail!("CSV has no frequency column");
+    };
+    let frequency_unit = header_unit(&headers, frequency_index);
+    let input = find_header(&headers, INPUT_HZ_ALIASES)
+        .or_else(|| find_header(&headers, INPUT_MHZ_ALIASES))
+        .map(|index| (index, header_unit(&headers, index)));
 
     let mut report = ParseReport::default();
     for (row_index, row) in reader.records().enumerate() {
@@ -98,24 +120,23 @@ fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
             }
         };
         let get = |aliases: &[&str]| -> Option<&str> {
-            headers
-                .iter()
-                .position(|header| aliases.contains(&header.as_str()))
+            find_header(&headers, aliases)
                 .and_then(|index| row.get(index))
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
         };
+        let frequency = row
+            .get(frequency_index)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let input_value = input.and_then(|(index, _)| row.get(index));
         match build_repeater(
             get(&["external_id", "id"]),
             get(&["callsign", "call", "call_sign"]),
-            get(&[
-                "frequency",
-                "freq",
-                "output",
-                "output_frequency",
-                "frequency_hz",
-            ]),
-            get(&["input", "input_frequency", "input_freq"]),
+            frequency,
+            frequency_unit,
+            input_value,
+            input.map(|(_, unit)| unit).unwrap_or(FrequencyUnit::Mhz),
             get(&["ctcss", "pl", "tone"]),
             get(&["mode"]),
             get(&["name", "description"]),
@@ -159,27 +180,21 @@ fn parse_json(bytes: &[u8]) -> Result<ParseReport> {
                     .filter(|value| !value.is_empty())
             })
         };
-        let get_number = |aliases: &[&str]| -> Option<String> {
-            aliases.iter().find_map(|alias| {
-                let value = row.get(*alias)?;
-                if let Some(number) = value.as_number() {
-                    Some(number.to_string())
-                } else {
-                    value.as_str().map(str::to_string)
-                }
-            })
-        };
+        let (frequency, frequency_unit) = json_frequency(row, FREQ_HZ_ALIASES, FREQ_MHZ_ALIASES);
+        let (input, input_unit) = json_frequency(row, INPUT_HZ_ALIASES, INPUT_MHZ_ALIASES);
         match build_repeater(
-            get(&["external_id", "id"]),
+            get_number(row, &["external_id", "id"]).as_deref(),
             get(&["callsign", "call", "call_sign"]),
-            get_number(&["frequency", "freq", "output", "frequency_hz"]).as_deref(),
-            get_number(&["input", "input_frequency"]).as_deref(),
-            get_number(&["ctcss", "pl", "tone"]).as_deref(),
+            frequency.as_deref(),
+            frequency_unit,
+            input.as_deref(),
+            input_unit,
+            get_number(row, &["ctcss", "pl", "tone"]).as_deref(),
             get(&["mode"]),
             get(&["name", "description"]),
             get(&["location", "city"]),
-            get_number(&["latitude", "lat"]).as_deref(),
-            get_number(&["longitude", "lon", "lng"]).as_deref(),
+            get_number(row, &["latitude", "lat"]).as_deref(),
+            get_number(row, &["longitude", "lon", "lng"]).as_deref(),
         ) {
             Ok(Some(repeater)) => report.repeaters.push(repeater),
             Ok(None) => report.skipped += 1,
@@ -192,12 +207,51 @@ fn parse_json(bytes: &[u8]) -> Result<ParseReport> {
     Ok(report)
 }
 
+fn json_frequency(
+    row: &Value,
+    hz_aliases: &[&str],
+    mhz_aliases: &[&str],
+) -> (Option<String>, FrequencyUnit) {
+    if let Some(value) = get_number(row, hz_aliases) {
+        (Some(value), FrequencyUnit::Hz)
+    } else {
+        (get_number(row, mhz_aliases), FrequencyUnit::Mhz)
+    }
+}
+
+fn get_number(row: &Value, aliases: &[&str]) -> Option<String> {
+    aliases.iter().find_map(|alias| {
+        let value = row.get(*alias)?;
+        if let Some(number) = value.as_number() {
+            Some(number.to_string())
+        } else {
+            value.as_str().map(str::to_string)
+        }
+    })
+}
+
+fn find_header(headers: &[String], aliases: &[&str]) -> Option<usize> {
+    headers
+        .iter()
+        .position(|header| aliases.contains(&header.as_str()))
+}
+
+fn header_unit(headers: &[String], index: usize) -> FrequencyUnit {
+    if headers[index].ends_with("_hz") {
+        FrequencyUnit::Hz
+    } else {
+        FrequencyUnit::Mhz
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_repeater(
     external_id: Option<&str>,
     callsign: Option<&str>,
     frequency: Option<&str>,
+    frequency_unit: FrequencyUnit,
     input: Option<&str>,
+    input_unit: FrequencyUnit,
     ctcss: Option<&str>,
     mode: Option<&str>,
     name: Option<&str>,
@@ -211,10 +265,10 @@ fn build_repeater(
     let Some(frequency) = frequency else {
         return Ok(None);
     };
-    let Some(freq_tx_hz) = parse_frequency_hz(frequency) else {
+    let Some(freq_tx_hz) = parse_frequency_hz(frequency, frequency_unit) else {
         return Ok(None);
     };
-    let freq_rx_hz = input.and_then(parse_frequency_hz);
+    let freq_rx_hz = input.and_then(|value| parse_frequency_hz(value, input_unit));
     let ctcss_hz = ctcss.and_then(parse_ctcss);
     let (lat, lon) = parse_location(latitude, longitude);
 
@@ -234,18 +288,28 @@ fn build_repeater(
     }))
 }
 
-fn parse_frequency_hz(raw: &str) -> Option<i64> {
+fn parse_frequency_hz(raw: &str, unit: FrequencyUnit) -> Option<i64> {
     let value: f64 = raw.trim().parse().ok()?;
     if !value.is_finite() || value <= 0.0 {
         return None;
     }
-    let hz = if value >= 1_000.0 {
-        value
-    } else {
-        value * 1_000_000.0
+    let hz = match unit {
+        FrequencyUnit::Hz => value,
+        // RepeaterBook normally exports MHz. Keep accepting unambiguous Hz
+        // values in a `frequency` column, but never let 1296.000 MHz become
+        // 1296 Hz.
+        FrequencyUnit::Mhz => {
+            if value >= 100_000.0 {
+                value
+            } else {
+                value * 1_000_000.0
+            }
+        }
     }
     .round();
-    (hz > 0.0 && hz <= 1e12).then_some(hz as i64)
+    (MIN_FREQ_HZ..=MAX_FREQ_HZ)
+        .contains(&hz)
+        .then_some(hz as i64)
 }
 
 fn parse_ctcss(raw: &str) -> Option<f64> {

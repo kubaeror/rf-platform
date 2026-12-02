@@ -141,3 +141,57 @@ async fn upsert_is_idempotent_and_rolls_back_on_bad_row(pool: sqlx::PgPool) {
     .unwrap();
     assert_eq!(counts, (2, 2), "failed upsert must roll back completely");
 }
+
+#[test]
+fn frequency_band_rejects_absurd_values_but_accepts_23cm_and_13cm() {
+    let csv = b"callsign,frequency\nA,1296.000\nB,2400\nC,1e12\nD,0.001\n";
+    let report = parse(csv, "bands.csv").unwrap();
+    assert_eq!(report.repeaters.len(), 2);
+    assert_eq!(report.repeaters[0].freq_tx_hz, 1_296_000_000);
+    assert_eq!(report.repeaters[1].freq_tx_hz, 2_400_000_000);
+    assert_eq!(report.skipped, 2);
+
+    let hz_too_low = parse(b"callsign,frequency_hz\nA,1000\n", "hz.csv").unwrap();
+    assert!(hz_too_low.repeaters.is_empty(), "1 kHz is not plausible");
+    let hz_valid = parse(b"callsign,frequency_hz\nA,145500000\n", "hz.csv").unwrap();
+    assert_eq!(hz_valid.repeaters[0].freq_tx_hz, 145_500_000);
+}
+
+#[test]
+fn numeric_json_id_wins_over_the_fallback_identity() {
+    let json = br#"[{"id":12345,"callsign":"SQ2XYZ","frequency":"433.500"}]"#;
+    let report = parse(json, "repeaters.json").unwrap();
+    assert_eq!(report.repeaters[0].external_id, "12345");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn numeric_json_id_stays_stable_when_frequency_changes(pool: sqlx::PgPool) {
+    let before = parse(
+        br#"[{"id":12345,"callsign":"SQ2XYZ","frequency":"433.500"}]"#,
+        "repeaters.json",
+    )
+    .unwrap();
+    upsert(&pool, &before.repeaters, "terms", "attribution")
+        .await
+        .unwrap();
+
+    let after = parse(
+        br#"[{"id":12345,"callsign":"SQ2XYZ","frequency":"433.600"}]"#,
+        "repeaters.json",
+    )
+    .unwrap();
+    upsert(&pool, &after.repeaters, "terms", "attribution")
+        .await
+        .unwrap();
+
+    let (sites, freq): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM external_sites WHERE source = 'REPEATERBOOK'),
+                (SELECT freq_tx_hz FROM external_site_channels LIMIT 1)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sites, 1);
+    assert_eq!(freq, 433_600_000);
+}
