@@ -656,3 +656,49 @@ export interface DataStatusResponse {
   sources: DataStatusSource[]
   workers: WorkerStatus[]
 }
+
+/** Allowlisted sort fields for the admin source list. */
+export type SourceSort =
+  | 'key'
+  | 'name'
+  | 'category'
+  | 'data_freshness'
+  | 'last_success_at'
+  | 'enabled'
+  | 'updated_at'
+
+/** One curated source joined with runtime freshness and budget state. */
+export interface SourceStatus {
+  key: string
+  name: string
+  category: string
+  license: string | null
+  attribution: string | null
+  enabled: boolean
+  auth_mode: string
+  key_free: boolean
+  api_key_env: string | null
+  terms_url: string | null
+  license_status: string
+  privacy_review: string | null
+  data_freshness: string
+  refresh_interval_secs: number | null
+  daily_budget: number | null
+  bulk_source_url: string | null
+  stale_after_secs: number | null
+  confidence: string
+  updated_at: string
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_error: string | null
+  stale: boolean
+  last_snapshot_key: string | null
+  budget_used_today: number
+  budget_daily_limit: number | null
+  budget_next_allowed_at: string | null
+}
+
+/** The admin source catalog response. */
+export interface SourcesResponse {
+  sources: SourceStatus[]
+}

@@ -7,6 +7,7 @@ pub mod live_admin;
 pub mod los;
 pub mod map;
 pub mod scan;
+pub mod sources;
 pub mod stations;
 pub mod watchdogs;
 

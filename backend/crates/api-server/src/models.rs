@@ -374,6 +374,62 @@ pub struct WorkerUpdateRequest {
     pub enabled: bool,
 }
 
+/// One curated source joined with runtime freshness and budget state.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceStatus {
+    pub key: String,
+    pub name: String,
+    pub category: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub enabled: bool,
+    pub auth_mode: String,
+    pub key_free: bool,
+    /// Environment variable name only; the value is never stored or returned.
+    pub api_key_env: Option<String>,
+    pub terms_url: Option<String>,
+    pub license_status: String,
+    pub privacy_review: Option<String>,
+    pub data_freshness: String,
+    pub refresh_interval_secs: Option<i32>,
+    pub daily_budget: Option<i32>,
+    pub bulk_source_url: Option<String>,
+    pub stale_after_secs: Option<i32>,
+    pub confidence: String,
+    pub updated_at: DateTime<Utc>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub stale: bool,
+    pub last_snapshot_key: Option<String>,
+    pub budget_used_today: i64,
+    pub budget_daily_limit: Option<i64>,
+    pub budget_next_allowed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourcesResponse {
+    pub sources: Vec<SourceStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SourceListQuery {
+    pub category: Option<String>,
+    pub auth_mode: Option<String>,
+    pub key_free: Option<String>,
+    pub license_status: Option<String>,
+    pub enabled: Option<String>,
+    pub stale: Option<String>,
+    pub q: Option<String>,
+    pub sort: Option<String>,
+    pub order: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SourceUpdateRequest {
+    pub enabled: bool,
+}
+
 /// A WGS84 point in the API wire shape.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GeoPoint {
