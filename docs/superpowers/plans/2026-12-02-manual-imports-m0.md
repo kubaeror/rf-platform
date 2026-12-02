@@ -435,7 +435,7 @@ git commit -m "feat(api): add S3 manual import store"
 - Consumes: `ManualImportStore`, `manual_imports`, `source_catalog`, `CurrentUser`.
 - Produces:
   - `GET /api/v1/admin/manual-imports?source=&status=&q=&limit=&offset=`
-  - `POST /api/v1/admin/manual-imports/{source}` (multipart: `file`, `license_confirmed`)
+  - `POST /api/v1/admin/manual-imports/{source}/upload` (multipart: `file`, `license_confirmed`)
   - `POST /api/v1/admin/manual-imports/{id}/retry`
   - `DELETE /api/v1/admin/manual-imports/{id}`
   - `GET /api/v1/admin/manual-imports/{id}/download`
