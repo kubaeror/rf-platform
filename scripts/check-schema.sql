@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0022_manual_imports.sql.
+-- 0023_manual_worker.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2482,7 +2482,7 @@ DECLARE
         'source_catalog:key,name,category,license,attribution,enabled,auth_mode,key_free,api_key_env,terms_url,license_status,privacy_review,data_freshness,refresh_interval_secs,daily_budget,bulk_source_url,stale_after_secs,confidence,updated_at,acquisition_mode,manual_file_types,manual_max_bytes',
         'worker_catalog:worker,source_key,category,data_category,worker_kind,fetch_mode,deployment_kind,health_mode,endpoint,schedule,priority,enabled,needs_network,needs_secrets,secret_env_prefix,retention_days,updated_at',
         'worker_runs:id,worker,started_at,finished_at,status,items_seen,items_changed,error',
-        'manual_imports:id,source_key,filename,content_sha256,bytes,content_type,storage_key,uploaded_by,uploaded_at,status,error,processed_at,license_confirmed',
+        'manual_imports:id,source_key,filename,content_sha256,bytes,content_type,storage_key,uploaded_by,uploaded_at,status,error,processed_at,license_confirmed,attempts,claimed_at',
         'external_sites:id,source,external_id,category,name,operator,location,tags,license,attribution,confidence,fetched_at,updated_at',
         'external_site_channels:id,site_id,freq_tx_hz,freq_rx_hz,bandwidth_hz,mode,ctcss_hz,offset_hz,status,valid_from,valid_to,updated_at',
         'external_operators:id,source,external_id,name,nip,status,services,raw,updated_at',
@@ -2537,6 +2537,7 @@ DECLARE
         'worker_runs:worker_runs_finished_chk',
         'worker_runs:worker_runs_items_chk',
         'manual_imports:manual_imports_bytes_chk',
+        'manual_imports:manual_imports_attempts_chk',
         'external_site_channels:external_site_channels_freq_tx_chk',
         'external_site_channels:external_site_channels_freq_rx_chk',
         'external_site_channels:external_site_channels_valid_window_chk',
@@ -2681,6 +2682,7 @@ DECLARE
         'worker_catalog_category_idx:worker_catalog:btree:category',
         'worker_runs_finished_idx:worker_runs:btree:finished_at',
         'manual_imports_source_idx:manual_imports:btree:source_key',
+        'manual_imports_claim_idx:manual_imports:btree:source_key',
         'external_sites_location_gist:external_sites:gist:location',
         'external_sites_source_idx:external_sites:btree:source',
         'external_sites_category_idx:external_sites:btree:category',
@@ -2791,7 +2793,7 @@ BEGIN
     END LOOP;
 
     FOREACH worker_name IN ARRAY ARRAY[
-        'brandmeister', 'fm-poland', 'sondehub', 'web-sdr'
+        'brandmeister', 'fm-poland', 'sondehub', 'web-sdr', 'repeaterbook'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM worker_catalog WHERE worker = worker_name) THEN
             RAISE EXCEPTION 'missing seeded worker_catalog row %', worker_name;
@@ -2873,6 +2875,28 @@ BEGIN
             END IF;
         END LOOP;
     END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'manual_imports_claim_idx'
+          AND tc.relname = 'manual_imports'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND i.indnkeyatts = 4
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'source_key'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'status'
+          AND pg_get_indexdef(i.indexrelid, 3, true) = 'uploaded_at'
+          AND pg_get_indexdef(i.indexrelid, 4, true) = 'id'
+    ) THEN
+        RAISE EXCEPTION 'manual_imports_claim_idx must be (source_key, status, uploaded_at, id)';
+    END IF;
 END
 $$;
 
