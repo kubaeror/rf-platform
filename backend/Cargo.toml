@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "crates/api-server",
+  "crates/blob-store",
   "crates/core-models",
   "crates/fetch-runtime",
   "crates/live-workers",
