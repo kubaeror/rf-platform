@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod manual_store;
 pub mod models;
 pub mod routes;
 
@@ -42,6 +43,7 @@ pub struct AppState {
     pub db: sqlx::PgPool,
     pub redis: deadpool_redis::Pool,
     pub config: Arc<ApiConfig>,
+    pub manual_store: manual_store::ManualImportStore,
 }
 
 impl AppState {
@@ -81,6 +83,7 @@ impl AppState {
                 .create_pool(Some(deadpool_redis::Runtime::Tokio1))
                 .expect("redis pool"),
             config,
+            manual_store: manual_store::ManualImportStore::in_memory(),
         }
     }
 }
