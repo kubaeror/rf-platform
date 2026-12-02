@@ -12,6 +12,7 @@ use object_store::aws::AmazonS3Builder;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+use uuid::Uuid;
 
 /// Errors from the manual-import object store. Configuration errors name the
 /// missing variable but never include a credential value.
@@ -85,12 +86,19 @@ impl ManualImportStore {
 }
 
 /// Build a safe object key for one upload.
-pub fn object_key(source_key: &str, filename: &str, sha256: &str, now: DateTime<Utc>) -> String {
+pub fn object_key(
+    source_key: &str,
+    filename: &str,
+    sha256: &str,
+    now: DateTime<Utc>,
+    upload_id: Uuid,
+) -> String {
     format!(
-        "manual/{}/{}/{}/{}",
+        "manual/{}/{}/{}/{}/{}",
         sanitize_component(source_key, "source"),
         now.format("%Y-%m-%d"),
         sha256,
+        upload_id,
         sanitize_filename(filename)
     )
 }
@@ -158,7 +166,15 @@ mod tests {
     #[test]
     fn object_key_uses_a_sanitized_basename_and_prefix() {
         let now = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
-        let key = object_key("REPEATERBOOK", "../../etc/passwd", &"a".repeat(64), now);
+        let upload_id = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let key = object_key(
+            "REPEATERBOOK",
+            "../../etc/passwd",
+            &"a".repeat(64),
+            now,
+            upload_id,
+        );
+        assert!(key.contains(&upload_id.to_string()));
         assert!(key.starts_with("manual/REPEATERBOOK/2026-12-02/"));
         assert!(!key.contains(".."));
         assert!(!key.contains("etc/passwd"));

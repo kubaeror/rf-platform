@@ -291,4 +291,35 @@ describe('AdminManualImportsPage', () => {
       await screen.findByText('źródło nie przyjmuje ręcznych plików'),
     ).toBeInTheDocument()
   })
+
+  it('resets the upload form after cancel and reopen', async () => {
+    const user = userEvent.setup()
+    server.use(sourcesHandler(), importsHandler(() => []))
+
+    renderPage()
+    let dialog = await openUploadDialog(user)
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Źródło importu' }),
+      'REPEATERBOOK',
+    )
+    await user.upload(
+      within(dialog).getByLabelText('Plik importu'),
+      new File(['a,b\n'], 'repeaters.csv', { type: 'text/csv' }),
+    )
+    await user.click(
+      within(dialog).getByLabelText('Potwierdzam prawo do użycia pliku'),
+    )
+    expect(within(dialog).getByRole('button', { name: 'Wgraj' })).toBeEnabled()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('manual-upload-dialog')).not.toBeInTheDocument()
+    })
+
+    dialog = await openUploadDialog(user)
+    expect(within(dialog).getByRole('button', { name: 'Wgraj' })).toBeDisabled()
+    expect(
+      within(dialog).getByRole('combobox', { name: 'Źródło importu' }),
+    ).toHaveValue('')
+  })
 })

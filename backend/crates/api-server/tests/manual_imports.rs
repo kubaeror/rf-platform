@@ -596,3 +596,96 @@ async fn manual_import_list_filters_by_source_status_and_filename(pool: PgPool) 
     assert_eq!(by_filename["total"], 1);
     assert_eq!(by_filename["imports"][0]["source_key"], "KRRIT");
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn duplicate_uploads_keep_independent_objects(pool: PgPool) {
+    let state = state_with_store(pool.clone());
+    let app = api_server::app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_HISTORY,
+        "manual-duplicate",
+        "manual duplicate password",
+    )
+    .await;
+
+    let bytes = b"callsign,frequency\nSQ1ABC,145.500\n";
+    let first = upload(
+        &app,
+        "REPEATERBOOK",
+        &jar,
+        IP_HISTORY,
+        "repeaters.csv",
+        "text/csv",
+        bytes,
+        Some(true),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let first_id = body_json(first).await["id"].as_i64().unwrap();
+
+    let second = upload(
+        &app,
+        "REPEATERBOOK",
+        &jar,
+        IP_HISTORY,
+        "repeaters.csv",
+        "text/csv",
+        bytes,
+        Some(true),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::CREATED);
+    let second_id = body_json(second).await["id"].as_i64().unwrap();
+
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT storage_key FROM manual_imports
+         WHERE id IN ($1, $2) ORDER BY id",
+    )
+    .bind(first_id)
+    .bind(second_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_ne!(
+        keys[0], keys[1],
+        "identical uploads must not share one mutable object"
+    );
+
+    sqlx::query("UPDATE manual_imports SET status = 'FAILED' WHERE id = $1")
+        .bind(first_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let delete = send(
+        &app,
+        common::request(
+            Method::DELETE,
+            &format!("/api/v1/admin/manual-imports/{first_id}"),
+            IP_HISTORY,
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(delete.status(), StatusCode::NO_CONTENT);
+
+    assert!(state.manual_store.get(&keys[0]).await.is_err());
+    assert_eq!(
+        state.manual_store.get(&keys[1]).await.unwrap(),
+        Bytes::copy_from_slice(bytes)
+    );
+    let download = get(
+        &app,
+        &format!("/api/v1/admin/manual-imports/{second_id}/download"),
+        &jar,
+        IP_HISTORY,
+    )
+    .await;
+    assert_eq!(download.status(), StatusCode::OK);
+    assert_eq!(body_text(download).await.as_bytes(), bytes);
+}

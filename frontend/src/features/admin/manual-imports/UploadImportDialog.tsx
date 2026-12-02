@@ -79,7 +79,7 @@ export function UploadImportDialog({
     try {
       await upload.mutateAsync({ source: sourceKey, form })
       toast.success('Plik dodany do kolejki importu.')
-      onOpenChange(false)
+      handleOpenChange(false)
     } catch (caught) {
       setError(
         caught instanceof ApiError
@@ -160,7 +160,7 @@ export function UploadImportDialog({
             type="button"
             variant="outline"
             disabled={upload.isPending}
-            onClick={() => onOpenChange(false)}
+            onClick={() => handleOpenChange(false)}
           >
             Anuluj
           </Button>

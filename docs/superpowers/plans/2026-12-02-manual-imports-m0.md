@@ -15,7 +15,7 @@
 - Free sources only; no paid, trial-only, or credit-card-required source may be enabled.
 - API keys never appear in CI, tests, API responses, or logs. The API exposes only the `api_key_env` name.
 - Uploads are admin-only, CSRF-protected, extension/size validated, SHA-256 checksummed, and license-confirmed.
-- Raw uploads are archived at `manual/<source>/<YYYY-MM-DD>/<sha256>/<sanitized-filename>` in the existing S3/SeaweedFS bucket. Never trust a client filename as a path.
+- Raw uploads are archived at `manual/<source>/<YYYY-MM-DD>/<sha256>/<upload-id>/<sanitized-filename>` in the existing S3/SeaweedFS bucket. Never trust a client filename as a path.
 - Manual/archival data is never labeled live. `source_freshness`/`data_freshness` must say `MANUAL` or `ARCHIVAL`.
 - No worker parses uploads in this plan; `UPLOADED` is a valid inbox state. Retry resets a `FAILED` row to `UPLOADED`.
 - Every schema change bumps `EXPECTED_SCHEMA_VERSION` and `scripts/check-schema.sql`.
@@ -307,7 +307,7 @@ git commit -m "feat(db): add manual import acquisition metadata"
   - `pub struct ManualImportStore` (`Clone`)
   - `ManualImportStore::in_memory()`
   - `ManualImportStore::from_env() -> anyhow::Result<Self>`
-  - `pub fn object_key(source_key: &str, filename: &str, sha256: &str, now: DateTime<Utc>) -> String`
+  - `pub fn object_key(source_key: &str, filename: &str, sha256: &str, now: DateTime<Utc>, upload_id: Uuid) -> String`
   - `pub async fn put(&self, key: &str, bytes: Bytes) -> Result<(), ManualStoreError>`
   - `pub async fn get(&self, key: &str) -> Result<Bytes, ManualStoreError>`
   - `pub async fn delete(&self, key: &str) -> Result<(), ManualStoreError>`
@@ -336,7 +336,14 @@ mod tests {
     #[test]
     fn object_key_uses_a_sanitized_basename_and_prefix() {
         let now = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
-        let key = object_key("REPEATERBOOK", "../../etc/passwd", &"a".repeat(64), now);
+        let upload_id = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let key = object_key(
+            "REPEATERBOOK",
+            "../../etc/passwd",
+            &"a".repeat(64),
+            now,
+            upload_id,
+        );
         assert!(key.starts_with("manual/REPEATERBOOK/2026-12-02/"));
         assert!(!key.contains(".."));
         assert!(!key.contains("etc/passwd"));
@@ -374,7 +381,7 @@ Implement `manual_store.rs`:
 - `in_memory()` uses `object_store::memory::InMemory`.
 - `from_env()` requires all five S3 variables, validates the endpoint as `http`/`https`, builds `AmazonS3Builder` with `with_allow_http(endpoint.scheme() == "http")`, and returns a config error naming the missing variable (never its value).
 - `put`/`get`/`delete` map `object_store::Error` to `ManualStoreError`.
-- `object_key` uses `initials/…`? No: the exact layout is `manual/<source>/<YYYY-MM-DD>/<sha256>/<sanitized-filename>`; sanitize to ASCII alphanumeric plus `.`, `-`, `_`, replace everything else with `_`, and fall back to `file`.
+- `object_key` uses `initials/…`? No: the exact layout is `manual/<source>/<YYYY-MM-DD>/<sha256>/<upload-id>/<sanitized-filename>`; sanitize to ASCII alphanumeric plus `.`, `-`, `_`, replace everything else with `_`, and fall back to `file`.
 
 - [ ] **Step 5: Wire the store into `AppState`**
 
@@ -572,7 +579,7 @@ FROM source_catalog WHERE key = $1
 
 2. Iterate multipart fields; for `file`, capture filename/content type and read chunks into a `Vec<u8>` with a running limit; for `license_confirmed`, parse `true`/`false`.
 3. Validate non-empty file, license confirmed, extension in the allowlist, size.
-4. `sha256 = hex(Sha256::digest(&bytes))`; `key = object_key(...)`.
+4. `sha256 = hex(Sha256::digest(&bytes))`; `upload_id = Uuid::new_v4()`; `key = object_key(..., upload_id)`.
 5. `manual_store.put(&key, Bytes::from(bytes.clone()))`; on error return 503/internal.
 6. Insert the DB row with status `UPLOADED`; if insert fails, best-effort `manual_store.delete(&key)` and return the DB error.
 7. Return `201 Created` with the summary.

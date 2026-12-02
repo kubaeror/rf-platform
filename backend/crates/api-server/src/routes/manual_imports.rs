@@ -14,6 +14,7 @@ use axum::{Extension, Json, Router};
 use bytes::Bytes;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::AppState;
 use crate::db::manual_imports::{
@@ -164,7 +165,8 @@ pub async fn upload_import(
     }
 
     let sha256 = hex::encode(Sha256::digest(&bytes));
-    let storage_key = object_key(&source_key, &filename, &sha256, Utc::now());
+    let upload_id = Uuid::new_v4();
+    let storage_key = object_key(&source_key, &filename, &sha256, Utc::now(), upload_id);
     state
         .manual_store
         .put(&storage_key, Bytes::from(bytes.clone()))
