@@ -93,6 +93,12 @@ pub async fn run_once(
     )
     .await?;
 
+    if let Err(error) = &result
+        && let Err(freshness_error) = mark_source_failure(pool, source.source_key(), error).await
+    {
+        tracing::error!(%freshness_error, "source freshness failure write failed");
+    }
+
     result
 }
 
@@ -161,7 +167,47 @@ async fn process_claimed(
     let attribution = policy.attribution.as_deref().unwrap_or("RepeaterBook");
     let stats = repeaterbook::upsert(pool, &report.repeaters, license, attribution).await?;
     mark_succeeded(pool, claimed.id).await?;
+    if let Err(error) = mark_source_success(pool, source.source_key(), &claimed.storage_key).await {
+        tracing::error!(%error, "source freshness success write failed");
+    }
     Ok(Some(stats))
+}
+
+async fn mark_source_success(pool: &PgPool, source_key: &str, snapshot_key: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO source_freshness
+             (source_key, last_success_at, last_attempt_at, last_error, stale,
+              last_snapshot_key)
+         SELECT key, now(), now(), NULL, false, $2
+         FROM source_catalog WHERE key = $1
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_success_at = now(),
+             last_attempt_at = now(),
+             last_error = NULL,
+             stale = false,
+             last_snapshot_key = EXCLUDED.last_snapshot_key",
+    )
+    .bind(source_key)
+    .bind(snapshot_key)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn mark_source_failure(pool: &PgPool, source_key: &str, error: &anyhow::Error) -> Result<()> {
+    let message: String = error.to_string().chars().take(2000).collect();
+    sqlx::query(
+        "INSERT INTO source_freshness (source_key, last_attempt_at, last_error)
+         SELECT key, now(), $2 FROM source_catalog WHERE key = $1
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_attempt_at = now(),
+             last_error = EXCLUDED.last_error",
+    )
+    .bind(source_key)
+    .bind(message)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn with_source_lock<F, T>(pool: &PgPool, source_key: &str, operation: F) -> Result<Option<T>>
