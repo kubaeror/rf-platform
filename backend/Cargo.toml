@@ -8,6 +8,7 @@ members = [
   "crates/live-workers",
   "crates/rf-engine",
   "crates/uke-ingestor",
+  "crates/worker-runtime",
   "crates/watchdog-bot",
 ]
 
