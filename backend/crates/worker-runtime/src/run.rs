@@ -6,10 +6,11 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use blob_store::ManualImportStore;
 use chrono::Utc;
-use sqlx::{PgPool, Postgres};
+use sqlx::PgPool;
 
 use crate::heartbeat::{HeartbeatStatus, RunStats, record_run, upsert_heartbeat};
-use crate::manual::{claim_next, mark_failed};
+use crate::manual::{claim_next, mark_failed, mark_succeeded};
+use crate::sources::repeaterbook;
 
 pub const EXPECTED_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -97,7 +98,7 @@ pub async fn run_once(
 
 async fn run_inner(
     pool: &PgPool,
-    _store: &ManualImportStore,
+    store: &ManualImportStore,
     source: WorkerSource,
 ) -> Result<Option<RunStats>> {
     let policy = load_policy(pool, source.source_key()).await?;
@@ -117,12 +118,50 @@ async fn run_inner(
             return Ok(None);
         };
 
-        mark_failed(pool, claimed.id, "manual adapter is not implemented yet").await?;
-        Ok(None)
+        let result = process_claimed(pool, store, source, &claimed, &policy).await;
+        if let Err(error) = &result
+            && let Err(mark_error) = mark_failed(pool, claimed.id, &error.to_string()).await
+        {
+            tracing::error!(
+                %mark_error,
+                import_id = claimed.id,
+                "manual import failure state could not be written"
+            );
+        }
+        result
     })
     .await?;
 
     Ok(outcome.flatten())
+}
+
+async fn process_claimed(
+    pool: &PgPool,
+    store: &ManualImportStore,
+    source: WorkerSource,
+    claimed: &crate::manual::ClaimedImport,
+    policy: &SourcePolicy,
+) -> Result<Option<RunStats>> {
+    let bytes = store.get(&claimed.storage_key).await.map_err(|error| {
+        tracing::error!(%error, import_id = claimed.id, "manual object read failed");
+        anyhow::anyhow!("could not read the uploaded file")
+    })?;
+
+    if source != WorkerSource::RepeaterBook {
+        anyhow::bail!("unsupported manual worker source");
+    }
+    let report = repeaterbook::parse(&bytes, &claimed.filename)?;
+    if report.repeaters.is_empty() {
+        anyhow::bail!("no valid repeater rows in the upload");
+    }
+    let license = policy
+        .license
+        .as_deref()
+        .unwrap_or("RepeaterBook terms (non-commercial)");
+    let attribution = policy.attribution.as_deref().unwrap_or("RepeaterBook");
+    let stats = repeaterbook::upsert(pool, &report.repeaters, license, attribution).await?;
+    mark_succeeded(pool, claimed.id).await?;
+    Ok(Some(stats))
 }
 
 async fn with_source_lock<F, T>(pool: &PgPool, source_key: &str, operation: F) -> Result<Option<T>>
