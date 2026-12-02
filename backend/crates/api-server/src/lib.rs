@@ -89,6 +89,7 @@ pub fn app(state: AppState) -> Router {
     let admin = routes::admin::router()
         .merge(routes::admin_alerts::router())
         .merge(routes::live_admin::router())
+        .merge(routes::sources::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
 
     let protected = Router::new()
