@@ -1,0 +1,232 @@
+//! One manual-worker run: source policy, single-flight lock, claim, record.
+
+use std::future::Future;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use blob_store::ManualImportStore;
+use chrono::Utc;
+use sqlx::PgPool;
+
+use crate::heartbeat::{HeartbeatStatus, RunStats, record_run, upsert_heartbeat};
+use crate::manual::{claim_next, mark_failed, mark_succeeded};
+use crate::sources::repeaterbook;
+
+pub const EXPECTED_INTERVAL: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerSource {
+    RepeaterBook,
+}
+
+impl WorkerSource {
+    pub fn worker_name(self) -> &'static str {
+        match self {
+            Self::RepeaterBook => "repeaterbook",
+        }
+    }
+
+    pub fn source_key(self) -> &'static str {
+        match self {
+            Self::RepeaterBook => "REPEATERBOOK",
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct SourcePolicy {
+    pub enabled: bool,
+    pub license_status: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+}
+
+pub async fn load_policy(pool: &PgPool, source_key: &str) -> Result<SourcePolicy> {
+    sqlx::query_as::<_, SourcePolicy>(
+        "SELECT enabled, license_status, license, attribution
+         FROM source_catalog
+         WHERE key = $1",
+    )
+    .bind(source_key)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("unknown source {source_key}"))
+}
+
+/// Run one claim/process cycle. The adapter is filled in by the next task; until
+/// then a claimed row is failed explicitly instead of being left PARSING.
+pub async fn run_once(
+    pool: &PgPool,
+    store: &ManualImportStore,
+    source: WorkerSource,
+) -> Result<Option<RunStats>> {
+    let started_at = Utc::now();
+    let result = run_inner(pool, store, source).await;
+
+    let (status, stats, error) = match &result {
+        Ok(Some(stats)) => (HeartbeatStatus::Ok, *stats, None),
+        Ok(None) => (HeartbeatStatus::Ok, RunStats::default(), None),
+        Err(error) => (
+            HeartbeatStatus::Failed,
+            RunStats::default(),
+            Some(error.to_string()),
+        ),
+    };
+
+    upsert_heartbeat(
+        pool,
+        source.worker_name(),
+        status,
+        EXPECTED_INTERVAL,
+        stats,
+        error.as_deref(),
+    )
+    .await?;
+    record_run(
+        pool,
+        source.worker_name(),
+        started_at,
+        Utc::now(),
+        status,
+        stats,
+        error.as_deref(),
+    )
+    .await?;
+
+    if let Err(error) = &result
+        && let Err(freshness_error) = mark_source_failure(pool, source.source_key(), error).await
+    {
+        tracing::error!(%freshness_error, "source freshness failure write failed");
+    }
+
+    result
+}
+
+async fn run_inner(
+    pool: &PgPool,
+    store: &ManualImportStore,
+    source: WorkerSource,
+) -> Result<Option<RunStats>> {
+    let policy = load_policy(pool, source.source_key()).await?;
+    if !policy.enabled {
+        bail!("source {} is disabled", source.source_key());
+    }
+    if policy.license_status != "approved" {
+        bail!(
+            "source {} is not approved (license {})",
+            source.source_key(),
+            policy.license_status
+        );
+    }
+
+    let outcome = with_source_lock(pool, source.source_key(), async {
+        let Some(claimed) = claim_next(pool, source.source_key()).await? else {
+            return Ok(None);
+        };
+
+        let result = process_claimed(pool, store, source, &claimed, &policy).await;
+        if let Err(error) = &result
+            && let Err(mark_error) = mark_failed(pool, claimed.id, &error.to_string()).await
+        {
+            tracing::error!(
+                %mark_error,
+                import_id = claimed.id,
+                "manual import failure state could not be written"
+            );
+        }
+        result
+    })
+    .await?;
+
+    Ok(outcome.flatten())
+}
+
+async fn process_claimed(
+    pool: &PgPool,
+    store: &ManualImportStore,
+    source: WorkerSource,
+    claimed: &crate::manual::ClaimedImport,
+    policy: &SourcePolicy,
+) -> Result<Option<RunStats>> {
+    let bytes = store.get(&claimed.storage_key).await.map_err(|error| {
+        tracing::error!(%error, import_id = claimed.id, "manual object read failed");
+        anyhow::anyhow!("could not read the uploaded file")
+    })?;
+
+    if source != WorkerSource::RepeaterBook {
+        anyhow::bail!("unsupported manual worker source");
+    }
+    let report = repeaterbook::parse(&bytes, &claimed.filename)?;
+    if report.repeaters.is_empty() {
+        anyhow::bail!("no valid repeater rows in the upload");
+    }
+    let license = policy
+        .license
+        .as_deref()
+        .unwrap_or("RepeaterBook terms (non-commercial)");
+    let attribution = policy.attribution.as_deref().unwrap_or("RepeaterBook");
+    let stats = repeaterbook::upsert(pool, &report.repeaters, license, attribution).await?;
+    mark_succeeded(pool, claimed.id).await?;
+    if let Err(error) = mark_source_success(pool, source.source_key(), &claimed.storage_key).await {
+        tracing::error!(%error, "source freshness success write failed");
+    }
+    Ok(Some(stats))
+}
+
+async fn mark_source_success(pool: &PgPool, source_key: &str, snapshot_key: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO source_freshness
+             (source_key, last_success_at, last_attempt_at, last_error, stale,
+              last_snapshot_key)
+         SELECT key, now(), now(), NULL, false, $2
+         FROM source_catalog WHERE key = $1
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_success_at = now(),
+             last_attempt_at = now(),
+             last_error = NULL,
+             stale = false,
+             last_snapshot_key = EXCLUDED.last_snapshot_key",
+    )
+    .bind(source_key)
+    .bind(snapshot_key)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn mark_source_failure(pool: &PgPool, source_key: &str, error: &anyhow::Error) -> Result<()> {
+    let message: String = error.to_string().chars().take(2000).collect();
+    sqlx::query(
+        "INSERT INTO source_freshness (source_key, last_attempt_at, last_error)
+         SELECT key, now(), $2 FROM source_catalog WHERE key = $1
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_attempt_at = now(),
+             last_error = EXCLUDED.last_error",
+    )
+    .bind(source_key)
+    .bind(message)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn with_source_lock<F, T>(pool: &PgPool, source_key: &str, operation: F) -> Result<Option<T>>
+where
+    F: Future<Output = Result<T>>,
+{
+    let mut tx = pool.begin().await?;
+    let acquired: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(source_key)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    if !acquired {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+
+    let value = operation.await?;
+    tx.commit().await?;
+    Ok(Some(value))
+}

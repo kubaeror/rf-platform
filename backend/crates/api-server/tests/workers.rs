@@ -134,60 +134,99 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 4, "only deployed workers are seeded");
+    assert_eq!(workers.len(), 5, "all deployed workers are seeded");
     let expected = [
         (
             "brandmeister",
             "BRANDMEISTER",
+            "LIVE_RF",
             "LIVE_NODES",
             "LIVE_POLL",
             "HTTP_JSON",
+            "service",
             "interval",
+            100,
+            true,
+            true,
+            false,
             Some(90),
         ),
         (
             "fm-poland",
             "FM_POLAND",
+            "LIVE_RF",
             "LIVE_NODES",
             "LIVE_POLL",
             "HTTP_JSON",
+            "service",
             "interval",
+            100,
+            true,
+            true,
+            false,
             Some(90),
+        ),
+        (
+            "repeaterbook",
+            "REPEATERBOOK",
+            "EXTERNAL_STATIC",
+            "EXTERNAL_SITES",
+            "FETCH_SYNC",
+            "MANUAL",
+            "service",
+            "interval",
+            100,
+            true,
+            false,
+            false,
+            None,
         ),
         (
             "sondehub",
             "SONDEHUB",
+            "LIVE_RF",
             "LIVE_AIRCRAFT",
             "LIVE_STREAM",
             "WEBSOCKET",
+            "service",
             "stream",
+            100,
+            true,
+            true,
+            false,
             Some(7),
         ),
         (
             "web-sdr",
             "WEBSDR",
+            "LIVE_RF",
             "LIVE_NODES",
             "FETCH_SYNC",
             "HTTP_JSON",
+            "service",
             "interval",
+            100,
+            true,
+            true,
+            false,
             Some(7),
         ),
     ];
 
     for (row, expected) in workers.iter().zip(expected) {
-        assert_eq!(row.0, expected.0);
-        assert_eq!(row.1, expected.1);
-        assert_eq!(row.2, "LIVE_RF");
-        assert_eq!(row.3, expected.2);
-        assert_eq!(row.4, expected.3);
-        assert_eq!(row.5, expected.4);
-        assert_eq!(row.6, "service");
-        assert_eq!(row.7, expected.5);
-        assert_eq!(row.8, 100);
-        assert!(row.9, "seeded workers are enabled");
-        assert!(row.10, "seeded live workers need the network");
-        assert!(!row.11, "seeded live workers need no secrets");
-        assert_eq!(row.12, expected.6);
+        assert_eq!(row.0, expected.0, "worker");
+        assert_eq!(row.1, expected.1, "source key");
+        assert_eq!(row.2, expected.2, "category");
+        assert_eq!(row.3, expected.3, "data category");
+        assert_eq!(row.4, expected.4, "worker kind");
+        assert_eq!(row.5, expected.5, "fetch mode");
+        assert_eq!(row.6, expected.6, "deployment kind");
+        assert_eq!(row.7, expected.7, "health mode");
+        assert_eq!(row.8, expected.8, "priority");
+        assert_eq!(row.9, expected.9, "enabled");
+        assert_eq!(row.10, expected.10, "needs network");
+        assert_eq!(row.11, expected.11, "needs secrets");
+        assert_eq!(row.12, expected.12, "retention");
     }
 
     // Re-running the seed statements must not duplicate rows or overwrite a
@@ -223,7 +262,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .expect("priority");
 
     assert_eq!(source_count, 16);
-    assert_eq!(worker_count, 4);
+    assert_eq!(worker_count, 5);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -353,9 +392,9 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "EXTERNAL_STATIC",
             "FREE_APPROVAL",
             true,
-            "pending",
+            "approved",
             "MANUAL",
-            false,
+            true,
         ),
         (
             "RRL",
@@ -492,6 +531,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
         names(&body),
         vec![
             "derived-a",
+            "repeaterbook",
             "future-b",
             "brandmeister",
             "fm-poland",
@@ -722,7 +762,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=UNKNOWN").await,
-        vec!["fm-poland", "sondehub", "web-sdr"]
+        vec!["repeaterbook", "fm-poland", "sondehub", "web-sdr"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=false").await,
@@ -732,7 +772,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        4
+        5
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

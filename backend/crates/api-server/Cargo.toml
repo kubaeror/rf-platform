@@ -26,8 +26,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 dotenvy = "0.15.7"
 anyhow = "1.0.104"
 argon2 = { version = "0.5.3", features = ["std"] }
+blob-store = { path = "../blob-store" }
 bytes = "1.12.1"
-object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 clap = { version = "4.6.7", features = ["derive"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 csv = "1.4.0"
