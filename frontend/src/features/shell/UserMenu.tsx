@@ -10,6 +10,7 @@ import {
   KeyRound,
   LogOut,
   Radio,
+  RadioTower,
   UserRound,
   Users,
 } from 'lucide-react'
@@ -94,6 +95,12 @@ export function UserMenu() {
                 <Link to="/admin/ingest-runs">
                   <Database />
                   Historia importów
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/sources">
+                  <RadioTower />
+                  Źródła
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>

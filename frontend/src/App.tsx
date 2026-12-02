@@ -41,6 +41,11 @@ const AdminWorkersPage = lazy(() =>
     default: module.AdminWorkersPage,
   })),
 )
+const AdminSourcesPage = lazy(() =>
+  import('@/routes/AdminSourcesPage').then((module) => ({
+    default: module.AdminSourcesPage,
+  })),
+)
 const AdminWebSdrsPage = lazy(() =>
   import('@/routes/AdminWebSdrsPage').then((module) => ({
     default: module.AdminWebSdrsPage,
@@ -99,6 +104,10 @@ function App() {
             <Route
               path="/admin/workers"
               element={lazyRoute(<AdminWorkersPage />)}
+            />
+            <Route
+              path="/admin/sources"
+              element={lazyRoute(<AdminSourcesPage />)}
             />
             <Route
               path="/admin/web-sdrs"

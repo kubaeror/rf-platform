@@ -38,7 +38,10 @@ pub async fn conditional_headers(
     .await?;
 
     let (etag, last_modified) = row.unwrap_or((None, None));
-    Ok(ConditionalHeaders { etag, last_modified })
+    Ok(ConditionalHeaders {
+        etag,
+        last_modified,
+    })
 }
 
 pub async fn record_success(
@@ -219,9 +222,7 @@ mod tests {
         .await
         .unwrap();
 
-        let headers = conditional_headers(&pool, "RRL", "/rrl.zip")
-            .await
-            .unwrap();
+        let headers = conditional_headers(&pool, "RRL", "/rrl.zip").await.unwrap();
         assert_eq!(headers.etag.as_deref(), Some("etag-1"));
         assert_eq!(headers.last_modified.as_deref(), Some("lm-1"));
 
