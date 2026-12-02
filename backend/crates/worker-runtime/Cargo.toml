@@ -9,6 +9,10 @@ license.workspace = true
 name = "worker_runtime"
 path = "src/lib.rs"
 
+[[bin]]
+name = "worker-runtime"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 blob-store = { path = "../blob-store" }
