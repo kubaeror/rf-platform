@@ -257,4 +257,25 @@ describe('AdminSourcesPage', () => {
       ),
     ).toBeInTheDocument()
   })
+
+  it('shows acquisition mode and links manual sources to the inbox', async () => {
+    server.use(
+      sourcesHandler(() => [
+        makeSource({
+          key: 'REPEATERBOOK',
+          name: 'RepeaterBook',
+          acquisition_mode: 'SEMI_MANUAL',
+          manual_file_types: ['csv', 'json', 'zip'],
+          manual_max_bytes: 67_108_864,
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    expect(await screen.findByText('SEMI_MANUAL')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Importy ręczne' }),
+    ).toHaveAttribute('href', '/admin/manual-imports')
+  })
 })

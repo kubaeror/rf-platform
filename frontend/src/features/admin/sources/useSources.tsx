@@ -31,6 +31,15 @@ export const SOURCE_AUTH_MODES = [
 /** Every license status accepted by the source catalog. */
 export const SOURCE_LICENSE_STATUSES = ['pending', 'approved', 'rejected'] as const
 
+/** Acquisition modes shown on the source catalog. */
+export const SOURCE_ACQUISITION_MODES = [
+  'AUTO_BULK',
+  'AUTO_KEY',
+  'SEMI_MANUAL',
+  'MANUAL_ONLY',
+  'DROP',
+] as const
+
 /** Freshness tiers rendered by the source catalog. */
 export const SOURCE_FRESHNESS = [
   'LIVE',
@@ -112,6 +121,14 @@ const LICENSE_LABELS: Record<string, string> = {
   rejected: 'odrzucona',
 }
 
+const ACQUISITION_LABELS: Record<string, string> = {
+  AUTO_BULK: 'Automatyczny bulk',
+  AUTO_KEY: 'Automatyczny klucz',
+  SEMI_MANUAL: 'Półręczny',
+  MANUAL_ONLY: 'Tylko ręczny',
+  DROP: 'Wyłączony',
+}
+
 const FRESHNESS_LABELS: Record<string, string> = {
   LIVE: 'Na żywo',
   HOURLY: 'Godzinowa',
@@ -138,6 +155,27 @@ export function sourceLicenseLabel(status: string): string {
 /** Polish label for a freshness tier. */
 export function sourceFreshnessLabel(freshness: string): string {
   return FRESHNESS_LABELS[freshness] ?? freshness
+}
+
+/** Polish label for an acquisition mode. */
+export function sourceAcquisitionModeLabel(acquisitionMode: string): string {
+  return ACQUISITION_LABELS[acquisitionMode] ?? acquisitionMode
+}
+
+/** Acquisition badge; the raw mode stays visible for API/log matching. */
+export function SourceAcquisitionBadge({
+  acquisitionMode,
+}: {
+  acquisitionMode: string
+}) {
+  return (
+    <Badge
+      variant="outline"
+      title={sourceAcquisitionModeLabel(acquisitionMode)}
+    >
+      {acquisitionMode}
+    </Badge>
+  )
 }
 
 /** Badge variant for a license status. */
@@ -224,6 +262,7 @@ export function SourceKeyBadge({ keyFree }: { keyFree: boolean }) {
 export interface SourcesParams {
   category?: string
   auth_mode?: string
+  acquisition_mode?: string
   key_free?: boolean
   license_status?: string
   enabled?: boolean
