@@ -50,4 +50,23 @@ mod tests {
             .unwrap();
         assert_eq!(again, Some(7), "the lock must be released after commit");
     }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn lock_is_released_after_an_operation_error(pool: PgPool) {
+        let failed = with_source_lock(&pool, "RRL", async {
+            Err::<(), _>(crate::FetchRuntimeError::UnknownSource("x".into()))
+        })
+        .await;
+        assert!(failed.is_err());
+
+        let again = with_source_lock(&pool, "RRL", async { Ok(11) })
+            .await
+            .unwrap();
+        assert_eq!(
+            again,
+            Some(11),
+            "an error must roll back and release the lock"
+        );
+    }
 }

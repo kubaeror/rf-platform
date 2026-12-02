@@ -267,3 +267,72 @@ async fn source_detail_returns_freshness_and_404_for_unknown(pool: PgPool) {
     let response = get(&app, "/api/v1/admin/sources/NOPE", &jar, IP_LIST).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn source_enable_gate_rejects_unapproved_and_nonfree_modes(pool: PgPool) {
+    let state = state(pool.clone());
+    let app = api_server::app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_PATCH,
+        "source-gate",
+        "source gate password",
+    )
+    .await;
+
+    let cases = [
+        ("REJECTED_SOURCE", "rejected", "FREE_KEY", true),
+        ("PAID_SOURCE", "approved", "PAID", true),
+        ("RESTRICTED_SOURCE", "approved", "RESTRICTED", true),
+        ("NO_API_SOURCE", "approved", "NO_API", true),
+        ("NONFREE_SOURCE", "approved", "FREE_KEY", false),
+    ];
+
+    for (key, license_status, auth_mode, key_free) in cases {
+        sqlx::query(
+            "INSERT INTO source_catalog
+                 (key, name, category, license_status, auth_mode, key_free)
+             VALUES ($1, $1, 'EXTERNAL_STATIC', $2, $3, $4)",
+        )
+        .bind(key)
+        .bind(license_status)
+        .bind(auth_mode)
+        .bind(key_free)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let enabled = patch(
+            &app,
+            &format!("/api/v1/admin/sources/{key}"),
+            &jar,
+            IP_PATCH,
+            json!({ "enabled": true }),
+        )
+        .await;
+        assert_eq!(enabled.status(), StatusCode::CONFLICT, "{key} enable");
+
+        let disabled = patch(
+            &app,
+            &format!("/api/v1/admin/sources/{key}"),
+            &jar,
+            IP_PATCH,
+            json!({ "enabled": false }),
+        )
+        .await;
+        assert_eq!(disabled.status(), StatusCode::OK, "{key} disable");
+    }
+
+    let response = get(&app, "/api/v1/admin/sources?enabled=false", &jar, IP_PATCH).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listed = source_names(&body_json(response).await);
+    for (key, _, _, _) in cases {
+        assert!(
+            listed.contains(&key.to_string()),
+            "disabled source {key} must stay visible"
+        );
+    }
+}

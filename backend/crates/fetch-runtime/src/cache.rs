@@ -139,9 +139,13 @@ pub async fn record_error(
     .await?;
 
     sqlx::query(
-        "UPDATE source_freshness
-         SET last_attempt_at = $2, last_error = $3
-         WHERE source_key = $1",
+        "INSERT INTO source_freshness (source_key, last_attempt_at, last_error)
+         SELECT $1, $2, $3
+         FROM source_catalog
+         WHERE key = $1
+         ON CONFLICT (source_key) DO UPDATE
+         SET last_attempt_at = EXCLUDED.last_attempt_at,
+             last_error = EXCLUDED.last_error",
     )
     .bind(source_key)
     .bind(now)
@@ -184,10 +188,16 @@ async fn mark_fresh(
     now: DateTime<Utc>,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE source_freshness
-         SET last_success_at = $2, last_attempt_at = $2, last_error = NULL,
-             stale = false
-         WHERE source_key = $1",
+        "INSERT INTO source_freshness
+             (source_key, last_success_at, last_attempt_at, last_error, stale)
+         SELECT $1, $2, $2, NULL, false
+         FROM source_catalog
+         WHERE key = $1
+         ON CONFLICT (source_key) DO UPDATE
+         SET last_success_at = EXCLUDED.last_success_at,
+             last_attempt_at = EXCLUDED.last_attempt_at,
+             last_error = NULL,
+             stale = false",
     )
     .bind(source_key)
     .bind(now)
@@ -230,14 +240,25 @@ mod tests {
             .await
             .unwrap();
 
-        let (status, stored_hash): (String, String) = sqlx::query_as(
-            "SELECT status, content_sha256 FROM fetch_cache WHERE source_key = 'RRL' AND request_key = '/rrl.zip'",
+        let (status, stored_hash, fetched_at, etag, last_modified): (
+            String,
+            String,
+            DateTime<Utc>,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT status, content_sha256, fetched_at, etag, last_modified
+             FROM fetch_cache
+             WHERE source_key = 'RRL' AND request_key = '/rrl.zip'",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(status, "NOT_MODIFIED");
         assert_eq!(stored_hash, hash);
+        assert_eq!(fetched_at, at(60));
+        assert_eq!(etag.as_deref(), Some("etag-1"));
+        assert_eq!(last_modified.as_deref(), Some("lm-1"));
 
         let (last_success, stale): (Option<DateTime<Utc>>, bool) = sqlx::query_as(
             "SELECT last_success_at, stale FROM source_freshness WHERE source_key = 'RRL'",
@@ -247,6 +268,54 @@ mod tests {
         .unwrap();
         assert_eq!(last_success, Some(at(60)));
         assert!(!stale);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn freshness_writes_create_rows_for_sources_added_after_migration(pool: PgPool) {
+        sqlx::query(
+            "INSERT INTO source_catalog (key, name, category, license_status, auth_mode, key_free)
+             VALUES ('NEW_SOURCE', 'New source', 'EXTERNAL_STATIC', 'approved', 'FREE_NO_KEY', true)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let hash = "b".repeat(64);
+        record_success(&pool, "NEW_SOURCE", "/new.json", at(0), None, None, &hash)
+            .await
+            .unwrap();
+
+        let (last_success, stale): (Option<DateTime<Utc>>, bool) = sqlx::query_as(
+            "SELECT last_success_at, stale FROM source_freshness WHERE source_key = 'NEW_SOURCE'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(last_success, Some(at(0)));
+        assert!(!stale);
+
+        record_error(
+            &pool,
+            "NEW_SOURCE",
+            "/new.json",
+            at(60),
+            ErrorStatus::RateLimited,
+            "429",
+            Some(at(180)),
+        )
+        .await
+        .unwrap();
+
+        let (last_error, last_attempt): (Option<String>, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                "SELECT last_error, last_attempt_at FROM source_freshness WHERE source_key = 'NEW_SOURCE'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(last_error.as_deref(), Some("429"));
+        assert_eq!(last_attempt, Some(at(60)));
     }
 
     #[sqlx::test(migrations = "../../migrations")]

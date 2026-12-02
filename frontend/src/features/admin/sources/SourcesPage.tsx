@@ -319,9 +319,11 @@ function DetailItem({
 function SourceDetailDrawer({
   source,
   onClose,
+  onUpdated,
 }: {
   source: SourceStatus
   onClose: () => void
+  onUpdated: (source: SourceStatus) => void
 }) {
   const updateSource = useUpdateSourceEnabled()
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -331,10 +333,11 @@ function SourceDetailDrawer({
     setConfirmError(null)
 
     try {
-      await updateSource.mutateAsync({
+      const updated = await updateSource.mutateAsync({
         key: source.key,
         enabled: !source.enabled,
       })
+      onUpdated(updated)
       setConfirmOpen(false)
     } catch {
       setConfirmError(
@@ -784,6 +787,7 @@ export function SourcesPage() {
           key={selectedSource.key}
           source={selectedSource}
           onClose={() => setSelectedSource(null)}
+          onUpdated={setSelectedSource}
         />
       ) : null}
     </section>

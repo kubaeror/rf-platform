@@ -38,7 +38,7 @@ function makeSource(overrides: Partial<SourceStatus> = {}): SourceStatus {
     enabled: true,
     auth_mode: 'FREE_NO_KEY',
     key_free: true,
-    api_key_env: null,
+    api_key_env: 'RRL_API_KEY',
     terms_url: 'https://example.test/terms',
     license_status: 'approved',
     privacy_review: null,
@@ -206,6 +206,7 @@ describe('AdminSourcesPage', () => {
       within(drawer).getByRole('link', { name: 'https://example.test/terms' }),
     ).toHaveAttribute('href', 'https://example.test/terms')
     expect(within(drawer).getByText('3 / 10')).toBeInTheDocument()
+    expect(within(drawer).getByText('RRL_API_KEY')).toBeInTheDocument()
     expect(within(drawer).queryByText('super-secret')).not.toBeInTheDocument()
   })
 
@@ -234,6 +235,9 @@ describe('AdminSourcesPage', () => {
       expect(patchRequests).toHaveLength(1)
       expect(patchRequests[0].body).toEqual({ enabled: false })
     })
+
+    const drawer = screen.getByTestId('source-detail-drawer')
+    expect(await within(drawer).findByText('Wyłączone')).toBeInTheDocument()
 
     await user.keyboard('{Escape}')
     await user.click(

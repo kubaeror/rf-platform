@@ -158,6 +158,41 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore]
+    async fn exactly_24h_old_window_resets_but_one_second_short_does_not(pool: PgPool) {
+        sqlx::query("UPDATE source_catalog SET daily_budget = 5, refresh_interval_secs = 0 WHERE key = 'RRL'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        reserve_budget(&pool, "RRL", at(0)).await.unwrap();
+
+        sqlx::query(
+            "UPDATE fetch_budget SET used_today = 5, window_started_at = $1 WHERE source_key = 'RRL'",
+        )
+        .bind(at(-24 * 3600))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let boundary = reserve_budget(&pool, "RRL", at(0)).await.unwrap();
+        assert!(boundary.allowed, "exactly 24 hours old must reset");
+        assert_eq!(boundary.used_today, 1);
+
+        sqlx::query(
+            "UPDATE fetch_budget SET used_today = 5, window_started_at = $1 WHERE source_key = 'RRL'",
+        )
+        .bind(at(-24 * 3600 + 1))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let short = reserve_budget(&pool, "RRL", at(0)).await.unwrap();
+        assert!(!short.allowed, "one second short must stay exhausted");
+        assert_eq!(short.used_today, 5);
+        assert_eq!(short.next_allowed_at, Some(at(1)));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
     async fn old_window_resets_usage(pool: PgPool) {
         sqlx::query("UPDATE source_catalog SET daily_budget = 5, refresh_interval_secs = 0 WHERE key = 'RRL'")
             .execute(&pool)

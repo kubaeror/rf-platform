@@ -7,7 +7,11 @@ pub fn parse_retry_after(value: Option<&str>, now: DateTime<Utc>) -> Option<Date
     }
 
     if let Ok(seconds) = value.parse::<i64>() {
-        return (seconds >= 0).then(|| now + Duration::seconds(seconds));
+        if seconds < 0 {
+            return None;
+        }
+        let delta = Duration::try_seconds(seconds)?;
+        return now.checked_add_signed(delta);
     }
 
     let parsed = DateTime::parse_from_rfc2822(value)
@@ -53,6 +57,12 @@ mod tests {
             None,
             "a date before now must not move the clock backwards"
         );
+    }
+
+    #[test]
+    fn retry_after_overflow_is_rejected_without_panicking() {
+        assert_eq!(parse_retry_after(Some(&i64::MAX.to_string()), at(0)), None);
+        assert_eq!(parse_retry_after(Some("999999999999999"), at(0)), None);
     }
 
     #[test]
