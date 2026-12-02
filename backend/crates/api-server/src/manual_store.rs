@@ -1,7 +1,7 @@
 //! S3/SeaweedFS storage for admin manual imports.
 //!
 //! Object keys use the layout
-//! `manual/<source>/<YYYY-MM-DD>/<sha256>/<sanitized-filename>`. The client
+//! `manual/<source>/<YYYY-MM-DD>/<sha256>/<upload-id>/<sanitized-filename>`. The client
 //! filename is never trusted as a path.
 
 use std::sync::Arc;
@@ -13,6 +13,8 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use uuid::Uuid;
+
+use crate::config::Environment;
 
 /// Errors from the manual-import object store. Configuration errors name the
 /// missing variable but never include a credential value.
@@ -43,28 +45,59 @@ impl ManualImportStore {
         }
     }
 
-    /// Build the production store from the existing `S3_*` variables.
-    pub fn from_env() -> anyhow::Result<Self> {
-        let endpoint = required_env("S3_ENDPOINT")?;
-        let endpoint = validate_endpoint(&endpoint)?;
-        let region = required_env("S3_REGION")?;
-        let access_key = required_env("S3_ACCESS_KEY")?;
-        let secret_key = required_env("S3_SECRET_KEY")?;
-        let bucket = required_env("S3_BUCKET")?;
+    /// Build the store from the existing `S3_*` variables.
+    ///
+    /// Production fails closed when any variable is missing. Development and
+    /// tests fall back to an in-memory store so local API/e2e runs do not need
+    /// a SeaweedFS instance.
+    pub fn from_env_for(environment: Environment) -> anyhow::Result<Self> {
+        Self::from_parts(
+            environment,
+            env_optional("S3_ENDPOINT"),
+            env_optional("S3_REGION"),
+            env_optional("S3_ACCESS_KEY"),
+            env_optional("S3_SECRET_KEY"),
+            env_optional("S3_BUCKET"),
+        )
+    }
 
-        let store = AmazonS3Builder::new()
-            .with_bucket_name(bucket)
-            .with_region(region)
-            .with_access_key_id(access_key)
-            .with_secret_access_key(secret_key)
-            .with_endpoint(endpoint.as_str())
-            .with_allow_http(endpoint.scheme() == "http")
-            .build()
-            .map_err(|error| anyhow::anyhow!("failed to build S3 manual import store: {error}"))?;
+    fn from_parts(
+        environment: Environment,
+        endpoint: Option<String>,
+        region: Option<String>,
+        access_key: Option<String>,
+        secret_key: Option<String>,
+        bucket: Option<String>,
+    ) -> anyhow::Result<Self> {
+        match (endpoint, region, access_key, secret_key, bucket) {
+            (Some(endpoint), Some(region), Some(access_key), Some(secret_key), Some(bucket)) => {
+                let endpoint = validate_endpoint(&endpoint)?;
+                let store = AmazonS3Builder::new()
+                    .with_bucket_name(bucket)
+                    .with_region(region)
+                    .with_access_key_id(access_key)
+                    .with_secret_access_key(secret_key)
+                    .with_endpoint(endpoint.as_str())
+                    .with_allow_http(endpoint.scheme() == "http")
+                    .build()
+                    .map_err(|error| {
+                        anyhow::anyhow!("failed to build S3 manual import store: {error}")
+                    })?;
 
-        Ok(Self {
-            store: Arc::new(store),
-        })
+                Ok(Self {
+                    store: Arc::new(store),
+                })
+            }
+            _ if environment.is_production() => {
+                anyhow::bail!("S3 manual import storage must be configured when RF_ENV=production")
+            }
+            _ => {
+                tracing::warn!(
+                    "S3 manual import storage is not configured; using an in-memory store"
+                );
+                Ok(Self::in_memory())
+            }
+        }
     }
 
     pub async fn put(&self, key: &str, bytes: Bytes) -> Result<(), ManualStoreError> {
@@ -142,11 +175,10 @@ fn sanitize_component(value: &str, fallback: &str) -> String {
     }
 }
 
-fn required_env(name: &str) -> anyhow::Result<String> {
+fn env_optional(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| anyhow::anyhow!("{name} must be set for manual import storage"))
 }
 
 fn validate_endpoint(endpoint: &str) -> anyhow::Result<url::Url> {
@@ -179,6 +211,37 @@ mod tests {
         assert!(!key.contains(".."));
         assert!(!key.contains("etc/passwd"));
         assert!(key.ends_with("/passwd"));
+    }
+
+    #[tokio::test]
+    async fn development_without_s3_uses_memory_and_production_fails() {
+        let development = ManualImportStore::from_parts(
+            crate::config::Environment::Development,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("development falls back to memory");
+        development
+            .put("manual/TEST/dev.csv", Bytes::from_static(b"a,b\n"))
+            .await
+            .unwrap();
+        assert_eq!(
+            development.get("manual/TEST/dev.csv").await.unwrap(),
+            Bytes::from_static(b"a,b\n")
+        );
+
+        let production = ManualImportStore::from_parts(
+            crate::config::Environment::Production,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(production.is_err(), "production must fail without S3");
     }
 
     #[tokio::test]

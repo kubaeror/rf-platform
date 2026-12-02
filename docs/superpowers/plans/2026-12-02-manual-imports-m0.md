@@ -306,7 +306,7 @@ git commit -m "feat(db): add manual import acquisition metadata"
 - Produces:
   - `pub struct ManualImportStore` (`Clone`)
   - `ManualImportStore::in_memory()`
-  - `ManualImportStore::from_env() -> anyhow::Result<Self>`
+  - `ManualImportStore::from_env_for(environment: Environment) -> anyhow::Result<Self>`
   - `pub fn object_key(source_key: &str, filename: &str, sha256: &str, now: DateTime<Utc>, upload_id: Uuid) -> String`
   - `pub async fn put(&self, key: &str, bytes: Bytes) -> Result<(), ManualStoreError>`
   - `pub async fn get(&self, key: &str) -> Result<Bytes, ManualStoreError>`
