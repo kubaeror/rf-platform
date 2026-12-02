@@ -687,6 +687,9 @@ export interface SourceStatus {
   bulk_source_url: string | null
   stale_after_secs: number | null
   confidence: string
+  acquisition_mode: string
+  manual_file_types: string[] | null
+  manual_max_bytes: number | null
   updated_at: string
   last_success_at: string | null
   last_attempt_at: string | null
@@ -701,4 +704,30 @@ export interface SourceStatus {
 /** The admin source catalog response. */
 export interface SourcesResponse {
   sources: SourceStatus[]
+}
+
+/** Inbox states exposed by the manual-import API. */
+export type ManualImportStatus = 'UPLOADED' | 'PARSING' | 'SUCCEEDED' | 'FAILED'
+
+/** One uploaded manual-import file and its processing state. */
+export interface ManualImportSummary {
+  id: number
+  source_key: string
+  filename: string
+  content_sha256: string
+  bytes: number
+  content_type: string | null
+  uploaded_by: string
+  uploaded_by_username: string
+  uploaded_at: string
+  status: ManualImportStatus
+  error: string | null
+  processed_at: string | null
+  license_confirmed: boolean
+}
+
+/** The admin manual-import history response. */
+export interface ManualImportsResponse {
+  imports: ManualImportSummary[]
+  total: number
 }
