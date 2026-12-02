@@ -11,6 +11,7 @@ import {
   LogOut,
   Radio,
   RadioTower,
+  Upload,
   UserRound,
   Users,
 } from 'lucide-react'
@@ -107,6 +108,12 @@ export function UserMenu() {
                 <Link to="/admin/workers">
                   <Activity />
                   Workery
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/manual-imports">
+                  <Upload />
+                  Importy ręczne
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>

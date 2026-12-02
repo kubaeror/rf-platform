@@ -93,10 +93,12 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "BROADCAST_TV",
         "FM_POLAND",
         "GSM",
+        "KRRIT",
         "PKP",
         "PWP",
         "RADIOLINK",
         "REGISTRY",
+        "REPEATERBOOK",
         "RRL",
         "SONDEHUB",
         "WEBSDR",
@@ -104,7 +106,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     expected_sources.sort_unstable();
     assert_eq!(
         source_keys, expected_sources,
-        "only the ten ingest and four live sources are seeded"
+        "the ten ingest, four live, and two manual sources are seeded"
     );
 
     #[allow(clippy::type_complexity)]
@@ -220,7 +222,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 14);
+    assert_eq!(source_count, 16);
     assert_eq!(worker_count, 4);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
@@ -302,6 +304,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "KRRIT",
+            "EXTERNAL_STATIC",
+            "NO_API",
+            true,
+            "pending",
+            "ARCHIVAL",
+            false,
+        ),
+        (
             "PKP",
             "UKE_PL",
             "FREE_NO_KEY",
@@ -338,6 +349,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "REPEATERBOOK",
+            "EXTERNAL_STATIC",
+            "FREE_APPROVAL",
+            true,
+            "pending",
+            "MANUAL",
+            false,
+        ),
+        (
             "RRL",
             "UKE_PL",
             "FREE_NO_KEY",
@@ -366,11 +386,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         ),
     ];
 
-    assert_eq!(
-        rows.len(),
-        expected.len(),
-        "fourteen source rows are seeded"
-    );
+    assert_eq!(rows.len(), expected.len(), "sixteen source rows are seeded");
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
             (

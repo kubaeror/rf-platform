@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -40,6 +41,7 @@ import type { SortDirection, SourceSort, SourceStatus } from '@/types/api'
 import {
   formatSourceBudget,
   groupSourcesByCategory,
+  SourceAcquisitionBadge,
   SourceCategoryBadge,
   SourceEnabledBadge,
   SourceKeyBadge,
@@ -50,7 +52,9 @@ import {
   sourceFreshnessVariant,
   sourceLicenseLabel,
   useSources,
+  sourceAcquisitionModeLabel,
   useUpdateSourceEnabled,
+  SOURCE_ACQUISITION_MODES,
   SOURCE_AUTH_MODES,
   SOURCE_CATEGORIES,
   SOURCE_LICENSE_STATUSES,
@@ -76,7 +80,7 @@ const INITIAL_ORDER: Record<SourceSort, SortDirection> = {
   updated_at: 'desc',
 }
 
-const SOURCE_COLUMN_COUNT = 10
+const SOURCE_COLUMN_COUNT = 11
 
 interface SortableHeadProps {
   field: SourceSort
@@ -145,6 +149,7 @@ function SourceTableHeader({
           sorting={sorting}
           onSort={onSort}
         />
+        <TableHead>Pozyskiwanie</TableHead>
         <TableHead>Dostęp</TableHead>
         <TableHead>Licencja</TableHead>
         <SortableHead
@@ -193,6 +198,11 @@ function SourceRow({
       <TableCell className="whitespace-normal">{source.name}</TableCell>
       <TableCell>
         <SourceCategoryBadge category={source.category} />
+      </TableCell>
+      <TableCell>
+        <SourceAcquisitionBadge
+          acquisitionMode={source.acquisition_mode}
+        />
       </TableCell>
       <TableCell>
         <div className="flex flex-col gap-1">
@@ -546,6 +556,7 @@ function FilterSelect({
 export function SourcesPage() {
   const [category, setCategory] = useState<string>(ALL)
   const [authMode, setAuthMode] = useState<string>(ALL)
+  const [acquisitionMode, setAcquisitionMode] = useState<string>(ALL)
   const [keyFree, setKeyFree] = useState<string>(ALL)
   const [licenseStatus, setLicenseStatus] = useState<string>(ALL)
   const [enabled, setEnabled] = useState<string>(ALL)
@@ -573,6 +584,8 @@ export function SourcesPage() {
     () => ({
       category: category === ALL ? undefined : category,
       auth_mode: authMode === ALL ? undefined : authMode,
+      acquisition_mode:
+        acquisitionMode === ALL ? undefined : acquisitionMode,
       key_free: keyFree === ALL ? undefined : keyFree === 'true',
       license_status: licenseStatus === ALL ? undefined : licenseStatus,
       enabled: enabled === ALL ? undefined : enabled === 'true',
@@ -582,6 +595,7 @@ export function SourcesPage() {
       order: sorting.sort ? sorting.order : undefined,
     }),
     [
+      acquisitionMode,
       authMode,
       category,
       enabled,
@@ -600,6 +614,7 @@ export function SourcesPage() {
   const hasActiveFilters =
     category !== ALL ||
     authMode !== ALL ||
+    acquisitionMode !== ALL ||
     keyFree !== ALL ||
     licenseStatus !== ALL ||
     enabled !== ALL ||
@@ -620,6 +635,7 @@ export function SourcesPage() {
   function clearFilters() {
     setCategory(ALL)
     setAuthMode(ALL)
+    setAcquisitionMode(ALL)
     setKeyFree(ALL)
     setLicenseStatus(ALL)
     setEnabled(ALL)
@@ -634,14 +650,22 @@ export function SourcesPage() {
       aria-labelledby="admin-sources-title"
       className="flex h-full flex-col gap-4 overflow-y-auto p-6"
     >
-      <div className="flex flex-col gap-1">
-        <h2 id="admin-sources-title" className="text-lg font-semibold">
-          Źródła
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Katalog źródeł, licencje, świeżość i budżety pobierania. Widok
-          odświeża się co 30 sekund.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <h2 id="admin-sources-title" className="text-lg font-semibold">
+            Źródła
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Katalog źródeł, licencje, świeżość i budżety pobierania. Widok
+            odświeża się co 30 sekund.
+          </p>
+        </div>
+        <Link
+          to="/admin/manual-imports"
+          className="inline-flex h-8 items-center rounded-lg border border-border px-3 text-sm underline-offset-4 hover:underline"
+        >
+          Importy ręczne
+        </Link>
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
@@ -681,6 +705,20 @@ export function SourcesPage() {
           {SOURCE_AUTH_MODES.map((option) => (
             <SelectItem key={option} value={option}>
               {sourceAuthModeLabel(option)}
+            </SelectItem>
+          ))}
+        </FilterSelect>
+
+        <FilterSelect
+          label="Pozyskiwanie"
+          ariaLabel="Filtr pozyskiwania"
+          value={acquisitionMode}
+          onChange={setAcquisitionMode}
+        >
+          <SelectItem value={ALL}>Wszystkie tryby</SelectItem>
+          {SOURCE_ACQUISITION_MODES.map((option) => (
+            <SelectItem key={option} value={option}>
+              {sourceAcquisitionModeLabel(option)}
             </SelectItem>
           ))}
         </FilterSelect>

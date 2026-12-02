@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod manual_store;
 pub mod models;
 pub mod routes;
 
@@ -35,13 +36,14 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 21;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 22;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
     pub redis: deadpool_redis::Pool,
     pub config: Arc<ApiConfig>,
+    pub manual_store: manual_store::ManualImportStore,
 }
 
 impl AppState {
@@ -81,6 +83,7 @@ impl AppState {
                 .create_pool(Some(deadpool_redis::Runtime::Tokio1))
                 .expect("redis pool"),
             config,
+            manual_store: manual_store::ManualImportStore::in_memory(),
         }
     }
 }
@@ -90,6 +93,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::admin_alerts::router())
         .merge(routes::live_admin::router())
         .merge(routes::sources::router())
+        .merge(routes::manual_imports::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
 
     let protected = Router::new()

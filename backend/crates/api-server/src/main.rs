@@ -89,6 +89,9 @@ async fn serve() -> anyhow::Result<()> {
             .connect_lazy(&config.database_url)?,
         redis: deadpool_redis::Config::from_url(&config.redis_url)
             .create_pool(Some(deadpool_redis::Runtime::Tokio1))?,
+        manual_store: api_server::manual_store::ManualImportStore::from_env_for(
+            config.environment,
+        )?,
         config,
     };
 

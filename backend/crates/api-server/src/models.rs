@@ -396,6 +396,9 @@ pub struct SourceStatus {
     pub bulk_source_url: Option<String>,
     pub stale_after_secs: Option<i32>,
     pub confidence: String,
+    pub acquisition_mode: String,
+    pub manual_file_types: Option<Vec<String>>,
+    pub manual_max_bytes: Option<i64>,
     pub updated_at: DateTime<Utc>,
     pub last_success_at: Option<DateTime<Utc>>,
     pub last_attempt_at: Option<DateTime<Utc>>,
@@ -412,10 +415,44 @@ pub struct SourcesResponse {
     pub sources: Vec<SourceStatus>,
 }
 
+/// One uploaded manual-import file and its processing state.
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualImportSummary {
+    pub id: i64,
+    pub source_key: String,
+    pub filename: String,
+    pub content_sha256: String,
+    pub bytes: i64,
+    pub content_type: Option<String>,
+    pub uploaded_by: Uuid,
+    pub uploaded_by_username: String,
+    pub uploaded_at: DateTime<Utc>,
+    pub status: String,
+    pub error: Option<String>,
+    pub processed_at: Option<DateTime<Utc>>,
+    pub license_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualImportsResponse {
+    pub imports: Vec<ManualImportSummary>,
+    pub total: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ManualImportListQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SourceListQuery {
     pub category: Option<String>,
     pub auth_mode: Option<String>,
+    pub acquisition_mode: Option<String>,
     pub key_free: Option<String>,
     pub license_status: Option<String>,
     pub enabled: Option<String>,

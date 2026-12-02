@@ -48,6 +48,9 @@ function makeSource(overrides: Partial<SourceStatus> = {}): SourceStatus {
     bulk_source_url: null,
     stale_after_secs: 172_800,
     confidence: 'HIGH',
+    acquisition_mode: 'AUTO_BULK',
+    manual_file_types: null,
+    manual_max_bytes: null,
     updated_at: '2026-12-01T10:00:00Z',
     last_success_at: '2026-12-02T06:00:00Z',
     last_attempt_at: '2026-12-02T06:00:00Z',
@@ -253,5 +256,26 @@ describe('AdminSourcesPage', () => {
         'Źródło nie ma zatwierdzonej licencji lub nie jest darmowe.',
       ),
     ).toBeInTheDocument()
+  })
+
+  it('shows acquisition mode and links manual sources to the inbox', async () => {
+    server.use(
+      sourcesHandler(() => [
+        makeSource({
+          key: 'REPEATERBOOK',
+          name: 'RepeaterBook',
+          acquisition_mode: 'SEMI_MANUAL',
+          manual_file_types: ['csv', 'json', 'zip'],
+          manual_max_bytes: 67_108_864,
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    expect(await screen.findByText('SEMI_MANUAL')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Importy ręczne' }),
+    ).toHaveAttribute('href', '/admin/manual-imports')
   })
 })

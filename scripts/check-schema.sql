@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0021_fetch_runtime.sql.
+-- 0022_manual_imports.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2479,10 +2479,10 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'source_catalog:key,name,category,license,attribution,enabled,auth_mode,key_free,api_key_env,terms_url,license_status,privacy_review,data_freshness,refresh_interval_secs,daily_budget,bulk_source_url,stale_after_secs,confidence,updated_at',
+        'source_catalog:key,name,category,license,attribution,enabled,auth_mode,key_free,api_key_env,terms_url,license_status,privacy_review,data_freshness,refresh_interval_secs,daily_budget,bulk_source_url,stale_after_secs,confidence,updated_at,acquisition_mode,manual_file_types,manual_max_bytes',
         'worker_catalog:worker,source_key,category,data_category,worker_kind,fetch_mode,deployment_kind,health_mode,endpoint,schedule,priority,enabled,needs_network,needs_secrets,secret_env_prefix,retention_days,updated_at',
         'worker_runs:id,worker,started_at,finished_at,status,items_seen,items_changed,error',
-        'manual_imports:id,source_key,filename,content_sha256,bytes,content_type,storage_key,uploaded_by,uploaded_at,status,error,processed_at',
+        'manual_imports:id,source_key,filename,content_sha256,bytes,content_type,storage_key,uploaded_by,uploaded_at,status,error,processed_at,license_confirmed',
         'external_sites:id,source,external_id,category,name,operator,location,tags,license,attribution,confidence,fetched_at,updated_at',
         'external_site_channels:id,site_id,freq_tx_hz,freq_rx_hz,bandwidth_hz,mode,ctcss_hz,offset_hz,status,valid_from,valid_to,updated_at',
         'external_operators:id,source,external_id,name,nip,status,services,raw,updated_at',
@@ -2539,7 +2539,9 @@ DECLARE
         'manual_imports:manual_imports_bytes_chk',
         'external_site_channels:external_site_channels_freq_tx_chk',
         'external_site_channels:external_site_channels_freq_rx_chk',
-        'external_site_channels:external_site_channels_valid_window_chk'
+        'external_site_channels:external_site_channels_valid_window_chk',
+        'source_catalog:source_catalog_manual_file_types_chk',
+        'source_catalog:source_catalog_manual_max_bytes_chk'
     ];
     tbl text;
     con text;
@@ -2577,7 +2579,8 @@ DECLARE
         'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
         'worker_catalog:worker_catalog_health_mode_chk:interval,stream',
         'worker_runs:worker_runs_status_chk:RUNNING,OK,DEGRADED,FAILED',
-        'manual_imports:manual_imports_status_chk:UPLOADED,PARSING,SUCCEEDED,FAILED'
+        'manual_imports:manual_imports_status_chk:UPLOADED,PARSING,SUCCEEDED,FAILED',
+        'source_catalog:source_catalog_acquisition_mode_chk:AUTO_BULK,AUTO_KEY,SEMI_MANUAL,MANUAL_ONLY,DROP'
     ];
     tbl text;
     con text;
@@ -2779,7 +2782,8 @@ BEGIN
     FOREACH source_key IN ARRAY ARRAY[
         'RRL', 'RADIOLINK', 'PWP', 'BROADCAST_RADIO', 'BROADCAST_TV',
         'AMATEUR', 'AIRPORT', 'GSM', 'PKP', 'REGISTRY',
-        'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB', 'WEBSDR'
+        'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB', 'WEBSDR',
+        'REPEATERBOOK', 'KRRIT'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM source_catalog WHERE key = source_key) THEN
             RAISE EXCEPTION 'missing seeded source_catalog row %', source_key;
@@ -2846,7 +2850,8 @@ DECLARE
     specs text[] := ARRAY[
         'fetch_cache:source_key,request_key',
         'fetch_budget:source_key',
-        'source_freshness:source_key'
+        'source_freshness:source_key',
+        'manual_imports:license_confirmed'
     ];
     tbl text;
     cols text[];
