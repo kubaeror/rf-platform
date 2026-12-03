@@ -305,6 +305,12 @@ jobs:
         env:
           DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 
+      - name: Worker runtime DB tests
+        run: (cd backend && cargo test -p worker-runtime -- --ignored)
+        env:
+          DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+          REDIS_URL: redis://localhost:6379
+
   backup-restore:
     name: backup-restore
     if: github.event_name != 'schedule'

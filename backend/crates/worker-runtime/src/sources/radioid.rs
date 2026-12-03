@@ -114,16 +114,26 @@ pub async fn upsert_with_options(
 
     let mut tx = pool.begin().await?;
     if !unique.is_empty() && unique.len() >= prune_min {
-        let ids: Vec<i64> = unique.iter().map(|entry| entry.dmr_id).collect();
-        sqlx::query(
-            "DELETE FROM callsign_directory
-             WHERE source = 'RADIOID'
-               AND dmr_id IS NOT NULL
-               AND NOT (dmr_id = ANY($1))",
+        let existing: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM callsign_directory
+             WHERE source = 'RADIOID' AND dmr_id IS NOT NULL",
         )
-        .bind(&ids)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
+        // A truncated but still above-floor feed must not wipe the directory:
+        // require the new snapshot to retain at least half of the current rows.
+        if existing > 0 && (unique.len() as i64) * 2 >= existing {
+            let ids: Vec<i64> = unique.iter().map(|entry| entry.dmr_id).collect();
+            sqlx::query(
+                "DELETE FROM callsign_directory
+                 WHERE source = 'RADIOID'
+                   AND dmr_id IS NOT NULL
+                   AND NOT (dmr_id = ANY($1))",
+            )
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     for chunk in unique.chunks(BATCH_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(

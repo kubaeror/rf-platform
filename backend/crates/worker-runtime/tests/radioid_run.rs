@@ -164,6 +164,13 @@ async fn radioid_304_does_not_rewrite_rows(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
+    let first_success: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM worker_heartbeats WHERE worker = 'radioid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(first_success.is_some());
     let before: i64 = sqlx::query_scalar("SELECT count(*) FROM callsign_directory")
         .fetch_one(&pool)
         .await
@@ -196,6 +203,28 @@ async fn radioid_304_does_not_rewrite_rows(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(cache, "NOT_MODIFIED");
+    let (status, second_success): (String, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, last_success_at FROM worker_heartbeats WHERE worker = 'radioid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "OK");
+    assert!(second_success > first_success);
+    let freshness: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'RADIOID'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(freshness > first_success);
+    let run: String = sqlx::query_scalar(
+        "SELECT status FROM worker_runs WHERE worker = 'radioid' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run, "OK");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -346,4 +375,71 @@ async fn network_error_does_not_persist_the_source_url(pool: PgPool) {
             "persisted secret: {message}"
         );
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn invalid_200_records_cache_error_and_keeps_validators(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let url = mock_sequence(
+        vec![
+            ("200 OK", vec![("ETag", "\"v1\"")], USERS),
+            ("200 OK", vec![("ETag", "\"v2\"")], b"RADIO_ID,CALLSIGN\n"),
+        ],
+        captured,
+    )
+    .await;
+    set_source_url(&pool, &url).await;
+    let store = ManualImportStore::in_memory();
+    run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .unwrap()
+        .unwrap();
+    let (first_etag, first_hash): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT etag, content_sha256 FROM fetch_cache WHERE source_key = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(first_etag.as_deref(), Some("\"v1\""));
+    assert!(first_hash.is_some());
+
+    let error = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .expect_err("a header-only 200 body must fail");
+    assert!(error.to_string().contains("no valid callsign rows"));
+
+    let cache: String =
+        sqlx::query_scalar("SELECT status FROM fetch_cache WHERE source_key = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache, "ERROR");
+    let (etag, hash): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT etag, content_sha256 FROM fetch_cache WHERE source_key = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(etag, first_etag, "failed 200 must keep the last good ETag");
+    assert_eq!(hash, first_hash, "failed 200 must keep the last good hash");
+
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM callsign_directory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 2, "the last good snapshot must survive");
+    let (heartbeat, heartbeat_error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, last_error FROM worker_heartbeats WHERE worker = 'radioid'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(heartbeat, "FAILED");
+    assert!(heartbeat_error.unwrap().contains("no valid callsign rows"));
+    let (run, run_error): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, error FROM worker_runs WHERE worker = 'radioid' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run, "FAILED");
+    assert!(run_error.unwrap().contains("no valid callsign rows"));
 }

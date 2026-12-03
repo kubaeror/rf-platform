@@ -92,3 +92,42 @@ async fn prune_removes_ids_missing_from_a_full_snapshot(pool: sqlx::PgPool) {
     assert_eq!(count, 1);
     assert_eq!(dmr, 1);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn prune_requires_half_the_existing_directory_and_stays_in_source(pool: sqlx::PgPool) {
+    let four = parse_csv(
+        b"RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,COUNTRY\n1,AAA,,,PL\n2,BBB,,,PL\n3,CCC,,,PL\n4,DDD,,,PL\n",
+    )
+    .unwrap();
+    upsert_with_options(&pool, &four.entries, 1).await.unwrap();
+    sqlx::query(
+        "INSERT INTO callsign_directory (source, dmr_id, callsign) VALUES ('OTHER', 1, 'ZZZ')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let one = parse_csv(b"RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,COUNTRY\n1,AAA,,,PL\n").unwrap();
+    upsert_with_options(&pool, &one.entries, 1).await.unwrap();
+    let radioid: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM callsign_directory WHERE source = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(radioid, 4, "a sub-half snapshot must not prune");
+
+    let two =
+        parse_csv(b"RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,COUNTRY\n1,AAA,,,PL\n2,BBB,,,PL\n")
+            .unwrap();
+    upsert_with_options(&pool, &two.entries, 1).await.unwrap();
+    let (radioid, other): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM callsign_directory WHERE source = 'RADIOID'),
+                (SELECT count(*) FROM callsign_directory WHERE source = 'OTHER')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(radioid, 2);
+    assert_eq!(other, 1, "prune must not touch other sources");
+}
