@@ -4,7 +4,7 @@
 
 **Goal:** Ship Phase B: five UKE open-data sources (hotspots JST, telecom operators, unlicensed radio equipment, SIIS broadband archive, numbering plans), their workers, APIs, map layers, and admin/user views.
 
-**Architecture:** One shared `worker-runtime` image, one process per source via `WORKER_SOURCE`. A single migration `0025` adds the provenance columns, three new tables (`external_equipment`, `numbering_plans`, `broadband_sites`), extends the worker data-category allowlist, and seeds all five sources/workers/freshness rows. New adapters reuse `fetch-runtime` for budget, conditional GET, freshness, and heartbeat. A shared `external` API module exposes sites/operators/equipment/broadband/numbering; the tile endpoint gains current-only `external_sites` and `broadband_sites` layers. The frontend adds two map layers and one Open Data page with Operators, Equipment, and Numbering tabs.
+**Architecture:** One shared `worker-runtime` image, one process per source via `WORKER_SOURCE`. A single migration `0025` adds the provenance columns, four new tables (`external_equipment`, `external_equipment_stations`, `numbering_plans`, `broadband_sites`), extends the worker data-category allowlist, and seeds all five sources/workers/freshness rows. New adapters reuse `fetch-runtime` for budget, conditional GET, freshness, and heartbeat. A shared `external` API module exposes sites/operators/equipment/broadband/numbering; the tile endpoint gains current-only `external_sites` and `broadband_sites` layers. The frontend adds two map layers and one Open Data page with Operators, Equipment, and Numbering tabs.
 
 **Tech Stack:** Rust 1.100, SQLx/PostgreSQL/PostGIS, reqwest (rustls), `calamine` 0.39, `quick-xml` 0.42, `zip` 9, `csv` 1.4, Tokio, React/TypeScript, MapLibre, MSW.
 
@@ -768,7 +768,7 @@ git commit -m "feat(api): expose Phase B external data and tiles"
 
 **Interfaces:**
 - Consumes: Task 7 endpoints, existing `Page<T>` envelope, existing map source/layer patterns.
-- Produces: `/open-data` page with Operators / Equipment / Numbering tabs; map layers `Hotspoty JST` and `SIIS 2021 (archiwalne)`.
+- Produces: `/open-data` page with Operators / Equipment / Numbering tabs; map layers `Hotspoty JST` and `SIIS 2020 (archiwalne)`.
 
 - [ ] **Step 1: Write the failing UI test**
 
@@ -797,7 +797,7 @@ Run: `npm test -- --run src/features/open-data/open-data.test.tsx`
 - `mapSources.ts`: add both to the current-only tile set; do not include them in historical snapshot sync.
 - `mapLayers.ts`: add circle layers with distinct colors, `LAYER_ORDER`, popup properties.
 - `stores/ui.ts`: add `showHotspots: true`, `showBroadband: true`; hide both when `asOf !== null`.
-- `LayerToggles.tsx`: add labels `Hotspoty JST` and `SIIS 2021 (archiwalne)`.
+- `LayerToggles.tsx`: add labels `Hotspoty JST` and `SIIS 2020 (archiwalne)`.
 - `MapView.tsx`: click handling/popup for both layers.
 - Update `map.test.tsx` source/layer counts and add visibility assertions.
 
