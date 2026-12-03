@@ -331,4 +331,19 @@ async fn network_error_does_not_persist_the_source_url(pool: PgPool) {
         .expect_err("connection refused must fail");
     assert!(!error.to_string().contains("127.0.0.1"));
     assert!(!error.to_string().contains("secret-token"));
+
+    let (heartbeat_error, freshness_error): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT (SELECT last_error FROM worker_heartbeats WHERE worker = 'radioid'),
+                (SELECT last_error FROM source_freshness WHERE source_key = 'RADIOID')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for message in [heartbeat_error, freshness_error].into_iter().flatten() {
+        assert!(!message.contains("127.0.0.1"), "persisted URL: {message}");
+        assert!(
+            !message.contains("secret-token"),
+            "persisted secret: {message}"
+        );
+    }
 }
