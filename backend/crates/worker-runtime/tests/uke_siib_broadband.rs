@@ -202,10 +202,16 @@ async fn upsert_is_idempotent_and_sets_archival_provenance(pool: PgPool) {
     let mut updated = site(
         "000123",
         "Węzeł Warszawa Centrum po zmianie",
-        Some(52.2297),
-        Some(21.0122),
+        Some(50.0647),
+        Some(19.945),
     );
     updated.operator_name = Some("Nowy operator".to_string());
+    updated.raw = json!({
+        "id": "000123",
+        "voivodeship_code_value": "12",
+        "county_code_value": "1201",
+        "city_code_value": "0950681",
+    });
     let second = upsert(&pool, &[updated], at(2)).await.unwrap();
     assert_eq!(second.seen, 1);
     assert_eq!(second.changed, 1);
@@ -263,9 +269,11 @@ async fn upsert_is_idempotent_and_sets_archival_provenance(pool: PgPool) {
         Some("Urząd Komunikacji Elektronicznej")
     );
     assert_eq!(confidence, "MEDIUM");
-    assert!((latitude.unwrap() - 52.2297).abs() < 1e-9);
-    assert!((longitude.unwrap() - 21.0122).abs() < 1e-9);
-    assert_eq!(raw["voivodeship_code_value"], json!("14"));
+    assert!((latitude.unwrap() - 50.0647).abs() < 1e-9);
+    assert!((longitude.unwrap() - 19.945).abs() < 1e-9);
+    assert_eq!(raw["voivodeship_code_value"], json!("12"));
+    assert_eq!(raw["county_code_value"], json!("1201"));
+    assert_eq!(raw["city_code_value"], json!("0950681"));
     assert_eq!(fetched_at, at(2));
 
     let (geo_lon, geo_lat): (f64, f64) = sqlx::query_as(
@@ -276,18 +284,22 @@ async fn upsert_is_idempotent_and_sets_archival_provenance(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!((geo_lon - 21.0122).abs() < 1e-9);
-    assert!((geo_lat - 52.2297).abs() < 1e-9);
+    assert!((geo_lon - 19.945).abs() < 1e-9);
+    assert!((geo_lat - 50.0647).abs() < 1e-9);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn prune_requires_half_the_existing_rows_and_is_source_scoped(pool: PgPool) {
+    // Deliberately older than the threshold run_start at(3): an unscoped
+    // DELETE would remove this row, so the surviving count proves the prune
+    // predicate is scoped.
     sqlx::query(
         "INSERT INTO broadband_sites
-             (source, external_id, snapshot_date, confidence)
-         VALUES ('OTHER_SOURCE', 'other', DATE '2020-12-31', 'LOW')",
+             (source, external_id, snapshot_date, confidence, fetched_at)
+         VALUES ('OTHER_SOURCE', 'other', DATE '2020-12-31', 'LOW', $1)",
     )
+    .bind(at(1))
     .execute(&pool)
     .await
     .unwrap();

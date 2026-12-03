@@ -56,6 +56,16 @@ async fn mock_http(
     body: Vec<u8>,
     captured: Arc<Mutex<Option<String>>>,
 ) -> String {
+    mock_http_path("/2020.zip", status, headers, body, captured).await
+}
+
+async fn mock_http_path(
+    path: &'static str,
+    status: &'static str,
+    headers: Vec<(&'static str, &'static str)>,
+    body: Vec<u8>,
+    captured: Arc<Mutex<Option<String>>>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -75,7 +85,7 @@ async fn mock_http(
         stream.write_all(response.as_bytes()).await.unwrap();
         stream.write_all(&body).await.unwrap();
     });
-    format!("http://{address}/2020.zip")
+    format!("http://{address}{path}")
 }
 
 async fn mock_sequence(responses: Vec<MockResponse>, captured: Arc<Mutex<Vec<String>>>) -> String {
@@ -483,6 +493,85 @@ async fn corrupt_200_records_cache_error_and_keeps_last_good_snapshot(pool: PgPo
     .await
     .unwrap();
     assert_eq!(rows, 3, "the last good snapshot must survive");
+    let heartbeat: String = sqlx::query_scalar(
+        "SELECT status FROM worker_heartbeats
+         WHERE worker = 'uke-siib-broadband-worker'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(heartbeat, "FAILED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn broadband_5xx_records_error_without_leaking_the_url(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(None));
+    let url = mock_http_path(
+        "/secret-token.zip",
+        "500 Internal Server Error",
+        vec![],
+        Vec::new(),
+        captured.clone(),
+    )
+    .await;
+    set_source_url(&pool, &url).await;
+
+    let store = ManualImportStore::in_memory();
+    let error = run_once(&pool, &store, WorkerSource::UkeSiibBroadband)
+        .await
+        .expect_err("500 must fail the run");
+    assert!(error.to_string().contains("HTTP 500"));
+    assert!(
+        !error.to_string().contains("secret-token"),
+        "the bulk URL leaked into the returned error: {error}"
+    );
+
+    let request = captured.lock().await.clone().unwrap();
+    assert!(request.starts_with("GET /secret-token.zip "));
+
+    let (run_error, freshness_error): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT (SELECT error FROM worker_runs
+                   WHERE worker = 'uke-siib-broadband-worker'
+                   ORDER BY id DESC LIMIT 1),
+                (SELECT last_error FROM source_freshness
+                   WHERE source_key = 'UKE_SIIB_BROADBAND')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (kind, message) in [
+        ("worker_runs.error", run_error),
+        ("source_freshness.last_error", freshness_error),
+    ] {
+        let message = message.unwrap_or_else(|| panic!("{kind} must be recorded"));
+        assert!(message.contains("HTTP 500"), "{kind}: {message}");
+        assert!(
+            !message.contains("secret-token"),
+            "persisted URL in {kind}: {message}"
+        );
+        assert!(
+            !message.contains("127.0.0.1"),
+            "persisted URL host in {kind}: {message}"
+        );
+    }
+
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM broadband_sites WHERE source = 'UKE_SIIB_BROADBAND'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+    let (cache, next_allowed): (String, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'UKE_SIIB_BROADBAND'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache, "ERROR");
+    assert!(next_allowed.is_some_and(|value| value > Utc::now()));
     let heartbeat: String = sqlx::query_scalar(
         "SELECT status FROM worker_heartbeats
          WHERE worker = 'uke-siib-broadband-worker'",
