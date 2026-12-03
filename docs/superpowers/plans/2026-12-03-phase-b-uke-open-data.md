@@ -521,10 +521,10 @@ git commit -m "feat(worker): add UKE telecom operators worker"
 **Interfaces:**
 - Produces:
   - `pub enum Cell { Empty, Text(String), Number(f64), Bool(bool) }` with `as_text`, `as_f64`, `as_i64`.
-  - `pub struct Workbook<'a> { ... }` with `Workbook::open(&mut ZipArchive<File>)`, `for_each_row(&mut self, sheet: &str, f: impl FnMut(usize, Vec<Cell>) -> anyhow::Result<()>)`.
+  - `pub struct Workbook<R: Read + Seek> { ... }` with `Workbook::open(reader: R)`, `for_each_row(&mut self, sheet: &str, f: impl FnMut(usize, Vec<Cell>) -> anyhow::Result<()>)`. The outer ZIP contains XLSX members: extract each `*.xlsx` member to a `NamedTempFile` and open that file; do not load the 179 MB workbook into memory.
   - `pub struct EquipmentEntry { pub external_id: String, pub entity_name: String, ... }`
   - `pub struct EquipmentStation { pub external_id: String, pub equipment_external_id: String, ... pub latitude: Option<f64>, pub longitude: Option<f64>, pub frequency_specs: serde_json::Value }`
-  - `pub fn parse_workbook(zip: &mut ZipArchive<File>) -> anyhow::Result<(Vec<EquipmentEntry>, Vec<EquipmentStation>)>` — or a streaming variant with a callback.
+  - `pub fn parse_workbook(zip_path: &Path, ...) -> anyhow::Result<()>` with callbacks for entries/stations, or an equivalent streaming design. `Wpisy` (31,954 rows) may be collected; `Warunki` (766k rows) must stream to the DB in bounded batches.
   - `pub async fn upsert(pool, entries, stations, run_start) -> Result<RunStats>`
   - `pub async fn run(pool, policy) -> Result<Option<RunStats>>`
   - `WorkerSource::UkeUnlicensedEquipment`, worker `uke-unlicensed-equipment-worker`, interval 30 days, CLI `uke-unlicensed-equipment`.
