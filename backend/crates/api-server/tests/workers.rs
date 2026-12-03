@@ -102,12 +102,17 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "REPEATERBOOK",
         "RRL",
         "SONDEHUB",
+        "UKE_HOTSPOTS",
+        "UKE_NUMBERING",
+        "UKE_SIIB_BROADBAND",
+        "UKE_TELECOM_OPERATORS",
+        "UKE_UNLICENSED_EQUIPMENT",
         "WEBSDR",
     ];
     expected_sources.sort_unstable();
     assert_eq!(
         source_keys, expected_sources,
-        "the ten ingest, four live, and three external sources are seeded"
+        "the ten ingest, four live, three external, and five UKE open-data sources are seeded"
     );
 
     #[allow(clippy::type_complexity)]
@@ -135,7 +140,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 6, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 11, "all deployed workers are seeded");
     let expected = [
         (
             "brandmeister",
@@ -213,6 +218,81 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             Some(7),
         ),
         (
+            "uke-hotspots-worker",
+            "UKE_HOTSPOTS",
+            "UKE_OPEN_DATA",
+            "EXTERNAL_SITES",
+            "FETCH_SYNC",
+            "HTTP_XLSX",
+            "service",
+            "interval",
+            100,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "uke-numbering-worker",
+            "UKE_NUMBERING",
+            "UKE_OPEN_DATA",
+            "NUMBERING",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            140,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "uke-siib-broadband-worker",
+            "UKE_SIIB_BROADBAND",
+            "UKE_OPEN_DATA",
+            "BROADBAND",
+            "FETCH_SYNC",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            130,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "uke-telecom-operators-worker",
+            "UKE_TELECOM_OPERATORS",
+            "UKE_OPEN_DATA",
+            "OPERATORS",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            110,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "uke-unlicensed-equipment-worker",
+            "UKE_UNLICENSED_EQUIPMENT",
+            "UKE_OPEN_DATA",
+            "EQUIPMENT",
+            "FETCH_SYNC",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            120,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
             "web-sdr",
             "WEBSDR",
             "LIVE_RF",
@@ -277,8 +357,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 17);
-    assert_eq!(worker_count, 6);
+    assert_eq!(source_count, 22);
+    assert_eq!(worker_count, 11);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -440,6 +520,51 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "UKE_HOTSPOTS",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "ARCHIVAL",
+            true,
+        ),
+        (
+            "UKE_NUMBERING",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "UKE_SIIB_BROADBAND",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "ARCHIVAL",
+            true,
+        ),
+        (
+            "UKE_TELECOM_OPERATORS",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "UKE_UNLICENSED_EQUIPMENT",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "MONTHLY",
+            true,
+        ),
+        (
             "WEBSDR",
             "LIVE_RF",
             "FREE_NO_KEY",
@@ -450,7 +575,11 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         ),
     ];
 
-    assert_eq!(rows.len(), expected.len(), "sixteen source rows are seeded");
+    assert_eq!(
+        rows.len(),
+        expected.len(),
+        "twenty-two source rows are seeded"
+    );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
             (
@@ -480,13 +609,17 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(uke, 10, "ten UKE sources are seeded");
     assert_eq!(live, 4, "four live sources are seeded");
 
-    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+    let counts: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT \
              (SELECT count(*) FROM external_sites), \
              (SELECT count(*) FROM external_site_channels), \
              (SELECT count(*) FROM external_operators), \
              (SELECT count(*) FROM callsign_directory), \
-             (SELECT count(*) FROM manual_imports)",
+             (SELECT count(*) FROM manual_imports), \
+             (SELECT count(*) FROM external_equipment), \
+             (SELECT count(*) FROM external_equipment_stations), \
+             (SELECT count(*) FROM numbering_plans), \
+             (SELECT count(*) FROM broadband_sites)",
     )
     .fetch_one(&pool)
     .await
@@ -494,7 +627,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
 
     assert_eq!(
         counts,
-        (0, 0, 0, 0, 0),
+        (0, 0, 0, 0, 0, 0, 0, 0, 0),
         "external data tables and manual_imports must start empty after migrations"
     );
 }
@@ -563,6 +696,11 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "fm-poland",
             "sondehub",
             "web-sdr",
+            "uke-hotspots-worker",
+            "uke-telecom-operators-worker",
+            "uke-unlicensed-equipment-worker",
+            "uke-siib-broadband-worker",
+            "uke-numbering-worker",
             "legacy-worker"
         ],
         "default order is category ASC, priority ASC, worker ASC"
@@ -775,6 +913,10 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec!["sondehub"]
     );
     assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=OPERATORS").await,
+        vec!["uke-telecom-operators-worker"]
+    );
+    assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "kind=LIVE_STREAM").await,
         vec!["sondehub"]
     );
@@ -793,7 +935,12 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "repeaterbook",
             "fm-poland",
             "sondehub",
-            "web-sdr"
+            "web-sdr",
+            "uke-hotspots-worker",
+            "uke-telecom-operators-worker",
+            "uke-unlicensed-equipment-worker",
+            "uke-siib-broadband-worker",
+            "uke-numbering-worker"
         ]
     );
     assert_eq!(
@@ -804,7 +951,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        6
+        11
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,
