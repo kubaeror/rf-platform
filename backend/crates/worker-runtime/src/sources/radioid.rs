@@ -130,3 +130,134 @@ fn find(headers: &[String], aliases: &[&str]) -> Option<usize> {
         .iter()
         .position(|header| aliases.contains(&header.as_str()))
 }
+
+use std::time::Duration;
+
+use reqwest::header::{
+    ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER, USER_AGENT,
+};
+use sha2::{Digest, Sha256};
+
+use crate::run::SourcePolicy;
+
+const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Fetch `user.csv`, honour conditional GET/budget, and upsert callsign rows.
+pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<RunStats>> {
+    let url = policy
+        .bulk_source_url
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("RADIOID has no bulk source URL"))?;
+    let now = chrono::Utc::now();
+    let budget = fetch_runtime::reserve_budget(pool, "RADIOID", now).await?;
+    if !budget.allowed {
+        tracing::info!(
+            next_allowed_at = ?budget.next_allowed_at,
+            "RADIOID budget exhausted; skipping fetch"
+        );
+        return Ok(Some(RunStats::default()));
+    }
+
+    let conditional = fetch_runtime::conditional_headers(pool, "RADIOID", url).await?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .user_agent("rf-platform-radioid/0.1")
+        .build()?;
+    let mut request = client
+        .get(url)
+        .header(USER_AGENT, "rf-platform-radioid/0.1");
+    if let Some(etag) = conditional.etag.as_deref() {
+        request = request.header(IF_NONE_MATCH, etag);
+    }
+    if let Some(last_modified) = conditional.last_modified.as_deref() {
+        request = request.header(IF_MODIFIED_SINCE, last_modified);
+    }
+
+    let response = request.send().await?;
+    let status = response.status();
+    let etag = header_value(&response, ETAG);
+    let last_modified = header_value(&response, LAST_MODIFIED);
+
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        fetch_runtime::record_not_modified(pool, "RADIOID", url, now).await?;
+        return Ok(Some(RunStats::default()));
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok());
+        let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
+            .or(Some(now + chrono::Duration::seconds(60)));
+        let error_status = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            fetch_runtime::ErrorStatus::RateLimited
+        } else {
+            fetch_runtime::ErrorStatus::Error
+        };
+        fetch_runtime::record_error(
+            pool,
+            "RADIOID",
+            url,
+            now,
+            error_status,
+            &format!("RadioID HTTP {status}"),
+            next,
+        )
+        .await?;
+        anyhow::bail!("RadioID rate limited or unavailable: HTTP {status}");
+    }
+    if !status.is_success() {
+        fetch_runtime::record_error(
+            pool,
+            "RADIOID",
+            url,
+            now,
+            fetch_runtime::ErrorStatus::Error,
+            &format!("RadioID HTTP {status}"),
+            Some(now + chrono::Duration::seconds(300)),
+        )
+        .await?;
+        anyhow::bail!("RadioID fetch failed: HTTP {status}");
+    }
+
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_BODY_BYTES)
+    {
+        anyhow::bail!("RadioID response exceeds the size limit");
+    }
+    let bytes = response.bytes().await?;
+    if bytes.len() as u64 > MAX_BODY_BYTES {
+        anyhow::bail!("RadioID response exceeds the size limit");
+    }
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    let report = parse_csv(&bytes)?;
+    if report.entries.is_empty() {
+        anyhow::bail!("RadioID response contains no valid callsign rows");
+    }
+    let stats = upsert(pool, &report.entries).await?;
+    fetch_runtime::record_success(
+        pool,
+        "RADIOID",
+        url,
+        now,
+        etag.as_deref(),
+        last_modified.as_deref(),
+        &sha256,
+    )
+    .await?;
+    tracing::info!(
+        seen = stats.seen,
+        skipped = report.skipped,
+        "RadioID callsign import complete"
+    );
+    Ok(Some(stats))
+}
+
+fn header_value(response: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}

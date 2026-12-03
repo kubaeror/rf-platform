@@ -1,0 +1,215 @@
+use std::sync::Arc;
+
+use blob_store::ManualImportStore;
+use chrono::Utc;
+use sqlx::PgPool;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+use worker_runtime::{WorkerSource, run_once};
+
+#[allow(clippy::type_complexity)]
+type MockResponse = (
+    &'static str,
+    Vec<(&'static str, &'static str)>,
+    &'static [u8],
+);
+
+async fn mock_http(
+    status: &'static str,
+    headers: Vec<(&'static str, &'static str)>,
+    body: &'static [u8],
+    captured: Arc<Mutex<Option<String>>>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = vec![0u8; 8192];
+        let read = stream.read(&mut request).await.unwrap();
+        *captured.lock().await = Some(String::from_utf8_lossy(&request[..read]).to_string());
+
+        let mut response = format!("HTTP/1.1 {status}\r\n");
+        for (name, value) in headers {
+            response.push_str(&format!("{name}: {value}\r\n"));
+        }
+        response.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ));
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
+    });
+    format!("http://{address}/user.csv")
+}
+
+async fn mock_sequence(responses: Vec<MockResponse>, captured: Arc<Mutex<Vec<String>>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        for (status, headers, body) in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 8192];
+            let read = stream.read(&mut request).await.unwrap();
+            captured
+                .lock()
+                .await
+                .push(String::from_utf8_lossy(&request[..read]).to_string());
+
+            let mut response = format!("HTTP/1.1 {status}\r\n");
+            for (name, value) in headers {
+                response.push_str(&format!("{name}: {value}\r\n"));
+            }
+            response.push_str(&format!(
+                "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ));
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+        }
+    });
+    format!("http://{address}/user.csv")
+}
+
+async fn set_source_url(pool: &PgPool, url: &str) {
+    sqlx::query(
+        "UPDATE source_catalog
+         SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 10
+         WHERE key = 'RADIOID'",
+    )
+    .bind(url)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+const USERS: &[u8] = b"RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n\
+1023007,VA3BOC,Hans,,Cornwall,Ontario,Canada\n\
+1023008,VE3JMR,Mark,,Niagara Falls,Ontario,Canada\n";
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn radioid_run_downloads_and_upserts(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(None));
+    let url = mock_http(
+        "200 OK",
+        vec![("Content-Type", "text/csv"), ("ETag", "\"v1\"")],
+        USERS,
+        captured,
+    )
+    .await;
+    set_source_url(&pool, &url).await;
+
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 2);
+    assert_eq!(stats.changed, 2);
+
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM callsign_directory WHERE source = 'RADIOID'),
+                (SELECT count(*) FROM worker_runs WHERE worker = 'radioid' AND status = 'OK')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 1));
+    let cache: String =
+        sqlx::query_scalar("SELECT status FROM fetch_cache WHERE source_key = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache, "OK");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn radioid_304_does_not_rewrite_rows(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let url = mock_sequence(
+        vec![
+            (
+                "200 OK",
+                vec![
+                    ("ETag", "\"v1\""),
+                    ("Last-Modified", "Wed, 03 Dec 2026 10:00:00 GMT"),
+                ],
+                USERS,
+            ),
+            ("304 Not Modified", vec![], b""),
+        ],
+        captured.clone(),
+    )
+    .await;
+    set_source_url(&pool, &url).await;
+    let store = ManualImportStore::in_memory();
+    run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .unwrap()
+        .unwrap();
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM callsign_directory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let stats = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 0);
+    assert_eq!(stats.changed, 0);
+
+    let requests = captured.lock().await.clone();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]
+            .to_ascii_lowercase()
+            .contains("if-none-match: \"v1\""),
+        "conditional ETag missing: {}",
+        requests[1]
+    );
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM callsign_directory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    let cache: String =
+        sqlx::query_scalar("SELECT status FROM fetch_cache WHERE source_key = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache, "NOT_MODIFIED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn radioid_429_sets_next_allowed_and_returns_error(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(None));
+    let url = mock_http(
+        "429 Too Many Requests",
+        vec![("Retry-After", "60")],
+        b"",
+        captured,
+    )
+    .await;
+    set_source_url(&pool, &url).await;
+    let store = ManualImportStore::in_memory();
+    let error = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .expect_err("429 must fail the run");
+    assert!(error.to_string().contains("rate"));
+
+    let next_allowed: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar("SELECT next_allowed_at FROM fetch_budget WHERE source_key = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(next_allowed.is_some_and(|value| value > Utc::now()));
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM callsign_directory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
