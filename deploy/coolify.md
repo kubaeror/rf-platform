@@ -142,9 +142,15 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`; no port. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook` or `WORKER_SOURCE=radioid`. Set a non-empty `ports_exposes` (for example `8080`, unused) because Coolify rejects an empty compose port range; no domain or healthcheck. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
+
+Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`) and
+`rf-radioid-worker` (`WORKER_SOURCE=radioid`). Both share the worker image and
+the API's `DATABASE_URL`/`S3_*` environment. The RadioID worker fetches the
+public CSV daily; the RepeaterBook worker polls the manual inbox every five
+minutes.
 
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
