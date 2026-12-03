@@ -17,8 +17,10 @@ path = "src/main.rs"
 anyhow = "1.0.104"
 blob-store = { path = "../blob-store" }
 bytes = "1.12.1"
+calamine = "0.39.0"
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
+core-models = { path = "../core-models" }
 csv = "1.4.0"
 dotenvy = "0.15.7"
 fetch-runtime = { path = "../fetch-runtime" }
@@ -35,4 +37,5 @@ uuid = { version = "1.29.0", features = ["v4", "serde"] }
 zip = "9.0.0"
 
 [dev-dependencies]
+rust_xlsxwriter = "0.101"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "io-util", "sync", "time"] }

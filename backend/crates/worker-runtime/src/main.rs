@@ -75,6 +75,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "repeaterbook" => Ok(WorkerSource::RepeaterBook),
         "radioid" => Ok(WorkerSource::RadioId),
+        "uke-hotspots" => Ok(WorkerSource::UkeHotspots),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }

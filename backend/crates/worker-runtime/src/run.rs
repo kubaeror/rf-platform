@@ -16,6 +16,7 @@ use crate::sources::repeaterbook;
 pub enum WorkerSource {
     RepeaterBook,
     RadioId,
+    UkeHotspots,
 }
 
 impl WorkerSource {
@@ -23,6 +24,7 @@ impl WorkerSource {
         match self {
             Self::RepeaterBook => "repeaterbook",
             Self::RadioId => "radioid",
+            Self::UkeHotspots => "uke-hotspots-worker",
         }
     }
 
@@ -30,6 +32,7 @@ impl WorkerSource {
         match self {
             Self::RepeaterBook => "REPEATERBOOK",
             Self::RadioId => "RADIOID",
+            Self::UkeHotspots => "UKE_HOTSPOTS",
         }
     }
 
@@ -37,6 +40,7 @@ impl WorkerSource {
         match self {
             Self::RepeaterBook => Duration::from_secs(300),
             Self::RadioId => Duration::from_secs(86_400),
+            Self::UkeHotspots => Duration::from_secs(2_592_000),
         }
     }
 }
@@ -153,6 +157,7 @@ async fn run_inner(
                 result
             }
             WorkerSource::RadioId => crate::sources::radioid::run(pool, &policy).await,
+            WorkerSource::UkeHotspots => crate::sources::uke_hotspots::run(pool, &policy).await,
         }
     })
     .await?;
