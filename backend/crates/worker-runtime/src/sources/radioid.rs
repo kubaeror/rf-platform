@@ -1,5 +1,7 @@
 //! RadioID.net `user.csv` adapter for `callsign_directory`.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
@@ -7,6 +9,7 @@ use sqlx::{PgPool, QueryBuilder};
 use crate::heartbeat::RunStats;
 
 const BATCH_SIZE: usize = 1000;
+const PRUNE_MIN_ENTRIES: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RadioIdEntry {
@@ -89,8 +92,40 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
 }
 
 pub async fn upsert(pool: &PgPool, entries: &[RadioIdEntry]) -> Result<RunStats> {
+    upsert_with_options(pool, entries, PRUNE_MIN_ENTRIES).await
+}
+
+/// Upsert and, for a full snapshot above `prune_min`, remove directory IDs
+/// that disappeared from the source. The threshold protects a truncated or
+/// partial download from wiping the directory.
+pub async fn upsert_with_options(
+    pool: &PgPool,
+    entries: &[RadioIdEntry],
+    prune_min: usize,
+) -> Result<RunStats> {
+    // A malformed export can repeat a RADIO_ID. PostgreSQL refuses a single
+    // INSERT whose ON CONFLICT target appears twice, so keep the last row per
+    // ID before batching.
+    let mut by_id: BTreeMap<i64, RadioIdEntry> = BTreeMap::new();
+    for entry in entries {
+        by_id.insert(entry.dmr_id, entry.clone());
+    }
+    let unique: Vec<RadioIdEntry> = by_id.into_values().collect();
+
     let mut tx = pool.begin().await?;
-    for chunk in entries.chunks(BATCH_SIZE) {
+    if !unique.is_empty() && unique.len() >= prune_min {
+        let ids: Vec<i64> = unique.iter().map(|entry| entry.dmr_id).collect();
+        sqlx::query(
+            "DELETE FROM callsign_directory
+             WHERE source = 'RADIOID'
+               AND dmr_id IS NOT NULL
+               AND NOT (dmr_id = ANY($1))",
+        )
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for chunk in unique.chunks(BATCH_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(
             "INSERT INTO callsign_directory (source, dmr_id, callsign, name, country) ",
         );
@@ -112,8 +147,8 @@ pub async fn upsert(pool: &PgPool, entries: &[RadioIdEntry]) -> Result<RunStats>
     }
     tx.commit().await?;
     Ok(RunStats {
-        seen: entries.len() as i64,
-        changed: entries.len() as i64,
+        seen: unique.len() as i64,
+        changed: unique.len() as i64,
         skipped: false,
     })
 }
@@ -177,17 +212,17 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         request = request.header(IF_MODIFIED_SINCE, last_modified);
     }
 
-    let response = request.send().await?;
+    let response = request
+        .send()
+        .await
+        .map_err(|error| anyhow::anyhow!("RadioID request failed: {}", error.without_url()))?;
     let status = response.status();
     let etag = header_value(&response, ETAG);
     let last_modified = header_value(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
         fetch_runtime::record_not_modified(pool, "RADIOID", url, now).await?;
-        return Ok(Some(RunStats {
-            skipped: true,
-            ..RunStats::default()
-        }));
+        return Ok(Some(RunStats::default()));
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         let retry_after = response
@@ -227,38 +262,62 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
         anyhow::bail!("RadioID fetch failed: HTTP {status}");
     }
 
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_BODY_BYTES)
-    {
-        anyhow::bail!("RadioID response exceeds the size limit");
+    let processed = async {
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_BODY_BYTES)
+        {
+            anyhow::bail!("RadioID response exceeds the size limit");
+        }
+        let bytes = response.bytes().await.map_err(|error| {
+            anyhow::anyhow!("RadioID body read failed: {}", error.without_url())
+        })?;
+        if bytes.len() as u64 > MAX_BODY_BYTES {
+            anyhow::bail!("RadioID response exceeds the size limit");
+        }
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        let report = parse_csv(&bytes)?;
+        if report.entries.is_empty() {
+            anyhow::bail!("RadioID response contains no valid callsign rows");
+        }
+        let stats = upsert(pool, &report.entries).await?;
+        fetch_runtime::record_success(
+            pool,
+            "RADIOID",
+            url,
+            now,
+            etag.as_deref(),
+            last_modified.as_deref(),
+            &sha256,
+        )
+        .await?;
+        tracing::info!(
+            seen = stats.seen,
+            skipped = report.skipped,
+            "RadioID callsign import complete"
+        );
+        Ok::<_, anyhow::Error>(stats)
     }
-    let bytes = response.bytes().await?;
-    if bytes.len() as u64 > MAX_BODY_BYTES {
-        anyhow::bail!("RadioID response exceeds the size limit");
+    .await;
+
+    if let Err(error) = &processed {
+        if let Err(cache_error) = fetch_runtime::record_error(
+            pool,
+            "RADIOID",
+            url,
+            now,
+            fetch_runtime::ErrorStatus::Error,
+            "RadioID response processing failed",
+            None,
+        )
+        .await
+        {
+            tracing::error!(%cache_error, "RadioID cache error write failed");
+        }
+        tracing::warn!(%error, "RadioID response processing failed");
     }
-    let sha256 = hex::encode(Sha256::digest(&bytes));
-    let report = parse_csv(&bytes)?;
-    if report.entries.is_empty() {
-        anyhow::bail!("RadioID response contains no valid callsign rows");
-    }
-    let stats = upsert(pool, &report.entries).await?;
-    fetch_runtime::record_success(
-        pool,
-        "RADIOID",
-        url,
-        now,
-        etag.as_deref(),
-        last_modified.as_deref(),
-        &sha256,
-    )
-    .await?;
-    tracing::info!(
-        seen = stats.seen,
-        skipped = report.skipped,
-        "RadioID callsign import complete"
-    );
-    Ok(Some(stats))
+
+    processed.map(Some)
 }
 
 fn header_value(response: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<String> {

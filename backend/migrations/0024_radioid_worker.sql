@@ -20,6 +20,10 @@ VALUES
      'HTTP_CSV', 'service', 'interval', '86400s', 100, true, true, false, NULL)
 ON CONFLICT (worker) DO NOTHING;
 
+ALTER TABLE callsign_directory
+    ADD CONSTRAINT callsign_directory_dmr_id_chk
+    CHECK (dmr_id IS NULL OR dmr_id > 0);
+
 INSERT INTO source_freshness (source_key, data_freshness)
 VALUES ('RADIOID', 'DAILY')
 ON CONFLICT (source_key) DO NOTHING;

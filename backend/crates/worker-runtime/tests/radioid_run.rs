@@ -122,6 +122,21 @@ async fn radioid_run_downloads_and_upserts(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(cache, "OK");
+    let (heartbeat, last_success): (String, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, last_success_at FROM worker_heartbeats WHERE worker = 'radioid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(heartbeat, "OK");
+    assert!(last_success.is_some());
+    let run: String = sqlx::query_scalar(
+        "SELECT status FROM worker_runs WHERE worker = 'radioid' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run, "OK");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -212,6 +227,19 @@ async fn radioid_429_sets_next_allowed_and_returns_error(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(rows, 0);
+    let heartbeat: String =
+        sqlx::query_scalar("SELECT status FROM worker_heartbeats WHERE worker = 'radioid'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(heartbeat, "FAILED");
+    let run: String = sqlx::query_scalar(
+        "SELECT status FROM worker_runs WHERE worker = 'radioid' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run, "FAILED");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -259,4 +287,48 @@ async fn exhausted_budget_skips_http_and_does_not_mark_success(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(run, "DEGRADED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn radioid_5xx_records_cache_error_and_fails(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(None));
+    let url = mock_http("503 Service Unavailable", vec![], b"down", captured).await;
+    set_source_url(&pool, &url).await;
+    let store = ManualImportStore::in_memory();
+    let error = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .expect_err("5xx must fail the run");
+    assert!(error.to_string().contains("HTTP 503"));
+    let cache: String =
+        sqlx::query_scalar("SELECT status FROM fetch_cache WHERE source_key = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache, "ERROR");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM callsign_directory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_error_does_not_persist_the_source_url(pool: PgPool) {
+    sqlx::query(
+        "UPDATE source_catalog
+         SET bulk_source_url = 'http://127.0.0.1:9/secret-token.csv',
+             refresh_interval_secs = 0, daily_budget = 10
+         WHERE key = 'RADIOID'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = ManualImportStore::in_memory();
+    let error = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .expect_err("connection refused must fail");
+    assert!(!error.to_string().contains("127.0.0.1"));
+    assert!(!error.to_string().contains("secret-token"));
 }

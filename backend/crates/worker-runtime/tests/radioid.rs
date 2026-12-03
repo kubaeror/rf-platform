@@ -1,4 +1,4 @@
-use worker_runtime::sources::radioid::{parse_csv, upsert};
+use worker_runtime::sources::radioid::{parse_csv, upsert, upsert_with_options};
 
 #[test]
 fn parses_radioid_headers_and_skips_bad_ids() {
@@ -36,4 +36,59 @@ async fn upsert_is_idempotent_and_updates_names(pool: sqlx::PgPool) {
     .unwrap();
     assert_eq!(count, 1);
     assert_eq!(name.as_deref(), Some("New"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn duplicate_ids_keep_the_last_row_and_bad_rows_roll_back(pool: sqlx::PgPool) {
+    let report = parse_csv(
+        b"RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,COUNTRY\n1,AAA,Old,,PL\n1,BBB,New,,PL\n",
+    )
+    .unwrap();
+    let stats = upsert(&pool, &report.entries).await.unwrap();
+    assert_eq!(stats.seen, 1);
+    let (count, callsign): (i64, String) =
+        sqlx::query_as("SELECT count(*), max(callsign) FROM callsign_directory")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(callsign, "BBB");
+
+    let mut bad = report.entries;
+    bad.push(worker_runtime::sources::radioid::RadioIdEntry {
+        dmr_id: -1,
+        callsign: "BAD".into(),
+        name: None,
+        country: None,
+    });
+    assert!(upsert(&pool, &bad).await.is_err());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM callsign_directory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "failed upsert must roll back");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn prune_removes_ids_missing_from_a_full_snapshot(pool: sqlx::PgPool) {
+    let first =
+        parse_csv(b"RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,COUNTRY\n1,AAA,,,PL\n2,BBB,,,PL\n")
+            .unwrap();
+    upsert_with_options(&pool, &first.entries, 1).await.unwrap();
+
+    let second =
+        parse_csv(b"RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,COUNTRY\n1,AAA,,,PL\n").unwrap();
+    upsert_with_options(&pool, &second.entries, 1)
+        .await
+        .unwrap();
+
+    let (count, dmr): (i64, i64) =
+        sqlx::query_as("SELECT count(*), max(dmr_id) FROM callsign_directory")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(dmr, 1);
 }

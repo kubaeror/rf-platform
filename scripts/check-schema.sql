@@ -2542,7 +2542,8 @@ DECLARE
         'external_site_channels:external_site_channels_freq_rx_chk',
         'external_site_channels:external_site_channels_valid_window_chk',
         'source_catalog:source_catalog_manual_file_types_chk',
-        'source_catalog:source_catalog_manual_max_bytes_chk'
+        'source_catalog:source_catalog_manual_max_bytes_chk',
+        'callsign_directory:callsign_directory_dmr_id_chk'
     ];
     tbl text;
     con text;
