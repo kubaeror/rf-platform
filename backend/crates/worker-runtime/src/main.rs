@@ -1,7 +1,5 @@
 //! One deployable manual worker, selected by `--source`/`WORKER_SOURCE`.
 
-use std::time::Duration;
-
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use sqlx::postgres::PgPoolOptions;
@@ -69,13 +67,14 @@ async fn main() -> Result<()> {
         if args.once {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_secs(300)).await;
+        tokio::time::sleep(source.interval()).await;
     }
 }
 
 fn parse_source(raw: &str) -> Result<WorkerSource> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "repeaterbook" => Ok(WorkerSource::RepeaterBook),
+        "radioid" => Ok(WorkerSource::RadioId),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }

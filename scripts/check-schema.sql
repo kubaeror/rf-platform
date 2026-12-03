@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0023_manual_worker.sql.
+-- 0024_radioid_worker.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2542,7 +2542,8 @@ DECLARE
         'external_site_channels:external_site_channels_freq_rx_chk',
         'external_site_channels:external_site_channels_valid_window_chk',
         'source_catalog:source_catalog_manual_file_types_chk',
-        'source_catalog:source_catalog_manual_max_bytes_chk'
+        'source_catalog:source_catalog_manual_max_bytes_chk',
+        'callsign_directory:callsign_directory_dmr_id_chk'
     ];
     tbl text;
     con text;
@@ -2785,7 +2786,7 @@ BEGIN
         'RRL', 'RADIOLINK', 'PWP', 'BROADCAST_RADIO', 'BROADCAST_TV',
         'AMATEUR', 'AIRPORT', 'GSM', 'PKP', 'REGISTRY',
         'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB', 'WEBSDR',
-        'REPEATERBOOK', 'KRRIT'
+        'REPEATERBOOK', 'KRRIT', 'RADIOID'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM source_catalog WHERE key = source_key) THEN
             RAISE EXCEPTION 'missing seeded source_catalog row %', source_key;
@@ -2793,7 +2794,7 @@ BEGIN
     END LOOP;
 
     FOREACH worker_name IN ARRAY ARRAY[
-        'brandmeister', 'fm-poland', 'sondehub', 'web-sdr', 'repeaterbook'
+        'brandmeister', 'fm-poland', 'sondehub', 'web-sdr', 'repeaterbook', 'radioid'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM worker_catalog WHERE worker = worker_name) THEN
             RAISE EXCEPTION 'missing seeded worker_catalog row %', worker_name;

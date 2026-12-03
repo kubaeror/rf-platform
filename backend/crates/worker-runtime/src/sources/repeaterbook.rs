@@ -413,5 +413,6 @@ pub async fn upsert(
     Ok(RunStats {
         seen: repeaters.len() as i64,
         changed,
+        skipped: false,
     })
 }

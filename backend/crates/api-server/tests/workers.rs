@@ -96,6 +96,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "KRRIT",
         "PKP",
         "PWP",
+        "RADIOID",
         "RADIOLINK",
         "REGISTRY",
         "REPEATERBOOK",
@@ -106,7 +107,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     expected_sources.sort_unstable();
     assert_eq!(
         source_keys, expected_sources,
-        "the ten ingest, four live, and two manual sources are seeded"
+        "the ten ingest, four live, and three external sources are seeded"
     );
 
     #[allow(clippy::type_complexity)]
@@ -134,7 +135,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 5, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 6, "all deployed workers are seeded");
     let expected = [
         (
             "brandmeister",
@@ -165,6 +166,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             true,
             false,
             Some(90),
+        ),
+        (
+            "radioid",
+            "RADIOID",
+            "EXTERNAL_STATIC",
+            "CALLSIGNS",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            100,
+            true,
+            true,
+            false,
+            None,
         ),
         (
             "repeaterbook",
@@ -261,8 +277,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 16);
-    assert_eq!(worker_count, 5);
+    assert_eq!(source_count, 17);
+    assert_eq!(worker_count, 6);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -363,6 +379,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         (
             "PWP",
             "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "RADIOID",
+            "EXTERNAL_STATIC",
             "FREE_NO_KEY",
             true,
             "approved",
@@ -531,6 +556,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
         names(&body),
         vec![
             "derived-a",
+            "radioid",
             "repeaterbook",
             "future-b",
             "brandmeister",
@@ -762,7 +788,13 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=UNKNOWN").await,
-        vec!["repeaterbook", "fm-poland", "sondehub", "web-sdr"]
+        vec![
+            "radioid",
+            "repeaterbook",
+            "fm-poland",
+            "sondehub",
+            "web-sdr"
+        ]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=false").await,
@@ -772,7 +804,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        5
+        6
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

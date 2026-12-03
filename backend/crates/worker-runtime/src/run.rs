@@ -12,23 +12,31 @@ use crate::heartbeat::{HeartbeatStatus, RunStats, record_run, upsert_heartbeat};
 use crate::manual::{claim_next, mark_failed, mark_succeeded};
 use crate::sources::repeaterbook;
 
-pub const EXPECTED_INTERVAL: Duration = Duration::from_secs(300);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerSource {
     RepeaterBook,
+    RadioId,
 }
 
 impl WorkerSource {
     pub fn worker_name(self) -> &'static str {
         match self {
             Self::RepeaterBook => "repeaterbook",
+            Self::RadioId => "radioid",
         }
     }
 
     pub fn source_key(self) -> &'static str {
         match self {
             Self::RepeaterBook => "REPEATERBOOK",
+            Self::RadioId => "RADIOID",
+        }
+    }
+
+    pub fn interval(self) -> Duration {
+        match self {
+            Self::RepeaterBook => Duration::from_secs(300),
+            Self::RadioId => Duration::from_secs(86_400),
         }
     }
 }
@@ -39,11 +47,12 @@ pub struct SourcePolicy {
     pub license_status: String,
     pub license: Option<String>,
     pub attribution: Option<String>,
+    pub bulk_source_url: Option<String>,
 }
 
 pub async fn load_policy(pool: &PgPool, source_key: &str) -> Result<SourcePolicy> {
     sqlx::query_as::<_, SourcePolicy>(
-        "SELECT enabled, license_status, license, attribution
+        "SELECT enabled, license_status, license, attribution, bulk_source_url
          FROM source_catalog
          WHERE key = $1",
     )
@@ -64,6 +73,11 @@ pub async fn run_once(
     let result = run_inner(pool, store, source).await;
 
     let (status, stats, error) = match &result {
+        Ok(Some(stats)) if stats.skipped => (
+            HeartbeatStatus::Degraded,
+            *stats,
+            Some("fetch skipped by source budget".to_string()),
+        ),
         Ok(Some(stats)) => (HeartbeatStatus::Ok, *stats, None),
         Ok(None) => (HeartbeatStatus::Ok, RunStats::default(), None),
         Err(error) => (
@@ -77,7 +91,7 @@ pub async fn run_once(
         pool,
         source.worker_name(),
         status,
-        EXPECTED_INTERVAL,
+        source.interval(),
         stats,
         error.as_deref(),
     )
@@ -120,21 +134,26 @@ async fn run_inner(
     }
 
     let outcome = with_source_lock(pool, source.source_key(), async {
-        let Some(claimed) = claim_next(pool, source.source_key()).await? else {
-            return Ok(None);
-        };
+        match source {
+            WorkerSource::RepeaterBook => {
+                let Some(claimed) = claim_next(pool, source.source_key()).await? else {
+                    return Ok(None);
+                };
 
-        let result = process_claimed(pool, store, source, &claimed, &policy).await;
-        if let Err(error) = &result
-            && let Err(mark_error) = mark_failed(pool, claimed.id, &error.to_string()).await
-        {
-            tracing::error!(
-                %mark_error,
-                import_id = claimed.id,
-                "manual import failure state could not be written"
-            );
+                let result = process_claimed(pool, store, source, &claimed, &policy).await;
+                if let Err(error) = &result
+                    && let Err(mark_error) = mark_failed(pool, claimed.id, &error.to_string()).await
+                {
+                    tracing::error!(
+                        %mark_error,
+                        import_id = claimed.id,
+                        "manual import failure state could not be written"
+                    );
+                }
+                result
+            }
+            WorkerSource::RadioId => crate::sources::radioid::run(pool, &policy).await,
         }
-        result
     })
     .await?;
 
