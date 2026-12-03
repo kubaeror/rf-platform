@@ -707,7 +707,7 @@ git commit -m "feat(worker): add UKE numbering plans worker"
   - `GET /api/v1/equipment/{id}` (detail with up to 500 stations)
   - `GET /api/v1/broadband-sites?source=&q=&bbox=&limit=&offset=`
   - `GET /api/v1/numbering-plans?category=&provider=&zone=&q=&limit=&offset=`
-  - MVT layers `external_sites` (requires `category`, allow `HOTSPOT`) and `broadband_sites`.
+  - MVT layers `external_sites` (requires `category`, allow `HOTSPOT`) and `broadband_sites`, via the existing route `/api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt`.
   - Response types with `Page<T>` and a stable tie-breaker (`id`).
 
 - [ ] **Step 1: Write the failing API test**
@@ -732,7 +732,7 @@ Insert fixture rows into `external_sites`, `external_operators`, `external_equip
 
 - [ ] **Step 4: Implement MVT**
 
-- Extend `TileLayer` with `ExternalSites` and `BroadbandSites`; `as_of` must be rejected for both.
+- Extend `TileLayer` with `ExternalSites` and `BroadbandSites`; add a `is_current_only()` classification (or include them in the existing current-only path) so `as_of` is rejected for both in `routes/map.rs` and cache control is short-lived.
 - `TileQuery` gains `category: Option<String>`; allow only `HOTSPOT` for `external_sites`.
 - `external_sites` MVT properties: `id`, `name`, `category`, `city` (`tags->>'city_name'`), `commune` (`tags->>'commune_name'`), `street` (`tags->>'street'`), `source`.
 - `broadband_sites` MVT properties: `id`, `name`, `operator_name`, `snapshot_date`, `source`; label archival in the UI.
@@ -792,8 +792,8 @@ Run: `npm test -- --run src/features/open-data/open-data.test.tsx`
 - [ ] **Step 4: Implement map layers**
 
 - `mapConfig.ts`: add `externalSites` and `broadbandSites` sources. Tile URL:
-  - `/api/v1/tiles/external_sites/{z}/{x}/{y}.mvt?category=HOTSPOT`
-  - `/api/v1/tiles/broadband_sites/{z}/{x}/{y}.mvt`
+  - `/api/v1/map/tiles/external_sites/{z}/{x}/{y}.mvt?category=HOTSPOT`
+  - `/api/v1/map/tiles/broadband_sites/{z}/{x}/{y}.mvt`
 - `mapSources.ts`: add both to the current-only tile set; do not include them in historical snapshot sync.
 - `mapLayers.ts`: add circle layers with distinct colors, `LAYER_ORDER`, popup properties.
 - `stores/ui.ts`: add `showHotspots: true`, `showBroadband: true`; hide both when `asOf !== null`.
