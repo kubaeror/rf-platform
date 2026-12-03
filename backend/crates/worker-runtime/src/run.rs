@@ -17,6 +17,7 @@ pub enum WorkerSource {
     RepeaterBook,
     RadioId,
     UkeHotspots,
+    UkeTelecomOperators,
 }
 
 impl WorkerSource {
@@ -25,6 +26,7 @@ impl WorkerSource {
             Self::RepeaterBook => "repeaterbook",
             Self::RadioId => "radioid",
             Self::UkeHotspots => "uke-hotspots-worker",
+            Self::UkeTelecomOperators => "uke-telecom-operators-worker",
         }
     }
 
@@ -33,6 +35,7 @@ impl WorkerSource {
             Self::RepeaterBook => "REPEATERBOOK",
             Self::RadioId => "RADIOID",
             Self::UkeHotspots => "UKE_HOTSPOTS",
+            Self::UkeTelecomOperators => "UKE_TELECOM_OPERATORS",
         }
     }
 
@@ -41,6 +44,7 @@ impl WorkerSource {
             Self::RepeaterBook => Duration::from_secs(300),
             Self::RadioId => Duration::from_secs(86_400),
             Self::UkeHotspots => Duration::from_secs(2_592_000),
+            Self::UkeTelecomOperators => Duration::from_secs(604_800),
         }
     }
 }
@@ -158,6 +162,9 @@ async fn run_inner(
             }
             WorkerSource::RadioId => crate::sources::radioid::run(pool, &policy).await,
             WorkerSource::UkeHotspots => crate::sources::uke_hotspots::run(pool, &policy).await,
+            WorkerSource::UkeTelecomOperators => {
+                crate::sources::uke_telecom_operators::run(pool, &policy).await
+            }
         }
     })
     .await?;
