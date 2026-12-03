@@ -18,6 +18,7 @@ pub enum WorkerSource {
     RadioId,
     UkeHotspots,
     UkeTelecomOperators,
+    UkeUnlicensedEquipment,
 }
 
 impl WorkerSource {
@@ -27,6 +28,7 @@ impl WorkerSource {
             Self::RadioId => "radioid",
             Self::UkeHotspots => "uke-hotspots-worker",
             Self::UkeTelecomOperators => "uke-telecom-operators-worker",
+            Self::UkeUnlicensedEquipment => "uke-unlicensed-equipment-worker",
         }
     }
 
@@ -36,6 +38,7 @@ impl WorkerSource {
             Self::RadioId => "RADIOID",
             Self::UkeHotspots => "UKE_HOTSPOTS",
             Self::UkeTelecomOperators => "UKE_TELECOM_OPERATORS",
+            Self::UkeUnlicensedEquipment => "UKE_UNLICENSED_EQUIPMENT",
         }
     }
 
@@ -45,6 +48,7 @@ impl WorkerSource {
             Self::RadioId => Duration::from_secs(86_400),
             Self::UkeHotspots => Duration::from_secs(2_592_000),
             Self::UkeTelecomOperators => Duration::from_secs(604_800),
+            Self::UkeUnlicensedEquipment => Duration::from_secs(2_592_000),
         }
     }
 }
@@ -164,6 +168,9 @@ async fn run_inner(
             WorkerSource::UkeHotspots => crate::sources::uke_hotspots::run(pool, &policy).await,
             WorkerSource::UkeTelecomOperators => {
                 crate::sources::uke_telecom_operators::run(pool, &policy).await
+            }
+            WorkerSource::UkeUnlicensedEquipment => {
+                crate::sources::uke_unlicensed_equipment::run(pool, &policy).await
             }
         }
     })

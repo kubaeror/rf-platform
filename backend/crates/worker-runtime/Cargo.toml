@@ -25,12 +25,14 @@ csv = "1.4.0"
 dotenvy = "0.15.7"
 fetch-runtime = { path = "../fetch-runtime" }
 hex = "0.4.3"
+quick-xml = "0.42"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "json", "migrate", "macros"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+tempfile = "3.27"
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "rt-multi-thread", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
