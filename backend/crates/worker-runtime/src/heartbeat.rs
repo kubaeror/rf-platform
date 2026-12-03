@@ -9,6 +9,9 @@ use sqlx::PgPool;
 pub struct RunStats {
     pub seen: i64,
     pub changed: i64,
+    /// True when the run intentionally skipped work (for example an exhausted
+    /// budget) and must not advance `last_success_at`.
+    pub skipped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +127,7 @@ mod tests {
             RunStats {
                 seen: 2,
                 changed: 2,
+                skipped: false,
             },
             None,
         )
@@ -164,6 +168,7 @@ mod tests {
             RunStats {
                 seen: 2,
                 changed: 2,
+                skipped: false,
             },
             None,
         )

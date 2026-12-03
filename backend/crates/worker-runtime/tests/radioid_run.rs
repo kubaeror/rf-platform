@@ -213,3 +213,50 @@ async fn radioid_429_sets_next_allowed_and_returns_error(pool: PgPool) {
         .unwrap();
     assert_eq!(rows, 0);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn exhausted_budget_skips_http_and_does_not_mark_success(pool: PgPool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    sqlx::query(
+        "UPDATE source_catalog
+         SET bulk_source_url = $1, daily_budget = 0, refresh_interval_secs = 0
+         WHERE key = 'RADIOID'",
+    )
+    .bind(format!("http://{address}/user.csv"))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.skipped);
+    assert_eq!(stats.seen, 0);
+
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "budget exhaustion must not contact the server"
+    );
+
+    let (heartbeat, success): (String, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, last_success_at FROM worker_heartbeats WHERE worker = 'radioid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(heartbeat, "DEGRADED");
+    assert!(success.is_none());
+    let run: String = sqlx::query_scalar(
+        "SELECT status FROM worker_runs WHERE worker = 'radioid' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run, "DEGRADED");
+}

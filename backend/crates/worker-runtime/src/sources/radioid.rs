@@ -114,6 +114,7 @@ pub async fn upsert(pool: &PgPool, entries: &[RadioIdEntry]) -> Result<RunStats>
     Ok(RunStats {
         seen: entries.len() as i64,
         changed: entries.len() as i64,
+        skipped: false,
     })
 }
 
@@ -155,7 +156,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
             next_allowed_at = ?budget.next_allowed_at,
             "RADIOID budget exhausted; skipping fetch"
         );
-        return Ok(Some(RunStats::default()));
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
     }
 
     let conditional = fetch_runtime::conditional_headers(pool, "RADIOID", url).await?;
@@ -180,7 +184,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> anyhow::Result<Option<
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
         fetch_runtime::record_not_modified(pool, "RADIOID", url, now).await?;
-        return Ok(Some(RunStats::default()));
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         let retry_after = response
