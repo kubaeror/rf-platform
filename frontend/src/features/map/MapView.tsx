@@ -166,8 +166,8 @@ function networkSitePopupHtml(
   return `<div class="rf-popup"><dl>${body}</dl></div>`
 }
 
-// UKE hotspot rows are published under CC0; the tile properties do not carry
-// the licence, so the popup states the source catalogue value.
+// Older cached hotspot tiles may not carry a licence; the catalogue value is
+// the fallback. The tile query now also emits licence and attribution.
 const HOTSPOT_LICENSE = 'CC0 1.0'
 const BROADBAND_ARCHIVAL_NOTE = 'SIIS 2020 — dane archiwalne'
 
@@ -186,7 +186,8 @@ function hotspotPopupHtml(properties: Record<string, unknown>): string {
     ['Gmina', properties.commune],
     ['Ulica', properties.street],
     ['Źródło', properties.source],
-    ['Licencja', HOTSPOT_LICENSE],
+    ['Licencja', properties.license ?? HOTSPOT_LICENSE],
+    ['Atrybucja', properties.attribution],
   ]
 
   return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
@@ -198,6 +199,8 @@ function broadbandPopupHtml(properties: Record<string, unknown>): string {
     ['Operator', properties.operator_name],
     ['Data migawki', properties.snapshot_date],
     ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
   ]
 
   return (

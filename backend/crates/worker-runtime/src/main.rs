@@ -48,26 +48,38 @@ async fn main() -> Result<()> {
     let store = blob_store::ManualImportStore::from_env()?;
 
     loop {
-        match run_once(&pool, &store, source).await {
-            Ok(Some(stats)) => tracing::info!(
-                worker = source.worker_name(),
-                seen = stats.seen,
-                changed = stats.changed,
-                "manual worker run complete"
-            ),
-            Ok(None) => tracing::info!(worker = source.worker_name(), "manual worker inbox empty"),
+        let failed = match run_once(&pool, &store, source).await {
+            Ok(Some(stats)) => {
+                tracing::info!(
+                    worker = source.worker_name(),
+                    seen = stats.seen,
+                    changed = stats.changed,
+                    "manual worker run complete"
+                );
+                false
+            }
+            Ok(None) => {
+                tracing::info!(worker = source.worker_name(), "manual worker inbox empty");
+                false
+            }
             Err(error) => {
                 tracing::error!(worker = source.worker_name(), %error, "manual worker run failed");
                 if args.once {
                     return Err(error);
                 }
+                true
             }
-        }
+        };
 
         if args.once {
             return Ok(());
         }
-        tokio::time::sleep(source.interval()).await;
+        let delay = if failed {
+            source.retry_interval()
+        } else {
+            source.interval()
+        };
+        tokio::time::sleep(delay).await;
     }
 }
 

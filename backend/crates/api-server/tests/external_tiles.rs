@@ -161,13 +161,29 @@ async fn external_site_tile_renders_only_the_requested_category(pool: PgPool) {
         "{uri} must contain the seeded hotspot"
     );
     for property in [
-        "id", "name", "category", "city", "commune", "street", "source",
+        "id",
+        "name",
+        "category",
+        "city",
+        "commune",
+        "street",
+        "source",
+        "license",
+        "attribution",
     ] {
         assert!(
             body_contains(&bytes, property),
             "{uri} must expose the {property} property"
         );
     }
+    assert!(
+        body_contains(&bytes, "CC0 1.0"),
+        "{uri} must expose the source licence"
+    );
+    assert!(
+        body_contains(&bytes, "Urząd Komunikacji Elektronicznej"),
+        "{uri} must expose the source attribution"
+    );
     assert!(
         body_contains(&bytes, "Warszawa"),
         "{uri} must expose the city from tags"
@@ -221,12 +237,28 @@ async fn broadband_site_tile_renders_nodes(pool: PgPool) {
         body_contains(&bytes, BROADBAND_NAME),
         "{uri} must contain the seeded broadband node"
     );
-    for property in ["id", "name", "operator_name", "snapshot_date", "source"] {
+    for property in [
+        "id",
+        "name",
+        "operator_name",
+        "snapshot_date",
+        "source",
+        "license",
+        "attribution",
+    ] {
         assert!(
             body_contains(&bytes, property),
             "{uri} must expose the {property} property"
         );
     }
+    assert!(
+        body_contains(&bytes, "CC0 1.0"),
+        "{uri} must expose the source licence"
+    );
+    assert!(
+        body_contains(&bytes, "Urząd Komunikacji Elektronicznej"),
+        "{uri} must expose the source attribution"
+    );
     assert!(
         body_contains(&bytes, "Orange Polska S.A."),
         "{uri} must expose the operator name"

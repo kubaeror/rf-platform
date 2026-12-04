@@ -213,7 +213,7 @@ VALUES
      'CC0 1.0', 'Urząd Komunikacji Elektronicznej', true, 'FREE_NO_KEY', true,
      'approved', 'ARCHIVAL', 'AUTO_BULK',
      'https://api.dane.gov.pl/media/resources/20210422/2020.zip',
-     31536000, 1, 34560000, 'MEDIUM'),
+     3600, 4, 34560000, 'MEDIUM'),
     ('UKE_NUMBERING', 'Tablice Zagospodarowania Numeracji', 'UKE_OPEN_DATA',
      'CC0 1.0', 'Urząd Komunikacji Elektronicznej', true, 'FREE_NO_KEY', true,
      'approved', 'WEEKLY', 'AUTO_BULK',

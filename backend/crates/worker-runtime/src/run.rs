@@ -59,6 +59,16 @@ impl WorkerSource {
             Self::UkeNumbering => Duration::from_secs(604_800),
         }
     }
+
+    /// Delay before the next attempt after a failed run. The archival B5
+    /// source is fetched yearly on success, but transient failures must not
+    /// wait a year; every other source keeps its normal interval.
+    pub fn retry_interval(self) -> Duration {
+        match self {
+            Self::UkeSiibBroadband => Duration::from_secs(3_600),
+            _ => self.interval(),
+        }
+    }
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -279,4 +289,32 @@ where
     let value = operation.await?;
     tx.commit().await?;
     Ok(Some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadband_retries_hourly_and_other_sources_keep_their_interval() {
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.interval(),
+            Duration::from_secs(31_536_000)
+        );
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+
+        for source in [
+            WorkerSource::RepeaterBook,
+            WorkerSource::RadioId,
+            WorkerSource::UkeHotspots,
+            WorkerSource::UkeTelecomOperators,
+            WorkerSource::UkeUnlicensedEquipment,
+            WorkerSource::UkeNumbering,
+        ] {
+            assert_eq!(source.retry_interval(), source.interval());
+        }
+    }
 }

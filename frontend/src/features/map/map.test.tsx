@@ -987,6 +987,8 @@ describe('MapView', () => {
           commune: 'Warszawa',
           street: 'ul. Testowa 1',
           source: 'UKE_HOTSPOTS',
+          license: 'CC0 1.0',
+          attribution: 'Urząd Komunikacji Elektronicznej',
         },
         layer: { id: LAYER_IDS.externalSiteCircles },
       },
@@ -1007,6 +1009,8 @@ describe('MapView', () => {
     expect(html).toContain('UKE_HOTSPOTS')
     expect(html).toContain('Licencja')
     expect(html).toContain('CC0 1.0')
+    expect(html).toContain('Atrybucja')
+    expect(html).toContain('Urząd Komunikacji Elektronicznej')
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
   })
 
@@ -1019,6 +1023,8 @@ describe('MapView', () => {
           operator_name: 'Orange Polska',
           snapshot_date: '2020-12-31',
           source: 'UKE_SIIB_BROADBAND',
+          license: 'CC0 1.0',
+          attribution: 'Urząd Komunikacji Elektronicznej',
         },
         layer: { id: LAYER_IDS.broadbandSiteCircles },
       },
@@ -1038,6 +1044,10 @@ describe('MapView', () => {
     expect(html).toContain('2020-12-31')
     expect(html).toContain('UKE_SIIB_BROADBAND')
     expect(html).toContain('SIIS 2020 — dane archiwalne')
+    expect(html).toContain('Licencja')
+    expect(html).toContain('CC0 1.0')
+    expect(html).toContain('Atrybucja')
+    expect(html).toContain('Urząd Komunikacji Elektronicznej')
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
   })
 

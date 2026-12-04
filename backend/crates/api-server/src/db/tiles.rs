@@ -429,7 +429,7 @@ const CURRENT_WEB_SDRS_SQL: &str = tile_sql!(
 // The category arrives as `$4`, after the three tile coordinates.
 const CURRENT_EXTERNAL_SITES_SQL: &str = tile_sql!(
     "features AS ( \
-        SELECT s.id, s.name, s.category, s.source, \
+        SELECT s.id, s.name, s.category, s.source, s.license, s.attribution, \
                s.tags->>'city_name' AS city, \
                s.tags->>'commune_name' AS commune, \
                s.tags->>'street' AS street, \
@@ -449,6 +449,7 @@ const CURRENT_EXTERNAL_SITES_SQL: &str = tile_sql!(
 const CURRENT_BROADBAND_SITES_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT s.id, s.name, s.operator_name, s.snapshot_date, s.source, \
+               s.license, s.attribution, \
                ST_AsMVTGeom( \
                    ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
                ) AS geom \

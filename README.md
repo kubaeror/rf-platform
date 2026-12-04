@@ -1000,7 +1000,7 @@ regulatory `stations`/`network_sites` tables.
 | `uke-hotspots` | `UKE_HOTSPOTS` | 30 days | UKE JST hotspots (February 2026 snapshot), `external_sites` category `HOTSPOT`. |
 | `uke-telecom-operators` | `UKE_TELECOM_OPERATORS` | 7 days | UKE telecom-operator register; removed entries stay with status `removed`. |
 | `uke-unlicensed-equipment` | `UKE_UNLICENSED_EQUIPMENT` | 30 days | UKE unlicensed-equipment register; the ZIP is about 273 MB and contains base-station conditions, not a product catalogue. |
-| `uke-siib-broadband` | `UKE_SIIB_BROADBAND` | 365 days | SIIS 2020 broadband nodes, archival only. The first non-304 run downloads the 1.15 GB archive and imports only `2020/infrastructure_node_view.csv`. |
+| `uke-siib-broadband` | `UKE_SIIB_BROADBAND` | 365 days | SIIS 2020 broadband nodes, archival only. The first non-304 run downloads the 1.15 GB archive and imports only `2020/infrastructure_node_view.csv`. Failures retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `uke-numbering` | `UKE_NUMBERING` | 7 days | UKE numbering plans from 14 DataTables JSON categories; each run is all-or-nothing. |
 
 Run one source once, or run the service form and repeat on the source interval:

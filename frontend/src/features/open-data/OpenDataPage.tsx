@@ -41,6 +41,7 @@ import type {
 } from '@/types/api'
 
 import {
+  EQUIPMENT_LICENSE,
   EQUIPMENT_SOURCE_LABEL,
   EQUIPMENT_STATUSES,
   equipmentStatusLabel,
@@ -128,11 +129,18 @@ function SearchField({
   )
 }
 
-function Provenance({ source }: { source: string }) {
+function Provenance({
+  source,
+  license,
+  attribution,
+}: {
+  source: string
+  license: string
+  attribution: string
+}) {
   return (
     <p className="text-xs text-muted-foreground" data-testid="open-data-provenance">
-      Źródło: {source} · Licencja: {OPEN_DATA_LICENSE} · Atrybucja:{' '}
-      {OPEN_DATA_ATTRIBUTION}
+      Źródło: {source} · Licencja: {license} · Atrybucja: {attribution}
     </p>
   )
 }
@@ -346,7 +354,11 @@ function OperatorsTab() {
         ) : null}
       </div>
 
-      <Provenance source={OPERATORS_SOURCE_LABEL} />
+      <Provenance
+        source={OPERATORS_SOURCE_LABEL}
+        license={operators[0]?.license ?? OPEN_DATA_LICENSE}
+        attribution={operators[0]?.attribution ?? OPEN_DATA_ATTRIBUTION}
+      />
 
       {isError ? (
         <QueryError
@@ -569,7 +581,7 @@ function EquipmentDetailDrawer({
                 Licencja i atrybucja
               </dt>
               <dd className="text-sm">
-                {detail.license ?? OPEN_DATA_LICENSE} ·{' '}
+                {detail.license ?? EQUIPMENT_LICENSE} ·{' '}
                 {detail.attribution ?? OPEN_DATA_ATTRIBUTION}
               </dd>
             </div>
@@ -687,7 +699,11 @@ function EquipmentTab() {
         ) : null}
       </div>
 
-      <Provenance source={EQUIPMENT_SOURCE_LABEL} />
+      <Provenance
+        source={EQUIPMENT_SOURCE_LABEL}
+        license={equipment[0]?.license ?? EQUIPMENT_LICENSE}
+        attribution={equipment[0]?.attribution ?? OPEN_DATA_ATTRIBUTION}
+      />
 
       {isError ? (
         <QueryError
@@ -861,7 +877,11 @@ function NumberingTab() {
         ) : null}
       </div>
 
-      <Provenance source={NUMBERING_SOURCE_LABEL} />
+      <Provenance
+        source={NUMBERING_SOURCE_LABEL}
+        license={plans[0]?.license ?? OPEN_DATA_LICENSE}
+        attribution={plans[0]?.attribution ?? OPEN_DATA_ATTRIBUTION}
+      />
 
       {isError ? (
         <QueryError

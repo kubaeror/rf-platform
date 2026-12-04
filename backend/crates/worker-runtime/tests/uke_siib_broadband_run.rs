@@ -391,6 +391,55 @@ async fn broadband_429_sets_next_allowed_and_returns_error(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn broadband_429_with_seeded_budget_retries_within_an_hour(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(None));
+    let url = mock_http(
+        "429 Too Many Requests",
+        vec![("Retry-After", "60")],
+        Vec::new(),
+        captured,
+    )
+    .await;
+    // Keep the seeded production values (refresh_interval_secs = 3600,
+    // daily_budget = 4); only point the source at the mock server. Zeroing the
+    // interval here would hide the production budget path this test covers.
+    sqlx::query(
+        "UPDATE source_catalog
+         SET bulk_source_url = $1
+         WHERE key = 'UKE_SIIB_BROADBAND'",
+    )
+    .bind(&url)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let store = ManualImportStore::in_memory();
+    let before = Utc::now();
+    let error = run_once(&pool, &store, WorkerSource::UkeSiibBroadband)
+        .await
+        .expect_err("429 must fail the run");
+    assert!(error.to_string().contains("rate"));
+
+    let next_allowed: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT next_allowed_at FROM fetch_budget
+         WHERE source_key = 'UKE_SIIB_BROADBAND'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let next_allowed = next_allowed.expect("429 must set next_allowed_at");
+    assert!(
+        next_allowed > Utc::now(),
+        "the retry gate must be in the future: {next_allowed}"
+    );
+    assert!(
+        next_allowed <= before + chrono::Duration::seconds(3_700),
+        "429 must retry within about an hour, not wait for the yearly cadence: {next_allowed}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn broadband_exhausted_budget_skips_http(pool: PgPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

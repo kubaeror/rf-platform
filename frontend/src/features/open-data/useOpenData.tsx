@@ -44,10 +44,15 @@ export const NUMBERING_CATEGORIES = [
   'ORVC',
 ] as const
 
-/** Human-readable provenance shown on each tab. */
-export const OPEN_DATA_LICENSE = 'CC0 1.0'
+/** Attribution shown on every open-data tab. */
 export const OPEN_DATA_ATTRIBUTION =
   'Urząd Komunikacji Elektronicznej (UKE)'
+
+/** Fallback licence for the CC0 UKE registers (operators and numbering). */
+export const OPEN_DATA_LICENSE = 'CC0 1.0'
+
+/** The equipment register is published under CC BY 4.0, not CC0. */
+export const EQUIPMENT_LICENSE = 'CC BY 4.0'
 
 /** Source labels used in the provenance line. */
 export const OPERATORS_SOURCE_LABEL =

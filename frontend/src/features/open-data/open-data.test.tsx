@@ -79,7 +79,7 @@ function makeEquipment(overrides: Partial<Equipment> = {}): Equipment {
     entry_date: '2024-05-01',
     planned_use_start_date: null,
     station_count: 2,
-    license: 'CC0 1.0',
+    license: 'CC BY 4.0',
     attribution: 'Urząd Komunikacji Elektronicznej',
     confidence: 'HIGH',
     fetched_at: '2026-12-01T10:00:00Z',
@@ -226,6 +226,11 @@ describe('OpenDataPage', () => {
       await screen.findByRole('tab', { name: 'Urządzenia' }),
     ).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByText('ACME Radio')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('open-data-equipment')).getByText(
+        /CC BY 4\.0/,
+      ),
+    ).toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: 'Numeracja' }))
 
@@ -290,6 +295,7 @@ describe('OpenDataPage', () => {
     expect(within(drawer).getByText('12.5')).toBeInTheDocument()
     expect(within(drawer).getByText('52.4064')).toBeInTheDocument()
     expect(within(drawer).getByText('Station Two')).toBeInTheDocument()
+    expect(within(drawer).getByText(/CC BY 4\.0/)).toBeInTheDocument()
     expect(detailRequests).toHaveLength(1)
     expect(detailRequests[0]?.pathname).toBe(`/api/v1/equipment/${equipment.id}`)
   })
