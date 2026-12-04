@@ -27,6 +27,7 @@ export type CurrentTileLayer =
   | 'airports'
   | 'navaids'
   | 'airspaces'
+  | 'lorawan_gateways'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -54,6 +55,7 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'airports',
   'navaids',
   'airspaces',
+  'lorawan_gateways',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -71,6 +73,7 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   airports: SOURCE_IDS.airports,
   navaids: SOURCE_IDS.navaids,
   airspaces: SOURCE_IDS.airspaces,
+  lorawan_gateways: SOURCE_IDS.lorawanGateways,
 }
 
 /**

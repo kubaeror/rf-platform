@@ -196,6 +196,12 @@ function satelliteHandler(getItems: () => SatelliteSummary[] = () => []) {
   })
 }
 
+function lorawanHandler(getItems: () => unknown[] = () => []) {
+  return http.get('/api/v1/lorawan/gateways', () => {
+    return HttpResponse.json(page(getItems()))
+  })
+}
+
 function equipmentDetailHandler(
   equipment: Equipment,
   stations: EquipmentStation[],
@@ -228,7 +234,7 @@ async function selectOption(
 }
 
 describe('OpenDataPage', () => {
-  it('renders the four tabs and switches between datasets', async () => {
+  it('renders the tabs and switches between datasets', async () => {
     const user = userEvent.setup()
     server.use(
       operatorsHandler(() => [makeOperator()]),
@@ -279,6 +285,21 @@ describe('OpenDataPage', () => {
     expect(screen.getByText('Na orbicie')).toBeInTheDocument()
     expect(screen.getByText('amateur')).toBeInTheDocument()
     expect(screen.getByText(/CC BY-SA 4\.0/)).toBeInTheDocument()
+  })
+
+  it('opens the LoRaWAN tab with the pending-permission banner', async () => {
+    const user = userEvent.setup()
+    server.use(lorawanHandler())
+
+    renderPage()
+
+    await user.click(await screen.findByRole('tab', { name: 'LoRaWAN' }))
+
+    expect(await screen.findByTestId('open-data-lorawan')).toBeInTheDocument()
+    expect(
+      await screen.findByText(/oczekuje na pisemną zgodę/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Pending data-reuse permission')).toBeInTheDocument()
   })
 
   it('sends the operator search as a debounced q parameter', async () => {

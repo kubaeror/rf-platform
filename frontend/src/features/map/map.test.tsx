@@ -3,6 +3,7 @@ import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
+import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
 import { useUiStore, type MapFilters } from '@/stores/ui'
 import type { SondePosition, StationDetail } from '@/types/api'
 
@@ -160,6 +161,7 @@ const EMPTY_FILTERS: MapFilters = {
   showAirports: true,
   showNavaids: true,
   showAirspaces: true,
+  showLorawanGateways: true,
   showLabels: true,
 }
 
@@ -174,6 +176,8 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.airspaceFill,
   LAYER_IDS.airspaceLines,
   LAYER_IDS.airspaceLabels,
+  LAYER_IDS.lorawanGatewayClusters,
+  LAYER_IDS.lorawanGatewayCircles,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -240,9 +244,16 @@ async function waitForMap() {
 function addedLayers(): {
   id?: string
   paint?: Record<string, unknown>
+  minzoom?: number
+  maxzoom?: number
 }[] {
   const calls = mocks.map.addLayer.mock.calls as unknown as [
-    layer: { id?: string; paint?: Record<string, unknown> },
+    layer: {
+      id?: string
+      paint?: Record<string, unknown>
+      minzoom?: number
+      maxzoom?: number
+    },
   ][]
 
   return calls.map(([layer]) => layer)
@@ -327,6 +338,17 @@ describe('buildCurrentTileUrl', () => {
     expect(buildCurrentTileUrl('airspaces')).toBe(
       '/api/v1/map/tiles/airspaces/{z}/{x}/{y}.mvt',
     )
+    expect(buildCurrentTileUrl('lorawan_gateways')).toBe(
+      '/api/v1/map/tiles/lorawan_gateways/{z}/{x}/{y}.mvt',
+    )
+  })
+})
+
+describe('LoRaWAN layer defaults', () => {
+  it('keeps the pending LoRaWAN layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showLorawanGateways).toBe(false)
   })
 })
 
@@ -476,7 +498,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(18)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(19)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -594,6 +616,15 @@ describe('MapView', () => {
         }),
       )
     }
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.lorawanGateways,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('lorawan_gateways')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
 
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -647,6 +678,24 @@ describe('MapView', () => {
         type: 'circle',
         source: SOURCE_IDS.broadbandSites,
         'source-layer': 'broadband_sites',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.lorawanGatewayClusters,
+        type: 'circle',
+        source: SOURCE_IDS.lorawanGateways,
+        'source-layer': 'lorawan_gateways',
+        maxzoom: 8,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.lorawanGatewayCircles,
+        type: 'circle',
+        source: SOURCE_IDS.lorawanGateways,
+        'source-layer': 'lorawan_gateways',
+        minzoom: 8,
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -761,6 +810,31 @@ describe('MapView', () => {
     expect(JSON.stringify(circleColor(LAYER_IDS.osmSiteCircles))).toContain(
       'TOWER',
     )
+  })
+
+  it('colours LoRaWAN gateways by online state and clusters at low zoom', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const circles = layers.find(
+      (layer) => layer.id === LAYER_IDS.lorawanGatewayCircles,
+    )
+    const clusters = layers.find(
+      (layer) => layer.id === LAYER_IDS.lorawanGatewayClusters,
+    )
+
+    expect(JSON.stringify(circles?.paint?.['circle-color'])).toContain(
+      '#22c55e',
+    )
+    expect(JSON.stringify(circles?.paint?.['circle-color'])).toContain(
+      '#94a3b8',
+    )
+    expect(JSON.stringify(circles?.paint?.['circle-color'])).toContain(
+      '#3b82f6',
+    )
+    expect(clusters?.maxzoom).toBe(8)
+    expect(circles?.minzoom).toBe(8)
   })
 
   it('uses only fields present in the live MVT properties for labels', async () => {
@@ -1338,6 +1412,81 @@ describe('MapView', () => {
     expect(html).toContain('OpenAIP')
   })
 
+  it('opens a LoRaWAN popup with Task 3 fields and no owner contact data', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          external_id: 'pb:000013:ttn:gateway-1',
+          gateway_id: 'gateway-1',
+          net_id: '000013',
+          tenant_id: 'ttn',
+          eui: '0000000000000001',
+          online: true,
+          antenna_placement: 'OUTDOOR',
+          antenna_count: 2,
+          altitude_m: 0,
+          frequency_plan: 'EU_863_870',
+          frequency_plan_source: 'inferred_pl',
+          // MVT carries epoch seconds, unlike the JSON API's RFC3339.
+          source_updated_at: 1764840000,
+        },
+        layer: { id: LAYER_IDS.lorawanGatewayCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('gateway-1')
+    expect(html).toContain('pb:000013:ttn:gateway-1')
+    expect(html).toContain('000013 / ttn')
+    expect(html).toContain('00:00:00:00:00:00:00:01')
+    expect(html).toContain('Online')
+    expect(html).toContain('OUTDOOR')
+    expect(html).toContain('2')
+    expect(html).toContain('0 m (zgłoszone 0 — prawdopodobnie nieznane)')
+    expect(html).toContain('EU_863_870')
+    expect(html).toContain('inferred_pl')
+    expect(html).toContain('Aktualizacja źródła')
+    expect(html).toContain('2025')
+    expect(html).toContain(LORAWAN_ATTRIBUTION)
+    expect(html).not.toMatch(/owner|contact|e-mail|email/i)
+  })
+
+  it('renders unknown LoRaWAN status and missing properties safely', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          gateway_id: 'gateway-unknown',
+          net_id: '000013',
+          tenant_id: 'ttn',
+          online: null,
+          source_updated_at: null,
+        },
+        layer: { id: LAYER_IDS.lorawanGatewayClusters },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('gateway-unknown')
+    expect(html).toContain('Nieznany')
+    expect(html).toContain('—')
+  })
+
   it('opens a mesh popup with source, node id and attribution', async () => {
     mocks.map.queryRenderedFeatures.mockReturnValue([
       {
@@ -1498,6 +1647,8 @@ describe('MapView', () => {
     expect(
       screen.getByRole('checkbox', { name: 'Przestrzeń powietrzna' }),
     ).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'LoRaWAN' })).not.toBeChecked()
+    expect(screen.getByTitle('Pending data-reuse permission')).toBeVisible()
   })
 
   it('updates the source tile templates when asOf changes', async () => {
@@ -2263,6 +2414,10 @@ describe('applyVisibility live layers', () => {
         LAYER_IDS.airspaceLines,
         LAYER_IDS.airspaceLabels,
       ],
+    ],
+    [
+      'showLorawanGateways',
+      [LAYER_IDS.lorawanGatewayClusters, LAYER_IDS.lorawanGatewayCircles],
     ],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }

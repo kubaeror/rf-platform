@@ -1,3 +1,4 @@
+import { LORAWAN_PENDING_TITLE } from '@/lib/lorawan'
 import type { MapFilters } from '@/stores/ui'
 import { useUiStore } from '@/stores/ui'
 
@@ -20,9 +21,11 @@ interface LayerToggle {
     | 'showAirports'
     | 'showNavaids'
     | 'showAirspaces'
+    | 'showLorawanGateways'
     | 'showLabels'
   >
   label: string
+  title?: string
 }
 
 const LAYER_TOGGLES: LayerToggle[] = [
@@ -42,6 +45,11 @@ const LAYER_TOGGLES: LayerToggle[] = [
   { key: 'showAirports', label: 'Lotniska' },
   { key: 'showNavaids', label: 'Navaidy' },
   { key: 'showAirspaces', label: 'Przestrzeń powietrzna' },
+  {
+    key: 'showLorawanGateways',
+    label: 'LoRaWAN',
+    title: LORAWAN_PENDING_TITLE,
+  },
   { key: 'showLabels', label: 'Etykiety' },
 ]
 
@@ -60,12 +68,14 @@ export function LayerToggles() {
       </legend>
 
       <div className="mt-1 flex flex-col gap-1.5">
-        {LAYER_TOGGLES.map(({ key, label }) => {
+        {LAYER_TOGGLES.map(({ key, label, title }) => {
           const meshChild = key === 'showMeshtastic' || key === 'showMeshcore'
 
           return (
             <label
               key={key}
+              title={title}
+              data-pending={title ? 'true' : undefined}
               className={`flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11 ${
                 meshChild ? 'ml-4' : ''
               }`}

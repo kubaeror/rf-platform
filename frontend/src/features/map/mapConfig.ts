@@ -37,4 +37,5 @@ export const SOURCE_IDS = {
   airports: 'airports',
   navaids: 'navaids',
   airspaces: 'airspaces',
+  lorawanGateways: 'lorawan_gateways',
 } as const

@@ -818,6 +818,51 @@ export interface SatelliteSummary {
 
 export type SatellitesResponse = Page<SatelliteSummary>
 
+/**
+ * One visible Packet Broker Mapper gateway. `source_updated_at` is the source
+ * registry update time, not a last-seen time. Owner/contact/raw fields are not
+ * part of the API contract.
+ */
+export interface LorawanGateway {
+  id: number
+  source: string
+  external_id: string
+  net_id: string
+  tenant_id: string
+  gateway_id: string
+  eui: string | null
+  cluster_id: string | null
+  lat: number
+  lon: number
+  altitude_m: number | null
+  altitude_known: boolean
+  accuracy_m: number | null
+  online: boolean | null
+  antenna_placement: string | null
+  antenna_count: number | null
+  fine_timestamps: boolean | null
+  frequency_plan: string | null
+  frequency_plan_source: string
+  source_updated_at: string
+  first_seen_at: string
+  last_synced_at: string
+  license: string | null
+  attribution: string
+  confidence: string
+}
+
+export type LorawanGatewaysResponse = Page<LorawanGateway>
+
+export interface LorawanGatewayParams {
+  q?: string
+  bbox?: string
+  online?: boolean
+  tenant?: string
+  placement?: string
+  limit?: number
+  offset?: number
+}
+
 /** One non-withdrawn SatNOGS transmitter, transceiver, or transponder. */
 export interface SatelliteTransponder {
   id: string

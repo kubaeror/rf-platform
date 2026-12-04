@@ -19,6 +19,14 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&ur
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
+  formatLorawanAltitude,
+  formatLorawanEui,
+  formatLorawanFrequencyPlanSource,
+  formatLorawanOnline,
+  formatLorawanSourceUpdated,
+  LORAWAN_ATTRIBUTION,
+} from '@/lib/lorawan'
+import {
   useUiStore,
   type LiveSelection,
   type MapFilters,
@@ -92,6 +100,8 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.navaidLabels,
   LAYER_IDS.airspaceFill,
   LAYER_IDS.airspaceLines,
+  LAYER_IDS.lorawanGatewayClusters,
+  LAYER_IDS.lorawanGatewayCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -322,6 +332,49 @@ function airspacePopupHtml(properties: Record<string, unknown>): string {
     `<p class="rf-popup__warning">Dane referencyjne — nie do nawigacji.</p>` +
     `<dl>${popupRowsHtml(rows)}</dl>` +
     `</div>`
+  )
+}
+
+function lorawanNetworkLabel(properties: Record<string, unknown>): string | null {
+  const netId = properties.net_id
+  const tenantId = properties.tenant_id
+
+  if (netId === null || netId === undefined || netId === '') {
+    return tenantId === null || tenantId === undefined || tenantId === ''
+      ? null
+      : String(tenantId)
+  }
+
+  return tenantId === null || tenantId === undefined || tenantId === ''
+    ? String(netId)
+    : `${netId} / ${tenantId}`
+}
+
+/**
+ * Packet Broker popup. Only the Task 3 MVT fields are read: no owner, contact,
+ * or raw payload is available here. `source_updated_at` is the registry update
+ * time and must never be labelled "last seen".
+ */
+function lorawanPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Bramka', properties.gateway_id],
+    ['Identyfikator', properties.external_id],
+    ['Sieć', lorawanNetworkLabel(properties)],
+    ['EUI', formatLorawanEui(properties.eui)],
+    ['Status', formatLorawanOnline(properties.online)],
+    ['Umiejscowienie anteny', properties.antenna_placement],
+    ['Liczba anten', properties.antenna_count],
+    ['Wysokość', formatLorawanAltitude(properties.altitude_m)],
+    ['Plan częstotliwości', properties.frequency_plan],
+    ['Źródło planu', formatLorawanFrequencyPlanSource(properties.frequency_plan_source)],
+    ['Aktualizacja źródła', formatLorawanSourceUpdated(properties.source_updated_at)],
+    ['Atrybucja', LORAWAN_ATTRIBUTION],
+  ]
+
+  return (
+    `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl>` +
+    `<p class="rf-popup__warning">Lokalizacja publiczna opublikowana przez ` +
+    `operatora sieci. Brak danych właściciela lub kontaktu.</p></div>`
   )
 }
 
@@ -710,6 +763,17 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (airspace) {
                 openPopup(airspacePopupHtml(airspace.properties ?? {}))
+                return
+              }
+
+              const lorawanGateway = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.lorawanGatewayCircles ||
+                  feature.layer?.id === LAYER_IDS.lorawanGatewayClusters,
+              )
+
+              if (lorawanGateway) {
+                openPopup(lorawanPopupHtml(lorawanGateway.properties ?? {}))
                 return
               }
 

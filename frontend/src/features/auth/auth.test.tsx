@@ -445,6 +445,7 @@ describe('AuthProvider session cache', () => {
     showAirports: false,
     showNavaids: false,
     showAirspaces: false,
+    showLorawanGateways: false,
     showLabels: false,
   }
 
@@ -475,6 +476,7 @@ describe('AuthProvider session cache', () => {
     showAirports: true,
     showNavaids: true,
     showAirspaces: false,
+    showLorawanGateways: false,
     showLabels: true,
   }
 
