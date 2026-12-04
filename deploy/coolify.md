@@ -171,7 +171,7 @@ image or CI.
 | `rf-satnogs-worker` | `satnogs` | Daily | Full SatNOGS satellite and transmitter snapshots (about 1.6 MB + 4.0 MB), joined by NORAD ID then `sat_id`. CC BY-SA 4.0 attribution is stored on every row. Transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog; one budget reservation covers both requests. |
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0028` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0029` first,
 then the nine apps; the image deploy workflow does not patch their UUIDs, so
 deploy them manually and confirm each writes `worker_heartbeats`,
 `worker_runs`, and `source_freshness`. The SIIS worker reads only
@@ -703,7 +703,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 28), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 29), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -735,7 +735,7 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | `LOGIN_MAX_ATTEMPTS` | `5` (must be 1–100) |
 | `LOGIN_WINDOW_SECS` | `900` (must be 60–86400) |
 | `WEBSDR_ALLOW_PRIVATE` | `false` — required when `RF_ENV=production`; never enable in production |
-| `APRS_ENABLED` | `false`; reserved flag, APRS is out of scope for Step 6 |
+| `APRS_ENABLED` | `false` until a licensed sponsor callsign and legal review are confirmed; see the live-workers resource below |
 
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
@@ -788,15 +788,17 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0028`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0029`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
 and worker run history, `0025_phase_b_uke_open_data.sql` for the Phase B
 UKE open-data tables and seeds, `0026_phase_c1_osm.sql` for the OSM source
 and worker seeds, `0027_phase_c3_aviation.sql` for the OurAirports and
-disabled OpenAIP aviation tables and seeds, and `0028_phase_c4_satellites.sql`
-for the satellite/transponder catalog and CelesTrak/SatNOGS workers). The deploy script requires every deploy trigger to
+disabled OpenAIP aviation tables and seeds, `0028_phase_c4_satellites.sql`
+for the satellite/transponder catalog and CelesTrak/SatNOGS workers, and
+`0029_phase_c5_aprs.sql` for APRS current state and the WebSDR/Kiwi
+provenance columns). The deploy script requires every deploy trigger to
 return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -1342,6 +1344,15 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `LIVE_WEBSDR_TIMEOUT_SECS` | `10` |
 | `RF_ENV` | `production` — **required** on this resource; when set, the worker rejects `WEBSDR_ALLOW_PRIVATE=true` at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset; omit the variable only in development. |
 | `WEBSDR_ALLOW_PRIVATE` | `false` — required when `RF_ENV=production`; never enable in production |
+| `WEBSDR_IMPORT_BBOX` | `14.0,49.0,24.5,55.0`; bbox for the approved Kiwi import |
+| `APRS_ENABLED` | `false` until a licensed sponsor callsign and legal review are confirmed. Set `true` only with `APRS_CALLSIGN`. |
+| `APRS_SERVER` | `poland.aprs2.net` (fallback `APRS_FALLBACK_SERVER=euro.aprs2.net`) |
+| `APRS_PORT` | `14580`; the full feed port `10152` is rejected |
+| `APRS_CALLSIGN` | Licensed sponsor callsign for the receive-only login. Keep it in the Coolify environment, never in git or CI. |
+| `APRS_PASSCODE` | `-1`; receive-only |
+| `APRS_FILTER` | `a/55.2/13.8/48.8/24.8` |
+| `APRS_BBOX` | `13.8,48.8,24.8,55.2` |
+| `APRS_RETENTION_HOURS` | `36` (clamped 24-48) |
 | `SONDEHUB_ENABLED` | `true`; set `false` only to disable the stream |
 | `SONDEHUB_BBOX` | `10,45,28,58` |
 | `SONDEHUB_TOPIC` | `sondes/#`; set it in the process environment when it contains `#` |
@@ -1353,6 +1364,12 @@ live workers need DML access to the live tables and `worker_heartbeats`, but no
 schema ownership. Apart from `DATABASE_URL`, none of these variables is a
 secret; keep `DATABASE_URL` in Coolify's secret store. The WebSDR receiver list
 is curated in the admin UI, not through environment variables.
+
+APRS-IS stays disabled (`APRS_ENABLED=false`, source `pending`) until a licensed
+sponsor callsign and a legal review of amateur data use are confirmed. The
+worker only connects when `APRS_ENABLED=true` and a non-`N0CALL` `APRS_CALLSIGN`
+is present; it logs in receive-only with `pass -1`, never transmits, and never
+generates a passcode. Do not put the sponsor callsign in git, CI, or the image.
 
 `WEBSDR_ALLOW_PRIVATE` must stay `false`. Set `RF_ENV=production` on the
 live-workers resource: startup then refuses to run with
@@ -2255,11 +2272,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 28). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 29). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0028_phase_c4_satellites.sql`.
+`0029_phase_c5_aprs.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
@@ -2302,7 +2319,7 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs/events
 ```
 
 Finally open `/admin/workers` and confirm the live worker heartbeats are
-recent, then `/map` → **Live** and confirm the three sections render. Open
+recent, then `/map` → **Live** and confirm the four sections render. Open
 `/watchdogs`, confirm the watchdog list and recent alerts render, and queue a
 test alert to a test channel; open `/admin/alerts` and confirm the outbox row
 appears. A `401` means the login failed or the cookie jar is stale; a `403` on a

@@ -140,7 +140,8 @@ rf-platform/
     │   ├── 0025_phase_b_uke_open_data.sql
     │   ├── 0026_phase_c1_osm.sql
     │   ├── 0027_phase_c3_aviation.sql
-    │   └── 0028_phase_c4_satellites.sql
+    │   ├── 0028_phase_c4_satellites.sql
+    │   └── 0029_phase_c5_aprs.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -547,7 +548,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `LOGIN_WINDOW_SECS` | Login rate-limit window in seconds, default `900`. |
 | `VITE_MAP_STYLE_URL` | Build-time map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
-| `APRS_ENABLED` | Reserved flag; APRS is out of scope for Step 6 and this value has no live-worker effect. |
+| `APRS_ENABLED` | Enable the receive-only APRS-IS stream, default `false`; requires `APRS_CALLSIGN`. See the live-worker table below. |
 | `LIVE_USER_AGENT` | Contactable User-Agent for BrandMeister, FM Poland, and WebSDR requests, for example `"rf-platform-live-workers/0.1 (+https://example.org/contact)"`; quote values containing spaces. |
 | `LIVE_HTTP_TIMEOUT_SECS` | HTTP timeout for live source requests, default `30`. |
 | `LIVE_BRANDMEISTER_INTERVAL_SECS` | BrandMeister poll interval, default `900`. |
@@ -581,7 +582,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0028` (`EXPECTED_SCHEMA_VERSION` 28).
+The current schema is migration `0029` (`EXPECTED_SCHEMA_VERSION` 29).
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -960,8 +961,8 @@ There is no scheduler inside the binary. Run it from an external scheduler —
 for example the monthly host systemd timer described in
 [`deploy/scheduler/`](deploy/scheduler/README.md) and
 [`deploy/coolify.md`](deploy/coolify.md) — and inspect `ingest_runs` plus the
-container logs for failures. Out of scope: APRS, Signal Wiki, Uniden exports,
-and device registry 53.
+container logs for failures. Out of scope for the regulatory ingestor: APRS
+(handled by the live workers), Signal Wiki, Uniden exports, and device registry 53.
 
 Ingestion-specific environment variables:
 
@@ -1030,36 +1031,40 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0028`
+secrets and must never be baked into the image or CI. Deploy migration `0029`
 first, then the Phase B/C worker apps; the image deploy workflow does not
 patch these app UUIDs. See [`deploy/coolify.md`](deploy/coolify.md) for the
 complete list.
 
 ## Live feeds
 
-Step 6a adds four live sources next to the regulatory data. They live in their
-own tables (`live_repeaters`, `live_sondes` + `sonde_positions`,
-`web_sdr_receivers` + `web_sdr_checks`, and `worker_heartbeats`). Live rows
-never rewrite `stations`/`station_channels` and never appear in `as_of` time
-travel. While a historical date is selected, the map hides every live layer and
-the Live tab shows **Dane live są dostępne tylko dla teraz.**
+Step 6a adds four live sources next to the regulatory data; Phase C5 adds a
+fifth, APRS-IS. They live in their own tables (`live_repeaters`, `live_sondes` +
+`sonde_positions`, `live_aprs`, `web_sdr_receivers` + `web_sdr_checks`, and
+`worker_heartbeats`). Live rows never rewrite `stations`/`station_channels` and
+never appear in `as_of` time travel. While a historical date is selected, the
+map hides every live layer and the Live tab shows **Dane live są dostępne tylko
+dla teraz.**
 
 | Source | Content | Cadence | Attribution |
 | --- | --- | --- | --- |
 | BrandMeister | DMR repeaters and hotspots (callsign, TX/RX, colour code, mode, status, location). | 15 min (`LIVE_BRANDMEISTER_INTERVAL_SECS=900`); never poll faster. | BrandMeister public API; link to [brandmeister.network](https://brandmeister.network). |
 | FM Poland | FM/DMR nodes from the FM Poland reflector map. | 10 min (`LIVE_FM_POLAND_INTERVAL_SECS=600`). | FM Poland; link to [fm-poland.pl](https://fm-poland.pl). |
 | SondeHub | Radiosonde telemetry streamed over MQTT/WebSocket, with a 2 h track per selected sonde. | Continuous stream; reconnect backoff capped at 60 s. | **Dane: SondeHub (CC BY-SA 2.0)**; link to [sondehub.org](https://sondehub.org). |
-| WebSDR | Admin-curated receiver list with online/offline health and user counts. | Health check every 5 min (`LIVE_WEBSDR_INTERVAL_SECS=300`). | The receiver operator and its own URL; the platform never scrapes websdr.org. |
+| APRS-IS | Receive-only APRS station positions, weather and telemetry from the filtered Poland feed, with 24 h map/API current state and 36 h retention. | Continuous TCP stream; server heartbeat every 20 s, 90 s read timeout, reconnect backoff 1→300 s. | `APRS-IS / T2POLAND` and the originating stations; no formal open-data licence. The worker ships disabled until `APRS_ENABLED=true` and a licensed `APRS_CALLSIGN` are configured. |
+| WebSDR | Admin-curated receiver list with online/offline health, KiwiSDR `sdr_type`/users/bands/API metadata, and a permission-gated Kiwi import. | Health check every 5 min (`LIVE_WEBSDR_INTERVAL_SECS=300`). | The receiver operator and its own URL; the platform never scrapes websdr.org or a Kiwi directory. |
 
-The Live tab has three sections: **Przemienniki** (search, source and status
-filters), **Sondy** (active/landed filter and track), and **WebSDR** (name,
-bands, status, users, external link). Repeater, sonde, and WebSDR clicks fly the
-map to the item and open its detail popover.
+The Live tab has four sections: **Przemienniki** (search, source and status
+filters), **Sondy** (active/landed filter and track), **APRS** (callsign search,
+packet-type filter, confidence), and **WebSDR** (type filter, name, bands,
+status, users/max, external link). Repeater, sonde, APRS and WebSDR clicks fly
+the map to the item and open its detail popover.
 
 Live data is current-state only. `as_of` is rejected on live JSON and MVT
 endpoints with `400`. The worker writes history only for meaningful repeater
 changes and enforces retention daily: `sonde_positions` and `web_sdr_checks`
-for 7 days, `live_repeater_history` for 90 days, and `live_sondes` 7 days after
+for 7 days, `live_repeater_history` for 90 days, `live_sondes` 7 days after
+`last_seen_at`, and `live_aprs` for 36 hours (clamped 24-48 h) after
 `last_seen_at`.
 
 ### Local live commands
@@ -1079,9 +1084,13 @@ make live-once
 (cd backend && cargo run -p live-workers -- run --source fm-poland --once)
 (cd backend && cargo run -p live-workers -- run --source sondehub --once)
 (cd backend && cargo run -p live-workers -- run --source web-sdr --once)
+(cd backend && cargo run -p live-workers -- run --source aprs --once)
 
 # Bootstrap the curated WebSDR list from a CSV.
 (cd backend && cargo run -p live-workers -- seed-websdr --file receivers.csv)
+
+# Import an approved/curated KiwiSDR directory snapshot; new rows are inactive.
+(cd backend && cargo run -p live-workers -- import-websdr --file kiwi.json)
 ```
 
 `make live-once` is a manual smoke/backfill helper, not part of `make smoke`:
@@ -1093,8 +1102,11 @@ a source instead of double-ingesting it. Poll intervals below the documented
 minimums (the defaults for BrandMeister, FM Poland, and WebSDR) make
 `live-workers` exit at startup; there is no fast-poll override.
 
-The WebSDR receiver list is admin-curated, never scraped. Set
-`RF_ENV=production` on the live-workers resource: startup then refuses
+The WebSDR receiver list is admin-curated, never scraped. The Kiwi importer
+reads only a permissioned/approved JSON snapshot; imported rows are staged
+inactive for admin review and never delete receivers missing from the file.
+`websdr.org`'s live JSON explicitly forbids automated reuse without written
+permission, so no directory scraper exists. Set `RF_ENV=production` on the live-workers resource: startup then refuses
 `WEBSDR_ALLOW_PRIVATE=true`, so `WEBSDR_ALLOW_PRIVATE` stays `false` in
 production. An explicitly empty `RF_ENV=` is rejected rather than treated as
 unset; omit the variable only in development. The worker validates each receiver URL plus every redirect/DNS hop
@@ -1117,11 +1129,21 @@ Live worker environment variables:
 | `LIVE_WEBSDR_INTERVAL_SECS` | WebSDR health-check interval, default `300`. |
 | `LIVE_WEBSDR_TIMEOUT_SECS` | Per-receiver WebSDR timeout, default `10`. |
 | `WEBSDR_ALLOW_PRIVATE` | Allow private/loopback receiver URLs; development only, keep `false` in production. |
+| `WEBSDR_IMPORT_BBOX` | `min_lon,min_lat,max_lon,max_lat` for the approved Kiwi import, default `14.0,49.0,24.5,55.0`. |
 | `SONDEHUB_ENABLED` | Enable the SondeHub stream, default `true`. |
 | `SONDEHUB_BBOX` | `min_lon,min_lat,max_lon,max_lat` for accepting new sondes, default `10,45,28,58`. |
 | `SONDEHUB_TOPIC` | MQTT subscription topic, default `sondes/#`. Set it in the process environment when it contains `#`. |
 | `SONDEHUB_MAX_RECONNECT_SECS` | Reconnect backoff cap, default `60`. |
 | `SONDEHUB_ONCE_SECS` | How long `--once` streams SondeHub before exiting, default `30`. |
+| `APRS_ENABLED` | Enable the receive-only APRS-IS stream, default `false`. Enabling requires a licensed `APRS_CALLSIGN`; `N0CALL` is rejected at startup. |
+| `APRS_SERVER` | APRS-IS server, default `poland.aprs2.net`; fallback `APRS_FALLBACK_SERVER=euro.aprs2.net`. |
+| `APRS_PORT` | Filtered APRS-IS port, must be `14580` (the full feed port `10152` is rejected). |
+| `APRS_CALLSIGN` | Licensed sponsor callsign used only for the receive-only login; never commit a real callsign to the repository. |
+| `APRS_PASSCODE` | Must be `-1`; the platform never transmits or generates a passcode. |
+| `APRS_FILTER` | Login-line area filter, default `a/55.2/13.8/48.8/24.8`. |
+| `APRS_BBOX` | Client-side position filter `min_lon,min_lat,max_lon,max_lat`, default `13.8,48.8,24.8,55.2`. |
+| `APRS_RETENTION_HOURS` | APRS current-state retention, default `36`, clamped 24-48. |
+| `APRS_ONCE_SECS` | How long `--once` reads APRS-IS before exiting, default `30`. |
 
 ### Live admin pages
 
@@ -1491,7 +1513,8 @@ generated `int8range` columns; positions and map tiles are deferred to C4b.
 `GET /api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt` returns Mapbox Vector Tiles
 with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `links`, `network_sites`, `external_sites`, `broadband_sites`, `airports`,
-`navaids`, `airspaces`, `live_repeaters`, `live_sondes`, and `web_sdrs`; `z` is
+`navaids`, `airspaces`, `live_repeaters`, `live_sondes`, `live_aprs`, and
+`web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
@@ -1517,7 +1540,9 @@ and attribution, and label the data as reference only, not for navigation.
 | `GET` | `/api/v1/live/repeaters/{id}` | Repeater detail; never returns `raw`. |
 | `GET` | `/api/v1/live/sondes` | Live sondes. Query: `bbox`, `q`, `status`, `limit`, `offset`. |
 | `GET` | `/api/v1/live/sondes/{serial}` | Sonde detail plus its recent track. Query: `hours` (1–6, default 2; at most 720 points). |
-| `GET` | `/api/v1/live/web-sdrs` | Curated WebSDR receivers. Query: `bbox`, `status`, `limit`, `offset`. |
+| `GET` | `/api/v1/live/aprs` | Current APRS stations. Query: `bbox`, `q`, `packet_type`, `since` (1–48 h, default 24), `limit`, `offset`; never returns `raw`. |
+| `GET` | `/api/v1/live/aprs/{callsign}` | APRS station detail with weather/telemetry, provenance and confidence; 404 outside the 36 h retention window. |
+| `GET` | `/api/v1/live/web-sdrs` | Curated WebSDR receivers. Query: `bbox`, `status`, `sdr_type`, `limit`, `offset`; includes derived `stale`. |
 | `GET` | `/api/v1/live/summary` | Counts by source/status and the last update timestamps. |
 
 All live routes require a session, return `Cache-Control: no-store` JSON, and
@@ -1615,7 +1640,8 @@ attribution.
 | BrandMeister | Live DMR repeaters and hotspots | Public API; attribute BrandMeister and link to brandmeister.network. |
 | FM Poland | Live FM/DMR nodes | Attribute FM Poland and link to fm-poland.pl. |
 | SondeHub | Live radiosonde telemetry | **CC BY-SA 2.0** — attribute SondeHub and link to sondehub.org. |
-| WebSDR operators | Admin-curated live receivers | Attribute the receiver operator and link to the receiver's own URL. |
+| APRS-IS | Receive-only APRS station positions, weather and telemetry | No formal open-data licence; amateur-radio community data. Use a licensed sponsor callsign with `pass -1`, attribute `APRS-IS / T2POLAND` and the originating stations, keep only 24-48 h of current state, and complete a legal review before production use. |
+| WebSDR operators | Admin-curated live receivers | Attribute the receiver operator and link to the receiver's own URL. Kiwi directory reuse requires permission; no directory scraping. |
 | Community sources | Amateur and listener observations | Cached locally with attribution and a link to the origin; respect each source's terms. |
 
 Do not strip attribution from cached raw records or from the map. If a source

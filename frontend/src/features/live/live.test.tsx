@@ -23,6 +23,8 @@ import { useUiStore, type LiveSelection } from '@/stores/ui'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
+  LiveAprsDetail,
+  LiveAprsSummary,
   LiveRepeaterDetail,
   LiveRepeaterSummary,
   LiveSondeDetail,
@@ -42,6 +44,7 @@ import {
   useLivePagedList,
   useLiveRepeaters,
   useLiveSondes,
+  useLiveAprs,
   useLiveTileVersion,
   useLiveWebSdrs,
   useSondeDetail,
@@ -161,10 +164,57 @@ const webSdr: WebSdrSummary = {
   location: { lat: 52.2, lon: 21.0 },
   location_name: 'Warszawa',
   bands: '80m,40m',
+  bands_hz: [[3_500_000, 4_000_000]],
+  sdr_type: 'WEBSDR',
   status: 'ONLINE',
   users: 3,
+  users_max: 20,
+  ext_api: 0,
   last_checked_at: '2026-11-01T12:00:00Z',
   last_online_at: '2026-11-01T12:00:00Z',
+  attribution: 'WebSDR / operator',
+  stale: false,
+}
+
+const aprsStation: LiveAprsSummary = {
+  callsign: 'SQ9IAB-13',
+  base_callsign: 'SQ9IAB',
+  ssid: '13',
+  packet_type: 'WEATHER',
+  position: { lat: 49.9815, lon: 20.072167 },
+  altitude_m: null,
+  speed_kmh: null,
+  course_deg: null,
+  symbol: { table: '/', code: '_' },
+  comment: 'op. Rafal QRV SR9OA',
+  weather: {
+    wind_dir_deg: 0,
+    wind_speed_kmh: 0,
+    wind_gust_kmh: 0,
+    temp_c: 0.56,
+    rain_1h_mm: 0,
+    rain_24h_mm: 0,
+    humidity_pct: 85,
+    pressure_hpa: 1051.1,
+  },
+  telemetry: null,
+  last_seen_at: '2026-12-04T02:16:39Z',
+  confidence: 'HIGH',
+  attribution: 'APRS-IS / T2POLAND',
+}
+
+const aprsDetail: LiveAprsDetail = {
+  ...aprsStation,
+  observed_at: '2026-12-04T02:16:00Z',
+  first_seen_at: '2026-12-04T01:00:00Z',
+  packet_count: 42,
+  license: 'AMATEUR_RADIO_PUBLIC',
+  telemetry: {
+    format: 'TNC2',
+    sequence: '012',
+    analog: [75, 4, 0, 0, 100],
+    digital: '00111110',
+  },
 }
 
 const repeaterDetail: LiveRepeaterDetail = {
@@ -202,6 +252,9 @@ function installLiveHandlers() {
     http.get('/api/v1/live/sondes/:serial', () =>
       HttpResponse.json(sondeDetailWithTrack),
     ),
+    http.get('/api/v1/live/aprs/:callsign', () =>
+      HttpResponse.json(aprsDetail),
+    ),
     http.get('/api/v1/live/repeaters', () =>
       HttpResponse.json({
         items: [repeater],
@@ -213,6 +266,14 @@ function installLiveHandlers() {
     http.get('/api/v1/live/sondes', () =>
       HttpResponse.json({
         items: [sonde],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      }),
+    ),
+    http.get('/api/v1/live/aprs', () =>
+      HttpResponse.json({
+        items: [aprsStation],
         total: 1,
         limit: 50,
         offset: 0,
@@ -294,6 +355,29 @@ describe('live list hooks', () => {
 
     expect(requests[0]?.pathname).toBe('/api/v1/live/sondes')
     expect(requests[0]?.searchParams.get('status')).toBe('ACTIVE')
+  })
+
+  it('loads live APRS stations with the packet type filter', async () => {
+    server.use(
+      http.get('/api/v1/live/aprs', () =>
+        HttpResponse.json({
+          items: [aprsStation],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        }),
+      ),
+    )
+
+    const { result } = renderHook(
+      () => useLiveAprs({ packet_type: 'WEATHER', since: 24 }),
+      { wrapper: createWrapper() },
+    )
+
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(1))
+    expect(requests[0]?.pathname).toBe('/api/v1/live/aprs')
+    expect(requests[0]?.searchParams.get('packet_type')).toBe('WEATHER')
+    expect(requests[0]?.searchParams.get('since')).toBe('24')
   })
 
   it('loads live WebSDR receivers', async () => {
@@ -884,6 +968,10 @@ describe('LivePanel', () => {
     expect(await screen.findByText('S1234567')).toBeInTheDocument()
     expect(screen.getByText('402,500 MHz')).toBeInTheDocument()
 
+    await user.click(screen.getByRole('button', { name: 'APRS' }))
+    expect(await screen.findByText('SQ9IAB-13')).toBeInTheDocument()
+    expect(screen.getByText('op. Rafal QRV SR9OA')).toBeInTheDocument()
+
     await user.click(screen.getByRole('button', { name: 'WebSDR' }))
     expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Otwórz' })).toHaveAttribute(
@@ -898,6 +986,7 @@ describe('LivePanel', () => {
     server.use(
       http.get('/api/v1/live/repeaters', emptyPage),
       http.get('/api/v1/live/sondes', emptyPage),
+      http.get('/api/v1/live/aprs', emptyPage),
       http.get('/api/v1/live/web-sdrs', emptyPage),
     )
     const user = userEvent.setup()
@@ -924,6 +1013,9 @@ describe('LivePanel', () => {
       '',
     )
     expect(await screen.findByText('Brak sond.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'APRS' }))
+    expect(await screen.findByText('Brak stacji APRS.')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'WebSDR' }))
     expect(
@@ -1021,6 +1113,31 @@ describe('LiveDetailPopover', () => {
     )
   })
 
+  it('shows APRS weather, telemetry, and attribution', async () => {
+    installLiveHandlers()
+
+    renderWithProviders(
+      <LiveDetailPopover
+        selection={{ kind: 'aprs', callsign: 'SQ9IAB-13' }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('Pogoda')).toBeInTheDocument()
+    expect(screen.getByText('SQ9IAB-13')).toBeInTheDocument()
+    expect(screen.getByText('op. Rafal QRV SR9OA')).toBeInTheDocument()
+    expect(screen.getByText('0.6 °C')).toBeInTheDocument()
+    expect(screen.getByText('Telemetria')).toBeInTheDocument()
+    expect(screen.getByText(/Kanały: 75/)).toBeInTheDocument()
+    expect(screen.getByText(/APRS-IS/)).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Zobacz w aprs.fi' }),
+    ).toHaveAttribute(
+      'href',
+      `https://aprs.fi/#!call=a%2F${encodeURIComponent('SQ9IAB-13')}`,
+    )
+  })
+
   it('links a WebSDR receiver and its operator', async () => {
     installLiveHandlers()
 
@@ -1035,10 +1152,9 @@ describe('LiveDetailPopover', () => {
     expect(
       screen.getByRole('link', { name: 'Otwórz odbiornik' }),
     ).toHaveAttribute('href', 'https://websdr.example.com')
-    expect(screen.getByRole('link', { name: 'WebSDR' })).toHaveAttribute(
-      'href',
-      'https://websdr.example.com',
-    )
+    expect(
+      screen.getByRole('link', { name: 'WebSDR / operator' }),
+    ).toHaveAttribute('href', 'https://websdr.example.com')
     expect(screen.getByText('Odbiornik: WebSDR Warszawa')).toBeInTheDocument()
   })
 

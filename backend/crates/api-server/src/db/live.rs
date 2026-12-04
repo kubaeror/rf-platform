@@ -4,6 +4,7 @@
 //! JSON columns are internal and are never selected here.
 
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use url::Url;
@@ -39,6 +40,7 @@ pub struct SondeFilters {
 #[derive(Debug, Clone, Default)]
 pub struct WebSdrFilters {
     pub status: Option<String>,
+    pub sdr_type: Option<String>,
     pub bbox: Option<Bbox>,
 }
 
@@ -68,16 +70,19 @@ const WEBSDR_COLUMNS: &str = "\
     w.id, w.name, w.url, \
     ST_Y(w.location::geometry)::float8 AS lat, \
     ST_X(w.location::geometry)::float8 AS lon, \
-    w.location_name, w.bands, w.status, w.users, w.last_checked_at, w.last_online_at";
+    w.location_name, w.bands, w.bands_hz, w.sdr_type, w.status, w.users, \
+    w.users_max, w.ext_api, w.last_checked_at, w.last_online_at, w.attribution, \
+    (w.last_checked_at IS NULL OR w.last_checked_at < now() - interval '10 minutes') AS stale";
 
-/// Columns returned by the admin receiver endpoints. `source`, `created_by`,
-/// and the row timestamps are internal and deliberately not selected.
+/// Columns returned by the admin receiver endpoints. `created_by` and the row
+/// timestamps are internal and deliberately not selected.
 const ADMIN_WEBSDR_COLUMNS: &str = "\
     id, name, url, \
     ST_Y(location::geometry)::float8 AS lat, \
     ST_X(location::geometry)::float8 AS lon, \
-    location_name, bands, status, users, notes, is_active, \
-    last_checked_at, last_online_at";
+    location_name, bands, bands_hz, sdr_type, status, users, users_max, ext_api, \
+    source, attribution, last_imported_at, health_fail_count, last_error, notes, \
+    is_active, last_checked_at, last_online_at";
 
 /// The newest track points in the requested window, returned oldest first.
 const SONDE_POSITIONS_SQL: &str = "\
@@ -556,10 +561,16 @@ struct WebSdrRow {
     lon: Option<f64>,
     location_name: Option<String>,
     bands: Option<String>,
+    bands_hz: Option<Value>,
+    sdr_type: String,
     status: String,
     users: Option<i32>,
+    users_max: Option<i32>,
+    ext_api: Option<i16>,
     last_checked_at: Option<DateTime<Utc>>,
     last_online_at: Option<DateTime<Utc>>,
+    attribution: Option<String>,
+    stale: bool,
 }
 
 impl From<WebSdrRow> for WebSdrSummary {
@@ -571,10 +582,16 @@ impl From<WebSdrRow> for WebSdrSummary {
             location: geo_point(row.lat, row.lon),
             location_name: row.location_name,
             bands: row.bands,
+            bands_hz: row.bands_hz,
+            sdr_type: row.sdr_type,
             status: row.status,
             users: row.users,
+            users_max: row.users_max,
+            ext_api: row.ext_api,
             last_checked_at: row.last_checked_at,
             last_online_at: row.last_online_at,
+            attribution: row.attribution,
+            stale: row.stale,
         }
     }
 }
@@ -588,8 +605,17 @@ struct AdminWebSdrRow {
     lon: Option<f64>,
     location_name: Option<String>,
     bands: Option<String>,
+    bands_hz: Option<Value>,
+    sdr_type: String,
     status: String,
     users: Option<i32>,
+    users_max: Option<i32>,
+    ext_api: Option<i16>,
+    source: String,
+    attribution: Option<String>,
+    last_imported_at: Option<DateTime<Utc>>,
+    health_fail_count: i32,
+    last_error: Option<String>,
     notes: Option<String>,
     is_active: bool,
     last_checked_at: Option<DateTime<Utc>>,
@@ -605,8 +631,17 @@ impl From<AdminWebSdrRow> for AdminWebSdrSummary {
             location: geo_point(row.lat, row.lon),
             location_name: row.location_name,
             bands: row.bands,
+            bands_hz: row.bands_hz,
+            sdr_type: row.sdr_type,
             status: row.status,
             users: row.users,
+            users_max: row.users_max,
+            ext_api: row.ext_api,
+            source: row.source,
+            attribution: row.attribution,
+            last_imported_at: row.last_imported_at,
+            health_fail_count: row.health_fail_count,
+            last_error: row.last_error,
             notes: row.notes,
             is_active: row.is_active,
             last_checked_at: row.last_checked_at,
@@ -908,8 +943,9 @@ pub async fn list_admin_web_sdrs(pool: &PgPool) -> Result<Vec<AdminWebSdrSummary
              id, name, url, \
              ST_Y(location::geometry)::float8 AS lat, \
              ST_X(location::geometry)::float8 AS lon, \
-             location_name, bands, status, users, notes, is_active, \
-             last_checked_at, last_online_at \
+             location_name, bands, bands_hz, sdr_type, status, users, users_max, \
+             ext_api, source, attribution, last_imported_at, health_fail_count, \
+             last_error, notes, is_active, last_checked_at, last_online_at \
          FROM web_sdr_receivers \
          ORDER BY name ASC, id ASC",
     )
@@ -940,8 +976,9 @@ pub async fn create_web_sdr(
              id, name, url, \
              ST_Y(location::geometry)::float8 AS lat, \
              ST_X(location::geometry)::float8 AS lon, \
-             location_name, bands, status, users, notes, is_active, \
-             last_checked_at, last_online_at",
+             location_name, bands, bands_hz, sdr_type, status, users, users_max, \
+             ext_api, source, attribution, last_imported_at, health_fail_count, \
+             last_error, notes, is_active, last_checked_at, last_online_at",
     )
         .bind(&receiver.name)
         .bind(&receiver.url)
@@ -1388,6 +1425,11 @@ fn push_web_sdr_filters(builder: &mut QueryBuilder<Postgres>, filters: &WebSdrFi
     if let Some(status) = filters.status.as_deref() {
         builder.push(" AND w.status = ");
         builder.push_bind(status);
+    }
+
+    if let Some(sdr_type) = filters.sdr_type.as_deref() {
+        builder.push(" AND w.sdr_type = ");
+        builder.push_bind(sdr_type);
     }
 
     if let Some(bbox) = filters.bbox {

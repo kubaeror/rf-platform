@@ -105,7 +105,7 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     let names = source_names(&body);
-    assert_eq!(names.len(), 27);
+    assert_eq!(names.len(), 28);
     // Default order is category ASC, key ASC: EXTERNAL_STATIC sorts first.
     assert_eq!(names.first().map(String::as_str), Some("CELESTRAK"));
     assert_eq!(names.last().map(String::as_str), Some("RRL"));
@@ -150,7 +150,7 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         source_names(&body_json(response).await),
-        vec!["BRANDMEISTER", "FM_POLAND", "SONDEHUB", "WEBSDR"]
+        vec!["APRS_IS", "BRANDMEISTER", "FM_POLAND", "SONDEHUB", "WEBSDR"]
     );
 
     let response = get(

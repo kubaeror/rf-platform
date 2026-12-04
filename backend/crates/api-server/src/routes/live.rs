@@ -97,6 +97,7 @@ pub async fn list_web_sdrs(
 
     let filters = WebSdrFilters {
         status: normalize(query.status),
+        sdr_type: normalize(query.sdr_type).map(|value| value.to_ascii_uppercase()),
         bbox: parse_bbox(query.bbox.as_deref())?,
     };
     let page = pagination(query.limit, query.offset);
@@ -124,7 +125,7 @@ fn reject_as_of(as_of: Option<&str>) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn parse_bbox(value: Option<&str>) -> Result<Option<Bbox>, ApiError> {
+pub(crate) fn parse_bbox(value: Option<&str>) -> Result<Option<Bbox>, ApiError> {
     let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };

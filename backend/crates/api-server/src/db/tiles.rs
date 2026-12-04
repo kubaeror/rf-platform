@@ -23,6 +23,7 @@ pub enum TileLayer {
     NetworkSites,
     LiveRepeaters,
     LiveSondes,
+    LiveAprs,
     WebSdrs,
     ExternalSites,
     BroadbandSites,
@@ -39,6 +40,7 @@ impl TileLayer {
             Self::NetworkSites => "network_sites",
             Self::LiveRepeaters => "live_repeaters",
             Self::LiveSondes => "live_sondes",
+            Self::LiveAprs => "live_aprs",
             Self::WebSdrs => "web_sdrs",
             Self::ExternalSites => "external_sites",
             Self::BroadbandSites => "broadband_sites",
@@ -50,7 +52,10 @@ impl TileLayer {
 
     /// Live-feed layers are current-state only and reject `as_of`.
     pub fn is_live(self) -> bool {
-        matches!(self, Self::LiveRepeaters | Self::LiveSondes | Self::WebSdrs)
+        matches!(
+            self,
+            Self::LiveRepeaters | Self::LiveSondes | Self::LiveAprs | Self::WebSdrs
+        )
     }
 
     /// Current-only layers accept no `as_of`, unlike the historical
@@ -75,6 +80,7 @@ impl TileLayer {
             "network_sites" => Some(Self::NetworkSites),
             "live_repeaters" => Some(Self::LiveRepeaters),
             "live_sondes" => Some(Self::LiveSondes),
+            "live_aprs" => Some(Self::LiveAprs),
             "web_sdrs" => Some(Self::WebSdrs),
             "external_sites" => Some(Self::ExternalSites),
             "broadband_sites" => Some(Self::BroadbandSites),
@@ -145,13 +151,20 @@ pub async fn tile(
         (TileLayer::NetworkSites, true) => HISTORICAL_NETWORK_SITES_SQL,
         (TileLayer::LiveRepeaters, false) => CURRENT_LIVE_REPEATERS_SQL,
         (TileLayer::LiveSondes, false) => CURRENT_LIVE_SONDES_SQL,
+        (TileLayer::LiveAprs, false) => CURRENT_LIVE_APRS_SQL,
         (TileLayer::WebSdrs, false) => CURRENT_WEB_SDRS_SQL,
         (TileLayer::ExternalSites, false) => CURRENT_EXTERNAL_SITES_SQL,
         (TileLayer::BroadbandSites, false) => CURRENT_BROADBAND_SITES_SQL,
         (TileLayer::Airports, false) => CURRENT_AIRPORTS_SQL,
         (TileLayer::Navaids, false) => CURRENT_NAVAIDS_SQL,
         (TileLayer::Airspaces, false) => CURRENT_AIRSPACES_SQL,
-        (TileLayer::LiveRepeaters | TileLayer::LiveSondes | TileLayer::WebSdrs, true) => {
+        (
+            TileLayer::LiveRepeaters
+            | TileLayer::LiveSondes
+            | TileLayer::LiveAprs
+            | TileLayer::WebSdrs,
+            true,
+        ) => {
             return Err(ApiError::bad_request(
                 "as_of is not supported for live data",
             ));
@@ -440,10 +453,37 @@ const CURRENT_LIVE_SONDES_SQL: &str = tile_sql!(
     SELECT ST_AsMVT(features.*, 'live_sondes', 4096, 'geom') FROM features"
 );
 
+// APRS is current-state only. The API and MVT both apply the recent window so
+// a delayed prune never leaves stale dots on the map. Weather/telemetry JSON is
+// not put in the tile; the popup fetches the detail endpoint.
+const CURRENT_LIVE_APRS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT a.callsign, a.packet_type, \
+               a.altitude_m::float8 AS altitude_m, \
+               a.speed_kmh::float8 AS speed_kmh, \
+               a.course_deg::float8 AS course_deg, \
+               a.symbol_table, a.symbol_code, a.confidence, \
+               extract(epoch FROM a.last_seen_at)::bigint AS last_seen, \
+               (a.weather IS NOT NULL) AS has_weather, \
+               (a.weather->>'temp_c')::float8 AS temp_c, \
+               ST_AsMVTGeom( \
+                   ST_Transform(a.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM live_aprs a, bounds \
+        WHERE a.location IS NOT NULL \
+          AND a.last_seen_at >= now() - interval '24 hours' \
+          AND ST_DWithin(a.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(a.location::geometry, bounds.geom4326) \
+        ORDER BY a.callsign \
+    ) \
+    SELECT ST_AsMVT(features.*, 'live_aprs', 4096, 'geom') FROM features"
+);
+
 // Inactive receivers are hidden from the map, matching the public live list.
 const CURRENT_WEB_SDRS_SQL: &str = tile_sql!(
     "features AS ( \
-        SELECT w.id, w.status, w.name, w.bands, \
+        SELECT w.id, w.sdr_type, w.status, w.name, w.bands, w.users, w.users_max, \
+               w.ext_api, \
                ST_AsMVTGeom( \
                    ST_Transform(w.location::geometry, 3857), bounds.geom, 4096, 64, true \
                ) AS geom \

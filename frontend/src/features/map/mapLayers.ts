@@ -44,6 +44,8 @@ export const LAYER_IDS = {
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
   liveSondeLabels: 'live-sondes-labels',
+  liveAprsCircles: 'live-aprs-circles',
+  liveAprsLabels: 'live-aprs-labels',
   webSdrCircles: 'web-sdrs-circles',
   webSdrLabels: 'web-sdrs-labels',
   sondeTrackLine: 'sonde-track-line',
@@ -83,6 +85,8 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
   LAYER_IDS.liveRepeaterLabels,
+  LAYER_IDS.liveAprsCircles,
+  LAYER_IDS.liveAprsLabels,
   LAYER_IDS.sondeTrackLine,
   LAYER_IDS.sondeHalo,
   LAYER_IDS.liveSondeCircles,
@@ -231,6 +235,18 @@ const LIVE_REPEATER_OPACITY: ExpressionSpecification = [
   ['==', ['get', 'status'], 'ONLINE'],
   0.92,
   0.45,
+]
+
+const APRS_PACKET_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'packet_type'],
+  'WEATHER',
+  '#22d3ee',
+  'TELEMETRY',
+  '#fbbf24',
+  'STATUS',
+  '#94a3b8',
+  '#60a5fa',
 ]
 
 const LIVE_REPEATER_STROKE_COLOR: ExpressionSpecification = [
@@ -764,6 +780,44 @@ function liveSondeLabelLayer(): AddLayerObject {
   }
 }
 
+function liveAprsCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.liveAprsCircles,
+    type: 'circle',
+    source: SOURCE_IDS.liveAprs,
+    'source-layer': 'live_aprs',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 8, 4.5, 12, 7],
+      'circle-color': APRS_PACKET_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.9,
+    },
+  }
+}
+
+function liveAprsLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.liveAprsLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.liveAprs,
+    'source-layer': 'live_aprs',
+    minzoom: 9,
+    layout: {
+      'text-field': ['coalesce', ['get', 'callsign'], ''],
+      'text-size': 10,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#dbeafe',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
 function webSdrCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.webSdrCircles,
@@ -927,6 +981,8 @@ export function layersForTileLayer(
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
       return [LAYER_IDS.liveSondeCircles, LAYER_IDS.liveSondeLabels]
+    case 'live_aprs':
+      return [LAYER_IDS.liveAprsCircles, LAYER_IDS.liveAprsLabels]
     case 'web_sdrs':
       return [LAYER_IDS.webSdrCircles, LAYER_IDS.webSdrLabels]
   }
@@ -979,6 +1035,10 @@ export function addLayerForTileLayer(
       map.addLayer(liveSondeCircleLayer())
       map.addLayer(liveSondeLabelLayer())
       return
+    case 'live_aprs':
+      map.addLayer(liveAprsCircleLayer())
+      map.addLayer(liveAprsLabelLayer())
+      return
     case 'web_sdrs':
       map.addLayer(webSdrCircleLayer())
       map.addLayer(webSdrLabelLayer())
@@ -1023,6 +1083,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'navaids')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
+  addLayerForTileLayer(map, 'live_aprs')
   map.addLayer(sondeTrackLayer())
   map.addLayer(sondeHaloLayer())
   addLayerForTileLayer(map, 'live_sondes')
@@ -1189,6 +1250,7 @@ export function applyVisibility(
   const liveVisible = asOf === null
   const repeatersVisible = liveVisible && filters.showLiveRepeaters
   const sondesVisible = liveVisible && filters.showSondes
+  const aprsVisible = liveVisible && filters.showAprs
   const webSdrsVisible = liveVisible && filters.showWebSdrs
 
   setLayerVisibility(map, LAYER_IDS.liveRepeaterCircles, repeatersVisible)
@@ -1196,6 +1258,12 @@ export function applyVisibility(
     map,
     LAYER_IDS.liveRepeaterLabels,
     repeatersVisible && filters.showLabels,
+  )
+  setLayerVisibility(map, LAYER_IDS.liveAprsCircles, aprsVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.liveAprsLabels,
+    aprsVisible && filters.showLabels,
   )
   setLayerVisibility(map, LAYER_IDS.liveSondeCircles, sondesVisible)
   setLayerVisibility(

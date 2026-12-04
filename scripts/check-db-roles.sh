@@ -75,7 +75,7 @@ DECLARE
     ];
     live_tables text[] := ARRAY[
         'live_repeaters', 'live_repeater_history', 'live_sondes',
-        'sonde_positions', 'web_sdr_receivers', 'web_sdr_checks',
+        'sonde_positions', 'live_aprs', 'web_sdr_receivers', 'web_sdr_checks',
         'worker_heartbeats'
     ];
     live_read_tables text[] := ARRAY['worker_catalog'];

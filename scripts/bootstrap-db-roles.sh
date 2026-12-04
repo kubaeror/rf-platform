@@ -229,6 +229,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     live_repeater_history,
     live_sondes,
     sonde_positions,
+    live_aprs,
     web_sdr_receivers,
     web_sdr_checks,
     worker_heartbeats

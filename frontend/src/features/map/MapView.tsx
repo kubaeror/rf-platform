@@ -98,6 +98,8 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.liveRepeaterCircles,
   LAYER_IDS.liveRepeaterLabels,
+  LAYER_IDS.liveAprsCircles,
+  LAYER_IDS.liveAprsLabels,
   LAYER_IDS.liveSondeCircles,
   LAYER_IDS.liveSondeLabels,
   LAYER_IDS.webSdrCircles,
@@ -119,6 +121,11 @@ const LIVE_REPEATER_LAYERS = new Set<string>([
 const LIVE_SONDE_LAYERS = new Set<string>([
   LAYER_IDS.liveSondeCircles,
   LAYER_IDS.liveSondeLabels,
+])
+
+const LIVE_APRS_LAYERS = new Set<string>([
+  LAYER_IDS.liveAprsCircles,
+  LAYER_IDS.liveAprsLabels,
 ])
 
 const LIVE_WEBSDR_LAYERS = new Set<string>([
@@ -339,6 +346,12 @@ function liveSelectionFromFeature(
     const serial = featureProperty(feature, 'serial')
 
     return serial ? { kind: 'sonde', serial } : null
+  }
+
+  if (LIVE_APRS_LAYERS.has(layerId)) {
+    const callsign = featureProperty(feature, 'callsign')
+
+    return callsign ? { kind: 'aprs', callsign } : null
   }
 
   if (LIVE_WEBSDR_LAYERS.has(layerId)) {

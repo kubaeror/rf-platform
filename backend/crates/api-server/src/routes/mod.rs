@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod admin_alerts;
+pub mod aprs;
 pub mod auth;
 pub mod aviation;
 pub mod chirp;

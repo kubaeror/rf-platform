@@ -123,9 +123,19 @@ pub async fn record_worker_run(
 /// Delete live rows past their retention window.
 ///
 /// Retention follows the design's table: sonde positions and WebSDR checks are
-/// kept for 7 days, sondes 7 days after their last position, repeater history
-/// and worker runs for 90 days. The whole prune runs in one transaction.
+/// kept for 7 days, sondes 7 days after their last position, APRS current state
+/// 36 hours by default (24-48 h), repeater history and worker runs for 90 days.
+/// The whole prune runs in one transaction.
 pub async fn run_maintenance(pool: &PgPool) -> anyhow::Result<()> {
+    run_maintenance_with_retention(pool, 36).await
+}
+
+/// [`run_maintenance`] with an explicit APRS retention window in hours.
+pub async fn run_maintenance_with_retention(
+    pool: &PgPool,
+    aprs_retention_hours: i64,
+) -> anyhow::Result<()> {
+    let aprs_retention_hours = aprs_retention_hours.clamp(24, 48);
     let mut tx = pool.begin().await?;
 
     let sonde_positions =
@@ -145,6 +155,14 @@ pub async fn run_maintenance(pool: &PgPool) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await?
             .rows_affected();
+
+    let live_aprs = sqlx::query(
+        "DELETE FROM live_aprs WHERE last_seen_at < now() - make_interval(hours => $1::int)",
+    )
+    .bind(aprs_retention_hours)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
 
     let repeater_history = sqlx::query(
         "DELETE FROM live_repeater_history WHERE observed_at < now() - interval '90 days'",
@@ -168,6 +186,7 @@ pub async fn run_maintenance(pool: &PgPool) -> anyhow::Result<()> {
         sonde_positions,
         live_sondes,
         web_sdr_checks,
+        live_aprs,
         repeater_history,
         worker_runs,
         "live retention complete"
@@ -449,6 +468,16 @@ mod tests {
         .await
         .expect("live sondes");
 
+        sqlx::query(
+            "INSERT INTO live_aprs (callsign, base_callsign, packet_type, last_seen_at, raw)
+             VALUES
+                ('OLD1', 'OLD1', 'OTHER', now() - interval '40 hours', '{}'::jsonb),
+                ('NEW1', 'NEW1', 'OTHER', now(), '{}'::jsonb)",
+        )
+        .execute(&pool)
+        .await
+        .expect("live aprs");
+
         let receiver_id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO web_sdr_receivers (name, url)
              VALUES ('Test receiver', 'https://example.test/sdr')
@@ -494,6 +523,7 @@ mod tests {
 
         assert_eq!(count(&pool, "sonde_positions").await, 1);
         assert_eq!(count(&pool, "live_sondes").await, 1);
+        assert_eq!(count(&pool, "live_aprs").await, 1);
         assert_eq!(count(&pool, "web_sdr_checks").await, 1);
         assert_eq!(count(&pool, "live_repeater_history").await, 1);
         assert_eq!(count(&pool, "worker_runs").await, 1);
@@ -509,6 +539,12 @@ mod tests {
             .await
             .expect("remaining sonde");
         assert_eq!(live_serial, "NEW");
+
+        let live_aprs: String = sqlx::query_scalar("SELECT callsign FROM live_aprs")
+            .fetch_one(&pool)
+            .await
+            .expect("remaining APRS row");
+        assert_eq!(live_aprs, "NEW1");
 
         let history_source: String =
             sqlx::query_scalar("SELECT source_id FROM live_repeater_history")

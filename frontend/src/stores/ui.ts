@@ -10,6 +10,7 @@ export type LiveSelection =
   | { kind: 'repeater'; id: string }
   | { kind: 'sonde'; serial: string }
   | { kind: 'websdr'; id: string }
+  | { kind: 'aprs'; callsign: string }
 
 /** The station-to-target overlay line drawn after a LOS calculation. */
 export interface LosLine {
@@ -42,6 +43,10 @@ export function sameLiveSelection(
     return left.id === right.id
   }
 
+  if (left.kind === 'aprs' && right.kind === 'aprs') {
+    return left.callsign === right.callsign
+  }
+
   return false
 }
 
@@ -54,6 +59,7 @@ export interface MapFilters {
   showNetworkSites: boolean
   showLiveRepeaters: boolean
   showSondes: boolean
+  showAprs: boolean
   showWebSdrs: boolean
   showHotspots: boolean
   showBroadband: boolean
@@ -154,6 +160,7 @@ const initialUiState = {
     showNetworkSites: true,
     showLiveRepeaters: true,
     showSondes: true,
+    showAprs: false,
     showWebSdrs: true,
     showHotspots: true,
     showBroadband: true,
