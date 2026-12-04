@@ -143,17 +143,18 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `osm-overpass`, `ourairports`, `celestrak`, or `satnogs`. Do not deploy an OpenAIP app while its licence is pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
 Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 `rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE,
-OSM, OurAirports, CelesTrak, or SatNOGS source. All share the worker image and
-the shared `DATABASE_URL`/`S3_*` environment. The RadioID worker fetches the
-public CSV daily; the RepeaterBook worker polls the manual inbox every five
-minutes. The public UKE, OurAirports, CelesTrak, and SatNOGS endpoints are
-key-free, so no source API key is needed. `S3_*` is a runtime
+OSM, OurAirports, CelesTrak, SatNOGS, or approved Packet Broker LoRaWAN source.
+All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
+The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
+the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
+SatNOGS, and Packet Broker endpoints are key-free, so no source API key is
+needed. `S3_*` is a runtime
 secret: the worker apps use the API's manual-import bucket/credentials unless a
 dedicated worker credential is provisioned, and it must never be baked into the
 image or CI.
@@ -165,19 +166,26 @@ image or CI.
 | `rf-uke-unlicensed-equipment-worker` | `uke-unlicensed-equipment` | 30 days | About 273 MB ZIP; base-station register, not a product catalogue. |
 | `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. Failures and budget skips retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
-| `rf-osm-overpass-worker` | `osm-overpass` | 7 days (1 h retry) | 16 sequential voivodeship Overpass requests, clipped to Poland; `external_sites` source `OSM`, ODbL 1.0 attribution. Tries the primary endpoint, then kumi.systems and private.coffee on 429/502/503/504 or network errors. A failed or partial request keeps the previous snapshot; failures retry hourly. |
+| `rf-osm-overpass-worker` | `osm-overpass` | 7 days (1 h retry) | 16 sequential voivodeship Overpass requests, clipped to Poland; `external_sites` source `OSM`, ODbL 1.0 attribution. Tries the primary endpoint, then dresel Europe, VK Maps, and Private.coffee on 429/502/503/504 or network errors; `overpass.kumi.systems` is deliberately not used because it aliases the Private.coffee backend. A failed or partial request keeps the previous snapshot; failures retry hourly. |
 | `rf-ourairports-worker` | `ourairports` | Daily | Four public-domain CSVs (airports, runways, navaids, airport frequencies) filtered to Poland. One budget reservation per run, conditional GET per file, feet/metres and kHz/MHz normalized to metres/hertz, prune only complete snapshots. **Do not deploy an OpenAIP app**: its CC BY-NC 4.0 licence is pending legal review and the source is seeded disabled. |
 | `rf-celestrak-worker` | `celestrak` | 6 hours | Four CelesTrak GP CSV/OMM groups (`active`, `amateur`, `weather`, `stations`), one budget reservation per run. Send the `rf-platform-celestrak/0.1` User-Agent; a repeat-download 403 “has not updated” is a skip, and a 5xx pauses requests for at least 15 minutes. Six-digit NORAD objects keep OMM but have no TLE. |
 | `rf-satnogs-worker` | `satnogs` | Daily | Full SatNOGS satellite and transmitter snapshots (about 1.6 MB + 4.0 MB), joined by NORAD ID then `sat_id`. CC BY-SA 4.0 attribution is stored on every row. Transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog; one budget reservation covers both requests. |
+| `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical EUI, never `raw` or contact fields. |
 
 Each app is a separate Docker-image application with one replica, restart
 always, `ports_exposes=8080`, and no domain. Deploy migration `0031` first,
-then the nine apps; the image deploy workflow does not patch their UUIDs, so
-deploy them manually and confirm each writes `worker_heartbeats`,
-`worker_runs`, and `source_freshness`. The SIIS worker reads only
+then the nine deployable apps; the image deploy workflow does not patch their
+UUIDs, so deploy them manually and confirm each writes `worker_heartbeats`,
+`worker_runs`, and `source_freshness`. The `rf-lorawan-worker` row in the table
+stays undeployed while `LORAWAN` is disabled/pending. The SIIS worker reads only
 `2020/infrastructure_node_view.csv`; its data is the 2020 SIIS archive, not
 current broadband coverage. The OSM worker sends a truthful
 `rf-platform-osm/0.1` User-Agent and spaces its 16 requests 3 seconds apart.
+
+After migration `0031`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
+the LoRaWAN map toggle stays off. No API or frontend deploy is required for the
+source data; the UI ships with the release, gated by the source row.
 
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
