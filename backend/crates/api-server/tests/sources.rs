@@ -105,13 +105,13 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     let names = source_names(&body);
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 33);
     // Default order is category ASC, key ASC: ENVIRONMENT sorts first.
-    assert_eq!(names.first().map(String::as_str), Some("NOAA_SWPC"));
+    assert_eq!(names.first().map(String::as_str), Some("GIOS"));
     assert_eq!(names.last().map(String::as_str), Some("RRL"));
     assert!(
-        names.iter().any(|name| name == "NOAA_SWPC"),
-        "the NOAA SWPC source is listed: {names:?}"
+        names.iter().any(|name| name == "GIOS"),
+        "the GIOŚ air-quality source is listed: {names:?}"
     );
     assert!(body["sources"][0].get("api_key_env").is_some());
 

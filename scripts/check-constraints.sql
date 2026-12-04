@@ -508,4 +508,125 @@ BEGIN
   END;
 END $$;
 
+-- GIOŚ environment tables: station identity, coordinate/precision pairing,
+-- current-value identity, and quality labels.
+INSERT INTO env_stations
+    (source_key, external_id, station_kind, name, city, voivodeship, location,
+     location_precision, metadata, license, attribution, raw)
+VALUES
+    ('GIOS', '52', 'AIR_QUALITY', 'Legnica, Al. Rzeczypospolitej', 'Legnica',
+     'DOLNOŚLĄSKIE',
+     ST_SetSRID(ST_MakePoint(16.180513, 51.204503), 4326)::geography,
+     'EXACT', '{"station_code":"DsLegAlRzecz"}'::jsonb, 'CC BY 4.0',
+     'Źródło danych: GIOŚ - EKOINFONET', '{}'::jsonb);
+
+-- A station without a usable point is stored only as UNKNOWN precision.
+INSERT INTO env_stations
+    (source_key, external_id, station_kind, name, location_precision)
+VALUES
+    ('GIOS', 'unlocated-1', 'AIR_QUALITY', 'Unlocated station', 'UNKNOWN');
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES ('GIOS', '52', 'AIR_QUALITY', 'Duplicate station', 'UNKNOWN');
+    RAISE EXCEPTION 'duplicate env station identity accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES ('GIOS', 'bad-kind', 'WEATHER', 'Bad kind', 'UNKNOWN');
+    RAISE EXCEPTION 'invalid env station kind accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES ('GIOS', 'bad-location', 'AIR_QUALITY', 'Bad location', 'EXACT');
+    RAISE EXCEPTION 'EXACT precision without a location accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES ('MISSING_SOURCE', 'station-1', 'AIR_QUALITY', 'Bad source', 'UNKNOWN');
+    RAISE EXCEPTION 'unknown env source key accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO env_current
+    (station_id, variable, value, unit, observed_at, quality, detail, raw)
+SELECT id, 'aqi', 1, 'index', '2026-12-04T09:20:23Z', 'OK',
+       '{"category":"Dobry","critical":"PYL"}'::jsonb, '{}'::jsonb
+FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO env_current (station_id, variable, value, unit, quality)
+    SELECT id, 'aqi', 2, 'index', 'OK'
+    FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+    RAISE EXCEPTION 'duplicate env current variable accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_current (station_id, variable, value, unit, quality)
+    SELECT id, 'aqi_pm10', NULL, 'index', 'UNKNOWN'
+    FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+    RAISE EXCEPTION 'unknown env current quality label accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- A missing sub-index is stored as a null value with quality MISSING.
+INSERT INTO env_current (station_id, variable, value, unit, quality)
+SELECT id, 'aqi_no2', NULL, 'index', 'MISSING'
+FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM env_current
+    WHERE variable = 'aqi_no2'
+      AND value IS NULL
+      AND quality = 'MISSING'
+  ) THEN
+    RAISE EXCEPTION 'expected a null MISSING sub-index row';
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  remaining int;
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM env_current WHERE variable = 'aqi' AND quality = 'OK'
+  ) THEN
+    RAISE EXCEPTION 'expected the inserted env current row';
+  END IF;
+
+  DELETE FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+
+  SELECT count(*) INTO remaining
+  FROM env_current WHERE variable = 'aqi';
+  IF remaining <> 0 THEN
+    RAISE EXCEPTION 'env_current rows must cascade with the station';
+  END IF;
+END $$;
+
 ROLLBACK;

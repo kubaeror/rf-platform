@@ -144,7 +144,8 @@ rf-platform/
     │   ├── 0029_phase_c5_aprs.sql
     │   ├── 0030_phase_c6_mesh.sql
     │   ├── 0031_phase_c7_ttn.sql
-    │   └── 0032_phase_c9_space_weather.sql
+    │   ├── 0032_phase_c9_space_weather.sql
+    │   └── 0033_phase_c10_gios_air_quality.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -598,11 +599,12 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0032` (`EXPECTED_SCHEMA_VERSION` 32).
-The seeded catalogs contain 32 `source_catalog` rows and 21 `worker_catalog`
-rows; the `NOAA_SWPC` source is seeded `enabled=true, license_status='approved'`
-(public domain, key-free), while the `LORAWAN` source is seeded
-`enabled=false, license_status='pending'`
+The current schema is migration `0033` (`EXPECTED_SCHEMA_VERSION` 33).
+The seeded catalogs contain 33 `source_catalog` rows and 22 `worker_catalog`
+rows; the `GIOS` source is seeded `enabled=true, license_status='approved'`
+(CC BY 4.0, key-free), and the `NOAA_SWPC` source is also seeded
+`enabled=true, license_status='approved'` (public domain, key-free), while the
+`LORAWAN` source is seeded `enabled=false, license_status='pending'`
 until written permission is recorded, and its `lorawan-gateways` worker is
 seeded `enabled=false`.
 The checks include exact `pg_get_expr` strings for generated columns and
@@ -1033,6 +1035,7 @@ regulatory `stations`/`network_sites` tables.
 | `celestrak` | `CELESTRAK` | 6 hours | CelesTrak GP CSV/OMM for the `active`, `amateur`, `weather`, and `stations` groups. One budget reservation covers four requests; TLE lines stay nullable because six-digit NORAD objects have no TLE representation. A repeat 403 “has not updated” is a skip, not a failure; 5xx pauses requests for at least 15 minutes. |
 | `satnogs` | `SATNOGS` | Daily | Full SatNOGS satellite and transmitter snapshots, joined by NORAD ID then `sat_id`. CC BY-SA 4.0 with attribution; transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog. |
 | `noaa-swpc` | `NOAA_SWPC` | 5 min | NOAA SWPC space-weather products from `https://services.swpc.noaa.gov/`: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain, key-free, no secrets; attribute NOAA SWPC (“Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.”). One budget unit per run (`daily_budget=350`). Data stay in `space_weather_*` tables and never write UKE `stations`/`network_sites`. |
+| `gios-air-quality` | `GIOS` | 1 hour | GIOŚ EKOINFONET active air-quality stations and the current AQ index plus per-pollutant sub-indices. CC BY 4.0, key-free, no secrets; attribute “Źródło danych: GIOŚ - EKOINFONET”. The hourly sweep fetches the active station list and each station's index at most once per hour (`daily_budget=24`). Data stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
 | `lorawan-gateways` | `LORAWAN` | 3 hours (gated) | Packet Broker Mapper LoRaWAN gateways within a 500 km circle around central Poland, clipped to the national bbox. The worker scrubs `administrativeContact` and `technicalContact` before storing raw data and infers `frequency_plan='EU_863_870'` with source `inferred_pl` for rows inside the bbox; the upstream API publishes no frequency plan. The source is **disabled** and `license_status='pending'` because Packet Broker Mapper has no explicit data-reuse licence (its OpenAPI metadata is Apache-2.0 only). Written permission must be recorded from `ops@packetbroker.net` before flipping the row to enabled/approved. The worker exits before any network request while gated, and no API/MVT row is exposed. Do not deploy a LoRaWAN worker app while pending. |
 
@@ -1073,12 +1076,13 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0032`
-first, then the API/frontend release, then the ten deployable Phase B/C worker
-apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc` after the API
-and frontend so the propagation cards and D-RAP layer can render against a
-reachable source; it needs no source API secret. The image deploy workflow does
-not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
+secrets and must never be baked into the image or CI. Deploy migration `0033`
+first, then the API/frontend release, then the eleven deployable Phase B/C worker
+apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc` and
+`rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality` after the API
+and frontend so the propagation and air-quality cards and layers can render
+against a reachable source; neither needs a source API secret. The image deploy
+workflow does not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
 `LORAWAN` is `enabled=false` and `license_status='pending'`; once written
 permission is recorded and the row is flipped, deploy it from the same image
 with `WORKER_SOURCE=lorawan-gateways`. See
@@ -1749,6 +1753,7 @@ attribution.
 | CelesTrak | Satellite catalog, OMM, group categories, frequency search | USSF GP public data under the **CelesTrak usage policy** — attribute “CelesTrak / Dr. T.S. Kelso”; fetch each group at most once per two-hour update and do not bulk-rehost without legal review. |
 | SatNOGS DB | Transponders, modes, and satellite metadata | **CC BY-SA 4.0** — attribute “SatNOGS DB contributors / Libre Space Foundation” and link https://db.satnogs.org/about/; share-alike applies to a redistributed derived database. |
 | NOAA SWPC | Space weather, geomagnetic indices, and HF absorption (`https://services.swpc.noaa.gov/`) | **Public domain** (US NWS; terms https://www.weather.gov/disclaimer) — attribute “Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.” D-RAP is HAF for 1 dB vertical absorption in MHz, not absorption dB. Do not imply NOAA/NWS endorsement and do not present modified products as official government material. |
+| GIOŚ EKOINFONET | Current air-quality stations, AQ index, and pollutant sub-indices (`https://api.gios.gov.pl/pjp-api/v1/rest/`) | **CC BY 4.0** (terms https://powietrze.gios.gov.pl/pjp/content/terms_of_service) — attribute “Źródło danych: GIOŚ - EKOINFONET”. Data are not fully verified and may change; show the observation/calculation time and note processed values. Do not exceed two requests per hour per resource; the hourly station-index sweep is the courtesy limit. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
 | Packet Broker Mapper (LoRaWAN gateways) | LoRaWAN gateway registrations (**disabled/pending**) | No explicit data-reuse licence; the OpenAPI metadata is Apache-2.0 only. The source is seeded `enabled=false`, `license_status='pending'` until written permission is recorded; the permission contact is `ops@packetbroker.net`. No API/MVT row is served while pending. Attribute “Packet Broker Mapper API — The Things Network / The Things Industries and contributing network operators. Data shown as published by the operators.” Administrative and technical contacts are scrubbed before storage and are never exposed. The `EU_863_870` frequency plan is inferred for rows inside the Polish bbox (`frequency_plan_source='inferred_pl'`), not published by the API. |

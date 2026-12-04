@@ -143,19 +143,19 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
 Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 `rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE,
-OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, or approved Packet Broker
+OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, or approved Packet Broker
 LoRaWAN source.
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
-SatNOGS, NOAA SWPC, and Packet Broker endpoints are key-free, so no source API
-key is needed. `S3_*` is a runtime
+SatNOGS, NOAA SWPC, GIOŚ, and Packet Broker endpoints are key-free, so no source
+API key is needed. `S3_*` is a runtime
 secret: the worker apps use the API's manual-import bucket/credentials unless a
 dedicated worker credential is provisioned, and it must never be baked into the
 image or CI.
@@ -172,16 +172,19 @@ image or CI.
 | `rf-celestrak-worker` | `celestrak` | 6 hours | Four CelesTrak GP CSV/OMM groups (`active`, `amateur`, `weather`, `stations`), one budget reservation per run. Send the `rf-platform-celestrak/0.1` User-Agent; a repeat-download 403 “has not updated” is a skip, and a 5xx pauses requests for at least 15 minutes. Six-digit NORAD objects keep OMM but have no TLE. |
 | `rf-satnogs-worker` | `satnogs` | Daily | Full SatNOGS satellite and transmitter snapshots (about 1.6 MB + 4.0 MB), joined by NORAD ID then `sat_id`. CC BY-SA 4.0 attribution is stored on every row. Transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog; one budget reservation covers both requests. |
 | `rf-noaa-swpc-worker` | `noaa-swpc` | 5 min | NOAA SWPC space weather: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain and key-free; no secrets. Rows stay in `space_weather_*` and never write UKE `stations`/`network_sites`. |
+| `rf-gios-air-quality-worker` | `gios-air-quality` | 1 hour | GIOŚ EKOINFONET active air-quality stations and the current AQ index plus per-pollutant sub-indices. CC BY 4.0, key-free; no secrets. Rows stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0032` first,
-then the API/frontend release, then the ten deployable apps; deploy
-`rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`) after the API and frontend so
-the propagation cards and D-RAP layer can render. The image deploy workflow
-does not patch their UUIDs, so deploy them manually and confirm each writes
+always, `ports_exposes=8080`, and no domain. Deploy migration `0033` first,
+then the API/frontend release, then the eleven deployable apps; deploy
+`rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`) and
+`rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`) after the API
+and frontend so the propagation and air-quality cards and layers can render.
+The image deploy workflow does not patch their UUIDs, so deploy them manually
+and confirm each writes
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. The
 `rf-lorawan-worker` row in the table stays undeployed while `LORAWAN` is
 disabled/pending. The SIIS worker reads only
@@ -203,13 +206,15 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 32 for this release.
+report schema 33 for this release.
 
-After migration `0032`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+After migration `0033`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
-the LoRaWAN map toggle stays off. No API or frontend deploy is required for the
-source data; the UI ships with the release, gated by the source row. For NOAA
-SWPC, confirm after the worker's first run:
+the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
+enabled/approved and, after the worker's first run, that `env_stations` and
+`env_current` contain current air-quality rows. No API or frontend deploy is
+required for the source data; the UI ships with the release, gated by the
+source row. For NOAA SWPC, confirm after the worker's first run:
 
 - `space_weather_feed_state` fills for the enabled products with fresh
   `last_success_at` values.
@@ -752,7 +757,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 32), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 33), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -837,7 +842,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0032`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0033`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -851,7 +856,8 @@ provenance columns, and `0030_phase_c6_mesh.sql` for Meshtastic/MeshCore live
 nodes, position history and local opt-outs, and `0031_phase_c7_ttn.sql` for the
 disabled/pending Packet Broker Mapper LoRaWAN gateway source, and
 `0032_phase_c9_space_weather.sql` for the NOAA SWPC space-weather tables and
-worker seed). The deploy script
+worker seed, and `0033_phase_c10_gios_air_quality.sql` for the GIOŚ
+air-quality tables, source seed, and worker seed). The deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2343,11 +2349,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 32). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 33). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0032_phase_c9_space_weather.sql`.
+`0033_phase_c10_gios_air_quality.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
