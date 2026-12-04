@@ -593,9 +593,9 @@ The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
 The current schema is migration `0031` (`EXPECTED_SCHEMA_VERSION` 31).
 The seeded catalogs contain 31 `source_catalog` rows and 20 `worker_catalog`
-rows; the `LORAWAN` source and its `lorawan-gateways` worker are seeded
-`enabled=false` with `license_status='pending'` until written permission is
-recorded.
+rows; the `LORAWAN` source is seeded `enabled=false, license_status='pending'`
+until written permission is recorded, and its `lorawan-gateways` worker is
+seeded `enabled=false`.
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -1529,7 +1529,7 @@ endpoints return the same paginated `Page` envelope as the other list routes
 | `GET` | `/api/v1/airspaces` | Approved airspaces. Query: `q`, `class`, `type`, `bbox`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites` | Satellite catalog. Query: `q` (name/NORAD), `category` (comma-separated `active`/`amateur`/`weather`/`stations`), `status`, `norad_id`, `freq_hz` or `freq_min_hz`/`freq_max_hz`, `direction` (`any`/`uplink`/`downlink`), `mode`, `has_transponders`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites/{norad_id}` | One satellite with metadata and up to 500 current transponders, active first. |
-| `GET` | `/api/v1/lorawan/gateways` | Current LoRaWAN gateways grouped by physical EUI. Query: `q`, `bbox`, `online`, `tenant`, `placement`, `limit` (default 200, max 2000), `offset`; returns an empty page while `LORAWAN` is disabled/pending. Never returns `raw` or administrative/technical contacts. |
+| `GET` | `/api/v1/lorawan/gateways` | Current LoRaWAN gateways grouped by physical gateway: EUI when present, otherwise the `pb:{netID}:{tenantID}:{id}` registration key. Query: `q`, `bbox`, `online`, `tenant`, `placement`, `limit` (default 200, max 2000), `offset`; returns an empty page while `LORAWAN` is disabled/pending. Never returns `raw` or administrative/technical contacts. |
 | `GET` | `/api/v1/lorawan/gateways/{external_id}` | One gateway by its `pb:{netID}:{tenantID}:{id}` key; `404` while the source is pending, or when the row is hidden, retired, or unknown. |
 
 `bbox` is `min_lon,min_lat,max_lon,max_lat`. LoRaWAN bbox requests are capped at
@@ -1554,8 +1554,9 @@ circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
 airports, navaids, airspaces, external-site, broadband, and LoRaWAN layers are
 current-only and reject `as_of` with `400`. `lorawan_gateways` is empty while
-`LORAWAN` is disabled/pending and returns one feature per physical EUI, with
-the most recently updated registration as the representative. Tiles require the same session cookie
+`LORAWAN` is disabled/pending and returns one feature per physical gateway (EUI
+when present, otherwise the registration key), with the most recently updated
+registration as the representative. Tiles require the same session cookie
 as every other data route. Live tiles use `private, max-age=30` with ETag/304 and
 reject `as_of` with `400`.
 
