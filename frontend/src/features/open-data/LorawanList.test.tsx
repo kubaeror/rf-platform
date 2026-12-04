@@ -15,7 +15,7 @@ import {
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
-import type { LorawanGateway } from '@/types/api'
+import type { LorawanGatewayGroup } from '@/types/api'
 
 import { LorawanList } from './LorawanList'
 
@@ -42,9 +42,9 @@ afterAll(() => {
 })
 
 function makeGateway(
-  overrides: Partial<LorawanGateway> = {},
-): LorawanGateway {
-  const base: LorawanGateway = {
+  overrides: Partial<LorawanGatewayGroup> = {},
+): LorawanGatewayGroup {
+  const base: LorawanGatewayGroup = {
     id: 1,
     source: 'LORAWAN',
     external_id: 'pb:000013:ttn:gateway-1',
@@ -70,13 +70,15 @@ function makeGateway(
     license: null,
     attribution: LORAWAN_ATTRIBUTION,
     confidence: 'MEDIUM',
+    registration_count: 1,
+    registration_ids: ['pb:000013:ttn:gateway-1'],
   }
 
   return Object.assign(base, overrides)
 }
 
 function gatewayHandler(
-  getItems: () => LorawanGateway[] = () => [],
+  getItems: () => LorawanGatewayGroup[] = () => [],
   total?: number,
 ) {
   return http.get('/api/v1/lorawan/gateways', ({ request }) => {
@@ -122,10 +124,60 @@ describe('LorawanList', () => {
     expect(within(row).getByText('00:00:00:00:00:00:00:01')).toBeInTheDocument()
     expect(within(row).getByText('Online')).toBeInTheDocument()
     expect(within(row).getByText('OUTDOOR')).toBeInTheDocument()
+    expect(within(row).getByText('110 m')).toBeInTheDocument()
     expect(within(row).getByText('12 min temu')).toBeInTheDocument()
     const provenance = screen.getByTestId('lorawan-provenance')
     expect(provenance).toHaveTextContent(LORAWAN_ATTRIBUTION)
     expect(provenance).toHaveTextContent(/Brak wyraźnej licencji/)
+    expect(screen.getByTestId('lorawan-pending-banner')).toBeVisible()
+  })
+
+  it('renders one row per physical gateway with its registration count and IDs', async () => {
+    server.use(
+      gatewayHandler(() => [
+        makeGateway({
+          registration_count: 2,
+          registration_ids: [
+            'pb:000013:ttn:gateway-1',
+            'pb:000013:ttnv2:gateway-1',
+          ],
+        }),
+      ]),
+    )
+
+    renderList()
+
+    const rows = await screen.findAllByTestId('lorawan-row')
+    expect(rows).toHaveLength(1)
+
+    const registrations = screen.getByTestId('lorawan-registrations')
+    expect(registrations).toHaveTextContent('Rejestracje: 2')
+    expect(registrations).toHaveTextContent('pb:000013:ttn:gateway-1')
+    expect(registrations).toHaveTextContent('pb:000013:ttnv2:gateway-1')
+  })
+
+  it('renders offline status and sparse fields without inventing values', async () => {
+    server.use(
+      gatewayHandler(() => [
+        makeGateway({
+          eui: null,
+          antenna_placement: null,
+          altitude_m: null,
+          altitude_known: false,
+          online: false,
+          registration_count: 1,
+          registration_ids: ['pb:000013:ttn:gateway-1'],
+        }),
+      ]),
+    )
+
+    renderList()
+
+    const row = await screen.findByTestId('lorawan-row')
+    expect(within(row).getByText('Offline')).toBeInTheDocument()
+    expect(within(row).getByText('wysokość nieznana')).toBeInTheDocument()
+    expect(within(row).getAllByText('—').length).toBeGreaterThanOrEqual(3)
+    expect(within(row).queryByText('Online')).not.toBeInTheDocument()
   })
 
   it('sends search, online, tenant and placement filters', async () => {
@@ -174,15 +226,26 @@ describe('LorawanList', () => {
     })
   })
 
-  it('shows the pending permission banner when the API is empty', async () => {
+  it('keeps the pending permission banner visible while filtering', async () => {
+    const user = userEvent.setup()
     server.use(gatewayHandler(() => []))
 
     renderList()
 
-    expect(
-      await screen.findByText(/oczekuje na pisemną zgodę/i),
-    ).toBeInTheDocument()
-    expect(screen.getByText(/Pending data-reuse permission/i)).toBeInTheDocument()
+    const banner = await screen.findByTestId('lorawan-pending-banner')
+    expect(banner).toHaveTextContent(/oczekuje na pisemną zgodę/i)
+    expect(banner).toHaveTextContent('Pending data-reuse permission')
+    expect(banner).toHaveTextContent(/lista pozostaje dostępna/i)
+    expect(banner).not.toHaveTextContent(/lista pozostaje wyłączona/i)
+
+    await user.type(
+      screen.getByRole('searchbox', { name: 'Szukaj bramki LoRaWAN' }),
+      'missing',
+    )
+    await waitFor(() => {
+      expect(gatewayRequests.at(-1)?.searchParams.get('q')).toBe('missing')
+    })
+    expect(screen.getByTestId('lorawan-pending-banner')).toBeVisible()
   })
 
   it('pages to the next gateway page', async () => {

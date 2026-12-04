@@ -851,7 +851,17 @@ export interface LorawanGateway {
   confidence: string
 }
 
-export type LorawanGatewaysResponse = Page<LorawanGateway>
+/**
+ * One list row: the representative registration plus its physical-gateway
+ * group metadata. The detail endpoint intentionally returns the bare
+ * `LorawanGateway` shape without these grouping fields.
+ */
+export interface LorawanGatewayGroup extends LorawanGateway {
+  registration_count: number
+  registration_ids: string[]
+}
+
+export type LorawanGatewaysResponse = Page<LorawanGatewayGroup>
 
 export interface LorawanGatewayParams {
   q?: string

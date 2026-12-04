@@ -1,4 +1,7 @@
-import { LORAWAN_PENDING_TITLE } from '@/lib/lorawan'
+import {
+  LORAWAN_PENDING_TITLE,
+  LORAWAN_SOURCE_PENDING,
+} from '@/lib/lorawan'
 import type { MapFilters } from '@/stores/ui'
 import { useUiStore } from '@/stores/ui'
 
@@ -26,6 +29,7 @@ interface LayerToggle {
   >
   label: string
   title?: string
+  pending?: boolean
 }
 
 const LAYER_TOGGLES: LayerToggle[] = [
@@ -49,6 +53,7 @@ const LAYER_TOGGLES: LayerToggle[] = [
     key: 'showLorawanGateways',
     label: 'LoRaWAN',
     title: LORAWAN_PENDING_TITLE,
+    pending: LORAWAN_SOURCE_PENDING,
   },
   { key: 'showLabels', label: 'Etykiety' },
 ]
@@ -68,31 +73,42 @@ export function LayerToggles() {
       </legend>
 
       <div className="mt-1 flex flex-col gap-1.5">
-        {LAYER_TOGGLES.map(({ key, label, title }) => {
+        {LAYER_TOGGLES.map(({ key, label, title, pending }) => {
           const meshChild = key === 'showMeshtastic' || key === 'showMeshcore'
+          const pendingHintId = pending ? 'lorawan-toggle-pending' : undefined
 
           return (
-            <label
+            <div
               key={key}
-              title={title}
-              data-pending={title ? 'true' : undefined}
-              className={`flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11 ${
-                meshChild ? 'ml-4' : ''
-              }`}
+              className={`flex flex-col ${meshChild ? 'ml-4' : ''}`}
             >
-              <input
-                type="checkbox"
-                checked={filters[key]}
-                disabled={meshChild && !filters.showMesh}
-                onChange={(event) => {
-                  setFilters({
-                    [key]: event.target.checked,
-                  } as Partial<MapFilters>)
-                }}
-                className="size-4 rounded border-border accent-cyan-400"
-              />
-              <span>{label}</span>
-            </label>
+              <label
+                title={title}
+                className="flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11"
+              >
+                <input
+                  type="checkbox"
+                  aria-describedby={pendingHintId}
+                  checked={filters[key]}
+                  disabled={meshChild && !filters.showMesh}
+                  onChange={(event) => {
+                    setFilters({
+                      [key]: event.target.checked,
+                    } as Partial<MapFilters>)
+                  }}
+                  className="size-4 rounded border-border accent-cyan-400"
+                />
+                <span>{label}</span>
+              </label>
+              {pending ? (
+                <p
+                  id={pendingHintId}
+                  className="ml-6 text-[11px] leading-tight text-muted-foreground"
+                >
+                  {LORAWAN_PENDING_TITLE}
+                </p>
+              ) : null}
+            </div>
           )
         })}
       </div>

@@ -22,6 +22,7 @@ import {
 import { EMPTY_VALUE, formatCount } from '@/lib/format'
 import {
   formatLorawanAge,
+  formatLorawanAltitude,
   formatLorawanEui,
   formatLorawanFrequencyPlanSource,
   formatLorawanSourceUpdated,
@@ -30,8 +31,9 @@ import {
   LORAWAN_PENDING_MESSAGE,
   LORAWAN_PENDING_TITLE,
   LORAWAN_SOURCE_LABEL,
+  LORAWAN_SOURCE_PENDING,
 } from '@/lib/lorawan'
-import type { LorawanGateway } from '@/types/api'
+import type { LorawanGatewayGroup } from '@/types/api'
 
 import {
   OPEN_DATA_PAGE_SIZE,
@@ -109,7 +111,7 @@ function SearchField({
   )
 }
 
-function LorawanStatusBadge({ gateway }: { gateway: LorawanGateway }) {
+function LorawanStatusBadge({ gateway }: { gateway: LorawanGatewayGroup }) {
   if (gateway.online === true) {
     return <Badge variant="success">Online</Badge>
   }
@@ -121,7 +123,7 @@ function LorawanStatusBadge({ gateway }: { gateway: LorawanGateway }) {
   return <Badge variant="outline">Nieznany</Badge>
 }
 
-function LorawanTable({ gateways }: { gateways: LorawanGateway[] }) {
+function LorawanTable({ gateways }: { gateways: LorawanGatewayGroup[] }) {
   return (
     <div className="rounded-lg border border-border">
       <Table data-testid="lorawan-table">
@@ -132,6 +134,7 @@ function LorawanTable({ gateways }: { gateways: LorawanGateway[] }) {
             <TableHead>EUI</TableHead>
             <TableHead>Status</TableHead>
             <TableHead>Antena</TableHead>
+            <TableHead>Wysokość</TableHead>
             <TableHead>Plan częstotliwości</TableHead>
             <TableHead>Aktualizacja źródła</TableHead>
           </TableRow>
@@ -144,6 +147,16 @@ function LorawanTable({ gateways }: { gateways: LorawanGateway[] }) {
                   <span className="font-medium">{gateway.gateway_id}</span>
                   <span className="text-xs text-muted-foreground">
                     {gateway.external_id}
+                  </span>
+                  <span
+                    className="text-xs text-muted-foreground"
+                    data-testid="lorawan-registrations"
+                  >
+                    {`Rejestracje: ${gateway.registration_count} · ${
+                      gateway.registration_ids.length > 0
+                        ? gateway.registration_ids.join(', ')
+                        : EMPTY_VALUE
+                    }`}
                   </span>
                 </div>
               </TableCell>
@@ -165,6 +178,16 @@ function LorawanTable({ gateways }: { gateways: LorawanGateway[] }) {
                     {gateway.antenna_count !== null
                       ? `${gateway.antenna_count} szt.`
                       : EMPTY_VALUE}
+                  </span>
+                </div>
+              </TableCell>
+              <TableCell>
+                <div className="flex flex-col gap-0.5 whitespace-normal">
+                  <span>{formatLorawanAltitude(gateway.altitude_m)}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {gateway.altitude_known
+                      ? 'wysokość znana'
+                      : 'wysokość nieznana'}
                   </span>
                 </div>
               </TableCell>
@@ -243,9 +266,10 @@ function Pagination({
 }
 
 /**
- * Packet Broker LoRaWAN gateways. The source is disabled/pending, so the API
- * can legitimately return an empty page; that is shown as a permission banner
- * rather than the generic "worker has not run" empty state.
+ * Packet Broker LoRaWAN gateways. The API returns one row per physical
+ * gateway (grouped by EUI). The source is disabled/pending in this release, so
+ * the permission banner is driven by that known state and stays visible even
+ * while filtering or after an empty page.
  */
 export function LorawanList() {
   const [search, setSearch] = useState('')
@@ -366,6 +390,19 @@ export function LorawanList() {
         {`Źródło: ${LORAWAN_SOURCE_LABEL} · Licencja: ${LORAWAN_LICENSE} · Atrybucja: ${LORAWAN_ATTRIBUTION}`}
       </p>
 
+      {LORAWAN_SOURCE_PENDING ? (
+        <div
+          role="status"
+          data-testid="lorawan-pending-banner"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
+        >
+          <p className="font-medium">{LORAWAN_PENDING_TITLE}</p>
+          <p className="mt-1 text-muted-foreground">
+            {LORAWAN_PENDING_MESSAGE}
+          </p>
+        </div>
+      ) : null}
+
       {isError ? (
         <div
           role="alert"
@@ -390,19 +427,6 @@ export function LorawanList() {
         <p role="status" className="text-sm text-muted-foreground">
           Ładowanie bramek LoRaWAN…
         </p>
-      ) : null}
-
-      {!isPending && !isError && total === 0 && !hasActiveFilters ? (
-        <div
-          role="status"
-          data-testid="lorawan-pending-banner"
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
-        >
-          <p className="font-medium">{LORAWAN_PENDING_TITLE}</p>
-          <p className="mt-1 text-muted-foreground">
-            {LORAWAN_PENDING_MESSAGE}
-          </p>
-        </div>
       ) : null}
 
       {!isPending && !isError && total === 0 && hasActiveFilters ? (

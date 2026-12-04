@@ -18,8 +18,15 @@ export const LORAWAN_SOURCE_LABEL = 'Packet Broker Mapper API (LoRaWAN)'
 /** Exact tooltip required while the source is disabled/pending. */
 export const LORAWAN_PENDING_TITLE = 'Pending data-reuse permission'
 
+/**
+ * The LORAWAN source is shipped disabled/pending in this release. The banner
+ * and map hint are driven by this known state, not by whether a filtered API
+ * page happens to be empty.
+ */
+export const LORAWAN_SOURCE_PENDING = true
+
 export const LORAWAN_PENDING_MESSAGE =
-  'Źródło LoRaWAN oczekuje na pisemną zgodę na ponowne wykorzystanie danych. Warstwa i lista pozostają wyłączone.'
+  'Źródło LoRaWAN oczekuje na pisemną zgodę na ponowne wykorzystanie danych. Warstwa mapy jest domyślnie wyłączona, a lista pozostaje dostępna do wglądu.'
 
 function asDate(value: unknown): Date | null {
   if (typeof value === 'number' && Number.isFinite(value)) {

@@ -1648,7 +1648,14 @@ describe('MapView', () => {
       screen.getByRole('checkbox', { name: 'Przestrzeń powietrzna' }),
     ).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'LoRaWAN' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'LoRaWAN' })).toHaveAttribute(
+      'aria-describedby',
+      'lorawan-toggle-pending',
+    )
     expect(screen.getByTitle('Pending data-reuse permission')).toBeVisible()
+    expect(
+      screen.getByText('Pending data-reuse permission'),
+    ).toBeVisible()
   })
 
   it('updates the source tile templates when asOf changes', async () => {
