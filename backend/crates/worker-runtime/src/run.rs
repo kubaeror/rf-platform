@@ -26,6 +26,7 @@ pub enum WorkerSource {
     UkeTelecomOperators,
     UkeUnlicensedEquipment,
     UkeNumbering,
+    LorawanGateways,
 }
 
 impl WorkerSource {
@@ -43,6 +44,7 @@ impl WorkerSource {
             Self::UkeTelecomOperators => "uke-telecom-operators-worker",
             Self::UkeUnlicensedEquipment => "uke-unlicensed-equipment-worker",
             Self::UkeNumbering => "uke-numbering-worker",
+            Self::LorawanGateways => "lorawan-gateways",
         }
     }
 
@@ -60,6 +62,7 @@ impl WorkerSource {
             Self::UkeTelecomOperators => "UKE_TELECOM_OPERATORS",
             Self::UkeUnlicensedEquipment => "UKE_UNLICENSED_EQUIPMENT",
             Self::UkeNumbering => "UKE_NUMBERING",
+            Self::LorawanGateways => "LORAWAN",
         }
     }
 
@@ -77,15 +80,19 @@ impl WorkerSource {
             Self::UkeTelecomOperators => Duration::from_secs(604_800),
             Self::UkeUnlicensedEquipment => Duration::from_secs(2_592_000),
             Self::UkeNumbering => Duration::from_secs(604_800),
+            Self::LorawanGateways => Duration::from_secs(10_800),
         }
     }
 
     /// Delay before the next attempt after a failed run. The archival B5
     /// source is fetched yearly on success, but transient failures must not
-    /// wait a year; every other source keeps its normal interval.
+    /// wait a year; OSM and LoRaWAN failures retry hourly, and every other
+    /// source keeps its normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
-            Self::UkeSiibBroadband | Self::OsmOverpass => Duration::from_secs(3_600),
+            Self::UkeSiibBroadband | Self::OsmOverpass | Self::LorawanGateways => {
+                Duration::from_secs(3_600)
+            }
             _ => self.interval(),
         }
     }
@@ -230,6 +237,7 @@ async fn run_inner(
                 crate::sources::uke_unlicensed_equipment::run(pool, &policy).await
             }
             WorkerSource::UkeNumbering => crate::sources::uke_numbering::run(pool, &policy).await,
+            WorkerSource::LorawanGateways => crate::sources::lorawan::run(pool, &policy).await,
         }
     })
     .await?;
@@ -349,6 +357,14 @@ mod tests {
             WorkerSource::OsmOverpass.retry_interval(),
             Duration::from_secs(3_600)
         );
+        assert_eq!(
+            WorkerSource::LorawanGateways.interval(),
+            Duration::from_secs(10_800)
+        );
+        assert_eq!(
+            WorkerSource::LorawanGateways.retry_interval(),
+            Duration::from_secs(3_600)
+        );
 
         for source in [
             WorkerSource::RepeaterBook,
@@ -364,6 +380,35 @@ mod tests {
         ] {
             assert_eq!(source.retry_interval(), source.interval());
         }
+    }
+
+    #[test]
+    fn lorawan_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(
+            WorkerSource::LorawanGateways.worker_name(),
+            "lorawan-gateways"
+        );
+        assert_eq!(WorkerSource::LorawanGateways.source_key(), "LORAWAN");
+        assert_eq!(
+            WorkerSource::LorawanGateways.interval(),
+            Duration::from_secs(10_800)
+        );
+        assert_eq!(
+            WorkerSource::LorawanGateways.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::LorawanGateways.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::LorawanGateways.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::LorawanGateways.wait_after(&success()),
+            Duration::from_secs(10_800)
+        );
     }
 
     fn success() -> Result<Option<RunStats>> {

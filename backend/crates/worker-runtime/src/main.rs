@@ -86,6 +86,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "uke-telecom-operators" => Ok(WorkerSource::UkeTelecomOperators),
         "uke-unlicensed-equipment" => Ok(WorkerSource::UkeUnlicensedEquipment),
         "uke-numbering" => Ok(WorkerSource::UkeNumbering),
+        "lorawan-gateways" => Ok(WorkerSource::LorawanGateways),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }
