@@ -18,6 +18,8 @@ pub enum WorkerSource {
     RadioId,
     UkeHotspots,
     OsmOverpass,
+    OurAirports,
+    OpenAip,
     UkeSiibBroadband,
     UkeTelecomOperators,
     UkeUnlicensedEquipment,
@@ -31,6 +33,8 @@ impl WorkerSource {
             Self::RadioId => "radioid",
             Self::UkeHotspots => "uke-hotspots-worker",
             Self::OsmOverpass => "osm-overpass-worker",
+            Self::OurAirports => "ourairports-worker",
+            Self::OpenAip => "openaip-worker",
             Self::UkeSiibBroadband => "uke-siib-broadband-worker",
             Self::UkeTelecomOperators => "uke-telecom-operators-worker",
             Self::UkeUnlicensedEquipment => "uke-unlicensed-equipment-worker",
@@ -44,6 +48,8 @@ impl WorkerSource {
             Self::RadioId => "RADIOID",
             Self::UkeHotspots => "UKE_HOTSPOTS",
             Self::OsmOverpass => "OSM",
+            Self::OurAirports => "OURAIRPORTS",
+            Self::OpenAip => "OPENAIP",
             Self::UkeSiibBroadband => "UKE_SIIB_BROADBAND",
             Self::UkeTelecomOperators => "UKE_TELECOM_OPERATORS",
             Self::UkeUnlicensedEquipment => "UKE_UNLICENSED_EQUIPMENT",
@@ -57,6 +63,8 @@ impl WorkerSource {
             Self::RadioId => Duration::from_secs(86_400),
             Self::UkeHotspots => Duration::from_secs(2_592_000),
             Self::OsmOverpass => Duration::from_secs(604_800),
+            Self::OurAirports => Duration::from_secs(86_400),
+            Self::OpenAip => Duration::from_secs(86_400),
             Self::UkeSiibBroadband => Duration::from_secs(31_536_000),
             Self::UkeTelecomOperators => Duration::from_secs(604_800),
             Self::UkeUnlicensedEquipment => Duration::from_secs(2_592_000),
@@ -69,7 +77,7 @@ impl WorkerSource {
     /// wait a year; every other source keeps its normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
-            Self::UkeSiibBroadband => Duration::from_secs(3_600),
+            Self::UkeSiibBroadband | Self::OsmOverpass => Duration::from_secs(3_600),
             _ => self.interval(),
         }
     }
@@ -200,6 +208,8 @@ async fn run_inner(
             WorkerSource::RadioId => crate::sources::radioid::run(pool, &policy).await,
             WorkerSource::UkeHotspots => crate::sources::uke_hotspots::run(pool, &policy).await,
             WorkerSource::OsmOverpass => crate::sources::osm_overpass::run(pool, &policy).await,
+            WorkerSource::OurAirports => crate::sources::ourairports::run(pool, &policy).await,
+            WorkerSource::OpenAip => crate::sources::openaip::run(pool, &policy).await,
             WorkerSource::UkeSiibBroadband => {
                 crate::sources::uke_siib_broadband::run(pool, &policy).await
             }
@@ -321,12 +331,21 @@ mod tests {
             WorkerSource::UkeSiibBroadband.retry_interval(),
             Duration::from_secs(3_600)
         );
+        assert_eq!(
+            WorkerSource::OsmOverpass.interval(),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::OsmOverpass.retry_interval(),
+            Duration::from_secs(3_600)
+        );
 
         for source in [
             WorkerSource::RepeaterBook,
             WorkerSource::RadioId,
             WorkerSource::UkeHotspots,
-            WorkerSource::OsmOverpass,
+            WorkerSource::OurAirports,
+            WorkerSource::OpenAip,
             WorkerSource::UkeTelecomOperators,
             WorkerSource::UkeUnlicensedEquipment,
             WorkerSource::UkeNumbering,
@@ -371,6 +390,22 @@ mod tests {
         assert_eq!(
             WorkerSource::UkeSiibBroadband.wait_after(&Ok(None)),
             Duration::from_secs(31_536_000)
+        );
+        assert_eq!(
+            WorkerSource::OsmOverpass.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OsmOverpass.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OsmOverpass.wait_after(&success()),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::OsmOverpass.wait_after(&Ok(None)),
+            Duration::from_secs(604_800)
         );
     }
 

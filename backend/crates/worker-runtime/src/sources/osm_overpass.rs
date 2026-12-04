@@ -39,6 +39,12 @@ const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_REQUEST_DELAY: Duration = Duration::from_secs(3);
 
+/// Public Overpass instances tried after the configured primary endpoint.
+pub const OVERPASS_FALLBACK_ENDPOINTS: [&str; 2] = [
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+];
+
 const QUERY_TEMPLATE: &str = r#"[out:json][timeout:240][maxsize:268435456][bbox:{bbox}];
 (
   nwr["tower:type"="communication"];
@@ -312,6 +318,172 @@ pub async fn upsert(
     })
 }
 
+/// Builds the endpoint chain: the configured primary endpoint followed by the
+/// public fallbacks. Loopback endpoints (the integration-test mock or a local
+/// mirror) never chain to the public internet.
+pub fn endpoint_chain(primary: &str) -> Vec<String> {
+    let mut endpoints = vec![primary.to_string()];
+    if !is_loopback_endpoint(primary) {
+        for endpoint in OVERPASS_FALLBACK_ENDPOINTS {
+            if endpoint != primary && !endpoints.iter().any(|known| known == endpoint) {
+                endpoints.push(endpoint.to_string());
+            }
+        }
+    }
+    endpoints
+}
+
+struct FetchedOverpass {
+    endpoint: String,
+    bytes: Vec<u8>,
+}
+
+/// Posts one voivodeship query, trying each endpoint in order.
+///
+/// The next endpoint is tried on a network error, HTTP 429/502/503/504, and a
+/// `200` body carrying an Overpass `remark` (which means the query itself was
+/// rejected as too heavy). Other HTTP failures abort immediately.
+async fn fetch_voivodeship(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    endpoints: &[String],
+    request_body: &str,
+    delay: Duration,
+    now: DateTime<Utc>,
+) -> Result<FetchedOverpass> {
+    let mut last_error: Option<anyhow::Error> = None;
+
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        if index > 0 && !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+
+        let response = match client
+            .post(endpoint)
+            .header(USER_AGENT, USER_AGENT_VALUE)
+            .header(ACCEPT_ENCODING, "gzip")
+            .form(&[("data", request_body)])
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let message = format!("OSM Overpass request failed: {}", error.without_url());
+                record_cache_error_with_next(
+                    pool,
+                    endpoint,
+                    now,
+                    fetch_runtime::ErrorStatus::Error,
+                    &message,
+                    Some(now + chrono::Duration::seconds(300)),
+                )
+                .await;
+                last_error = Some(anyhow::anyhow!(message));
+                continue;
+            }
+        };
+
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            let retry_after = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|value| value.to_str().ok());
+            let fallback = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                60
+            } else {
+                300
+            };
+            let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
+                .or(Some(now + chrono::Duration::seconds(fallback)));
+            let error_status = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                fetch_runtime::ErrorStatus::RateLimited
+            } else {
+                fetch_runtime::ErrorStatus::Error
+            };
+            let message = format!("OSM Overpass rate limited or unavailable: HTTP {status}");
+            record_cache_error_with_next(pool, endpoint, now, error_status, &message, next).await;
+            last_error = Some(anyhow::anyhow!(message));
+
+            // A 429 or 502/503/504 is an endpoint problem; try the next mirror.
+            // Any other 5xx remains a hard failure, matching the previous worker.
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || matches!(status.as_u16(), 502..=504)
+            {
+                continue;
+            }
+            return Err(anyhow::anyhow!(
+                "OSM Overpass rate limited or unavailable: HTTP {status}"
+            ));
+        }
+        if !status.is_success() {
+            record_cache_error(pool, endpoint, now, &format!("OSM Overpass HTTP {status}")).await;
+            bail!("OSM Overpass fetch failed: HTTP {status}");
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_BODY_BYTES)
+        {
+            record_cache_error(
+                pool,
+                endpoint,
+                now,
+                "OSM Overpass response exceeds the size limit",
+            )
+            .await;
+            bail!("OSM Overpass response exceeds the size limit");
+        }
+
+        let bytes = match response.bytes().await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let message = format!("OSM Overpass body read failed: {}", error.without_url());
+                record_cache_error(pool, endpoint, now, &message).await;
+                bail!("{message}");
+            }
+        };
+        if bytes.len() as u64 > MAX_BODY_BYTES {
+            record_cache_error(
+                pool,
+                endpoint,
+                now,
+                "OSM Overpass response exceeds the size limit",
+            )
+            .await;
+            bail!("OSM Overpass response exceeds the size limit");
+        }
+
+        // A top-level remark is a query/runtime error, not data. It is worth
+        // trying the same query on another endpoint, but it must never reach
+        // the upsert/prune path.
+        if let Ok(probe) = serde_json::from_slice::<RemarkProbe>(&bytes)
+            && let Some(remark) = probe
+                .remark
+                .as_deref()
+                .map(str::trim)
+                .filter(|remark| !remark.is_empty())
+        {
+            let message = format!("OSM Overpass remark: {remark}");
+            record_cache_error(pool, endpoint, now, &message).await;
+            last_error = Some(anyhow::anyhow!(message));
+            continue;
+        }
+
+        return Ok(FetchedOverpass {
+            endpoint: endpoint.clone(),
+            bytes: bytes.to_vec(),
+        });
+    }
+
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("OSM Overpass has no endpoint")))
+}
+
+#[derive(Debug, Deserialize)]
+struct RemarkProbe {
+    #[serde(default)]
+    remark: Option<String>,
+}
+
 /// Fetches all sixteen voivodeship extracts, then upserts and prunes.
 ///
 /// A failed request, a non-200 response, an Overpass `remark`, or a parse
@@ -321,6 +493,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .bulk_source_url
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("OSM has no bulk source URL"))?;
+    run_with_endpoints(pool, &endpoint_chain(url)).await
+}
+
+/// Runs the worker against an explicit endpoint chain. Used by the fallback
+/// integration test; production always goes through [`run`].
+pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<Option<RunStats>> {
+    let url = endpoints
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("OSM has no Overpass endpoint"))?;
     let now = Utc::now();
     let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
     if !budget.allowed {
@@ -341,6 +522,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let delay = inter_request_delay(url);
     let mut sites: BTreeMap<String, OsmSite> = BTreeMap::new();
     let mut hasher = Sha256::new();
+    let mut successful_endpoint = url.clone();
 
     for (index, (voivodeship, bbox)) in VOIVODESHIP_BBOXES.iter().enumerate() {
         if index > 0 && !delay.is_zero() {
@@ -348,95 +530,17 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }
 
         let request_body = query_for_bbox(bbox);
-        let response = client
-            .post(url)
-            .header(USER_AGENT, USER_AGENT_VALUE)
-            .header(ACCEPT_ENCODING, "gzip")
-            .form(&[("data", request_body)])
-            .send()
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("OSM Overpass request failed: {}", error.without_url())
-            })?;
+        let fetched =
+            fetch_voivodeship(pool, &client, endpoints, &request_body, delay, now).await?;
+        successful_endpoint = fetched.endpoint.clone();
+        hasher.update(&fetched.bytes);
 
-        let status = response.status();
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-            let retry_after = response
-                .headers()
-                .get(RETRY_AFTER)
-                .and_then(|value| value.to_str().ok());
-            let fallback = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                60
-            } else {
-                300
-            };
-            let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
-                .or(Some(now + chrono::Duration::seconds(fallback)));
-            let error_status = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                fetch_runtime::ErrorStatus::RateLimited
-            } else {
-                fetch_runtime::ErrorStatus::Error
-            };
-            record_cache_error_with_next(
-                pool,
-                url,
-                now,
-                error_status,
-                &format!("OSM Overpass HTTP {status}"),
-                next,
-            )
-            .await;
-            bail!("OSM Overpass rate limited or unavailable: HTTP {status}");
-        }
-        if !status.is_success() {
-            record_cache_error(pool, url, now, &format!("OSM Overpass HTTP {status}")).await;
-            bail!("OSM Overpass fetch failed: HTTP {status}");
-        }
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_BODY_BYTES)
-        {
-            record_cache_error(
-                pool,
-                url,
-                now,
-                "OSM Overpass response exceeds the size limit",
-            )
-            .await;
-            bail!("OSM Overpass response exceeds the size limit");
-        }
-
-        let bytes = match response.bytes().await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                record_cache_error(
-                    pool,
-                    url,
-                    now,
-                    &format!("OSM Overpass body read failed for {voivodeship}"),
-                )
-                .await;
-                bail!("OSM Overpass body read failed: {}", error.without_url());
-            }
-        };
-        if bytes.len() as u64 > MAX_BODY_BYTES {
-            record_cache_error(
-                pool,
-                url,
-                now,
-                "OSM Overpass response exceeds the size limit",
-            )
-            .await;
-            bail!("OSM Overpass response exceeds the size limit");
-        }
-        hasher.update(&bytes);
-
-        let parsed = match parse_overpass(&bytes) {
+        let parsed = match parse_overpass(&fetched.bytes) {
             Ok(parsed) => parsed,
             Err(error) => {
                 record_cache_error(
                     pool,
-                    url,
+                    &fetched.endpoint,
                     now,
                     &format!("OSM Overpass response rejected for {voivodeship}"),
                 )
@@ -452,7 +556,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     if sites.is_empty() {
         record_cache_error(
             pool,
-            url,
+            &successful_endpoint,
             now,
             "OSM Overpass response contains no valid sites",
         )
@@ -464,16 +568,32 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let stats = match upsert(pool, &entries, now).await {
         Ok(stats) => stats,
         Err(error) => {
-            record_cache_error(pool, url, now, "OSM Overpass database write failed").await;
+            record_cache_error(
+                pool,
+                &successful_endpoint,
+                now,
+                "OSM Overpass database write failed",
+            )
+            .await;
             return Err(error);
         }
     };
     let content_sha256 = hex::encode(hasher.finalize());
-    fetch_runtime::record_success(pool, SOURCE, url, now, None, None, &content_sha256).await?;
+    fetch_runtime::record_success(
+        pool,
+        SOURCE,
+        &successful_endpoint,
+        now,
+        None,
+        None,
+        &content_sha256,
+    )
+    .await?;
 
     tracing::info!(
         seen = stats.seen,
         voivodeships = VOIVODESHIP_BBOXES.len(),
+        endpoint = %successful_endpoint,
         "OSM Overpass import complete"
     );
     Ok(Some(stats))

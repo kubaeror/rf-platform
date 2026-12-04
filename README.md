@@ -138,7 +138,8 @@ rf-platform/
     │   ├── 0023_manual_worker.sql
     │   ├── 0024_radioid_worker.sql
     │   ├── 0025_phase_b_uke_open_data.sql
-    │   └── 0026_phase_c1_osm.sql
+    │   ├── 0026_phase_c1_osm.sql
+    │   └── 0027_phase_c3_aviation.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -579,7 +580,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0026` (`EXPECTED_SCHEMA_VERSION` 26).
+The current schema is migration `0027` (`EXPECTED_SCHEMA_VERSION` 27).
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -1003,7 +1004,9 @@ regulatory `stations`/`network_sites` tables.
 | `uke-unlicensed-equipment` | `UKE_UNLICENSED_EQUIPMENT` | 30 days | UKE unlicensed-equipment register; the ZIP is about 273 MB and contains base-station conditions, not a product catalogue. |
 | `uke-siib-broadband` | `UKE_SIIB_BROADBAND` | 365 days | SIIS 2020 broadband nodes, archival only. The first non-304 run downloads the 1.15 GB archive and imports only `2020/infrastructure_node_view.csv`. Failures retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `uke-numbering` | `UKE_NUMBERING` | 7 days | UKE numbering plans from 14 DataTables JSON categories; each run is all-or-nothing. |
-| `osm-overpass` | `OSM` | 7 days | OpenStreetMap communication infrastructure from 16 voivodeship Overpass requests, clipped to Poland. Rows use `external_sites` categories `TOWER`/`ANTENNA`/`BTS`/`REPEATER`/`OTHER`, source `OSM`, ODbL 1.0 attribution, and never write `external_site_channels`. |
+| `osm-overpass` | `OSM` | 7 days (1 h retry) | OpenStreetMap communication infrastructure from 16 voivodeship Overpass requests, clipped to Poland. Tries `overpass-api.de`, then the kumi.systems and private.coffee mirrors on 429/502/503/504 or network errors; rows use `external_sites` categories `TOWER`/`ANTENNA`/`BTS`/`REPEATER`/`OTHER`, source `OSM`, ODbL 1.0 attribution, and never write `external_site_channels`. Failures retry hourly; success returns to the weekly cadence. |
+| `ourairports` | `OURAIRPORTS` | Daily | OurAirports public-domain airports, runways, navaids, and voice frequencies for Poland. One run fetches four CSVs, reserves one budget slot, converts feet/metres and kHz/MHz to metres/hertz, and only prunes complete snapshots. |
+| `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
 
 Run one source once, or run the service form and repeat on the source interval:
 
@@ -1024,7 +1027,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0026`
+secrets and must never be baked into the image or CI. Deploy migration `0027`
 first, then the Phase B/C worker apps; the image deploy workflow does not
 patch these app UUIDs. See [`deploy/coolify.md`](deploy/coolify.md) for the
 complete list.
@@ -1467,6 +1470,10 @@ endpoints return the same paginated `Page` envelope as the other list routes
 | `GET` | `/api/v1/equipment/{id}` | One equipment entry with up to 500 station conditions. |
 | `GET` | `/api/v1/broadband-sites` | SIIS 2020 broadband nodes (archival). Query: `source`, `q`, `bbox`, `limit`, `offset`. |
 | `GET` | `/api/v1/numbering-plans` | UKE numbering plans. Query: `category` (the 14-value allowlist), `provider`, `zone`, `q`, `limit`, `offset`. |
+| `GET` | `/api/v1/airports` | Approved airports. Query: `q`, `icao`, `type`, `bbox`, `limit`, `offset`. |
+| `GET` | `/api/v1/airports/{id}` | One airport with its runways and voice frequencies. |
+| `GET` | `/api/v1/navaids` | Approved navaids. Query: `q`, `ident`, `type`, `min_frequency_hz`, `max_frequency_hz`, `bbox`, `limit`, `offset`. |
+| `GET` | `/api/v1/airspaces` | Approved airspaces. Query: `q`, `class`, `type`, `bbox`, `limit`, `offset`. |
 
 `bbox` is `min_lon,min_lat,max_lon,max_lat`. Equipment `status` is free text;
 operator `status` and numbering `category` are allowlists and an invalid value
@@ -1476,18 +1483,24 @@ returns `400`. Numbering values such as `01` and `12(5,7)` are returned verbatim
 
 `GET /api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt` returns Mapbox Vector Tiles
 with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
-`links`, `network_sites`, `external_sites`, `broadband_sites`,
-`live_repeaters`, `live_sondes`, and `web_sdrs`; `z` is 0–22 and `x`/`y` must
-fit the zoom. Add `as_of=YYYY-MM-DD` to render a regulatory layer at that
-snapshot date. `external_sites` requires at least one of
+`links`, `network_sites`, `external_sites`, `broadband_sites`, `airports`,
+`navaids`, `airspaces`, `live_repeaters`, `live_sondes`, and `web_sdrs`; `z` is
+0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
+regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
 map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
-external-site and broadband layers are current-only and reject `as_of` with
-`400`. Tiles require the same session cookie as every
-other data route. Live tiles use `private, max-age=30` with ETag/304 and reject
-`as_of` with `400`.
+airports, navaids, airspaces, external-site, and broadband layers are
+current-only and reject `as_of` with `400`. Tiles require the same session cookie
+as every other data route. Live tiles use `private, max-age=30` with ETag/304 and
+reject `as_of` with `400`.
+
+The map shows airports and navaids by default. The airspace layer is off by
+default and stays empty until the OpenAIP source is approved; when it is
+approved, keep “© OpenAIP (CC BY-NC 4.0)” visible in the map attribution.
+Aviation popups show ICAO/name/type/elevation/frequency plus the source licence
+and attribution, and label the data as reference only, not for navigation.
 
 ### Live data
 
@@ -1587,8 +1600,9 @@ attribution.
 | GUGiK | Administrative boundaries and TERYT codes | GUGiK open data; attribute GUGiK and link the source. |
 | OpenFreeMap / OpenStreetMap | Map tiles and basemap | © OpenStreetMap contributors, ODbL; attribution required on every map. |
 | OSM Overpass | Communication towers, masts, antennas, BTS, repeaters, and telecom exchanges | **ODbL 1.0** — “© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)”; rows stay isolated under `source = OSM` and never merge into UKE records. |
+| OurAirports | Airports, runways, navaids, and airport voice frequencies | **Public Domain** — attribute OurAirports (https://ourairports.com); data is reference/context, not certified for navigation. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
-| OpenAIP | Airspace and aerodrome reference (later step) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP. |
+| OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
 | BrandMeister | Live DMR repeaters and hotspots | Public API; attribute BrandMeister and link to brandmeister.network. |
 | FM Poland | Live FM/DMR nodes | Attribute FM Poland and link to fm-poland.pl. |
 | SondeHub | Live radiosonde telemetry | **CC BY-SA 2.0** — attribute SondeHub and link to sondehub.org. |

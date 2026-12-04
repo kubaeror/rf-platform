@@ -837,3 +837,46 @@ export interface ManualImportsResponse {
   imports: ManualImportSummary[]
   total: number
 }
+
+/** Properties emitted by the `airports` MVT layer. */
+export interface AirportFeatureProperties {
+  id: string
+  ident: string | null
+  icao: string | null
+  iata: string | null
+  name: string
+  airport_type: string | null
+  municipality: string | null
+  elevation_m: number | null
+  scheduled_service: boolean | null
+  source: string
+  license: string | null
+  attribution: string | null
+}
+
+/** Properties emitted by the `navaids` MVT layer. */
+export interface NavaidFeatureProperties {
+  id: string
+  ident: string | null
+  name: string | null
+  navaid_type: string | null
+  frequency_hz: number
+  elevation_m: number | null
+  associated_airport: string | null
+  source: string
+  license: string | null
+  attribution: string | null
+}
+
+/** Properties emitted by the `airspaces` MVT layer. */
+export interface AirspaceFeatureProperties {
+  id: string
+  name: string
+  airspace_class: string | null
+  airspace_type: string | null
+  lower_limit_m: number | null
+  upper_limit_m: number | null
+  source: string
+  license: string | null
+  attribution: string | null
+}
