@@ -88,6 +88,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "uke-numbering" => Ok(WorkerSource::UkeNumbering),
         "lorawan-gateways" => Ok(WorkerSource::LorawanGateways),
         "noaa-swpc" => Ok(WorkerSource::NoaaSwpc),
+        "gios-air-quality" => Ok(WorkerSource::GiosAirQuality),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }
@@ -102,5 +103,14 @@ mod tests {
         assert_eq!(source, WorkerSource::NoaaSwpc);
         assert_eq!(source.worker_name(), "noaa-swpc-worker");
         assert_eq!(source.source_key(), "NOAA_SWPC");
+    }
+
+    #[test]
+    fn gios_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" GIOS-AIR-QUALITY ").expect("gios-air-quality is a known source");
+        assert_eq!(source, WorkerSource::GiosAirQuality);
+        assert_eq!(source.worker_name(), "gios-air-quality");
+        assert_eq!(source.source_key(), "GIOS");
     }
 }

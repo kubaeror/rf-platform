@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship Phase C's external data sources in order: C1 OSM, C3 OurAirports (OpenAIP pending), C4 satellite/transponder catalog, C5 APRS-IS + WebSDR policy, C6 Meshtastic/MeshCore, C7 Packet Broker Mapper LoRaWAN gateways (pending permission, not open data), and C9a NOAA SWPC space weather (public domain, enabled).
+**Goal:** Ship Phase C's external data sources in order: C1 OSM, C3 OurAirports (OpenAIP pending), C4 satellite/transponder catalog, C5 APRS-IS + WebSDR policy, C6 Meshtastic/MeshCore, C7 Packet Broker Mapper LoRaWAN gateways (pending permission, not open data), C9a NOAA SWPC space weather (public domain, enabled), and C10a GIOŚ air quality (CC BY 4.0, enabled). IMGW weather/hydrology remains deferred pending its CC BY-NC-ND legal review.
 
 **Architecture:** Bulk/snapshot sources run in the shared `worker-runtime` image with one source per process. Live/current sources run in the existing `live-workers` service or a second instance of it. Each source gets its own migration, source/worker/freshness seed, API/MVT surface, UI, tests, docs, and deploy. The PRs are sequential; each starts from the then-current `Master` and is merged/deployed before the next.
 
@@ -17,13 +17,14 @@
 - External data never overwrites UKE `stations`/`network_sites`.
 - Every row carries source, licence, attribution, confidence, fetched_at (or current-state equivalent).
 - Tests never call the live network; use local mock servers/fixtures.
-- Schema changes bump `EXPECTED_SCHEMA_VERSION` and `scripts/check-schema.sql`; migrations are sequential 0026→0032 (C7 extends the series with 0031, C9a with 0032).
+- Schema changes bump `EXPECTED_SCHEMA_VERSION` and `scripts/check-schema.sql`; migrations are sequential 0026→0033 (C7 extends the series with 0031, C9a with 0032, C10a with 0033).
 - Privacy: no APRS/mesh message contents; public node/position metadata only; mesh opt-outs honored.
 - ODbL (OSM): keep OSM rows separate and provenance-tagged; do not merge into canonical UKE records; show `© OpenStreetMap contributors`.
 - SatNOGS data is CC BY-SA 4.0; attribution and share-alike review before bulk re-export. CelesTrak/Space-Track usage policy: 6 h cadence, one fetch per 2-hour window, stop on non-200.
 - OpenAIP is CC BY-NC 4.0; only anonymous daily GeoJSON exports, no key required for the export path; seed `license_status='pending'`, enabled=false.
 - WebSDR.org and KiwiSDR directories may not be scraped/bulk-copied; use only an approved/curated import file or the existing manual path. Do not bypass the KiwiSDR gate.
 - APRS-IS requires a licensed sponsor callsign; never invent one. Ship disabled until `APRS_CALLSIGN` is configured. Receive-only, passcode `-1`.
+- C10a is GIOŚ only: CC BY 4.0, key-free, exact attribution `Źródło danych: GIOŚ - EKOINFONET`, no more than two requests per hour per resource. IMGW weather/hydrology stays deferred/pending its CC BY-NC-ND legal review; do not ingest or deploy it in C10a.
 
 ## Review Focus
 
@@ -198,6 +199,9 @@
    source disabled/pending, no worker app until written permission).
 7. C9a NOAA SWPC space weather → merge/deploy (migration 0032; public domain,
    source enabled/approved, API/frontend first, then `rf-noaa-swpc-worker`).
-8. Optional C4b: SGP4 positions + satellite MVT layer.
+8. C10a GIOŚ air quality → merge/deploy (migration 0033; CC BY 4.0,
+   source enabled/approved, API/frontend first, then
+   `rf-gios-air-quality-worker`; IMGW remains deferred).
+9. Optional C4b: SGP4 positions + satellite MVT layer.
 
 Each PR: implement with SDD, run full verification, open PR, wait for green CI, merge, deploy migration + app/image, verify logs/freshness.

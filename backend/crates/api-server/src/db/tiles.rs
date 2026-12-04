@@ -32,6 +32,7 @@ pub enum TileLayer {
     Airports,
     Navaids,
     Airspaces,
+    AirQuality,
 }
 
 impl TileLayer {
@@ -51,6 +52,7 @@ impl TileLayer {
             Self::Airports => "airports",
             Self::Navaids => "navaids",
             Self::Airspaces => "airspaces",
+            Self::AirQuality => "air_quality",
         }
     }
 
@@ -77,6 +79,7 @@ impl TileLayer {
                     | Self::Airports
                     | Self::Navaids
                     | Self::Airspaces
+                    | Self::AirQuality
                     | Self::LorawanGateways
             )
     }
@@ -98,6 +101,7 @@ impl TileLayer {
             "airports" => Some(Self::Airports),
             "navaids" => Some(Self::Navaids),
             "airspaces" => Some(Self::Airspaces),
+            "air_quality" => Some(Self::AirQuality),
             _ => None,
         }
     }
@@ -171,6 +175,7 @@ pub async fn tile(
         (TileLayer::Airports, false) => CURRENT_AIRPORTS_SQL,
         (TileLayer::Navaids, false) => CURRENT_NAVAIDS_SQL,
         (TileLayer::Airspaces, false) => CURRENT_AIRSPACES_SQL,
+        (TileLayer::AirQuality, false) => CURRENT_AIR_QUALITY_SQL,
         (
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
@@ -189,6 +194,7 @@ pub async fn tile(
             | TileLayer::Airports
             | TileLayer::Navaids
             | TileLayer::Airspaces
+            | TileLayer::AirQuality
             | TileLayer::LorawanGateways,
             true,
         ) => {
@@ -728,6 +734,34 @@ const CURRENT_AIRSPACES_SQL: &str = tile_sql!(
         ORDER BY a.id \
     ) \
     SELECT ST_AsMVT(features.*, 'airspaces', 4096, 'geom') FROM features"
+);
+
+// GIOŚ air-quality stations are current-only. The layer matches the JSON
+// pending gate: nothing renders unless GIOS is enabled and licence-approved.
+// A station without an overall AQI row still renders with null aqi/category so
+// the UI can draw it grey. `raw` columns are never selected.
+const CURRENT_AIR_QUALITY_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT s.id, s.external_id, s.name, s.city, s.voivodeship, \
+               c.value AS aqi, c.detail->>'category' AS category, \
+               extract(epoch FROM CASE WHEN c.value IS NOT NULL THEN c.observed_at END)::bigint \
+                   AS observed_at, \
+               ST_AsMVTGeom( \
+                   ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM env_stations s \
+        JOIN source_catalog sc ON sc.key = s.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        LEFT JOIN env_current c ON c.station_id = s.id AND c.variable = 'aqi' \
+        CROSS JOIN bounds \
+        WHERE s.source_key = 'GIOS' \
+          AND s.station_kind = 'AIR_QUALITY' \
+          AND s.location IS NOT NULL \
+          AND ST_DWithin(s.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        ORDER BY s.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'air_quality', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

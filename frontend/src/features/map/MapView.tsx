@@ -19,6 +19,12 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&ur
 
 import { drapPopupHtml } from '@/features/propagation/drapLayer'
 import { SPACE_WEATHER_ATTRIBUTION } from '@/features/propagation/format'
+import {
+  AIR_QUALITY_ATTRIBUTION,
+  AIR_QUALITY_LICENSE,
+  airQualityPopupHtml,
+  fetchAirQualityStationDetail,
+} from '@/features/environment/airQuality'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
   formatLorawanAltitude,
@@ -110,6 +116,7 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.lorawanGatewayClusters,
   LAYER_IDS.lorawanGatewayCircles,
   LAYER_IDS.drapHaf,
+  LAYER_IDS.airQualityCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -489,6 +496,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const popupRef = useRef<Popup | null>(null)
+  // Guards the async air-quality detail enrichment: a later click must not be
+  // overwritten by an earlier station's response.
+  const popupRequestSeqRef = useRef(0)
   // The style-load handler adds the live sources with the current polling
   // version. Track it so the first ready effect does not re-apply the same
   // template and make MapLibre request every live tile twice.
@@ -676,8 +686,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 layers: CLICKABLE_LAYERS,
               })
 
-              const openPopup = (html: string) => {
+              const openPopup = (html: string): number => {
                 popupRef.current?.remove()
+                popupRequestSeqRef.current += 1
                 const popup = new maplibregl.Popup({
                   closeButton: true,
                   offset: 12,
@@ -686,6 +697,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   .setHTML(html)
                   .addTo(instance)
                 popupRef.current = popup
+
+                return popupRequestSeqRef.current
               }
 
               const networkSite = features.find(
@@ -724,6 +737,37 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (broadbandSite) {
                 openPopup(broadbandPopupHtml(broadbandSite.properties ?? {}))
+                return
+              }
+
+              const airQuality = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.airQualityCircles,
+              )
+
+              if (airQuality) {
+                const properties = airQuality.properties ?? {}
+                const sequence = openPopup(
+                  airQualityPopupHtml(properties),
+                )
+                const stationId = featureProperty(airQuality, 'id')
+
+                // The MVT only carries the overall index; fetch the detail for
+                // the pollutant sub-index categories and enrich the popup.
+                if (stationId) {
+                  void fetchAirQualityStationDetail(stationId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        airQualityPopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows station/category/time.
+                    })
+                }
                 return
               }
 
@@ -1126,6 +1170,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           className="pointer-events-none absolute bottom-12 left-3 z-10 max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
         >
           {SPACE_WEATHER_ATTRIBUTION}
+        </p>
+      ) : null}
+
+      {filters.showAirQuality && asOf === null ? (
+        <p
+          data-testid="air-quality-map-attribution"
+          className="pointer-events-none absolute bottom-20 left-3 z-10 max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
+        >
+          {`${AIR_QUALITY_ATTRIBUTION} · ${AIR_QUALITY_LICENSE} · dane przetworzone i zagregowane`}
         </p>
       ) : null}
 

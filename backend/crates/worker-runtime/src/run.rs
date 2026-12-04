@@ -28,6 +28,7 @@ pub enum WorkerSource {
     UkeNumbering,
     LorawanGateways,
     NoaaSwpc,
+    GiosAirQuality,
 }
 
 impl WorkerSource {
@@ -47,6 +48,7 @@ impl WorkerSource {
             Self::UkeNumbering => "uke-numbering-worker",
             Self::LorawanGateways => "lorawan-gateways",
             Self::NoaaSwpc => "noaa-swpc-worker",
+            Self::GiosAirQuality => "gios-air-quality",
         }
     }
 
@@ -66,6 +68,7 @@ impl WorkerSource {
             Self::UkeNumbering => "UKE_NUMBERING",
             Self::LorawanGateways => "LORAWAN",
             Self::NoaaSwpc => "NOAA_SWPC",
+            Self::GiosAirQuality => "GIOS",
         }
     }
 
@@ -85,6 +88,7 @@ impl WorkerSource {
             Self::UkeNumbering => Duration::from_secs(604_800),
             Self::LorawanGateways => Duration::from_secs(10_800),
             Self::NoaaSwpc => Duration::from_secs(300),
+            Self::GiosAirQuality => Duration::from_secs(3_600),
         }
     }
 
@@ -243,6 +247,9 @@ async fn run_inner(
             WorkerSource::UkeNumbering => crate::sources::uke_numbering::run(pool, &policy).await,
             WorkerSource::LorawanGateways => crate::sources::lorawan::run(pool, &policy).await,
             WorkerSource::NoaaSwpc => crate::sources::noaa_swpc::run(pool, &policy).await,
+            WorkerSource::GiosAirQuality => {
+                crate::sources::gios_air_quality::run(pool, &policy).await
+            }
         }
     })
     .await?;
@@ -383,6 +390,7 @@ mod tests {
             WorkerSource::UkeUnlicensedEquipment,
             WorkerSource::UkeNumbering,
             WorkerSource::NoaaSwpc,
+            WorkerSource::GiosAirQuality,
         ] {
             assert_eq!(source.retry_interval(), source.interval());
         }
@@ -437,6 +445,35 @@ mod tests {
         assert_eq!(
             WorkerSource::LorawanGateways.wait_after(&success()),
             Duration::from_secs(10_800)
+        );
+    }
+
+    #[test]
+    fn gios_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(
+            WorkerSource::GiosAirQuality.worker_name(),
+            "gios-air-quality"
+        );
+        assert_eq!(WorkerSource::GiosAirQuality.source_key(), "GIOS");
+        assert_eq!(
+            WorkerSource::GiosAirQuality.interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::GiosAirQuality.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::GiosAirQuality.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::GiosAirQuality.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::GiosAirQuality.wait_after(&success()),
+            Duration::from_secs(3_600)
         );
     }
 

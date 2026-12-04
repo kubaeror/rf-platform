@@ -87,7 +87,8 @@ DECLARE
         'lorawan_gateways',
         'space_weather_observations', 'space_weather_scales',
         'space_weather_alerts', 'space_weather_grids',
-        'space_weather_feed_state'
+        'space_weather_feed_state',
+        'env_stations', 'env_current'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'

@@ -13,6 +13,7 @@ import type {
 } from 'maplibre-gl'
 
 import { circlePolygon } from '@/lib/geo'
+import { AIR_QUALITY_COLOR_EXPRESSION } from '@/features/environment/airQuality'
 import {
   DRAP_HAF_COLOR,
   DRAP_LAYER_ID,
@@ -48,6 +49,7 @@ export const LAYER_IDS = {
   drapHaf: DRAP_LAYER_ID,
   lorawanGatewayClusters: 'lorawan-gateways-clusters',
   lorawanGatewayCircles: 'lorawan-gateways-circles',
+  airQualityCircles: 'air-quality-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -97,6 +99,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.airportLabels,
   LAYER_IDS.navaidCircles,
   LAYER_IDS.navaidLabels,
+  LAYER_IDS.airQualityCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -788,6 +791,26 @@ function lorawanGatewayCircleLayer(): AddLayerObject {
   }
 }
 
+/**
+ * GIOŚ current AQI stations. The layer only exists in the present: values are
+ * the latest hourly index, never a historical snapshot. Missing AQI is grey.
+ */
+function airQualityCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.airQualityCircles,
+    type: 'circle',
+    source: SOURCE_IDS.airQuality,
+    'source-layer': 'air_quality',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
+      'circle-color': AIR_QUALITY_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -1134,6 +1157,8 @@ export function layersForTileLayer(
       ]
     case 'lorawan_gateways':
       return [LAYER_IDS.lorawanGatewayClusters, LAYER_IDS.lorawanGatewayCircles]
+    case 'air_quality':
+      return [LAYER_IDS.airQualityCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -1194,6 +1219,9 @@ export function addLayerForTileLayer(
     case 'lorawan_gateways':
       map.addLayer(lorawanGatewayClusterLayer())
       map.addLayer(lorawanGatewayCircleLayer())
+      return
+    case 'air_quality':
+      map.addLayer(airQualityCircleLayer())
       return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
@@ -1285,6 +1313,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'lorawan_gateways')
   addLayerForTileLayer(map, 'airports')
   addLayerForTileLayer(map, 'navaids')
+  addLayerForTileLayer(map, 'air_quality')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   addLayerForTileLayer(map, 'live_aprs')
@@ -1460,6 +1489,11 @@ export function applyVisibility(
     map,
     LAYER_IDS.lorawanGatewayCircles,
     currentVisible && filters.showLorawanGateways,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.airQualityCircles,
+    currentVisible && filters.showAirQuality,
   )
   setLayerVisibility(
     map,

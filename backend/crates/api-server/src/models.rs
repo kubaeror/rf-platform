@@ -2058,6 +2058,88 @@ pub struct PropagationSourcesResponse {
     pub sources: Vec<PropagationSource>,
 }
 
+/// GIOŚ source metadata and feed freshness for the air-quality API.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentSource {
+    pub key: String,
+    pub name: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub data_freshness: String,
+    pub enabled: bool,
+    pub license_status: String,
+    pub refresh_interval_secs: Option<i32>,
+    pub stale_after_secs: Option<i32>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub stale: bool,
+}
+
+/// Aggregate air-quality state for the current live sweep.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentSummary {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub station_count: i64,
+    pub station_with_aqi_count: i64,
+    pub worst_aqi: Option<f64>,
+    pub worst_category: Option<String>,
+    pub mean_aqi: Option<f64>,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub source: Option<EnvironmentSource>,
+}
+
+/// One station plus its current overall AQI, when available.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentStation {
+    pub id: Uuid,
+    pub source_key: String,
+    pub external_id: String,
+    pub name: String,
+    pub city: Option<String>,
+    pub voivodeship: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub location_precision: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub aqi: Option<f64>,
+    pub category: Option<String>,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+}
+
+/// One latest `env_current` variable: overall AQI or a pollutant sub-index.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentCurrent {
+    pub variable: String,
+    pub value: Option<f64>,
+    pub unit: String,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub fetched_at: DateTime<Utc>,
+    pub quality: String,
+    pub category: Option<String>,
+    pub critical: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentStationDetail {
+    pub station: EnvironmentStation,
+    pub current: Vec<EnvironmentCurrent>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AirQualityStationQuery {
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub aqi: Option<u32>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

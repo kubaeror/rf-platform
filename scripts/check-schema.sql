@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0032_phase_c9_space_weather.sql.
+-- 0033_phase_c10_gios_air_quality.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -4789,6 +4789,442 @@ BEGIN
           AND data_freshness = 'LIVE'
     ) THEN
         RAISE EXCEPTION 'missing NOAA_SWPC source_freshness seed';
+    END IF;
+END
+$$;
+
+-- 0033: GIOŚ EKOINFONET station registry and current air-quality values.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY['env_stations', 'env_current'];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'env_stations:id,source_key,external_id,station_kind,name,city,voivodeship,location,location_precision,metadata,first_seen_at,last_seen_at,license,attribution,raw',
+        'env_current:station_id,variable,value,unit,observed_at,fetched_at,quality,detail,raw'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'env_stations'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.env_stations.location';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'env_stations:id:uuid:NO:NULL',
+        'env_stations:source_key:text:NO:NULL',
+        'env_stations:external_id:text:NO:NULL',
+        'env_stations:station_kind:text:NO:NULL',
+        'env_stations:name:text:NO:NULL',
+        'env_stations:city:text:YES:NULL',
+        'env_stations:voivodeship:text:YES:NULL',
+        'env_stations:location:USER-DEFINED:YES:NULL',
+        'env_stations:location_precision:text:NO:NULL',
+        'env_stations:metadata:jsonb:NO:NULL',
+        'env_stations:first_seen_at:timestamp with time zone:NO:NULL',
+        'env_stations:last_seen_at:timestamp with time zone:NO:NULL',
+        'env_stations:license:text:YES:NULL',
+        'env_stations:attribution:text:YES:NULL',
+        'env_stations:raw:jsonb:NO:NULL',
+        'env_current:station_id:uuid:NO:NULL',
+        'env_current:variable:text:NO:NULL',
+        'env_current:value:double precision:YES:NULL',
+        'env_current:unit:text:NO:NULL',
+        'env_current:observed_at:timestamp with time zone:YES:NULL',
+        'env_current:fetched_at:timestamp with time zone:NO:NULL',
+        'env_current:quality:text:NO:NULL',
+        'env_current:detail:jsonb:NO:NULL',
+        'env_current:raw:jsonb:NO:NULL'
+    ];
+    tbl text;
+    col text;
+    typ text;
+    nullable text;
+    max_len text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        typ := split_part(spec, ':', 3);
+        nullable := split_part(spec, ':', 4);
+        max_len := split_part(spec, ':', 5);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = tbl
+              AND column_name = col
+              AND data_type = typ
+              AND is_nullable = nullable
+              AND (
+                  max_len = 'NULL'
+                  OR character_maximum_length = max_len::integer
+              )
+        ) THEN
+            RAISE EXCEPTION '%.% must be % %', tbl, col, typ, nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_attribute
+        WHERE attrelid = to_regclass('public.env_stations')
+          AND attname = 'location'
+          AND NOT attisdropped
+          AND NOT attnotnull
+    ) THEN
+        RAISE EXCEPTION 'env_stations.location must be nullable (attnotnull = false)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'env_stations'
+          AND column_name = 'id'
+          AND column_default = 'gen_random_uuid()'
+    ) THEN
+        RAISE EXCEPTION 'env_stations.id must default to gen_random_uuid()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'env_stations'
+          AND column_name = 'location_precision'
+          AND column_default = '''UNKNOWN''::text'
+    ) THEN
+        RAISE EXCEPTION 'env_stations.location_precision must default to ''UNKNOWN''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'env_stations'
+          AND column_name = 'metadata'
+          AND column_default = '''{}''::jsonb'
+    ) THEN
+        RAISE EXCEPTION 'env_stations.metadata must default to an empty jsonb object';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'env_current'
+          AND column_name = 'quality'
+          AND column_default = '''OK''::text'
+    ) THEN
+        RAISE EXCEPTION 'env_current.quality must default to ''OK''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'env_current'
+          AND column_name = 'detail'
+          AND column_default = '''{}''::jsonb'
+    ) THEN
+        RAISE EXCEPTION 'env_current.detail must default to an empty jsonb object';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'env_stations:env_stations_source_external_id_uq',
+        'env_stations:env_stations_external_id_chk',
+        'env_stations:env_stations_kind_chk',
+        'env_stations:env_stations_location_precision_chk',
+        'env_stations:env_stations_location_match_chk',
+        'env_stations:env_stations_seen_window_chk',
+        'env_current:env_current_station_variable_uq',
+        'env_current:env_current_variable_chk',
+        'env_current:env_current_unit_chk',
+        'env_current:env_current_quality_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype IN ('c', 'u', 'p')
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_stations_source_external_id_uq'
+          AND conrelid = to_regclass('public.env_stations')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (source_key, external_id)'
+    ) THEN
+        RAISE EXCEPTION 'env_stations_source_external_id_uq must be UNIQUE (source_key, external_id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_stations_pkey'
+          AND conrelid = to_regclass('public.env_stations')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'env_stations_pkey must be PRIMARY KEY (id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_stations_location_match_chk'
+          AND conrelid = to_regclass('public.env_stations')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) = $chk$CHECK ((((location IS NULL) AND (location_precision = 'UNKNOWN'::text)) OR ((location IS NOT NULL) AND (location_precision = 'EXACT'::text))))$chk$
+    ) THEN
+        RAISE EXCEPTION 'env_stations_location_match_chk must pair a null location with UNKNOWN and a non-null location with EXACT';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_current_station_variable_uq'
+          AND conrelid = to_regclass('public.env_current')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (station_id, variable)'
+    ) THEN
+        RAISE EXCEPTION 'env_current_station_variable_uq must be UNIQUE (station_id, variable)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_stations_source_key_fkey'
+          AND conrelid = to_regclass('public.env_stations')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.source_catalog')
+          AND pg_get_constraintdef(oid) ILIKE 'FOREIGN KEY (source_key) REFERENCES source_catalog(key)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key env_stations.source_key -> source_catalog.key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_current_station_id_fkey'
+          AND conrelid = to_regclass('public.env_current')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.env_stations')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (station_id) REFERENCES env_stations(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key env_current.station_id -> env_stations.id with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_stations_kind_chk'
+          AND conrelid = to_regclass('public.env_stations')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%AIR_QUALITY%'
+    ) THEN
+        RAISE EXCEPTION 'env_stations_kind_chk must allow AIR_QUALITY';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_stations_location_precision_chk'
+          AND conrelid = to_regclass('public.env_stations')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%EXACT%'
+          AND pg_get_constraintdef(oid) LIKE '%UNKNOWN%'
+    ) THEN
+        RAISE EXCEPTION 'env_stations_location_precision_chk must allow EXACT and UNKNOWN';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_current_quality_chk'
+          AND conrelid = to_regclass('public.env_current')
+          AND contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['MISSING', 'OK', 'SUSPECT']
+    ) THEN
+        RAISE EXCEPTION 'env_current_quality_chk must allow OK, SUSPECT, and MISSING only';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'env_stations_location_gist:env_stations:gist:location:',
+        'env_stations_source_kind_idx:env_stations:btree:source_key:station_kind',
+        'env_current_variable_observed_idx:env_current:btree:variable:observed_at'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+    second_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+        second_col := split_part(spec, ':', 5);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+              AND (
+                  second_col = ''
+                  OR pg_get_indexdef(i.indexrelid, 2, true) = second_col
+              )
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using % (first column %, second column %)',
+                idx, tbl, method, first_col, second_col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    gios_source record;
+    gios_worker record;
+BEGIN
+    SELECT name, category, license, attribution, enabled, auth_mode, key_free,
+           terms_url, license_status, data_freshness, refresh_interval_secs,
+           daily_budget, stale_after_secs, confidence
+      INTO gios_source
+      FROM source_catalog WHERE key = 'GIOS';
+    IF NOT FOUND
+       OR gios_source.name <> 'GIOŚ air quality (EKOINFONET)'
+       OR gios_source.category <> 'ENVIRONMENT'
+       OR gios_source.license IS DISTINCT FROM 'CC BY 4.0'
+       OR gios_source.attribution IS DISTINCT FROM
+           'Źródło danych: GIOŚ - EKOINFONET'
+       OR NOT gios_source.enabled
+       OR gios_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT gios_source.key_free
+       OR gios_source.terms_url IS DISTINCT FROM
+           'https://powietrze.gios.gov.pl/pjp/content/terms_of_service'
+       OR gios_source.license_status <> 'approved'
+       OR gios_source.data_freshness <> 'LIVE'
+       OR gios_source.refresh_interval_secs IS DISTINCT FROM 3600
+       OR gios_source.daily_budget IS DISTINCT FROM 24
+       OR gios_source.stale_after_secs IS DISTINCT FROM 10800
+       OR gios_source.confidence <> 'HIGH' THEN
+        RAISE EXCEPTION 'GIOS source seed is incomplete';
+    END IF;
+
+    SELECT source_key, category, data_category, worker_kind, fetch_mode,
+           deployment_kind, health_mode, endpoint, schedule, priority, enabled,
+           needs_network, needs_secrets, retention_days
+      INTO gios_worker
+      FROM worker_catalog WHERE worker = 'gios-air-quality';
+    IF NOT FOUND
+       OR gios_worker.source_key IS DISTINCT FROM 'GIOS'
+       OR gios_worker.category <> 'ENVIRONMENT'
+       OR gios_worker.data_category <> 'WEATHER'
+       OR gios_worker.worker_kind <> 'LIVE_POLL'
+       OR gios_worker.fetch_mode <> 'HTTP_JSON'
+       OR gios_worker.deployment_kind <> 'service'
+       OR gios_worker.health_mode <> 'interval'
+       OR gios_worker.endpoint IS DISTINCT FROM
+           'https://api.gios.gov.pl/pjp-api/v1/rest/station/findAll?page=0&size=1000'
+       OR gios_worker.schedule IS DISTINCT FROM '3600s'
+       OR gios_worker.priority <> 60
+       OR NOT gios_worker.enabled
+       OR NOT gios_worker.needs_network
+       OR gios_worker.needs_secrets
+       OR gios_worker.retention_days IS DISTINCT FROM 30 THEN
+        RAISE EXCEPTION 'gios-air-quality worker seed is incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_freshness
+        WHERE source_key = 'GIOS'
+          AND data_freshness = 'LIVE'
+    ) THEN
+        RAISE EXCEPTION 'missing GIOS source_freshness seed';
     END IF;
 END
 $$;

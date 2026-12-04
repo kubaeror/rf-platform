@@ -94,6 +94,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "BROADCAST_TV",
         "CELESTRAK",
         "FM_POLAND",
+        "GIOS",
         "GSM",
         "KRRIT",
         "LORAWAN",
@@ -150,7 +151,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 21, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 22, "all deployed workers are seeded");
     let expected = [
         (
             "aprs",
@@ -211,6 +212,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             true,
             false,
             Some(90),
+        ),
+        (
+            "gios-air-quality",
+            "GIOS",
+            "ENVIRONMENT",
+            "WEATHER",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            60,
+            true,
+            true,
+            false,
+            Some(30),
         ),
         (
             "lorawan-gateways",
@@ -517,8 +533,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 32);
-    assert_eq!(worker_count, 21);
+    assert_eq!(source_count, 33);
+    assert_eq!(worker_count, 22);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -601,6 +617,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         (
             "FM_POLAND",
             "LIVE_RF",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "LIVE",
+            true,
+        ),
+        (
+            "GIOS",
+            "ENVIRONMENT",
             "FREE_NO_KEY",
             true,
             "approved",
@@ -828,7 +853,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "thirty-two source rows are seeded"
+        "thirty-three source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -1013,6 +1038,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
         names(&body),
         vec![
             "derived-a",
+            "gios-air-quality",
             "noaa-swpc-worker",
             "radioid",
             "repeaterbook",
@@ -1265,6 +1291,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=UNKNOWN").await,
         vec![
+            "gios-air-quality",
             "noaa-swpc-worker",
             "radioid",
             "repeaterbook",
@@ -1301,7 +1328,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        17
+        18
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,
