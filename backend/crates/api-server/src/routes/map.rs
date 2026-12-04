@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 use crate::db::tiles::{self, TileCoords, TileLayer};
 use crate::error::ApiError;
+use crate::routes::normalize;
 
 /// The earliest date accepted by `as_of`.
 const MIN_AS_OF: (i32, u32, u32) = (2026, 1, 1);
@@ -28,9 +29,13 @@ const LIVE_LAYER_CACHE_CONTROL: &str = "private, max-age=30";
 /// Historical tiles are immutable snapshots.
 const HISTORICAL_CACHE_CONTROL: &str = "private, max-age=86400, immutable";
 
+/// External-site categories rendered as tiles.
+const EXTERNAL_SITE_TILE_CATEGORIES: [&str; 1] = ["HOTSPOT"];
+
 #[derive(Debug, Deserialize)]
 pub struct TileQuery {
     pub as_of: Option<String>,
+    pub category: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -52,14 +57,18 @@ pub async fn get_tile(
         parse_coordinate("x", &x)?,
         parse_coordinate("y", y.strip_suffix(".mvt").unwrap_or(&y))?,
     )?;
-    if layer.is_live() && query.as_of.is_some() {
-        return Err(ApiError::bad_request(
-            "as_of is not supported for live data",
-        ));
+    if layer.is_current_only() && query.as_of.is_some() {
+        let message = if layer.is_live() {
+            "as_of is not supported for live data"
+        } else {
+            "as_of is not supported for current data"
+        };
+        return Err(ApiError::bad_request(message));
     }
+    let category = parse_category(layer, query.category)?;
     let as_of = parse_as_of(query.as_of.as_deref())?;
 
-    let tile = tiles::tile(&state.db, layer, coords, as_of).await?;
+    let tile = tiles::tile(&state.db, layer, coords, as_of, category.as_deref()).await?;
 
     let etag = format!("\"{}\"", hex::encode(Sha256::digest(&tile)));
     let cache_control = if layer.is_live() {
@@ -154,6 +163,33 @@ fn parse_coordinate(name: &str, value: &str) -> Result<u32, ApiError> {
     value
         .parse::<u32>()
         .map_err(|_| ApiError::bad_request(format!("{name} must be a non-negative integer")))
+}
+
+/// Validate the category filter for layers that accept one. Layers without a
+/// category simply ignore an unexpected parameter.
+fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<String>, ApiError> {
+    let category = normalize(value);
+
+    match layer {
+        TileLayer::ExternalSites => {
+            let category = category.ok_or_else(|| {
+                ApiError::bad_request("category is required for external_sites tiles")
+            })?;
+            if !EXTERNAL_SITE_TILE_CATEGORIES.contains(&category.as_str()) {
+                return Err(ApiError::bad_request("category must be one of HOTSPOT"));
+            }
+            Ok(Some(category))
+        }
+        TileLayer::BroadbandSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for broadband_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
 }
 
 fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {

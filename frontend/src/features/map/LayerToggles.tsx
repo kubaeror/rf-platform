@@ -10,6 +10,8 @@ interface LayerToggle {
     | 'showLiveRepeaters'
     | 'showSondes'
     | 'showWebSdrs'
+    | 'showHotspots'
+    | 'showBroadband'
     | 'showLabels'
   >
   label: string
@@ -22,6 +24,8 @@ const LAYER_TOGGLES: LayerToggle[] = [
   { key: 'showLiveRepeaters', label: 'Przemienniki' },
   { key: 'showSondes', label: 'Sondy' },
   { key: 'showWebSdrs', label: 'WebSDR' },
+  { key: 'showHotspots', label: 'Hotspoty JST' },
+  { key: 'showBroadband', label: 'SIIS 2020 (archiwalne)' },
   { key: 'showLabels', label: 'Etykiety' },
 ]
 

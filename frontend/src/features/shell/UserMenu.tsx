@@ -75,6 +75,12 @@ export function UserMenu() {
               Watchdogi
             </Link>
           </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link to="/open-data">
+              <Database />
+              Dane otwarte
+            </Link>
+          </DropdownMenuItem>
 
           {isAdmin ? (
             <>

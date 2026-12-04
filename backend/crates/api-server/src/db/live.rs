@@ -187,7 +187,7 @@ pub const WORKER_CATEGORIES: [&str; 10] = [
 ];
 
 /// Data-category labels accepted by `GET /api/v1/admin/workers?data_category=`.
-pub const WORKER_DATA_CATEGORIES: [&str; 15] = [
+pub const WORKER_DATA_CATEGORIES: [&str; 19] = [
     "STATIONS",
     "NETWORK_SITES",
     "REGISTRY",
@@ -202,6 +202,10 @@ pub const WORKER_DATA_CATEGORIES: [&str; 15] = [
     "BROADCAST",
     "SATELLITES",
     "ANALYTICS",
+    "OPERATORS",
+    "EQUIPMENT",
+    "BROADBAND",
+    "NUMBERING",
     "UNCATEGORIZED",
 ];
 

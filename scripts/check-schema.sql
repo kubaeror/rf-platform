@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0024_radioid_worker.sql.
+-- 0025_phase_b_uke_open_data.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2464,7 +2464,8 @@ DECLARE
     expected text[] := ARRAY[
         'source_catalog', 'worker_catalog', 'worker_runs', 'manual_imports',
         'external_sites', 'external_site_channels', 'external_operators',
-        'callsign_directory'
+        'callsign_directory', 'external_equipment',
+        'external_equipment_stations', 'numbering_plans', 'broadband_sites'
     ];
 BEGIN
     FOREACH tbl IN ARRAY expected LOOP
@@ -2485,8 +2486,12 @@ DECLARE
         'manual_imports:id,source_key,filename,content_sha256,bytes,content_type,storage_key,uploaded_by,uploaded_at,status,error,processed_at,license_confirmed,attempts,claimed_at',
         'external_sites:id,source,external_id,category,name,operator,location,tags,license,attribution,confidence,fetched_at,updated_at',
         'external_site_channels:id,site_id,freq_tx_hz,freq_rx_hz,bandwidth_hz,mode,ctcss_hz,offset_hz,status,valid_from,valid_to,updated_at',
-        'external_operators:id,source,external_id,name,nip,status,services,raw,updated_at',
-        'callsign_directory:id,source,dmr_id,callsign,name,country,updated_at'
+        'external_operators:id,source,external_id,name,nip,status,services,raw,updated_at,legal_form,region,networks,website,entry_date,removal_date,entry_mode,license,attribution,confidence,fetched_at',
+        'callsign_directory:id,source,dmr_id,callsign,name,country,updated_at',
+        'external_equipment:id,source,external_id,entity_name,entity_address,legal_form,status,decision_text,application_no,entry_date,planned_use_start_date,station_count,license,attribution,confidence,raw,fetched_at,updated_at',
+        'external_equipment_stations:id,equipment_id,source,external_id,operator_no,station_id,station_name,city,street,house_no,gus_code,system_type,cell_type,antenna_height_m,polarization,erp,azimuth_deg,elevation_deg,area_radius_km,latitude,longitude,location,equipment,frequency_specs,raw,fetched_at,updated_at',
+        'numbering_plans:id,source,external_id,category,number_raw,number_prefix,number_pattern,number_kind,provider_id,provider_name,zone_ab,zone_name,zone_symbol,numbering_area,number_type,service_code,service_description,service_entity,network,location,date_added,date_deleted,modified_at,license,attribution,confidence,raw,fetched_at,updated_at',
+        'broadband_sites:id,source,external_id,operator_id,operator_name,name,node_type,voivodeship,county,municipality,city,street,house_no,postal_code,latitude,longitude,location,snapshot_date,license,attribution,confidence,raw,fetched_at,updated_at'
     ];
     tbl text;
     cols text[];
@@ -2511,18 +2516,31 @@ END
 $$;
 
 DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_sites:location',
+        'external_equipment_stations:location',
+        'broadband_sites:location'
+    ];
+    tbl text;
+    col text;
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM geography_columns
-        WHERE f_table_schema = 'public'
-          AND f_table_name = 'external_sites'
-          AND f_geography_column = 'location'
-          AND srid = 4326
-          AND type = 'Point'
-    ) THEN
-        RAISE EXCEPTION 'missing geography(Point,4326) column public.external_sites.location';
-    END IF;
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM geography_columns
+            WHERE f_table_schema = 'public'
+              AND f_table_name = tbl
+              AND f_geography_column = col
+              AND srid = 4326
+              AND type = 'Point'
+        ) THEN
+            RAISE EXCEPTION 'missing geography(Point,4326) column public.%.%', tbl, col;
+        END IF;
+    END LOOP;
 END
 $$;
 
@@ -2543,7 +2561,9 @@ DECLARE
         'external_site_channels:external_site_channels_valid_window_chk',
         'source_catalog:source_catalog_manual_file_types_chk',
         'source_catalog:source_catalog_manual_max_bytes_chk',
-        'callsign_directory:callsign_directory_dmr_id_chk'
+        'callsign_directory:callsign_directory_dmr_id_chk',
+        'external_equipment:external_equipment_station_count_chk',
+        'numbering_plans:numbering_plans_category_chk'
     ];
     tbl text;
     con text;
@@ -2575,14 +2595,15 @@ DECLARE
         'source_catalog:source_catalog_auth_mode_chk:FREE_NO_KEY,FREE_KEY,FREE_ACCOUNT,FREE_APPROVAL,RECIPROCITY,RESTRICTED,NO_API,PAID',
         'source_catalog:source_catalog_license_status_chk:pending,approved,rejected',
         'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED',
-        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS',
+        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING',
         'worker_catalog:worker_catalog_kind_chk:BATCH_INGEST,FETCH_SYNC,LIVE_STREAM,LIVE_POLL,DERIVED,EXPORT',
         'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
         'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
         'worker_catalog:worker_catalog_health_mode_chk:interval,stream',
         'worker_runs:worker_runs_status_chk:RUNNING,OK,DEGRADED,FAILED',
         'manual_imports:manual_imports_status_chk:UPLOADED,PARSING,SUCCEEDED,FAILED',
-        'source_catalog:source_catalog_acquisition_mode_chk:AUTO_BULK,AUTO_KEY,SEMI_MANUAL,MANUAL_ONLY,DROP'
+        'source_catalog:source_catalog_acquisition_mode_chk:AUTO_BULK,AUTO_KEY,SEMI_MANUAL,MANUAL_ONLY,DROP',
+        'numbering_plans:numbering_plans_category_chk:PSTN,PLMN,MNC,NDSI,AUS,HESC,NDIN,NDS,ISPC,NSPC,VOIP,NRNP,M2M,ORVC'
     ];
     tbl text;
     con text;
@@ -2623,7 +2644,15 @@ DECLARE
         'manual_imports:manual_imports_pkey:PRIMARY KEY (id)',
         'external_sites:external_sites_source_external_id_uq:UNIQUE (source, external_id)',
         'external_operators:external_operators_source_external_id_uq:UNIQUE (source, external_id)',
-        'callsign_directory:callsign_directory_source_dmr_id_uq:UNIQUE (source, dmr_id)'
+        'callsign_directory:callsign_directory_source_dmr_id_uq:UNIQUE (source, dmr_id)',
+        'external_equipment:external_equipment_pkey:PRIMARY KEY (id)',
+        'external_equipment:external_equipment_source_external_id_uq:UNIQUE (source, external_id)',
+        'external_equipment_stations:external_equipment_stations_pkey:PRIMARY KEY (id)',
+        'external_equipment_stations:external_equipment_stations_source_external_id_uq:UNIQUE (source, external_id)',
+        'numbering_plans:numbering_plans_pkey:PRIMARY KEY (id)',
+        'numbering_plans:numbering_plans_source_external_id_uq:UNIQUE (source, external_id)',
+        'broadband_sites:broadband_sites_pkey:PRIMARY KEY (id)',
+        'broadband_sites:broadband_sites_source_external_id_uq:UNIQUE (source, external_id)'
     ];
     tbl text;
     con text;
@@ -2651,7 +2680,8 @@ BEGIN
         'worker_runs:worker_runs_worker_fkey:worker_catalog:c',
         'manual_imports:manual_imports_source_key_fkey:source_catalog:a',
         'manual_imports:manual_imports_uploaded_by_fkey:users:a',
-        'external_site_channels:external_site_channels_site_id_fkey:external_sites:c'
+        'external_site_channels:external_site_channels_site_id_fkey:external_sites:c',
+        'external_equipment_stations:external_equipment_stations_equipment_id_fkey:external_equipment:c'
     ];
 
     FOREACH spec IN ARRAY specs LOOP
@@ -2690,6 +2720,20 @@ DECLARE
         'external_site_channels_site_idx:external_site_channels:btree:site_id',
         'external_operators_source_idx:external_operators:btree:source',
         'external_operators_nip_idx:external_operators:btree:nip',
+        'external_operators_name_lower_idx:external_operators:btree:lower(name)',
+        'external_operators_source_status_idx:external_operators:btree:source',
+        'external_equipment_source_idx:external_equipment:btree:source',
+        'external_equipment_name_lower_idx:external_equipment:btree:lower(entity_name)',
+        'external_equipment_stations_equipment_idx:external_equipment_stations:btree:equipment_id',
+        'external_equipment_stations_location_gist:external_equipment_stations:gist:location',
+        'external_equipment_stations_system_idx:external_equipment_stations:btree:system_type',
+        'numbering_plans_category_idx:numbering_plans:btree:category',
+        'numbering_plans_number_prefix_idx:numbering_plans:btree:number_prefix',
+        'numbering_plans_provider_idx:numbering_plans:btree:provider_id',
+        'numbering_plans_number_raw_idx:numbering_plans:btree:number_raw',
+        'broadband_sites_location_gist:broadband_sites:gist:location',
+        'broadband_sites_source_idx:broadband_sites:btree:source',
+        'broadband_sites_operator_idx:broadband_sites:btree:operator_name',
         'callsign_directory_callsign_idx:callsign_directory:btree:callsign',
         'callsign_directory_source_idx:callsign_directory:btree:source'
     ];
@@ -2752,7 +2796,11 @@ DECLARE
         'external_sites:external_sites_set_updated_at',
         'external_site_channels:external_site_channels_set_updated_at',
         'external_operators:external_operators_set_updated_at',
-        'callsign_directory:callsign_directory_set_updated_at'
+        'callsign_directory:callsign_directory_set_updated_at',
+        'external_equipment:external_equipment_set_updated_at',
+        'external_equipment_stations:external_equipment_stations_set_updated_at',
+        'numbering_plans:numbering_plans_set_updated_at',
+        'broadband_sites:broadband_sites_set_updated_at'
     ];
     tbl text;
     trg text;
@@ -2786,7 +2834,9 @@ BEGIN
         'RRL', 'RADIOLINK', 'PWP', 'BROADCAST_RADIO', 'BROADCAST_TV',
         'AMATEUR', 'AIRPORT', 'GSM', 'PKP', 'REGISTRY',
         'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB', 'WEBSDR',
-        'REPEATERBOOK', 'KRRIT', 'RADIOID'
+        'REPEATERBOOK', 'KRRIT', 'RADIOID',
+        'UKE_HOTSPOTS', 'UKE_TELECOM_OPERATORS', 'UKE_UNLICENSED_EQUIPMENT',
+        'UKE_SIIB_BROADBAND', 'UKE_NUMBERING'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM source_catalog WHERE key = source_key) THEN
             RAISE EXCEPTION 'missing seeded source_catalog row %', source_key;
@@ -2794,7 +2844,10 @@ BEGIN
     END LOOP;
 
     FOREACH worker_name IN ARRAY ARRAY[
-        'brandmeister', 'fm-poland', 'sondehub', 'web-sdr', 'repeaterbook', 'radioid'
+        'brandmeister', 'fm-poland', 'sondehub', 'web-sdr', 'repeaterbook', 'radioid',
+        'uke-hotspots-worker', 'uke-telecom-operators-worker',
+        'uke-unlicensed-equipment-worker', 'uke-siib-broadband-worker',
+        'uke-numbering-worker'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM worker_catalog WHERE worker = worker_name) THEN
             RAISE EXCEPTION 'missing seeded worker_catalog row %', worker_name;

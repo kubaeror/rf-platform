@@ -435,6 +435,8 @@ describe('AuthProvider session cache', () => {
     showLiveRepeaters: false,
     showSondes: false,
     showWebSdrs: false,
+    showHotspots: false,
+    showBroadband: false,
     showLabels: false,
   }
 
@@ -455,6 +457,8 @@ describe('AuthProvider session cache', () => {
     showLiveRepeaters: true,
     showSondes: true,
     showWebSdrs: true,
+    showHotspots: true,
+    showBroadband: true,
     showLabels: true,
   }
 

@@ -7,7 +7,8 @@
 //!
 //! Historical station and link tiles read state history alone (decision G1),
 //! so rows deleted from live still render in the past. Current tiles read live
-//! tables only.
+//! tables only. Live-feed and external open-data layers are current-only and
+//! reject `as_of`.
 
 use chrono::NaiveDate;
 use sqlx::PgPool;
@@ -23,6 +24,8 @@ pub enum TileLayer {
     LiveRepeaters,
     LiveSondes,
     WebSdrs,
+    ExternalSites,
+    BroadbandSites,
 }
 
 impl TileLayer {
@@ -34,12 +37,20 @@ impl TileLayer {
             Self::LiveRepeaters => "live_repeaters",
             Self::LiveSondes => "live_sondes",
             Self::WebSdrs => "web_sdrs",
+            Self::ExternalSites => "external_sites",
+            Self::BroadbandSites => "broadband_sites",
         }
     }
 
     /// Live-feed layers are current-state only and reject `as_of`.
     pub fn is_live(self) -> bool {
         matches!(self, Self::LiveRepeaters | Self::LiveSondes | Self::WebSdrs)
+    }
+
+    /// Current-only layers accept no `as_of`, unlike the historical
+    /// station/link/site layers. This also covers the live-feed layers.
+    pub fn is_current_only(self) -> bool {
+        self.is_live() || matches!(self, Self::ExternalSites | Self::BroadbandSites)
     }
 
     #[allow(clippy::should_implement_trait)]
@@ -51,6 +62,8 @@ impl TileLayer {
             "live_repeaters" => Some(Self::LiveRepeaters),
             "live_sondes" => Some(Self::LiveSondes),
             "web_sdrs" => Some(Self::WebSdrs),
+            "external_sites" => Some(Self::ExternalSites),
+            "broadband_sites" => Some(Self::BroadbandSites),
             _ => None,
         }
     }
@@ -90,11 +103,17 @@ impl TileCoords {
 }
 
 /// Render one tile for `layer`, optionally as of an earlier snapshot date.
+///
+/// `category` selects the external-site category and is only used by
+/// [`TileLayer::ExternalSites`]. The route validates its allowlist before
+/// calling here; the query layer still requires a category so a direct caller
+/// cannot accidentally render every external category.
 pub async fn tile(
     pool: &PgPool,
     layer: TileLayer,
     coords: TileCoords,
     as_of: Option<NaiveDate>,
+    category: Option<&str>,
 ) -> Result<Vec<u8>, ApiError> {
     let sql = match (layer, as_of.is_some()) {
         (TileLayer::Stations, false) => CURRENT_STATIONS_SQL,
@@ -106,9 +125,16 @@ pub async fn tile(
         (TileLayer::LiveRepeaters, false) => CURRENT_LIVE_REPEATERS_SQL,
         (TileLayer::LiveSondes, false) => CURRENT_LIVE_SONDES_SQL,
         (TileLayer::WebSdrs, false) => CURRENT_WEB_SDRS_SQL,
+        (TileLayer::ExternalSites, false) => CURRENT_EXTERNAL_SITES_SQL,
+        (TileLayer::BroadbandSites, false) => CURRENT_BROADBAND_SITES_SQL,
         (TileLayer::LiveRepeaters | TileLayer::LiveSondes | TileLayer::WebSdrs, true) => {
             return Err(ApiError::bad_request(
                 "as_of is not supported for live data",
+            ));
+        }
+        (TileLayer::ExternalSites | TileLayer::BroadbandSites, true) => {
+            return Err(ApiError::bad_request(
+                "as_of is not supported for current data",
             ));
         }
     };
@@ -117,6 +143,13 @@ pub async fn tile(
         .bind(coords.z as i32)
         .bind(coords.x as i32)
         .bind(coords.y as i32);
+
+    if layer == TileLayer::ExternalSites {
+        let category = category.ok_or_else(|| {
+            ApiError::bad_request("category is required for external_sites tiles")
+        })?;
+        query = query.bind(category);
+    }
 
     if let Some(as_of) = as_of {
         query = query.bind(as_of);
@@ -389,6 +422,44 @@ const CURRENT_WEB_SDRS_SQL: &str = tile_sql!(
         ORDER BY w.id \
     ) \
     SELECT ST_AsMVT(features.*, 'web_sdrs', 4096, 'geom') FROM features"
+);
+
+// External open-data layers are current-state only: there is no state
+// history for them, so `as_of` is rejected before reaching these queries.
+// The category arrives as `$4`, after the three tile coordinates.
+const CURRENT_EXTERNAL_SITES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT s.id, s.name, s.category, s.source, s.license, s.attribution, \
+               s.tags->>'city_name' AS city, \
+               s.tags->>'commune_name' AS commune, \
+               s.tags->>'street' AS street, \
+               ST_AsMVTGeom( \
+                   ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM external_sites s, bounds \
+        WHERE s.location IS NOT NULL \
+          AND s.category = $4 \
+          AND ST_DWithin(s.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        ORDER BY s.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'external_sites', 4096, 'geom') FROM features"
+);
+
+const CURRENT_BROADBAND_SITES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT s.id, s.name, s.operator_name, s.snapshot_date, s.source, \
+               s.license, s.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM broadband_sites s, bounds \
+        WHERE s.location IS NOT NULL \
+          AND ST_DWithin(s.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        ORDER BY s.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'broadband_sites', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

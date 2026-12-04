@@ -21,10 +21,14 @@ data dump, and no third-party analytics.
   pinned to the same multi-arch digest; do not replace it with a floating tag.
 - **Redis 8.10.2** — cache and ephemeral coordination only. Losing Redis never
   loses data.
-- **S3-compatible storage** — raw source snapshots in the `rf-raw` bucket
-  (SeaweedFS in local Compose and in the Coolify deployment; any compatible
-  provider that exposes the same S3 API is an option). Only the scheduled
-  ingestor reads and writes this bucket; the API, live workers, watchdog, and
+- **S3-compatible storage** — the `rf-raw` bucket holds raw source snapshots
+  (written by the scheduled ingestor) and manual-import objects (uploaded and
+  downloaded through the API and consumed by the RepeaterBook worker).
+  SeaweedFS provides it in local Compose and Coolify; any compatible S3
+  provider works. The scheduled ingestor, the API manual-import store, and
+  every `worker-runtime` process receive the five `S3_*` variables; the worker
+  apps share the API's manual-import bucket/credentials unless a dedicated
+  worker credential is provisioned. Live workers, the watchdog, and the
   migration job have no S3 credentials. Backups use a separate off-host bucket
   with their own `BACKUP_S3_*` / `AWS_*` credentials.
 - **Frontend** (`frontend/`) — Vite + React SPA served as static files by
@@ -128,14 +132,22 @@ rf-platform/
     │   ├── 0017_ingest_progress.sql
     │   ├── 0018_ingest_quality_and_site_category.sql
     │   ├── 0019_sorting_indexes.sql
-    │   └── 0020_source_worker_catalog.sql
+    │   ├── 0020_source_worker_catalog.sql
+    │   ├── 0021_fetch_runtime.sql
+    │   ├── 0022_manual_imports.sql
+    │   ├── 0023_manual_worker.sql
+    │   ├── 0024_radioid_worker.sql
+    │   └── 0025_phase_b_uke_open_data.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
+        ├── blob-store/     # manual-import S3 object store
         ├── core-models/    # shared domain types
+        ├── fetch-runtime/  # budgets, conditional GET, freshness, heartbeats
         ├── live-workers/   # live feed workers
         ├── rf-engine/      # propagation and RF calculations
         ├── uke-ingestor/   # UKE dataset ingest
-        └── watchdog-bot/   # matcher, alert delivery, and health notifications
+        ├── watchdog-bot/   # matcher, alert delivery, and health notifications
+        └── worker-runtime/ # one manual/open-data worker per process
 ```
 
 `docker-compose.yml` is local infrastructure only; the API is not part of the
@@ -517,11 +529,11 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `RF_BACKUP_PASSWORD` | Password assigned to `rf_backup`; never commit a production value. |
 | `RF_MAINT_PASSWORD` | Password assigned to `rf_maint`; never commit a production value. |
 | `REDIS_URL` | Redis connection string for caching and readiness checks. |
-| `S3_ENDPOINT` | S3-compatible endpoint for raw snapshot storage, read and written by the scheduled ingestor (SeaweedFS in local Compose and Coolify; any compatible provider). The API, live workers, watchdog, migration job, and backup jobs do not use it. |
-| `S3_REGION` | S3 region for the ingestor; SeaweedFS accepts `us-east-1`. |
-| `S3_ACCESS_KEY` | Ingestor-only S3 access key ID. Never grant it to the API, live workers, watchdog, migration job, or backup jobs. |
-| `S3_SECRET_KEY` | Ingestor-only S3 secret access key; generate a unique production value and never share it. |
-| `S3_BUCKET` | Ingestor bucket for raw source files (`rf-raw`). |
+| `S3_ENDPOINT` | S3-compatible endpoint for raw snapshots and manual imports (SeaweedFS in local Compose and Coolify; any compatible provider). Required by the scheduled ingestor, the API manual-import store, and every `worker-runtime` process. |
+| `S3_REGION` | S3 region for the ingestor, API manual imports, and `worker-runtime`; SeaweedFS accepts `us-east-1`. |
+| `S3_ACCESS_KEY` | S3 access key ID for the scheduled ingestor, API manual imports, and `worker-runtime`. The worker apps share the API's manual-import credentials unless a dedicated worker credential is provisioned. Never grant it to live workers, the watchdog, the migration job, or backup jobs. |
+| `S3_SECRET_KEY` | S3 secret access key for the scheduled ingestor, API manual imports, and `worker-runtime`; generate a unique production value. The worker apps share the API's manual-import credentials unless a dedicated worker credential is provisioned. |
+| `S3_BUCKET` | Bucket for raw snapshots and manual-import objects (`rf-raw`), used by the ingestor, the API, and `worker-runtime`. |
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
 | `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
@@ -566,6 +578,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
+The current schema is migration `0025` (`EXPECTED_SCHEMA_VERSION` 25).
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -970,6 +983,50 @@ entry and on the running uncompressed total before memory is allocated, and
 downloads are streamed and checked against `Content-Length` as well as the
 actual number of bytes received.
 
+## Worker runtime
+
+`worker-runtime` is one shared image that selects exactly one source per process
+with `WORKER_SOURCE`. It reads the source policy from `source_catalog` for every
+source. Auto-bulk sources enforce the fetch budget and conditional GET
+(`ETag`/`Last-Modified`); the `repeaterbook` source is the manual-inbox worker
+and does no HTTP fetch. Every source records `worker_heartbeats`,
+`worker_runs`, and `source_freshness`. External data never writes the
+regulatory `stations`/`network_sites` tables.
+
+| `WORKER_SOURCE` | Source key | Cadence | Content |
+| --- | --- | --- | --- |
+| `repeaterbook` | `REPEATERBOOK` | 5 min | Manual-inbox RepeaterBook imports. |
+| `radioid` | `RADIOID` | Daily | RadioID callsign directory. |
+| `uke-hotspots` | `UKE_HOTSPOTS` | 30 days | UKE JST hotspots (February 2026 snapshot), `external_sites` category `HOTSPOT`. |
+| `uke-telecom-operators` | `UKE_TELECOM_OPERATORS` | 7 days | UKE telecom-operator register; removed entries stay with status `removed`. |
+| `uke-unlicensed-equipment` | `UKE_UNLICENSED_EQUIPMENT` | 30 days | UKE unlicensed-equipment register; the ZIP is about 273 MB and contains base-station conditions, not a product catalogue. |
+| `uke-siib-broadband` | `UKE_SIIB_BROADBAND` | 365 days | SIIS 2020 broadband nodes, archival only. The first non-304 run downloads the 1.15 GB archive and imports only `2020/infrastructure_node_view.csv`. Failures retry hourly (up to 4 attempts/day); normal cadence is yearly. |
+| `uke-numbering` | `UKE_NUMBERING` | 7 days | UKE numbering plans from 14 DataTables JSON categories; each run is all-or-nothing. |
+
+Run one source once, or run the service form and repeat on the source interval:
+
+```bash
+# One pass; no scheduler. S3_* is required because the image always builds the
+# manual-import store, even when the selected source does not read it.
+cd backend
+DATABASE_URL=... S3_ENDPOINT=... S3_REGION=... \
+  S3_ACCESS_KEY=... S3_SECRET_KEY=... S3_BUCKET=... \
+  WORKER_SOURCE=uke-hotspots cargo run -p worker-runtime -- run --once
+
+# Service form: repeat on the source interval until stopped.
+WORKER_SOURCE=uke-numbering cargo run -p worker-runtime -- run
+```
+
+In Coolify, deploy one Docker-image application per `WORKER_SOURCE` with the
+shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
+domain or healthcheck, one replica, and restart always. Use the API's
+manual-import `S3_*` values; the worker apps share that bucket/credentials
+unless a dedicated worker credential is provisioned. `S3_*` values are runtime
+secrets and must never be baked into the image or CI. Deploy migration `0025`
+first, then the five Phase B worker apps; the image deploy workflow does not
+patch these app UUIDs. See [`deploy/coolify.md`](deploy/coolify.md) for the
+complete list.
+
 ## Live feeds
 
 Step 6a adds four live sources next to the regulatory data. They live in their
@@ -1241,7 +1298,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `18`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `25`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -1393,15 +1450,38 @@ case-insensitive). A rejected request returns `400` and no account or session is
 `station_state_history` row at or before that date, giving exact historical
 state rather than the current row. Omit it for live data.
 
+### External open data
+
+All Phase B open-data endpoints require an authenticated session. The list
+endpoints return the same paginated `Page` envelope as the other list routes
+(`limit` is capped at 200); `/api/v1/equipment/{id}` returns a single
+`EquipmentDetail`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/external-sites` | External sites. Query: `source`, `category`, `bbox`, `q`, `limit`, `offset`. |
+| `GET` | `/api/v1/external-operators` | Telecom-operator register. Query: `source`, `status` (`active`/`removed`), `q`, `nip`, `limit`, `offset`. |
+| `GET` | `/api/v1/equipment` | Unlicensed-equipment register entries. Query: `source`, `status`, `q`, `limit`, `offset`. |
+| `GET` | `/api/v1/equipment/{id}` | One equipment entry with up to 500 station conditions. |
+| `GET` | `/api/v1/broadband-sites` | SIIS 2020 broadband nodes (archival). Query: `source`, `q`, `bbox`, `limit`, `offset`. |
+| `GET` | `/api/v1/numbering-plans` | UKE numbering plans. Query: `category` (the 14-value allowlist), `provider`, `zone`, `q`, `limit`, `offset`. |
+
+`bbox` is `min_lon,min_lat,max_lon,max_lat`. Equipment `status` is free text;
+operator `status` and numbering `category` are allowlists and an invalid value
+returns `400`. Numbering values such as `01` and `12(5,7)` are returned verbatim.
+
 ### Map tiles
 
 `GET /api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt` returns Mapbox Vector Tiles
 with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
-`links`, `network_sites`, `live_repeaters`, `live_sondes`, and `web_sdrs`; `z`
-is 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
-regulatory layer at that snapshot date. Tiles require the same session cookie
-as every other data route. Live tiles use `private, max-age=30` with ETag/304
-and reject `as_of` with `400`.
+`links`, `network_sites`, `external_sites`, `broadband_sites`,
+`live_repeaters`, `live_sondes`, and `web_sdrs`; `z` is 0–22 and `x`/`y` must
+fit the zoom. Add `as_of=YYYY-MM-DD` to render a regulatory layer at that
+snapshot date. `external_sites` requires `category=HOTSPOT`; `broadband_sites`
+is the archival SIIS 2020 layer and rejects `category`. Both are current-only
+and reject `as_of` with `400`. Tiles require the same session cookie as every
+other data route. Live tiles use `private, max-age=30` with ETag/304 and reject
+`as_of` with `400`.
 
 ### Live data
 
@@ -1485,12 +1565,19 @@ use Redis for the login limiter.
 
 ## Data sources and licenses
 
-Every dataset keeps its license and source URL in `station_sources`. Derived
-output must preserve attribution.
+Every regulatory station dataset keeps its license and source URL in
+`station_sources`; the Phase B open-data sources keep provenance in their own
+tables and the shared `source_catalog`. Derived output must preserve
+attribution.
 
 | Source | Use | License / attribution |
 | --- | --- | --- |
 | UKE | Licensed station and frequency data | UKE open data, **CC BY 4.0** — attribute UKE and link the dataset. |
+| UKE hotspots JST | Hotspot map layer and open-data views | **CC0 1.0** — attribute UKE; February 2026 snapshot. |
+| UKE telecom operators | Telecom-operator register (`/open-data`) | **CC0 1.0** — attribute UKE; removed entries remain with status `removed`. |
+| UKE unlicensed equipment | Equipment register and station conditions | **CC BY 4.0** — attribute UKE; a base-station register, not a product catalogue. |
+| UKE SIIS 2020 | Archival broadband map layer | **CC0 1.0** — attribute UKE; SIIS 2020 nodes, archival only, not current coverage. |
+| UKE numbering plans | Numbering tab (`/open-data`) | **CC0 1.0** — attribute UKE; values are stored and shown verbatim. |
 | GUGiK | Administrative boundaries and TERYT codes | GUGiK open data; attribute GUGiK and link the source. |
 | OpenFreeMap / OpenStreetMap | Map tiles and basemap | © OpenStreetMap contributors, ODbL; attribution required on every map. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |

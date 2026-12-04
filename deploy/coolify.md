@@ -12,7 +12,7 @@ the live workers, the watchdog, and the frontend.
 | --- | --- | --- | --- |
 | PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
-| SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
+| SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots and manual imports. |
 | Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Runs schema migrations with the owner role, then the role bootstrap. |
 | API | Docker image application | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Axum HTTP API on port 8080. |
 | Ingestor image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
@@ -49,6 +49,7 @@ Container Registry. Coolify pulls these images; it does not build from Git.
 | Ingestor | `ghcr.io/kubaeror/rf-platform/ingestor` |
 | Live workers | `ghcr.io/kubaeror/rf-platform/live-workers` |
 | Watchdog | `ghcr.io/kubaeror/rf-platform/watchdog` |
+| Worker runtime | `ghcr.io/kubaeror/rf-platform/worker-runtime` |
 | Backup | `ghcr.io/kubaeror/rf-platform/backup` |
 
 GHCR packages are private by default. Coolify needs registry credentials to
@@ -142,15 +143,35 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook` or `WORKER_SOURCE=radioid`. Set a non-empty `ports_exposes` (for example `8080`, unused) because Coolify rejects an empty compose port range; no domain or healthcheck. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, or `uke-numbering`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
-Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`) and
-`rf-radioid-worker` (`WORKER_SOURCE=radioid`). Both share the worker image and
-the API's `DATABASE_URL`/`S3_*` environment. The RadioID worker fetches the
-public CSV daily; the RepeaterBook worker polls the manual inbox every five
-minutes.
+Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
+`rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B app per UKE
+source. All share the worker image and the shared `DATABASE_URL`/`S3_*`
+environment. The RadioID worker fetches the public CSV daily; the RepeaterBook
+worker polls the manual inbox every five minutes. The public UKE endpoints are
+key-free, so no source API key is needed. `S3_*` is a runtime secret: the
+worker apps use the API's manual-import bucket/credentials unless a dedicated
+worker credential is provisioned, and it must never be baked into the image or
+CI.
+
+| Phase B app | `WORKER_SOURCE` | Cadence | Download / scope |
+| --- | --- | --- | --- |
+| `rf-uke-hotspots-worker` | `uke-hotspots` | 30 days | UKE JST hotspot list, February 2026 snapshot. |
+| `rf-uke-telecom-operators-worker` | `uke-telecom-operators` | 7 days | UKE telecom-operator register; removed entries stay with status `removed`. |
+| `rf-uke-unlicensed-equipment-worker` | `uke-unlicensed-equipment` | 30 days | About 273 MB ZIP; base-station register, not a product catalogue. |
+| `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. Failures and budget skips retry hourly (up to 4 attempts/day); normal cadence is yearly. |
+| `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
+
+Each app is a separate Docker-image application with one replica, restart
+always, `ports_exposes=8080`, and no domain. Deploy migration `0025` first,
+then the five apps; the image deploy workflow does not patch their UUIDs, so
+deploy them manually and confirm each writes `worker_heartbeats`,
+`worker_runs`, and `source_freshness`. The SIIS worker reads only
+`2020/infrastructure_node_view.csv`; its data is the 2020 SIIS archive, not
+current broadband coverage.
 
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
@@ -641,17 +662,20 @@ which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
 - **Type:** Coolify one-click SeaweedFS service.
 - **Persistent volume:** mount the data directory (for example `/data`) so raw
   snapshots survive redeploys.
-- **S3 credentials:** generate a dedicated access key and secret in the
-  SeaweedFS configuration. Only the scheduled ingestor receives them; the API,
-  live workers, watchdog, migration job, and backup jobs must not share them.
-  Do not reuse the local development credentials.
+- **S3 credentials:** create the access key(s) and secret(s) in the SeaweedFS
+  configuration for `rf-raw`. The scheduled ingestor, the API manual-import
+  store, and every `worker-runtime` process require the five `S3_*` variables;
+  the worker apps share the API's manual-import bucket/credentials unless a
+  dedicated worker credential is provisioned. Do not give these credentials to
+  live workers, the watchdog, the migration job, or the backup jobs, and do not
+  reuse the local development credentials.
 - **Bucket:** create `rf-raw` after the service is running.
 - **Internal endpoint:** `http://<seaweedfs-service>:8333` is the S3 API used
-  by the ingestor for `rf-raw`. The backup SeaweedFS job reads the mounted
+  by the ingestor for raw snapshots and by the API/worker-runtime for
+  manual-import objects in `rf-raw`. The backup SeaweedFS job reads the mounted
   `SEAWEEDFS_DATA_DIR` locally and uploads the archive to the off-host
-  `BACKUP_S3_*` bucket, so it does not use this endpoint. The API does not use
-  S3 at all. Do not expose the S3 API publicly unless a specific source
-  requires it.
+  `BACKUP_S3_*` bucket, so it does not use this endpoint. Do not expose the S3
+  API publicly unless a specific source requires it.
 - **Backups:** snapshot or copy the data volume (see [Backups](#backups)).
 
 Archived raw files are immutable source snapshots. Losing them means
@@ -673,7 +697,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 20), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 25), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -692,6 +716,11 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | --- | --- |
 | `DATABASE_URL` | `postgres://rf_api:<password>@<postgis-service>:5432/rf_platform` |
 | `REDIS_URL` | `redis://<redis-service>:6379` |
+| `S3_ENDPOINT` | `http://<seaweedfs-service>:8333` — manual-import store |
+| `S3_REGION` | `us-east-1` |
+| `S3_ACCESS_KEY` | SeaweedFS access key for `rf-raw`; required in production, never in CI |
+| `S3_SECRET_KEY` | SeaweedFS secret for `rf-raw`; required in production, never in CI |
+| `S3_BUCKET` | `rf-raw` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
@@ -705,11 +734,15 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
 
-The API does **not** use S3: it has no `S3_*` variables and no access to the
-raw-snapshot bucket. Only the scheduled ingestor (which reads and writes
-`rf-raw`) and the host-run backup jobs (off-host backup bucket) hold S3
-credentials, and each purpose uses its own keys. No other resource, including
-live workers, the watchdog, and the migration job, receives an S3 credential.
+The API uses S3 only for manual imports: in production it requires the five
+`S3_*` variables for the `rf-raw` bucket, and the manual-import store falls back
+to memory only outside production. The scheduled ingestor reads and writes raw
+snapshots in the same bucket, and every `worker-runtime` process constructs the
+manual-import store, so all worker apps also need the five `S3_*` variables.
+The worker apps share the API's manual-import bucket/credentials unless a
+dedicated worker credential is provisioned. Live workers, the watchdog, and the
+migration job receive no S3 credentials. The host-run backup jobs use only the
+separate off-host `BACKUP_S3_*` / `AWS_*` credentials.
 
 Set `RF_ENV=production` on the API resource. This is required: with that value
 the API validates its configuration at startup and exits with an error when
@@ -749,11 +782,12 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0020`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0025`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
-ordering, and `0020_source_worker_catalog.sql` for the source/worker catalogs
-and worker run history). The deploy script requires every deploy trigger to
+ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
+and worker run history, and `0025_phase_b_uke_open_data.sql` for the Phase B
+UKE open-data tables and seeds). The deploy script requires every deploy trigger to
 return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -1121,9 +1155,10 @@ The ingestor only needs DML rights on the data tables plus the ability to write
 `ingest_runs`; it does not create schema objects. It has no access to `users`,
 `sessions`, or `watchdogs`. The four history triggers stay `SECURITY INVOKER`,
 so `rf_ingestor` has direct `INSERT` on the four `*_state_history` tables and
-no `SELECT`/`UPDATE`/`DELETE`/`TRUNCATE` there. The S3 credentials are its own
-and must not be shared with any other resource, in particular not with the API
-or the backup jobs.
+no `SELECT`/`UPDATE`/`DELETE`/`TRUNCATE` there. The ingestor uses the `rf-raw`
+bucket, which is also the API/worker manual-import bucket. Use a dedicated
+ingestor key when one is provisioned; otherwise the same `S3_*` values can
+serve all `rf-raw` consumers. Never reuse the off-host backup credentials.
 
 ### Host timer and manual runs
 
@@ -2211,11 +2246,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 20). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 25). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0020_source_worker_catalog.sql`.
+`0025_phase_b_uke_open_data.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

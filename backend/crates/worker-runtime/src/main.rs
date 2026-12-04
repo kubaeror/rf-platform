@@ -48,26 +48,27 @@ async fn main() -> Result<()> {
     let store = blob_store::ManualImportStore::from_env()?;
 
     loop {
-        match run_once(&pool, &store, source).await {
+        let result = run_once(&pool, &store, source).await;
+
+        match &result {
             Ok(Some(stats)) => tracing::info!(
                 worker = source.worker_name(),
                 seen = stats.seen,
                 changed = stats.changed,
                 "manual worker run complete"
             ),
-            Ok(None) => tracing::info!(worker = source.worker_name(), "manual worker inbox empty"),
+            Ok(None) => {
+                tracing::info!(worker = source.worker_name(), "manual worker inbox empty");
+            }
             Err(error) => {
                 tracing::error!(worker = source.worker_name(), %error, "manual worker run failed");
-                if args.once {
-                    return Err(error);
-                }
             }
         }
 
         if args.once {
-            return Ok(());
+            return result.map(|_| ());
         }
-        tokio::time::sleep(source.interval()).await;
+        tokio::time::sleep(source.wait_after(&result)).await;
     }
 }
 
@@ -75,6 +76,11 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "repeaterbook" => Ok(WorkerSource::RepeaterBook),
         "radioid" => Ok(WorkerSource::RadioId),
+        "uke-hotspots" => Ok(WorkerSource::UkeHotspots),
+        "uke-siib-broadband" => Ok(WorkerSource::UkeSiibBroadband),
+        "uke-telecom-operators" => Ok(WorkerSource::UkeTelecomOperators),
+        "uke-unlicensed-equipment" => Ok(WorkerSource::UkeUnlicensedEquipment),
+        "uke-numbering" => Ok(WorkerSource::UkeNumbering),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }

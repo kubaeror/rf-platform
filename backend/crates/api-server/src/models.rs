@@ -567,6 +567,200 @@ pub struct HistoryItem {
     pub created_at: DateTime<Utc>,
 }
 
+/// One Phase B external site (e.g. a UKE hotspot) as returned by the list
+/// endpoint. `tags` is the source-specific JSONB bag and stays opaque.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExternalSite {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub category: String,
+    pub name: Option<String>,
+    pub operator: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub tags: serde_json::Value,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One telecom operator register entry. `services` and `networks` are nullable
+/// JSONB arrays decoded as opaque JSON.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExternalOperator {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub name: String,
+    pub nip: Option<String>,
+    pub legal_form: Option<String>,
+    pub region: Option<String>,
+    pub status: Option<String>,
+    pub services: Option<serde_json::Value>,
+    pub networks: Option<serde_json::Value>,
+    pub website: Option<String>,
+    pub entry_date: Option<NaiveDate>,
+    pub removal_date: Option<NaiveDate>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: Option<String>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One unlicensed-equipment register entry as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct Equipment {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub entity_name: String,
+    pub entity_address: Option<String>,
+    pub legal_form: Option<String>,
+    pub status: Option<String>,
+    pub decision_text: Option<String>,
+    pub application_no: Option<String>,
+    pub entry_date: Option<NaiveDate>,
+    pub planned_use_start_date: Option<NaiveDate>,
+    pub station_count: i32,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One equipment entry plus up to 500 station conditions.
+#[derive(Debug, Clone, Serialize)]
+pub struct EquipmentDetail {
+    pub equipment: Equipment,
+    pub stations: Vec<EquipmentStation>,
+}
+
+/// One `Warunki wykorzystania` station row.
+#[derive(Debug, Clone, Serialize)]
+pub struct EquipmentStation {
+    pub id: i64,
+    pub station_id: Option<String>,
+    pub station_name: Option<String>,
+    pub city: Option<String>,
+    pub street: Option<String>,
+    pub house_no: Option<String>,
+    pub system_type: Option<String>,
+    pub cell_type: Option<String>,
+    pub erp: Option<f64>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub frequency_specs: serde_json::Value,
+    pub equipment: serde_json::Value,
+}
+
+/// One SIIS 2020 broadband archive node. `snapshot_date` identifies the
+/// archival snapshot and is never the current date.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadbandSite {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub operator_id: Option<String>,
+    pub operator_name: Option<String>,
+    pub name: Option<String>,
+    pub node_type: Option<String>,
+    pub voivodeship: Option<String>,
+    pub county: Option<String>,
+    pub municipality: Option<String>,
+    pub city: Option<String>,
+    pub street: Option<String>,
+    pub house_no: Option<String>,
+    pub postal_code: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub snapshot_date: NaiveDate,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+/// One numbering-plan row. `number_raw` is returned verbatim; the API never
+/// canonicalises it, so forms such as `12(5,7)` and `01` survive.
+#[derive(Debug, Clone, Serialize)]
+pub struct NumberingPlan {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub category: String,
+    pub number_raw: String,
+    pub number_prefix: Option<String>,
+    pub number_pattern: Option<String>,
+    pub number_kind: Option<String>,
+    pub provider_id: Option<String>,
+    pub provider_name: Option<String>,
+    pub zone_ab: Option<String>,
+    pub zone_name: Option<String>,
+    pub zone_symbol: Option<String>,
+    pub numbering_area: Option<String>,
+    pub number_type: Option<String>,
+    pub service_code: Option<String>,
+    pub service_description: Option<String>,
+    pub service_entity: Option<String>,
+    pub network: Option<String>,
+    pub location: Option<String>,
+    pub date_added: Option<NaiveDate>,
+    pub date_deleted: Option<NaiveDate>,
+    pub modified_at: Option<NaiveDate>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExternalSiteQuery {
+    pub source: Option<String>,
+    pub category: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExternalOperatorQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub nip: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EquipmentQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BroadbandSiteQuery {
+    pub source: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NumberingPlanQuery {
+    pub category: Option<String>,
+    pub provider: Option<String>,
+    pub zone: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 /// A paginated list response.
 #[derive(Debug, Clone, Serialize)]
 pub struct Page<T> {

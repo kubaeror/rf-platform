@@ -16,6 +16,11 @@ use crate::sources::repeaterbook;
 pub enum WorkerSource {
     RepeaterBook,
     RadioId,
+    UkeHotspots,
+    UkeSiibBroadband,
+    UkeTelecomOperators,
+    UkeUnlicensedEquipment,
+    UkeNumbering,
 }
 
 impl WorkerSource {
@@ -23,6 +28,11 @@ impl WorkerSource {
         match self {
             Self::RepeaterBook => "repeaterbook",
             Self::RadioId => "radioid",
+            Self::UkeHotspots => "uke-hotspots-worker",
+            Self::UkeSiibBroadband => "uke-siib-broadband-worker",
+            Self::UkeTelecomOperators => "uke-telecom-operators-worker",
+            Self::UkeUnlicensedEquipment => "uke-unlicensed-equipment-worker",
+            Self::UkeNumbering => "uke-numbering-worker",
         }
     }
 
@@ -30,6 +40,11 @@ impl WorkerSource {
         match self {
             Self::RepeaterBook => "REPEATERBOOK",
             Self::RadioId => "RADIOID",
+            Self::UkeHotspots => "UKE_HOTSPOTS",
+            Self::UkeSiibBroadband => "UKE_SIIB_BROADBAND",
+            Self::UkeTelecomOperators => "UKE_TELECOM_OPERATORS",
+            Self::UkeUnlicensedEquipment => "UKE_UNLICENSED_EQUIPMENT",
+            Self::UkeNumbering => "UKE_NUMBERING",
         }
     }
 
@@ -37,6 +52,32 @@ impl WorkerSource {
         match self {
             Self::RepeaterBook => Duration::from_secs(300),
             Self::RadioId => Duration::from_secs(86_400),
+            Self::UkeHotspots => Duration::from_secs(2_592_000),
+            Self::UkeSiibBroadband => Duration::from_secs(31_536_000),
+            Self::UkeTelecomOperators => Duration::from_secs(604_800),
+            Self::UkeUnlicensedEquipment => Duration::from_secs(2_592_000),
+            Self::UkeNumbering => Duration::from_secs(604_800),
+        }
+    }
+
+    /// Delay before the next attempt after a failed run. The archival B5
+    /// source is fetched yearly on success, but transient failures must not
+    /// wait a year; every other source keeps its normal interval.
+    pub fn retry_interval(self) -> Duration {
+        match self {
+            Self::UkeSiibBroadband => Duration::from_secs(3_600),
+            _ => self.interval(),
+        }
+    }
+
+    /// Delay before the next attempt for a completed run. Skipped runs (for
+    /// example a future fetch-budget gate) and errors retry on the short
+    /// interval; successful runs wait for the normal source cadence.
+    pub fn wait_after(self, result: &Result<Option<RunStats>>) -> Duration {
+        match result {
+            Ok(Some(stats)) if stats.skipped => self.retry_interval(),
+            Err(_) => self.retry_interval(),
+            _ => self.interval(),
         }
     }
 }
@@ -153,6 +194,17 @@ async fn run_inner(
                 result
             }
             WorkerSource::RadioId => crate::sources::radioid::run(pool, &policy).await,
+            WorkerSource::UkeHotspots => crate::sources::uke_hotspots::run(pool, &policy).await,
+            WorkerSource::UkeSiibBroadband => {
+                crate::sources::uke_siib_broadband::run(pool, &policy).await
+            }
+            WorkerSource::UkeTelecomOperators => {
+                crate::sources::uke_telecom_operators::run(pool, &policy).await
+            }
+            WorkerSource::UkeUnlicensedEquipment => {
+                crate::sources::uke_unlicensed_equipment::run(pool, &policy).await
+            }
+            WorkerSource::UkeNumbering => crate::sources::uke_numbering::run(pool, &policy).await,
         }
     })
     .await?;
@@ -248,4 +300,83 @@ where
     let value = operation.await?;
     tx.commit().await?;
     Ok(Some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadband_retries_hourly_and_other_sources_keep_their_interval() {
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.interval(),
+            Duration::from_secs(31_536_000)
+        );
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+
+        for source in [
+            WorkerSource::RepeaterBook,
+            WorkerSource::RadioId,
+            WorkerSource::UkeHotspots,
+            WorkerSource::UkeTelecomOperators,
+            WorkerSource::UkeUnlicensedEquipment,
+            WorkerSource::UkeNumbering,
+        ] {
+            assert_eq!(source.retry_interval(), source.interval());
+        }
+    }
+
+    fn success() -> Result<Option<RunStats>> {
+        Ok(Some(RunStats {
+            seen: 1,
+            changed: 1,
+            skipped: false,
+        }))
+    }
+
+    fn skipped() -> Result<Option<RunStats>> {
+        Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }))
+    }
+
+    fn failure() -> Result<Option<RunStats>> {
+        Err(anyhow::anyhow!("mock failure"))
+    }
+
+    #[test]
+    fn wait_after_retries_hourly_for_skips_and_errors() {
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.wait_after(&success()),
+            Duration::from_secs(31_536_000)
+        );
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.wait_after(&Ok(None)),
+            Duration::from_secs(31_536_000)
+        );
+    }
+
+    #[test]
+    fn wait_after_keeps_normal_intervals_for_other_sources() {
+        assert_eq!(
+            WorkerSource::RadioId.wait_after(&skipped()),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::RadioId.wait_after(&success()),
+            Duration::from_secs(86_400)
+        );
+    }
 }
