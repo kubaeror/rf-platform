@@ -110,6 +110,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::aviation::router())
         .merge(routes::lorawan::router())
         .merge(routes::satellites::router())
+        .merge(routes::propagation::router())
         .merge(routes::watchdogs::router())
         .merge(admin)
         .route_layer(middleware::from_fn(require_csrf))
