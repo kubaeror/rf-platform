@@ -198,8 +198,9 @@
 - `CurrentTileLayer` adds `'lorawan_gateways'`, source ID `lorawanGateways`,
   MVT source URL `/api/v1/map/tiles/lorawan_gateways/{z}/{x}/{y}.mvt`.
 - Toggle label `LoRaWAN` (default **off**), tooltip "Pending data-reuse permission".
-- Map circles: green `online=true`, grey `online=false`, blue unknown; cluster
-  at low zoom; popup fields exactly from Task 3 (no owner/contact).
+- Map circles: green `online=true`, grey `online=false`, blue unknown; a
+  low-zoom translucent footprint (true server-side clustering is deferred until
+  the source is enabled); popup fields exactly from Task 3 (no owner/contact).
 - List tab `LoRaWAN` with search, online/tenant/placement filters, source-updated
   age, attribution, and a "pending permission" banner when the API is empty.
 - Do not render a layer control if the source is rejected; pending stays visible
