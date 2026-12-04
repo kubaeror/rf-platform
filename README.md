@@ -137,7 +137,8 @@ rf-platform/
     │   ├── 0022_manual_imports.sql
     │   ├── 0023_manual_worker.sql
     │   ├── 0024_radioid_worker.sql
-    │   └── 0025_phase_b_uke_open_data.sql
+    │   ├── 0025_phase_b_uke_open_data.sql
+    │   └── 0026_phase_c1_osm.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -578,7 +579,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0025` (`EXPECTED_SCHEMA_VERSION` 25).
+The current schema is migration `0026` (`EXPECTED_SCHEMA_VERSION` 26).
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -1002,6 +1003,7 @@ regulatory `stations`/`network_sites` tables.
 | `uke-unlicensed-equipment` | `UKE_UNLICENSED_EQUIPMENT` | 30 days | UKE unlicensed-equipment register; the ZIP is about 273 MB and contains base-station conditions, not a product catalogue. |
 | `uke-siib-broadband` | `UKE_SIIB_BROADBAND` | 365 days | SIIS 2020 broadband nodes, archival only. The first non-304 run downloads the 1.15 GB archive and imports only `2020/infrastructure_node_view.csv`. Failures retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `uke-numbering` | `UKE_NUMBERING` | 7 days | UKE numbering plans from 14 DataTables JSON categories; each run is all-or-nothing. |
+| `osm-overpass` | `OSM` | 7 days | OpenStreetMap communication infrastructure from 16 voivodeship Overpass requests, clipped to Poland. Rows use `external_sites` categories `TOWER`/`ANTENNA`/`BTS`/`REPEATER`/`OTHER`, source `OSM`, ODbL 1.0 attribution, and never write `external_site_channels`. |
 
 Run one source once, or run the service form and repeat on the source interval:
 
@@ -1022,8 +1024,8 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0025`
-first, then the five Phase B worker apps; the image deploy workflow does not
+secrets and must never be baked into the image or CI. Deploy migration `0026`
+first, then the Phase B/C worker apps; the image deploy workflow does not
 patch these app UUIDs. See [`deploy/coolify.md`](deploy/coolify.md) for the
 complete list.
 
@@ -1477,9 +1479,13 @@ with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `links`, `network_sites`, `external_sites`, `broadband_sites`,
 `live_repeaters`, `live_sondes`, and `web_sdrs`; `z` is 0–22 and `x`/`y` must
 fit the zoom. Add `as_of=YYYY-MM-DD` to render a regulatory layer at that
-snapshot date. `external_sites` requires `category=HOTSPOT`; `broadband_sites`
-is the archival SIIS 2020 layer and rejects `category`. Both are current-only
-and reject `as_of` with `400`. Tiles require the same session cookie as every
+snapshot date. `external_sites` requires at least one of
+`category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
+map's OSM layer sends `source=OSM` alone and colours every OSM category in one
+circle layer, while the hotspot layer keeps `category=HOTSPOT`.
+`broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
+external-site and broadband layers are current-only and reject `as_of` with
+`400`. Tiles require the same session cookie as every
 other data route. Live tiles use `private, max-age=30` with ETag/304 and reject
 `as_of` with `400`.
 
@@ -1580,6 +1586,7 @@ attribution.
 | UKE numbering plans | Numbering tab (`/open-data`) | **CC0 1.0** — attribute UKE; values are stored and shown verbatim. |
 | GUGiK | Administrative boundaries and TERYT codes | GUGiK open data; attribute GUGiK and link the source. |
 | OpenFreeMap / OpenStreetMap | Map tiles and basemap | © OpenStreetMap contributors, ODbL; attribution required on every map. |
+| OSM Overpass | Communication towers, masts, antennas, BTS, repeaters, and telecom exchanges | **ODbL 1.0** — “© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)”; rows stay isolated under `source = OSM` and never merge into UKE records. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (later step) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP. |
 | BrandMeister | Live DMR repeaters and hotspots | Public API; attribute BrandMeister and link to brandmeister.network. |

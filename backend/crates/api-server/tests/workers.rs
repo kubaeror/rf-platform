@@ -94,6 +94,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "FM_POLAND",
         "GSM",
         "KRRIT",
+        "OSM",
         "PKP",
         "PWP",
         "RADIOID",
@@ -112,7 +113,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     expected_sources.sort_unstable();
     assert_eq!(
         source_keys, expected_sources,
-        "the ten ingest, four live, three external, and five UKE open-data sources are seeded"
+        "the ten ingest, four live, three external, five UKE open-data, and one geospatial OSM sources are seeded"
     );
 
     #[allow(clippy::type_complexity)]
@@ -140,7 +141,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 11, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 12, "all deployed workers are seeded");
     let expected = [
         (
             "brandmeister",
@@ -171,6 +172,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             true,
             false,
             Some(90),
+        ),
+        (
+            "osm-overpass-worker",
+            "OSM",
+            "GEOSPATIAL",
+            "EXTERNAL_SITES",
+            "FETCH_SYNC",
+            "HTTP_POST",
+            "service",
+            "interval",
+            40,
+            true,
+            true,
+            false,
+            Some(365),
         ),
         (
             "radioid",
@@ -357,8 +373,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 22);
-    assert_eq!(worker_count, 11);
+    assert_eq!(source_count, 23);
+    assert_eq!(worker_count, 12);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -446,6 +462,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "pending",
             "ARCHIVAL",
             false,
+        ),
+        (
+            "OSM",
+            "GEOSPATIAL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
         ),
         (
             "PKP",
@@ -578,7 +603,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "twenty-two source rows are seeded"
+        "twenty-three source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -608,6 +633,62 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .expect("live source count");
     assert_eq!(uke, 10, "ten UKE sources are seeded");
     assert_eq!(live, 4, "four live sources are seeded");
+    let geospatial: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'GEOSPATIAL'")
+            .fetch_one(&pool)
+            .await
+            .expect("geospatial source count");
+    assert_eq!(geospatial, 1, "one geospatial OSM source is seeded");
+
+    #[allow(clippy::type_complexity)]
+    let osm_source: (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT category, license, attribution, bulk_source_url,
+                refresh_interval_secs, daily_budget, stale_after_secs,
+                confidence, acquisition_mode
+         FROM source_catalog WHERE key = 'OSM'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("OSM source metadata");
+    assert_eq!(osm_source.0, "GEOSPATIAL");
+    assert_eq!(osm_source.1.as_deref(), Some("ODbL-1.0"));
+    assert_eq!(
+        osm_source.2.as_deref(),
+        Some("© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)")
+    );
+    assert_eq!(
+        osm_source.3.as_deref(),
+        Some("https://overpass-api.de/api/interpreter")
+    );
+    assert_eq!(osm_source.4, Some(604_800), "weekly refresh interval");
+    assert_eq!(osm_source.5, Some(50), "daily run budget");
+    assert_eq!(osm_source.6, Some(1_209_600), "14-day stale threshold");
+    assert_eq!(osm_source.7, "MEDIUM");
+    assert_eq!(osm_source.8, "AUTO_BULK");
+
+    let osm_worker: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT source_key, endpoint, schedule
+         FROM worker_catalog WHERE worker = 'osm-overpass-worker'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("OSM worker metadata");
+    assert_eq!(osm_worker.0, "OSM");
+    assert_eq!(
+        osm_worker.1.as_deref(),
+        Some("https://overpass-api.de/api/interpreter")
+    );
+    assert_eq!(osm_worker.2.as_deref(), Some("604800s"));
 
     let counts: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT \
@@ -692,6 +773,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "radioid",
             "repeaterbook",
             "future-b",
+            "osm-overpass-worker",
             "brandmeister",
             "fm-poland",
             "sondehub",
@@ -933,6 +1015,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec![
             "radioid",
             "repeaterbook",
+            "osm-overpass-worker",
             "fm-poland",
             "sondehub",
             "web-sdr",
@@ -951,7 +1034,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        11
+        12
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

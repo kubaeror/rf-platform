@@ -1,0 +1,199 @@
+# Phase C — External Open Data Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Ship Phase C's external open-data sources in order: C1 OSM, C3 OurAirports (OpenAIP pending), C4 satellite/transponder catalog, C5 APRS-IS + WebSDR policy, C6 Meshtastic/MeshCore.
+
+**Architecture:** Bulk/snapshot sources run in the shared `worker-runtime` image with one source per process. Live/current sources run in the existing `live-workers` service or a second instance of it. Each source gets its own migration, source/worker/freshness seed, API/MVT surface, UI, tests, docs, and deploy. The five PRs are sequential; each starts from the then-current `Master` and is merged/deployed before the next.
+
+**Tech Stack:** Rust 1.100, SQLx/PostgreSQL/PostGIS, reqwest, `csv`, `serde_json`, `quick-xml` (only if needed), Tokio, `rumqttc` (existing), React/TypeScript, MapLibre, MSW.
+
+**Spec:** `/home/ubuntu/.opencode/plan/2026-12-01-sorting-and-open-data.md` (Phase C, C1–C6), `/home/ubuntu/.opencode/plan/2026-12-01-rate-limits-and-offline-data.md`, `/home/ubuntu/.opencode/plan/2026-12-01-ci-images-coolify-deploy.md`.
+
+## Program Constraints
+
+- Free-only sources. No paid/trial/credit-card service. OpenAIP and MeshCore stay **disabled/pending** until written licence/permission review; do not enable them in production.
+- One worker per source. Bulk sources use `worker-runtime` + `WORKER_SOURCE`; live sources use `live-workers` or a second instance of the same image with `--source`.
+- External data never overwrites UKE `stations`/`network_sites`.
+- Every row carries source, licence, attribution, confidence, fetched_at (or current-state equivalent).
+- Tests never call the live network; use local mock servers/fixtures.
+- Schema changes bump `EXPECTED_SCHEMA_VERSION` and `scripts/check-schema.sql`; migrations are sequential 0026→0030.
+- Privacy: no APRS/mesh message contents; public node/position metadata only; mesh opt-outs honored.
+- ODbL (OSM): keep OSM rows separate and provenance-tagged; do not merge into canonical UKE records; show `© OpenStreetMap contributors`.
+- SatNOGS data is CC BY-SA 4.0; attribution and share-alike review before bulk re-export. CelesTrak/Space-Track usage policy: 6 h cadence, one fetch per 2-hour window, stop on non-200.
+- OpenAIP is CC BY-NC 4.0; only anonymous daily GeoJSON exports, no key required for the export path; seed `license_status='pending'`, enabled=false.
+- WebSDR.org and KiwiSDR directories may not be scraped/bulk-copied; use only an approved/curated import file or the existing manual path. Do not bypass the KiwiSDR gate.
+- APRS-IS requires a licensed sponsor callsign; never invent one. Ship disabled until `APRS_CALLSIGN` is configured. Receive-only, passcode `-1`.
+
+## Review Focus
+
+- C1: Overpass bbox order is `(south,west,north,east)`; clip to Poland; no frequency channels from OSM; no prune on partial/failed requests; ODbL separation.
+- C3: OurAirports units (feet, kHz, MHz) and blank ICAO fallback; OpenAIP metres/mixed units, `properties._id`, CC BY-NC gate; directional OpenAIP runways.
+- C4: CelesTrak 2-hour download window and 6-digit NORAD/OMM; no TLE-only assumptions; SatNOGS `satellite__norad_cat_id` filter and CC BY-SA; no positions in C4.
+- C5: APRS sponsor callsign, bbox/rate validation, dedupe, retention; WebSDR no scraping and SSRF/privacy guards.
+- C6: Meshtastic `lat/lon ×1e7`, 8 h stale; MeshCore 58k+ nodes and no data licence → disabled; opt-out removal before launch.
+- All: current-only layers reject `as_of`; stable pagination; provenance visible; feature flags default safe.
+
+---
+
+## Task C1: OSM / Overpass external sites
+
+**Branch:** `feat/c1-osm` from current `Master`. **Migration:** 0026. **Schema:** 26.
+
+**Files:**
+- Create: `backend/migrations/0026_phase_c1_osm.sql`
+- Create: `backend/crates/worker-runtime/src/sources/osm_overpass.rs`
+- Create: `backend/crates/worker-runtime/tests/osm_overpass.rs`
+- Create: `backend/crates/worker-runtime/tests/osm_overpass_run.rs`
+- Create: `backend/crates/api-server/tests/osm_sites.rs`
+- Modify: `backend/crates/worker-runtime/src/{sources/mod.rs,run.rs,main.rs}`
+- Modify: `backend/crates/api-server/src/{db/tiles.rs,routes/map.rs,db/external.rs}`
+- Modify: `frontend/src/features/map/{mapConfig,mapSources,mapLayers,MapView,LayerToggles}.ts(x)` and `frontend/src/stores/ui.ts`
+- Modify: `scripts/check-schema.sql`, `backend/crates/api-server/src/lib.rs`, counts/tests, `README.md`, `deploy/coolify.md`
+
+**Interfaces:**
+- Seed `OSM` source: category `GEOSPATIAL`, licence `ODbL-1.0`, attribution `© OpenStreetMap contributors`, `FREE_NO_KEY`, `AUTO_BULK`, weekly `604800`, daily budget 50, stale 1209600, confidence `MEDIUM`.
+- Seed `osm-overpass-worker`: `EXTERNAL_SITES`, `FETCH_SYNC`, `HTTP_POST`, interval `604800s`, priority 40, enabled.
+- `WorkerSource::OsmOverpass` (`osm-overpass-worker`/`OSM`/7 days/CLI `osm-overpass`).
+- `pub fn parse_overpass(body: &[u8]) -> anyhow::Result<ParseReport>`; `Hotspot`-style `OsmSite { external_id, category, name, operator, lat, lon, tags }`.
+- `pub async fn upsert(pool, sites, run_start) -> Result<RunStats>`; `pub async fn run(pool, policy) -> Result<Option<RunStats>>`.
+
+**Rules:**
+- Overpass POST `https://overpass-api.de/api/interpreter` with 16 voivodeship bboxes (`49.0,14.1,54.9,24.2` national order); 3–5 s between requests; `User-Agent: rf-platform-osm/0.1`.
+- Query filters: `tower:type=communication`, `man_made=communications_tower`, `man_made=antenna`, `amenity=repeater`, `communication=repeater`, `amenity=bts`, `telecom=exchange`; `out center tags`.
+- Validate HTTP 200 and absence of `remark`; clip points to the Poland polygon (use `core-models` or a local bbox/geometry check; no new geo crate).
+- Category precedence: REPEATER → BTS → ANTENNA → TOWER → OTHER. Store `external_id = "{type}/{id}"`.
+- Do not populate `external_site_channels`; OSM frequency tags are too sparse/inconsistent.
+- Upsert `external_sites` with `source='OSM'`, `license='ODbL-1.0'`, attribution, confidence, fetched_at; prune only after all 16 requests succeed and only with the 50% guard.
+- Extend the `external_sites` MVT `source` filter and category allowlist: allow `TOWER/ANTENNA/BTS/REPEATER/OTHER`; frontend OSM layer uses `?source=OSM` (one layer, color by category) and popup with source/licence/attribution.
+- Tests: bbox order fixture, polygon clip (foreign feature excluded), category precedence, dedupe, empty/remark response no prune, 429/5xx no prune, upsert/prune, MVT source isolation, frontend toggle/popup.
+
+**Commit:** `feat(db): add OSM source; feat(worker): add OSM Overpass worker; feat(api): add OSM tile filter; feat(ui): add OSM layer`.
+
+---
+
+## Task C3: OurAirports + OpenAIP (OpenAIP pending)
+
+**Branch:** `feat/c3-aviation` from current `Master`. **Migration:** 0027. **Schema:** 27.
+
+**Files:**
+- Create: `backend/migrations/0027_phase_c3_aviation.sql`
+- Create: `backend/crates/worker-runtime/src/sources/ourairports.rs`, `openaip.rs`
+- Create tests: `ourairports.rs`, `ourairports_run.rs`, `openaip.rs`, `openaip_run.rs`
+- Create: `backend/crates/api-server/src/db/aviation.rs`, `routes/aviation.rs`, `tests/aviation.rs`, `tests/aviation_tiles.rs`
+- Modify: `worker-runtime/{sources/mod,run,main}.rs`, `api-server/{db/mod,routes/mod,lib,models}.rs`, `db/tiles.rs`, `routes/map.rs`
+- Modify frontend map/types/tests, `scripts/check-schema.sql`, counts/tests, docs.
+
+**Interfaces:**
+- Tables: `external_airports`, `external_runways`, `external_runway_ends` (if needed), `external_navaids`, `external_airport_frequencies`, `external_airspaces`; all with `source`, `external_id`, provenance, `fetched_at`, `updated_at`, `raw`.
+- `OURAIRPORTS` source: public domain, enabled, daily 86400, budget 10, confidence HIGH. `OPENAIP`: CC BY-NC 4.0, `license_status='pending'`, `enabled=false`, daily, budget 10.
+- Workers `ourairports-worker` (enabled) and `openaip-worker` (disabled until review).
+- APIs: `GET /api/v1/airports`, `/airports/{id}`, `/navaids`, `/airspaces`, with q/bbox/icao/type/country filters; MVT `airports`, `navaids`, `airspaces` current-only.
+- Frontend: airports/navaids toggles (airports ON, navaids ON only if OpenAIP approved; airspaces OFF by default); popups with units/licence/attribution; OpenAIP attribution in the map attribution control if enabled.
+
+**Rules:**
+- OurAirports URLs: `https://davidmegginson.github.io/ourairports-data/{airports,runways,navaids,airport-frequencies}.csv`; `iso_country='PL'`; `id` external ID; `icao_code` first then guarded `ident` fallback; feet→metres, kHz/MHz→Hz; ETag/Last-Modified per URL; reserve budget once per run.
+- OpenAIP anonymous exports: `https://storage.openaip.net/openaip-system-exports/{pl_apt,pl_nav,pl_asp}.geojson`; `properties._id` stable; GeoJSON `[lon,lat]`; metres; unit 1 kHz/2 MHz; airspace unit 0 m/1 ft/6 FL; `ST_GeomFromGeoJSON`/`ST_Multi`; directional runways; never fetch signed S3 links.
+- Upsert/soft-delete with `missing_since`; prune only on complete snapshots with a 50% guard.
+- Do not write `stations`; no UKE BIP data in these tables. Linking to UKE AIRPORT stations can be a follow-up (document).
+- Tests: CSV headers/units/counts, blank ICAO fallback, OpenAIP ID/units/geometry, 304/429, partial snapshot no prune, API filters/pagination, tile layers, frontend toggles/popups.
+
+**Commit:** one commit per source/API/UI slice, final `feat: add aviation open data`.
+
+---
+
+## Task C4: Satellite/transponder catalog (positions deferred)
+
+**Branch:** `feat/c4-satellites` from current `Master`. **Migration:** 0028. **Schema:** 28.
+
+**Files:**
+- Create: `backend/migrations/0028_phase_c4_satellites.sql`
+- Create: `backend/crates/worker-runtime/src/sources/celestrak.rs`, `satnogs.rs` + tests
+- Create: `backend/crates/api-server/src/db/satellites.rs`, `routes/satellites.rs`, `tests/satellites.rs`
+- Modify: `worker-runtime/{sources/mod,run,main}.rs`, `api-server/{db/mod,routes/mod,lib,models}.rs`
+- Modify frontend `features/open-data` with a `Satelity` tab, `types/api.ts`, tests
+- Modify `scripts/check-schema.sql`, counts/tests, docs.
+
+**Interfaces:**
+- Tables `satellites` (NORAD unique, nullable TLE pair, `omm jsonb`, TLE epoch/source/licence, metadata source/licence, categories) and `satellite_transponders` (source UUID unique, Hz ranges, mode, baud, status, `withdrawn_at`, generated `int8range` + GiST).
+- `CELESTRAK` source (enabled, 6 h, budget 4, confidence HIGH); `SATNOGS` source (enabled, daily, budget 4, confidence MEDIUM, licence CC BY-SA 4.0).
+- Workers `celestrak-worker` (CSV/OMM groups `active`, `amateur`, `weather`, `stations`; TLE only for small groups if needed) and `satnogs-worker` (satellites + transmitters).
+- API `GET /api/v1/satellites` (`q`, `category`, `status`, `norad_id`, `freq_hz`/range, `direction`, `mode`, `has_transponders`, pagination) and `GET /api/v1/satellites/{norad_id}`.
+- No map positions in C4; C4b adds SGP4 + `satellite_positions` + MVT.
+
+**Rules:**
+- CelesTrak `gp.php` with uppercase `GROUP`/`FORMAT`; 6 h cadence; 403 “has not updated” = not modified; stop on non-200/5xx; no ETag, use SHA/2-hour window; CSV/OMM primary; nullable TLE; 6-digit NORAD.
+- SatNOGS `?format=json` full snapshots; `satellite__norad_cat_id` for transmitters; CC BY-SA attribution; soft prune only on complete snapshots.
+- Frequency search uses `int8range` operators; filter active transmitters.
+- Tests: CSV/OMM parse, 6-digit row, 403/429, join by NORAD, transmitter filters, API frequency search, Open Data tab, no positions.
+
+**Commit:** `feat: add satellite catalog and transponder search`.
+
+---
+
+## Task C5: APRS-IS + WebSDR policy
+
+**Branch:** `feat/c5-aprs` from current `Master`. **Migration:** 0029. **Schema:** 29.
+
+**Files:**
+- Create: `backend/migrations/0029_phase_c5_aprs.sql`
+- Create: `backend/crates/live-workers/src/sources/aprs.rs`, tests `aprs.rs`/`aprs_stream.rs`
+- Create: `backend/crates/api-server/src/db/aprs.rs`, `routes/aprs.rs`, `tests/live_aprs.rs`, `tests/live_aprs_tiles.rs`
+- Modify: `live-workers/{sources/mod,cli,config,main,db,heartbeat}.rs`, `live-workers/Cargo.toml` (`tokio` io-util/sync)
+- Modify: `api-server/{db/mod,routes/mod,lib,models}.rs`, `db/tiles.rs`, `routes/map.rs`
+- Modify frontend live panel/map/types/tests, `scripts/check-schema.sql`, `scripts/bootstrap-db-roles.sh`, docs, `.env.example`
+
+**Interfaces:**
+- `live_aprs` current row per `(source, callsign)` with packet type, base/SSID, location geography, altitude/speed/course, symbol, weather/telemetry JSONB, observed/last_seen, packet_count, raw, licence/attribution/confidence; GiST location, last_seen/callsign indexes; 36 h retention.
+- `APRS_IS` source seeded disabled/pending until a sponsor callsign is configured; `aprs` live source kind; `APRS_CALLSIGN`, `APRS_PASSCODE=-1`, `APRS_FILTER=a/55.2/13.8/48.8/24.8`, server `poland.aprs2.net:14580`.
+- API `GET /api/v1/live/aprs`, `/live/aprs/{callsign}`; MVT `live_aprs`; frontend APRS layer/toggle/popup/LivePanel section.
+- WebSDR: extend existing `web_sdr_receivers` with `sdr_type`, `external_id`, `users_max`, `bands_hz`, `ext_api`, `source_url`, `attribution`, `confidence`, `last_imported_at`, `health_fail_count`; `web_sdr_checks` add `users_max`/`sdr_type`; Kiwi import only via an approved/curated file, `is_active=false`; no scraping.
+
+**Rules:**
+- APRS parser: TNC2, uncompressed/compressed/Mic-E positions, weather, telemetry; bbox/rate/range validation; dedupe 30 s; no messages stored; receive-only; 90 s read timeout; reconnect/backoff 1→300 s; heartbeat RUNNING/OK/DEGRADED/FAILED; prune 36 h.
+- Sponsor callsign required; no invented callsigns. Ship disabled unless env is set.
+- WebSDR health: Kiwi `/status`, WebSDR `~~status`, fallback marker; SSRF/redirect guards; no directory scraping; 5 min interval, PL subset only.
+- Tests: parser fixtures, local TCP mock, invalid/spoofed packets, reconnect/backoff, retention, API/MVT, UI, WebSDR type/health.
+
+**Commit:** `feat: add APRS live layer and WebSDR source policy`.
+
+---
+
+## Task C6: Meshtastic + MeshCore (MeshCore disabled)
+
+**Branch:** `feat/c6-mesh` from current `Master`. **Migration:** 0030. **Schema:** 30.
+
+**Files:**
+- Create: `backend/migrations/0030_phase_c6_mesh.sql`
+- Create: `backend/crates/live-workers/src/sources/mesh.rs` + tests `mesh.rs`/`mesh_stream.rs`
+- Create: `backend/crates/api-server/src/db/mesh.rs`, `routes/mesh.rs`, `tests/live_mesh.rs`, `tests/live_mesh_tiles.rs`
+- Modify: `live-workers/{sources/mod,cli,config,main,db,heartbeat}.rs`
+- Modify: `api-server/{db/mod,routes/mod,lib,models}.rs`, `db/tiles.rs`, `routes/map.rs`, `routes/live_admin.rs`
+- Modify frontend map/live/types/tests, optional admin opt-out UI, `scripts/check-schema.sql`, `scripts/bootstrap-db-roles.sh`, docs, `.env.example`
+
+**Interfaces:**
+- Tables `live_mesh_nodes` current (`source` MESHTASTIC/MESHCORE, `node_id`, names, role, hardware, firmware, region, preset, location, altitude, precision, battery, voltage, snr, rssi, hops, last_seen, first_seen, raw, provenance, unique(source,node_id), GiST), `live_mesh_positions` history, `live_mesh_optouts` (unique source/node, admin-managed).
+- `MESHTASTIC` source enabled/pending licence with attribution; `MESHCORE` disabled/pending until written permission; workers `meshtastic` and `meshcore` (same image, source selection), 120 s Meshtastic, 900 s MeshCore when enabled.
+- Endpoints `GET /api/v1/live/mesh-nodes`, detail/summary; MVT `mesh_nodes`; Mesh parent toggle + Meshtastic/MeshCore sub-toggles; popups; admin opt-out create/delete.
+- Opt-out filter in every write and tile query; delete live row + history within 24 h.
+
+**Rules:**
+- Meshtastic `https://meshmap.net/nodes.json`; `lat/lon` int32 ×1e7; `last_seen = max(seenBy.values())`; 8 h stale prune; ETag/Last-Modified; no SNR/RSSI/hops unless present/nullable.
+- MeshCore `https://map.meshcore.io/api/v1/nodes`; 75k nodes, 58 MB; enable only behind `LIVE_MESHCORE_ENABLED=false`, 900 s; no ETag, SHA-256; `last_advert` only; no liveness from `updated_date`; no telemetry assumptions.
+- No message contents; public metadata only; opt-outs authoritative; attribution/trademark notices.
+- Tests: fixture parse/normalize, stale prune, opt-out removal, Meshtastic 304/429, MeshCore disabled gate, API/MVT/UI, admin opt-out permissions.
+
+**Commit:** `feat: add mesh live sources with opt-outs`.
+
+---
+
+## Execution Order
+
+1. C1 OSM → merge/deploy (migration 0026, API/frontend, OSM worker).
+2. C3 OurAirports → merge/deploy (migration 0027; OpenAIP disabled).
+3. C4 satellite catalog → merge/deploy (migration 0028; no positions).
+4. C5 APRS/WebSDR → merge/deploy (migration 0029; APRS disabled until callsign).
+5. C6 Meshtastic/MeshCore → merge/deploy (migration 0030; MeshCore disabled).
+6. Optional C4b: SGP4 positions + satellite MVT layer.
+
+Each PR: implement with SDD, run full verification, open PR, wait for green CI, merge, deploy migration + app/image, verify logs/freshness.

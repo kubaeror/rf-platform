@@ -362,7 +362,7 @@ async fn external_tiles_reject_as_of(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn external_site_tile_requires_the_hotspot_category(pool: PgPool) {
+async fn external_site_tile_requires_category_or_source(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
     let (jar, _) = login_as_admin(
@@ -377,10 +377,11 @@ async fn external_site_tile_requires_the_hotspot_category(pool: PgPool) {
     seed_fixtures(&state.db).await;
 
     for uri in [
-        // Missing, empty, and unsupported category values are all rejected.
+        // Missing, empty, and unsupported filters are all rejected; a valid
+        // category or source is required.
         "/api/v1/map/tiles/external_sites/0/0/0.mvt",
         "/api/v1/map/tiles/external_sites/0/0/0.mvt?category=",
-        "/api/v1/map/tiles/external_sites/0/0/0.mvt?category=REPEATER",
+        "/api/v1/map/tiles/external_sites/0/0/0.mvt?category=CHURCH",
         // Broadband tiles take no category at all.
         "/api/v1/map/tiles/broadband_sites/0/0/0.mvt?category=HOTSPOT",
     ] {

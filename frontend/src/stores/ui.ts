@@ -57,6 +57,7 @@ export interface MapFilters {
   showWebSdrs: boolean
   showHotspots: boolean
   showBroadband: boolean
+  showOsm: boolean
   showLabels: boolean
 }
 
@@ -153,6 +154,7 @@ const initialUiState = {
     showWebSdrs: true,
     showHotspots: true,
     showBroadband: true,
+    showOsm: true,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

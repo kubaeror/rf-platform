@@ -17,8 +17,10 @@ export const POLAND_BOUNDS: [number, number, number, number] = [
 ]
 
 /**
- * MVT source identifiers. They match the backend layer names so a tile can be
- * traced from the network request back to the style source.
+ * MVT source identifiers. Most match the backend layer names so a tile can be
+ * traced from the network request back to the style source. `osm` is a
+ * client-side source id for the `external_sites` tile layer filtered with
+ * `source=OSM`, so it can coexist with the hotspot source.
  */
 export const SOURCE_IDS = {
   stations: 'stations',
@@ -28,5 +30,6 @@ export const SOURCE_IDS = {
   liveSondes: 'live_sondes',
   webSdrs: 'web_sdrs',
   externalSites: 'external_sites',
+  osm: 'osm',
   broadbandSites: 'broadband_sites',
 } as const
