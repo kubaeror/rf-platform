@@ -1,4 +1,5 @@
 pub mod celestrak;
+pub mod gios_air_quality;
 pub mod lorawan;
 pub mod noaa_swpc;
 pub mod openaip;

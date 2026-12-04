@@ -1,0 +1,45 @@
+{
+  "@context": {
+    "AqIndex": {
+      "@id": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex"
+    }
+  },
+  "AqIndex": {
+    "Identyfikator stacji pomiarowej": 900010,
+    "Data wykonania obliczeń indeksu": "2026-03-29 02:30:00",
+    "Wartość indeksu": -1,
+    "Nazwa kategorii indeksu": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika st": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika PM10": "2026-03-29 02:30:00",
+    "Wartość indeksu dla wskaźnika PM10": -1,
+    "Nazwa kategorii indeksu dla wskaźnika PM10": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM10": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika PM2.5": null,
+    "Wartość indeksu dla wskaźnika PM2.5": null,
+    "Nazwa kategorii indeksu dla wskaźnika PM2.5": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM2.5": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika NO2": "2026-03-29 03:00:00",
+    "Wartość indeksu dla wskaźnika NO2": 2,
+    "Nazwa kategorii indeksu dla wskaźnika NO2": "Umiarkowany",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika NO2": "2026-03-29 01:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika O3": null,
+    "Wartość indeksu dla wskaźnika O3": null,
+    "Nazwa kategorii indeksu dla wskaźnika O3": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika O3": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika SO2": null,
+    "Wartość indeksu dla wskaźnika SO2": null,
+    "Nazwa kategorii indeksu dla wskaźnika SO2": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika SO2": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika CO": null,
+    "Wartość indeksu dla wskaźnika CO": null,
+    "Nazwa kategorii indeksu dla wskaźnika CO": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika CO": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika C6H6": null,
+    "Wartość indeksu dla wskaźnika C6H6": null,
+    "Nazwa kategorii indeksu dla wskaźnika C6H6": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika C6H6": null,
+    "Status indeksu ogólnego dla stacji pomiarowej": false,
+    "Kod zanieczyszczenia krytycznego": null
+  },
+  "totalPages": 1
+}

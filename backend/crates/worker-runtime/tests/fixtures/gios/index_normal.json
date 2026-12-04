@@ -1,0 +1,47 @@
+{
+  "@context": {
+    "AqIndex": {
+      "@id": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex"
+    },
+    "links": "https://schema.org/relatedLink",
+    "totalPages": "https://schema.org/numberOfPages"
+  },
+  "AqIndex": {
+    "Identyfikator stacji pomiarowej": 52,
+    "Data wykonania obliczeń indeksu": "2026-12-04 10:20:23",
+    "Wartość indeksu": 1,
+    "Nazwa kategorii indeksu": "Dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika st": "2026-12-04 10:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika SO2": "2026-12-04 10:20:23",
+    "Wartość indeksu dla wskaźnika SO2": 0,
+    "Nazwa kategorii indeksu dla wskaźnika SO2": "Bardzo dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika SO2": "2026-12-04 10:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika NO2": "2026-12-04 10:20:23",
+    "Wartość indeksu dla wskaźnika NO2": 0,
+    "Nazwa kategorii indeksu dla wskaźnika NO2": "Bardzo dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika NO2": "2026-12-04 10:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika PM10": "2026-12-04 10:20:23",
+    "Wartość indeksu dla wskaźnika PM10": 1,
+    "Nazwa kategorii indeksu dla wskaźnika PM10": "Dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM10": "2026-12-04 10:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika PM2.5": "2026-12-04 10:20:23",
+    "Wartość indeksu dla wskaźnika PM2.5": 1,
+    "Nazwa kategorii indeksu dla wskaźnika PM2.5": "Dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM2.5": "2026-12-04 10:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika O3": "2026-12-04 10:20:23",
+    "Wartość indeksu dla wskaźnika O3": 0,
+    "Nazwa kategorii indeksu dla wskaźnika O3": "Bardzo dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika O3": "2026-12-04 10:00:00",
+    "Status indeksu ogólnego dla stacji pomiarowej": true,
+    "Kod zanieczyszczenia krytycznego": "PYL"
+  },
+  "meta": {
+    "dc:language": "pol (ISO 639-2 / ISO 639-3)",
+    "schema:contentType": "application/ld+json",
+    "sy:updatePeriod": "hourly"
+  },
+  "links": {
+    "self": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex/52?page=0&size=20"
+  },
+  "totalPages": 1
+}

@@ -1,0 +1,83 @@
+{
+  "@context": {
+    "Lista stacji pomiarowych": {
+      "@id": "https://api.gios.gov.pl/pjp-api/v1/rest/station/findAll"
+    },
+    "links": "https://schema.org/relatedLink",
+    "totalPages": "https://schema.org/numberOfPages"
+  },
+  "Lista stacji pomiarowych": [
+    {
+      "Identyfikator stacji": 52,
+      "Kod stacji": "DsLegAlRzecz",
+      "Nazwa stacji": "Legnica, Al. Rzeczypospolitej",
+      "WGS84 φ N": "51.204503",
+      "WGS84 λ E": "16.180513",
+      "Identyfikator miasta": 453,
+      "Nazwa miasta": "Legnica",
+      "Gmina": "Legnica",
+      "Powiat": "Legnica",
+      "Województwo": "DOLNOŚLĄSKIE",
+      "Ulica": "Al. Rzeczypospolitej 10/12"
+    },
+    {
+      "Identyfikator stacji": 900001,
+      "Kod stacji": "TestZero",
+      "Nazwa stacji": "Station at zero coordinates",
+      "WGS84 φ N": "0.000000",
+      "WGS84 λ E": "0.000000",
+      "Identyfikator miasta": 1,
+      "Nazwa miasta": "Zero",
+      "Gmina": "Zero",
+      "Powiat": "Zero",
+      "Województwo": "MAZOWIECKIE",
+      "Ulica": ""
+    },
+    {
+      "Identyfikator stacji": 900002,
+      "Kod stacji": "TestMissing",
+      "Nazwa stacji": "Station without coordinates",
+      "Identyfikator miasta": 2,
+      "Nazwa miasta": "Missing",
+      "Gmina": "Missing",
+      "Powiat": "Missing",
+      "Województwo": "MAZOWIECKIE",
+      "Ulica": "ul. Nieznana 1"
+    },
+    {
+      "Identyfikator stacji": 900003,
+      "Kod stacji": "TestVienna",
+      "Nazwa stacji": "Station outside Poland",
+      "WGS84 φ N": "48.208174",
+      "WGS84 λ E": "16.373819",
+      "Identyfikator miasta": 3,
+      "Nazwa miasta": "Wien",
+      "Gmina": "Wien",
+      "Powiat": "Wien",
+      "Województwo": "DOLNOŚLĄSKIE",
+      "Ulica": "Ringstrasse 1"
+    },
+    {
+      "Identyfikator stacji": 52,
+      "Kod stacji": "DsLegAlRzecz",
+      "Nazwa stacji": "Legnica, Al. Rzeczypospolitej",
+      "WGS84 φ N": "51.204503",
+      "WGS84 λ E": "16.180513",
+      "Identyfikator miasta": 453,
+      "Nazwa miasta": "Legnica",
+      "Gmina": "Legnica",
+      "Powiat": "Legnica",
+      "Województwo": "DOLNOŚLĄSKIE",
+      "Ulica": "Al. Rzeczypospolitej 10/12"
+    }
+  ],
+  "meta": {
+    "dc:language": "pol (ISO 639-2 / ISO 639-3)",
+    "schema:contentType": "application/ld+json",
+    "sy:updatePeriod": "hourly"
+  },
+  "links": {
+    "self": "https://api.gios.gov.pl/pjp-api/v1/rest/station/findAll?page=0&size=1000"
+  },
+  "totalPages": 1
+}
