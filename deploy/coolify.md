@@ -49,6 +49,7 @@ Container Registry. Coolify pulls these images; it does not build from Git.
 | Ingestor | `ghcr.io/kubaeror/rf-platform/ingestor` |
 | Live workers | `ghcr.io/kubaeror/rf-platform/live-workers` |
 | Watchdog | `ghcr.io/kubaeror/rf-platform/watchdog` |
+| Worker runtime | `ghcr.io/kubaeror/rf-platform/worker-runtime` |
 | Backup | `ghcr.io/kubaeror/rf-platform/backup` |
 
 GHCR packages are private by default. Coolify needs registry credentials to
@@ -142,15 +143,31 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook` or `WORKER_SOURCE=radioid`. Set a non-empty `ports_exposes` (for example `8080`, unused) because Coolify rejects an empty compose port range; no domain or healthcheck. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, or `uke-numbering`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
-Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`) and
-`rf-radioid-worker` (`WORKER_SOURCE=radioid`). Both share the worker image and
-the API's `DATABASE_URL`/`S3_*` environment. The RadioID worker fetches the
-public CSV daily; the RepeaterBook worker polls the manual inbox every five
-minutes.
+Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
+`rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B app per UKE
+source. All share the worker image and the shared `DATABASE_URL`/`S3_*`
+environment. The RadioID worker fetches the public CSV daily; the RepeaterBook
+worker polls the manual inbox every five minutes.
+
+| Phase B app | `WORKER_SOURCE` | Cadence | Download / scope |
+| --- | --- | --- | --- |
+| `rf-uke-hotspots-worker` | `uke-hotspots` | 30 days | UKE JST hotspot list, February 2026 snapshot. |
+| `rf-uke-telecom-operators-worker` | `uke-telecom-operators` | 7 days | UKE telecom-operator register; removed entries stay with status `removed`. |
+| `rf-uke-unlicensed-equipment-worker` | `uke-unlicensed-equipment` | 30 days | About 273 MB ZIP; base-station register, not a product catalogue. |
+| `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. |
+| `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
+
+Each app is a separate Docker-image application with one replica, restart
+always, `ports_exposes=8080`, and no domain. Deploy migration `0025` first,
+then the five apps; the image deploy workflow does not patch their UUIDs, so
+deploy them manually and confirm each writes `worker_heartbeats`,
+`worker_runs`, and `source_freshness`. The SIIS worker reads only
+`2020/infrastructure_node_view.csv`; its data is the 2020 SIIS archive, not
+current broadband coverage.
 
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
@@ -673,7 +690,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 20), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 25), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -749,11 +766,12 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0020`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0025`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
-ordering, and `0020_source_worker_catalog.sql` for the source/worker catalogs
-and worker run history). The deploy script requires every deploy trigger to
+ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
+and worker run history, and `0025_phase_b_uke_open_data.sql` for the Phase B
+UKE open-data tables and seeds). The deploy script requires every deploy trigger to
 return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2211,11 +2229,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 20). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 25). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0020_source_worker_catalog.sql`.
+`0025_phase_b_uke_open_data.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
