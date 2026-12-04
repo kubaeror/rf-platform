@@ -1032,7 +1032,7 @@ regulatory `stations`/`network_sites` tables.
 | `ourairports` | `OURAIRPORTS` | Daily | OurAirports public-domain airports, runways, navaids, and voice frequencies for Poland. One run fetches four CSVs, reserves one budget slot, converts feet/metres and kHz/MHz to metres/hertz, and only prunes complete snapshots. |
 | `celestrak` | `CELESTRAK` | 6 hours | CelesTrak GP CSV/OMM for the `active`, `amateur`, `weather`, and `stations` groups. One budget reservation covers four requests; TLE lines stay nullable because six-digit NORAD objects have no TLE representation. A repeat 403 “has not updated” is a skip, not a failure; 5xx pauses requests for at least 15 minutes. |
 | `satnogs` | `SATNOGS` | Daily | Full SatNOGS satellite and transmitter snapshots, joined by NORAD ID then `sat_id`. CC BY-SA 4.0 with attribution; transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog. |
-| `noaa-swpc` | `NOAA_SWPC` | 5 min | NOAA SWPC space-weather products from `https://services.swpc.noaa.gov/`: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain, key-free, no secrets; one budget unit per run (`daily_budget=350`). Data stay in `space_weather_*` tables and never write UKE `stations`/`network_sites`. |
+| `noaa-swpc` | `NOAA_SWPC` | 5 min | NOAA SWPC space-weather products from `https://services.swpc.noaa.gov/`: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain, key-free, no secrets; attribute NOAA SWPC (“Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.”). One budget unit per run (`daily_budget=350`). Data stay in `space_weather_*` tables and never write UKE `stations`/`network_sites`. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
 | `lorawan-gateways` | `LORAWAN` | 3 hours (gated) | Packet Broker Mapper LoRaWAN gateways within a 500 km circle around central Poland, clipped to the national bbox. The worker scrubs `administrativeContact` and `technicalContact` before storing raw data and infers `frequency_plan='EU_863_870'` with source `inferred_pl` for rows inside the bbox; the upstream API publishes no frequency plan. The source is **disabled** and `license_status='pending'` because Packet Broker Mapper has no explicit data-reuse licence (its OpenAPI metadata is Apache-2.0 only). Written permission must be recorded from `ops@packetbroker.net` before flipping the row to enabled/approved. The worker exits before any network request while gated, and no API/MVT row is exposed. Do not deploy a LoRaWAN worker app while pending. |
 
@@ -1041,11 +1041,14 @@ The NOAA SWPC worker polls with per-product due times backed by
 alerts, solar-wind and F10.7 summaries, latest X-ray/flares, D-RAP text),
 medium products every 900 s (3-hour Kp, Kp forecast, 1-day X-ray/proton), slow
 products every 3600 s (1-minute wind/IMF), and daily products every 86400 s
-(F10.7 30-day, solar cycle, Dst). It uses conditional GET, reserves one budget
-unit per run (`refresh_interval_secs=300`, `daily_budget=350`,
-`stale_after_secs=1800`), and keeps the last good snapshot when one product
-fails. D-RAP values are the Highest Affected Frequency for 1 dB vertical
-absorption in MHz, not absorption dB. If SWPC moves a product path or changes a
+(F10.7 30-day, solar cycle, Dst). It uses conditional GET and reserves one
+budget unit per run (`refresh_interval_secs=300`, `daily_budget=350`). The
+source-level `stale_after_secs=1800` is the catalog default; each product's
+`space_weather_feed_state.stale_after_secs` is three missed intervals (900 s
+for fast products, 2700 s medium, 10,800 s slow, 259,200 s daily). The worker
+keeps the last good snapshot when one product fails. D-RAP values are the
+Highest Affected Frequency for 1 dB vertical absorption in MHz, not absorption
+dB. If SWPC moves a product path or changes a
 response shape, the worker fails that product loudly (404/schema/range error),
 records it in `space_weather_feed_state`, and leaves the old rows visible as
 stale; do not paper over it with empty writes. The operational procedure is in

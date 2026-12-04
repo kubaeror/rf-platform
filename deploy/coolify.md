@@ -209,8 +209,19 @@ After migration `0032`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. No API or frontend deploy is required for the
 source data; the UI ships with the release, gated by the source row. For NOAA
-SWPC, confirm `space_weather_feed_state` fills for the enabled products after
-the worker's first run.
+SWPC, confirm after the worker's first run:
+
+- `space_weather_feed_state` fills for the enabled products with fresh
+  `last_success_at` values.
+- An authenticated `GET /api/v1/propagation/summary` returns current cards with
+  `as_of` and `stale` fields populated.
+- `GET /api/v1/propagation/drap?lat=52&lon=21` returns the nearest HAF cell plus
+  the Poland bbox `max`/`mean`, and
+  `GET /api/v1/propagation/drap/grid?bbox=14,49,24,55&step=1` returns a
+  non-empty collection of at most 2,000 features.
+- The worker wrote only `space_weather_*`: compare `stations`,
+  `station_channels`, and `network_sites` counts before and after the first
+  run, and confirm they are unchanged.
 
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
