@@ -49,6 +49,9 @@ CREATE TABLE satellites (
     metadata_license text,
     metadata_attribution text,
 
+    -- Full source row for provenance/debugging; never exposed by the API.
+    raw jsonb NOT NULL DEFAULT '{}'::jsonb,
+
     fetched_at timestamptz NOT NULL DEFAULT now(),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),

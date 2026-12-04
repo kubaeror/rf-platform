@@ -3230,7 +3230,7 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'satellites:id,norad_cat_id,norad_follow_id,satnogs_sat_id,name,alt_names,status,categories,launched,decayed,operator,countries,website,tle_line1,tle_line2,tle_epoch,tle_source,tle_license,tle_attribution,tle_fetched_at,omm,metadata_source,metadata_license,metadata_attribution,fetched_at,created_at,updated_at',
+        'satellites:id,norad_cat_id,norad_follow_id,satnogs_sat_id,name,alt_names,status,categories,launched,decayed,operator,countries,website,tle_line1,tle_line2,tle_epoch,tle_source,tle_license,tle_attribution,tle_fetched_at,omm,metadata_source,metadata_license,metadata_attribution,raw,fetched_at,created_at,updated_at',
         'satellite_transponders:id,satellite_id,source,source_uuid,description,transmitter_type,mode,mode_id,uplink_mode,uplink_low_hz,uplink_high_hz,downlink_low_hz,downlink_high_hz,uplink_drift_ppb,downlink_drift_ppb,uplink_drifted_hz,downlink_drifted_hz,baud,invert,status,service,iaru_coordination,iaru_coordination_url,frequency_violation,unconfirmed,citation,license,attribution,source_updated_at,fetched_at,last_seen_at,withdrawn_at,raw,created_at,updated_at,downlink_range,uplink_range'
     ];
     tbl text;
@@ -3259,7 +3259,7 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'satellites:norad_cat_id,name,status,categories,fetched_at,created_at,updated_at',
+        'satellites:norad_cat_id,name,status,categories,raw,fetched_at,created_at,updated_at',
         'satellite_transponders:satellite_id,source,source_uuid,description,transmitter_type,invert,status,license,attribution,fetched_at,last_seen_at,raw,created_at,updated_at'
     ];
     tbl text;

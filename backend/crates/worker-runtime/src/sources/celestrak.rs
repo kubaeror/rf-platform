@@ -14,6 +14,11 @@
 //! failed group keeps the previous snapshot, and categories are rebuilt
 //! exactly only after a complete all-group refresh; a partial refresh merges
 //! the freshly observed groups into the existing categories.
+//!
+//! The budget's 6-hour minimum interval is the normal pre-fetch guard (CelesTrak
+//! updates every two hours). The SHA-256 + two-hour cache window is a second
+//! guard for retries where the budget interval has already elapsed or is
+//! disabled in a test/one-off run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;

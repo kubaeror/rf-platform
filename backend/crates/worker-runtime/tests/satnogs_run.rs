@@ -293,6 +293,41 @@ fn happy_responses() -> HashMap<String, MockResponse> {
     ])
 }
 
+fn generated_transmitters(count: usize) -> Value {
+    let mut transmitters = Vec::with_capacity(count);
+    for index in 0..count {
+        transmitters.push(json!({
+            "uuid": format!("generated-{index:04}"),
+            "description": format!("Generated mode {index}"),
+            "type": "Transmitter",
+            "uplink_low": null,
+            "uplink_high": null,
+            "uplink_drift": null,
+            "uplink_drifted": null,
+            "downlink_low": 145_000_000 + index,
+            "downlink_high": null,
+            "downlink_drift": null,
+            "downlink_drifted": null,
+            "mode": "FM",
+            "mode_id": 1,
+            "uplink_mode": null,
+            "invert": false,
+            "baud": null,
+            "sat_id": "XSKZ-5603-1870-9019-3066",
+            "norad_cat_id": 25544,
+            "status": "active",
+            "updated": "2026-10-04T07:25:29.995578Z",
+            "citation": "test",
+            "service": "Unknown",
+            "iaru_coordination": "N/A",
+            "iaru_coordination_url": "",
+            "frequency_violation": false,
+            "unconfirmed": false
+        }));
+    }
+    Value::Array(transmitters)
+}
+
 async fn set_source(pool: &PgPool, base_url: &str) {
     sqlx::query(
         "UPDATE source_catalog
@@ -385,6 +420,17 @@ async fn satnogs_run_imports_satellites_and_transmitters_without_clobbering_tle(
         "SatNOGS never clobbers CelesTrak categories"
     );
 
+    let iss_raw: serde_json::Value =
+        sqlx::query_scalar("SELECT raw FROM satellites WHERE norad_cat_id = 25544")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        iss_raw["sat_id"], "XSKZ-5603-1870-9019-3066",
+        "the full SatNOGS satellite payload is stored for provenance"
+    );
+    assert_eq!(iss_raw["updated"], "2025-08-01T05:17:04.759872Z");
+
     let sidloc: (String, Option<i64>, Option<String>) = sqlx::query_as(
         "SELECT status, norad_follow_id, metadata_attribution
          FROM satellites WHERE norad_cat_id = 101096",
@@ -473,6 +519,64 @@ async fn satnogs_run_imports_satellites_and_transmitters_without_clobbering_tle(
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn satnogs_sat_id_move_to_a_new_norad_does_not_wedge_the_worker(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+
+    run_once(&pool, &store, WorkerSource::Satnogs)
+        .await
+        .unwrap()
+        .unwrap();
+    let original: String =
+        sqlx::query_scalar("SELECT satnogs_sat_id FROM satellites WHERE norad_cat_id = 25544")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(original, "XSKZ-5603-1870-9019-3066");
+
+    // Move the existing sat_id to NORAD 25545 and omit 25544 from the snapshot.
+    // Without clearing the old holder first, the partial unique index rejects
+    // the new row and every daily run repeats the failure.
+    let mut moved = satellites_payload();
+    moved.as_array_mut().unwrap()[0]["norad_cat_id"] = json!(25545);
+    moved.as_array_mut().unwrap()[0]["name"] = json!("ISS MOVED");
+    server.set("satellites", ok_json(&moved)).await;
+
+    let stats = run_once(&pool, &store, WorkerSource::Satnogs)
+        .await
+        .expect("a sat_id move must not wedge the daily worker")
+        .unwrap();
+    assert_eq!(stats.seen, 3, "three satellite rows are fresh");
+
+    let old_holder: Option<String> =
+        sqlx::query_scalar("SELECT satnogs_sat_id FROM satellites WHERE norad_cat_id = 25544")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        old_holder, None,
+        "the previous NORAD no longer holds the moved sat_id"
+    );
+
+    let new_holder: Option<String> =
+        sqlx::query_scalar("SELECT satnogs_sat_id FROM satellites WHERE norad_cat_id = 25545")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(new_holder.as_deref(), Some("XSKZ-5603-1870-9019-3066"));
+    let holders: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM satellites
+         WHERE satnogs_sat_id = 'XSKZ-5603-1870-9019-3066'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(holders, 1, "the partial unique index still has one holder");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn satnogs_partial_snapshot_does_not_withdraw_rows(pool: PgPool) {
     let server = mock_server(happy_responses()).await;
     set_source(&pool, &server.base_url).await;
@@ -520,43 +624,11 @@ async fn satnogs_partial_snapshot_does_not_withdraw_rows(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn satnogs_complete_snapshot_soft_prunes_missing_transmitters(pool: PgPool) {
-    let satellites = satellites_payload();
-    let mut transmitters = Vec::with_capacity(4_000);
-    for index in 0..4_000 {
-        transmitters.push(json!({
-            "uuid": format!("generated-{index:04}"),
-            "description": format!("Generated mode {index}"),
-            "type": "Transmitter",
-            "uplink_low": null,
-            "uplink_high": null,
-            "uplink_drift": null,
-            "uplink_drifted": null,
-            "downlink_low": 145_000_000 + index,
-            "downlink_high": null,
-            "downlink_drift": null,
-            "downlink_drifted": null,
-            "mode": "FM",
-            "mode_id": 1,
-            "uplink_mode": null,
-            "invert": false,
-            "baud": null,
-            "sat_id": "XSKZ-5603-1870-9019-3066",
-            "norad_cat_id": 25544,
-            "status": "active",
-            "updated": "2026-10-04T07:25:29.995578Z",
-            "citation": "test",
-            "service": "Unknown",
-            "iaru_coordination": "N/A",
-            "iaru_coordination_url": "",
-            "frequency_violation": false,
-            "unconfirmed": false
-        }));
-    }
     let server = mock_server(HashMap::from([
-        ("satellites".to_string(), ok_json(&satellites)),
+        ("satellites".to_string(), ok_json(&satellites_payload())),
         (
             "transmitters".to_string(),
-            ok_json(&Value::Array(transmitters)),
+            ok_json(&generated_transmitters(4_000)),
         ),
     ]))
     .await;
@@ -602,6 +674,62 @@ async fn satnogs_complete_snapshot_soft_prunes_missing_transmitters(pool: PgPool
     .await
     .unwrap();
     assert_eq!(open, 4_000, "the withdrawn row is retained for history");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn satnogs_snapshot_below_half_the_current_rows_does_not_withdraw(pool: PgPool) {
+    let server = mock_server(HashMap::from([
+        ("satellites".to_string(), ok_json(&satellites_payload())),
+        (
+            "transmitters".to_string(),
+            ok_json(&generated_transmitters(4_000)),
+        ),
+    ]))
+    .await;
+    set_source(&pool, &server.base_url).await;
+    seed_orbital_row(&pool).await;
+    let store = ManualImportStore::in_memory();
+
+    // 9,001 current rows make the 4,000-row snapshot less than half the
+    // catalog. It clears the floor but must still skip the prune.
+    sqlx::query(
+        "INSERT INTO satellite_transponders
+             (satellite_id, source, source_uuid, description, transmitter_type,
+              status, raw, fetched_at, last_seen_at)
+         SELECT id, 'SATNOGS', 'existing-' || g, 'Existing mode', 'Transmitter',
+                'active', '{}'::jsonb, '2020-01-01T00:00:00Z',
+                '2020-01-01T00:00:00Z'
+         FROM satellites, generate_series(1, 9001) AS g
+         WHERE norad_cat_id = 25544",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let stats = run_once(&pool, &store, WorkerSource::Satnogs)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.changed, 4_003);
+
+    let withdrawn: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM satellite_transponders WHERE withdrawn_at IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        withdrawn, 0,
+        "a snapshot below half the current rows must not withdraw anything"
+    );
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM satellite_transponders WHERE withdrawn_at IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(open, 13_001, "9,001 existing plus 4,000 incoming rows");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

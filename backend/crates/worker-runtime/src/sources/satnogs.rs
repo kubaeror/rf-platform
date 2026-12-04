@@ -10,7 +10,7 @@
 //! non-withdrawn rows, so a truncated response cannot retire the catalog.
 //! The data is CC BY-SA 4.0 and every row keeps its attribution.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -405,20 +405,57 @@ async fn upsert_satellites(
     satellites: &[SatnogsSatellite],
     run_start: DateTime<Utc>,
 ) -> Result<i64> {
-    let mut unique: BTreeMap<&str, &SatnogsSatellite> = BTreeMap::new();
+    // Keep the last row per NORAD, then enforce sat_id uniqueness in the
+    // incoming snapshot. PostgreSQL's ON CONFLICT cannot update one row twice
+    // in a single statement, and a duplicate sat_id would violate the partial
+    // unique index.
+    let mut by_norad: BTreeMap<i64, &SatnogsSatellite> = BTreeMap::new();
     for satellite in satellites {
-        if satellite.norad_cat_id.is_some() {
-            unique.insert(&satellite.sat_id, satellite);
+        if let Some(norad) = satellite.norad_cat_id {
+            by_norad.insert(norad, satellite);
         }
     }
-    let rows: Vec<&SatnogsSatellite> = unique.into_values().collect();
+    let mut seen_sat_ids = HashSet::new();
+    let mut rows: Vec<&SatnogsSatellite> = Vec::new();
+    for satellite in satellites {
+        let Some(norad) = satellite.norad_cat_id else {
+            continue;
+        };
+        let selected = by_norad.get(&norad).copied();
+        if !selected.is_some_and(|selected| std::ptr::eq(selected, satellite)) {
+            continue;
+        }
+        if seen_sat_ids.insert(satellite.sat_id.as_str()) {
+            rows.push(satellite);
+        }
+    }
+    // SatNOGS can move a sat_id to a new NORAD. Clear the old holder first, or
+    // the partial unique index rejects the new row on every daily run.
+    for chunk in rows.chunks(BATCH_SIZE) {
+        let mut clear = QueryBuilder::<Postgres>::new(
+            "UPDATE satellites AS s
+             SET satnogs_sat_id = NULL, updated_at = now()
+             FROM (",
+        );
+        clear.push_values(chunk, |mut row, satellite| {
+            row.push_bind(satellite.norad_cat_id.expect("filtered above"))
+                .push_bind(satellite.sat_id.as_str());
+        });
+        clear.push(
+            ") AS v(norad_cat_id, satnogs_sat_id)
+             WHERE s.satnogs_sat_id = v.satnogs_sat_id
+               AND s.norad_cat_id <> v.norad_cat_id",
+        );
+        clear.build().execute(&mut **tx).await?;
+    }
 
     for chunk in rows.chunks(BATCH_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(
             "INSERT INTO satellites
                  (norad_cat_id, norad_follow_id, satnogs_sat_id, name, alt_names,
                   status, launched, decayed, operator, countries, website,
-                  metadata_source, metadata_license, metadata_attribution, fetched_at)
+                  metadata_source, metadata_license, metadata_attribution, raw,
+                  fetched_at)
              ",
         );
         query.push_values(chunk, |mut row, satellite| {
@@ -437,6 +474,7 @@ async fn upsert_satellites(
                 .push_bind(SOURCE)
                 .push_bind(LICENSE)
                 .push_bind(ATTRIBUTION)
+                .push_bind(&satellite.raw)
                 .push_bind(run_start);
         });
         query.push(
@@ -454,6 +492,7 @@ async fn upsert_satellites(
                  metadata_source = EXCLUDED.metadata_source, \
                  metadata_license = EXCLUDED.metadata_license, \
                  metadata_attribution = EXCLUDED.metadata_attribution, \
+                 raw = EXCLUDED.raw, \
                  fetched_at = EXCLUDED.fetched_at, \
                  updated_at = now()",
         );
