@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use worker_runtime::sources::osm_overpass::VOIVODESHIP_BBOXES;
+use worker_runtime::sources::osm_overpass::{VOIVODESHIP_BBOXES, run_with_endpoints};
 use worker_runtime::{WorkerSource, run_once};
 
 const ATTRIBUTION: &str = "© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)";
@@ -286,6 +286,108 @@ async fn overpass_run_upserts_dedupes_and_prunes(pool: PgPool) {
             .to_ascii_lowercase()
             .contains("post /api/interpreter")
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn fallback_tries_the_next_endpoint_and_succeeds(pool: PgPool) {
+    let primary_requests = Arc::new(Mutex::new(Vec::new()));
+    let secondary_requests = Arc::new(Mutex::new(Vec::new()));
+    let bad_gateway = MockResponse {
+        status: "502 Bad Gateway",
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let primary = mock_overpass(
+        std::iter::repeat_n(bad_gateway.clone(), VOIVODESHIP_BBOXES.len()).collect(),
+        primary_requests.clone(),
+    )
+    .await;
+    let secondary = mock_overpass(
+        std::iter::repeat_n(sample_response(), VOIVODESHIP_BBOXES.len()).collect(),
+        secondary_requests.clone(),
+    )
+    .await;
+    configure_source(&pool, &primary).await;
+
+    seed_row(&pool, "node/keep", "OSM", "Keep on fallback").await;
+
+    let stats = run_with_endpoints(&pool, &[primary.clone(), secondary.clone()])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 2);
+    assert_eq!(stats.changed, 2);
+
+    assert_eq!(
+        primary_requests.lock().await.len(),
+        VOIVODESHIP_BBOXES.len(),
+        "every primary request gets a 502"
+    );
+    assert_eq!(
+        secondary_requests.lock().await.len(),
+        VOIVODESHIP_BBOXES.len(),
+        "every voivodeship is retried on the second endpoint"
+    );
+
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM external_sites WHERE source = 'OSM'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows, 2,
+        "the fresh fallback snapshot replaces the seeded row"
+    );
+
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM fetch_cache WHERE source_key = 'OSM' AND request_key = $1",
+    )
+    .bind(&secondary)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "OK", "success is recorded on the serving endpoint");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn all_endpoints_failing_never_prunes(pool: PgPool) {
+    let primary_requests = Arc::new(Mutex::new(Vec::new()));
+    let secondary_requests = Arc::new(Mutex::new(Vec::new()));
+    let bad_gateway = MockResponse {
+        status: "502 Bad Gateway",
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let timeout = MockResponse {
+        status: "504 Gateway Timeout",
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let primary = mock_overpass(
+        std::iter::repeat_n(bad_gateway, VOIVODESHIP_BBOXES.len()).collect(),
+        primary_requests,
+    )
+    .await;
+    let secondary = mock_overpass(
+        std::iter::repeat_n(timeout, VOIVODESHIP_BBOXES.len()).collect(),
+        secondary_requests,
+    )
+    .await;
+    configure_source(&pool, &primary).await;
+
+    seed_row(&pool, "node/keep", "OSM", "Keep when all fail").await;
+
+    let error = run_with_endpoints(&pool, &[primary, secondary])
+        .await
+        .expect_err("all endpoints failing must fail the run");
+    assert!(error.to_string().to_lowercase().contains("504"), "{error}");
+
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM external_sites WHERE source = 'OSM'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "an all-endpoint failure must not prune");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -1,4 +1,6 @@
+pub mod openaip;
 pub mod osm_overpass;
+pub mod ourairports;
 pub mod radioid;
 pub mod repeaterbook;
 pub mod uke_hotspots;

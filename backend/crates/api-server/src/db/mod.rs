@@ -1,3 +1,4 @@
+pub mod aviation;
 pub mod chirp;
 pub mod data_status;
 pub mod external;

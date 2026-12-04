@@ -713,6 +713,142 @@ pub struct NumberingPlan {
     pub confidence: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct Airport {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub ident: Option<String>,
+    pub icao: Option<String>,
+    pub iata: Option<String>,
+    pub name: String,
+    pub airport_type: Option<String>,
+    pub municipality: Option<String>,
+    pub iso_region: Option<String>,
+    pub country: Option<String>,
+    pub scheduled_service: Option<bool>,
+    pub elevation_m: Option<f64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Runway {
+    pub id: Uuid,
+    pub external_id: String,
+    pub airport_ident: Option<String>,
+    pub length_m: Option<f64>,
+    pub width_m: Option<f64>,
+    pub surface: Option<String>,
+    pub lighted: Option<bool>,
+    pub closed: Option<bool>,
+    pub le_ident: Option<String>,
+    pub le_lat: Option<f64>,
+    pub le_lon: Option<f64>,
+    pub le_elevation_m: Option<f64>,
+    pub le_heading: Option<f64>,
+    pub he_ident: Option<String>,
+    pub he_lat: Option<f64>,
+    pub he_lon: Option<f64>,
+    pub he_elevation_m: Option<f64>,
+    pub he_heading: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AirportFrequency {
+    pub id: Uuid,
+    pub external_id: String,
+    pub airport_ident: Option<String>,
+    pub frequency_type: Option<String>,
+    pub description: Option<String>,
+    pub frequency_hz: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AirportDetail {
+    pub airport: Airport,
+    pub runways: Vec<Runway>,
+    pub frequencies: Vec<AirportFrequency>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Navaid {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub ident: Option<String>,
+    pub name: Option<String>,
+    pub navaid_type: Option<String>,
+    pub frequency_hz: i64,
+    pub elevation_m: Option<f64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub iso_country: Option<String>,
+    pub associated_airport: Option<String>,
+    pub usage_type: Option<String>,
+    pub power: Option<String>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Airspace {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub name: String,
+    pub airspace_class: Option<String>,
+    pub airspace_type: Option<String>,
+    pub icao: Option<String>,
+    pub country: Option<String>,
+    pub lower_limit_m: Option<f64>,
+    pub upper_limit_m: Option<f64>,
+    pub lower_raw: serde_json::Value,
+    pub upper_raw: serde_json::Value,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AirportQuery {
+    pub q: Option<String>,
+    pub icao: Option<String>,
+    #[serde(rename = "type")]
+    pub airport_type: Option<String>,
+    pub bbox: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NavaidQuery {
+    pub q: Option<String>,
+    pub ident: Option<String>,
+    #[serde(rename = "type")]
+    pub navaid_type: Option<String>,
+    pub min_frequency_hz: Option<i64>,
+    pub max_frequency_hz: Option<i64>,
+    pub bbox: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AirspaceQuery {
+    pub q: Option<String>,
+    pub class: Option<String>,
+    #[serde(rename = "type")]
+    pub airspace_type: Option<String>,
+    pub bbox: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ExternalSiteQuery {
     pub source: Option<String>,

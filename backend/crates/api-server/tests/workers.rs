@@ -94,7 +94,9 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "FM_POLAND",
         "GSM",
         "KRRIT",
+        "OPENAIP",
         "OSM",
+        "OURAIRPORTS",
         "PKP",
         "PWP",
         "RADIOID",
@@ -141,7 +143,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 12, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 14, "all deployed workers are seeded");
     let expected = [
         (
             "brandmeister",
@@ -174,6 +176,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             Some(90),
         ),
         (
+            "openaip-worker",
+            "OPENAIP",
+            "EXTERNAL_STATIC",
+            "GEOSPATIAL",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            210,
+            false,
+            true,
+            false,
+            None,
+        ),
+        (
             "osm-overpass-worker",
             "OSM",
             "GEOSPATIAL",
@@ -187,6 +204,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             true,
             false,
             Some(365),
+        ),
+        (
+            "ourairports-worker",
+            "OURAIRPORTS",
+            "EXTERNAL_STATIC",
+            "GEOSPATIAL",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            200,
+            true,
+            true,
+            false,
+            None,
         ),
         (
             "radioid",
@@ -373,8 +405,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 23);
-    assert_eq!(worker_count, 12);
+    assert_eq!(source_count, 25);
+    assert_eq!(worker_count, 14);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -464,12 +496,30 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             false,
         ),
         (
+            "OPENAIP",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "DAILY",
+            false,
+        ),
+        (
             "OSM",
             "GEOSPATIAL",
             "FREE_NO_KEY",
             true,
             "approved",
             "WEEKLY",
+            true,
+        ),
+        (
+            "OURAIRPORTS",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
             true,
         ),
         (
@@ -603,7 +653,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "twenty-three source rows are seeded"
+        "twenty-five source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -670,7 +720,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         osm_source.3.as_deref(),
         Some("https://overpass-api.de/api/interpreter")
     );
-    assert_eq!(osm_source.4, Some(604_800), "weekly refresh interval");
+    assert_eq!(osm_source.4, Some(3_600), "hourly retry interval");
     assert_eq!(osm_source.5, Some(50), "daily run budget");
     assert_eq!(osm_source.6, Some(1_209_600), "14-day stale threshold");
     assert_eq!(osm_source.7, "MEDIUM");
@@ -709,7 +759,25 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         counts,
         (0, 0, 0, 0, 0, 0, 0, 0, 0),
-        "external data tables and manual_imports must start empty after migrations"
+        "Phase B external data tables and manual_imports must start empty after migrations"
+    );
+
+    let aviation_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+             (SELECT count(*) FROM external_airports), \
+             (SELECT count(*) FROM external_runways), \
+             (SELECT count(*) FROM external_navaids), \
+             (SELECT count(*) FROM external_airport_frequencies), \
+             (SELECT count(*) FROM external_airspaces)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("aviation table counts");
+
+    assert_eq!(
+        aviation_counts,
+        (0, 0, 0, 0, 0),
+        "aviation tables must start empty after migrations"
     );
 }
 
@@ -772,6 +840,8 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "derived-a",
             "radioid",
             "repeaterbook",
+            "ourairports-worker",
+            "openaip-worker",
             "future-b",
             "osm-overpass-worker",
             "brandmeister",
@@ -1015,6 +1085,8 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec![
             "radioid",
             "repeaterbook",
+            "ourairports-worker",
+            "openaip-worker",
             "osm-overpass-worker",
             "fm-poland",
             "sondehub",
@@ -1028,13 +1100,13 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=false").await,
-        vec!["legacy-worker"]
+        vec!["openaip-worker", "legacy-worker"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        12
+        13
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

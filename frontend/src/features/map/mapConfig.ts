@@ -32,4 +32,7 @@ export const SOURCE_IDS = {
   externalSites: 'external_sites',
   osm: 'osm',
   broadbandSites: 'broadband_sites',
+  airports: 'airports',
+  navaids: 'navaids',
+  airspaces: 'airspaces',
 } as const

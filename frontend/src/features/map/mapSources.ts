@@ -15,7 +15,13 @@ export { SOURCE_IDS }
 
 export type TileLayer = 'stations' | 'links' | 'network_sites'
 export type LiveTileLayer = 'live_repeaters' | 'live_sondes' | 'web_sdrs'
-export type CurrentTileLayer = 'external_sites' | 'osm' | 'broadband_sites'
+export type CurrentTileLayer =
+  | 'external_sites'
+  | 'osm'
+  | 'broadband_sites'
+  | 'airports'
+  | 'navaids'
+  | 'airspaces'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -38,6 +44,9 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'external_sites',
   'osm',
   'broadband_sites',
+  'airports',
+  'navaids',
+  'airspaces',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -50,6 +59,9 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   external_sites: SOURCE_IDS.externalSites,
   osm: SOURCE_IDS.osm,
   broadband_sites: SOURCE_IDS.broadbandSites,
+  airports: SOURCE_IDS.airports,
+  navaids: SOURCE_IDS.navaids,
+  airspaces: SOURCE_IDS.airspaces,
 }
 
 /**

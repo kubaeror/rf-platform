@@ -26,6 +26,9 @@ pub enum TileLayer {
     WebSdrs,
     ExternalSites,
     BroadbandSites,
+    Airports,
+    Navaids,
+    Airspaces,
 }
 
 impl TileLayer {
@@ -39,6 +42,9 @@ impl TileLayer {
             Self::WebSdrs => "web_sdrs",
             Self::ExternalSites => "external_sites",
             Self::BroadbandSites => "broadband_sites",
+            Self::Airports => "airports",
+            Self::Navaids => "navaids",
+            Self::Airspaces => "airspaces",
         }
     }
 
@@ -50,7 +56,15 @@ impl TileLayer {
     /// Current-only layers accept no `as_of`, unlike the historical
     /// station/link/site layers. This also covers the live-feed layers.
     pub fn is_current_only(self) -> bool {
-        self.is_live() || matches!(self, Self::ExternalSites | Self::BroadbandSites)
+        self.is_live()
+            || matches!(
+                self,
+                Self::ExternalSites
+                    | Self::BroadbandSites
+                    | Self::Airports
+                    | Self::Navaids
+                    | Self::Airspaces
+            )
     }
 
     #[allow(clippy::should_implement_trait)]
@@ -64,6 +78,9 @@ impl TileLayer {
             "web_sdrs" => Some(Self::WebSdrs),
             "external_sites" => Some(Self::ExternalSites),
             "broadband_sites" => Some(Self::BroadbandSites),
+            "airports" => Some(Self::Airports),
+            "navaids" => Some(Self::Navaids),
+            "airspaces" => Some(Self::Airspaces),
             _ => None,
         }
     }
@@ -131,12 +148,22 @@ pub async fn tile(
         (TileLayer::WebSdrs, false) => CURRENT_WEB_SDRS_SQL,
         (TileLayer::ExternalSites, false) => CURRENT_EXTERNAL_SITES_SQL,
         (TileLayer::BroadbandSites, false) => CURRENT_BROADBAND_SITES_SQL,
+        (TileLayer::Airports, false) => CURRENT_AIRPORTS_SQL,
+        (TileLayer::Navaids, false) => CURRENT_NAVAIDS_SQL,
+        (TileLayer::Airspaces, false) => CURRENT_AIRSPACES_SQL,
         (TileLayer::LiveRepeaters | TileLayer::LiveSondes | TileLayer::WebSdrs, true) => {
             return Err(ApiError::bad_request(
                 "as_of is not supported for live data",
             ));
         }
-        (TileLayer::ExternalSites | TileLayer::BroadbandSites, true) => {
+        (
+            TileLayer::ExternalSites
+            | TileLayer::BroadbandSites
+            | TileLayer::Airports
+            | TileLayer::Navaids
+            | TileLayer::Airspaces,
+            true,
+        ) => {
             return Err(ApiError::bad_request(
                 "as_of is not supported for current data",
             ));
@@ -470,6 +497,91 @@ const CURRENT_BROADBAND_SITES_SQL: &str = tile_sql!(
         ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'broadband_sites', 4096, 'geom') FROM features"
+);
+
+// Aviation layers are current-only and exclude sources that are disabled or
+// not licence-approved. Airports dedupe by ICAO (or source key when blank) and
+// prefer OurAirports over any future enrichment source.
+const CURRENT_AIRPORTS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT a.id, a.icao, a.iata, a.name, a.airport_type, a.elevation_m, \
+               a.scheduled_service, a.source, a.license, a.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(a.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM ( \
+            SELECT DISTINCT ON (COALESCE(x.icao, x.source || ':' || x.external_id)) x.* \
+            FROM external_airports x \
+            JOIN source_catalog sc ON sc.key = x.source \
+             AND sc.enabled AND sc.license_status = 'approved' \
+            WHERE x.missing_since IS NULL AND x.location IS NOT NULL \
+            ORDER BY COALESCE(x.icao, x.source || ':' || x.external_id), \
+                     CASE x.source WHEN 'OURAIRPORTS' THEN 0 ELSE 1 END, \
+                     x.updated_at DESC \
+        ) a, bounds \
+        WHERE ST_DWithin(a.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(a.location::geometry, bounds.geom4326) \
+        ORDER BY a.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'airports', 4096, 'geom') FROM features"
+);
+
+// Navaids dedupe on ident + frequency + a roughly 1 km coordinate cell. Ident
+// alone is unsafe: Polish NDB/DME identifiers are reused across types. OpenAIP
+// wins when it is approved; otherwise OurAirports is the only visible source.
+const CURRENT_NAVAIDS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT n.id, n.ident, n.name, n.navaid_type, n.frequency_hz, \
+               n.elevation_m, n.associated_airport, n.source, n.license, \
+               n.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(n.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM ( \
+            SELECT DISTINCT ON ( \
+                       COALESCE(x.ident, x.external_id), x.frequency_hz, \
+                       round(x.latitude::numeric, 2), round(x.longitude::numeric, 2) \
+                   ) x.* \
+            FROM external_navaids x \
+            JOIN source_catalog sc ON sc.key = x.source \
+             AND sc.enabled AND sc.license_status = 'approved' \
+            WHERE x.missing_since IS NULL AND x.location IS NOT NULL \
+            ORDER BY COALESCE(x.ident, x.external_id), x.frequency_hz, \
+                     round(x.latitude::numeric, 2), round(x.longitude::numeric, 2), \
+                     CASE x.source WHEN 'OPENAIP' THEN 0 ELSE 1 END, \
+                     x.updated_at DESC \
+        ) n, bounds \
+        WHERE ST_DWithin(n.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(n.location::geometry, bounds.geom4326) \
+        ORDER BY n.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'navaids', 4096, 'geom') FROM features"
+);
+
+// Airspaces are OpenAIP-only and stay empty while its licence is pending. The
+// low-zoom simplification never mutates the stored geometry.
+const CURRENT_AIRSPACES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT a.id, a.name, a.airspace_class, a.airspace_type, \
+               a.lower_limit_m, a.upper_limit_m, a.source, a.license, a.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform( \
+                       CASE WHEN $1 < 8 \
+                            THEN ST_SimplifyPreserveTopology(a.geometry, 0.01) \
+                            ELSE a.geometry \
+                       END, \
+                       3857 \
+                   ), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM external_airspaces a \
+        JOIN source_catalog sc ON sc.key = a.source \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE a.missing_since IS NULL \
+          AND ST_Intersects(a.geometry, bounds.geom4326) \
+        ORDER BY a.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'airspaces', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

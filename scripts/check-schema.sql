@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0026_phase_c1_osm.sql.
+-- 0027_phase_c3_aviation.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2836,7 +2836,7 @@ BEGIN
         'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB', 'WEBSDR',
         'REPEATERBOOK', 'KRRIT', 'RADIOID',
         'UKE_HOTSPOTS', 'UKE_TELECOM_OPERATORS', 'UKE_UNLICENSED_EQUIPMENT',
-        'UKE_SIIB_BROADBAND', 'UKE_NUMBERING', 'OSM'
+        'UKE_SIIB_BROADBAND', 'UKE_NUMBERING', 'OSM', 'OURAIRPORTS', 'OPENAIP'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM source_catalog WHERE key = source_key) THEN
             RAISE EXCEPTION 'missing seeded source_catalog row %', source_key;
@@ -2847,7 +2847,8 @@ BEGIN
         'brandmeister', 'fm-poland', 'sondehub', 'web-sdr', 'repeaterbook', 'radioid',
         'uke-hotspots-worker', 'uke-telecom-operators-worker',
         'uke-unlicensed-equipment-worker', 'uke-siib-broadband-worker',
-        'uke-numbering-worker', 'osm-overpass-worker'
+        'uke-numbering-worker', 'osm-overpass-worker', 'ourairports-worker',
+        'openaip-worker'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM worker_catalog WHERE worker = worker_name) THEN
             RAISE EXCEPTION 'missing seeded worker_catalog row %', worker_name;
@@ -2951,6 +2952,221 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'manual_imports_claim_idx must be (source_key, status, uploaded_at, id)';
     END IF;
+END
+$$;
+
+-- 0027: aviation reference tables, provenance, and licence-gated source seeds.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'external_airports', 'external_runways', 'external_navaids',
+        'external_airport_frequencies', 'external_airspaces'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_airports:id,source,external_id,ident,icao,iata,name,airport_type,municipality,iso_region,country,scheduled_service,elevation_m,latitude,longitude,location,license,attribution,confidence,raw,fetched_at,updated_at,missing_since',
+        'external_runways:id,source,external_id,airport_external_id,airport_ident,length_m,width_m,surface,lighted,closed,le_ident,le_lat,le_lon,le_elevation_m,le_heading,he_ident,he_lat,he_lon,he_elevation_m,he_heading,raw,fetched_at,updated_at,missing_since',
+        'external_navaids:id,source,external_id,ident,name,navaid_type,frequency_hz,latitude,longitude,location,elevation_m,iso_country,associated_airport,usage_type,power,license,attribution,confidence,raw,fetched_at,updated_at,missing_since',
+        'external_airport_frequencies:id,source,external_id,airport_external_id,airport_ident,frequency_type,description,frequency_hz,raw,fetched_at,updated_at,missing_since',
+        'external_airspaces:id,source,external_id,name,airspace_class,airspace_type,icao,country,lower_limit_m,upper_limit_m,lower_raw,upper_raw,geometry,license,attribution,confidence,raw,fetched_at,updated_at,missing_since'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_airports:location',
+        'external_navaids:location'
+    ];
+    tbl text;
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM geography_columns
+            WHERE f_table_schema = 'public'
+              AND f_table_name = tbl
+              AND f_geography_column = col
+              AND srid = 4326
+              AND type = 'Point'
+        ) THEN
+            RAISE EXCEPTION 'missing geography(Point,4326) column public.%.%', tbl, col;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geometry_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'external_airspaces'
+          AND f_geometry_column = 'geometry'
+          AND srid = 4326
+          AND type = 'MULTIPOLYGON'
+    ) THEN
+        RAISE EXCEPTION 'missing geometry(MultiPolygon,4326) column external_airspaces.geometry';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_airports:external_airports_source_external_id_uq',
+        'external_airports:external_airports_icao_chk',
+        'external_airports:external_airports_iata_chk',
+        'external_airports:external_airports_coord_pair_chk',
+        'external_airports:external_airports_confidence_chk',
+        'external_runways:external_runways_source_external_id_uq',
+        'external_runways:external_runways_length_chk',
+        'external_runways:external_runways_width_chk',
+        'external_navaids:external_navaids_source_external_id_uq',
+        'external_navaids:external_navaids_frequency_chk',
+        'external_navaids:external_navaids_coord_pair_chk',
+        'external_airport_frequencies:external_airport_frequencies_source_external_id_uq',
+        'external_airport_frequencies:external_airport_frequencies_hz_chk',
+        'external_airspaces:external_airspaces_source_external_id_uq',
+        'external_airspaces:external_airspaces_confidence_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype IN ('c', 'u')
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_airports_location_gist:external_airports:gist:location',
+        'external_airports_source_idx:external_airports:btree:source',
+        'external_airports_icao_idx:external_airports:btree:icao',
+        'external_runways_source_idx:external_runways:btree:source',
+        'external_runways_airport_idx:external_runways:btree:airport_external_id',
+        'external_navaids_location_gist:external_navaids:gist:location',
+        'external_navaids_source_idx:external_navaids:btree:source',
+        'external_navaids_ident_idx:external_navaids:btree:ident',
+        'external_navaids_frequency_idx:external_navaids:btree:frequency_hz',
+        'external_airport_frequencies_source_idx:external_airport_frequencies:btree:source',
+        'external_airport_frequencies_airport_idx:external_airport_frequencies:btree:airport_external_id',
+        'external_airport_frequencies_hz_idx:external_airport_frequencies:btree:frequency_hz',
+        'external_airspaces_geometry_gist:external_airspaces:gist:geometry',
+        'external_airspaces_source_idx:external_airspaces:btree:source',
+        'external_airspaces_type_idx:external_airspaces:btree:airspace_type',
+        'external_airspaces_class_idx:external_airspaces:btree:airspace_class'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using % (first column %)',
+                idx, tbl, method, first_col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'external_airports_set_updated_at',
+        'external_runways_set_updated_at',
+        'external_navaids_set_updated_at',
+        'external_airport_frequencies_set_updated_at',
+        'external_airspaces_set_updated_at'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_trigger t
+            WHERE t.tgname = tbl
+              AND t.tgrelid IN (
+                  'public.external_airports'::regclass,
+                  'public.external_runways'::regclass,
+                  'public.external_navaids'::regclass,
+                  'public.external_airport_frequencies'::regclass,
+                  'public.external_airspaces'::regclass
+              )
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1
+              AND (t.tgtype & 2) = 2
+              AND (t.tgtype & 16) = 16
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger %', tbl;
+        END IF;
+    END LOOP;
 END
 $$;
 

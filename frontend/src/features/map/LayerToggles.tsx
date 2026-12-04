@@ -13,6 +13,9 @@ interface LayerToggle {
     | 'showHotspots'
     | 'showBroadband'
     | 'showOsm'
+    | 'showAirports'
+    | 'showNavaids'
+    | 'showAirspaces'
     | 'showLabels'
   >
   label: string
@@ -28,6 +31,9 @@ const LAYER_TOGGLES: LayerToggle[] = [
   { key: 'showHotspots', label: 'Hotspoty JST' },
   { key: 'showBroadband', label: 'SIIS 2020 (archiwalne)' },
   { key: 'showOsm', label: 'OSM / społeczność' },
+  { key: 'showAirports', label: 'Lotniska' },
+  { key: 'showNavaids', label: 'Navaidy' },
+  { key: 'showAirspaces', label: 'Przestrzeń powietrzna' },
   { key: 'showLabels', label: 'Etykiety' },
 ]
 

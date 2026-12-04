@@ -58,6 +58,9 @@ export interface MapFilters {
   showHotspots: boolean
   showBroadband: boolean
   showOsm: boolean
+  showAirports: boolean
+  showNavaids: boolean
+  showAirspaces: boolean
   showLabels: boolean
 }
 
@@ -155,6 +158,9 @@ const initialUiState = {
     showHotspots: true,
     showBroadband: true,
     showOsm: true,
+    showAirports: true,
+    showNavaids: true,
+    showAirspaces: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

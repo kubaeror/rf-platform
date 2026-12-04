@@ -143,15 +143,15 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, or `osm-overpass`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `osm-overpass`, or `ourairports`. Do not deploy an OpenAIP app while its licence is pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
 Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
-`rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE
-or OSM source. All share the worker image and the shared `DATABASE_URL`/`S3_*`
+`rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE,
+OSM, or OurAirports source. All share the worker image and the shared `DATABASE_URL`/`S3_*`
 environment. The RadioID worker fetches the public CSV daily; the RepeaterBook
-worker polls the manual inbox every five minutes. The public UKE and Overpass
+worker polls the manual inbox every five minutes. The public UKE and OurAirports
 endpoints are key-free, so no source API key is needed. `S3_*` is a runtime
 secret: the worker apps use the API's manual-import bucket/credentials unless a
 dedicated worker credential is provisioned, and it must never be baked into the
@@ -164,11 +164,12 @@ image or CI.
 | `rf-uke-unlicensed-equipment-worker` | `uke-unlicensed-equipment` | 30 days | About 273 MB ZIP; base-station register, not a product catalogue. |
 | `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. Failures and budget skips retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
-| `rf-osm-overpass-worker` | `osm-overpass` | 7 days | 16 sequential voivodeship Overpass requests, clipped to Poland; `external_sites` source `OSM`, ODbL 1.0 attribution. A failed or partial request keeps the previous snapshot. |
+| `rf-osm-overpass-worker` | `osm-overpass` | 7 days (1 h retry) | 16 sequential voivodeship Overpass requests, clipped to Poland; `external_sites` source `OSM`, ODbL 1.0 attribution. Tries the primary endpoint, then kumi.systems and private.coffee on 429/502/503/504 or network errors. A failed or partial request keeps the previous snapshot; failures retry hourly. |
+| `rf-ourairports-worker` | `ourairports` | Daily | Four public-domain CSVs (airports, runways, navaids, airport frequencies) filtered to Poland. One budget reservation per run, conditional GET per file, feet/metres and kHz/MHz normalized to metres/hertz, prune only complete snapshots. **Do not deploy an OpenAIP app**: its CC BY-NC 4.0 licence is pending legal review and the source is seeded disabled. |
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0026` first,
-then the six apps; the image deploy workflow does not patch their UUIDs, so
+always, `ports_exposes=8080`, and no domain. Deploy migration `0027` first,
+then the seven apps; the image deploy workflow does not patch their UUIDs, so
 deploy them manually and confirm each writes `worker_heartbeats`,
 `worker_runs`, and `source_freshness`. The SIIS worker reads only
 `2020/infrastructure_node_view.csv`; its data is the 2020 SIIS archive, not
@@ -699,7 +700,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 26), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 27), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -784,13 +785,14 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0026`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0027`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
 and worker run history, `0025_phase_b_uke_open_data.sql` for the Phase B
-UKE open-data tables and seeds, and `0026_phase_c1_osm.sql` for the OSM source
-and worker seeds). The deploy script requires every deploy trigger to
+UKE open-data tables and seeds, `0026_phase_c1_osm.sql` for the OSM source
+and worker seeds, and `0027_phase_c3_aviation.sql` for the OurAirports and
+disabled OpenAIP aviation tables and seeds). The deploy script requires every deploy trigger to
 return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2249,11 +2251,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 26). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 27). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0026_phase_c1_osm.sql`.
+`0027_phase_c3_aviation.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

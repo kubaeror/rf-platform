@@ -86,6 +86,12 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.externalSiteCircles,
   LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
+  LAYER_IDS.airportCircles,
+  LAYER_IDS.airportLabels,
+  LAYER_IDS.navaidCircles,
+  LAYER_IDS.navaidLabels,
+  LAYER_IDS.airspaceFill,
+  LAYER_IDS.airspaceLines,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -220,6 +226,70 @@ function broadbandPopupHtml(properties: Record<string, unknown>): string {
   return (
     `<div class="rf-popup">` +
     `<p class="rf-popup__warning">${BROADBAND_ARCHIVAL_NOTE}</p>` +
+    `<dl>${popupRowsHtml(rows)}</dl>` +
+    `</div>`
+  )
+}
+
+/** Formats a stored hertz value as MHz (or kHz for low-band navaids). */
+function frequencyLabel(value: unknown): string | null {
+  const hertz = Number(value)
+  if (!Number.isFinite(hertz) || hertz <= 0) {
+    return null
+  }
+  if (hertz < 30_000_000) {
+    return `${(hertz / 1_000).toFixed(0)} kHz`
+  }
+  return `${(hertz / 1_000_000).toFixed(3)} MHz`
+}
+
+function airportPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['ICAO', properties.icao ?? properties.ident],
+    ['IATA', properties.iata],
+    ['Nazwa', properties.name],
+    ['Typ', properties.airport_type],
+    ['Gmina', properties.municipality],
+    ['Elewacja', properties.elevation_m ? `${properties.elevation_m} m` : null],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+function navaidPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Identyfikator', properties.ident],
+    ['Nazwa', properties.name],
+    ['Typ', properties.navaid_type],
+    ['Częstotliwość', frequencyLabel(properties.frequency_hz)],
+    ['Elewacja', properties.elevation_m ? `${properties.elevation_m} m` : null],
+    ['Powiązane lotnisko', properties.associated_airport],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+function airspacePopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Typ', properties.airspace_type],
+    ['Klasa', properties.airspace_class],
+    ['Dolna granica', properties.lower_limit_m ? `${properties.lower_limit_m} m` : null],
+    ['Górna granica', properties.upper_limit_m ? `${properties.upper_limit_m} m` : null],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return (
+    `<div class="rf-popup">` +
+    `<p class="rf-popup__warning">Dane referencyjne — nie do nawigacji.</p>` +
     `<dl>${popupRowsHtml(rows)}</dl>` +
     `</div>`
   )
@@ -526,6 +596,39 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (broadbandSite) {
                 openPopup(broadbandPopupHtml(broadbandSite.properties ?? {}))
+                return
+              }
+
+              const airport = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.airportCircles ||
+                  feature.layer?.id === LAYER_IDS.airportLabels,
+              )
+
+              if (airport) {
+                openPopup(airportPopupHtml(airport.properties ?? {}))
+                return
+              }
+
+              const navaid = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.navaidCircles ||
+                  feature.layer?.id === LAYER_IDS.navaidLabels,
+              )
+
+              if (navaid) {
+                openPopup(navaidPopupHtml(navaid.properties ?? {}))
+                return
+              }
+
+              const airspace = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.airspaceFill ||
+                  feature.layer?.id === LAYER_IDS.airspaceLines,
+              )
+
+              if (airspace) {
+                openPopup(airspacePopupHtml(airspace.properties ?? {}))
                 return
               }
 

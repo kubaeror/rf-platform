@@ -33,6 +33,13 @@ export const LAYER_IDS = {
   externalSiteCircles: 'external-sites-circles',
   osmSiteCircles: 'osm-sites-circles',
   broadbandSiteCircles: 'broadband-sites-circles',
+  airportCircles: 'airports-circles',
+  airportLabels: 'airports-labels',
+  navaidCircles: 'navaids-circles',
+  navaidLabels: 'navaids-labels',
+  airspaceFill: 'airspaces-fill',
+  airspaceLines: 'airspaces-lines',
+  airspaceLabels: 'airspaces-labels',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -59,12 +66,19 @@ export const OVERLAY_SOURCE_IDS = {
 export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.selectedHalo,
   LAYER_IDS.scanCircle,
+  LAYER_IDS.airspaceFill,
+  LAYER_IDS.airspaceLines,
+  LAYER_IDS.airspaceLabels,
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.networkSiteCircles,
   LAYER_IDS.externalSiteCircles,
   LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
+  LAYER_IDS.airportCircles,
+  LAYER_IDS.airportLabels,
+  LAYER_IDS.navaidCircles,
+  LAYER_IDS.navaidLabels,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -102,6 +116,66 @@ export const LOS_BLOCKED_COLOR = '#ef4444'
 export const HOTSPOT_COLOR = '#fb923c'
 export const BROADBAND_COLOR = '#7c3aed'
 export const OSM_OTHER_COLOR = '#94a3b8'
+export const AIRPORT_COLOR = '#67e8f9'
+export const NAVAID_COLOR = '#fbbf24'
+export const AIRSPACE_FILL_COLOR = '#38bdf8'
+
+/** Airports are coloured by type; closed fields stay muted. */
+export const AIRPORT_TYPE_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'airport_type'],
+  'large_airport',
+  '#f8fafc',
+  'medium_airport',
+  '#38bdf8',
+  'heliport',
+  '#f472b6',
+  'seaplane_base',
+  '#34d399',
+  'closed_airport',
+  '#9ca3af',
+  AIRPORT_COLOR,
+]
+
+/** Navaids are coloured by type, not by identifier (identifiers repeat). */
+export const NAVAID_TYPE_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'navaid_type'],
+  'VOR',
+  '#f59e0b',
+  'VOR-DME',
+  '#f59e0b',
+  'DVOR',
+  '#f59e0b',
+  'DVOR-DME',
+  '#f59e0b',
+  'NDB',
+  '#fb7185',
+  'DME',
+  '#a78bfa',
+  'TACAN',
+  '#a78bfa',
+  NAVAID_COLOR,
+]
+
+/** Airspace types the C3 map makes prominent; other types stay neutral. */
+export const AIRSPACE_TYPE_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'airspace_type'],
+  'CTR',
+  '#22d3ee',
+  'TMA',
+  '#38bdf8',
+  'ATZ',
+  '#a3e635',
+  'RMZ',
+  '#facc15',
+  'TRA',
+  '#f472b6',
+  'TSA',
+  '#fb7185',
+  '#94a3b8',
+]
 
 /** OSM sites are coloured by their external-site category. */
 export const OSM_SITE_CATEGORY_COLOR: ExpressionSpecification = [
@@ -470,6 +544,145 @@ function broadbandSiteCircleLayer(): AddLayerObject {
   }
 }
 
+function airportCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.airportCircles,
+    type: 'circle',
+    source: SOURCE_IDS.airports,
+    'source-layer': 'airports',
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        4,
+        ['case', ['get', 'scheduled_service'], 4, 3],
+        8,
+        ['case', ['get', 'scheduled_service'], 6, 4.5],
+        12,
+        ['case', ['get', 'scheduled_service'], 9, 7],
+      ],
+      'circle-color': AIRPORT_TYPE_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+function airportLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.airportLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.airports,
+    'source-layer': 'airports',
+    minzoom: 8,
+    layout: {
+      'text-field': [
+        'coalesce',
+        ['get', 'icao'],
+        ['get', 'ident'],
+        ['get', 'name'],
+        '',
+      ],
+      'text-size': 11,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#cffafe',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function navaidCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.navaidCircles,
+    type: 'circle',
+    source: SOURCE_IDS.navaids,
+    'source-layer': 'navaids',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 4.5, 12, 7],
+      'circle-color': NAVAID_TYPE_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+function navaidLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.navaidLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.navaids,
+    'source-layer': 'navaids',
+    minzoom: 8,
+    layout: {
+      'text-field': ['coalesce', ['get', 'ident'], ['get', 'name'], ''],
+      'text-size': 10,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#fef3c7',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function airspaceFillLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.airspaceFill,
+    type: 'fill',
+    source: SOURCE_IDS.airspaces,
+    'source-layer': 'airspaces',
+    paint: {
+      'fill-color': AIRSPACE_TYPE_COLOR,
+      'fill-opacity': 0.12,
+    },
+  }
+}
+
+function airspaceLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.airspaceLines,
+    type: 'line',
+    source: SOURCE_IDS.airspaces,
+    'source-layer': 'airspaces',
+    paint: {
+      'line-color': AIRSPACE_TYPE_COLOR,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 10, 2],
+      'line-opacity': 0.75,
+    },
+  }
+}
+
+function airspaceLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.airspaceLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.airspaces,
+    'source-layer': 'airspaces',
+    minzoom: 8,
+    layout: {
+      'text-field': ['coalesce', ['get', 'name'], ['get', 'airspace_type'], ''],
+      'text-size': 10,
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#bae6fd',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -700,6 +913,16 @@ export function layersForTileLayer(
       return [LAYER_IDS.osmSiteCircles]
     case 'broadband_sites':
       return [LAYER_IDS.broadbandSiteCircles]
+    case 'airports':
+      return [LAYER_IDS.airportCircles, LAYER_IDS.airportLabels]
+    case 'navaids':
+      return [LAYER_IDS.navaidCircles, LAYER_IDS.navaidLabels]
+    case 'airspaces':
+      return [
+        LAYER_IDS.airspaceFill,
+        LAYER_IDS.airspaceLines,
+        LAYER_IDS.airspaceLabels,
+      ]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -734,6 +957,19 @@ export function addLayerForTileLayer(
       return
     case 'broadband_sites':
       map.addLayer(broadbandSiteCircleLayer())
+      return
+    case 'airports':
+      map.addLayer(airportCircleLayer())
+      map.addLayer(airportLabelLayer())
+      return
+    case 'navaids':
+      map.addLayer(navaidCircleLayer())
+      map.addLayer(navaidLabelLayer())
+      return
+    case 'airspaces':
+      map.addLayer(airspaceFillLayer())
+      map.addLayer(airspaceLineLayer())
+      map.addLayer(airspaceLabelLayer())
       return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
@@ -782,6 +1018,9 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'external_sites')
   addLayerForTileLayer(map, 'osm')
   addLayerForTileLayer(map, 'broadband_sites')
+  addLayerForTileLayer(map, 'airspaces')
+  addLayerForTileLayer(map, 'airports')
+  addLayerForTileLayer(map, 'navaids')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   map.addLayer(sondeTrackLayer())
@@ -910,6 +1149,41 @@ export function applyVisibility(
     map,
     LAYER_IDS.broadbandSiteCircles,
     currentVisible && filters.showBroadband,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.airportCircles,
+    currentVisible && filters.showAirports,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.airportLabels,
+    currentVisible && filters.showAirports && filters.showLabels,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.navaidCircles,
+    currentVisible && filters.showNavaids,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.navaidLabels,
+    currentVisible && filters.showNavaids && filters.showLabels,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.airspaceFill,
+    currentVisible && filters.showAirspaces,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.airspaceLines,
+    currentVisible && filters.showAirspaces,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.airspaceLabels,
+    currentVisible && filters.showAirspaces && filters.showLabels,
   )
 
   const liveVisible = asOf === null

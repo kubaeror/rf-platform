@@ -153,6 +153,9 @@ const EMPTY_FILTERS: MapFilters = {
   showHotspots: true,
   showBroadband: true,
   showOsm: true,
+  showAirports: true,
+  showNavaids: true,
+  showAirspaces: true,
   showLabels: true,
 }
 
@@ -160,6 +163,13 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.externalSiteCircles,
   LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
+  LAYER_IDS.airportCircles,
+  LAYER_IDS.airportLabels,
+  LAYER_IDS.navaidCircles,
+  LAYER_IDS.navaidLabels,
+  LAYER_IDS.airspaceFill,
+  LAYER_IDS.airspaceLines,
+  LAYER_IDS.airspaceLabels,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -292,6 +302,25 @@ describe('buildCurrentTileUrl', () => {
     expect(buildCurrentTileUrl('broadband_sites')).toBe(
       '/api/v1/map/tiles/broadband_sites/{z}/{x}/{y}.mvt',
     )
+    expect(buildCurrentTileUrl('airports')).toBe(
+      '/api/v1/map/tiles/airports/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('navaids')).toBe(
+      '/api/v1/map/tiles/navaids/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('airspaces')).toBe(
+      '/api/v1/map/tiles/airspaces/{z}/{x}/{y}.mvt',
+    )
+  })
+})
+
+describe('aviation layer defaults', () => {
+  it('shows airports and navaids while keeping airspaces hidden', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showAirports).toBe(true)
+    expect(filters.showNavaids).toBe(true)
+    expect(filters.showAirspaces).toBe(false)
   })
 })
 
@@ -431,7 +460,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(13)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(16)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -524,6 +553,17 @@ describe('MapView', () => {
         maxzoom: 14,
       }),
     )
+    for (const layer of ['airports', 'navaids', 'airspaces'] as const) {
+      expect(mocks.map.addSource).toHaveBeenCalledWith(
+        SOURCE_IDS[layer],
+        expect.objectContaining({
+          type: 'vector',
+          tiles: [buildCurrentTileUrl(layer)],
+          tileSize: 512,
+          maxzoom: 14,
+        }),
+      )
+    }
 
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1115,6 +1155,119 @@ describe('MapView', () => {
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
   })
 
+  it('opens an airport popup with ICAO, elevation and provenance', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'airport-1',
+          icao: 'EPWA',
+          iata: 'WAW',
+          name: 'Warsaw Chopin',
+          airport_type: 'large_airport',
+          municipality: 'Warszawa',
+          elevation_m: 110.3,
+          source: 'OURAIRPORTS',
+          license: 'Public Domain',
+          attribution: 'OurAirports',
+        },
+        layer: { id: LAYER_IDS.airportCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('EPWA')
+    expect(html).toContain('WAW')
+    expect(html).toContain('Warsaw Chopin')
+    expect(html).toContain('large_airport')
+    expect(html).toContain('110.3 m')
+    expect(html).toContain('OURAIRPORTS')
+    expect(html).toContain('Licencja')
+    expect(html).toContain('Public Domain')
+    expect(html).toContain('Atrybucja')
+    expect(html).toContain('OurAirports')
+  })
+
+  it('opens a navaid popup with a formatted frequency and provenance', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'navaid-1',
+          ident: 'WAW',
+          name: 'Warszawa',
+          navaid_type: 'VOR-DME',
+          frequency_hz: 114900000,
+          elevation_m: 110,
+          associated_airport: 'EPWA',
+          source: 'OURAIRPORTS',
+          license: 'Public Domain',
+          attribution: 'OurAirports',
+        },
+        layer: { id: LAYER_IDS.navaidLabels },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('WAW')
+    expect(html).toContain('VOR-DME')
+    expect(html).toContain('114.900 MHz')
+    expect(html).toContain('EPWA')
+    expect(html).toContain('Public Domain')
+    expect(html).toContain('OurAirports')
+  })
+
+  it('opens an airspace popup with limits and OpenAIP attribution', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'airspace-1',
+          name: 'MTMA DĘBLIN',
+          airspace_type: 'TMA',
+          airspace_class: 'D',
+          lower_limit_m: 609.6,
+          upper_limit_m: 2895.6,
+          source: 'OPENAIP',
+          license: 'CC BY-NC 4.0',
+          attribution: 'OpenAIP',
+        },
+        layer: { id: LAYER_IDS.airspaceFill },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('MTMA DĘBLIN')
+    expect(html).toContain('TMA')
+    expect(html).toContain('D')
+    expect(html).toContain('609.6 m')
+    expect(html).toContain('2895.6 m')
+    expect(html).toContain('Dane referencyjne — nie do nawigacji')
+    expect(html).toContain('CC BY-NC 4.0')
+    expect(html).toContain('OpenAIP')
+  })
+
   it('labels the network-site layer toggle as BTS', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
@@ -1138,6 +1291,11 @@ describe('MapView', () => {
     expect(
       screen.getByRole('checkbox', { name: 'SIIS 2020 (archiwalne)' }),
     ).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Lotniska' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Navaidy' })).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'Przestrzeń powietrzna' }),
+    ).not.toBeChecked()
   })
 
   it('updates the source tile templates when asOf changes', async () => {
@@ -1835,6 +1993,19 @@ describe('applyVisibility live layers', () => {
     ['showHotspots', [LAYER_IDS.externalSiteCircles]],
     ['showOsm', [LAYER_IDS.osmSiteCircles]],
     ['showBroadband', [LAYER_IDS.broadbandSiteCircles]],
+    [
+      'showAirports',
+      [LAYER_IDS.airportCircles, LAYER_IDS.airportLabels],
+    ],
+    ['showNavaids', [LAYER_IDS.navaidCircles, LAYER_IDS.navaidLabels]],
+    [
+      'showAirspaces',
+      [
+        LAYER_IDS.airspaceFill,
+        LAYER_IDS.airspaceLines,
+        LAYER_IDS.airspaceLabels,
+      ],
+    ],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)
