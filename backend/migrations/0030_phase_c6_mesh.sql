@@ -150,6 +150,8 @@ CREATE TABLE mesh_node_optouts (
     requested_at timestamptz NOT NULL DEFAULT now(),
     status varchar(16) NOT NULL DEFAULT 'ACTIVE',
     revoked_at timestamptz,
+    -- Admin account that revoked the local opt-out; NULL while active.
+    revoked_by uuid REFERENCES users(id) ON DELETE SET NULL,
     evidence_url text,
     notes text,
     -- Admin account that recorded the local opt-out; NULL for CLI imports.
@@ -162,13 +164,13 @@ CREATE TABLE mesh_node_optouts (
     CONSTRAINT mesh_node_optouts_status_chk
         CHECK (status IN ('ACTIVE', 'REVOKED')),
     CONSTRAINT mesh_node_optouts_revoked_chk
-        CHECK ((status = 'ACTIVE' AND revoked_at IS NULL)
+        CHECK ((status = 'ACTIVE' AND revoked_at IS NULL AND revoked_by IS NULL)
             OR (status = 'REVOKED' AND revoked_at IS NOT NULL))
 );
 
 CREATE INDEX mesh_node_optouts_active_idx
     ON mesh_node_optouts (source, node_id)
-    WHERE status = 'ACTIVE';
+    WHERE revoked_at IS NULL;
 
 -- Conditional-GET/body-hash state for the two workers. MeshCore has no ETag,
 -- so `body_sha256` is the only cheap change detector.

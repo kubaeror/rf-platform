@@ -1435,6 +1435,8 @@ pub struct MeshOptoutSummary {
     pub requested_at: DateTime<Utc>,
     pub status: String,
     pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_by: Option<Uuid>,
+    pub revoked_by_username: Option<String>,
     pub evidence_url: Option<String>,
     pub notes: Option<String>,
     pub created_by: Option<Uuid>,

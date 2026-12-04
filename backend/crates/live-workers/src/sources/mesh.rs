@@ -518,13 +518,15 @@ fn mesh_http_client(ctx: &WorkerContext) -> anyhow::Result<reqwest::Client> {
         if attempt.previous().len() >= 3 {
             return attempt.stop();
         }
-        let allowed = attempt.url().host_str().is_some_and(|host| {
+        let host = attempt.url().host_str();
+        let allowed = host.is_some_and(|host| {
             matches!(
                 host.to_ascii_lowercase().as_str(),
                 "meshmap.net" | "map.meshcore.io"
             )
         });
-        if allowed {
+        let secure = attempt.url().scheme() == "https";
+        if allowed && secure {
             attempt.follow()
         } else {
             attempt.stop()

@@ -342,7 +342,7 @@ pub async fn revoke_mesh_optout(
     Extension(user): Extension<CurrentUser>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    mesh::revoke_mesh_optout(&state.db, id).await?;
+    mesh::revoke_mesh_optout(&state.db, id, user.id).await?;
 
     tracing::info!(
         admin_user_id = %user.id,

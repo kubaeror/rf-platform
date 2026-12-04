@@ -555,7 +555,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `LIVE_MESHTASTIC_MAX_BYTES` | Meshtastic response body cap, default `16777216` (minimum 4 MiB). |
 | `LIVE_MESHCORE_ENABLED` | Enable the MeshCore Map poller, default `false`; keep it off until written data-reuse permission is accepted. |
 | `LIVE_MESHCORE_INTERVAL_SECS` | MeshCore poll interval, default `900` (minimum `300`; the snapshot is ~13 MiB gzip). |
-| `LIVE_MESHCORE_MAX_BYTES` | MeshCore response body cap, default `67108864` (minimum 16 MiB). |
+| `LIVE_MESHCORE_MAX_BYTES` | MeshCore response body cap, default `67108864` (minimum 64 MiB; the JSON snapshot is about 59 MB). |
 | `LIVE_MESH_POSITION_RETENTION_DAYS` | Mesh position-history retention, default `30` (minimum `7`). |
 | `LIVE_USER_AGENT` | Contactable User-Agent for BrandMeister, FM Poland, and WebSDR requests, for example `"rf-platform-live-workers/0.1 (+https://example.org/contact)"`; quote values containing spaces. |
 | `LIVE_HTTP_TIMEOUT_SECS` | HTTP timeout for live source requests, default `30`. |
@@ -1062,7 +1062,7 @@ shows **Dane live są dostępne tylko dla teraz.**
 | SondeHub | Radiosonde telemetry streamed over MQTT/WebSocket, with a 2 h track per selected sonde. | Continuous stream; reconnect backoff capped at 60 s. | **Dane: SondeHub (CC BY-SA 2.0)**; link to [sondehub.org](https://sondehub.org). |
 | APRS-IS | Receive-only APRS station positions, weather and telemetry from the filtered Poland feed, with 24 h map/API current state and 36 h retention. | Continuous TCP stream; server heartbeat every 20 s, 90 s read timeout, reconnect backoff 1→300 s. | `APRS-IS / T2POLAND` and the originating stations; no formal open-data licence. The worker ships disabled until `APRS_ENABLED=true` and a licensed `APRS_CALLSIGN` are configured. |
 | Meshtastic | Public node metadata from the MeshMap.net `nodes.json` snapshot: names, role, hardware, firmware, region/preset, int32 coordinates, altitude, precision, battery/voltage, and `max(seenBy)` as last heard. | Every 2 min (`LIVE_MESHTASTIC_INTERVAL_SECS=120`); ETag/Last-Modified; 8 h map/API visibility and 24 h retention. | `Meshtastic MQTT via MeshMap.net`; data licence pending written permission. Meshtastic® is a registered trademark of Meshtastic LLC; this site is not affiliated with or endorsed by the project. |
-| MeshCore | Public advert metadata from the MeshCore map: public key, advertised name, type/role, position and radio parameters. `last_advert` is liveness; `updated_date` is not. | Every 15 min (`LIVE_MESHCORE_INTERVAL_SECS=900`) only when `LIVE_MESHCORE_ENABLED=true`; SHA-256 change detection, 30 d visibility and 90 d retention. **Disabled by default** pending written permission. | `MeshCore Map`; no explicit data licence. No telemetry is exposed by the public API. |
+| MeshCore | Public advert metadata from the MeshCore map: public key, advertised name, type/role, position and radio parameters. `last_advert` is liveness; `updated_date` is not. | Every 15 min (`LIVE_MESHCORE_INTERVAL_SECS=900`) only when `LIVE_MESHCORE_ENABLED=true`; SHA-256 change detection, 30 d visibility and 90 d retention. **Disabled by default** pending written permission. | `MeshCore Map`; no explicit data licence. No telemetry is exposed by the public API. API/MVT hide MeshCore rows unless the source catalog is enabled and licence-approved. |
 | WebSDR | Admin-curated receiver list with online/offline health, KiwiSDR `sdr_type`/users/bands/API metadata, and a permission-gated Kiwi import. | Health check every 5 min (`LIVE_WEBSDR_INTERVAL_SECS=300`). | The receiver operator and its own URL; the platform never scrapes websdr.org or a Kiwi directory. |
 
 The Live tab has five sections: **Przemienniki** (search, source and status
@@ -1078,8 +1078,11 @@ changes and enforces retention daily: `sonde_positions` and `web_sdr_checks`
 for 7 days, `live_repeater_history` for 90 days, `live_sondes` 7 days after
 `last_seen_at`, `live_aprs` for 36 hours (clamped 24-48 h) after
 `last_seen_at`, `live_mesh_nodes` for 24 h (Meshtastic) or 90 days (MeshCore),
-and `mesh_node_positions` for 30 days. Active mesh opt-outs are authoritative in
-every worker write and in the API/MVT queries.
+and `mesh_node_positions` for 30 days (configurable with
+`LIVE_MESH_POSITION_RETENTION_DAYS`). Active mesh opt-outs are authoritative in
+every worker write and in the API/MVT queries; revocation keeps `revoked_at` and
+`revoked_by` for audit and re-activation clears them. MeshCore rows are visible
+only while its `source_catalog` row is enabled and licence-approved.
 
 ### Local live commands
 
@@ -1566,10 +1569,11 @@ and attribution, and label the data as reference only, not for navigation.
 | `GET` | `/api/v1/live/web-sdrs` | Curated WebSDR receivers. Query: `bbox`, `status`, `sdr_type`, `limit`, `offset`; includes derived `stale`. |
 | `GET` | `/api/v1/live/summary` | Counts by source/status and the last update timestamps. |
 
-All live routes require a session, return `Cache-Control: no-store` JSON, and
-reject `as_of` with `400`. The Live panel polls repeaters and WebSDR every 60 s,
-sondes every 15 s, and live MVT tiles every 30 s; polling stops when the tab is
-hidden.
+All live routes require a session and reject `as_of` with `400`. JSON is
+`Cache-Control: no-store` except the mesh list, which uses
+`private, max-age=30` with an ETag/304. The Live panel polls repeaters and
+WebSDR every 60 s, sondes every 15 s, and live MVT tiles every 30 s; polling
+stops when the tab is hidden.
 
 ### Watchdogs
 

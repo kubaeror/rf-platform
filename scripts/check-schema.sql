@@ -3800,7 +3800,7 @@ DECLARE
     specs text[] := ARRAY[
         'live_mesh_nodes:id,source,node_id,node_id_native,long_name,short_name,role,hardware,firmware,region,modem_preset,radio_params,location,altitude_m,precision_m,battery_level,voltage,snr,rssi,hops,last_seen_at,last_position_at,source_updated_at,first_seen_at,raw,license,attribution,confidence,row_hash,created_at,updated_at',
         'mesh_node_positions:id,source,node_id,observed_at,location,altitude_m,precision_m,snr,rssi,hops,raw,created_at',
-        'mesh_node_optouts:id,source,node_id,reason,requested_by_hash,requested_at,status,revoked_at,evidence_url,notes,created_by,created_at',
+        'mesh_node_optouts:id,source,node_id,reason,requested_by_hash,requested_at,status,revoked_at,revoked_by,evidence_url,notes,created_by,created_at',
         'mesh_source_state:source,etag,last_modified,body_sha256,last_poll_at,last_success_at,last_item_count,last_error,updated_at'
     ];
     tbl text;

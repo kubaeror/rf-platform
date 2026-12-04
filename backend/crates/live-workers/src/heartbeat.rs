@@ -125,17 +125,21 @@ pub async fn record_worker_run(
 /// Retention follows the design's table: sonde positions and WebSDR checks are
 /// kept for 7 days, sondes 7 days after their last position, APRS current state
 /// 36 hours by default (24-48 h), repeater history and worker runs for 90 days.
-/// The whole prune runs in one transaction.
+/// Mesh position history defaults to 30 days; live mesh rows are pruned on the
+/// source schedule (Meshtastic 24 h, MeshCore 90 d). The whole prune runs in one
+/// transaction.
 pub async fn run_maintenance(pool: &PgPool) -> anyhow::Result<()> {
-    run_maintenance_with_retention(pool, 36).await
+    run_maintenance_with_retention(pool, 36, 30).await
 }
 
-/// [`run_maintenance`] with an explicit APRS retention window in hours.
+/// [`run_maintenance`] with explicit APRS and mesh-position retention windows.
 pub async fn run_maintenance_with_retention(
     pool: &PgPool,
     aprs_retention_hours: i64,
+    mesh_position_retention_days: i64,
 ) -> anyhow::Result<()> {
     let aprs_retention_hours = aprs_retention_hours.clamp(24, 48);
+    let mesh_position_retention_days = mesh_position_retention_days.max(1);
     let mut tx = pool.begin().await?;
 
     let sonde_positions =
@@ -174,8 +178,10 @@ pub async fn run_maintenance_with_retention(
     .rows_affected();
 
     let mesh_positions = sqlx::query(
-        "DELETE FROM mesh_node_positions WHERE observed_at < now() - interval '30 days'",
+        "DELETE FROM mesh_node_positions
+         WHERE observed_at < now() - make_interval(days => $1::int)",
     )
+    .bind(i32::try_from(mesh_position_retention_days).unwrap_or(i32::MAX))
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -617,6 +623,33 @@ mod tests {
                 .expect("remaining web sdr check");
         assert_eq!(check_receiver, receiver_id);
         assert_eq!(check_status, "ONLINE");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn maintenance_uses_the_configured_mesh_position_window(pool: PgPool) {
+        sqlx::query(
+            "INSERT INTO mesh_node_positions (source, node_id, observed_at, location)
+             VALUES
+                 ('MESHTASTIC', '!00000001', now() - interval '8 days',
+                  ST_SetSRID(ST_MakePoint(21, 52), 4326)::geography),
+                 ('MESHTASTIC', '!00000002', now() - interval '6 days',
+                  ST_SetSRID(ST_MakePoint(21, 52), 4326)::geography)",
+        )
+        .execute(&pool)
+        .await
+        .expect("mesh positions");
+
+        run_maintenance_with_retention(&pool, 36, 7)
+            .await
+            .expect("maintenance with a seven-day mesh window");
+
+        let rows: Vec<String> =
+            sqlx::query_scalar("SELECT node_id FROM mesh_node_positions ORDER BY node_id")
+                .fetch_all(&pool)
+                .await
+                .expect("remaining mesh positions");
+        assert_eq!(rows, vec!["!00000002".to_string()]);
     }
 
     #[sqlx::test(migrations = "../../migrations")]

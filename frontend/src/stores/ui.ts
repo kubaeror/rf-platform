@@ -167,7 +167,7 @@ const initialUiState = {
     showWebSdrs: true,
     showMesh: false,
     showMeshtastic: true,
-    showMeshcore: true,
+    showMeshcore: false,
     showHotspots: true,
     showBroadband: true,
     showOsm: true,

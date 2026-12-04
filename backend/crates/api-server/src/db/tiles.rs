@@ -506,9 +506,18 @@ const CURRENT_MESH_NODES_SQL: &str = tile_sql!(
               OR \
               (n.source = 'MESHCORE' AND n.last_seen_at > now() - interval '30 days') \
           ) \
+          AND ( \
+              n.source <> 'MESHCORE' \
+              OR EXISTS ( \
+                  SELECT 1 FROM source_catalog sc \
+                  WHERE sc.key = 'MESHCORE' \
+                    AND sc.enabled \
+                    AND sc.license_status = 'approved' \
+              ) \
+          ) \
           AND NOT EXISTS ( \
               SELECT 1 FROM mesh_node_optouts o \
-              WHERE o.status = 'ACTIVE' \
+              WHERE o.revoked_at IS NULL \
                 AND o.source = n.source AND o.node_id = n.node_id \
           ) \
           AND ST_DWithin(n.location, bounds.center, bounds.radius) \

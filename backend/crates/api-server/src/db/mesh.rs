@@ -19,9 +19,18 @@ use crate::models::{MeshNodeDetail, MeshNodeSummary, MeshNodesSummary, MeshOptou
 pub const MESH_VISIBLE_PREDICATE: &str = "\
     (((n.source = 'MESHTASTIC' AND n.last_seen_at > now() - interval '8 hours') \
       OR (n.source = 'MESHCORE' AND n.last_seen_at > now() - interval '30 days'))) \
+    AND ( \
+        n.source <> 'MESHCORE' \
+        OR EXISTS ( \
+            SELECT 1 FROM source_catalog sc \
+            WHERE sc.key = 'MESHCORE' \
+              AND sc.enabled \
+              AND sc.license_status = 'approved' \
+        ) \
+    ) \
     AND NOT EXISTS ( \
         SELECT 1 FROM mesh_node_optouts o \
-        WHERE o.status = 'ACTIVE' AND o.source = n.source AND o.node_id = n.node_id \
+        WHERE o.revoked_at IS NULL AND o.source = n.source AND o.node_id = n.node_id \
     )";
 
 const MESH_SUMMARY_COLUMNS: &str = "\
@@ -338,10 +347,12 @@ pub async fn list_mesh_optouts(
 ) -> Result<Vec<MeshOptoutSummary>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(
         "SELECT o.id, o.source, o.node_id, o.reason, o.requested_at, o.status, \
-                o.revoked_at, o.evidence_url, o.notes, o.created_by, \
-                u.username AS created_by_username, o.created_at \
+                o.revoked_at, o.revoked_by, o.evidence_url, o.notes, o.created_by, \
+                u.username AS created_by_username, \
+                r.username AS revoked_by_username, o.created_at \
          FROM mesh_node_optouts o \
          LEFT JOIN users u ON u.id = o.created_by \
+         LEFT JOIN users r ON r.id = o.revoked_by \
          WHERE TRUE",
     );
     if let Some(source) = source {
@@ -352,7 +363,7 @@ pub async fn list_mesh_optouts(
         query.push(" AND o.status = ");
         query.push_bind(status);
     }
-    query.push(" ORDER BY (o.status = 'ACTIVE') DESC, o.requested_at DESC, o.id DESC");
+    query.push(" ORDER BY (o.revoked_at IS NULL) DESC, o.requested_at DESC, o.id DESC");
 
     let rows = query
         .build_query_as::<MeshOptoutRow>()
@@ -372,6 +383,8 @@ struct MeshOptoutRow {
     requested_at: DateTime<Utc>,
     status: String,
     revoked_at: Option<DateTime<Utc>>,
+    revoked_by: Option<Uuid>,
+    revoked_by_username: Option<String>,
     evidence_url: Option<String>,
     notes: Option<String>,
     created_by: Option<Uuid>,
@@ -389,6 +402,8 @@ impl From<MeshOptoutRow> for MeshOptoutSummary {
             requested_at: row.requested_at,
             status: row.status,
             revoked_at: row.revoked_at,
+            revoked_by: row.revoked_by,
+            revoked_by_username: row.revoked_by_username,
             evidence_url: row.evidence_url,
             notes: row.notes,
             created_by: row.created_by,
@@ -445,6 +460,7 @@ pub async fn create_mesh_optout(
              created_by = EXCLUDED.created_by,
              status = 'ACTIVE',
              revoked_at = NULL,
+             revoked_by = NULL,
              requested_at = now()
          RETURNING id",
     )
@@ -478,9 +494,12 @@ pub async fn create_mesh_optout(
 
     let row = sqlx::query_as::<_, MeshOptoutRow>(
         "SELECT o.id, o.source, o.node_id, o.reason, o.requested_at, o.status, \
-                o.revoked_at, o.evidence_url, o.notes, o.created_by, \
-                u.username AS created_by_username, o.created_at \
-         FROM mesh_node_optouts o LEFT JOIN users u ON u.id = o.created_by \
+                o.revoked_at, o.revoked_by, o.evidence_url, o.notes, o.created_by, \
+                u.username AS created_by_username, \
+                r.username AS revoked_by_username, o.created_at \
+         FROM mesh_node_optouts o \
+         LEFT JOIN users u ON u.id = o.created_by \
+         LEFT JOIN users r ON r.id = o.revoked_by \
          WHERE o.id = $1",
     )
     .bind(id)
@@ -493,7 +512,11 @@ pub async fn create_mesh_optout(
 
 /// Revoke an opt-out. Returns `false` when the id does not exist (an already
 /// revoked row is treated as success).
-pub async fn revoke_mesh_optout(pool: &PgPool, id: i64) -> Result<bool, ApiError> {
+pub async fn revoke_mesh_optout(
+    pool: &PgPool,
+    id: i64,
+    revoked_by: Uuid,
+) -> Result<bool, ApiError> {
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM mesh_node_optouts WHERE id = $1)")
             .bind(id)
@@ -506,10 +529,11 @@ pub async fn revoke_mesh_optout(pool: &PgPool, id: i64) -> Result<bool, ApiError
 
     sqlx::query(
         "UPDATE mesh_node_optouts
-         SET status = 'REVOKED', revoked_at = now()
-         WHERE id = $1 AND status = 'ACTIVE'",
+         SET status = 'REVOKED', revoked_at = now(), revoked_by = $2
+         WHERE id = $1 AND revoked_at IS NULL",
     )
     .bind(id)
+    .bind(revoked_by)
     .execute(pool)
     .await
     .map_err(|error| write_error("revoke mesh opt-out", error))?;

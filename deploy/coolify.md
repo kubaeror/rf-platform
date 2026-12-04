@@ -1386,7 +1386,9 @@ its data-reuse review is pending; MeshCore stays disabled
 accepted. Both workers store public node metadata only, load the active local
 opt-outs before every write, and fail closed if that query fails. The admin
 opt-out endpoints purge the live row and history in one transaction; revocation
-never restores history.
+keeps the actor/timestamp on the row and never restores history. MeshCore rows
+are hidden from the public API and tiles unless its `source_catalog` row is
+enabled and licence-approved.
 
 `WEBSDR_ALLOW_PRIVATE` must stay `false`. Set `RF_ENV=production` on the
 live-workers resource: startup then refuses to run with

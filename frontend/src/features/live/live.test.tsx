@@ -1728,6 +1728,7 @@ describe('LayerToggles live layers', () => {
 
     expect(mesh).not.toBeChecked()
     expect(meshtastic).toBeChecked()
+    expect(meshcore).not.toBeChecked()
     expect(meshtastic).toBeDisabled()
     expect(meshcore).toBeDisabled()
 

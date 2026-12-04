@@ -95,6 +95,17 @@ fn items(body: &Value) -> &Vec<Value> {
     body["items"].as_array().expect("items array")
 }
 
+async fn approve_meshcore(pool: &PgPool) {
+    sqlx::query(
+        "UPDATE source_catalog
+         SET enabled = true, license_status = 'approved'
+         WHERE key = 'MESHCORE'",
+    )
+    .execute(pool)
+    .await
+    .expect("approve MeshCore test source");
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn live_mesh_requires_auth(pool: PgPool) {
@@ -105,6 +116,42 @@ async fn live_mesh_requires_auth(pool: PgPool) {
         let response = get(&app, uri, &CookieJar::default(), IP_UNAUTH).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn live_mesh_meshcore_is_hidden_until_the_source_is_approved(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LIST,
+        "mesh-gate-admin",
+        "mesh gate password",
+    )
+    .await;
+    seed_mesh(&state.db).await;
+
+    // The migration seeds MESHCORE as disabled/pending, so its rows must not
+    // leak through the public list even before the worker runs.
+    let response = get(&app, "/api/v1/live/mesh-nodes", &jar, IP_LIST).await;
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 2);
+    assert!(
+        items(&body).iter().all(|row| row["source"] != "MESHCORE"),
+        "disabled MeshCore rows must be hidden"
+    );
+
+    approve_meshcore(&state.db).await;
+    let response = get(&app, "/api/v1/live/mesh-nodes", &jar, IP_LIST).await;
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 3);
+    assert!(
+        items(&body).iter().any(|row| row["source"] == "MESHCORE"),
+        "approved MeshCore rows become visible"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -122,6 +169,7 @@ async fn live_mesh_list_is_visible_current_and_never_exposes_raw(pool: PgPool) {
     )
     .await;
     seed_mesh(&state.db).await;
+    approve_meshcore(&state.db).await;
 
     let response = get(&app, "/api/v1/live/mesh-nodes", &jar, IP_LIST).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -186,6 +234,7 @@ async fn live_mesh_filters_are_validated_and_applied(pool: PgPool) {
     )
     .await;
     seed_mesh(&state.db).await;
+    approve_meshcore(&state.db).await;
 
     for (query, expected) in [
         ("source=MESHTASTIC", 2),
@@ -320,6 +369,7 @@ async fn live_mesh_summary_counts_visible_sources(pool: PgPool) {
     )
     .await;
     seed_mesh(&state.db).await;
+    approve_meshcore(&state.db).await;
 
     let response = get(&app, "/api/v1/live/summary", &jar, IP_LIST).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -452,12 +502,53 @@ async fn admin_optouts_are_admin_only_and_delete_live_and_history(pool: PgPool) 
     )
     .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let status: String = sqlx::query_scalar("SELECT status FROM mesh_node_optouts WHERE id = $1")
-        .bind(optout_id)
-        .fetch_one(&state.db)
-        .await
-        .expect("optout status");
+    let (status, revoked_by, revoked_at): (
+        String,
+        Option<uuid::Uuid>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT status, revoked_by, revoked_at FROM mesh_node_optouts WHERE id = $1",
+    )
+    .bind(optout_id)
+    .fetch_one(&state.db)
+    .await
+    .expect("optout status");
     assert_eq!(status, "REVOKED");
+    assert_eq!(revoked_by, Some(admin_id));
+    assert!(revoked_at.is_some(), "revocation must persist a timestamp");
+
+    let list = get(&app, "/api/v1/admin/mesh-optouts", &admin_jar, IP_ADMIN).await;
+    let body = body_json(list).await;
+    let revoked = body["optouts"]
+        .as_array()
+        .expect("optouts")
+        .iter()
+        .find(|row| row["id"] == optout_id)
+        .expect("revoked row");
+    assert_eq!(revoked["revoked_by"], admin_id.to_string());
+    assert_eq!(revoked["revoked_by_username"], "mesh-optout-admin");
+
+    // Re-activating the same public key clears the revocation lifecycle fields.
+    let response = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/mesh-optouts",
+        &admin_jar,
+        IP_ADMIN,
+        json!({
+            "source": "MESHTASTIC",
+            "node_id": "!010b5c24",
+            "reason": "owner request repeated",
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = body_json(response).await;
+    assert_eq!(body["id"].as_i64(), Some(optout_id));
+    assert_eq!(body["status"], "ACTIVE");
+    assert!(body["revoked_at"].is_null());
+    assert!(body["revoked_by"].is_null());
+    assert!(body["revoked_by_username"].is_null());
 
     // Validation: unknown sources, bad ids, and unknown rows are rejected.
     for payload in [
@@ -513,6 +604,7 @@ async fn live_mesh_etag_returns_304_for_an_unchanged_body(pool: PgPool) {
     )
     .await;
     seed_mesh(&state.db).await;
+    approve_meshcore(&state.db).await;
 
     let response = get(&app, "/api/v1/live/mesh-nodes", &jar, IP_LIST).await;
     let etag = response

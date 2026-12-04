@@ -28,14 +28,17 @@ const ROLE_OPTIONS = [
   { value: 'CLIENT', label: 'Client' },
   { value: 'CLIENT_BASE', label: 'Client base' },
   { value: 'CLIENT_MUTE', label: 'Client mute' },
+  { value: 'CLIENT_HIDDEN', label: 'Client hidden' },
   { value: 'ROUTER', label: 'Router' },
   { value: 'ROUTER_CLIENT', label: 'Router client' },
   { value: 'ROUTER_LATE', label: 'Router late' },
   { value: 'REPEATER', label: 'Repeater' },
+  { value: 'REPEATER_LATE', label: 'Repeater late' },
   { value: 'ROOM_SERVER', label: 'Room server' },
   { value: 'TRACKER', label: 'Tracker' },
   { value: 'SENSOR', label: 'Sensor' },
   { value: 'TAK', label: 'TAK' },
+  { value: 'LOST_AND_FOUND', label: 'Lost and found' },
 ]
 
 function sourceVariant(source: string): 'default' | 'secondary' | 'outline' {

@@ -75,7 +75,10 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         tasks.spawn(async move { source_loop(kind, ctx).await });
     }
     let maintenance_hours = ctx.config.aprs_retention_hours;
-    tasks.spawn(async move { maintenance_loop(ctx.pool.clone(), maintenance_hours).await });
+    let mesh_position_days = ctx.config.mesh_position_retention_days;
+    tasks.spawn(async move {
+        maintenance_loop(ctx.pool.clone(), maintenance_hours, mesh_position_days).await
+    });
 
     let outcome = tokio::select! {
         _ = shutdown_signal() => None,
@@ -308,10 +311,20 @@ async fn source_loop(kind: SourceKind, ctx: WorkerContext) -> anyhow::Result<()>
     }
 }
 
-async fn maintenance_loop(pool: PgPool, aprs_retention_hours: i64) -> anyhow::Result<()> {
+async fn maintenance_loop(
+    pool: PgPool,
+    aprs_retention_hours: i64,
+    mesh_position_retention_days: i64,
+) -> anyhow::Result<()> {
     let mut failures = 0_u32;
     loop {
-        match run_maintenance_with_retention(&pool, aprs_retention_hours).await {
+        match run_maintenance_with_retention(
+            &pool,
+            aprs_retention_hours,
+            mesh_position_retention_days,
+        )
+        .await
+        {
             Ok(()) => {
                 failures = 0;
                 tokio::time::sleep(MAINTENANCE_INTERVAL).await;

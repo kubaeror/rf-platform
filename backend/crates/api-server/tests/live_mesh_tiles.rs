@@ -164,7 +164,6 @@ async fn mesh_tile_hides_stale_rows_and_rejects_as_of(pool: PgPool) {
     )
     .await;
 
-    seed_visible(&state.db).await;
     sqlx::query(
         "INSERT INTO live_mesh_nodes
              (source, node_id, long_name, role, location, last_seen_at, raw,
@@ -198,6 +197,22 @@ async fn mesh_tile_hides_stale_rows_and_rejects_as_of(pool: PgPool) {
         "as_of is not supported for live data"
     );
 
+    // The stale rows alone must render an empty tile.
+    let response = get(
+        &app,
+        "/api/v1/map/tiles/mesh_nodes/0/0/0.mvt",
+        &jar,
+        IP_AS_OF,
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        body_bytes(response).await.is_empty(),
+        "stale Meshtastic and MeshCore rows must not render"
+    );
+
+    seed_visible(&state.db).await;
     let response = get(
         &app,
         "/api/v1/map/tiles/mesh_nodes/0/0/0.mvt",
@@ -208,5 +223,59 @@ async fn mesh_tile_hides_stale_rows_and_rejects_as_of(pool: PgPool) {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = body_bytes(response).await;
-    assert!(!bytes.is_empty());
+    assert!(!bytes.is_empty(), "fresh rows render after the stale check");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn mesh_tile_hides_meshcore_until_the_source_is_approved(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_AS_OF,
+        "mesh-tile-gate-admin",
+        "mesh tile gate password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO live_mesh_nodes
+             (source, node_id, long_name, role, location, last_seen_at, raw,
+              license, attribution, row_hash)
+         VALUES
+             ('MESHCORE', repeat('c', 64), 'Gated MeshCore', 'CLIENT',
+              ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326)::geography,
+              now() - interval '1 minute', '{}'::jsonb,
+              'test', 'test', repeat('c', 64))",
+    )
+    .execute(&state.db)
+    .await
+    .expect("MeshCore row");
+
+    let uri = "/api/v1/map/tiles/mesh_nodes/0/0/0.mvt";
+    let response = get(&app, uri, &jar, IP_AS_OF, HeaderMap::new()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        body_bytes(response).await.is_empty(),
+        "disabled MeshCore must not render"
+    );
+
+    sqlx::query(
+        "UPDATE source_catalog
+         SET enabled = true, license_status = 'approved'
+         WHERE key = 'MESHCORE'",
+    )
+    .execute(&state.db)
+    .await
+    .expect("approve MeshCore");
+
+    let response = get(&app, uri, &jar, IP_AS_OF, HeaderMap::new()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !body_bytes(response).await.is_empty(),
+        "approved MeshCore renders"
+    );
 }

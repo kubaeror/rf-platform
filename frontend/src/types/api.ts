@@ -552,6 +552,8 @@ export interface MeshOptoutSummary {
   requested_at: string
   status: 'ACTIVE' | 'REVOKED'
   revoked_at: string | null
+  revoked_by: string | null
+  revoked_by_username: string | null
   evidence_url: string | null
   notes: string | null
   created_by: string | null

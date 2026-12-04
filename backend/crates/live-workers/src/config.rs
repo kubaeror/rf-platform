@@ -542,7 +542,7 @@ impl Config {
             lookup("LIVE_MESHCORE_MAX_BYTES"),
             "LIVE_MESHCORE_MAX_BYTES",
             DEFAULT_MESHCORE_MAX_BYTES,
-            16 * 1024 * 1024,
+            64 * 1024 * 1024,
         )?;
         let meshcore_url = non_empty(lookup("LIVE_MESHCORE_URL"))
             .unwrap_or_else(|| DEFAULT_MESHCORE_URL.to_string());
@@ -801,6 +801,7 @@ mod tests {
             ("LIVE_MESHCORE_INTERVAL_SECS", "299"),
             ("LIVE_MESHTASTIC_MAX_BYTES", "1024"),
             ("LIVE_MESHCORE_MAX_BYTES", "1024"),
+            ("LIVE_MESHCORE_MAX_BYTES", "60000000"),
             ("LIVE_MESH_POSITION_RETENTION_DAYS", "6"),
         ] {
             let error = Config::from_lookup(lookup_from(&[(key, value)]))

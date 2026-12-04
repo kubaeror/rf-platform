@@ -467,7 +467,7 @@ describe('AuthProvider session cache', () => {
     showAprs: false,
     showMesh: false,
     showMeshtastic: true,
-    showMeshcore: true,
+    showMeshcore: false,
     showWebSdrs: true,
     showHotspots: true,
     showBroadband: true,

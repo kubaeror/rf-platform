@@ -22,7 +22,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use std::collections::{HashMap, HashSet};
@@ -1122,6 +1122,9 @@ pub async fn record_web_sdr_check(
     Ok(true)
 }
 
+/// Number of mesh rows per multi-row INSERT/UPDATE statement.
+const MESH_BATCH_SIZE: usize = 500;
+
 const SELECT_MESH_EXISTING_SQL: &str = r"
 SELECT node_id,
        ST_Y(location::geometry)::float8 AS lat,
@@ -1130,22 +1133,6 @@ SELECT node_id,
        last_position_at
 FROM live_mesh_nodes
 WHERE source = $1
-";
-
-const INSERT_MESH_NODE_SQL: &str = r"
-INSERT INTO live_mesh_nodes
-    (source, node_id, node_id_native, long_name, short_name, role, hardware,
-     firmware, region, modem_preset, radio_params, location, altitude_m,
-     precision_m, battery_level, voltage, snr, rssi, hops, last_seen_at,
-     last_position_at, source_updated_at, first_seen_at, raw, license,
-     attribution, confidence, row_hash)
-VALUES
-    ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-     CASE WHEN $12::double precision IS NULL OR $13::double precision IS NULL
-          THEN NULL
-          ELSE ST_SetSRID(ST_MakePoint($13::double precision, $12::double precision), 4326)::geography
-     END,
-     $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 ";
 
 const UPDATE_MESH_NODE_SQL: &str = r"
@@ -1190,21 +1177,10 @@ UPDATE live_mesh_nodes SET
 WHERE source = $1 AND node_id = $2
 ";
 
-const INSERT_MESH_POSITION_SQL: &str = r"
-INSERT INTO mesh_node_positions
-    (source, node_id, observed_at, location, altitude_m, precision_m, snr, rssi,
-     hops, raw)
-VALUES
-    ($1, $2, $3,
-     ST_SetSRID(ST_MakePoint($5::double precision, $4::double precision), 4326)::geography,
-     $6, $7, $8, $9, $10, $11)
-ON CONFLICT (source, node_id, observed_at) DO NOTHING
-";
-
 /// Load the active suppression set. Workers fail closed when this query fails.
 pub async fn active_mesh_optouts(pool: &PgPool) -> anyhow::Result<HashSet<(String, String)>> {
     let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT source, node_id FROM mesh_node_optouts WHERE status = 'ACTIVE'")
+        sqlx::query_as("SELECT source, node_id FROM mesh_node_optouts WHERE revoked_at IS NULL")
             .fetch_all(pool)
             .await?;
 
@@ -1252,6 +1228,7 @@ pub async fn add_mesh_optout(
              created_by = COALESCE(EXCLUDED.created_by, mesh_node_optouts.created_by),
              status = 'ACTIVE',
              revoked_at = NULL,
+             revoked_by = NULL,
              requested_at = now()
          RETURNING id",
     )
@@ -1281,13 +1258,18 @@ pub async fn delete_mesh_optout(pool: &PgPool, source: &str, node_id: &str) -> a
 }
 
 /// Mark an opt-out `REVOKED`. Returns `false` for an unknown id.
-pub async fn revoke_mesh_optout(pool: &PgPool, id: i64) -> anyhow::Result<bool> {
+pub async fn revoke_mesh_optout(
+    pool: &PgPool,
+    id: i64,
+    revoked_by: Option<Uuid>,
+) -> anyhow::Result<bool> {
     let changed = sqlx::query(
         "UPDATE mesh_node_optouts
-         SET status = 'REVOKED', revoked_at = now()
-         WHERE id = $1 AND status = 'ACTIVE'",
+         SET status = 'REVOKED', revoked_at = now(), revoked_by = $2
+         WHERE id = $1 AND revoked_at IS NULL",
     )
     .bind(id)
+    .bind(revoked_by)
     .execute(pool)
     .await?
     .rows_affected();
@@ -1356,6 +1338,8 @@ pub async fn upsert_mesh_nodes(
     let mut seen = 0_i64;
     let mut changed = 0_i64;
     let observed_now = Utc::now();
+    let mut inserts: Vec<&MeshNodeDraft> = Vec::new();
+    let mut history: Vec<&MeshNodeDraft> = Vec::new();
 
     for draft in drafts {
         if optouts.contains(&(draft.source.clone(), draft.node_id.clone())) {
@@ -1379,13 +1363,13 @@ pub async fn upsert_mesh_nodes(
                 }
 
                 if should_insert_mesh_history(&row, draft, observed_now) {
-                    insert_mesh_history(&mut tx, draft).await?;
+                    history.push(draft);
                 }
             }
             None => {
-                bind_mesh_insert(&mut tx, draft).await?;
+                inserts.push(draft);
                 if draft.has_position() {
-                    insert_mesh_history(&mut tx, draft).await?;
+                    history.push(draft);
                 }
                 changed += 1;
             }
@@ -1405,6 +1389,9 @@ pub async fn upsert_mesh_nodes(
         );
     }
 
+    insert_mesh_nodes_batch(&mut tx, &inserts).await?;
+    insert_mesh_history_batch(&mut tx, &history).await?;
+
     tx.commit().await?;
 
     Ok(RunStats { seen, changed })
@@ -1412,47 +1399,102 @@ pub async fn upsert_mesh_nodes(
 
 async fn active_mesh_optouts_in(tx: &mut Tx<'_>) -> anyhow::Result<HashSet<(String, String)>> {
     let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT source, node_id FROM mesh_node_optouts WHERE status = 'ACTIVE'")
+        sqlx::query_as("SELECT source, node_id FROM mesh_node_optouts WHERE revoked_at IS NULL")
             .fetch_all(&mut **tx)
             .await?;
 
     Ok(rows.into_iter().collect())
 }
 
-async fn bind_mesh_insert(tx: &mut Tx<'_>, draft: &MeshNodeDraft) -> anyhow::Result<()> {
-    sqlx::query(INSERT_MESH_NODE_SQL)
-        .bind(&draft.source)
-        .bind(&draft.node_id)
-        .bind(draft.node_id_native.as_deref())
-        .bind(draft.long_name.as_deref())
-        .bind(draft.short_name.as_deref())
-        .bind(draft.role.as_deref())
-        .bind(draft.hardware.as_deref())
-        .bind(draft.firmware.as_deref())
-        .bind(draft.region.as_deref())
-        .bind(draft.modem_preset.as_deref())
-        .bind(&draft.radio_params)
-        .bind(draft.lat)
-        .bind(draft.lon)
-        .bind(draft.altitude_m)
-        .bind(draft.precision_bits)
-        .bind(draft.battery_pct)
-        .bind(draft.voltage_v)
-        .bind(draft.snr)
-        .bind(draft.rssi)
-        .bind(draft.hops)
-        .bind(draft.last_seen_at)
-        .bind(draft.last_position_at)
-        .bind(draft.source_updated_at)
-        .bind(draft.first_seen_at)
-        .bind(&draft.raw)
-        .bind(draft.license)
-        .bind(draft.attribution)
-        .bind(draft.confidence)
-        .bind(&draft.row_hash)
-        .execute(&mut **tx)
-        .await?;
+async fn insert_mesh_nodes_batch(tx: &mut Tx<'_>, drafts: &[&MeshNodeDraft]) -> anyhow::Result<()> {
+    for chunk in drafts.chunks(MESH_BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO live_mesh_nodes
+                 (source, node_id, node_id_native, long_name, short_name, role,
+                  hardware, firmware, region, modem_preset, radio_params, location,
+                  altitude_m, precision_m, battery_level, voltage, snr, rssi, hops,
+                  last_seen_at, last_position_at, source_updated_at, first_seen_at,
+                  raw, license, attribution, confidence, row_hash)
+             VALUES ",
+        );
+        for (index, draft) in chunk.iter().enumerate() {
+            if index > 0 {
+                query.push(", ");
+            }
+            query.push("(");
+            query.push_bind(&draft.source);
+            query.push(", ");
+            query.push_bind(&draft.node_id);
+            query.push(", ");
+            query.push_bind(draft.node_id_native.as_deref());
+            query.push(", ");
+            query.push_bind(draft.long_name.as_deref());
+            query.push(", ");
+            query.push_bind(draft.short_name.as_deref());
+            query.push(", ");
+            query.push_bind(draft.role.as_deref());
+            query.push(", ");
+            query.push_bind(draft.hardware.as_deref());
+            query.push(", ");
+            query.push_bind(draft.firmware.as_deref());
+            query.push(", ");
+            query.push_bind(draft.region.as_deref());
+            query.push(", ");
+            query.push_bind(draft.modem_preset.as_deref());
+            query.push(", ");
+            query.push_bind(&draft.radio_params);
+            query.push(", ");
+            push_mesh_location(&mut query, draft);
+            query.push(", ");
+            query.push_bind(draft.altitude_m);
+            query.push(", ");
+            query.push_bind(draft.precision_bits);
+            query.push(", ");
+            query.push_bind(draft.battery_pct);
+            query.push(", ");
+            query.push_bind(draft.voltage_v);
+            query.push(", ");
+            query.push_bind(draft.snr);
+            query.push(", ");
+            query.push_bind(draft.rssi);
+            query.push(", ");
+            query.push_bind(draft.hops);
+            query.push(", ");
+            query.push_bind(draft.last_seen_at);
+            query.push(", ");
+            query.push_bind(draft.last_position_at);
+            query.push(", ");
+            query.push_bind(draft.source_updated_at);
+            query.push(", ");
+            query.push_bind(draft.first_seen_at);
+            query.push(", ");
+            query.push_bind(&draft.raw);
+            query.push(", ");
+            query.push_bind(draft.license);
+            query.push(", ");
+            query.push_bind(draft.attribution);
+            query.push(", ");
+            query.push_bind(draft.confidence);
+            query.push(", ");
+            query.push_bind(&draft.row_hash);
+            query.push(")");
+        }
+        query.push(" ON CONFLICT (source, node_id) DO NOTHING");
+        query.build().execute(&mut **tx).await?;
+    }
     Ok(())
+}
+
+fn push_mesh_location(query: &mut QueryBuilder<Postgres>, draft: &MeshNodeDraft) {
+    query.push("CASE WHEN ");
+    query.push_bind(draft.lat);
+    query.push("::float8 IS NULL OR ");
+    query.push_bind(draft.lon);
+    query.push("::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(");
+    query.push_bind(draft.lon);
+    query.push("::float8, ");
+    query.push_bind(draft.lat);
+    query.push("::float8), 4326)::geography END");
 }
 
 async fn bind_mesh_update(tx: &mut Tx<'_>, draft: &MeshNodeDraft) -> anyhow::Result<()> {
@@ -1521,7 +1563,7 @@ pub async fn purge_active_mesh_optouts(pool: &PgPool) -> anyhow::Result<u64> {
     sqlx::query(
         "DELETE FROM live_mesh_nodes l
          USING mesh_node_optouts o
-         WHERE o.status = 'ACTIVE'
+         WHERE o.revoked_at IS NULL
            AND l.source = o.source
            AND l.node_id = o.node_id",
     )
@@ -1530,7 +1572,7 @@ pub async fn purge_active_mesh_optouts(pool: &PgPool) -> anyhow::Result<u64> {
     let deleted = sqlx::query(
         "DELETE FROM mesh_node_positions p
          USING mesh_node_optouts o
-         WHERE o.status = 'ACTIVE'
+         WHERE o.revoked_at IS NULL
            AND p.source = o.source
            AND p.node_id = o.node_id",
     )
@@ -1541,27 +1583,55 @@ pub async fn purge_active_mesh_optouts(pool: &PgPool) -> anyhow::Result<u64> {
     Ok(deleted)
 }
 
-async fn insert_mesh_history(tx: &mut Tx<'_>, draft: &MeshNodeDraft) -> anyhow::Result<()> {
-    let (Some(lat), Some(lon)) = (draft.lat, draft.lon) else {
-        return Ok(());
-    };
-    let observed_at = draft.last_position_at.unwrap_or(draft.last_seen_at);
-
-    sqlx::query(INSERT_MESH_POSITION_SQL)
-        .bind(&draft.source)
-        .bind(&draft.node_id)
-        .bind(observed_at)
-        .bind(lat)
-        .bind(lon)
-        .bind(draft.altitude_m)
-        .bind(draft.precision_bits)
-        .bind(draft.snr)
-        .bind(draft.rssi)
-        .bind(draft.hops)
-        .bind(&draft.raw)
-        .execute(&mut **tx)
-        .await?;
+async fn insert_mesh_history_batch(
+    tx: &mut Tx<'_>,
+    drafts: &[&MeshNodeDraft],
+) -> anyhow::Result<()> {
+    for chunk in drafts.chunks(MESH_BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO mesh_node_positions
+                 (source, node_id, observed_at, location, altitude_m, precision_m,
+                  snr, rssi, hops, raw)
+             VALUES ",
+        );
+        for (index, draft) in chunk.iter().enumerate() {
+            if index > 0 {
+                query.push(", ");
+            }
+            query.push("(");
+            query.push_bind(&draft.source);
+            query.push(", ");
+            query.push_bind(&draft.node_id);
+            query.push(", ");
+            query.push_bind(draft.last_position_at.unwrap_or(draft.last_seen_at));
+            query.push(", ");
+            push_mesh_point(&mut query, draft);
+            query.push(", ");
+            query.push_bind(draft.altitude_m);
+            query.push(", ");
+            query.push_bind(draft.precision_bits);
+            query.push(", ");
+            query.push_bind(draft.snr);
+            query.push(", ");
+            query.push_bind(draft.rssi);
+            query.push(", ");
+            query.push_bind(draft.hops);
+            query.push(", ");
+            query.push_bind(&draft.raw);
+            query.push(")");
+        }
+        query.push(" ON CONFLICT (source, node_id, observed_at) DO NOTHING");
+        query.build().execute(&mut **tx).await?;
+    }
     Ok(())
+}
+
+fn push_mesh_point(query: &mut QueryBuilder<Postgres>, draft: &MeshNodeDraft) {
+    query.push("ST_SetSRID(ST_MakePoint(");
+    query.push_bind(draft.lon);
+    query.push("::float8, ");
+    query.push_bind(draft.lat);
+    query.push("::float8), 4326)::geography");
 }
 
 fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {

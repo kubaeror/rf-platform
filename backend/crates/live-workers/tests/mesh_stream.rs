@@ -261,7 +261,7 @@ async fn optout_filters_writes_and_purges_live_and_history(pool: sqlx::PgPool) {
     .execute(&pool)
     .await
     .expect("history");
-    db::add_mesh_optout(
+    let optout_id = db::add_mesh_optout(
         &pool,
         "MESHTASTIC",
         "!010b5c24",
@@ -286,10 +286,32 @@ async fn optout_filters_writes_and_purges_live_and_history(pool: sqlx::PgPool) {
             .expect("history count"),
         0
     );
-    let stats = db::upsert_mesh_nodes(&pool, &[draft])
+    let stats = db::upsert_mesh_nodes(&pool, std::slice::from_ref(&draft))
         .await
         .expect("still filtered");
     assert_eq!(stats.seen, 0);
+
+    // Revocation is durable but stops filtering on the next poll.
+    assert!(
+        db::revoke_mesh_optout(&pool, optout_id, None)
+            .await
+            .expect("revoke")
+    );
+    let stats = db::upsert_mesh_nodes(&pool, &[draft])
+        .await
+        .expect("revoked opt-out no longer filters");
+    assert_eq!(stats.seen, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM mesh_node_optouts
+             WHERE id = $1 AND status = 'REVOKED' AND revoked_at IS NOT NULL"
+        )
+        .bind(optout_id)
+        .fetch_one(&pool)
+        .await
+        .expect("revoked row"),
+        1
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
