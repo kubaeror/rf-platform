@@ -1484,6 +1484,56 @@ pub struct MeshNodeDetailQuery {
     pub as_of: Option<String>,
 }
 
+/// One visible Packet Broker LoRaWAN gateway.
+///
+/// `raw`, contacts, and owner identity are never selected. `source_updated_at`
+/// is the source's registry update time, not a last-seen time.
+#[derive(Debug, Clone, Serialize)]
+pub struct LorawanGateway {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub net_id: String,
+    pub tenant_id: String,
+    pub gateway_id: String,
+    pub eui: Option<String>,
+    pub cluster_id: Option<String>,
+    pub lat: f64,
+    pub lon: f64,
+    pub altitude_m: Option<f64>,
+    pub altitude_known: bool,
+    pub accuracy_m: Option<f64>,
+    pub online: Option<bool>,
+    pub antenna_placement: Option<String>,
+    pub antenna_count: Option<i16>,
+    pub fine_timestamps: Option<bool>,
+    pub frequency_plan: Option<String>,
+    pub frequency_plan_source: String,
+    pub source_updated_at: DateTime<Utc>,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_synced_at: DateTime<Utc>,
+    pub license: Option<String>,
+    pub attribution: String,
+    pub confidence: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LorawanGatewayQuery {
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub online: Option<bool>,
+    pub tenant: Option<String>,
+    pub placement: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LorawanGatewayDetailQuery {
+    pub as_of: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LiveRepeaterQuery {
     pub bbox: Option<String>,

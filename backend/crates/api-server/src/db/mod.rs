@@ -5,6 +5,7 @@ pub mod data_status;
 pub mod external;
 pub mod ingest;
 pub mod live;
+pub mod lorawan;
 pub mod los;
 pub mod manual_imports;
 pub mod mesh;
