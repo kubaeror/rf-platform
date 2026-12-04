@@ -435,10 +435,12 @@ Git and must never be committed.
   card carries `as_of` and a stale badge, and the page links to the default-off
   D-RAP map overlay. D-RAP values are HAF for 1 dB vertical absorption in MHz,
   not absorption decibels.
-- The `/open-data` **Jakość powietrza** tab and the default-off `air_quality`
-  map layer show current GIOŚ stations and the 0–5 AQ index with per-pollutant
-  sub-indices, a stale badge, and the exact GIOŚ attribution. They are
-  current-only and never render historical `as_of` data.
+- The `/open-data` **Jakość powietrza** tab lists current GIOŚ stations with
+  search, a numeric AQI filter, overall AQI/category, a stale badge, and the
+  exact GIOŚ attribution. The default-off `air_quality` map layer shows the same
+  current stations and opens a popup with overall AQI, pollutant sub-indices,
+  source time, and the same attribution. Both are current-only and never render
+  historical `as_of` data.
 - The map is MapLibre GL with the OpenFreeMap dark style from
   `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
   `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
@@ -635,11 +637,14 @@ major PostgreSQL upgrade before restoring or migrating production.
 - **`station_sources`** — per-source provenance for each station: dataset,
   file, URL, license, retrieval time, and the raw JSON record. Multiple sources
   can describe the same station, and `raw` keeps the original row for audit.
-- **`env_stations` / `env_current`** — current-only environment data keyed by
-  `(source_key, external_id)`, separate from the UKE `stations` tables. C10a
-  fills them with GIOŚ air-quality stations and the latest overall AQI plus
-  pollutant sub-indices per station. C10a has no history table and API/MVT reads
-  never join by station name or write the regulatory tables.
+- **`env_stations`** — current-only environment station registry separate from
+  the UKE `stations` tables, keyed by `(source_key, external_id)`. C10a fills it
+  with GIOŚ air-quality stations (name, city, voivodeship, optional location,
+  licence, and attribution).
+- **`env_current`** — latest value per station/variable, unique on
+  `(station_id, variable)`. C10a stores the overall `aqi` plus the
+  `aqi_<pollutant>` sub-indices for each station. C10a has no history table, and
+  API/MVT reads never join by station name or write the regulatory tables.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1799,7 +1804,7 @@ attribution.
 | CelesTrak | Satellite catalog, OMM, group categories, frequency search | USSF GP public data under the **CelesTrak usage policy** — attribute “CelesTrak / Dr. T.S. Kelso”; fetch each group at most once per two-hour update and do not bulk-rehost without legal review. |
 | SatNOGS DB | Transponders, modes, and satellite metadata | **CC BY-SA 4.0** — attribute “SatNOGS DB contributors / Libre Space Foundation” and link https://db.satnogs.org/about/; share-alike applies to a redistributed derived database. |
 | NOAA SWPC | Space weather, geomagnetic indices, and HF absorption (`https://services.swpc.noaa.gov/`) | **Public domain** (US NWS; terms https://www.weather.gov/disclaimer) — attribute “Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.” D-RAP is HAF for 1 dB vertical absorption in MHz, not absorption dB. Do not imply NOAA/NWS endorsement and do not present modified products as official government material. |
-| GIOŚ EKOINFONET | Current air-quality stations (about 288), the 0–5 overall AQ index (0 best, 5 worst), and pollutant sub-indices (`https://api.gios.gov.pl/pjp-api/v1/rest/`) | **CC BY 4.0** (terms https://powietrze.gios.gov.pl/pjp/content/terms_of_service) — attribute “Źródło danych: GIOŚ - EKOINFONET”. Data are not fully verified and may change; show the observation/calculation time and note processed values. Do not exceed two requests per hour per resource; the hourly station-index sweep is the courtesy limit. |
+| GIOŚ EKOINFONET | Current air-quality stations (about 288), the 0–5 overall AQ index (0 best, 5 worst), and pollutant sub-indices (`https://api.gios.gov.pl/pjp-api/v1/rest/`) | **CC BY 4.0** (terms https://powietrze.gios.gov.pl/pjp/content/terms_of_service) — attribute “Źródło danych: GIOŚ - EKOINFONET”. Data are not fully verified and may change; show the observation/calculation time and note processed values. Do not exceed two requests per hour per resource; the hourly station-index sweep stays within that limit (one index request per station per hour, plus one station-list request per cycle). |
 | IMGW | Weather/hydrology (**deferred, not enabled**) | No IMGW data are ingested in this release. The source has no seed, worker, API, or map layer; its CC BY-NC-ND legal review is still pending. Do not enable or deploy an IMGW worker until that review is approved and a separate plan lands. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
