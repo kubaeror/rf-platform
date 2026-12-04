@@ -222,6 +222,48 @@ fn airspace_type_and_class_codes_cover_the_full_schema() {
 }
 
 #[test]
+fn parallel_runways_are_paired_by_suffix_not_just_heading() {
+    let raw = r#"{
+      "type": "FeatureCollection",
+      "features": [
+        {
+          "type": "Feature",
+          "id": 1,
+          "geometry": {"type": "Point", "coordinates": [21.0, 52.1]},
+          "properties": {
+            "_id": "airport-parallel",
+            "name": "PARALLEL AIRFIELD",
+            "type": 2,
+            "country": "PL",
+            "runways": [
+              {"designator": "07L", "trueHeading": 70, "dimension": {"length": {"value": 800, "unit": 0}, "width": {"value": 30, "unit": 0}}, "_id": "rw-07l"},
+              {"designator": "25R", "trueHeading": 250, "dimension": {"length": {"value": 800, "unit": 0}, "width": {"value": 30, "unit": 0}}, "_id": "rw-25r"},
+              {"designator": "07R", "trueHeading": 70, "dimension": {"length": {"value": 900, "unit": 0}, "width": {"value": 30, "unit": 0}}, "_id": "rw-07r"},
+              {"designator": "25L", "trueHeading": 250, "dimension": {"length": {"value": 900, "unit": 0}, "width": {"value": 30, "unit": 0}}, "_id": "rw-25l"}
+            ]
+          }
+        }
+      ]
+    }"#;
+
+    let airports = parse_airports(raw).expect("parallel runway airport parses");
+    assert_eq!(airports.len(), 1);
+    let runways = &airports[0].runways;
+    assert_eq!(
+        runways.len(),
+        2,
+        "07L/25R and 07R/25L are two physical runways"
+    );
+
+    let pairs: Vec<(Option<&str>, Option<&str>)> = runways
+        .iter()
+        .map(|runway| (runway.le_ident.as_deref(), runway.he_ident.as_deref()))
+        .collect();
+    assert!(pairs.contains(&(Some("07L"), Some("25R"))), "{pairs:?}");
+    assert!(pairs.contains(&(Some("07R"), Some("25L"))), "{pairs:?}");
+}
+
+#[test]
 fn a_feature_without_properties_id_is_skipped() {
     let raw = r#"{
       "type": "FeatureCollection",

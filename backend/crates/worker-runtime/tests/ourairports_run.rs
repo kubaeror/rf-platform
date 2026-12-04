@@ -455,6 +455,68 @@ async fn ourairports_429_keeps_the_previous_snapshot(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn ourairports_complete_snapshot_prunes_stale_rows_and_children(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(counts(&pool).await, (4, 2, 2, 4));
+
+    seed_old_row(&pool, "OLD-1").await;
+    sqlx::query(
+        "INSERT INTO external_runways
+             (source, external_id, airport_external_id, airport_ident, length_m,
+              width_m, surface, lighted, closed, raw, fetched_at, updated_at)
+         VALUES ('OURAIRPORTS', 'OLD-RW', 'OLD-1', 'OLD', 500, 20, 'Grass',
+                 false, false, '{}'::jsonb, '2020-01-01T00:00:00Z',
+                 '2020-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .expect("stale runway");
+
+    sqlx::query(
+        "INSERT INTO external_airport_frequencies
+             (source, external_id, airport_external_id, airport_ident,
+              frequency_type, description, frequency_hz, raw, fetched_at,
+              updated_at)
+         VALUES ('OURAIRPORTS', 'OLD-FREQ', 'OLD-1', 'OLD', 'TWR', 'Old tower',
+                 120000000, '{}'::jsonb, '2020-01-01T00:00:00Z',
+                 '2020-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .expect("stale frequency");
+
+    let stats = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 12);
+    assert_eq!(
+        counts(&pool).await,
+        (4, 2, 2, 4),
+        "the complete snapshot prunes the stale airport and its children"
+    );
+
+    let removed: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM external_airports WHERE external_id = 'OLD-1')
+              + (SELECT count(*) FROM external_runways WHERE external_id = 'OLD-RW')
+              + (SELECT count(*) FROM external_airport_frequencies
+                 WHERE external_id = 'OLD-FREQ')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(removed, 0, "the composite FK cascades child deletes");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn ourairports_partial_snapshot_skips_the_prune(pool: PgPool) {
     let server = mock_server(happy_responses()).await;
     set_source(&pool, &server.base_url).await;

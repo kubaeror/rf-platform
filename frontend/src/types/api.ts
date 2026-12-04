@@ -841,10 +841,12 @@ export interface ManualImportsResponse {
 /** Properties emitted by the `airports` MVT layer. */
 export interface AirportFeatureProperties {
   id: string
+  ident: string | null
   icao: string | null
   iata: string | null
   name: string
   airport_type: string | null
+  municipality: string | null
   elevation_m: number | null
   scheduled_service: boolean | null
   source: string

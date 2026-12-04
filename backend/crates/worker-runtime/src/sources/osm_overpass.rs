@@ -405,9 +405,11 @@ async fn fetch_voivodeship(
             record_cache_error_with_next(pool, endpoint, now, error_status, &message, next).await;
             last_error = Some(anyhow::anyhow!(message));
 
-            // A 502/503/504 is an endpoint problem; try the next mirror. Any
-            // other 5xx remains a hard failure, matching the previous worker.
-            if matches!(status.as_u16(), 502..=504) {
+            // A 429 or 502/503/504 is an endpoint problem; try the next mirror.
+            // Any other 5xx remains a hard failure, matching the previous worker.
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || matches!(status.as_u16(), 502..=504)
+            {
                 continue;
             }
             return Err(anyhow::anyhow!(

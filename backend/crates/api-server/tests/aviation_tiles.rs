@@ -147,10 +147,12 @@ async fn airport_and_navaid_tiles_render_only_approved_sources(pool: PgPool) {
         body_bytes(get(&app, airport_uri, &jar, IP_RENDER, HeaderMap::new()).await).await;
     for property in [
         "id",
+        "ident",
         "icao",
         "iata",
         "name",
         "airport_type",
+        "municipality",
         "elevation_m",
         "scheduled_service",
         "source",

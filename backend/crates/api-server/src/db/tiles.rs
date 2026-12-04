@@ -504,7 +504,8 @@ const CURRENT_BROADBAND_SITES_SQL: &str = tile_sql!(
 // prefer OurAirports over any future enrichment source.
 const CURRENT_AIRPORTS_SQL: &str = tile_sql!(
     "features AS ( \
-        SELECT a.id, a.icao, a.iata, a.name, a.airport_type, a.elevation_m, \
+        SELECT a.id, a.ident, a.icao, a.iata, a.name, a.airport_type, \
+               a.municipality, a.elevation_m, \
                a.scheduled_service, a.source, a.license, a.attribution, \
                ST_AsMVTGeom( \
                    ST_Transform(a.location::geometry, 3857), bounds.geom, 4096, 64, true \

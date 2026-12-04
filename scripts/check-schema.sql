@@ -3090,6 +3090,8 @@ DECLARE
         'external_airports_location_gist:external_airports:gist:location',
         'external_airports_source_idx:external_airports:btree:source',
         'external_airports_icao_idx:external_airports:btree:icao',
+        'external_airports_iata_idx:external_airports:btree:iata',
+        'external_airports_name_lower_idx:external_airports:btree:lower(name)',
         'external_runways_source_idx:external_runways:btree:source',
         'external_runways_airport_idx:external_runways:btree:airport_external_id',
         'external_navaids_location_gist:external_navaids:gist:location',
@@ -3102,7 +3104,8 @@ DECLARE
         'external_airspaces_geometry_gist:external_airspaces:gist:geometry',
         'external_airspaces_source_idx:external_airspaces:btree:source',
         'external_airspaces_type_idx:external_airspaces:btree:airspace_type',
-        'external_airspaces_class_idx:external_airspaces:btree:airspace_class'
+        'external_airspaces_class_idx:external_airspaces:btree:airspace_class',
+        'external_airspaces_name_lower_idx:external_airspaces:btree:lower(name)'
     ];
     idx text;
     tbl text;
@@ -3130,6 +3133,44 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'missing index % on public.% using % (first column %)',
                 idx, tbl, method, first_col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_runways:external_runways_airport_fkey:external_airports:c',
+        'external_airport_frequencies:external_airport_frequencies_airport_fkey:external_airports:c'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'f'
+              AND confrelid = to_regclass(format('public.%I', split_part(spec, ':', 3)))
+              AND confdeltype = split_part(spec, ':', 4)
+              AND conkey = ARRAY[
+                  (SELECT attnum FROM pg_attribute
+                   WHERE attrelid = to_regclass(format('public.%I', tbl))
+                     AND attname = 'source'),
+                  (SELECT attnum FROM pg_attribute
+                   WHERE attrelid = to_regclass(format('public.%I', tbl))
+                     AND attname = 'airport_external_id')
+              ]
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be a composite FK to % with delete action %',
+                tbl, con, split_part(spec, ':', 3), split_part(spec, ':', 4);
         END IF;
     END LOOP;
 END

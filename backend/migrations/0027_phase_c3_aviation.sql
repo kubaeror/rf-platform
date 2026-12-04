@@ -53,6 +53,7 @@ CREATE TABLE external_airports (
 CREATE INDEX external_airports_location_gist ON external_airports USING gist (location);
 CREATE INDEX external_airports_source_idx ON external_airports (source);
 CREATE INDEX external_airports_icao_idx ON external_airports (icao);
+CREATE INDEX external_airports_iata_idx ON external_airports (iata);
 CREATE INDEX external_airports_name_lower_idx ON external_airports (lower(name));
 
 CREATE TRIGGER external_airports_set_updated_at
@@ -88,6 +89,9 @@ CREATE TABLE external_runways (
     updated_at timestamptz NOT NULL DEFAULT now(),
     missing_since timestamptz,
     CONSTRAINT external_runways_source_external_id_uq UNIQUE (source, external_id),
+    CONSTRAINT external_runways_airport_fkey
+        FOREIGN KEY (source, airport_external_id)
+        REFERENCES external_airports (source, external_id) ON DELETE CASCADE,
     CONSTRAINT external_runways_length_chk CHECK (length_m IS NULL OR length_m >= 0),
     CONSTRAINT external_runways_width_chk CHECK (width_m IS NULL OR width_m >= 0),
     CONSTRAINT external_runways_le_lat_chk
@@ -168,6 +172,9 @@ CREATE TABLE external_airport_frequencies (
     missing_since timestamptz,
     CONSTRAINT external_airport_frequencies_source_external_id_uq
         UNIQUE (source, external_id),
+    CONSTRAINT external_airport_frequencies_airport_fkey
+        FOREIGN KEY (source, airport_external_id)
+        REFERENCES external_airports (source, external_id) ON DELETE CASCADE,
     CONSTRAINT external_airport_frequencies_hz_chk CHECK (frequency_hz > 0)
 );
 CREATE INDEX external_airport_frequencies_source_idx
@@ -275,4 +282,10 @@ WHERE key = 'OSM';
 -- so update the existing budget row as well as the catalog default.
 UPDATE fetch_budget
 SET min_interval_secs = 3600, daily_limit = 50
+WHERE source_key = 'OSM';
+
+-- The failed production run also left `next_allowed_at` roughly seven days
+-- ahead. Cap it so the next hourly attempt is not blocked by the old value.
+UPDATE fetch_budget
+SET next_allowed_at = LEAST(COALESCE(next_allowed_at, now()), now() + interval '1 hour')
 WHERE source_key = 'OSM';

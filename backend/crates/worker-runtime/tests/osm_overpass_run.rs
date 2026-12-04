@@ -351,6 +351,53 @@ async fn fallback_tries_the_next_endpoint_and_succeeds(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn rate_limited_primary_falls_through_to_a_healthy_endpoint(pool: PgPool) {
+    let primary_requests = Arc::new(Mutex::new(Vec::new()));
+    let secondary_requests = Arc::new(Mutex::new(Vec::new()));
+    let too_many = MockResponse {
+        status: "429 Too Many Requests",
+        headers: vec![("Retry-After", "60")],
+        body: Vec::new(),
+    };
+    let primary = mock_overpass(
+        std::iter::repeat_n(too_many, VOIVODESHIP_BBOXES.len()).collect(),
+        primary_requests.clone(),
+    )
+    .await;
+    let secondary = mock_overpass(
+        std::iter::repeat_n(sample_response(), VOIVODESHIP_BBOXES.len()).collect(),
+        secondary_requests.clone(),
+    )
+    .await;
+    configure_source(&pool, &primary).await;
+    seed_row(&pool, "node/keep", "OSM", "Keep on 429 fallback").await;
+
+    let stats = run_with_endpoints(&pool, &[primary.clone(), secondary.clone()])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 2);
+    assert_eq!(
+        primary_requests.lock().await.len(),
+        VOIVODESHIP_BBOXES.len()
+    );
+    assert_eq!(
+        secondary_requests.lock().await.len(),
+        VOIVODESHIP_BBOXES.len()
+    );
+
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM fetch_cache WHERE source_key = 'OSM' AND request_key = $1",
+    )
+    .bind(&secondary)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "OK", "the healthy endpoint clears the source error");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn all_endpoints_failing_never_prunes(pool: PgPool) {
     let primary_requests = Arc::new(Mutex::new(Vec::new()));
     let secondary_requests = Arc::new(Mutex::new(Vec::new()));

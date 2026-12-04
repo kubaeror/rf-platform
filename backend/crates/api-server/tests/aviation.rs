@@ -334,6 +334,20 @@ async fn airspace_list_is_empty_until_the_source_is_approved(pool: PgPool) {
         .await;
         assert_eq!(body["total"], expected, "{query}");
     }
+
+    let navaids = body_json(get(&app, "/api/v1/navaids", &jar, IP_AIRSPACES).await).await;
+    assert_eq!(navaids["total"], 2);
+    assert!(
+        navaids.to_string().contains("BYZ"),
+        "the approved OpenAIP navaid becomes visible"
+    );
+
+    let airports = body_json(get(&app, "/api/v1/airports", &jar, IP_AIRSPACES).await).await;
+    assert_eq!(airports["total"], 3);
+    assert!(
+        airports.to_string().contains("PENDING OPENAIP AIRPORT"),
+        "the approved OpenAIP airport becomes visible"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

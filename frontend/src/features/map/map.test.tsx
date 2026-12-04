@@ -1160,6 +1160,7 @@ describe('MapView', () => {
       {
         properties: {
           id: 'airport-1',
+          ident: 'EPWA',
           icao: 'EPWA',
           iata: 'WAW',
           name: 'Warsaw Chopin',
@@ -1187,6 +1188,7 @@ describe('MapView', () => {
     expect(html).toContain('WAW')
     expect(html).toContain('Warsaw Chopin')
     expect(html).toContain('large_airport')
+    expect(html).toContain('Warszawa')
     expect(html).toContain('110.3 m')
     expect(html).toContain('OURAIRPORTS')
     expect(html).toContain('Licencja')
@@ -1266,6 +1268,101 @@ describe('MapView', () => {
     expect(html).toContain('Dane referencyjne — nie do nawigacji')
     expect(html).toContain('CC BY-NC 4.0')
     expect(html).toContain('OpenAIP')
+  })
+
+  it('falls back to ident and keeps a valid zero elevation', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'airport-2',
+          ident: 'EPBA',
+          icao: null,
+          name: 'Bielsko',
+          airport_type: 'small_airport',
+          municipality: 'Bielsko-Biała',
+          elevation_m: 0,
+          source: 'OURAIRPORTS',
+          license: 'Public Domain',
+          attribution: 'OurAirports',
+        },
+        layer: { id: LAYER_IDS.airportLabels },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('EPBA')
+    expect(html).toContain('Bielsko-Biała')
+    expect(html).toContain('0 m')
+  })
+
+  it('keeps a zero lower airspace limit', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'airspace-zero',
+          name: 'CTR EPWA',
+          airspace_type: 'CTR',
+          airspace_class: 'D',
+          lower_limit_m: 0,
+          upper_limit_m: 1000,
+          source: 'OPENAIP',
+          license: 'CC BY-NC 4.0',
+          attribution: 'OpenAIP',
+        },
+        layer: { id: LAYER_IDS.airspaceLines },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Dolna granica</dt><dd>0 m</dd>')
+    expect(html).toContain('1000 m')
+  })
+
+  it('selects a station even when an airspace is under the click', async () => {
+    const onSelectStation = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'airspace-under-station',
+          name: 'CTR EPWA',
+          airspace_type: 'CTR',
+          lower_limit_m: 0,
+          upper_limit_m: 1000,
+        },
+        layer: { id: LAYER_IDS.airspaceFill },
+      },
+      {
+        properties: { id: 'station-42' },
+        layer: { id: LAYER_IDS.stationCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectStation })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(onSelectStation).toHaveBeenCalledWith('station-42')
+    expect(mocks.popup.setHTML).not.toHaveBeenCalled()
   })
 
   it('labels the network-site layer toggle as BTS', async () => {

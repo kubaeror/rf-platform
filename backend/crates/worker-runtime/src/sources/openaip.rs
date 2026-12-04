@@ -200,7 +200,7 @@ fn airport_type_label(code: i64) -> Option<String> {
             5 => "Military Aerodrome",
             6 => "Ultra Light Flying Site",
             7 => "Heliport Civil",
-            8 => "Aerodrome Closed",
+            8 => "closed_airport",
             9 => "Airport/Airfield IFR",
             10 => "Airfield Water",
             11 => "Landing Strip",
@@ -409,33 +409,57 @@ fn runway_lighted(runway: &Map<String, Value>) -> Option<bool> {
     runway.get("pilotCtrlLighting").and_then(Value::as_bool)
 }
 
-fn designator_number(designator: &str) -> Option<i64> {
-    let digits: String = designator
-        .trim()
+fn designator_parts(designator: &str) -> Option<(i64, Option<char>)> {
+    let normalized = designator.trim().to_ascii_uppercase();
+    let digits: String = normalized
         .chars()
         .take_while(char::is_ascii_digit)
         .collect();
-    digits
+    let number = digits
         .parse::<i64>()
         .ok()
-        .filter(|value| (1..=36).contains(value))
+        .filter(|value| (1..=36).contains(value))?;
+    let suffix = match normalized[digits.len()..].chars().next() {
+        None => None,
+        Some('L') => Some('L'),
+        Some('C') => Some('C'),
+        Some('R') => Some('R'),
+        Some(_) => return None,
+    };
+    Some((number, suffix))
 }
 
-fn reciprocal(number: i64) -> i64 {
-    if number > 18 {
-        number - 18
-    } else {
-        number + 18
+fn canonical_designator(number: i64, suffix: Option<char>) -> String {
+    match suffix {
+        Some(suffix) => format!("{number:02}{suffix}"),
+        None => format!("{number:02}"),
     }
 }
 
-/// Pairs directional runway entries by reciprocal designator. `04` and `22`
-/// become one strip, `09` and `27` another. A single direction stays a strip
-/// with only the LE end populated.
+fn reciprocal_designator(designator: &str) -> Option<String> {
+    let (number, suffix) = designator_parts(designator)?;
+    let reciprocal = if number > 18 {
+        number - 18
+    } else {
+        number + 18
+    };
+    let reciprocal_suffix = match suffix {
+        Some('L') => Some('R'),
+        Some('R') => Some('L'),
+        Some('C') => Some('C'),
+        Some(_) => return None,
+        None => None,
+    };
+    Some(canonical_designator(reciprocal, reciprocal_suffix))
+}
+
+/// Pairs directional runway entries by exact reciprocal designator, including
+/// the L/C/R suffix. `07L`/`25R` and `07R`/`25L` are separate physical strips;
+/// grouping by the numeric heading alone would collapse parallel runways.
 type RunwayDirection<'a> = (i64, &'a Map<String, Value>);
 
 fn pair_runways(airport_id: &str, runways: &[Value]) -> Vec<OpenAipRunway> {
-    let mut groups: BTreeMap<(i64, i64), Vec<RunwayDirection<'_>>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, String), Vec<RunwayDirection<'_>>> = BTreeMap::new();
     let mut ungrouped = Vec::new();
 
     for runway in runways {
@@ -447,10 +471,16 @@ fn pair_runways(airport_id: &str, runways: &[Value]) -> Vec<OpenAipRunway> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        match designator_number(&designator) {
-            Some(number) => {
-                let reciprocal = reciprocal(number);
-                let key = (number.min(reciprocal), number.max(reciprocal));
+        match designator_parts(&designator) {
+            Some((number, suffix)) => {
+                let canonical = canonical_designator(number, suffix);
+                let reciprocal =
+                    reciprocal_designator(&designator).unwrap_or_else(|| canonical.clone());
+                let key = if canonical <= reciprocal {
+                    (canonical, reciprocal)
+                } else {
+                    (reciprocal, canonical)
+                };
                 groups.entry(key).or_default().push((number, object));
             }
             None => ungrouped.push(object),
@@ -458,8 +488,13 @@ fn pair_runways(airport_id: &str, runways: &[Value]) -> Vec<OpenAipRunway> {
     }
 
     let mut paired = Vec::new();
-    for ((lower, _), mut directions) in groups {
+    for (_, mut directions) in groups {
         directions.sort_by_key(|(number, _)| *number);
+        let lower = directions
+            .iter()
+            .map(|(number, _)| *number)
+            .min()
+            .expect("a runway group has at least one direction");
         let le = directions
             .iter()
             .find(|(number, _)| *number == lower)
@@ -1369,6 +1404,11 @@ mod tests {
     }
 
     #[test]
+    fn closed_open_aip_airports_use_the_ourairports_vocabulary() {
+        assert_eq!(airport_type_label(8).as_deref(), Some("closed_airport"));
+    }
+
+    #[test]
     fn airspace_limit_units_convert_to_metres() {
         assert_eq!(
             limit_metres(Some(&json!({"value": 2000, "unit": 1}))),
@@ -1386,11 +1426,14 @@ mod tests {
 
     #[test]
     fn designator_pairs_are_reciprocal() {
-        assert_eq!(designator_number("04"), Some(4));
-        assert_eq!(designator_number("22"), Some(22));
-        assert_eq!(designator_number("36"), Some(36));
-        assert_eq!(reciprocal(4), 22);
-        assert_eq!(reciprocal(22), 4);
-        assert_eq!(reciprocal(36), 18);
+        assert_eq!(designator_parts("04"), Some((4, None)));
+        assert_eq!(designator_parts("22"), Some((22, None)));
+        assert_eq!(designator_parts("36"), Some((36, None)));
+        assert_eq!(reciprocal_designator("04").as_deref(), Some("22"));
+        assert_eq!(reciprocal_designator("22").as_deref(), Some("04"));
+        assert_eq!(reciprocal_designator("36").as_deref(), Some("18"));
+        assert_eq!(reciprocal_designator("07L").as_deref(), Some("25R"));
+        assert_eq!(reciprocal_designator("07R").as_deref(), Some("25L"));
+        assert_eq!(reciprocal_designator("07C").as_deref(), Some("25C"));
     }
 }

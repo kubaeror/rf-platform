@@ -243,6 +243,18 @@ function frequencyLabel(value: unknown): string | null {
   return `${(hertz / 1_000_000).toFixed(3)} MHz`
 }
 
+/** Formats a stored metre value, keeping a valid zero. */
+function metresLabel(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') {
+    return null
+  }
+  const metres = Number(value)
+  if (!Number.isFinite(metres)) {
+    return null
+  }
+  return `${metres} m`
+}
+
 function airportPopupHtml(properties: Record<string, unknown>): string {
   const rows: [string, unknown][] = [
     ['ICAO', properties.icao ?? properties.ident],
@@ -250,7 +262,7 @@ function airportPopupHtml(properties: Record<string, unknown>): string {
     ['Nazwa', properties.name],
     ['Typ', properties.airport_type],
     ['Gmina', properties.municipality],
-    ['Elewacja', properties.elevation_m ? `${properties.elevation_m} m` : null],
+    ['Elewacja', metresLabel(properties.elevation_m)],
     ['Źródło', properties.source],
     ['Licencja', properties.license],
     ['Atrybucja', properties.attribution],
@@ -265,7 +277,7 @@ function navaidPopupHtml(properties: Record<string, unknown>): string {
     ['Nazwa', properties.name],
     ['Typ', properties.navaid_type],
     ['Częstotliwość', frequencyLabel(properties.frequency_hz)],
-    ['Elewacja', properties.elevation_m ? `${properties.elevation_m} m` : null],
+    ['Elewacja', metresLabel(properties.elevation_m)],
     ['Powiązane lotnisko', properties.associated_airport],
     ['Źródło', properties.source],
     ['Licencja', properties.license],
@@ -280,8 +292,8 @@ function airspacePopupHtml(properties: Record<string, unknown>): string {
     ['Nazwa', properties.name],
     ['Typ', properties.airspace_type],
     ['Klasa', properties.airspace_class],
-    ['Dolna granica', properties.lower_limit_m ? `${properties.lower_limit_m} m` : null],
-    ['Górna granica', properties.upper_limit_m ? `${properties.upper_limit_m} m` : null],
+    ['Dolna granica', metresLabel(properties.lower_limit_m)],
+    ['Górna granica', metresLabel(properties.upper_limit_m)],
     ['Źródło', properties.source],
     ['Licencja', properties.license],
     ['Atrybucja', properties.attribution],
@@ -599,6 +611,21 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              // A station marker wins over the area layers beneath it: a
+              // station inside an airspace must open the station, not the
+              // airspace popup.
+              const station = features.find((feature) =>
+                STATION_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (station) {
+                const stationId = featureStationId(station)
+                if (stationId) {
+                  callbacksRef.current.onSelectStation(stationId)
+                }
+                return
+              }
+
               const airport = features.find(
                 (feature) =>
                   feature.layer?.id === LAYER_IDS.airportCircles ||
@@ -629,18 +656,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (airspace) {
                 openPopup(airspacePopupHtml(airspace.properties ?? {}))
-                return
-              }
-
-              const station = features.find((feature) =>
-                STATION_LAYERS.has(feature.layer?.id ?? ''),
-              )
-
-              if (station) {
-                const stationId = featureStationId(station)
-                if (stationId) {
-                  callbacksRef.current.onSelectStation(stationId)
-                }
                 return
               }
 
