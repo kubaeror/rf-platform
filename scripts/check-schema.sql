@@ -4863,6 +4863,7 @@ DECLARE
         'env_stations:name:text:NO:NULL',
         'env_stations:city:text:YES:NULL',
         'env_stations:voivodeship:text:YES:NULL',
+        'env_stations:location:USER-DEFINED:YES:NULL',
         'env_stations:location_precision:text:NO:NULL',
         'env_stations:metadata:jsonb:NO:NULL',
         'env_stations:first_seen_at:timestamp with time zone:NO:NULL',
@@ -4909,6 +4910,17 @@ BEGIN
             RAISE EXCEPTION '%.% must be % %', tbl, col, typ, nullable;
         END IF;
     END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_attribute
+        WHERE attrelid = to_regclass('public.env_stations')
+          AND attname = 'location'
+          AND NOT attisdropped
+          AND NOT attnotnull
+    ) THEN
+        RAISE EXCEPTION 'env_stations.location must be nullable (attnotnull = false)';
+    END IF;
 
     IF NOT EXISTS (
         SELECT 1
