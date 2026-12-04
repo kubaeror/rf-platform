@@ -149,6 +149,21 @@ fn gone_gateway_row() -> Value {
     })
 }
 
+fn invalid_updated_at_row() -> Value {
+    json!({
+        "netID": "000013",
+        "tenantID": "example-tenant",
+        "id": "invalid-1",
+        "eui": "00000000000000fe",
+        "clusterID": "eu1.example.invalid",
+        "location": {"latitude": 51.60, "longitude": 18.60, "altitude": 90, "accuracy": 8},
+        "antennaPlacement": "OUTDOOR",
+        "antennaCount": 1,
+        "fineTimestamps": false,
+        "online": true
+    })
+}
+
 fn success_responses() -> Vec<MockResponse> {
     vec![ok(PAGE1), ok(PAGE2), ok(EMPTY)]
 }
@@ -494,6 +509,69 @@ async fn partial_pagination_failure_never_hides_or_upserts(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn rows_with_missing_updated_at_stay_visible_but_are_not_upserted(pool: PgPool) {
+    seed_gateway(&pool, "pb:000013:example-tenant:invalid-1", "invalid-1").await;
+
+    let mut snapshot: Value = serde_json::from_slice(PAGE1).unwrap();
+    let page2: Value = serde_json::from_slice(PAGE2).unwrap();
+    snapshot
+        .as_array_mut()
+        .unwrap()
+        .extend(page2.as_array().unwrap().iter().cloned());
+    snapshot
+        .as_array_mut()
+        .unwrap()
+        .push(invalid_updated_at_row());
+    let body = serde_json::to_vec(&snapshot).unwrap();
+
+    for attempt in 1..=2 {
+        let (result, requests) = sync(&pool, vec![ok(body.clone()), ok(EMPTY)]).await;
+        let stats = result.unwrap_or_else(|error| panic!("sync {attempt} must succeed: {error}"));
+        assert_eq!(
+            stats.seen, 4,
+            "sync {attempt} upserts only the four normalizable rows"
+        );
+        assert_eq!(requests.len(), 2);
+
+        #[derive(sqlx::FromRow)]
+        struct InvalidRow {
+            hidden_at: Option<DateTime<Utc>>,
+            retired_at: Option<DateTime<Utc>>,
+            missing_count: i32,
+            source_updated_at: DateTime<Utc>,
+        }
+        let row: InvalidRow = sqlx::query_as(
+            "SELECT hidden_at, retired_at, missing_count, source_updated_at
+             FROM lorawan_gateways
+             WHERE external_id = 'pb:000013:example-tenant:invalid-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row.hidden_at, None,
+            "sync {attempt}: an invalid present row must not be hidden"
+        );
+        assert_eq!(
+            row.retired_at, None,
+            "sync {attempt}: an invalid present row must not be retired"
+        );
+        assert_eq!(
+            row.missing_count, 0,
+            "sync {attempt}: an invalid present row must not accrue a miss"
+        );
+        assert_eq!(
+            row.source_updated_at,
+            DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            "sync {attempt}: the invalid row stays un-upserted"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn bad_request_aborts_without_retry_or_hiding(pool: PgPool) {
     seed_gateway(&pool, "pb:000013:example-tenant:keep-1", "keep-1").await;
 
@@ -637,9 +715,12 @@ async fn first_miss_hides_second_retires_and_reappearance_clears(pool: PgPool) {
     let mut reappeared: Value = serde_json::from_slice(PAGE1).unwrap();
     reappeared.as_array_mut().unwrap().push(gone_gateway_row());
     let page = serde_json::to_vec(&reappeared).unwrap();
-    let (fourth, _) = sync(&pool, vec![ok(page), ok(EMPTY)]).await;
+    let (fourth, _) = sync(&pool, vec![ok(page), ok(PAGE2), ok(EMPTY)]).await;
     let stats = fourth.expect("reappearance sync succeeds");
-    assert_eq!(stats.seen, 4, "three original rows plus the returning row");
+    assert_eq!(
+        stats.seen, 5,
+        "three page-1 rows plus two page-2 registrations, with the boundary duplicate collapsed"
+    );
 
     let cleared: (Option<DateTime<Utc>>, Option<DateTime<Utc>>, i32) = sqlx::query_as(
         "SELECT hidden_at, retired_at, missing_count FROM lorawan_gateways
@@ -649,6 +730,19 @@ async fn first_miss_hides_second_retires_and_reappearance_clears(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(cleared, (None, None, 0), "reappearance clears all state");
+
+    let untouched: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT hidden_at, retired_at FROM lorawan_gateways
+         WHERE external_id = 'pb:000013:example-tenant:test-gw-04'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        untouched,
+        (None, None),
+        "a complete reappearance snapshot must not hide unrelated rows"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

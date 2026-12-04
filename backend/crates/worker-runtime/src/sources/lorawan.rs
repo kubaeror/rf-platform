@@ -330,13 +330,41 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let invalid = filtered.len().saturating_sub(duplicates + by_id.len());
     let normalized: Vec<LorawanGateway> = by_id.into_values().collect();
 
+    // A row that is present upstream but cannot be normalized (for example a
+    // missing/malformed `updatedAt`) must not be treated as disappeared. Keep
+    // every bbox row with identity + location out of the miss lifecycle so the
+    // last good database row stays visible and untouched.
+    let protected_ids: Vec<String> = filtered
+        .iter()
+        .map(external_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
     tracing::info!(
         fetched = fetched_count,
         in_bbox = filtered.len(),
         duplicates,
         invalid,
+        protected = protected_ids.len(),
         "LORAWAN pages parsed"
     );
+    if invalid > 0 {
+        let above_one_percent = (invalid as f64) > (protected_ids.len() as f64 * 0.01);
+        if above_one_percent {
+            tracing::error!(
+                invalid,
+                in_bbox = protected_ids.len(),
+                "LORAWAN invalid row share exceeds 1%; keeping upstream-present rows visible"
+            );
+        } else {
+            tracing::warn!(
+                invalid,
+                in_bbox = protected_ids.len(),
+                "LORAWAN skipped invalid rows; keeping upstream-present rows visible"
+            );
+        }
+    }
 
     if normalized.is_empty() {
         let message = "LoRaWAN response contains no gateways inside the Poland bbox";
@@ -358,11 +386,11 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     )
     .fetch_one(pool)
     .await?;
-    if previous_visible > 0 && (normalized.len() as i64) * 5 < previous_visible * 4 {
+    if previous_visible > 0 && (protected_ids.len() as i64) * 5 < previous_visible * 4 {
         let message = format!(
             "LoRaWAN row count dropped below 80% of the previous visible count \
              ({} < {})",
-            normalized.len(),
+            protected_ids.len(),
             previous_visible
         );
         record_cache_error(
@@ -378,7 +406,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     }
 
     let attribution = policy.attribution.as_deref().unwrap_or(ATTRIBUTION);
-    let stats = match upsert(pool, &normalized, now, attribution).await {
+    let stats = match upsert(pool, &normalized, now, attribution, &protected_ids).await {
         Ok(stats) => stats,
         Err(error) => {
             record_cache_error(
@@ -668,6 +696,7 @@ async fn upsert(
     gateways: &[LorawanGateway],
     now: DateTime<Utc>,
     attribution: &str,
+    protected_ids: &[String],
 ) -> Result<RunStats> {
     let mut tx = pool.begin().await?;
 
@@ -732,10 +761,6 @@ async fn upsert(
         query.build().execute(&mut *tx).await?;
     }
 
-    let seen_ids: Vec<String> = gateways
-        .iter()
-        .map(|gateway| gateway.external_id.clone())
-        .collect();
     let missed = sqlx::query(
         "UPDATE lorawan_gateways
          SET missing_count = missing_count + 1,
@@ -747,7 +772,7 @@ async fn upsert(
          WHERE retired_at IS NULL AND external_id <> ALL($2)",
     )
     .bind(now)
-    .bind(&seen_ids)
+    .bind(protected_ids)
     .execute(&mut *tx)
     .await?
     .rows_affected();
