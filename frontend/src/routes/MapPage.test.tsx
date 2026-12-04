@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import type { ForwardedRef } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -80,18 +80,33 @@ beforeEach(() => {
 
 describe('MapPage D-RAP grid fetching', () => {
   it('does not request the grid in historical mode', async () => {
-    useUiStore.setState({ asOf: '2026-09-30' })
-
-    renderWithProviders(<MapPage />, { route: '/map' })
-
-    expect(await screen.findByTestId('map-view')).toBeInTheDocument()
-    await new Promise((resolve) => setTimeout(resolve, 25))
-
-    expect(gridRequests).toHaveLength(0)
-    expect(mapProps.current).toMatchObject({
+    const initialFilters = useUiStore.getInitialState().filters
+    useUiStore.setState({
       asOf: '2026-09-30',
-      drapGrid: null,
+      filters: { ...initialFilters, showDrapHaf: true },
     })
+
+    const { queryClient } = renderWithProviders(<MapPage />, {
+      route: '/map',
+    })
+
+    // The companion test proves the enabled toggle fetches in current mode.
+    // Here the layer is on but historical mode must keep the query disabled.
+    await waitFor(() => {
+      expect(mapProps.current).toMatchObject({
+        asOf: '2026-09-30',
+        drapGrid: null,
+        filters: expect.objectContaining({ showDrapHaf: true }),
+      })
+    })
+
+    const gridQueries = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['propagation-drap-grid'] })
+    expect(gridQueries).toHaveLength(1)
+    expect(gridQueries[0]?.state.fetchStatus).toBe('idle')
+    expect(gridQueries[0]?.state.data).toBeUndefined()
+    expect(gridRequests).toHaveLength(0)
   })
 
   it('requests the current grid when the D-RAP layer is enabled', async () => {
