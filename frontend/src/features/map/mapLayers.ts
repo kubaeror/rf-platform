@@ -17,7 +17,11 @@ import type { LosLine, MapFilters } from '@/stores/ui'
 import type { SondePosition, StationDetail } from '@/types/api'
 
 import { SOURCE_IDS } from './mapConfig'
-import type { LiveTileLayer, TileLayer } from './mapSources'
+import type {
+  CurrentTileLayer,
+  LiveTileLayer,
+  TileLayer,
+} from './mapSources'
 
 /** Style layer identifiers used by the map and its tests. */
 export const LAYER_IDS = {
@@ -26,6 +30,8 @@ export const LAYER_IDS = {
   linkLines: 'links-lines',
   expiredLinkLines: 'links-expired-lines',
   networkSiteCircles: 'network-sites-circles',
+  externalSiteCircles: 'external-sites-circles',
+  broadbandSiteCircles: 'broadband-sites-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -55,6 +61,8 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.externalSiteCircles,
+  LAYER_IDS.broadbandSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -86,6 +94,11 @@ export type { LosLine }
 /** The LOS line colours shared by the line and target layers. */
 export const LOS_CLEAR_COLOR = '#22c55e'
 export const LOS_BLOCKED_COLOR = '#ef4444'
+
+// Amber/orange and violet keep the open-data layers distinct from the green
+// stations, blue links, purple BTS and cyan/amber live layers.
+export const HOTSPOT_COLOR = '#fb923c'
+export const BROADBAND_COLOR = '#7c3aed'
 
 const STATION_STATUS_COLOR: ExpressionSpecification = [
   'match',
@@ -391,6 +404,38 @@ function networkSiteLayer(): AddLayerObject {
   }
 }
 
+function externalSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.externalSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.externalSites,
+    'source-layer': 'external_sites',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
+      'circle-color': HOTSPOT_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#7c2d12',
+      'circle-opacity': 0.9,
+    },
+  }
+}
+
+function broadbandSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.broadbandSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.broadbandSites,
+    'source-layer': 'broadband_sites',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2, 10, 4],
+      'circle-color': BROADBAND_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#ede9fe',
+      'circle-opacity': 0.8,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -606,7 +651,7 @@ function losTargetLayer(): AddLayerObject {
 
 /** The layer ids that belong to one MVT source, in render order. */
 export function layersForTileLayer(
-  layer: TileLayer | LiveTileLayer,
+  layer: TileLayer | LiveTileLayer | CurrentTileLayer,
 ): string[] {
   switch (layer) {
     case 'stations':
@@ -615,6 +660,10 @@ export function layersForTileLayer(
       return [LAYER_IDS.linkLines, LAYER_IDS.expiredLinkLines]
     case 'network_sites':
       return [LAYER_IDS.networkSiteCircles]
+    case 'external_sites':
+      return [LAYER_IDS.externalSiteCircles]
+    case 'broadband_sites':
+      return [LAYER_IDS.broadbandSiteCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -627,7 +676,7 @@ export function layersForTileLayer(
 /** Add the layers for one MVT source. Used on first render and by the fallback. */
 export function addLayerForTileLayer(
   map: MapLibreMap,
-  layer: TileLayer | LiveTileLayer,
+  layer: TileLayer | LiveTileLayer | CurrentTileLayer,
 ): void {
   switch (layer) {
     case 'stations':
@@ -640,6 +689,12 @@ export function addLayerForTileLayer(
       return
     case 'network_sites':
       map.addLayer(networkSiteLayer())
+      return
+    case 'external_sites':
+      map.addLayer(externalSiteCircleLayer())
+      return
+    case 'broadband_sites':
+      map.addLayer(broadbandSiteCircleLayer())
       return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
@@ -685,6 +740,8 @@ export function addLayers(map: MapLibreMap): void {
   map.addLayer(scanCircleLayer())
   addLayerForTileLayer(map, 'links')
   addLayerForTileLayer(map, 'network_sites')
+  addLayerForTileLayer(map, 'external_sites')
+  addLayerForTileLayer(map, 'broadband_sites')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   map.addLayer(sondeTrackLayer())
@@ -775,8 +832,9 @@ function setLayerVisibility(
 }
 
 /**
- * Show or hide layers from the layer toggles. Live layers never appear in
- * historical mode: they describe current state, not the selected snapshot.
+ * Show or hide layers from the layer toggles. Live and static open-data layers
+ * never appear in historical mode: they describe current state, not the
+ * selected snapshot.
  */
 export function applyVisibility(
   map: MapLibreMap,
@@ -795,6 +853,18 @@ export function applyVisibility(
     map,
     LAYER_IDS.networkSiteCircles,
     filters.showNetworkSites,
+  )
+
+  const currentVisible = asOf === null
+  setLayerVisibility(
+    map,
+    LAYER_IDS.externalSiteCircles,
+    currentVisible && filters.showHotspots,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.broadbandSiteCircles,
+    currentVisible && filters.showBroadband,
   )
 
   const liveVisible = asOf === null

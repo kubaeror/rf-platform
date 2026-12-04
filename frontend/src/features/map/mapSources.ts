@@ -15,6 +15,7 @@ export { SOURCE_IDS }
 
 export type TileLayer = 'stations' | 'links' | 'network_sites'
 export type LiveTileLayer = 'live_repeaters' | 'live_sondes' | 'web_sdrs'
+export type CurrentTileLayer = 'external_sites' | 'broadband_sites'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -29,10 +30,24 @@ export const LIVE_TILE_LAYERS: readonly LiveTileLayer[] = [
   'web_sdrs',
 ]
 
+/**
+ * Current-only open-data layers. They are static: no `as_of` snapshot and no
+ * polling version is ever appended to their tile URLs.
+ */
+export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
+  'external_sites',
+  'broadband_sites',
+]
+
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
   live_repeaters: SOURCE_IDS.liveRepeaters,
   live_sondes: SOURCE_IDS.liveSondes,
   web_sdrs: SOURCE_IDS.webSdrs,
+}
+
+const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
+  external_sites: SOURCE_IDS.externalSites,
+  broadband_sites: SOURCE_IDS.broadbandSites,
 }
 
 /**
@@ -56,6 +71,16 @@ export function buildLiveTileUrl(
   return `/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt?v=${version}`
 }
 
+/**
+ * Build the static template for a current-only open-data layer. The hotspot
+ * tile route requires a category; broadband is archived whole.
+ */
+export function buildCurrentTileUrl(layer: CurrentTileLayer): string {
+  const path = `/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt`
+
+  return layer === 'external_sites' ? `${path}?category=HOTSPOT` : path
+}
+
 function vectorSourceSpecification(url: string): {
   type: 'vector'
   tiles: string[]
@@ -72,7 +97,7 @@ function vectorSourceSpecification(url: string): {
 
 /**
  * Add every MVT source in its stable render order: the historical snapshots
- * first, then the live feeds.
+ * first, then the live feeds, then the static open-data layers.
  */
 export function addDataSources(
   map: MapLibreMap,
@@ -92,16 +117,24 @@ export function addDataSources(
       vectorSourceSpecification(buildLiveTileUrl(layer, liveVersion)),
     )
   }
+
+  for (const layer of CURRENT_TILE_LAYERS) {
+    map.addSource(
+      CURRENT_SOURCE_IDS[layer],
+      vectorSourceSpecification(buildCurrentTileUrl(layer)),
+    )
+  }
 }
 
 /**
  * Point the historical MVT sources at the current `asOf` template.
  *
- * Live sources are excluded: they are current-state only and never accept a
- * snapshot. MapLibre's `VectorTileSource.setTiles` keeps the source and its
- * layers alive, so the map does not flash. When a mock or an older MapLibre
- * lacks it, remove the source and its layers, re-add them, restore the global
- * layer order, and reapply the current filters and visibility.
+ * Live and static open-data sources are excluded: they are current-state only
+ * and never accept a snapshot. MapLibre's `VectorTileSource.setTiles` keeps
+ * the source and its layers alive, so the map does not flash. When a mock or
+ * an older MapLibre lacks it, remove the source and its layers, re-add them,
+ * restore the global layer order, and reapply the current filters and
+ * visibility.
  */
 export function syncSourceTiles(
   map: MapLibreMap,

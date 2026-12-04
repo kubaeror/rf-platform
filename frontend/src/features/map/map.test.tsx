@@ -15,6 +15,7 @@ import {
   stationFilterExpression,
 } from './mapLayers'
 import {
+  buildCurrentTileUrl,
   buildLiveTileUrl,
   buildTileUrl,
   SOURCE_IDS,
@@ -149,8 +150,15 @@ const EMPTY_FILTERS: MapFilters = {
   showLiveRepeaters: true,
   showSondes: true,
   showWebSdrs: true,
+  showHotspots: true,
+  showBroadband: true,
   showLabels: true,
 }
+
+const CURRENT_LAYER_IDS = [
+  LAYER_IDS.externalSiteCircles,
+  LAYER_IDS.broadbandSiteCircles,
+]
 
 const LIVE_LAYER_IDS = [
   LAYER_IDS.liveRepeaterCircles,
@@ -207,6 +215,17 @@ async function waitForMap() {
   })
 }
 
+function addedLayers(): {
+  id?: string
+  paint?: Record<string, unknown>
+}[] {
+  const calls = mocks.map.addLayer.mock.calls as unknown as [
+    layer: { id?: string; paint?: Record<string, unknown> },
+  ][]
+
+  return calls.map(([layer]) => layer)
+}
+
 beforeEach(() => {
   useUiStore.setState(useUiStore.getInitialState(), true)
   vi.clearAllMocks()
@@ -256,6 +275,17 @@ describe('buildLiveTileUrl', () => {
     )
     expect(buildLiveTileUrl('live_repeaters', 7)).toContain(
       '/api/v1/map/tiles/live_repeaters/{z}/{x}/{y}.mvt?v=7',
+    )
+  })
+})
+
+describe('buildCurrentTileUrl', () => {
+  it('keeps the hotspot category and never adds a snapshot query', () => {
+    expect(buildCurrentTileUrl('external_sites')).toBe(
+      '/api/v1/map/tiles/external_sites/{z}/{x}/{y}.mvt?category=HOTSPOT',
+    )
+    expect(buildCurrentTileUrl('broadband_sites')).toBe(
+      '/api/v1/map/tiles/broadband_sites/{z}/{x}/{y}.mvt',
     )
   })
 })
@@ -396,7 +426,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(10)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(12)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -462,6 +492,24 @@ describe('MapView', () => {
         tiles: [buildLiveTileUrl('web_sdrs', 0)],
       }),
     )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.externalSites,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('external_sites')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.broadbandSites,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('broadband_sites')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
 
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -491,6 +539,22 @@ describe('MapView', () => {
         type: 'circle',
         source: SOURCE_IDS.network_sites,
         filter: ['==', ['get', 'site_category'], 'BTS'],
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.externalSiteCircles,
+        type: 'circle',
+        source: SOURCE_IDS.externalSites,
+        'source-layer': 'external_sites',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.broadbandSiteCircles,
+        type: 'circle',
+        source: SOURCE_IDS.broadbandSites,
+        'source-layer': 'broadband_sites',
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -561,6 +625,30 @@ describe('MapView', () => {
     )
 
     expect(mocks.map.addControl).toHaveBeenCalledTimes(3)
+  })
+
+  it('renders the current-only layers above BTS with distinct colours', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const networkSiteIndex = LAYER_ORDER.indexOf(LAYER_IDS.networkSiteCircles)
+    const hotspotIndex = LAYER_ORDER.indexOf(LAYER_IDS.externalSiteCircles)
+    const broadbandIndex = LAYER_ORDER.indexOf(LAYER_IDS.broadbandSiteCircles)
+    const stationIndex = LAYER_ORDER.indexOf(LAYER_IDS.stationCircles)
+
+    expect(networkSiteIndex).toBeGreaterThanOrEqual(0)
+    expect(hotspotIndex).toBeGreaterThan(networkSiteIndex)
+    expect(broadbandIndex).toBeGreaterThan(hotspotIndex)
+    expect(stationIndex).toBeGreaterThan(broadbandIndex)
+
+    const layers = addedLayers()
+    const circleColor = (id: string) =>
+      layers.find((layer) => layer.id === id)?.paint?.['circle-color']
+
+    expect(circleColor(LAYER_IDS.externalSiteCircles)).toBe('#fb923c')
+    expect(circleColor(LAYER_IDS.broadbandSiteCircles)).toBe('#7c3aed')
+    expect(circleColor(LAYER_IDS.networkSiteCircles)).not.toBe('#7c3aed')
+    expect(circleColor(LAYER_IDS.stationCircles)).not.toBe('#fb923c')
   })
 
   it('uses only fields present in the live MVT properties for labels', async () => {
@@ -888,6 +976,71 @@ describe('MapView', () => {
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
   })
 
+  it('opens a hotspot popup with provenance and licence', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'hotspot-1',
+          name: 'Hotspot JST',
+          category: 'HOTSPOT',
+          city: 'Warszawa',
+          commune: 'Warszawa',
+          street: 'ul. Testowa 1',
+          source: 'UKE_HOTSPOTS',
+        },
+        layer: { id: LAYER_IDS.externalSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('Hotspot JST')
+    expect(html).toContain('Warszawa')
+    expect(html).toContain('ul. Testowa 1')
+    expect(html).toContain('UKE_HOTSPOTS')
+    expect(html).toContain('Licencja')
+    expect(html).toContain('CC0 1.0')
+    expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
+  })
+
+  it('marks the broadband popup as SIIS 2020 archival data', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'broadband-1',
+          name: 'SIIS node',
+          operator_name: 'Orange Polska',
+          snapshot_date: '2020-12-31',
+          source: 'UKE_SIIB_BROADBAND',
+        },
+        layer: { id: LAYER_IDS.broadbandSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('SIIS node')
+    expect(html).toContain('Orange Polska')
+    expect(html).toContain('2020-12-31')
+    expect(html).toContain('UKE_SIIB_BROADBAND')
+    expect(html).toContain('SIIS 2020 — dane archiwalne')
+    expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
+  })
+
   it('labels the network-site layer toggle as BTS', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
@@ -898,6 +1051,18 @@ describe('MapView', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('labels the current-only layer toggles', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(
+      screen.getByRole('checkbox', { name: 'Hotspoty JST' }),
+    ).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'SIIS 2020 (archiwalne)' }),
+    ).toBeChecked()
+  })
+
   it('updates the source tile templates when asOf changes', async () => {
     const props = makeProps()
     const { rerender } = render(<MapView {...props} />)
@@ -906,6 +1071,8 @@ describe('MapView', () => {
     mocks.sources[SOURCE_IDS.stations]?.setTiles.mockClear()
     mocks.sources[SOURCE_IDS.links]?.setTiles.mockClear()
     mocks.sources[SOURCE_IDS.network_sites]?.setTiles.mockClear()
+    mocks.sources[SOURCE_IDS.externalSites]?.setTiles.mockClear()
+    mocks.sources[SOURCE_IDS.broadbandSites]?.setTiles.mockClear()
 
     rerender(<MapView {...props} asOf="2026-09-30" />)
 
@@ -920,6 +1087,12 @@ describe('MapView', () => {
     expect(mocks.sources[SOURCE_IDS.network_sites]?.setTiles).toHaveBeenCalledWith(
       [buildTileUrl('network_sites', '2026-09-30')],
     )
+    expect(
+      mocks.sources[SOURCE_IDS.externalSites]?.setTiles,
+    ).not.toHaveBeenCalled()
+    expect(
+      mocks.sources[SOURCE_IDS.broadbandSites]?.setTiles,
+    ).not.toHaveBeenCalled()
   })
 
   it('refreshes the live tile templates when the live version changes', async () => {
@@ -1047,6 +1220,19 @@ describe('MapView', () => {
     await waitForMap()
 
     for (const layerId of LIVE_LAYER_IDS) {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
+  it('hides the current-only layers in historical mode', async () => {
+    render(<MapView {...makeProps({ asOf: '2026-09-30' })} />)
+    await waitForMap()
+
+    for (const layerId of CURRENT_LAYER_IDS) {
       expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
         layerId,
         'visibility',
@@ -1353,6 +1539,14 @@ describe('syncSourceTiles fallback', () => {
         tiles: [buildTileUrl('stations', '2026-09-30')],
       }),
     )
+    expect(fallbackMap.addSource).not.toHaveBeenCalledWith(
+      SOURCE_IDS.externalSites,
+      expect.anything(),
+    )
+    expect(fallbackMap.addSource).not.toHaveBeenCalledWith(
+      SOURCE_IDS.broadbandSites,
+      expect.anything(),
+    )
     expect(fallbackMap.addLayer).toHaveBeenCalledTimes(5)
     expect(fallbackMap.moveLayer.mock.calls.map(([id]) => id)).toEqual([
       ...LAYER_ORDER,
@@ -1518,6 +1712,64 @@ describe('applyVisibility live layers', () => {
         layerId,
         'visibility',
         'visible',
+      )
+    }
+  })
+
+  it('hides the current-only layers in historical mode', () => {
+    const map = { setLayoutProperty: vi.fn() }
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      EMPTY_FILTERS,
+      '2026-09-30',
+    )
+
+    for (const layerId of CURRENT_LAYER_IDS) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
+  it('shows the current-only layers while viewing the present', () => {
+    const map = { setLayoutProperty: vi.fn() }
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      EMPTY_FILTERS,
+      null,
+    )
+
+    for (const layerId of CURRENT_LAYER_IDS) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'visible',
+      )
+    }
+  })
+
+  it.each([
+    ['showHotspots', [LAYER_IDS.externalSiteCircles]],
+    ['showBroadband', [LAYER_IDS.broadbandSiteCircles]],
+  ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
+    const map = { setLayoutProperty: vi.fn() }
+    const hidden = new Set<string>(hiddenLayers)
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      { ...EMPTY_FILTERS, [toggle]: false },
+      null,
+    )
+
+    for (const layerId of CURRENT_LAYER_IDS) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        hidden.has(layerId) ? 'none' : 'visible',
       )
     }
   })

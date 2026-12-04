@@ -83,6 +83,8 @@ export interface MapHandle {
 
 const CLICKABLE_LAYERS = [
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.externalSiteCircles,
+  LAYER_IDS.broadbandSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -162,6 +164,48 @@ function networkSitePopupHtml(
     .join('')
 
   return `<div class="rf-popup"><dl>${body}</dl></div>`
+}
+
+// UKE hotspot rows are published under CC0; the tile properties do not carry
+// the licence, so the popup states the source catalogue value.
+const HOTSPOT_LICENSE = 'CC0 1.0'
+const BROADBAND_ARCHIVAL_NOTE = 'SIIS 2020 — dane archiwalne'
+
+function popupRowsHtml(rows: [string, unknown][]): string {
+  return rows
+    .map(([label, value]) => {
+      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
+    })
+    .join('')
+}
+
+function hotspotPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Miasto', properties.city],
+    ['Gmina', properties.commune],
+    ['Ulica', properties.street],
+    ['Źródło', properties.source],
+    ['Licencja', HOTSPOT_LICENSE],
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+function broadbandPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Operator', properties.operator_name],
+    ['Data migawki', properties.snapshot_date],
+    ['Źródło', properties.source],
+  ]
+
+  return (
+    `<div class="rf-popup">` +
+    `<p class="rf-popup__warning">${BROADBAND_ARCHIVAL_NOTE}</p>` +
+    `<dl>${popupRowsHtml(rows)}</dl>` +
+    `</div>`
+  )
 }
 
 function featureProperty(
@@ -417,21 +461,45 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 layers: CLICKABLE_LAYERS,
               })
 
-              const networkSite = features.find(
-                (feature) =>
-                  feature.layer?.id === LAYER_IDS.networkSiteCircles,
-              )
-
-              if (networkSite) {
+              const openPopup = (html: string) => {
                 popupRef.current?.remove()
                 const popup = new maplibregl.Popup({
                   closeButton: true,
                   offset: 12,
                 })
                   .setLngLat(event.lngLat)
-                  .setHTML(networkSitePopupHtml(networkSite.properties ?? {}))
+                  .setHTML(html)
                   .addTo(instance)
                 popupRef.current = popup
+              }
+
+              const networkSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.networkSiteCircles,
+              )
+
+              if (networkSite) {
+                openPopup(networkSitePopupHtml(networkSite.properties ?? {}))
+                return
+              }
+
+              const externalSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.externalSiteCircles,
+              )
+
+              if (externalSite) {
+                openPopup(hotspotPopupHtml(externalSite.properties ?? {}))
+                return
+              }
+
+              const broadbandSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.broadbandSiteCircles,
+              )
+
+              if (broadbandSite) {
+                openPopup(broadbandPopupHtml(broadbandSite.properties ?? {}))
                 return
               }
 
