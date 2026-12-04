@@ -69,6 +69,17 @@ impl WorkerSource {
             _ => self.interval(),
         }
     }
+
+    /// Delay before the next attempt for a completed run. Skipped runs (for
+    /// example a future fetch-budget gate) and errors retry on the short
+    /// interval; successful runs wait for the normal source cadence.
+    pub fn wait_after(self, result: &Result<Option<RunStats>>) -> Duration {
+        match result {
+            Ok(Some(stats)) if stats.skipped => self.retry_interval(),
+            Err(_) => self.retry_interval(),
+            _ => self.interval(),
+        }
+    }
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -316,5 +327,56 @@ mod tests {
         ] {
             assert_eq!(source.retry_interval(), source.interval());
         }
+    }
+
+    fn success() -> Result<Option<RunStats>> {
+        Ok(Some(RunStats {
+            seen: 1,
+            changed: 1,
+            skipped: false,
+        }))
+    }
+
+    fn skipped() -> Result<Option<RunStats>> {
+        Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }))
+    }
+
+    fn failure() -> Result<Option<RunStats>> {
+        Err(anyhow::anyhow!("mock failure"))
+    }
+
+    #[test]
+    fn wait_after_retries_hourly_for_skips_and_errors() {
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.wait_after(&success()),
+            Duration::from_secs(31_536_000)
+        );
+        assert_eq!(
+            WorkerSource::UkeSiibBroadband.wait_after(&Ok(None)),
+            Duration::from_secs(31_536_000)
+        );
+    }
+
+    #[test]
+    fn wait_after_keeps_normal_intervals_for_other_sources() {
+        assert_eq!(
+            WorkerSource::RadioId.wait_after(&skipped()),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::RadioId.wait_after(&success()),
+            Duration::from_secs(86_400)
+        );
     }
 }

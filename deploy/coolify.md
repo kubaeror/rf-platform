@@ -162,7 +162,7 @@ CI.
 | `rf-uke-hotspots-worker` | `uke-hotspots` | 30 days | UKE JST hotspot list, February 2026 snapshot. |
 | `rf-uke-telecom-operators-worker` | `uke-telecom-operators` | 7 days | UKE telecom-operator register; removed entries stay with status `removed`. |
 | `rf-uke-unlicensed-equipment-worker` | `uke-unlicensed-equipment` | 30 days | About 273 MB ZIP; base-station register, not a product catalogue. |
-| `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. |
+| `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. Failures and budget skips retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
 
 Each app is a separate Docker-image application with one replica, restart
