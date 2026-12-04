@@ -20,6 +20,7 @@ pub enum WorkerSource {
     UkeSiibBroadband,
     UkeTelecomOperators,
     UkeUnlicensedEquipment,
+    UkeNumbering,
 }
 
 impl WorkerSource {
@@ -31,6 +32,7 @@ impl WorkerSource {
             Self::UkeSiibBroadband => "uke-siib-broadband-worker",
             Self::UkeTelecomOperators => "uke-telecom-operators-worker",
             Self::UkeUnlicensedEquipment => "uke-unlicensed-equipment-worker",
+            Self::UkeNumbering => "uke-numbering-worker",
         }
     }
 
@@ -42,6 +44,7 @@ impl WorkerSource {
             Self::UkeSiibBroadband => "UKE_SIIB_BROADBAND",
             Self::UkeTelecomOperators => "UKE_TELECOM_OPERATORS",
             Self::UkeUnlicensedEquipment => "UKE_UNLICENSED_EQUIPMENT",
+            Self::UkeNumbering => "UKE_NUMBERING",
         }
     }
 
@@ -53,6 +56,7 @@ impl WorkerSource {
             Self::UkeSiibBroadband => Duration::from_secs(31_536_000),
             Self::UkeTelecomOperators => Duration::from_secs(604_800),
             Self::UkeUnlicensedEquipment => Duration::from_secs(2_592_000),
+            Self::UkeNumbering => Duration::from_secs(604_800),
         }
     }
 }
@@ -179,6 +183,7 @@ async fn run_inner(
             WorkerSource::UkeUnlicensedEquipment => {
                 crate::sources::uke_unlicensed_equipment::run(pool, &policy).await
             }
+            WorkerSource::UkeNumbering => crate::sources::uke_numbering::run(pool, &policy).await,
         }
     })
     .await?;
