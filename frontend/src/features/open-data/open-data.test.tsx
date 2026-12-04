@@ -211,7 +211,7 @@ function airQualitySummaryHandler() {
     station_count: 288,
     station_with_aqi_count: 280,
     worst_aqi: 3,
-    worst_category: 'Umiarkowany',
+    worst_category: 'Dostateczny',
     mean_aqi: 1.42,
     as_of: '2026-12-04T09:20:00Z',
     stale: false,
@@ -237,7 +237,7 @@ function airQualityHandler() {
     license: 'CC BY 4.0',
     attribution: 'Źródło danych: GIOŚ - EKOINFONET',
     aqi: 3,
-    category: 'Umiarkowany',
+    category: 'Dostateczny',
     observed_at: '2026-12-04T09:20:00Z',
     stale: false,
   }

@@ -85,18 +85,22 @@ export function airQualityColor(aqi: number | null | undefined): string {
     : AIR_QUALITY_MISSING_COLOR
 }
 
-/** Prefer the source category, then the numeric scale, else no data. */
+/**
+ * The numeric AQI is authoritative: GIOŚ categories are derived from it, so a
+ * contradictory source label must never disagree with the colour or filter.
+ * Without a numeric index, keep the source label (or no-data).
+ */
 export function airQualityCategoryLabel(
   category: string | null | undefined,
   aqi: number | null | undefined,
 ): string {
-  if (category) {
-    return category
-  }
-
   const index = normaliseAqi(aqi)
 
-  return index === null ? 'Brak danych' : AIR_QUALITY_CATEGORIES[index]
+  if (index !== null) {
+    return AIR_QUALITY_CATEGORIES[index]
+  }
+
+  return category || 'Brak danych'
 }
 
 function dateFrom(value: string | number): Date | null {
@@ -179,7 +183,7 @@ function subIndexRows(current: AirQualityCurrent[] | undefined): string {
 
   for (const [variable, label] of AIR_QUALITY_SUB_INDICES) {
     const row = byVariable.get(variable)
-    if (!row || (row.value === null && row.category === null)) {
+    if (!row || row.value === null) {
       continue
     }
 
@@ -216,6 +220,7 @@ export function airQualityPopupHtml(
     aqi,
   )
   const missing = aqi === null
+  const badgeCategory = missing ? 'Brak danych' : category
   const color = airQualityColor(aqi)
   const rows: [string, unknown][] = [
     ['Stacja', properties.name],
@@ -238,7 +243,7 @@ export function airQualityPopupHtml(
     `<div class="rf-popup">` +
     `<p class="rf-popup__aqi${missing ? ' rf-popup__aqi--missing' : ''}" ` +
     `data-aqi-missing="${missing ? 'true' : 'false'}" ` +
-    `style="color:${color}">${escapeHtml(category)}</p>` +
+    `style="color:${color}">${escapeHtml(badgeCategory)}</p>` +
     `<dl>${popupRowsHtml(rows)}</dl>` +
     subIndexRows(detail?.current) +
     `<p class="rf-popup__warning">${AIR_QUALITY_PROCESSED_NOTE}</p>` +

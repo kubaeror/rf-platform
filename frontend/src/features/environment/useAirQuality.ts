@@ -2,7 +2,6 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 
 import { apiFetch } from '@/lib/api'
 import type {
-  AirQualityStationDetail,
   AirQualityStationsParams,
   AirQualityStationsResponse,
   AirQualitySummary,
@@ -30,18 +29,5 @@ export function useAirQualityStations(params: AirQualityStationsParams) {
         { query: params, signal },
       ),
     placeholderData: keepPreviousData,
-  })
-}
-
-/** One station with every current overall and pollutant sub-index row. */
-export function useAirQualityStationDetail(id: string | null) {
-  return useQuery<AirQualityStationDetail>({
-    queryKey: ['environment-air-quality-station', id],
-    queryFn: ({ signal }) =>
-      apiFetch<AirQualityStationDetail>(
-        `/api/v1/environment/air-quality/stations/${encodeURIComponent(id ?? '')}`,
-        { signal },
-      ),
-    enabled: id !== null,
   })
 }

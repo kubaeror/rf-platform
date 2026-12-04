@@ -36,7 +36,7 @@ function makeDetail(
       license: AIR_QUALITY_LICENSE,
       attribution: AIR_QUALITY_ATTRIBUTION,
       aqi: 3,
-      category: 'Umiarkowany',
+      category: 'Dostateczny',
       observed_at: '2025-12-04T09:20:00Z',
       stale: false,
     },
@@ -48,7 +48,7 @@ function makeDetail(
         observed_at: '2025-12-04T09:20:00Z',
         fetched_at: '2025-12-04T09:25:00Z',
         quality: 'OK',
-        category: 'Umiarkowany',
+        category: 'Dostateczny',
         critical: 'PM10',
       },
       {
@@ -58,7 +58,7 @@ function makeDetail(
         observed_at: '2025-12-04T09:20:00Z',
         fetched_at: '2025-12-04T09:25:00Z',
         quality: 'OK',
-        category: 'Dobry',
+        category: 'Umiarkowany',
         critical: null,
       },
       {
@@ -68,7 +68,7 @@ function makeDetail(
         observed_at: '2025-12-04T09:20:00Z',
         fetched_at: '2025-12-04T09:25:00Z',
         quality: 'OK',
-        category: 'Umiarkowany',
+        category: 'Dostateczny',
         critical: null,
       },
       {
@@ -126,8 +126,9 @@ describe('air-quality constants', () => {
   })
 
   it('labels a missing index without inventing category zero', () => {
-    expect(airQualityCategoryLabel('Umiarkowany', 3)).toBe('Umiarkowany')
+    expect(airQualityCategoryLabel('Umiarkowany', 2)).toBe('Umiarkowany')
     expect(airQualityCategoryLabel(null, 3)).toBe('Dostateczny')
+    expect(airQualityCategoryLabel('Umiarkowany', 3)).toBe('Dostateczny')
     expect(airQualityCategoryLabel(null, null)).toBe('Brak danych')
   })
 
@@ -150,13 +151,13 @@ describe('airQualityPopupHtml', () => {
       name: 'Warszawa Krucza',
       city: 'Warszawa',
       aqi: 3,
-      category: 'Umiarkowany',
+      category: 'Dostateczny',
       observed_at: OBSERVED_AT_EPOCH,
     })
 
     expect(html).toContain('Warszawa Krucza')
     expect(html).toContain('Warszawa')
-    expect(html).toContain('Umiarkowany')
+    expect(html).toContain('Dostateczny')
     expect(html).toContain('3')
     expect(html).toContain('04.12.2025 09:20 UTC')
     expect(html).toContain(AIR_QUALITY_ATTRIBUTION)
@@ -166,6 +167,20 @@ describe('airQualityPopupHtml', () => {
     expect(html).not.toContain('Brak danych')
   })
 
+  it('normalises a contradictory source category against the numeric AQI', () => {
+    const html = airQualityPopupHtml({
+      id: 'station-aq',
+      name: 'Warszawa Krucza',
+      city: 'Warszawa',
+      aqi: 3,
+      category: 'Umiarkowany',
+      observed_at: OBSERVED_AT_EPOCH,
+    })
+
+    expect(html).toContain('Dostateczny (3)')
+    expect(html).not.toContain('Umiarkowany')
+  })
+
   it('adds present sub-index categories and skips missing ones', () => {
     const html = airQualityPopupHtml(
       {
@@ -173,31 +188,34 @@ describe('airQualityPopupHtml', () => {
         name: 'Warszawa Krucza',
         city: 'Warszawa',
         aqi: 3,
-        category: 'Umiarkowany',
+        category: 'Dostateczny',
         observed_at: OBSERVED_AT_EPOCH,
       },
       makeDetail(),
     )
 
-    expect(html).toContain('<dt>PM10</dt><dd>Dobry (2)</dd>')
-    expect(html).toContain('<dt>PM2,5</dt><dd>Umiarkowany (3)</dd>')
+    expect(html).toContain('<dt>PM10</dt><dd>Umiarkowany (2)</dd>')
+    expect(html).toContain('<dt>PM2,5</dt><dd>Dostateczny (3)</dd>')
     expect(html).not.toContain('<dt>O₃</dt>')
     expect(html).not.toContain('MISSING')
   })
 
-  it('renders missing AQI as a grey no-data state without a value badge', () => {
+  it('renders missing AQI as a grey no-data badge even with a source category', () => {
     const html = airQualityPopupHtml({
       id: 'station-aq',
       name: 'Gdańsk Wrzeszcz',
       city: 'Gdańsk',
       aqi: null,
-      category: null,
+      category: 'Brak indeksu',
       observed_at: null,
     })
 
-    expect(html).toContain('Brak danych')
+    expect(html).toMatch(
+      /data-aqi-missing="true"[^>]*>Brak danych<\/p>/,
+    )
     expect(html).toContain(AIR_QUALITY_MISSING_COLOR)
     expect(html).toContain(AIR_QUALITY_ATTRIBUTION)
+    expect(html).not.toContain('>Brak indeksu</p>')
     expect(html).not.toContain('>0<')
   })
 })

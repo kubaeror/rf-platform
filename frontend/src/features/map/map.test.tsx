@@ -1067,7 +1067,7 @@ describe('MapView', () => {
               license: 'CC BY 4.0',
               attribution: AIR_QUALITY_ATTRIBUTION,
               aqi: 3,
-              category: 'Umiarkowany',
+              category: 'Dostateczny',
               observed_at: '2025-12-04T09:20:00Z',
               stale: false,
             },
@@ -1079,7 +1079,7 @@ describe('MapView', () => {
                 observed_at: '2025-12-04T09:20:00Z',
                 fetched_at: '2025-12-04T09:25:00Z',
                 quality: 'OK',
-                category: 'Dobry',
+                category: 'Umiarkowany',
                 critical: null,
               },
               {
@@ -1103,7 +1103,7 @@ describe('MapView', () => {
           name: 'Warszawa Krucza',
           city: 'Warszawa',
           aqi: 3,
-          category: 'Umiarkowany',
+          category: 'Dostateczny',
           observed_at: 1_764_840_000,
         },
         layer: { id: LAYER_IDS.airQualityCircles },
@@ -1120,13 +1120,13 @@ describe('MapView', () => {
 
     const baseHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(baseHtml).toContain('Warszawa Krucza')
-    expect(baseHtml).toContain('Umiarkowany')
+    expect(baseHtml).toContain('Dostateczny')
     expect(baseHtml).toContain('04.12.2025 09:20 UTC')
     expect(baseHtml).toContain(AIR_QUALITY_ATTRIBUTION)
 
     await waitFor(() => {
       const html = String(mocks.popup.setHTML.mock.calls.at(-1)?.[0])
-      expect(html).toContain('<dt>PM10</dt><dd>Dobry (2)</dd>')
+      expect(html).toContain('<dt>PM10</dt><dd>Umiarkowany (2)</dd>')
     })
     expect(mocks.popup.setHTML.mock.calls.at(-1)?.[0]).not.toContain(
       '<dt>O₃</dt>',
