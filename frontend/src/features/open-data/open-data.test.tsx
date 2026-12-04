@@ -1,0 +1,371 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { OpenDataPage } from '@/routes/OpenDataPage'
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type {
+  Equipment,
+  EquipmentStation,
+  ExternalOperator,
+  NumberingPlan,
+} from '@/types/api'
+
+const operatorRequests: URL[] = []
+const equipmentRequests: URL[] = []
+const numberingRequests: URL[] = []
+const detailRequests: URL[] = []
+
+beforeAll(() => {
+  // Radix Dialog, Sheet, and Select use pointer-capture and scroll APIs that
+  // jsdom does not implement.
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  operatorRequests.length = 0
+  equipmentRequests.length = 0
+  numberingRequests.length = 0
+  detailRequests.length = 0
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  document.cookie = 'rf_csrf=; Max-Age=0; path=/'
+})
+
+function makeOperator(
+  overrides: Partial<ExternalOperator> = {},
+): ExternalOperator {
+  const base: ExternalOperator = {
+    id: '11111111-1111-4111-8111-111111111111',
+    source: 'UKE_TELECOM_OPERATORS',
+    external_id: 'OP-1',
+    name: 'Orange Polska',
+    nip: '5261040828',
+    legal_form: 'spółka akcyjna',
+    region: 'mazowieckie',
+    status: 'active',
+    services: ['PSTN', 'VOIP'],
+    networks: ['PSTN'],
+    website: 'https://example.test/orange',
+    entry_date: '2020-01-01',
+    removal_date: null,
+    license: 'CC0 1.0',
+    attribution: 'Urząd Komunikacji Elektronicznej',
+    confidence: 'HIGH',
+    fetched_at: '2026-12-01T10:00:00Z',
+  }
+
+  return Object.assign(base, overrides)
+}
+
+function makeEquipment(overrides: Partial<Equipment> = {}): Equipment {
+  const base: Equipment = {
+    id: '22222222-2222-4222-8222-222222222222',
+    source: 'UKE_UNLICENSED_EQUIPMENT',
+    external_id: 'EQ-1',
+    entity_name: 'ACME Radio',
+    entity_address: 'ul. Testowa 1, Poznań',
+    legal_form: 'spółka z o.o.',
+    status: 'aktualny',
+    decision_text: null,
+    application_no: 'APP-1',
+    entry_date: '2024-05-01',
+    planned_use_start_date: null,
+    station_count: 2,
+    license: 'CC0 1.0',
+    attribution: 'Urząd Komunikacji Elektronicznej',
+    confidence: 'HIGH',
+    fetched_at: '2026-12-01T10:00:00Z',
+  }
+
+  return Object.assign(base, overrides)
+}
+
+function makeStation(
+  overrides: Partial<EquipmentStation> = {},
+): EquipmentStation {
+  return {
+    id: 1,
+    station_id: 'S-1',
+    station_name: 'Station One',
+    city: 'Poznań',
+    street: 'Testowa',
+    house_no: '1',
+    system_type: 'DMR',
+    cell_type: null,
+    erp: 12.5,
+    latitude: 52.4064,
+    longitude: 16.9252,
+    frequency_specs: [],
+    equipment: {},
+    ...overrides,
+  }
+}
+
+function makePlan(overrides: Partial<NumberingPlan> = {}): NumberingPlan {
+  const base: NumberingPlan = {
+    id: 1,
+    source: 'UKE_NUMBERING',
+    external_id: 'NP-1',
+    category: 'PSTN',
+    number_raw: '12(5,7)',
+    number_prefix: '12',
+    number_pattern: '12xxxxx',
+    number_kind: null,
+    provider_id: 'P-1',
+    provider_name: 'Orange Polska',
+    zone_ab: '2',
+    zone_name: 'Strefa 2',
+    zone_symbol: 'Z2',
+    numbering_area: null,
+    number_type: null,
+    service_code: 'S1',
+    service_description: 'Telefonia stacjonarna',
+    service_entity: null,
+    network: null,
+    location: null,
+    date_added: null,
+    date_deleted: null,
+    modified_at: null,
+    license: 'CC0 1.0',
+    attribution: 'Urząd Komunikacji Elektronicznej',
+    confidence: 'HIGH',
+  }
+
+  return Object.assign(base, overrides)
+}
+
+function page<T>(items: T[]) {
+  return { items, total: items.length, limit: 50, offset: 0 }
+}
+
+function operatorsHandler(getItems: () => ExternalOperator[] = () => []) {
+  return http.get('/api/v1/external-operators', ({ request }) => {
+    operatorRequests.push(new URL(request.url))
+    return HttpResponse.json(page(getItems()))
+  })
+}
+
+function equipmentHandler(getItems: () => Equipment[] = () => []) {
+  return http.get('/api/v1/equipment', ({ request }) => {
+    equipmentRequests.push(new URL(request.url))
+    return HttpResponse.json(page(getItems()))
+  })
+}
+
+function numberingHandler(getItems: () => NumberingPlan[] = () => []) {
+  return http.get('/api/v1/numbering-plans', ({ request }) => {
+    numberingRequests.push(new URL(request.url))
+    return HttpResponse.json(page(getItems()))
+  })
+}
+
+function equipmentDetailHandler(
+  equipment: Equipment,
+  stations: EquipmentStation[],
+) {
+  return http.get('/api/v1/equipment/:id', ({ params, request }) => {
+    detailRequests.push(new URL(request.url))
+
+    if (params.id !== equipment.id) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'equipment not found' } },
+        { status: 404 },
+      )
+    }
+
+    return HttpResponse.json({ equipment, stations })
+  })
+}
+
+function renderPage() {
+  return renderWithProviders(<OpenDataPage />, { route: '/open-data' })
+}
+
+async function selectOption(
+  user: ReturnType<typeof userEvent.setup>,
+  combobox: string,
+  option: string,
+) {
+  await user.click(screen.getByRole('combobox', { name: combobox }))
+  await user.click(await screen.findByRole('option', { name: option }))
+}
+
+describe('OpenDataPage', () => {
+  it('renders the three tabs and switches between datasets', async () => {
+    const user = userEvent.setup()
+    server.use(
+      operatorsHandler(() => [makeOperator()]),
+      equipmentHandler(() => [makeEquipment()]),
+      numberingHandler(() => [makePlan()]),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByRole('tab', { name: 'Operatorzy' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('Orange Polska')).toBeInTheDocument()
+    expect(screen.getByText('5261040828')).toBeInTheDocument()
+    expect(screen.getByText('PSTN, VOIP')).toBeInTheDocument()
+    expect(screen.getByText(/CC0 1\.0/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Urząd Komunikacji Elektronicznej/),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Urządzenia' }))
+
+    expect(
+      await screen.findByRole('tab', { name: 'Urządzenia' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('ACME Radio')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Numeracja' }))
+
+    expect(
+      await screen.findByRole('tab', { name: 'Numeracja' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('12(5,7)')).toBeInTheDocument()
+  })
+
+  it('sends the operator search as a debounced q parameter', async () => {
+    const user = userEvent.setup()
+    server.use(operatorsHandler(() => [makeOperator()]))
+
+    renderPage()
+
+    await user.type(
+      await screen.findByRole('searchbox', { name: 'Szukaj operatora' }),
+      'Orange',
+    )
+
+    await waitFor(() => {
+      expect(operatorRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
+      expect(operatorRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+  })
+
+  it('opens the equipment detail drawer and shows station conditions', async () => {
+    const user = userEvent.setup()
+    const equipment = makeEquipment()
+    server.use(
+      operatorsHandler(() => []),
+      equipmentHandler(() => [equipment]),
+      equipmentDetailHandler(equipment, [
+        makeStation(),
+        makeStation({
+          id: 2,
+          station_id: 'S-2',
+          station_name: 'Station Two',
+          city: 'Warszawa',
+          system_type: 'LTE',
+          erp: 7.5,
+          latitude: 52.2297,
+          longitude: 21.0122,
+        }),
+      ]),
+    )
+
+    renderPage()
+    await user.click(
+      await screen.findByRole('tab', { name: 'Urządzenia' }),
+    )
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Szczegóły urządzenia ACME Radio',
+      }),
+    )
+
+    const drawer = await screen.findByTestId('equipment-detail-drawer')
+    expect(within(drawer).getByText('Station One')).toBeInTheDocument()
+    expect(within(drawer).getByText('Poznań')).toBeInTheDocument()
+    expect(within(drawer).getByText('DMR')).toBeInTheDocument()
+    expect(within(drawer).getByText('12.5')).toBeInTheDocument()
+    expect(within(drawer).getByText('52.4064')).toBeInTheDocument()
+    expect(within(drawer).getByText('Station Two')).toBeInTheDocument()
+    expect(detailRequests).toHaveLength(1)
+    expect(detailRequests[0]?.pathname).toBe(`/api/v1/equipment/${equipment.id}`)
+  })
+
+  it('preserves numbering range text and leading zeroes, and filters by category', async () => {
+    const user = userEvent.setup()
+    server.use(
+      operatorsHandler(() => []),
+      numberingHandler(() => [
+        makePlan(),
+        makePlan({
+          id: 2,
+          external_id: 'NP-2',
+          category: 'MNC',
+          number_raw: '01',
+          provider_name: 'Orange Polska',
+          zone_name: 'Strefa 1',
+          service_description: 'Sieć ruchoma',
+        }),
+      ]),
+    )
+
+    renderPage()
+    await user.click(await screen.findByRole('tab', { name: 'Numeracja' }))
+
+    expect(await screen.findByText('12(5,7)')).toBeInTheDocument()
+    expect(screen.getByText('01')).toBeInTheDocument()
+
+    await selectOption(user, 'Filtr kategorii numeracji', 'PSTN')
+
+    await waitFor(() => {
+      expect(numberingRequests.at(-1)?.searchParams.get('category')).toBe('PSTN')
+      expect(numberingRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+    expect(screen.getByText('12(5,7)')).toBeInTheDocument()
+  })
+
+  it('shows the not-yet-run empty state on every tab', async () => {
+    const user = userEvent.setup()
+    server.use(
+      operatorsHandler(() => []),
+      equipmentHandler(() => []),
+      numberingHandler(() => []),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByText(/worker nie uruchomił się jeszcze/i),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Urządzenia' }))
+    expect(
+      await screen.findByText(/worker nie uruchomił się jeszcze/i),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Numeracja' }))
+    expect(
+      await screen.findByText(/worker nie uruchomił się jeszcze/i),
+    ).toBeInTheDocument()
+  })
+
+  it('is available to authenticated non-admin users', async () => {
+    server.use(
+      http.get('/api/v1/auth/me', () =>
+        HttpResponse.json({
+          user: { id: 'user-1', username: 'anna', role: 'user' },
+        }),
+      ),
+      operatorsHandler(() => [makeOperator()]),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('open-data-page')).toBeInTheDocument()
+    expect(screen.queryByTestId('access-denied')).not.toBeInTheDocument()
+    expect(await screen.findByText('Orange Polska')).toBeInTheDocument()
+  })
+})

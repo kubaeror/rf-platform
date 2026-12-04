@@ -559,6 +559,112 @@ export type WatchdogsResponse = Page<WatchdogSummary>
 
 export type AlertEventsResponse = Page<AlertEventSummary>
 
+/**
+ * One telecom-operator register entry. `services` and `networks` are opaque
+ * JSONB arrays in the source and must be rendered without assuming a shape.
+ */
+export interface ExternalOperator {
+  id: string
+  source: string
+  external_id: string
+  name: string
+  nip: string | null
+  legal_form: string | null
+  region: string | null
+  status: string | null
+  services: unknown
+  networks: unknown
+  website: string | null
+  entry_date: string | null
+  removal_date: string | null
+  license: string | null
+  attribution: string | null
+  confidence: string | null
+  fetched_at: string
+}
+
+export type ExternalOperatorsResponse = Page<ExternalOperator>
+
+/** One unlicensed-equipment register entry as returned by the list endpoint. */
+export interface Equipment {
+  id: string
+  source: string
+  external_id: string
+  entity_name: string
+  entity_address: string | null
+  legal_form: string | null
+  status: string | null
+  decision_text: string | null
+  application_no: string | null
+  entry_date: string | null
+  planned_use_start_date: string | null
+  station_count: number
+  license: string | null
+  attribution: string | null
+  confidence: string
+  fetched_at: string
+}
+
+export type EquipmentResponse = Page<Equipment>
+
+/** One `Warunki wykorzystania` station row attached to an equipment entry. */
+export interface EquipmentStation {
+  id: number
+  station_id: string | null
+  station_name: string | null
+  city: string | null
+  street: string | null
+  house_no: string | null
+  system_type: string | null
+  cell_type: string | null
+  erp: number | null
+  latitude: number | null
+  longitude: number | null
+  frequency_specs: unknown
+  equipment: unknown
+}
+
+/** One equipment entry plus up to 500 station conditions. */
+export interface EquipmentDetail {
+  equipment: Equipment
+  stations: EquipmentStation[]
+}
+
+/**
+ * One numbering-plan row. `number_raw` is returned verbatim; the UI must never
+ * reformat it, so leading zeroes and range syntax such as `12(5,7)` survive.
+ */
+export interface NumberingPlan {
+  id: number
+  source: string
+  external_id: string
+  category: string
+  number_raw: string
+  number_prefix: string | null
+  number_pattern: string | null
+  number_kind: string | null
+  provider_id: string | null
+  provider_name: string | null
+  zone_ab: string | null
+  zone_name: string | null
+  zone_symbol: string | null
+  numbering_area: string | null
+  number_type: string | null
+  service_code: string | null
+  service_description: string | null
+  service_entity: string | null
+  network: string | null
+  location: string | null
+  date_added: string | null
+  date_deleted: string | null
+  modified_at: string | null
+  license: string | null
+  attribution: string | null
+  confidence: string
+}
+
+export type NumberingPlansResponse = Page<NumberingPlan>
+
 /** Database versions and size shown on the admin data-status page. */
 export interface DataStatusDatabase {
   postgres_version: string
