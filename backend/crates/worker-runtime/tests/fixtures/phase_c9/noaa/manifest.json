@@ -1,0 +1,100 @@
+{
+  "source": "NOAA SWPC",
+  "base_url": "https://services.swpc.noaa.gov/",
+  "licence": "public domain (NOAA/NWS)",
+  "attribution": "Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.",
+  "fetched_at": "2026-12-04T09:20:00Z",
+  "notes": "Static fixtures copied from /tmp/opencode/research/phase-c/c9 on 2026-12-04. RTSW/X-ray/proton arrays are sampled by minute to keep the 24-hour span; Kp, scales, alerts, F10.7, solar cycle, Dst and D-RAP are complete responses.",
+  "files": {
+    "kp_3h.json": {
+      "upstream_path": "products/noaa-planetary-k-index.json",
+      "bytes": 4540,
+      "sha256": "63427705fcc34c855c096f8ade59344e4d75940a2ffb57a6cef0761488fad85a"
+    },
+    "kp_1m.json": {
+      "upstream_path": "json/planetary_k_index_1m.json",
+      "bytes": 27930,
+      "sha256": "159e96a4b917dd6ee8a92898c24e22c83331e0341f7cfdf25afbef14236edd6f"
+    },
+    "kp_forecast.json": {
+      "upstream_path": "products/noaa-planetary-k-index-forecast.json",
+      "bytes": 6887,
+      "sha256": "71d56e058e6ab1f0e6b2c97613d25469bbc1625ebc2d91fafcb4a5b4042d03cc"
+    },
+    "scales.json": {
+      "upstream_path": "products/noaa-scales.json",
+      "bytes": 1593,
+      "sha256": "bfd56e55205e919b0dc06875cd0ce51d9c8b8f4576c7279959eb6a619ba1d241"
+    },
+    "alerts.json": {
+      "upstream_path": "products/alerts.json",
+      "bytes": 7514,
+      "sha256": "da9a4dc90cad25876d8106e432425314919f4ddf54b0d8322d942a8ffea976e2"
+    },
+    "solar_wind_summary.json": {
+      "upstream_path": "products/summary/solar-wind-speed.json",
+      "bytes": 55,
+      "sha256": "39dce9e482dc1249ee9a756fa1e9b34e3c040ae2785b06d42e143d7fa2a8254d"
+    },
+    "solar_wind_mag_summary.json": {
+      "upstream_path": "products/summary/solar-wind-mag-field.json",
+      "bytes": 55,
+      "sha256": "24ab1fb36ae8228e54d824b163ddd383e5e12e811eadcaa6c58a7404d8f4aa69"
+    },
+    "f107_summary.json": {
+      "upstream_path": "products/summary/10cm-flux.json",
+      "bytes": 47,
+      "sha256": "4f1d18eff6e8a7f6bf295a74ea8bb3fa149c3d03ea566e6075f290bf453a77b9"
+    },
+    "solar_wind_1m.json": {
+      "upstream_path": "json/rtsw/rtsw_wind_1m.json",
+      "bytes": 274497,
+      "sha256": "3831019ecda757249e54ddfb26e3903195103a6168a434dfec770df44a82ccf9"
+    },
+    "solar_wind_mag_1m.json": {
+      "upstream_path": "json/rtsw/rtsw_mag_1m.json",
+      "bytes": 151319,
+      "sha256": "6867a1e9fe750115a6b3e57b0c40ad6337a373f6ccb4c3cc5269ad04ebec4b7a"
+    },
+    "xray_1d.json": {
+      "upstream_path": "json/goes/primary/xrays-1-day.json",
+      "bytes": 61208,
+      "sha256": "c4971e7ca074e23c613486e815f016c4f5f878fd71d9431a2440ca122c566716"
+    },
+    "xray_flares_latest.json": {
+      "upstream_path": "json/goes/primary/xray-flares-latest.json",
+      "bytes": 486,
+      "sha256": "73535b7197800117ff5cb78228be2081744e1528b7289dd982dc7c7ab9c02dd2"
+    },
+    "proton_1d.json": {
+      "upstream_path": "json/goes/primary/integral-protons-1-day.json",
+      "bytes": 37443,
+      "sha256": "4a1434484979bb9709c1781ebb6d1f798f75d5694a0df8738b0d75b98a5fa3a7"
+    },
+    "f107_30d.json": {
+      "upstream_path": "products/10cm-flux-30-day.json",
+      "bytes": 1375,
+      "sha256": "aa0f9e33468b76f21aa852c499039889c1ee62963ce846cae3a30a6b265ab186"
+    },
+    "solar_cycle.json": {
+      "upstream_path": "json/solar-cycle/observed-solar-cycle-indices.json",
+      "bytes": 466070,
+      "sha256": "0aa74a25eef4c80e1e227fc7e41457bff48d45a76024f104e506650b7980f905"
+    },
+    "dst.json": {
+      "upstream_path": "products/kyoto-dst.json",
+      "bytes": 7374,
+      "sha256": "3777f3e741c5a1ff67136c62f08f07139f617b2c23e99fd7a2287a43dcf360b0"
+    },
+    "drap_global_frequencies.txt": {
+      "upstream_path": "text/drap_global_frequencies.txt",
+      "bytes": 42499,
+      "sha256": "5b4a26587de452e8f67123707e0d253bd3628297603ad9d2b1c01fc3ef564ef1"
+    },
+    "error_404.html": {
+      "upstream_path": "json/rtsw/missing.json",
+      "bytes": 64,
+      "sha256": "012aa3d53889a652f43f11e38aa13c876e7fde7122a6b2d13a94dc6e69b4a7df"
+    }
+  }
+}

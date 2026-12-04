@@ -27,6 +27,7 @@ pub enum WorkerSource {
     UkeUnlicensedEquipment,
     UkeNumbering,
     LorawanGateways,
+    NoaaSwpc,
 }
 
 impl WorkerSource {
@@ -45,6 +46,7 @@ impl WorkerSource {
             Self::UkeUnlicensedEquipment => "uke-unlicensed-equipment-worker",
             Self::UkeNumbering => "uke-numbering-worker",
             Self::LorawanGateways => "lorawan-gateways",
+            Self::NoaaSwpc => "noaa-swpc-worker",
         }
     }
 
@@ -63,6 +65,7 @@ impl WorkerSource {
             Self::UkeUnlicensedEquipment => "UKE_UNLICENSED_EQUIPMENT",
             Self::UkeNumbering => "UKE_NUMBERING",
             Self::LorawanGateways => "LORAWAN",
+            Self::NoaaSwpc => "NOAA_SWPC",
         }
     }
 
@@ -81,6 +84,7 @@ impl WorkerSource {
             Self::UkeUnlicensedEquipment => Duration::from_secs(2_592_000),
             Self::UkeNumbering => Duration::from_secs(604_800),
             Self::LorawanGateways => Duration::from_secs(10_800),
+            Self::NoaaSwpc => Duration::from_secs(300),
         }
     }
 
@@ -238,6 +242,7 @@ async fn run_inner(
             }
             WorkerSource::UkeNumbering => crate::sources::uke_numbering::run(pool, &policy).await,
             WorkerSource::LorawanGateways => crate::sources::lorawan::run(pool, &policy).await,
+            WorkerSource::NoaaSwpc => crate::sources::noaa_swpc::run(pool, &policy).await,
         }
     })
     .await?;
@@ -377,9 +382,33 @@ mod tests {
             WorkerSource::UkeTelecomOperators,
             WorkerSource::UkeUnlicensedEquipment,
             WorkerSource::UkeNumbering,
+            WorkerSource::NoaaSwpc,
         ] {
             assert_eq!(source.retry_interval(), source.interval());
         }
+    }
+
+    #[test]
+    fn noaa_swpc_maps_to_the_seeded_worker_and_retries_every_five_minutes() {
+        assert_eq!(WorkerSource::NoaaSwpc.worker_name(), "noaa-swpc-worker");
+        assert_eq!(WorkerSource::NoaaSwpc.source_key(), "NOAA_SWPC");
+        assert_eq!(WorkerSource::NoaaSwpc.interval(), Duration::from_secs(300));
+        assert_eq!(
+            WorkerSource::NoaaSwpc.retry_interval(),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            WorkerSource::NoaaSwpc.wait_after(&skipped()),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            WorkerSource::NoaaSwpc.wait_after(&failure()),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            WorkerSource::NoaaSwpc.wait_after(&success()),
+            Duration::from_secs(300)
+        );
     }
 
     #[test]

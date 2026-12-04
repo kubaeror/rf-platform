@@ -87,6 +87,20 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "uke-unlicensed-equipment" => Ok(WorkerSource::UkeUnlicensedEquipment),
         "uke-numbering" => Ok(WorkerSource::UkeNumbering),
         "lorawan-gateways" => Ok(WorkerSource::LorawanGateways),
+        "noaa-swpc" => Ok(WorkerSource::NoaaSwpc),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noaa_swpc_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" NOAA-SWPC ").expect("noaa-swpc is a known source");
+        assert_eq!(source, WorkerSource::NoaaSwpc);
+        assert_eq!(source.worker_name(), "noaa-swpc-worker");
+        assert_eq!(source.source_key(), "NOAA_SWPC");
     }
 }
