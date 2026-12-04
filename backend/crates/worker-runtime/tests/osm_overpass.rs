@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use worker_runtime::sources::osm_overpass::{
-    OsmSite, VOIVODESHIP_BBOXES, parse_overpass, query_for_bbox,
+    OsmSite, VOIVODESHIP_BBOXES, endpoint_chain, parse_overpass, query_for_bbox,
 };
 
 fn response(elements: Value) -> Vec<u8> {
@@ -303,4 +303,41 @@ fn voivodeship_bboxes_are_south_west_north_east_and_inside_poland() {
         "{query}"
     );
     assert!(query.contains("out center tags"), "{query}");
+}
+
+#[test]
+fn fallback_chain_uses_healthy_public_mirrors() {
+    let chain = endpoint_chain("https://overpass-api.de/api/interpreter");
+
+    assert_eq!(chain[0], "https://overpass-api.de/api/interpreter");
+    let position = |needle: &str| {
+        chain
+            .iter()
+            .position(|endpoint| endpoint.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle} in {chain:?}"))
+    };
+    assert!(
+        position("ovp.dresel.systems") < position("maps.vk.com"),
+        "the mirror that served the full query is tried before VK Maps: {chain:?}"
+    );
+    assert!(
+        chain
+            .iter()
+            .any(|endpoint| endpoint.contains("overpass.private.coffee")),
+        "Private.coffee remains a last-resort mirror: {chain:?}"
+    );
+    assert!(
+        !chain
+            .iter()
+            .any(|endpoint| endpoint.contains("overpass.kumi.systems")),
+        "the kumi hostname is a dead alias of Private.coffee: {chain:?}"
+    );
+}
+
+#[test]
+fn loopback_primary_never_chains_to_public_mirrors() {
+    assert_eq!(
+        endpoint_chain("http://127.0.0.1:9/api/interpreter"),
+        vec!["http://127.0.0.1:9/api/interpreter"]
+    );
 }
