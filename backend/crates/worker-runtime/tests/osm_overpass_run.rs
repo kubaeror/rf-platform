@@ -380,6 +380,48 @@ async fn remark_aborts_the_run_without_pruning(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn empty_200_responses_abort_without_pruning(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let responses =
+        std::iter::repeat_n(ok(overpass_body(json!([]))), VOIVODESHIP_BBOXES.len()).collect();
+    let url = mock_overpass(responses, captured).await;
+    configure_source(&pool, &url).await;
+    seed_row(&pool, "node/keep", "OSM", "Keep on empty 200").await;
+
+    let store = ManualImportStore::in_memory();
+    let error = run_once(&pool, &store, WorkerSource::OsmOverpass)
+        .await
+        .expect_err("sixteen empty snapshots must fail the run");
+    assert!(
+        error.to_string().contains("no valid sites"),
+        "unexpected error: {error}"
+    );
+
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM external_sites WHERE source = 'OSM'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "an all-empty snapshot must not prune the last good data"
+    );
+
+    let (heartbeat, cache, run): (String, String, String) = sqlx::query_as(
+        "SELECT (SELECT status FROM worker_heartbeats WHERE worker = 'osm-overpass-worker'),
+                (SELECT status FROM fetch_cache WHERE source_key = 'OSM'),
+                (SELECT status FROM worker_runs
+                 WHERE worker = 'osm-overpass-worker' ORDER BY id DESC LIMIT 1)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(heartbeat, "FAILED");
+    assert_eq!(cache, "ERROR");
+    assert_eq!(run, "FAILED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn rate_limit_aborts_the_run_without_pruning(pool: PgPool) {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let too_many = MockResponse {
