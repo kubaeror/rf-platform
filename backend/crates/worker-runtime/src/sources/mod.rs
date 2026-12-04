@@ -1,4 +1,5 @@
 pub mod celestrak;
+pub mod lorawan;
 pub mod openaip;
 pub mod osm_overpass;
 pub mod ourairports;

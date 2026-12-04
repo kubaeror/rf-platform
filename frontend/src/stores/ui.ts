@@ -70,6 +70,8 @@ export interface MapFilters {
   showAirports: boolean
   showNavaids: boolean
   showAirspaces: boolean
+  /** Default off while Packet Broker data-reuse permission is pending. */
+  showLorawanGateways: boolean
   showLabels: boolean
 }
 
@@ -174,6 +176,7 @@ const initialUiState = {
     showAirports: true,
     showNavaids: true,
     showAirspaces: false,
+    showLorawanGateways: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

@@ -7,6 +7,8 @@ import type {
   EquipmentDetail,
   EquipmentResponse,
   ExternalOperatorsResponse,
+  LorawanGatewayParams,
+  LorawanGatewaysResponse,
   NumberingPlansResponse,
   SatellitesResponse,
 } from '@/types/api'
@@ -257,6 +259,8 @@ export interface SatellitesParams {
   offset?: number
 }
 
+export type LorawanGatewaysParams = LorawanGatewayParams
+
 /** Paginated telecom-operator register rows. */
 export function useExternalOperators(params: ExternalOperatorsParams) {
   return useQuery<ExternalOperatorsResponse>({
@@ -315,6 +319,22 @@ export function useSatellites(params: SatellitesParams) {
     queryKey: ['open-data-satellites', params],
     queryFn: ({ signal }) =>
       apiFetch<SatellitesResponse>('/api/v1/satellites', {
+        query: params,
+        signal,
+      }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/**
+ * Paginated Packet Broker gateways. The API returns an empty page while the
+ * source is disabled/pending, not an error.
+ */
+export function useLorawanGateways(params: LorawanGatewaysParams) {
+  return useQuery<LorawanGatewaysResponse>({
+    queryKey: ['open-data-lorawan', params],
+    queryFn: ({ signal }) =>
+      apiFetch<LorawanGatewaysResponse>('/api/v1/lorawan/gateways', {
         query: params,
         signal,
       }),

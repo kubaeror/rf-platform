@@ -142,7 +142,8 @@ rf-platform/
     │   ├── 0027_phase_c3_aviation.sql
     │   ├── 0028_phase_c4_satellites.sql
     │   ├── 0029_phase_c5_aprs.sql
-    │   └── 0030_phase_c6_mesh.sql
+    │   ├── 0030_phase_c6_mesh.sql
+    │   └── 0031_phase_c7_ttn.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -590,7 +591,11 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0030` (`EXPECTED_SCHEMA_VERSION` 30).
+The current schema is migration `0031` (`EXPECTED_SCHEMA_VERSION` 31).
+The seeded catalogs contain 31 `source_catalog` rows and 20 `worker_catalog`
+rows; the `LORAWAN` source is seeded `enabled=false, license_status='pending'`
+until written permission is recorded, and its `lorawan-gateways` worker is
+seeded `enabled=false`.
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -1014,11 +1019,12 @@ regulatory `stations`/`network_sites` tables.
 | `uke-unlicensed-equipment` | `UKE_UNLICENSED_EQUIPMENT` | 30 days | UKE unlicensed-equipment register; the ZIP is about 273 MB and contains base-station conditions, not a product catalogue. |
 | `uke-siib-broadband` | `UKE_SIIB_BROADBAND` | 365 days | SIIS 2020 broadband nodes, archival only. The first non-304 run downloads the 1.15 GB archive and imports only `2020/infrastructure_node_view.csv`. Failures retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `uke-numbering` | `UKE_NUMBERING` | 7 days | UKE numbering plans from 14 DataTables JSON categories; each run is all-or-nothing. |
-| `osm-overpass` | `OSM` | 7 days (1 h retry) | OpenStreetMap communication infrastructure from 16 voivodeship Overpass requests, clipped to Poland. Tries `overpass-api.de`, then the kumi.systems and private.coffee mirrors on 429/502/503/504 or network errors; rows use `external_sites` categories `TOWER`/`ANTENNA`/`BTS`/`REPEATER`/`OTHER`, source `OSM`, ODbL 1.0 attribution, and never write `external_site_channels`. Failures retry hourly; success returns to the weekly cadence. |
+| `osm-overpass` | `OSM` | 7 days (1 h retry) | OpenStreetMap communication infrastructure from 16 voivodeship Overpass requests, clipped to Poland. Tries `overpass-api.de`, then the dresel Europe, VK Maps, and Private.coffee mirrors on 429/502/503/504 or network errors; `overpass.kumi.systems` is deliberately not used because it aliases the Private.coffee backend. Rows use `external_sites` categories `TOWER`/`ANTENNA`/`BTS`/`REPEATER`/`OTHER`, source `OSM`, ODbL 1.0 attribution, and never write `external_site_channels`. Failures retry hourly; success returns to the weekly cadence. |
 | `ourairports` | `OURAIRPORTS` | Daily | OurAirports public-domain airports, runways, navaids, and voice frequencies for Poland. One run fetches four CSVs, reserves one budget slot, converts feet/metres and kHz/MHz to metres/hertz, and only prunes complete snapshots. |
 | `celestrak` | `CELESTRAK` | 6 hours | CelesTrak GP CSV/OMM for the `active`, `amateur`, `weather`, and `stations` groups. One budget reservation covers four requests; TLE lines stay nullable because six-digit NORAD objects have no TLE representation. A repeat 403 “has not updated” is a skip, not a failure; 5xx pauses requests for at least 15 minutes. |
 | `satnogs` | `SATNOGS` | Daily | Full SatNOGS satellite and transmitter snapshots, joined by NORAD ID then `sat_id`. CC BY-SA 4.0 with attribution; transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
+| `lorawan-gateways` | `LORAWAN` | 3 hours (gated) | Packet Broker Mapper LoRaWAN gateways within a 500 km circle around central Poland, clipped to the national bbox. The worker scrubs `administrativeContact` and `technicalContact` before storing raw data and infers `frequency_plan='EU_863_870'` with source `inferred_pl` for rows inside the bbox; the upstream API publishes no frequency plan. The source is **disabled** and `license_status='pending'` because Packet Broker Mapper has no explicit data-reuse licence (its OpenAPI metadata is Apache-2.0 only). Written permission must be recorded from `ops@packetbroker.net` before flipping the row to enabled/approved. The worker exits before any network request while gated, and no API/MVT row is exposed. Do not deploy a LoRaWAN worker app while pending. |
 
 Run one source once, or run the service form and repeat on the source interval:
 
@@ -1039,10 +1045,13 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0030`
-first, then the Phase B/C worker apps; the image deploy workflow does not
-patch these app UUIDs. See [`deploy/coolify.md`](deploy/coolify.md) for the
-complete list.
+secrets and must never be baked into the image or CI. Deploy migration `0031`
+first, then the nine deployable Phase B/C worker apps; the image deploy workflow
+does not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
+`LORAWAN` is `enabled=false` and `license_status='pending'`; once written
+permission is recorded and the row is flipped, deploy it from the same image
+with `WORKER_SOURCE=lorawan-gateways`. See
+[`deploy/coolify.md`](deploy/coolify.md) for the complete list.
 
 ## Live feeds
 
@@ -1520,8 +1529,11 @@ endpoints return the same paginated `Page` envelope as the other list routes
 | `GET` | `/api/v1/airspaces` | Approved airspaces. Query: `q`, `class`, `type`, `bbox`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites` | Satellite catalog. Query: `q` (name/NORAD), `category` (comma-separated `active`/`amateur`/`weather`/`stations`), `status`, `norad_id`, `freq_hz` or `freq_min_hz`/`freq_max_hz`, `direction` (`any`/`uplink`/`downlink`), `mode`, `has_transponders`, `limit`, `offset`. |
 | `GET` | `/api/v1/satellites/{norad_id}` | One satellite with metadata and up to 500 current transponders, active first. |
+| `GET` | `/api/v1/lorawan/gateways` | Current LoRaWAN gateways grouped by physical gateway: EUI when present, otherwise the `pb:{netID}:{tenantID}:{id}` registration key. Query: `q`, `bbox`, `online`, `tenant`, `placement`, `limit` (default 200, max 2000), `offset`; returns an empty page while `LORAWAN` is disabled/pending. Never returns `raw` or administrative/technical contacts. |
+| `GET` | `/api/v1/lorawan/gateways/{external_id}` | One gateway by its `pb:{netID}:{tenantID}:{id}` key; `404` while the source is pending, or when the row is hidden, retired, or unknown. |
 
-`bbox` is `min_lon,min_lat,max_lon,max_lat`. Equipment `status` is free text;
+`bbox` is `min_lon,min_lat,max_lon,max_lat`. LoRaWAN bbox requests are capped at
+100 square degrees. Equipment `status` is free text;
 operator `status` and numbering `category` are allowlists and an invalid value
 returns `400`. Numbering values such as `01` and `12(5,7)` are returned verbatim.
 Satellite frequency search uses active, non-withdrawn transponders and the
@@ -1532,16 +1544,19 @@ generated `int8range` columns; positions and map tiles are deferred to C4b.
 `GET /api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt` returns Mapbox Vector Tiles
 with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `links`, `network_sites`, `external_sites`, `broadband_sites`, `airports`,
-`navaids`, `airspaces`, `live_repeaters`, `live_sondes`, `live_aprs`, and
-`web_sdrs`; `z` is
+`navaids`, `airspaces`, `live_repeaters`, `live_sondes`, `live_aprs`,
+`lorawan_gateways`, and `web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
 map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
-airports, navaids, airspaces, external-site, and broadband layers are
-current-only and reject `as_of` with `400`. Tiles require the same session cookie
+airports, navaids, airspaces, external-site, broadband, and LoRaWAN layers are
+current-only and reject `as_of` with `400`. `lorawan_gateways` is empty while
+`LORAWAN` is disabled/pending and returns one feature per physical gateway (EUI
+when present, otherwise the registration key), with the most recently updated
+registration as the representative. Tiles require the same session cookie
 as every other data route. Live tiles use `private, max-age=30` with ETag/304 and
 reject `as_of` with `400`.
 
@@ -1662,6 +1677,7 @@ attribution.
 | SatNOGS DB | Transponders, modes, and satellite metadata | **CC BY-SA 4.0** — attribute “SatNOGS DB contributors / Libre Space Foundation” and link https://db.satnogs.org/about/; share-alike applies to a redistributed derived database. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
+| Packet Broker Mapper (LoRaWAN gateways) | LoRaWAN gateway registrations (**disabled/pending**) | No explicit data-reuse licence; the OpenAPI metadata is Apache-2.0 only. The source is seeded `enabled=false`, `license_status='pending'` until written permission is recorded; the permission contact is `ops@packetbroker.net`. No API/MVT row is served while pending. Attribute “Packet Broker Mapper API — The Things Network / The Things Industries and contributing network operators. Data shown as published by the operators.” Administrative and technical contacts are scrubbed before storage and are never exposed. The `EU_863_870` frequency plan is inferred for rows inside the Polish bbox (`frequency_plan_source='inferred_pl'`), not published by the API. |
 | BrandMeister | Live DMR repeaters and hotspots | Public API; attribute BrandMeister and link to brandmeister.network. |
 | FM Poland | Live FM/DMR nodes | Attribute FM Poland and link to fm-poland.pl. |
 | SondeHub | Live radiosonde telemetry | **CC BY-SA 2.0** — attribute SondeHub and link to sondehub.org. |

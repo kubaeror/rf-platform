@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship Phase C's external open-data sources in order: C1 OSM, C3 OurAirports (OpenAIP pending), C4 satellite/transponder catalog, C5 APRS-IS + WebSDR policy, C6 Meshtastic/MeshCore.
+**Goal:** Ship Phase C's external data sources in order: C1 OSM, C3 OurAirports (OpenAIP pending), C4 satellite/transponder catalog, C5 APRS-IS + WebSDR policy, C6 Meshtastic/MeshCore, C7 Packet Broker Mapper LoRaWAN gateways (pending permission, not open data).
 
-**Architecture:** Bulk/snapshot sources run in the shared `worker-runtime` image with one source per process. Live/current sources run in the existing `live-workers` service or a second instance of it. Each source gets its own migration, source/worker/freshness seed, API/MVT surface, UI, tests, docs, and deploy. The five PRs are sequential; each starts from the then-current `Master` and is merged/deployed before the next.
+**Architecture:** Bulk/snapshot sources run in the shared `worker-runtime` image with one source per process. Live/current sources run in the existing `live-workers` service or a second instance of it. Each source gets its own migration, source/worker/freshness seed, API/MVT surface, UI, tests, docs, and deploy. The PRs are sequential; each starts from the then-current `Master` and is merged/deployed before the next.
 
 **Tech Stack:** Rust 1.100, SQLx/PostgreSQL/PostGIS, reqwest, `csv`, `serde_json`, `quick-xml` (only if needed), Tokio, `rumqttc` (existing), React/TypeScript, MapLibre, MSW.
 
@@ -17,7 +17,7 @@
 - External data never overwrites UKE `stations`/`network_sites`.
 - Every row carries source, licence, attribution, confidence, fetched_at (or current-state equivalent).
 - Tests never call the live network; use local mock servers/fixtures.
-- Schema changes bump `EXPECTED_SCHEMA_VERSION` and `scripts/check-schema.sql`; migrations are sequential 0026→0030.
+- Schema changes bump `EXPECTED_SCHEMA_VERSION` and `scripts/check-schema.sql`; migrations are sequential 0026→0031 (C7 extends the series with 0031).
 - Privacy: no APRS/mesh message contents; public node/position metadata only; mesh opt-outs honored.
 - ODbL (OSM): keep OSM rows separate and provenance-tagged; do not merge into canonical UKE records; show `© OpenStreetMap contributors`.
 - SatNOGS data is CC BY-SA 4.0; attribution and share-alike review before bulk re-export. CelesTrak/Space-Track usage policy: 6 h cadence, one fetch per 2-hour window, stop on non-200.
@@ -194,6 +194,8 @@
 3. C4 satellite catalog → merge/deploy (migration 0028; no positions).
 4. C5 APRS/WebSDR → merge/deploy (migration 0029; APRS disabled until callsign).
 5. C6 Meshtastic/MeshCore → merge/deploy (migration 0030; MeshCore disabled).
-6. Optional C4b: SGP4 positions + satellite MVT layer.
+6. C7 Packet Broker Mapper LoRaWAN gateways → merge/deploy (migration 0031;
+   source disabled/pending, no worker app until written permission).
+7. Optional C4b: SGP4 positions + satellite MVT layer.
 
 Each PR: implement with SDD, run full verification, open PR, wait for green CI, merge, deploy migration + app/image, verify logs/freshness.

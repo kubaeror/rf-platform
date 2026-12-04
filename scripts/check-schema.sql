@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0030_phase_c6_mesh.sql.
+-- 0031_phase_c7_ttn.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -4062,6 +4062,349 @@ BEGIN
        OR mesh_worker.enabled
        OR NOT mesh_worker.needs_network THEN
         RAISE EXCEPTION 'meshcore worker seed is incomplete';
+    END IF;
+END
+$$;
+
+-- 0031: Packet Broker Mapper LoRaWAN gateways.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY['lorawan_gateways'];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'lorawan_gateways:id,external_id,net_id,tenant_id,gateway_id,eui,cluster_id,latitude,longitude,geom,altitude_m,altitude_known,accuracy_m,online,antenna_placement,antenna_count,fine_timestamps,frequency_plan,frequency_plan_source,source_updated_at,first_seen_at,last_synced_at,hidden_at,retired_at,missing_count,raw,raw_hash,attribution'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'lorawan_gateways:id,external_id,net_id,tenant_id,gateway_id,latitude,longitude,geom,frequency_plan_source,source_updated_at,first_seen_at,last_synced_at,missing_count,raw,raw_hash,attribution'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+                  AND is_nullable = 'NO'
+            ) THEN
+                RAISE EXCEPTION 'column %.% must be NOT NULL', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'lorawan_gateways'
+          AND column_name = 'net_id'
+          AND data_type = 'character'
+          AND character_maximum_length = 6
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways.net_id must be char(6)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'lorawan_gateways'
+          AND column_name = 'eui'
+          AND data_type = 'character'
+          AND character_maximum_length = 16
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways.eui must be a nullable char(16)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'lorawan_gateways'
+          AND column_name = 'frequency_plan_source'
+          AND is_nullable = 'NO'
+          AND column_default = '''unknown''::text'
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways.frequency_plan_source must default to ''unknown''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'lorawan_gateways'
+          AND column_name = 'missing_count'
+          AND is_nullable = 'NO'
+          AND column_default = '0'
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways.missing_count must default to 0';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_attribute a
+        JOIN pg_attrdef d
+          ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        WHERE a.attrelid = to_regclass('public.lorawan_gateways')
+          AND a.attname = 'altitude_known'
+          AND a.attgenerated = 's'
+          AND format_type(a.atttypid, a.atttypmod) = 'boolean'
+          AND regexp_replace(
+                  pg_get_expr(d.adbin, d.adrelid), '\s+', ' ', 'g'
+              ) LIKE '%altitude_m IS NOT NULL%'
+          AND regexp_replace(
+                  pg_get_expr(d.adbin, d.adrelid), '\s+', ' ', 'g'
+              ) LIKE '%altitude_m <>%'
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways.altitude_known must be a stored generated boolean derived from altitude_m';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'lorawan_gateways'
+          AND f_geography_column = 'geom'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column lorawan_gateways.geom';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'lorawan_gateways:lorawan_gateways_external_id_uq',
+        'lorawan_gateways:lorawan_gateways_identity_uq',
+        'lorawan_gateways:lorawan_gateways_external_id_chk',
+        'lorawan_gateways:lorawan_gateways_net_id_chk',
+        'lorawan_gateways:lorawan_gateways_eui_chk',
+        'lorawan_gateways:lorawan_gateways_lat_chk',
+        'lorawan_gateways:lorawan_gateways_lon_chk',
+        'lorawan_gateways:lorawan_gateways_antenna_count_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype IN ('c', 'u')
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'lorawan_gateways_external_id_uq'
+          AND conrelid = to_regclass('public.lorawan_gateways')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (external_id)'
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways_external_id_uq must be UNIQUE (external_id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'lorawan_gateways_identity_uq'
+          AND conrelid = to_regclass('public.lorawan_gateways')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (net_id, tenant_id, gateway_id)'
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways_identity_uq must be UNIQUE (net_id, tenant_id, gateway_id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'lorawan_gateways_external_id_chk'
+          AND conrelid = to_regclass('public.lorawan_gateways')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) =
+              'CHECK ((external_id ~~ ''pb:%''::text))'
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways_external_id_chk must require the pb: prefix';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'lorawan_gateways_eui_idx:btree:eui',
+        'lorawan_gateways_tenant_id_idx:btree:tenant_id',
+        'lorawan_gateways_online_idx:btree:online',
+        'lorawan_gateways_source_updated_idx:btree:source_updated_at',
+        'lorawan_gateways_hidden_at_idx:btree:hidden_at',
+        'lorawan_gateways_retired_at_idx:btree:retired_at',
+        'lorawan_gateways_geom_gist:gist:geom'
+    ];
+    idx text;
+    method text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        method := split_part(spec, ':', 2);
+        first_col := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = 'lorawan_gateways'
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.lorawan_gateways using % (first column %)',
+                idx, method, first_col;
+        END IF;
+    END LOOP;
+
+    -- EUI is deliberately not unique: several physical gateways can share one
+    -- EUI, and the row key is (net_id, tenant_id, gateway_id).
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'lorawan_gateways_eui_idx'
+          AND tc.relname = 'lorawan_gateways'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND NOT i.indisunique
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways_eui_idx must be a non-unique index on (eui)';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    lorawan_source record;
+    lorawan_worker record;
+BEGIN
+    SELECT name, category, license, attribution, enabled, auth_mode, key_free,
+           terms_url, license_status, data_freshness, refresh_interval_secs,
+           daily_budget, stale_after_secs, confidence
+      INTO lorawan_source
+      FROM source_catalog WHERE key = 'LORAWAN';
+    IF NOT FOUND
+       OR lorawan_source.name <> 'Packet Broker Mapper (LoRaWAN gateways)'
+       OR lorawan_source.category <> 'MESH_LORA'
+       OR lorawan_source.license IS DISTINCT FROM
+           'No explicit data-reuse licence; OpenAPI metadata Apache-2.0 only'
+       OR lorawan_source.attribution IS DISTINCT FROM
+           'Packet Broker Mapper API — The Things Network / The Things Industries and contributing network operators. Data shown as published by the operators.'
+       OR lorawan_source.enabled
+       OR lorawan_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT lorawan_source.key_free
+       OR lorawan_source.terms_url IS DISTINCT FROM
+           'https://www.thethingsindustries.com/docs/concepts/packet-broker/api/'
+       OR lorawan_source.license_status <> 'pending'
+       OR lorawan_source.data_freshness <> 'LIVE'
+       OR lorawan_source.refresh_interval_secs IS DISTINCT FROM 10800
+       OR lorawan_source.daily_budget IS DISTINCT FROM 60
+       OR lorawan_source.stale_after_secs IS DISTINCT FROM 86400
+       OR lorawan_source.confidence <> 'MEDIUM' THEN
+        RAISE EXCEPTION 'LORAWAN source seed is incomplete';
+    END IF;
+
+    SELECT source_key, category, data_category, worker_kind, fetch_mode,
+           deployment_kind, health_mode, endpoint, schedule, priority, enabled,
+           needs_network, needs_secrets, retention_days
+      INTO lorawan_worker
+      FROM worker_catalog WHERE worker = 'lorawan-gateways';
+    IF NOT FOUND
+       OR lorawan_worker.source_key IS DISTINCT FROM 'LORAWAN'
+       OR lorawan_worker.category <> 'MESH_LORA'
+       OR lorawan_worker.data_category <> 'LIVE_NODES'
+       OR lorawan_worker.worker_kind <> 'LIVE_POLL'
+       OR lorawan_worker.fetch_mode <> 'HTTP_JSON'
+       OR lorawan_worker.deployment_kind <> 'service'
+       OR lorawan_worker.health_mode <> 'interval'
+       OR lorawan_worker.endpoint IS DISTINCT FROM
+           'https://mapper.packetbroker.net/api/v2/gateways'
+       OR lorawan_worker.schedule IS DISTINCT FROM '10800s'
+       OR lorawan_worker.priority <> 80
+       OR lorawan_worker.enabled
+       OR NOT lorawan_worker.needs_network
+       OR lorawan_worker.needs_secrets
+       OR lorawan_worker.retention_days IS DISTINCT FROM 30 THEN
+        RAISE EXCEPTION 'lorawan-gateways worker seed is incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_freshness
+        WHERE source_key = 'LORAWAN'
+          AND data_freshness = 'LIVE'
+    ) THEN
+        RAISE EXCEPTION 'missing LORAWAN source_freshness seed';
     END IF;
 END
 $$;

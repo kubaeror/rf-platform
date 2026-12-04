@@ -7,6 +7,7 @@ pub mod chirp;
 pub mod external;
 pub mod live;
 pub mod live_admin;
+pub mod lorawan;
 pub mod los;
 pub mod manual_imports;
 pub mod map;

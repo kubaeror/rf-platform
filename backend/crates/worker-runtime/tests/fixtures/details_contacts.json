@@ -1,0 +1,33 @@
+[
+  {
+    "netID": "000013",
+    "tenantID": "example-tenant",
+    "id": "test-gw-contact",
+    "eui": "0000000000000009",
+    "clusterID": "eu1.example.invalid",
+    "updatedAt": "2026-12-04T08:00:00Z",
+    "location": {
+      "latitude": 51.10,
+      "longitude": 21.10,
+      "altitude": 150,
+      "accuracy": 3
+    },
+    "antennaPlacement": "OUTDOOR",
+    "antennaCount": 1,
+    "fineTimestamps": true,
+    "online": true,
+    "frequencyPlan": {
+      "region": "EU_863_870"
+    },
+    "rxRate": 10,
+    "txRate": 2,
+    "administrativeContact": {
+      "name": "Test User",
+      "email": "test@example.invalid"
+    },
+    "technicalContact": {
+      "name": "Test User",
+      "email": "test@example.invalid"
+    }
+  }
+]

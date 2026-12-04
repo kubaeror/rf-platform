@@ -40,6 +40,8 @@ export const LAYER_IDS = {
   airspaceFill: 'airspaces-fill',
   airspaceLines: 'airspaces-lines',
   airspaceLabels: 'airspaces-labels',
+  lorawanGatewayClusters: 'lorawan-gateways-clusters',
+  lorawanGatewayCircles: 'lorawan-gateways-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -75,6 +77,8 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.airspaceFill,
   LAYER_IDS.airspaceLines,
   LAYER_IDS.airspaceLabels,
+  LAYER_IDS.lorawanGatewayClusters,
+  LAYER_IDS.lorawanGatewayCircles,
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.networkSiteCircles,
@@ -131,6 +135,19 @@ export const OSM_OTHER_COLOR = '#94a3b8'
 export const AIRPORT_COLOR = '#67e8f9'
 export const NAVAID_COLOR = '#fbbf24'
 export const AIRSPACE_FILL_COLOR = '#38bdf8'
+
+/** Packet Broker gateway state colours: green online, grey offline, blue unknown. */
+export const LORAWAN_ONLINE_COLOR = '#22c55e'
+export const LORAWAN_OFFLINE_COLOR = '#94a3b8'
+export const LORAWAN_UNKNOWN_COLOR = '#3b82f6'
+export const LORAWAN_STATUS_COLOR: ExpressionSpecification = [
+  'case',
+  ['==', ['get', 'online'], true],
+  LORAWAN_ONLINE_COLOR,
+  ['==', ['get', 'online'], false],
+  LORAWAN_OFFLINE_COLOR,
+  LORAWAN_UNKNOWN_COLOR,
+]
 
 /** Airports are coloured by type; closed fields stay muted. */
 export const AIRPORT_TYPE_COLOR: ExpressionSpecification = [
@@ -707,6 +724,46 @@ function airspaceLabelLayer(): AddLayerObject {
   }
 }
 
+/**
+ * Low-zoom LoRaWAN aggregate footprint.
+ *
+ * MapLibre cannot cluster a vector-tile source, so nearby gateways are drawn as
+ * enlarged, semi-transparent points until the individual markers appear at
+ * zoom 8. The list tab provides exact counts and filters.
+ */
+function lorawanGatewayClusterLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.lorawanGatewayClusters,
+    type: 'circle',
+    source: SOURCE_IDS.lorawanGateways,
+    'source-layer': 'lorawan_gateways',
+    maxzoom: 8,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 10, 8, 6],
+      'circle-color': LORAWAN_STATUS_COLOR,
+      'circle-opacity': 0.35,
+      'circle-blur': 0.4,
+    },
+  }
+}
+
+function lorawanGatewayCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.lorawanGatewayCircles,
+    type: 'circle',
+    source: SOURCE_IDS.lorawanGateways,
+    'source-layer': 'lorawan_gateways',
+    minzoom: 8,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 3.5, 12, 6.5],
+      'circle-color': LORAWAN_STATUS_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.92,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -1051,6 +1108,8 @@ export function layersForTileLayer(
         LAYER_IDS.airspaceLines,
         LAYER_IDS.airspaceLabels,
       ]
+    case 'lorawan_gateways':
+      return [LAYER_IDS.lorawanGatewayClusters, LAYER_IDS.lorawanGatewayCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -1107,6 +1166,10 @@ export function addLayerForTileLayer(
       map.addLayer(airspaceFillLayer())
       map.addLayer(airspaceLineLayer())
       map.addLayer(airspaceLabelLayer())
+      return
+    case 'lorawan_gateways':
+      map.addLayer(lorawanGatewayClusterLayer())
+      map.addLayer(lorawanGatewayCircleLayer())
       return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
@@ -1190,6 +1253,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'osm')
   addLayerForTileLayer(map, 'broadband_sites')
   addLayerForTileLayer(map, 'airspaces')
+  addLayerForTileLayer(map, 'lorawan_gateways')
   addLayerForTileLayer(map, 'airports')
   addLayerForTileLayer(map, 'navaids')
   addLayerForTileLayer(map, 'stations')
@@ -1357,6 +1421,16 @@ export function applyVisibility(
     map,
     LAYER_IDS.airspaceLabels,
     currentVisible && filters.showAirspaces && filters.showLabels,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.lorawanGatewayClusters,
+    currentVisible && filters.showLorawanGateways,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.lorawanGatewayCircles,
+    currentVisible && filters.showLorawanGateways,
   )
 
   const liveVisible = asOf === null

@@ -25,6 +25,7 @@ pub enum TileLayer {
     LiveSondes,
     LiveAprs,
     MeshNodes,
+    LorawanGateways,
     WebSdrs,
     ExternalSites,
     BroadbandSites,
@@ -43,6 +44,7 @@ impl TileLayer {
             Self::LiveSondes => "live_sondes",
             Self::LiveAprs => "live_aprs",
             Self::MeshNodes => "mesh_nodes",
+            Self::LorawanGateways => "lorawan_gateways",
             Self::WebSdrs => "web_sdrs",
             Self::ExternalSites => "external_sites",
             Self::BroadbandSites => "broadband_sites",
@@ -75,6 +77,7 @@ impl TileLayer {
                     | Self::Airports
                     | Self::Navaids
                     | Self::Airspaces
+                    | Self::LorawanGateways
             )
     }
 
@@ -88,6 +91,7 @@ impl TileLayer {
             "live_sondes" => Some(Self::LiveSondes),
             "live_aprs" => Some(Self::LiveAprs),
             "mesh_nodes" => Some(Self::MeshNodes),
+            "lorawan_gateways" => Some(Self::LorawanGateways),
             "web_sdrs" => Some(Self::WebSdrs),
             "external_sites" => Some(Self::ExternalSites),
             "broadband_sites" => Some(Self::BroadbandSites),
@@ -160,6 +164,7 @@ pub async fn tile(
         (TileLayer::LiveSondes, false) => CURRENT_LIVE_SONDES_SQL,
         (TileLayer::LiveAprs, false) => CURRENT_LIVE_APRS_SQL,
         (TileLayer::MeshNodes, false) => CURRENT_MESH_NODES_SQL,
+        (TileLayer::LorawanGateways, false) => CURRENT_LORAWAN_GATEWAYS_SQL,
         (TileLayer::WebSdrs, false) => CURRENT_WEB_SDRS_SQL,
         (TileLayer::ExternalSites, false) => CURRENT_EXTERNAL_SITES_SQL,
         (TileLayer::BroadbandSites, false) => CURRENT_BROADBAND_SITES_SQL,
@@ -183,7 +188,8 @@ pub async fn tile(
             | TileLayer::BroadbandSites
             | TileLayer::Airports
             | TileLayer::Navaids
-            | TileLayer::Airspaces,
+            | TileLayer::Airspaces
+            | TileLayer::LorawanGateways,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -525,6 +531,57 @@ const CURRENT_MESH_NODES_SQL: &str = tile_sql!(
         ORDER BY n.id \
     ) \
     SELECT ST_AsMVT(features.*, 'mesh_nodes', 4096, 'geom') FROM features"
+);
+
+// LoRaWAN gateways are current-state only and use the same pending gate as the
+// JSON API: no row renders unless LORAWAN is enabled and licence-approved.
+// Hidden and retired rows disappear on the first and second missed sync. One
+// feature represents a physical gateway: registrations sharing an EUI are
+// grouped, with the most recently updated registration as the representative.
+// `raw`, contacts, and owner identity are never put in a tile.
+const CURRENT_LORAWAN_GATEWAYS_SQL: &str = tile_sql!(
+    "filtered AS ( \
+        SELECT g.id, g.external_id, g.net_id, g.tenant_id, g.gateway_id, \
+               g.eui, g.cluster_id, g.latitude, g.longitude, g.geom, \
+               g.altitude_m, g.altitude_known, g.accuracy_m, g.online, \
+               g.antenna_placement, g.antenna_count, g.fine_timestamps, \
+               g.frequency_plan, g.frequency_plan_source, g.source_updated_at, \
+               g.first_seen_at, g.last_synced_at, g.attribution, \
+               COALESCE(g.eui::text, g.external_id) AS group_key \
+        FROM lorawan_gateways g, bounds \
+        WHERE g.hidden_at IS NULL \
+          AND g.retired_at IS NULL \
+          AND EXISTS ( \
+              SELECT 1 FROM source_catalog sc \
+              WHERE sc.key = 'LORAWAN' \
+                AND sc.enabled \
+                AND sc.license_status = 'approved' \
+          ) \
+          AND ST_DWithin(g.geom, bounds.center, bounds.radius) \
+          AND ST_Intersects(g.geom::geometry, bounds.geom4326) \
+    ), \
+    counted AS ( \
+        SELECT f.*, count(*) OVER (PARTITION BY f.group_key) AS registration_count \
+        FROM filtered f \
+    ), \
+    representatives AS ( \
+        SELECT DISTINCT ON (group_key) * \
+        FROM counted \
+        ORDER BY group_key, source_updated_at DESC, external_id ASC \
+    ), \
+    features AS ( \
+        SELECT r.external_id, r.gateway_id, r.net_id::text AS net_id, r.tenant_id, \
+               r.eui::text AS eui, r.online, r.antenna_placement, r.antenna_count, \
+               r.altitude_m, r.frequency_plan, r.frequency_plan_source, \
+               r.registration_count, \
+               extract(epoch FROM r.source_updated_at)::bigint AS source_updated_at, \
+               ST_AsMVTGeom( \
+                   ST_Transform(r.geom::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM representatives r, bounds \
+        ORDER BY r.group_key \
+    ) \
+    SELECT ST_AsMVT(features.*, 'lorawan_gateways', 4096, 'geom') FROM features"
 );
 
 // Inactive receivers are hidden from the map, matching the public live list.

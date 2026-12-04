@@ -1,0 +1,49 @@
+[
+  {
+    "netID": "000013",
+    "tenantID": "example-tenant",
+    "id": "test-gw-01",
+    "eui": "0000000000000001",
+    "clusterID": "eu1.example.invalid",
+    "updatedAt": "2026-12-04T09:18:32Z",
+    "location": {
+      "latitude": 52.10,
+      "longitude": 19.20,
+      "altitude": 120,
+      "accuracy": 5
+    },
+    "antennaPlacement": "OUTDOOR",
+    "antennaCount": 1,
+    "fineTimestamps": false,
+    "online": true,
+    "unexpectedField": { "nested": true }
+  },
+  {
+    "netID": "000013",
+    "tenantID": "example-tenant",
+    "id": "test-gw-02",
+    "updatedAt": "2026-12-04T09:30:00Z",
+    "location": {
+      "latitude": 50.05,
+      "longitude": 20.00,
+      "altitude": 0,
+      "accuracy": 0
+    },
+    "online": false
+  },
+  {
+    "netID": "c00082",
+    "tenantID": "example-tenant",
+    "id": "test-gw-03",
+    "eui": "000000000000000b",
+    "clusterID": "eu1.example.invalid",
+    "updatedAt": "2026-12-04T09:45:00Z",
+    "location": {
+      "latitude": 54.85,
+      "longitude": 24.10
+    },
+    "antennaPlacement": "INDOOR",
+    "antennaCount": 2,
+    "fineTimestamps": true
+  }
+]

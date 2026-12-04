@@ -361,8 +361,14 @@ async fn data_status_empty_database(pool: PgPool) {
     let workers = body["workers"].as_array().expect("workers");
     assert_eq!(
         workers.len(),
-        19,
+        20,
         "the seeded catalog workers appear before their first heartbeat"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "lorawan-gateways"),
+        "the LORAWAN worker seed is listed: {body}"
     );
     for worker in workers {
         assert_eq!(worker["status"], "UNKNOWN");

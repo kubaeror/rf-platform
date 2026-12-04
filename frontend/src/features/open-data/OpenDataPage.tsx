@@ -41,6 +41,8 @@ import type {
   SatelliteSummary,
 } from '@/types/api'
 
+import { LorawanList } from './LorawanList'
+
 import {
   EQUIPMENT_LICENSE,
   EQUIPMENT_SOURCE_LABEL,
@@ -1159,8 +1161,9 @@ export function OpenDataPage() {
         </h2>
         <p className="text-sm text-muted-foreground">
           Rejestry UKE: operatorzy telekomunikacyjni, urządzenia
-          niezlicencjonowane i tablice zagospodarowania numeracji oraz katalog
-          satelitów i transponderów.
+          niezlicencjonowane i tablice zagospodarowania numeracji, katalog
+          satelitów i transponderów oraz bramki LoRaWAN (źródło oczekuje na
+          zgodę na ponowne wykorzystanie danych).
         </p>
       </div>
 
@@ -1178,6 +1181,9 @@ export function OpenDataPage() {
           <TabsTrigger value="satellites" className="max-lg:min-h-11">
             Satelity
           </TabsTrigger>
+          <TabsTrigger value="lorawan" className="max-lg:min-h-11">
+            LoRaWAN
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -1191,6 +1197,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="satellites">
           <SatellitesTab />
+        </TabsContent>
+        <TabsContent value="lorawan">
+          <LorawanList />
         </TabsContent>
       </Tabs>
     </section>
