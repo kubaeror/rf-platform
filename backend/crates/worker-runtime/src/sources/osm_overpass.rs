@@ -20,7 +20,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use reqwest::header::{ACCEPT_ENCODING, RETRY_AFTER, USER_AGENT};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
@@ -78,7 +78,7 @@ pub const VOIVODESHIP_BBOXES: [(&str, &str); 16] = [
     ("lubuskie", "51.364,14.535,53.124,16.4162"),
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OsmSite {
     pub external_id: String,
     pub category: String,
@@ -335,14 +335,15 @@ pub fn endpoint_chain(primary: &str) -> Vec<String> {
 
 struct FetchedOverpass {
     endpoint: String,
-    bytes: Vec<u8>,
+    sites: Vec<OsmSite>,
 }
 
 /// Posts one voivodeship query, trying each endpoint in order.
 ///
 /// The next endpoint is tried on a network error, HTTP 429/502/503/504, and a
-/// `200` body carrying an Overpass `remark` (which means the query itself was
-/// rejected as too heavy). Other HTTP failures abort immediately.
+/// `200` body that does not parse as Overpass JSON or carries a top-level
+/// `remark` (which means the query itself was rejected as too heavy). Other
+/// HTTP failures abort immediately.
 async fn fetch_voivodeship(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -453,41 +454,33 @@ async fn fetch_voivodeship(
             bail!("OSM Overpass response exceeds the size limit");
         }
 
-        // A top-level remark is a query/runtime error, not data. It is worth
-        // trying the same query on another endpoint, but it must never reach
-        // the upsert/prune path.
-        if let Ok(probe) = serde_json::from_slice::<RemarkProbe>(&bytes)
-            && let Some(remark) = probe
-                .remark
-                .as_deref()
-                .map(str::trim)
-                .filter(|remark| !remark.is_empty())
-        {
-            let message = format!("OSM Overpass remark: {remark}");
-            record_cache_error(pool, endpoint, now, &message).await;
-            last_error = Some(anyhow::anyhow!(message));
-            continue;
-        }
+        // A malformed body or a top-level remark is an endpoint problem, not
+        // data. Try the same query on another endpoint; a parse failure must
+        // never reach the upsert/prune path.
+        let sites = match parse_overpass(&bytes) {
+            Ok(sites) => sites,
+            Err(error) => {
+                let message = format!("OSM Overpass response rejected: {error}");
+                record_cache_error(pool, endpoint, now, &message).await;
+                last_error = Some(error);
+                continue;
+            }
+        };
 
         return Ok(FetchedOverpass {
             endpoint: endpoint.clone(),
-            bytes: bytes.to_vec(),
+            sites,
         });
     }
 
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("OSM Overpass has no endpoint")))
 }
 
-#[derive(Debug, Deserialize)]
-struct RemarkProbe {
-    #[serde(default)]
-    remark: Option<String>,
-}
-
 /// Fetches all sixteen voivodeship extracts, then upserts and prunes.
 ///
-/// A failed request, a non-200 response, an Overpass `remark`, or a parse
-/// failure aborts before any database write: the previous snapshot stays.
+/// Each voivodeship is retried across the fallback endpoints on network
+/// errors, throttling, and malformed responses. If every endpoint fails, the
+/// run aborts before any database write: the previous snapshot stays.
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
     let url = policy
         .bulk_source_url
@@ -521,10 +514,9 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
         .build()?;
     let delay = inter_request_delay(url);
     let mut sites: BTreeMap<String, OsmSite> = BTreeMap::new();
-    let mut hasher = Sha256::new();
     let mut successful_endpoint = url.clone();
 
-    for (index, (voivodeship, bbox)) in VOIVODESHIP_BBOXES.iter().enumerate() {
+    for (index, (_, bbox)) in VOIVODESHIP_BBOXES.iter().enumerate() {
         if index > 0 && !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
@@ -532,23 +524,9 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
         let request_body = query_for_bbox(bbox);
         let fetched =
             fetch_voivodeship(pool, &client, endpoints, &request_body, delay, now).await?;
-        successful_endpoint = fetched.endpoint.clone();
-        hasher.update(&fetched.bytes);
+        successful_endpoint = fetched.endpoint;
 
-        let parsed = match parse_overpass(&fetched.bytes) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                record_cache_error(
-                    pool,
-                    &fetched.endpoint,
-                    now,
-                    &format!("OSM Overpass response rejected for {voivodeship}"),
-                )
-                .await;
-                return Err(error);
-            }
-        };
-        for site in parsed {
+        for site in fetched.sites {
             sites.insert(site.external_id.clone(), site);
         }
     }
@@ -565,6 +543,11 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
     }
 
     let entries: Vec<OsmSite> = sites.into_values().collect();
+    let content_sha256 = {
+        let encoded =
+            serde_json::to_vec(&entries).context("serialize OSM sites for content hash")?;
+        hex::encode(Sha256::digest(&encoded))
+    };
     let stats = match upsert(pool, &entries, now).await {
         Ok(stats) => stats,
         Err(error) => {
@@ -578,7 +561,6 @@ pub async fn run_with_endpoints(pool: &PgPool, endpoints: &[String]) -> Result<O
             return Err(error);
         }
     };
-    let content_sha256 = hex::encode(hasher.finalize());
     fetch_runtime::record_success(
         pool,
         SOURCE,

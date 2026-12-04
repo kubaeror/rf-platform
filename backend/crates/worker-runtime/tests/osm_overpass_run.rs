@@ -351,6 +351,114 @@ async fn fallback_tries_the_next_endpoint_and_succeeds(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn invalid_json_primary_falls_through_to_a_healthy_endpoint(pool: PgPool) {
+    let primary_requests = Arc::new(Mutex::new(Vec::new()));
+    let secondary_requests = Arc::new(Mutex::new(Vec::new()));
+    // A broken mirror can answer HTTP 200 with an HTML error page instead of
+    // Overpass JSON. That must be treated as an endpoint failure, not data.
+    let invalid_json = ok(b"<html><body>mirror unavailable</body></html>".to_vec());
+    let primary = mock_overpass(
+        std::iter::repeat_n(invalid_json, VOIVODESHIP_BBOXES.len()).collect(),
+        primary_requests.clone(),
+    )
+    .await;
+    let secondary = mock_overpass(
+        std::iter::repeat_n(sample_response(), VOIVODESHIP_BBOXES.len()).collect(),
+        secondary_requests.clone(),
+    )
+    .await;
+    configure_source(&pool, &primary).await;
+    seed_row(&pool, "node/stale", "OSM", "Stale on invalid JSON").await;
+
+    let stats = run_with_endpoints(&pool, &[primary.clone(), secondary.clone()])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.seen, 2);
+    assert_eq!(stats.changed, 2);
+    assert!(!stats.skipped);
+
+    assert_eq!(
+        primary_requests.lock().await.len(),
+        VOIVODESHIP_BBOXES.len(),
+        "every invalid-JSON primary response falls through"
+    );
+    assert_eq!(
+        secondary_requests.lock().await.len(),
+        VOIVODESHIP_BBOXES.len(),
+        "every voivodeship is retried on the healthy endpoint"
+    );
+
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT external_id FROM external_sites WHERE source = 'OSM' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec!["node/339132877".to_string(), "way/413436610".to_string()],
+        "valid fallback data replaces the stale snapshot"
+    );
+
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM fetch_cache WHERE source_key = 'OSM' AND request_key = $1",
+    )
+    .bind(&secondary)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "OK", "success is recorded on the serving endpoint");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn all_endpoints_returning_invalid_json_never_prune(pool: PgPool) {
+    let primary_requests = Arc::new(Mutex::new(Vec::new()));
+    let secondary_requests = Arc::new(Mutex::new(Vec::new()));
+    let invalid_json = ok(b"{not overpass json".to_vec());
+    let primary = mock_overpass(
+        std::iter::repeat_n(invalid_json.clone(), VOIVODESHIP_BBOXES.len()).collect(),
+        primary_requests,
+    )
+    .await;
+    let secondary = mock_overpass(
+        std::iter::repeat_n(invalid_json, VOIVODESHIP_BBOXES.len()).collect(),
+        secondary_requests,
+    )
+    .await;
+    configure_source(&pool, &primary).await;
+    seed_row(
+        &pool,
+        "node/keep",
+        "OSM",
+        "Keep when all bodies are invalid",
+    )
+    .await;
+
+    let error = run_with_endpoints(&pool, &[primary, secondary])
+        .await
+        .expect_err("invalid JSON on every endpoint must fail the run");
+    assert!(
+        error.to_string().to_lowercase().contains("json"),
+        "unexpected error: {error}"
+    );
+
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT external_id FROM external_sites WHERE source = 'OSM' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec!["node/keep".to_string()],
+        "an all-invalid-JSON failure must not prune the last snapshot"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn rate_limited_primary_falls_through_to_a_healthy_endpoint(pool: PgPool) {
     let primary_requests = Arc::new(Mutex::new(Vec::new()));
     let secondary_requests = Arc::new(Mutex::new(Vec::new()));
