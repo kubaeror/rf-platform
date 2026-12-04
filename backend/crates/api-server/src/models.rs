@@ -1785,6 +1785,279 @@ pub struct ListAlertEventsQuery {
     pub offset: Option<u32>,
 }
 
+// ---------------------------------------------------------------------------
+// Phase C9a NOAA SWPC propagation API
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct PropagationObservationsQuery {
+    pub product: Option<String>,
+    pub component: Option<String>,
+    pub hours: Option<i64>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PropagationAlertsQuery {
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PropagationDrapQuery {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PropagationGridQuery {
+    pub bbox: Option<String>,
+    pub step: Option<u32>,
+}
+
+/// One scalar observation in a propagation time series.
+///
+/// `raw` is internal and never selected by the API.
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationObservation {
+    pub id: i64,
+    pub product: String,
+    pub component: String,
+    pub valid_at: DateTime<Utc>,
+    pub value: Option<f64>,
+    pub unit: String,
+    pub quality: String,
+    pub issued_at: Option<DateTime<Utc>>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSeriesResponse {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub product: String,
+    /// Selected channel; `null` for scalar products.
+    pub component: Option<String>,
+    pub hours: i64,
+    pub limit: i64,
+    pub returned: i64,
+    pub truncated: bool,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub items: Vec<PropagationObservation>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationAlert {
+    pub id: i64,
+    pub product_id: String,
+    pub issue_datetime: DateTime<Utc>,
+    pub message_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub message: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationAlertsResponse {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub alerts: Vec<PropagationAlert>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGeomagneticCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub kp_estimated: Option<f64>,
+    pub kp_estimated_at: Option<DateTime<Utc>>,
+    pub kp_3h: Option<f64>,
+    pub kp_3h_valid_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationScalesCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub valid_on: Option<NaiveDate>,
+    pub lead_day: Option<i16>,
+    pub r_scale: Option<i16>,
+    pub r_text: Option<String>,
+    pub s_scale: Option<i16>,
+    pub s_text: Option<String>,
+    pub g_scale: Option<i16>,
+    pub g_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSolarWindCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub speed_kms: Option<f64>,
+    pub density_pcm3: Option<f64>,
+    pub bt_nt: Option<f64>,
+    pub bz_nt: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationXrayCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub class: Option<String>,
+    pub flux_wm2: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationProtonCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub ge10mev_pfu: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationDrapCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub poland_haf_max_mhz: Option<f64>,
+    pub poland_haf_mean_mhz: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationF107Card {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub sfu: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationAlertsCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub alerts: Vec<PropagationAlert>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSummary {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub geomagnetic: PropagationGeomagneticCard,
+    pub scales: PropagationScalesCard,
+    pub solar_wind: PropagationSolarWindCard,
+    pub xray: PropagationXrayCard,
+    pub proton: PropagationProtonCard,
+    pub drap: PropagationDrapCard,
+    pub f107: PropagationF107Card,
+    pub alerts: PropagationAlertsCard,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct PropagationPoint {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct PropagationDrapCell {
+    pub lat: f64,
+    pub lon: f64,
+    pub haf_mhz: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationDrapResponse {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub requested: PropagationPoint,
+    pub cell: Option<PropagationDrapCell>,
+    pub poland_haf_max_mhz: Option<f64>,
+    pub poland_haf_mean_mhz: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGridGeometry {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub coordinates: Vec<Vec<[f64; 2]>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGridProperties {
+    pub haf_mhz: f64,
+    pub lat: f64,
+    pub lon: f64,
+    pub valid_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGridFeature {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub geometry: PropagationGridGeometry,
+    pub properties: PropagationGridProperties,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGridResponse {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub bbox: Option<[f64; 4]>,
+    pub step: u32,
+    pub count: usize,
+    pub features: Vec<PropagationGridFeature>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSourceProduct {
+    pub product: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_valid_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub expected_interval_secs: i32,
+    pub stale_after_secs: i32,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSource {
+    pub key: String,
+    pub name: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub data_freshness: String,
+    pub enabled: bool,
+    pub license_status: String,
+    pub refresh_interval_secs: Option<i32>,
+    pub stale_after_secs: Option<i32>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub stale: bool,
+    pub products: Vec<PropagationSourceProduct>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSourcesResponse {
+    pub generated_at: DateTime<Utc>,
+    pub sources: Vec<PropagationSource>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

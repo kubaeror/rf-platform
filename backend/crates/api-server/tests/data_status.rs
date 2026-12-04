@@ -361,7 +361,7 @@ async fn data_status_empty_database(pool: PgPool) {
     let workers = body["workers"].as_array().expect("workers");
     assert_eq!(
         workers.len(),
-        20,
+        21,
         "the seeded catalog workers appear before their first heartbeat"
     );
     assert!(

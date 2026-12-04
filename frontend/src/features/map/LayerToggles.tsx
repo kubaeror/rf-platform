@@ -25,6 +25,7 @@ interface LayerToggle {
     | 'showNavaids'
     | 'showAirspaces'
     | 'showLorawanGateways'
+    | 'showDrapHaf'
     | 'showLabels'
   >
   label: string
@@ -54,6 +55,11 @@ const LAYER_TOGGLES: LayerToggle[] = [
     label: 'LoRaWAN',
     title: LORAWAN_PENDING_TITLE,
     pending: LORAWAN_SOURCE_PENDING,
+  },
+  {
+    key: 'showDrapHaf',
+    label: 'D-RAP HAF',
+    title: 'HAF for 1 dB absorption (MHz) — NOAA SWPC (public domain)',
   },
   { key: 'showLabels', label: 'Etykiety' },
 ]

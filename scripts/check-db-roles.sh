@@ -83,7 +83,12 @@ DECLARE
     live_insert_delete_tables text[] := ARRAY['worker_runs'];
     -- Worker-runtime-owned external source tables. These are never granted to
     -- rf_live; the explicit denial check below keeps that contract visible.
-    worker_runtime_tables text[] := ARRAY['lorawan_gateways'];
+    worker_runtime_tables text[] := ARRAY[
+        'lorawan_gateways',
+        'space_weather_observations', 'space_weather_scales',
+        'space_weather_alerts', 'space_weather_grids',
+        'space_weather_feed_state'
+    ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
     ];

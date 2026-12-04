@@ -9,6 +9,7 @@ pub mod lorawan;
 pub mod los;
 pub mod manual_imports;
 pub mod mesh;
+pub mod propagation;
 pub mod satellites;
 pub mod scan;
 pub mod sources;

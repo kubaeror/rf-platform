@@ -26,6 +26,11 @@ const OpenDataPage = lazy(() =>
     default: module.OpenDataPage,
   })),
 )
+const PropagationPage = lazy(() =>
+  import('@/routes/PropagationPage').then((module) => ({
+    default: module.PropagationPage,
+  })),
+)
 const AdminUsersPage = lazy(() =>
   import('@/routes/AdminUsersPage').then((module) => ({
     default: module.AdminUsersPage,
@@ -101,6 +106,10 @@ function App() {
           <Route path="/map" element={lazyRoute(<MapPage />)} />
           <Route path="/watchdogs" element={lazyRoute(<WatchdogsPage />)} />
           <Route path="/open-data" element={lazyRoute(<OpenDataPage />)} />
+          <Route
+            path="/propagation"
+            element={lazyRoute(<PropagationPage />)}
+          />
 
           <Route element={<ProtectedRoute adminOnly />}>
             <Route path="/admin/users" element={lazyRoute(<AdminUsersPage />)} />

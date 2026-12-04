@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0031_phase_c7_ttn.sql.
+-- 0032_phase_c9_space_weather.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2837,7 +2837,7 @@ BEGIN
         'REPEATERBOOK', 'KRRIT', 'RADIOID',
         'UKE_HOTSPOTS', 'UKE_TELECOM_OPERATORS', 'UKE_UNLICENSED_EQUIPMENT',
         'UKE_SIIB_BROADBAND', 'UKE_NUMBERING', 'OSM', 'OURAIRPORTS', 'OPENAIP',
-        'CELESTRAK', 'SATNOGS'
+        'CELESTRAK', 'SATNOGS', 'NOAA_SWPC'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM source_catalog WHERE key = source_key) THEN
             RAISE EXCEPTION 'missing seeded source_catalog row %', source_key;
@@ -2849,7 +2849,8 @@ BEGIN
         'uke-hotspots-worker', 'uke-telecom-operators-worker',
         'uke-unlicensed-equipment-worker', 'uke-siib-broadband-worker',
         'uke-numbering-worker', 'osm-overpass-worker', 'ourairports-worker',
-        'openaip-worker', 'celestrak-worker', 'satnogs-worker'
+        'openaip-worker', 'celestrak-worker', 'satnogs-worker',
+        'noaa-swpc-worker'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM worker_catalog WHERE worker = worker_name) THEN
             RAISE EXCEPTION 'missing seeded worker_catalog row %', worker_name;
@@ -4405,6 +4406,389 @@ BEGIN
           AND data_freshness = 'LIVE'
     ) THEN
         RAISE EXCEPTION 'missing LORAWAN source_freshness seed';
+    END IF;
+END
+$$;
+
+-- 0032: NOAA SWPC space-weather observations, snapshots, grids, and feed state.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'space_weather_observations', 'space_weather_scales',
+        'space_weather_alerts', 'space_weather_grids',
+        'space_weather_feed_state'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'space_weather_observations:id,source_key,product,component,valid_at,value,unit,quality,issued_at,fetched_at,raw',
+        'space_weather_scales:id,source_key,valid_on,issued_at,lead_day,r_scale,r_text,r_minor_prob,r_major_prob,s_scale,s_text,s_prob,g_scale,g_text,fetched_at',
+        'space_weather_alerts:id,source_key,product_id,issue_datetime,message_code,serial_number,message,fetched_at',
+        'space_weather_grids:id,source_key,product,valid_at,issued_at,lat_min,lat_max,lon_min,lon_max,lat_step,lon_step,rows,cols,grid_order,values,unit,quality,bbox_max,bbox_mean,fetched_at,raw_sha256',
+        'space_weather_feed_state:source_key,product,last_success_at,last_attempt_at,last_valid_at,last_error,expected_interval_secs,stale_after_secs'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'space_weather_observations:source_key,product,component,valid_at,unit,quality,fetched_at,raw',
+        'space_weather_scales:source_key,valid_on,lead_day,fetched_at',
+        'space_weather_alerts:source_key,product_id,issue_datetime,message,fetched_at',
+        'space_weather_grids:source_key,product,valid_at,lat_min,lat_max,lon_min,lon_max,lat_step,lon_step,rows,cols,grid_order,values,unit,quality,fetched_at',
+        'space_weather_feed_state:source_key,product,expected_interval_secs,stale_after_secs'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+                  AND is_nullable = 'NO'
+            ) THEN
+                RAISE EXCEPTION 'column %.% must be NOT NULL', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'space_weather_observations'
+          AND column_name = 'component'
+          AND is_nullable = 'NO'
+          AND column_default = '''''::text'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_observations.component must default to an empty string';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'space_weather_observations'
+          AND column_name = 'quality'
+          AND is_nullable = 'NO'
+          AND column_default = '''observed''::text'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_observations.quality must default to ''observed''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'space_weather_grids'
+          AND column_name = 'values'
+          AND data_type = 'ARRAY'
+          AND udt_name = '_float4'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_grids.values must be a NOT NULL real[]';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'space_weather_grids'
+          AND column_name = 'raw_sha256'
+          AND data_type = 'character'
+          AND character_maximum_length = 64
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_grids.raw_sha256 must be a nullable char(64)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'space_weather_feed_state'
+          AND column_name = 'expected_interval_secs'
+          AND data_type = 'integer'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_feed_state.expected_interval_secs must be integer NOT NULL';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'space_weather_observations:space_weather_observations_identity_uq',
+        'space_weather_observations:space_weather_observations_product_chk',
+        'space_weather_observations:space_weather_observations_unit_chk',
+        'space_weather_observations:space_weather_observations_quality_chk',
+        'space_weather_scales:space_weather_scales_identity_uq',
+        'space_weather_scales:space_weather_scales_lead_day_chk',
+        'space_weather_scales:space_weather_scales_r_scale_chk',
+        'space_weather_scales:space_weather_scales_s_scale_chk',
+        'space_weather_scales:space_weather_scales_g_scale_chk',
+        'space_weather_scales:space_weather_scales_r_minor_prob_chk',
+        'space_weather_scales:space_weather_scales_r_major_prob_chk',
+        'space_weather_scales:space_weather_scales_s_prob_chk',
+        'space_weather_alerts:space_weather_alerts_identity_uq',
+        'space_weather_alerts:space_weather_alerts_product_id_chk',
+        'space_weather_alerts:space_weather_alerts_message_chk',
+        'space_weather_grids:space_weather_grids_identity_uq',
+        'space_weather_grids:space_weather_grids_lat_chk',
+        'space_weather_grids:space_weather_grids_lon_chk',
+        'space_weather_grids:space_weather_grids_step_chk',
+        'space_weather_grids:space_weather_grids_shape_chk',
+        'space_weather_grids:space_weather_grids_order_chk',
+        'space_weather_grids:space_weather_grids_unit_chk',
+        'space_weather_grids:space_weather_grids_quality_chk',
+        'space_weather_grids:space_weather_grids_length_chk',
+        'space_weather_grids:space_weather_grids_bbox_chk',
+        'space_weather_grids:space_weather_grids_sha256_chk',
+        'space_weather_feed_state:space_weather_feed_state_product_chk',
+        'space_weather_feed_state:space_weather_feed_state_interval_chk',
+        'space_weather_feed_state:space_weather_feed_state_stale_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype IN ('c', 'u', 'p')
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'space_weather_observations_identity_uq'
+          AND conrelid = to_regclass('public.space_weather_observations')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) =
+              'UNIQUE (source_key, product, component, valid_at)'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_observations_identity_uq must be UNIQUE (source_key, product, component, valid_at)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'space_weather_scales_identity_uq'
+          AND conrelid = to_regclass('public.space_weather_scales')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (source_key, valid_on, lead_day)'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_scales_identity_uq must be UNIQUE (source_key, valid_on, lead_day)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'space_weather_alerts_identity_uq'
+          AND conrelid = to_regclass('public.space_weather_alerts')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) =
+              'UNIQUE (source_key, product_id, issue_datetime)'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_alerts_identity_uq must be UNIQUE (source_key, product_id, issue_datetime)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'space_weather_grids_identity_uq'
+          AND conrelid = to_regclass('public.space_weather_grids')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (source_key, product, valid_at)'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_grids_identity_uq must be UNIQUE (source_key, product, valid_at)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'space_weather_feed_state_pkey'
+          AND conrelid = to_regclass('public.space_weather_feed_state')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (source_key, product)'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_feed_state_pkey must be PRIMARY KEY (source_key, product)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'space_weather_grids_length_chk'
+          AND conrelid = to_regclass('public.space_weather_grids')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%array_length("values", 1)%'
+          AND pg_get_constraintdef(oid) LIKE '%rows * cols%'
+    ) THEN
+        RAISE EXCEPTION 'space_weather_grids_length_chk must compare array_length(values, 1) with rows * cols';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'space_weather_observations_product_valid_idx:space_weather_observations:btree:product:valid_at',
+        'space_weather_observations_source_valid_idx:space_weather_observations:btree:source_key:valid_at',
+        'space_weather_scales_valid_on_idx:space_weather_scales:btree:valid_on:',
+        'space_weather_alerts_issue_idx:space_weather_alerts:btree:issue_datetime:',
+        'space_weather_grids_product_valid_idx:space_weather_grids:btree:product:valid_at',
+        'space_weather_grids_source_valid_idx:space_weather_grids:btree:source_key:valid_at'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+    second_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+        second_col := split_part(spec, ':', 5);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+              AND (
+                  second_col = ''
+                  OR (
+                      pg_get_indexdef(i.indexrelid, 2, true) = second_col
+                      AND pg_get_indexdef(i.indexrelid) LIKE '%' || second_col || ' DESC%'
+                  )
+              )
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using % (first column %, second column %)',
+                idx, tbl, method, first_col, second_col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    noaa_source record;
+    noaa_worker record;
+BEGIN
+    SELECT name, category, license, attribution, enabled, auth_mode, key_free,
+           terms_url, license_status, data_freshness, refresh_interval_secs,
+           daily_budget, stale_after_secs, confidence
+      INTO noaa_source
+      FROM source_catalog WHERE key = 'NOAA_SWPC';
+    IF NOT FOUND
+       OR noaa_source.name <> 'NOAA Space Weather Prediction Center (SWPC)'
+       OR noaa_source.category <> 'ENVIRONMENT'
+       OR noaa_source.license IS DISTINCT FROM
+           'Public domain (US NWS); no endorsement or implied affiliation'
+       OR noaa_source.attribution IS DISTINCT FROM
+           'Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.'
+       OR NOT noaa_source.enabled
+       OR noaa_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT noaa_source.key_free
+       OR noaa_source.terms_url IS DISTINCT FROM
+           'https://www.weather.gov/disclaimer'
+       OR noaa_source.license_status <> 'approved'
+       OR noaa_source.data_freshness <> 'LIVE'
+       OR noaa_source.refresh_interval_secs IS DISTINCT FROM 300
+       OR noaa_source.daily_budget IS DISTINCT FROM 350
+       OR noaa_source.stale_after_secs IS DISTINCT FROM 1800
+       OR noaa_source.confidence <> 'HIGH' THEN
+        RAISE EXCEPTION 'NOAA_SWPC source seed is incomplete';
+    END IF;
+
+    SELECT source_key, category, data_category, worker_kind, fetch_mode,
+           deployment_kind, health_mode, endpoint, schedule, priority, enabled,
+           needs_network, needs_secrets, retention_days
+      INTO noaa_worker
+      FROM worker_catalog WHERE worker = 'noaa-swpc-worker';
+    IF NOT FOUND
+       OR noaa_worker.source_key IS DISTINCT FROM 'NOAA_SWPC'
+       OR noaa_worker.category <> 'ENVIRONMENT'
+       OR noaa_worker.data_category <> 'WEATHER'
+       OR noaa_worker.worker_kind <> 'LIVE_POLL'
+       OR noaa_worker.fetch_mode <> 'HTTP_JSON'
+       OR noaa_worker.deployment_kind <> 'service'
+       OR noaa_worker.health_mode <> 'interval'
+       OR noaa_worker.endpoint IS DISTINCT FROM
+           'https://services.swpc.noaa.gov/'
+       OR noaa_worker.schedule IS DISTINCT FROM '300s'
+       OR noaa_worker.priority <> 70
+       OR NOT noaa_worker.enabled
+       OR NOT noaa_worker.needs_network
+       OR noaa_worker.needs_secrets
+       OR noaa_worker.retention_days IS DISTINCT FROM 365 THEN
+        RAISE EXCEPTION 'noaa-swpc-worker worker seed is incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_freshness
+        WHERE source_key = 'NOAA_SWPC'
+          AND data_freshness = 'LIVE'
+    ) THEN
+        RAISE EXCEPTION 'missing NOAA_SWPC source_freshness seed';
     END IF;
 END
 $$;
