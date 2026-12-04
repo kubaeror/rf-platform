@@ -435,6 +435,10 @@ Git and must never be committed.
   card carries `as_of` and a stale badge, and the page links to the default-off
   D-RAP map overlay. D-RAP values are HAF for 1 dB vertical absorption in MHz,
   not absorption decibels.
+- The `/open-data` **Jakość powietrza** tab and the default-off `air_quality`
+  map layer show current GIOŚ stations and the 0–5 AQ index with per-pollutant
+  sub-indices, a stale badge, and the exact GIOŚ attribution. They are
+  current-only and never render historical `as_of` data.
 - The map is MapLibre GL with the OpenFreeMap dark style from
   `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
   `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
@@ -606,7 +610,9 @@ rows; the `GIOS` source is seeded `enabled=true, license_status='approved'`
 `enabled=true, license_status='approved'` (public domain, key-free), while the
 `LORAWAN` source is seeded `enabled=false, license_status='pending'`
 until written permission is recorded, and its `lorawan-gateways` worker is
-seeded `enabled=false`.
+seeded `enabled=false`. The `GIOS` source is the only C10a environment source:
+IMGW weather/hydrology is not seeded or enabled and remains deferred pending its
+CC BY-NC-ND legal review.
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -629,6 +635,11 @@ major PostgreSQL upgrade before restoring or migrating production.
 - **`station_sources`** — per-source provenance for each station: dataset,
   file, URL, license, retrieval time, and the raw JSON record. Multiple sources
   can describe the same station, and `raw` keeps the original row for audit.
+- **`env_stations` / `env_current`** — current-only environment data keyed by
+  `(source_key, external_id)`, separate from the UKE `stations` tables. C10a
+  fills them with GIOŚ air-quality stations and the latest overall AQI plus
+  pollutant sub-indices per station. C10a has no history table and API/MVT reads
+  never join by station name or write the regulatory tables.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1035,7 +1046,7 @@ regulatory `stations`/`network_sites` tables.
 | `celestrak` | `CELESTRAK` | 6 hours | CelesTrak GP CSV/OMM for the `active`, `amateur`, `weather`, and `stations` groups. One budget reservation covers four requests; TLE lines stay nullable because six-digit NORAD objects have no TLE representation. A repeat 403 “has not updated” is a skip, not a failure; 5xx pauses requests for at least 15 minutes. |
 | `satnogs` | `SATNOGS` | Daily | Full SatNOGS satellite and transmitter snapshots, joined by NORAD ID then `sat_id`. CC BY-SA 4.0 with attribution; transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog. |
 | `noaa-swpc` | `NOAA_SWPC` | 5 min | NOAA SWPC space-weather products from `https://services.swpc.noaa.gov/`: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain, key-free, no secrets; attribute NOAA SWPC (“Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.”). One budget unit per run (`daily_budget=350`). Data stay in `space_weather_*` tables and never write UKE `stations`/`network_sites`. |
-| `gios-air-quality` | `GIOS` | 1 hour | GIOŚ EKOINFONET active air-quality stations and the current AQ index plus per-pollutant sub-indices. CC BY 4.0, key-free, no secrets; attribute “Źródło danych: GIOŚ - EKOINFONET”. The hourly sweep fetches the active station list and each station's index at most once per hour (`daily_budget=24`). Data stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
+| `gios-air-quality` | `GIOS` | 1 hour | GIOŚ EKOINFONET active air-quality stations (about 288) and the current AQ index on the 0–5 scale (0 best, 5 worst) plus per-pollutant sub-indices. CC BY 4.0, key-free, no secrets; attribute “Źródło danych: GIOŚ - EKOINFONET”. The hourly sweep fetches the active station list and each station's index at most once per hour (`daily_budget=24`). Data stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
 | `lorawan-gateways` | `LORAWAN` | 3 hours (gated) | Packet Broker Mapper LoRaWAN gateways within a 500 km circle around central Poland, clipped to the national bbox. The worker scrubs `administrativeContact` and `technicalContact` before storing raw data and infers `frequency_plan='EU_863_870'` with source `inferred_pl` for rows inside the bbox; the upstream API publishes no frequency plan. The source is **disabled** and `license_status='pending'` because Packet Broker Mapper has no explicit data-reuse licence (its OpenAPI metadata is Apache-2.0 only). Written permission must be recorded from `ops@packetbroker.net` before flipping the row to enabled/approved. The worker exits before any network request while gated, and no API/MVT row is exposed. Do not deploy a LoRaWAN worker app while pending. |
 
@@ -1081,7 +1092,12 @@ first, then the API/frontend release, then the eleven deployable Phase B/C worke
 apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc` and
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality` after the API
 and frontend so the propagation and air-quality cards and layers can render
-against a reachable source; neither needs a source API secret. The image deploy
+against a reachable source; neither needs a source API secret. After the GIOŚ
+worker's first run, confirm about 288 rows in `env_stations`, current `aqi` rows
+in `env_current`, and data in the environment API and the default-off
+`air_quality` map layer, and confirm the UKE `stations`/`network_sites` counts
+did not change. IMGW weather/hydrology is not part of this release and remains
+deferred pending its CC BY-NC-ND legal review. The image deploy
 workflow does not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
 `LORAWAN` is `enabled=false` and `license_status='pending'`; once written
 permission is recorded and the row is flipped, deploy it from the same image
@@ -1576,6 +1592,32 @@ returns `400`. Numbering values such as `01` and `12(5,7)` are returned verbatim
 Satellite frequency search uses active, non-withdrawn transponders and the
 generated `int8range` columns; positions and map tiles are deferred to C4b.
 
+### Air quality (GIOŚ)
+
+All air-quality routes require a session and are read-only. The
+`gios-air-quality` worker owns ingestion; these endpoints never write
+`stations`/`network_sites`. The map layer and the `/open-data` **Jakość
+powietrza** tab are current-only: `as_of` history is not available, and the map
+layer is off by default. The active GIOŚ EKOINFONET network has about 288
+stations; a station without an overall index remains visible with a null AQI and
+a grey marker.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/environment/air-quality/summary` | Visible station count, stations with AQI, worst/mean AQI, `as_of`/`stale`, and the `GIOS` source licence/attribution metadata. |
+| `GET` | `/api/v1/environment/air-quality/stations` | Current stations. Query: `q`, `bbox`, `aqi` (integer 0–5), `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/environment/air-quality/stations/{id}` | One station with every current variable and pollutant sub-index; `404` when hidden or unknown. |
+
+The overall index is the GIOŚ 0–5 scale (0 best, 5 worst); pollutant
+sub-indices are stored as `aqi_pm10`, `aqi_pm2_5`, `aqi_no2`, `aqi_o3`,
+`aqi_so2`, `aqi_co`, and `aqi_c6h6` with unit `index`. Missing, null, or `-1`
+values are missing, never zero. The hourly sweep fetches the station list and
+each station index at most once per hour; the GIOŚ courtesy limit is no more
+than twice per hour per resource. Data are CC BY 4.0 and must carry the exact
+attribution **Źródło danych: GIOŚ - EKOINFONET** plus a note that values are
+processed/aggregated. IMGW weather/hydrology is **not** enabled in this release;
+it remains deferred pending its CC BY-NC-ND legal review.
+
 ### HF propagation (NOAA SWPC)
 
 All propagation routes require a session and are read-only. The
@@ -1622,15 +1664,19 @@ products as official government material.
 with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `links`, `network_sites`, `external_sites`, `broadband_sites`, `airports`,
 `navaids`, `airspaces`, `live_repeaters`, `live_sondes`, `live_aprs`,
-`lorawan_gateways`, and `web_sdrs`; `z` is
+`lorawan_gateways`, `air_quality`, and `web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
 map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
-airports, navaids, airspaces, external-site, broadband, and LoRaWAN layers are
-current-only and reject `as_of` with `400`. `lorawan_gateways` is empty while
+airports, navaids, airspaces, external-site, broadband, LoRaWAN, and
+air-quality layers are current-only and reject `as_of` with `400`.
+`air_quality` returns only GIOŚ stations with a valid location while `GIOS` is
+enabled and licence-approved, with numeric `aqi` (0–5), category, name, city,
+and observation time; it is off by default in the map. `lorawan_gateways` is
+empty while
 `LORAWAN` is disabled/pending and returns one feature per physical gateway (EUI
 when present, otherwise the registration key), with the most recently updated
 registration as the representative. Tiles require the same session cookie
@@ -1753,7 +1799,8 @@ attribution.
 | CelesTrak | Satellite catalog, OMM, group categories, frequency search | USSF GP public data under the **CelesTrak usage policy** — attribute “CelesTrak / Dr. T.S. Kelso”; fetch each group at most once per two-hour update and do not bulk-rehost without legal review. |
 | SatNOGS DB | Transponders, modes, and satellite metadata | **CC BY-SA 4.0** — attribute “SatNOGS DB contributors / Libre Space Foundation” and link https://db.satnogs.org/about/; share-alike applies to a redistributed derived database. |
 | NOAA SWPC | Space weather, geomagnetic indices, and HF absorption (`https://services.swpc.noaa.gov/`) | **Public domain** (US NWS; terms https://www.weather.gov/disclaimer) — attribute “Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.” D-RAP is HAF for 1 dB vertical absorption in MHz, not absorption dB. Do not imply NOAA/NWS endorsement and do not present modified products as official government material. |
-| GIOŚ EKOINFONET | Current air-quality stations, AQ index, and pollutant sub-indices (`https://api.gios.gov.pl/pjp-api/v1/rest/`) | **CC BY 4.0** (terms https://powietrze.gios.gov.pl/pjp/content/terms_of_service) — attribute “Źródło danych: GIOŚ - EKOINFONET”. Data are not fully verified and may change; show the observation/calculation time and note processed values. Do not exceed two requests per hour per resource; the hourly station-index sweep is the courtesy limit. |
+| GIOŚ EKOINFONET | Current air-quality stations (about 288), the 0–5 overall AQ index (0 best, 5 worst), and pollutant sub-indices (`https://api.gios.gov.pl/pjp-api/v1/rest/`) | **CC BY 4.0** (terms https://powietrze.gios.gov.pl/pjp/content/terms_of_service) — attribute “Źródło danych: GIOŚ - EKOINFONET”. Data are not fully verified and may change; show the observation/calculation time and note processed values. Do not exceed two requests per hour per resource; the hourly station-index sweep is the courtesy limit. |
+| IMGW | Weather/hydrology (**deferred, not enabled**) | No IMGW data are ingested in this release. The source has no seed, worker, API, or map layer; its CC BY-NC-ND legal review is still pending. Do not enable or deploy an IMGW worker until that review is approved and a separate plan lands. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
 | Packet Broker Mapper (LoRaWAN gateways) | LoRaWAN gateway registrations (**disabled/pending**) | No explicit data-reuse licence; the OpenAPI metadata is Apache-2.0 only. The source is seeded `enabled=false`, `license_status='pending'` until written permission is recorded; the permission contact is `ops@packetbroker.net`. No API/MVT row is served while pending. Attribute “Packet Broker Mapper API — The Things Network / The Things Industries and contributing network operators. Data shown as published by the operators.” Administrative and technical contacts are scrubbed before storage and are never exposed. The `EU_863_870` frequency plan is inferred for rows inside the Polish bbox (`frequency_plan_source='inferred_pl'`), not published by the API. |

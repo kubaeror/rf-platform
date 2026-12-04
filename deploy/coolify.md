@@ -172,7 +172,7 @@ image or CI.
 | `rf-celestrak-worker` | `celestrak` | 6 hours | Four CelesTrak GP CSV/OMM groups (`active`, `amateur`, `weather`, `stations`), one budget reservation per run. Send the `rf-platform-celestrak/0.1` User-Agent; a repeat-download 403 “has not updated” is a skip, and a 5xx pauses requests for at least 15 minutes. Six-digit NORAD objects keep OMM but have no TLE. |
 | `rf-satnogs-worker` | `satnogs` | Daily | Full SatNOGS satellite and transmitter snapshots (about 1.6 MB + 4.0 MB), joined by NORAD ID then `sat_id`. CC BY-SA 4.0 attribution is stored on every row. Transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog; one budget reservation covers both requests. |
 | `rf-noaa-swpc-worker` | `noaa-swpc` | 5 min | NOAA SWPC space weather: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain and key-free; no secrets. Rows stay in `space_weather_*` and never write UKE `stations`/`network_sites`. |
-| `rf-gios-air-quality-worker` | `gios-air-quality` | 1 hour | GIOŚ EKOINFONET active air-quality stations and the current AQ index plus per-pollutant sub-indices. CC BY 4.0, key-free; no secrets. Rows stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
+| `rf-gios-air-quality-worker` | `gios-air-quality` | 1 hour | GIOŚ EKOINFONET active air-quality stations (about 288) and the current AQ index on the 0–5 scale plus per-pollutant sub-indices. CC BY 4.0, key-free; no secrets. Rows stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
 ### Worker runtime runbook
@@ -208,13 +208,38 @@ validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
 report schema 33 for this release.
 
+**GIOŚ station count or AQI shape changed.** The worker reads the active station
+list once per hourly cycle and one index request per station with bounded
+concurrency. A failed station keeps its previous `env_current` row; a partial
+sweep must not blank or delete stations. If the station count collapses, inspect
+the upstream JSON-LD envelope/pagination and `error_code` bodies rather than
+lowering validation. Overall `-1`/null indices and missing pollutant sub-indices
+stay `MISSING`, never 0, and the worker must respect the GIOŚ courtesy limit
+(no more than two requests per hour per resource; one station-index sweep per
+hour). Do not add retry storms or a second sweep.
+
 After migration `0033`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
-enabled/approved and, after the worker's first run, that `env_stations` and
-`env_current` contain current air-quality rows. No API or frontend deploy is
-required for the source data; the UI ships with the release, gated by the
-source row. For NOAA SWPC, confirm after the worker's first run:
+enabled/approved and, after the worker's first run:
+
+- `SELECT count(*) FROM env_stations WHERE source_key = 'GIOS'` is about 288
+  (the active station list changes; record the actual count).
+- `env_current` has current `aqi` rows with recent `observed_at` and
+  `quality = 'OK'`, plus `aqi_<pollutant>` sub-indices where the station
+  publishes them; missing sub-indices stay `MISSING`, never zero.
+- Authenticated `GET /api/v1/environment/air-quality/summary` returns a
+  non-zero station count and the `GIOS` licence/attribution metadata; the
+  stations list and the `air_quality` MVT layer return data for a Polish bbox.
+- The `/open-data` **Jakość powietrza** tab and the default-off air-quality map
+  layer render station AQI/category and sub-indices.
+- `stations`, `station_channels`, and `network_sites` counts are unchanged from
+  before the first run.
+
+No API or frontend deploy is required for the source data; the UI ships with the
+release, gated by the source row. IMGW weather/hydrology is not enabled: do not
+deploy an IMGW app, and treat it as deferred pending its CC BY-NC-ND legal
+review. For NOAA SWPC, confirm after the worker's first run:
 
 - `space_weather_feed_state` fills for the enabled products with fresh
   `last_success_at` values.

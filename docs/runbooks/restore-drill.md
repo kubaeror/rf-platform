@@ -217,6 +217,8 @@ LIMIT 3;
 SELECT 'stations' AS table_name, count(*) FROM stations
 UNION ALL SELECT 'station_channels', count(*) FROM station_channels
 UNION ALL SELECT 'ingest_runs', count(*) FROM ingest_runs
+UNION ALL SELECT 'env_stations', count(*) FROM env_stations
+UNION ALL SELECT 'env_current', count(*) FROM env_current
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
