@@ -40,8 +40,16 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_REQUEST_DELAY: Duration = Duration::from_secs(3);
 
 /// Public Overpass instances tried after the configured primary endpoint.
-pub const OVERPASS_FALLBACK_ENDPOINTS: [&str; 2] = [
-    "https://overpass.kumi.systems/api/interpreter",
+///
+/// `overpass.kumi.systems` is deliberately absent: it is an alias of the same
+/// Private.coffee backend. On 2026-12-04 both returned an HTML runtime-error
+/// page (missing database). The Geofabrik-Europe mirror answered the full
+/// per-voivodeship query (including mazowieckie in 76 s) and is tried first;
+/// VK Maps served a small query but returned 504 on the full one, so it is a
+/// second chance rather than the primary fallback.
+pub const OVERPASS_FALLBACK_ENDPOINTS: [&str; 3] = [
+    "https://ovp.dresel.systems/api/interpreter",
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
 ];
 
