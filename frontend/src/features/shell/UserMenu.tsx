@@ -11,6 +11,7 @@ import {
   LogOut,
   Radio,
   RadioTower,
+  Sun,
   Upload,
   UserRound,
   Users,
@@ -79,6 +80,12 @@ export function UserMenu() {
             <Link to="/open-data">
               <Database />
               Dane otwarte
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link to="/propagation">
+              <Sun />
+              Propagacja
             </Link>
           </DropdownMenuItem>
 

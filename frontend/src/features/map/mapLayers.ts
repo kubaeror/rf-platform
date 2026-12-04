@@ -13,6 +13,11 @@ import type {
 } from 'maplibre-gl'
 
 import { circlePolygon } from '@/lib/geo'
+import {
+  DRAP_HAF_COLOR,
+  DRAP_LAYER_ID,
+  DRAP_SOURCE_ID,
+} from '@/features/propagation/drapLayer'
 import type { LosLine, MapFilters } from '@/stores/ui'
 import type { SondePosition, StationDetail } from '@/types/api'
 
@@ -40,6 +45,7 @@ export const LAYER_IDS = {
   airspaceFill: 'airspaces-fill',
   airspaceLines: 'airspaces-lines',
   airspaceLabels: 'airspaces-labels',
+  drapHaf: DRAP_LAYER_ID,
   lorawanGatewayClusters: 'lorawan-gateways-clusters',
   lorawanGatewayCircles: 'lorawan-gateways-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
@@ -68,6 +74,7 @@ export const OVERLAY_SOURCE_IDS = {
   scanArea: 'scan-area',
   losLine: 'los-line',
   sondeTrack: 'sonde-track',
+  drapHaf: DRAP_SOURCE_ID,
 } as const
 
 /** The global render order shared by `addLayers` and the fallback rebuild. */
@@ -77,6 +84,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.airspaceFill,
   LAYER_IDS.airspaceLines,
   LAYER_IDS.airspaceLabels,
+  LAYER_IDS.drapHaf,
   LAYER_IDS.lorawanGatewayClusters,
   LAYER_IDS.lorawanGatewayCircles,
   LAYER_IDS.linkLines,
@@ -725,6 +733,22 @@ function airspaceLabelLayer(): AddLayerObject {
 }
 
 /**
+ * NOAA SWPC D-RAP HAF cells. The overlay is an environmental layer, never a
+ * station source; quiet (0–3 MHz) cells stay fully transparent.
+ */
+function drapHafLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.drapHaf,
+    type: 'fill',
+    source: OVERLAY_SOURCE_IDS.drapHaf,
+    paint: {
+      'fill-color': DRAP_HAF_COLOR,
+      'fill-opacity': 0.55,
+    },
+  }
+}
+
+/**
  * Low-zoom LoRaWAN aggregate footprint.
  *
  * MapLibre cannot cluster a vector-tile source, so nearby gateways are drawn as
@@ -1237,6 +1261,10 @@ function addOverlaySources(map: MapLibreMap): void {
     type: 'geojson',
     data: emptyFeatureCollection(),
   })
+  map.addSource(OVERLAY_SOURCE_IDS.drapHaf, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
 }
 
 /**
@@ -1253,6 +1281,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'osm')
   addLayerForTileLayer(map, 'broadband_sites')
   addLayerForTileLayer(map, 'airspaces')
+  map.addLayer(drapHafLayer())
   addLayerForTileLayer(map, 'lorawan_gateways')
   addLayerForTileLayer(map, 'airports')
   addLayerForTileLayer(map, 'navaids')
@@ -1431,6 +1460,11 @@ export function applyVisibility(
     map,
     LAYER_IDS.lorawanGatewayCircles,
     currentVisible && filters.showLorawanGateways,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.drapHaf,
+    currentVisible && filters.showDrapHaf,
   )
 
   const liveVisible = asOf === null

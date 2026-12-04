@@ -5,6 +5,8 @@
  * them to camelCase without changing the backend contract.
  */
 
+import type { BBox, Feature, FeatureCollection, Polygon } from 'geojson'
+
 export type Role = 'admin' | 'user'
 
 export type Audibility = 'AUDIBLE' | 'MARGINAL' | 'OUT_OF_RANGE'
@@ -1132,4 +1134,204 @@ export interface AirspaceFeatureProperties {
   source: string
   license: string | null
   attribution: string | null
+}
+
+// ---------------------------------------------------------------------------
+// Phase C9a NOAA SWPC propagation API
+// ---------------------------------------------------------------------------
+
+/** Metadata carried by every propagation summary card. */
+export interface PropagationCardMeta {
+  source_key: string
+  as_of: string | null
+  stale: boolean
+}
+
+/** Current Kp values. Official 3-hour and estimated 1-minute stay separate. */
+export interface PropagationGeomagneticCard extends PropagationCardMeta {
+  kp_estimated: number | null
+  kp_estimated_at: string | null
+  kp_3h: number | null
+  kp_3h_valid_at: string | null
+}
+
+/** Current NOAA R/S/G scale snapshot, including the text label per scale. */
+export interface PropagationScalesCard extends PropagationCardMeta {
+  valid_on: string | null
+  lead_day: number | null
+  r_scale: number | null
+  r_text: string | null
+  s_scale: number | null
+  s_text: string | null
+  g_scale: number | null
+  g_text: string | null
+}
+
+export interface PropagationSolarWindCard extends PropagationCardMeta {
+  speed_kms: number | null
+  density_pcm3: number | null
+  bt_nt: number | null
+  bz_nt: number | null
+}
+
+export interface PropagationXrayCard extends PropagationCardMeta {
+  class: string | null
+  flux_wm2: number | null
+}
+
+export interface PropagationProtonCard extends PropagationCardMeta {
+  ge10mev_pfu: number | null
+}
+
+export interface PropagationDrapCard extends PropagationCardMeta {
+  poland_haf_max_mhz: number | null
+  poland_haf_mean_mhz: number | null
+}
+
+export interface PropagationF107Card extends PropagationCardMeta {
+  sfu: number | null
+}
+
+export interface PropagationAlert {
+  id: number
+  product_id: string
+  issue_datetime: string
+  message_code: string | null
+  serial_number: string | null
+  message: string
+  fetched_at: string
+}
+
+export interface PropagationAlertsCard extends PropagationCardMeta {
+  alerts: PropagationAlert[]
+}
+
+/** Current propagation cards; every product group has its own stale flag. */
+export interface PropagationSummary {
+  source_key: string
+  generated_at: string
+  geomagnetic: PropagationGeomagneticCard
+  scales: PropagationScalesCard
+  solar_wind: PropagationSolarWindCard
+  xray: PropagationXrayCard
+  proton: PropagationProtonCard
+  drap: PropagationDrapCard
+  f107: PropagationF107Card
+  alerts: PropagationAlertsCard
+}
+
+/** One scalar observation in a propagation time series. */
+export interface PropagationObservation {
+  id: number
+  product: string
+  component: string
+  valid_at: string
+  value: number | null
+  unit: string
+  quality: string
+  issued_at: string | null
+  fetched_at: string
+}
+
+export interface PropagationSeriesResponse {
+  source_key: string
+  generated_at: string
+  product: string
+  component: string | null
+  hours: number
+  limit: number
+  returned: number
+  truncated: boolean
+  as_of: string | null
+  stale: boolean
+  items: PropagationObservation[]
+}
+
+export interface PropagationAlertsResponse {
+  source_key: string
+  generated_at: string
+  as_of: string | null
+  stale: boolean
+  alerts: PropagationAlert[]
+}
+
+export interface PropagationPoint {
+  lat: number
+  lon: number
+}
+
+export interface PropagationDrapCell extends PropagationPoint {
+  haf_mhz: number
+}
+
+export interface PropagationDrapResponse {
+  source_key: string
+  generated_at: string
+  as_of: string | null
+  stale: boolean
+  requested: PropagationPoint
+  cell: PropagationDrapCell | null
+  poland_haf_max_mhz: number | null
+  poland_haf_mean_mhz: number | null
+}
+
+/** Properties on one D-RAP HAF grid cell. */
+export interface PropagationDrapCellProperties {
+  haf_mhz: number
+  lat: number
+  lon: number
+  valid_at: string
+}
+
+/** Clipped/downsampled D-RAP HAF cells as GeoJSON polygons. */
+export interface PropagationDrapGridResponse {
+  type: 'FeatureCollection'
+  source_key: string
+  generated_at: string
+  as_of: string | null
+  stale: boolean
+  bbox: BBox | null
+  step: number
+  count: number
+  features: Feature<Polygon, PropagationDrapCellProperties>[]
+}
+
+/** `features` is ready to hand to a MapLibre GeoJSON source. */
+export type PropagationDrapFeatureCollection = FeatureCollection<
+  Polygon,
+  PropagationDrapCellProperties
+>
+
+export interface PropagationSourceProduct {
+  product: string
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_valid_at: string | null
+  last_error: string | null
+  expected_interval_secs: number
+  stale_after_secs: number
+  stale: boolean
+}
+
+export interface PropagationSource {
+  key: string
+  name: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  data_freshness: string
+  enabled: boolean
+  license_status: string
+  refresh_interval_secs: number | null
+  stale_after_secs: number | null
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_error: string | null
+  stale: boolean
+  products: PropagationSourceProduct[]
+}
+
+export interface PropagationSourcesResponse {
+  generated_at: string
+  sources: PropagationSource[]
 }

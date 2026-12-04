@@ -17,6 +17,8 @@ import type {
 import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
+import { drapPopupHtml } from '@/features/propagation/drapLayer'
+import { SPACE_WEATHER_ATTRIBUTION } from '@/features/propagation/format'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
   formatLorawanAltitude,
@@ -32,7 +34,11 @@ import {
   type MapFilters,
   type MapViewRequest,
 } from '@/stores/ui'
-import type { GeoPoint, StationDetail } from '@/types/api'
+import type {
+  GeoPoint,
+  PropagationDrapFeatureCollection,
+  StationDetail,
+} from '@/types/api'
 
 import { LayerToggles } from './LayerToggles'
 import { MapControls } from './MapControls'
@@ -76,6 +82,7 @@ export interface MapViewProps {
   liveSelection: LiveSelection | null
   selectedStation: StationDetail | null
   sondeTrack: SondeTrack | null
+  drapGrid: PropagationDrapFeatureCollection | null
   scanArea: ScanArea | null
   losLine: LosLine | null
   tool: 'none' | 'scan' | 'los'
@@ -102,6 +109,7 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.airspaceLines,
   LAYER_IDS.lorawanGatewayClusters,
   LAYER_IDS.lorawanGatewayCircles,
+  LAYER_IDS.drapHaf,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -467,6 +475,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     liveSelection,
     selectedStation,
     sondeTrack,
+    drapGrid,
     scanArea,
     losLine,
     tool,
@@ -794,6 +803,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   return
                 }
               }
+
+              // D-RAP is a background fill: every point or area layer wins.
+              const drapCell = features.find(
+                (feature) => feature.layer?.id === LAYER_IDS.drapHaf,
+              )
+
+              if (drapCell) {
+                openPopup(drapPopupHtml(drapCell.properties ?? {}))
+              }
             }
 
             let lastHoverAt = 0
@@ -1023,6 +1041,19 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
+    setGeoJsonSourceData(
+      map,
+      OVERLAY_SOURCE_IDS.drapHaf,
+      drapGrid ?? { type: 'FeatureCollection', features: [] },
+    )
+  }, [drapGrid, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
     map.getCanvas().style.cursor = tool === 'none' ? '' : 'crosshair'
   }, [tool, ready])
 
@@ -1088,6 +1119,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           <LayerToggles />
         </div>
       </div>
+
+      {filters.showDrapHaf && asOf === null ? (
+        <p
+          data-testid="drap-map-attribution"
+          className="pointer-events-none absolute bottom-12 left-3 z-10 max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
+        >
+          {SPACE_WEATHER_ATTRIBUTION}
+        </p>
+      ) : null}
 
       {failed ? (
         <div

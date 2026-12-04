@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
 import { useUiStore, type MapFilters } from '@/stores/ui'
-import type { SondePosition, StationDetail } from '@/types/api'
+import type {
+  PropagationDrapFeatureCollection,
+  SondePosition,
+  StationDetail,
+} from '@/types/api'
 
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
 import { POLAND_BOUNDS } from './mapConfig'
@@ -13,6 +17,7 @@ import {
   applyVisibility,
   LAYER_IDS,
   LAYER_ORDER,
+  OVERLAY_SOURCE_IDS,
   stationFilterExpression,
 } from './mapLayers'
 import {
@@ -162,6 +167,7 @@ const EMPTY_FILTERS: MapFilters = {
   showNavaids: true,
   showAirspaces: true,
   showLorawanGateways: true,
+  showDrapHaf: true,
   showLabels: true,
 }
 
@@ -205,6 +211,7 @@ function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
     liveSelection: null,
     selectedStation: null,
     sondeTrack: null,
+    drapGrid: null,
     scanArea: null,
     losLine: null,
     tool: 'none',
@@ -274,6 +281,10 @@ beforeEach(() => {
   mocks.sources['scan-area'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.sources['los-line'] = { setTiles: vi.fn(), setData: vi.fn() }
   mocks.sources['sonde-track'] = { setTiles: vi.fn(), setData: vi.fn() }
+  mocks.sources[OVERLAY_SOURCE_IDS.drapHaf] = {
+    setTiles: vi.fn(),
+    setData: vi.fn(),
+  }
   mocks.map.queryRenderedFeatures.mockReturnValue([])
   mocks.popup.setHTML.mockClear()
   mocks.popup.addTo.mockClear()
@@ -498,7 +509,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(19)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(20)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -625,6 +636,10 @@ describe('MapView', () => {
         maxzoom: 14,
       }),
     )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      OVERLAY_SOURCE_IDS.drapHaf,
+      expect.objectContaining({ type: 'geojson' }),
+    )
 
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -696,6 +711,13 @@ describe('MapView', () => {
         source: SOURCE_IDS.lorawanGateways,
         'source-layer': 'lorawan_gateways',
         minzoom: 8,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.drapHaf,
+        type: 'fill',
+        source: OVERLAY_SOURCE_IDS.drapHaf,
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -781,6 +803,106 @@ describe('MapView', () => {
     )
 
     expect(mocks.map.addControl).toHaveBeenCalledTimes(3)
+  })
+
+  it('paints the D-RAP HAF overlay only when its layer is enabled', async () => {
+    const drapGrid: PropagationDrapFeatureCollection = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {
+            haf_mhz: 7.2,
+            lat: 52,
+            lon: 21,
+            valid_at: '2026-12-04T09:31:00Z',
+          },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [20.9, 51.9],
+                [21.1, 51.9],
+                [21.1, 52.1],
+                [20.9, 52.1],
+                [20.9, 51.9],
+              ],
+            ],
+          },
+        },
+      ],
+    }
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showDrapHaf: false },
+          drapGrid,
+        })}
+      />,
+    )
+
+    await waitForMap()
+
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.drapHaf,
+      'visibility',
+      'none',
+    )
+    expect(screen.queryByTestId('drap-map-attribution')).toBeNull()
+    await waitFor(() => {
+      expect(mocks.sources[OVERLAY_SOURCE_IDS.drapHaf].setData).toHaveBeenCalledWith(
+        drapGrid,
+      )
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showDrapHaf: true },
+          drapGrid,
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.drapHaf,
+        'visibility',
+        'visible',
+      )
+    })
+    expect(screen.getByTestId('drap-map-attribution')).toHaveTextContent(
+      'Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.',
+    )
+  })
+
+  it('opens the D-RAP tooltip with HAF, coordinates and valid time', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          haf_mhz: 7.2,
+          lat: 52,
+          lon: 21,
+          valid_at: '2026-12-04T09:31:00Z',
+        },
+        layer: { id: LAYER_IDS.drapHaf },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.0, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('7,2 MHz')
+    expect(html).toContain('52,0°N')
+    expect(html).toContain('21,0°E')
+    expect(html).toContain('04.12.2026 09:31 UTC')
+    expect(html).toContain('D-RAP: NOAA SWPC (public domain)')
   })
 
   it('renders the current-only layers above BTS with distinct colours', async () => {

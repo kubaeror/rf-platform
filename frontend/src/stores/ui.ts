@@ -72,6 +72,8 @@ export interface MapFilters {
   showAirspaces: boolean
   /** Default off while Packet Broker data-reuse permission is pending. */
   showLorawanGateways: boolean
+  /** NOAA SWPC D-RAP HAF overlay; default off and current-state only. */
+  showDrapHaf: boolean
   showLabels: boolean
 }
 
@@ -177,6 +179,7 @@ const initialUiState = {
     showNavaids: true,
     showAirspaces: false,
     showLorawanGateways: false,
+    showDrapHaf: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,
