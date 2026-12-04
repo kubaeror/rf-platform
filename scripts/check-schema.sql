@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0029_phase_c5_aprs.sql.
+-- 0030_phase_c6_mesh.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -3773,6 +3773,295 @@ BEGIN
        OR aprs_worker.enabled
        OR NOT aprs_worker.needs_network THEN
         RAISE EXCEPTION 'aprs worker seed is incomplete';
+    END IF;
+END
+$$;
+
+-- 0030: Meshtastic/MeshCore live mesh nodes, history, opt-outs, worker state.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'live_mesh_nodes', 'mesh_node_positions', 'mesh_node_optouts',
+        'mesh_source_state'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_mesh_nodes:id,source,node_id,node_id_native,long_name,short_name,role,hardware,firmware,region,modem_preset,radio_params,location,altitude_m,precision_m,battery_level,voltage,snr,rssi,hops,last_seen_at,last_position_at,source_updated_at,first_seen_at,raw,license,attribution,confidence,row_hash,created_at,updated_at',
+        'mesh_node_positions:id,source,node_id,observed_at,location,altitude_m,precision_m,snr,rssi,hops,raw,created_at',
+        'mesh_node_optouts:id,source,node_id,reason,requested_by_hash,requested_at,status,revoked_at,revoked_by,evidence_url,notes,created_by,created_at',
+        'mesh_source_state:source,etag,last_modified,body_sha256,last_poll_at,last_success_at,last_item_count,last_error,updated_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_mesh_nodes:id,source,node_id,last_seen_at,first_seen_at,raw,license,attribution,confidence,row_hash,created_at,updated_at',
+        'mesh_node_positions:id,source,node_id,observed_at,location,raw,created_at',
+        'mesh_node_optouts:id,source,node_id,requested_at,status,created_at',
+        'mesh_source_state:source,updated_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+                  AND is_nullable = 'NO'
+            ) THEN
+                RAISE EXCEPTION 'column %.% must be NOT NULL', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_mesh_nodes:live_mesh_nodes_source_node_uq',
+        'live_mesh_nodes:live_mesh_nodes_source_chk',
+        'live_mesh_nodes:live_mesh_nodes_node_id_chk',
+        'live_mesh_nodes:live_mesh_nodes_lat_chk',
+        'live_mesh_nodes:live_mesh_nodes_lon_chk',
+        'live_mesh_nodes:live_mesh_nodes_altitude_chk',
+        'live_mesh_nodes:live_mesh_nodes_precision_chk',
+        'live_mesh_nodes:live_mesh_nodes_battery_chk',
+        'live_mesh_nodes:live_mesh_nodes_voltage_chk',
+        'live_mesh_nodes:live_mesh_nodes_confidence_chk',
+        'live_mesh_nodes:live_mesh_nodes_hops_chk',
+        'mesh_node_positions:mesh_node_positions_source_chk',
+        'mesh_node_positions:mesh_node_positions_uq',
+        'mesh_node_optouts:mesh_node_optouts_source_node_uq',
+        'mesh_node_optouts:mesh_node_optouts_source_chk',
+        'mesh_node_optouts:mesh_node_optouts_status_chk',
+        'mesh_node_optouts:mesh_node_optouts_revoked_chk',
+        'mesh_source_state:mesh_source_state_source_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'live_mesh_nodes'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column live_mesh_nodes.location';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'mesh_node_positions'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column mesh_node_positions.location';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_mesh_nodes_location_gist:live_mesh_nodes:gist',
+        'live_mesh_nodes_source_last_seen_idx:live_mesh_nodes:btree',
+        'live_mesh_nodes_last_seen_idx:live_mesh_nodes:btree',
+        'live_mesh_nodes_role_idx:live_mesh_nodes:btree',
+        'live_mesh_nodes_long_name_trgm_idx:live_mesh_nodes:gin',
+        'live_mesh_nodes_short_name_trgm_idx:live_mesh_nodes:gin',
+        'mesh_node_positions_node_date_idx:mesh_node_positions:btree',
+        'mesh_node_positions_location_gist:mesh_node_positions:gist',
+        'mesh_node_positions_observed_idx:mesh_node_positions:btree',
+        'mesh_node_optouts_active_idx:mesh_node_optouts:btree'
+    ];
+    idx text;
+    tbl text;
+    method text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using %', idx, tbl, method;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_mesh_nodes:live_mesh_nodes_set_updated_at',
+        'mesh_source_state:mesh_source_state_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    mesh_source record;
+    mesh_worker record;
+BEGIN
+    SELECT enabled, license_status, category, auth_mode, key_free,
+           refresh_interval_secs, daily_budget, stale_after_secs, confidence
+      INTO mesh_source
+      FROM source_catalog WHERE key = 'MESHTASTIC';
+    IF NOT FOUND
+       OR NOT mesh_source.enabled
+       OR mesh_source.license_status <> 'pending'
+       OR mesh_source.category <> 'MESH_LORA'
+       OR mesh_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT mesh_source.key_free
+       OR mesh_source.refresh_interval_secs <> 120
+       OR mesh_source.daily_budget <> 720
+       OR mesh_source.stale_after_secs <> 28800
+       OR mesh_source.confidence <> 'MEDIUM' THEN
+        RAISE EXCEPTION 'MESHTASTIC source seed is incomplete';
+    END IF;
+
+    SELECT enabled, license_status, category, auth_mode, key_free,
+           refresh_interval_secs, daily_budget, stale_after_secs, confidence
+      INTO mesh_source
+      FROM source_catalog WHERE key = 'MESHCORE';
+    IF NOT FOUND
+       OR mesh_source.enabled
+       OR mesh_source.license_status <> 'pending'
+       OR mesh_source.category <> 'MESH_LORA'
+       OR mesh_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT mesh_source.key_free
+       OR mesh_source.refresh_interval_secs <> 900
+       OR mesh_source.daily_budget <> 96
+       OR mesh_source.stale_after_secs <> 2592000
+       OR mesh_source.confidence <> 'LOW' THEN
+        RAISE EXCEPTION 'MESHCORE source seed is incomplete';
+    END IF;
+
+    SELECT category, data_category, worker_kind, fetch_mode, health_mode,
+           schedule, enabled, needs_network
+      INTO mesh_worker
+      FROM worker_catalog WHERE worker = 'meshtastic';
+    IF NOT FOUND
+       OR mesh_worker.category <> 'MESH_LORA'
+       OR mesh_worker.data_category <> 'LIVE_NODES'
+       OR mesh_worker.worker_kind <> 'LIVE_POLL'
+       OR mesh_worker.fetch_mode <> 'HTTP_JSON'
+       OR mesh_worker.health_mode <> 'interval'
+       OR mesh_worker.schedule <> '120s'
+       OR NOT mesh_worker.enabled
+       OR NOT mesh_worker.needs_network THEN
+        RAISE EXCEPTION 'meshtastic worker seed is incomplete';
+    END IF;
+
+    SELECT category, data_category, worker_kind, fetch_mode, health_mode,
+           schedule, enabled, needs_network
+      INTO mesh_worker
+      FROM worker_catalog WHERE worker = 'meshcore';
+    IF NOT FOUND
+       OR mesh_worker.category <> 'MESH_LORA'
+       OR mesh_worker.data_category <> 'LIVE_NODES'
+       OR mesh_worker.worker_kind <> 'LIVE_POLL'
+       OR mesh_worker.fetch_mode <> 'HTTP_JSON'
+       OR mesh_worker.health_mode <> 'interval'
+       OR mesh_worker.schedule <> '900s'
+       OR mesh_worker.enabled
+       OR NOT mesh_worker.needs_network THEN
+        RAISE EXCEPTION 'meshcore worker seed is incomplete';
     END IF;
 END
 $$;

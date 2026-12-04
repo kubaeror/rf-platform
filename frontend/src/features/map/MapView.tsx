@@ -100,6 +100,10 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.liveRepeaterLabels,
   LAYER_IDS.liveAprsCircles,
   LAYER_IDS.liveAprsLabels,
+  LAYER_IDS.meshNodeCirclesMeshtastic,
+  LAYER_IDS.meshNodeCirclesMeshcore,
+  LAYER_IDS.meshNodeLabelsMeshtastic,
+  LAYER_IDS.meshNodeLabelsMeshcore,
   LAYER_IDS.liveSondeCircles,
   LAYER_IDS.liveSondeLabels,
   LAYER_IDS.webSdrCircles,
@@ -126,6 +130,13 @@ const LIVE_SONDE_LAYERS = new Set<string>([
 const LIVE_APRS_LAYERS = new Set<string>([
   LAYER_IDS.liveAprsCircles,
   LAYER_IDS.liveAprsLabels,
+])
+
+const MESH_NODE_LAYERS = new Set<string>([
+  LAYER_IDS.meshNodeCirclesMeshtastic,
+  LAYER_IDS.meshNodeCirclesMeshcore,
+  LAYER_IDS.meshNodeLabelsMeshtastic,
+  LAYER_IDS.meshNodeLabelsMeshcore,
 ])
 
 const LIVE_WEBSDR_LAYERS = new Set<string>([
@@ -311,6 +322,36 @@ function airspacePopupHtml(properties: Record<string, unknown>): string {
     `<p class="rf-popup__warning">Dane referencyjne — nie do nawigacji.</p>` +
     `<dl>${popupRowsHtml(rows)}</dl>` +
     `</div>`
+  )
+}
+
+function meshNodePopupHtml(properties: Record<string, unknown>): string {
+  const lastSeen =
+    typeof properties.last_seen === 'number'
+      ? new Date(properties.last_seen * 1000).toLocaleString('pl-PL')
+      : null
+  const battery =
+    typeof properties.battery_pct === 'number'
+      ? `${properties.battery_pct}%`
+      : null
+  const confidence =
+    typeof properties.confidence === 'number'
+      ? properties.confidence.toFixed(2)
+      : null
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.long_name ?? properties.short_name],
+    ['Źródło', properties.source],
+    ['Rola', properties.role],
+    ['Node ID', properties.node_id],
+    ['Bateria', battery],
+    ['Pewność', confidence],
+    ['Ostatnio widziany', lastSeen],
+  ]
+
+  return (
+    `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl>` +
+    `<p class="rf-popup__warning">Dane: Meshtastic MQTT via MeshMap.net; ` +
+    `MeshCore Map. Niepowiązane z projektami Meshtastic/MeshCore.</p></div>`
   )
 }
 
@@ -669,6 +710,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (airspace) {
                 openPopup(airspacePopupHtml(airspace.properties ?? {}))
+                return
+              }
+
+              const meshNode = features.find((feature) =>
+                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (meshNode) {
+                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
                 return
               }
 

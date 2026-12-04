@@ -99,6 +99,20 @@ pub const DEFAULT_APRS_BATCH_SIZE: usize = 200;
 pub const DEFAULT_APRS_FLUSH_INTERVAL_SECS: u64 = 2;
 /// Default APRS maximum packet age.
 pub const DEFAULT_APRS_MAX_PACKET_AGE_SECS: u64 = 24 * 60 * 60;
+/// Default Meshtastic poll interval.
+pub const DEFAULT_MESHTASTIC_INTERVAL_SECS: u64 = 120;
+/// Default maximum Meshtastic response body.
+pub const DEFAULT_MESHTASTIC_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Default MeshCore poll interval (15 minutes: 13 MiB gzip per full snapshot).
+pub const DEFAULT_MESHCORE_INTERVAL_SECS: u64 = 900;
+/// Default maximum MeshCore response body.
+pub const DEFAULT_MESHCORE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Default mesh position-history retention.
+pub const DEFAULT_MESH_POSITION_RETENTION_DAYS: u64 = 30;
+/// Public Meshtastic/MeshMap snapshot endpoint.
+pub const DEFAULT_MESHTASTIC_URL: &str = "https://meshmap.net/nodes.json";
+/// Public MeshCore map snapshot endpoint.
+pub const DEFAULT_MESHCORE_URL: &str = "https://map.meshcore.io/api/v1/nodes";
 
 /// Poland bounding box used to accept new radiosondes by default.
 pub const DEFAULT_SONDEHUB_BBOX: Bbox = Bbox {
@@ -271,6 +285,24 @@ pub struct Config {
     pub aprs_flush_interval: Duration,
     /// Maximum accepted packet age (`APRS_MAX_PACKET_AGE_SECS`).
     pub aprs_max_packet_age_secs: u64,
+    /// Enable the Meshtastic poller (`LIVE_MESHTASTIC_ENABLED`, default true).
+    pub meshtastic_enabled: bool,
+    /// Meshtastic poll interval (`LIVE_MESHTASTIC_INTERVAL_SECS`, min 60).
+    pub meshtastic_interval: Duration,
+    /// Meshtastic response body cap (`LIVE_MESHTASTIC_MAX_BYTES`, min 4 MiB).
+    pub meshtastic_max_bytes: u64,
+    /// Meshtastic snapshot URL (`LIVE_MESHTASTIC_URL`, test override only).
+    pub meshtastic_url: String,
+    /// Enable the MeshCore poller (`LIVE_MESHCORE_ENABLED`, default false).
+    pub meshcore_enabled: bool,
+    /// MeshCore poll interval (`LIVE_MESHCORE_INTERVAL_SECS`, min 300).
+    pub meshcore_interval: Duration,
+    /// MeshCore response body cap (`LIVE_MESHCORE_MAX_BYTES`, min 16 MiB).
+    pub meshcore_max_bytes: u64,
+    /// MeshCore snapshot URL (`LIVE_MESHCORE_URL`, test override only).
+    pub meshcore_url: String,
+    /// Position-history retention (`LIVE_MESH_POSITION_RETENTION_DAYS`, min 7).
+    pub mesh_position_retention_days: i64,
     /// Deployment environment (`RF_ENV`, default `development`).
     pub environment: Environment,
 }
@@ -313,6 +345,18 @@ impl fmt::Debug for Config {
             .field("aprs_batch_size", &self.aprs_batch_size)
             .field("aprs_flush_interval", &self.aprs_flush_interval)
             .field("aprs_max_packet_age_secs", &self.aprs_max_packet_age_secs)
+            .field("meshtastic_enabled", &self.meshtastic_enabled)
+            .field("meshtastic_interval", &self.meshtastic_interval)
+            .field("meshtastic_max_bytes", &self.meshtastic_max_bytes)
+            .field("meshtastic_url", &self.meshtastic_url)
+            .field("meshcore_enabled", &self.meshcore_enabled)
+            .field("meshcore_interval", &self.meshcore_interval)
+            .field("meshcore_max_bytes", &self.meshcore_max_bytes)
+            .field("meshcore_url", &self.meshcore_url)
+            .field(
+                "mesh_position_retention_days",
+                &self.mesh_position_retention_days,
+            )
             .field("environment", &self.environment)
             .finish()
     }
@@ -469,6 +513,47 @@ impl Config {
         )?
         .unwrap_or(DEFAULT_APRS_MAX_PACKET_AGE_SECS)
         .max(60);
+        let meshtastic_enabled =
+            parse_bool(lookup("LIVE_MESHTASTIC_ENABLED"), "LIVE_MESHTASTIC_ENABLED")?
+                .unwrap_or(true);
+        let meshtastic_interval = parse_duration(
+            lookup("LIVE_MESHTASTIC_INTERVAL_SECS"),
+            "LIVE_MESHTASTIC_INTERVAL_SECS",
+            DEFAULT_MESHTASTIC_INTERVAL_SECS,
+            60,
+        )?;
+        let meshtastic_max_bytes = parse_min_u64(
+            lookup("LIVE_MESHTASTIC_MAX_BYTES"),
+            "LIVE_MESHTASTIC_MAX_BYTES",
+            DEFAULT_MESHTASTIC_MAX_BYTES,
+            4 * 1024 * 1024,
+        )?;
+        let meshtastic_url = non_empty(lookup("LIVE_MESHTASTIC_URL"))
+            .unwrap_or_else(|| DEFAULT_MESHTASTIC_URL.to_string());
+        let meshcore_enabled =
+            parse_bool(lookup("LIVE_MESHCORE_ENABLED"), "LIVE_MESHCORE_ENABLED")?.unwrap_or(false);
+        let meshcore_interval = parse_duration(
+            lookup("LIVE_MESHCORE_INTERVAL_SECS"),
+            "LIVE_MESHCORE_INTERVAL_SECS",
+            DEFAULT_MESHCORE_INTERVAL_SECS,
+            300,
+        )?;
+        let meshcore_max_bytes = parse_min_u64(
+            lookup("LIVE_MESHCORE_MAX_BYTES"),
+            "LIVE_MESHCORE_MAX_BYTES",
+            DEFAULT_MESHCORE_MAX_BYTES,
+            64 * 1024 * 1024,
+        )?;
+        let meshcore_url = non_empty(lookup("LIVE_MESHCORE_URL"))
+            .unwrap_or_else(|| DEFAULT_MESHCORE_URL.to_string());
+        let mesh_position_retention_days = parse_min_u64(
+            lookup("LIVE_MESH_POSITION_RETENTION_DAYS"),
+            "LIVE_MESH_POSITION_RETENTION_DAYS",
+            DEFAULT_MESH_POSITION_RETENTION_DAYS,
+            7,
+        )?;
+        let mesh_position_retention_days =
+            i64::try_from(mesh_position_retention_days).unwrap_or(i64::MAX);
         // An explicitly present but empty `RF_ENV=` is invalid. Only an
         // absent variable selects the development default.
         let environment = match lookup("RF_ENV") {
@@ -511,6 +596,15 @@ impl Config {
             aprs_batch_size,
             aprs_flush_interval,
             aprs_max_packet_age_secs,
+            meshtastic_enabled,
+            meshtastic_interval,
+            meshtastic_max_bytes,
+            meshtastic_url,
+            meshcore_enabled,
+            meshcore_interval,
+            meshcore_max_bytes,
+            meshcore_url,
+            mesh_position_retention_days,
             environment,
         })
     }
@@ -611,6 +705,14 @@ fn parse_millis(raw: Option<String>, key: &str, default_ms: u64) -> anyhow::Resu
     Ok(Duration::from_millis(millis))
 }
 
+fn parse_min_u64(raw: Option<String>, key: &str, default: u64, min: u64) -> anyhow::Result<u64> {
+    let value = parse_env::<u64>(raw, key)?.unwrap_or(default);
+    if value < min {
+        bail!("{key} must be at least {min}");
+    }
+    Ok(value)
+}
+
 fn parse_bool(raw: Option<String>, key: &str) -> anyhow::Result<Option<bool>> {
     let Some(raw) = raw else {
         return Ok(None);
@@ -681,6 +783,46 @@ mod tests {
         assert_eq!(config.aprs_stable_session, Duration::from_secs(60));
         assert_eq!(config.aprs_retention_hours, 36);
         assert_eq!(config.websdr_import_bbox, DEFAULT_WEBSDR_IMPORT_BBOX);
+        assert!(config.meshtastic_enabled);
+        assert_eq!(config.meshtastic_interval, Duration::from_secs(120));
+        assert_eq!(config.meshtastic_max_bytes, 16 * 1024 * 1024);
+        assert_eq!(config.meshtastic_url, DEFAULT_MESHTASTIC_URL);
+        assert!(!config.meshcore_enabled);
+        assert_eq!(config.meshcore_interval, Duration::from_secs(900));
+        assert_eq!(config.meshcore_max_bytes, 64 * 1024 * 1024);
+        assert_eq!(config.meshcore_url, DEFAULT_MESHCORE_URL);
+        assert_eq!(config.mesh_position_retention_days, 30);
+    }
+
+    #[test]
+    fn mesh_intervals_and_body_caps_enforce_the_source_minimums() {
+        for (key, value) in [
+            ("LIVE_MESHTASTIC_INTERVAL_SECS", "59"),
+            ("LIVE_MESHCORE_INTERVAL_SECS", "299"),
+            ("LIVE_MESHTASTIC_MAX_BYTES", "1024"),
+            ("LIVE_MESHCORE_MAX_BYTES", "1024"),
+            ("LIVE_MESHCORE_MAX_BYTES", "60000000"),
+            ("LIVE_MESH_POSITION_RETENTION_DAYS", "6"),
+        ] {
+            let error = Config::from_lookup(lookup_from(&[(key, value)]))
+                .expect_err("unsafe mesh config must be rejected");
+            assert!(error.to_string().contains(key), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn meshcore_is_disabled_by_default_and_meshtastic_is_not() {
+        let config = Config::from_lookup(|_| None).expect("defaults");
+        assert!(config.meshtastic_enabled);
+        assert!(!config.meshcore_enabled);
+
+        let explicit = Config::from_lookup(lookup_from(&[
+            ("LIVE_MESHTASTIC_ENABLED", "false"),
+            ("LIVE_MESHCORE_ENABLED", "true"),
+        ]))
+        .expect("explicit flags");
+        assert!(!explicit.meshtastic_enabled);
+        assert!(explicit.meshcore_enabled);
     }
 
     #[test]

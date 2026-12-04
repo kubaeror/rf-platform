@@ -150,6 +150,9 @@ const EMPTY_FILTERS: MapFilters = {
   showLiveRepeaters: true,
   showSondes: true,
   showAprs: true,
+  showMesh: true,
+  showMeshtastic: true,
+  showMeshcore: true,
   showWebSdrs: true,
   showHotspots: true,
   showBroadband: true,
@@ -180,6 +183,10 @@ const LIVE_LAYER_IDS = [
   LAYER_IDS.liveSondeLabels,
   LAYER_IDS.liveAprsCircles,
   LAYER_IDS.liveAprsLabels,
+  LAYER_IDS.meshNodeCirclesMeshtastic,
+  LAYER_IDS.meshNodeCirclesMeshcore,
+  LAYER_IDS.meshNodeLabelsMeshtastic,
+  LAYER_IDS.meshNodeLabelsMeshcore,
   LAYER_IDS.webSdrCircles,
   LAYER_IDS.webSdrLabels,
   LAYER_IDS.sondeTrackLine,
@@ -293,6 +300,9 @@ describe('buildLiveTileUrl', () => {
     )
     expect(buildLiveTileUrl('live_aprs', 9)).toBe(
       '/api/v1/map/tiles/live_aprs/{z}/{x}/{y}.mvt?v=9',
+    )
+    expect(buildLiveTileUrl('mesh_nodes', 11)).toBe(
+      '/api/v1/map/tiles/mesh_nodes/{z}/{x}/{y}.mvt?v=11',
     )
   })
 })
@@ -466,7 +476,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(17)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(18)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -537,6 +547,13 @@ describe('MapView', () => {
       expect.objectContaining({
         type: 'vector',
         tiles: [buildLiveTileUrl('web_sdrs', 0)],
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.meshNodes,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildLiveTileUrl('mesh_nodes', 0)],
       }),
     )
     expect(mocks.map.addSource).toHaveBeenCalledWith(
@@ -1321,6 +1338,43 @@ describe('MapView', () => {
     expect(html).toContain('OpenAIP')
   })
 
+  it('opens a mesh popup with source, node id and attribution', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 7,
+          source: 'MESHTASTIC',
+          node_id: '!010b5c24',
+          long_name: 'W7FED SANDIA',
+          short_name: 'SAND',
+          role: 'ROUTER',
+          battery_pct: 55,
+          confidence: 0.9,
+          last_seen: 1_796_342_653,
+        },
+        layer: { id: LAYER_IDS.meshNodeCirclesMeshtastic },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 35.2, lng: -106.4 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('W7FED SANDIA')
+    expect(html).toContain('MESHTASTIC')
+    expect(html).toContain('!010b5c24')
+    expect(html).toContain('ROUTER')
+    expect(html).toContain('55%')
+    expect(html).toContain('0.90')
+    expect(html).toContain('Meshtastic MQTT via MeshMap.net')
+    expect(html).toContain('MeshCore Map')
+  })
+
   it('falls back to ident and keeps a valid zero elevation', async () => {
     mocks.map.queryRenderedFeatures.mockReturnValue([
       {
@@ -1598,6 +1652,7 @@ describe('MapView', () => {
             showLiveRepeaters: false,
             showSondes: false,
             showAprs: false,
+            showMesh: false,
             showWebSdrs: false,
           },
         })}
@@ -1964,6 +2019,7 @@ describe('syncLiveSourceTiles', () => {
       [SOURCE_IDS.liveRepeaters]: { setTiles: vi.fn() },
       [SOURCE_IDS.liveSondes]: { setTiles: vi.fn() },
       [SOURCE_IDS.liveAprs]: { setTiles: vi.fn() },
+      [SOURCE_IDS.meshNodes]: { setTiles: vi.fn() },
       [SOURCE_IDS.webSdrs]: { setTiles: vi.fn() },
       [SOURCE_IDS.stations]: { setTiles: vi.fn() },
     }
@@ -1992,6 +2048,9 @@ describe('syncLiveSourceTiles', () => {
     expect(sources[SOURCE_IDS.liveAprs]?.setTiles).toHaveBeenCalledWith([
       buildLiveTileUrl('live_aprs', 42),
     ])
+    expect(sources[SOURCE_IDS.meshNodes]?.setTiles).toHaveBeenCalledWith([
+      buildLiveTileUrl('mesh_nodes', 42),
+    ])
     expect(sources[SOURCE_IDS.webSdrs]?.setTiles).toHaveBeenCalledWith([
       buildLiveTileUrl('web_sdrs', 42),
     ])
@@ -2001,10 +2060,12 @@ describe('syncLiveSourceTiles', () => {
   it('rebuilds a missing live source and its layers', () => {
     const liveSondes = { setTiles: vi.fn() }
     const liveAprs = { setTiles: vi.fn() }
+    const meshNodes = { setTiles: vi.fn() }
     const webSdrs = { setTiles: vi.fn() }
     const sources: Record<string, unknown> = {
       [SOURCE_IDS.liveSondes]: liveSondes,
       [SOURCE_IDS.liveAprs]: liveAprs,
+      [SOURCE_IDS.meshNodes]: meshNodes,
       [SOURCE_IDS.webSdrs]: webSdrs,
     }
     const map = {
@@ -2041,6 +2102,9 @@ describe('syncLiveSourceTiles', () => {
     expect(liveAprs.setTiles).toHaveBeenCalledWith([
       buildLiveTileUrl('live_aprs', 42),
     ])
+    expect(meshNodes.setTiles).toHaveBeenCalledWith([
+      buildLiveTileUrl('mesh_nodes', 42),
+    ])
     expect(webSdrs.setTiles).toHaveBeenCalledWith([
       buildLiveTileUrl('web_sdrs', 42),
     ])
@@ -2051,6 +2115,7 @@ describe('syncLiveSourceTiles', () => {
       [SOURCE_IDS.liveRepeaters]: {},
       [SOURCE_IDS.liveSondes]: { setTiles: vi.fn() },
       [SOURCE_IDS.liveAprs]: { setTiles: vi.fn() },
+      [SOURCE_IDS.meshNodes]: { setTiles: vi.fn() },
       [SOURCE_IDS.webSdrs]: { setTiles: vi.fn() },
     }
     const map = {
@@ -2082,6 +2147,34 @@ describe('syncLiveSourceTiles', () => {
 })
 
 describe('applyVisibility live layers', () => {
+  it('the mesh parent toggle hides both source layers', () => {
+    const map = { setLayoutProperty: vi.fn() }
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      {
+        ...EMPTY_FILTERS,
+        showMesh: false,
+        showMeshtastic: true,
+        showMeshcore: true,
+      },
+      null,
+    )
+
+    for (const layerId of [
+      LAYER_IDS.meshNodeCirclesMeshtastic,
+      LAYER_IDS.meshNodeCirclesMeshcore,
+      LAYER_IDS.meshNodeLabelsMeshtastic,
+      LAYER_IDS.meshNodeLabelsMeshcore,
+    ]) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        'none',
+      )
+    }
+  })
+
   it('live_layers_are_hidden_in_historical_mode', () => {
     const map = { setLayoutProperty: vi.fn() }
 
@@ -2205,6 +2298,26 @@ describe('applyVisibility live layers', () => {
       ],
     ],
     ['showAprs', [LAYER_IDS.liveAprsCircles, LAYER_IDS.liveAprsLabels]],
+    [
+      'showMesh',
+      [
+        LAYER_IDS.meshNodeCirclesMeshtastic,
+        LAYER_IDS.meshNodeCirclesMeshcore,
+        LAYER_IDS.meshNodeLabelsMeshtastic,
+        LAYER_IDS.meshNodeLabelsMeshcore,
+      ],
+    ],
+    [
+      'showMeshtastic',
+      [
+        LAYER_IDS.meshNodeCirclesMeshtastic,
+        LAYER_IDS.meshNodeLabelsMeshtastic,
+      ],
+    ],
+    [
+      'showMeshcore',
+      [LAYER_IDS.meshNodeCirclesMeshcore, LAYER_IDS.meshNodeLabelsMeshcore],
+    ],
     ['showWebSdrs', [LAYER_IDS.webSdrCircles, LAYER_IDS.webSdrLabels]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }

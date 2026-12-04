@@ -61,6 +61,9 @@ export interface MapFilters {
   showSondes: boolean
   showAprs: boolean
   showWebSdrs: boolean
+  showMesh: boolean
+  showMeshtastic: boolean
+  showMeshcore: boolean
   showHotspots: boolean
   showBroadband: boolean
   showOsm: boolean
@@ -162,6 +165,9 @@ const initialUiState = {
     showSondes: true,
     showAprs: false,
     showWebSdrs: true,
+    showMesh: false,
+    showMeshtastic: true,
+    showMeshcore: false,
     showHotspots: true,
     showBroadband: true,
     showOsm: true,

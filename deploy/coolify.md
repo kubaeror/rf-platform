@@ -17,7 +17,7 @@ the live workers, the watchdog, and the frontend.
 | API | Docker image application | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Axum HTTP API on port 8080. |
 | Ingestor image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
 | Backup image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/backup:sha-<commit>` | PostGIS dump and SeaweedFS archive; run by host systemd timers. |
-| Live workers | Docker image application | `ghcr.io/kubaeror/rf-platform/live-workers:sha-<commit>` | BrandMeister, FM Poland, SondeHub, and WebSDR ingestion; no public port. |
+| Live workers | Docker image application | `ghcr.io/kubaeror/rf-platform/live-workers:sha-<commit>` | BrandMeister, FM Poland, SondeHub, WebSDR, Meshtastic (and MeshCore when enabled) ingestion; no public port. |
 | Watchdog | Docker image application | `ghcr.io/kubaeror/rf-platform/watchdog:sha-<commit>` | Alert matching, Discord/Telegram delivery, and health notifications; no public port. |
 | Frontend | Docker image application | `ghcr.io/kubaeror/rf-platform/frontend:sha-<commit>` | Nginx-served SPA; proxies `/api` to the API. |
 
@@ -171,7 +171,7 @@ image or CI.
 | `rf-satnogs-worker` | `satnogs` | Daily | Full SatNOGS satellite and transmitter snapshots (about 1.6 MB + 4.0 MB), joined by NORAD ID then `sat_id`. CC BY-SA 4.0 attribution is stored on every row. Transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog; one budget reservation covers both requests. |
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0029` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0030` first,
 then the nine apps; the image deploy workflow does not patch their UUIDs, so
 deploy them manually and confirm each writes `worker_heartbeats`,
 `worker_runs`, and `source_freshness`. The SIIS worker reads only
@@ -703,7 +703,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 29), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 30), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -788,7 +788,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0029`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0030`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -796,9 +796,10 @@ and worker run history, `0025_phase_b_uke_open_data.sql` for the Phase B
 UKE open-data tables and seeds, `0026_phase_c1_osm.sql` for the OSM source
 and worker seeds, `0027_phase_c3_aviation.sql` for the OurAirports and
 disabled OpenAIP aviation tables and seeds, `0028_phase_c4_satellites.sql`
-for the satellite/transponder catalog and CelesTrak/SatNOGS workers, and
+for the satellite/transponder catalog and CelesTrak/SatNOGS workers,
 `0029_phase_c5_aprs.sql` for APRS current state and the WebSDR/Kiwi
-provenance columns). The deploy script requires every deploy trigger to
+provenance columns, and `0030_phase_c6_mesh.sql` for Meshtastic/MeshCore live
+nodes, position history and local opt-outs). The deploy script requires every deploy trigger to
 return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -1308,10 +1309,11 @@ criteria, and rollback are in the
 
 ## 7. Live workers
 
-`live-workers` is a long-running service that polls BrandMeister and FM Poland,
-streams SondeHub over MQTT/WebSocket, checks the curated WebSDR receivers, and
-runs daily retention. It writes the live tables and `worker_heartbeats`; it
-never touches the regulatory `stations`/`station_channels` rows.
+`live-workers` is a long-running service that polls BrandMeister, FM Poland and
+Meshtastic, streams SondeHub over MQTT/WebSocket, checks the curated WebSDR
+receivers, optionally polls MeshCore when explicitly enabled, and runs daily
+retention. It writes the live tables and `worker_heartbeats`; it never touches
+the regulatory `stations`/`station_channels` rows.
 
 - **Type:** Docker image application (`rf-live-workers`).
 - **Image:** `ghcr.io/kubaeror/rf-platform/live-workers:sha-<commit>` (CI-built;
@@ -1353,6 +1355,13 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `APRS_FILTER` | `a/55.2/13.8/48.8/24.8` |
 | `APRS_BBOX` | `13.8,48.8,24.8,55.2` |
 | `APRS_RETENTION_HOURS` | `36` (clamped 24-48) |
+| `LIVE_MESHTASTIC_ENABLED` | `true`; the MeshMap.net source is pending a written data-reuse review |
+| `LIVE_MESHTASTIC_INTERVAL_SECS` | `120` (minimum 60) |
+| `LIVE_MESHTASTIC_MAX_BYTES` | `16777216` |
+| `LIVE_MESHCORE_ENABLED` | `false`; keep it off until written permission and the 15-minute poll budget are accepted |
+| `LIVE_MESHCORE_INTERVAL_SECS` | `900` (minimum 300; never poll the 13 MiB gzip snapshot faster) |
+| `LIVE_MESHCORE_MAX_BYTES` | `67108864` |
+| `LIVE_MESH_POSITION_RETENTION_DAYS` | `30` |
 | `SONDEHUB_ENABLED` | `true`; set `false` only to disable the stream |
 | `SONDEHUB_BBOX` | `10,45,28,58` |
 | `SONDEHUB_TOPIC` | `sondes/#`; set it in the process environment when it contains `#` |
@@ -1370,6 +1379,16 @@ sponsor callsign and a legal review of amateur data use are confirmed. The
 worker only connects when `APRS_ENABLED=true` and a non-`N0CALL` `APRS_CALLSIGN`
 is present; it logs in receive-only with `pass -1`, never transmits, and never
 generates a passcode. Do not put the sponsor callsign in git, CI, or the image.
+
+Meshtastic is enabled (`LIVE_MESHTASTIC_ENABLED=true`, source `pending`) while
+its data-reuse review is pending; MeshCore stays disabled
+(`LIVE_MESHCORE_ENABLED=false`, source `pending`) until written permission is
+accepted. Both workers store public node metadata only, load the active local
+opt-outs before every write, and fail closed if that query fails. The admin
+opt-out endpoints purge the live row and history in one transaction; revocation
+keeps the actor/timestamp on the row and never restores history. MeshCore rows
+are hidden from the public API and tiles unless its `source_catalog` row is
+enabled and licence-approved.
 
 `WEBSDR_ALLOW_PRIVATE` must stay `false`. Set `RF_ENV=production` on the
 live-workers resource: startup then refuses to run with
@@ -2272,11 +2291,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 29). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 30). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0029_phase_c5_aprs.sql`.
+`0030_phase_c6_mesh.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

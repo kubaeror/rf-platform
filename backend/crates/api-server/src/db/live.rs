@@ -1140,10 +1140,13 @@ pub async fn summary(pool: &PgPool) -> Result<LiveSummary, ApiError> {
     .await
     .map_err(|error| query_error("live summary", error))?;
 
+    let mesh_nodes = super::mesh::mesh_summary(pool).await?;
+
     Ok(LiveSummary {
         repeaters: row.repeaters,
         sondes: row.sondes,
         web_sdrs: row.web_sdrs,
+        mesh_nodes,
         last_repeater_update: row.last_repeater_update,
         last_sonde_update: row.last_sonde_update,
         last_web_sdr_check: row.last_web_sdr_check,

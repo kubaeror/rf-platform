@@ -1343,9 +1343,145 @@ pub struct LiveSummary {
     pub repeaters: i64,
     pub sondes: i64,
     pub web_sdrs: i64,
+    pub mesh_nodes: MeshNodesSummary,
     pub last_repeater_update: Option<DateTime<Utc>>,
     pub last_sonde_update: Option<DateTime<Utc>>,
     pub last_web_sdr_check: Option<DateTime<Utc>>,
+}
+
+/// Visible mesh-node counts by source.
+#[derive(Debug, Clone, Copy, Serialize, Default)]
+pub struct MeshNodesSummary {
+    pub total: i64,
+    pub meshtastic: i64,
+    pub meshcore: i64,
+}
+
+/// One current Meshtastic or MeshCore node in the live list.
+///
+/// `lat`/`lon` are flat for the public contract; `raw` is never selected.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeshNodeSummary {
+    pub id: i64,
+    pub source: String,
+    pub node_id: String,
+    pub node_id_native: Option<String>,
+    pub long_name: Option<String>,
+    pub short_name: Option<String>,
+    pub role: Option<String>,
+    pub hardware: Option<String>,
+    pub firmware: Option<String>,
+    pub region: Option<String>,
+    pub modem_preset: Option<String>,
+    pub radio_params: Option<Value>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub altitude_m: Option<i32>,
+    pub precision_bits: Option<i16>,
+    pub battery_pct: Option<i16>,
+    pub voltage_v: Option<f64>,
+    pub snr: Option<f32>,
+    pub rssi: Option<i16>,
+    pub hops: Option<i16>,
+    pub last_seen_at: DateTime<Utc>,
+    pub first_seen_at: DateTime<Utc>,
+    pub confidence: f32,
+    pub license: String,
+    pub attribution: String,
+}
+
+/// A mesh node plus source-position provenance for the detail endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeshNodeDetail {
+    pub id: i64,
+    pub source: String,
+    pub node_id: String,
+    pub node_id_native: Option<String>,
+    pub long_name: Option<String>,
+    pub short_name: Option<String>,
+    pub role: Option<String>,
+    pub hardware: Option<String>,
+    pub firmware: Option<String>,
+    pub region: Option<String>,
+    pub modem_preset: Option<String>,
+    pub radio_params: Option<Value>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub altitude_m: Option<i32>,
+    pub precision_bits: Option<i16>,
+    pub battery_pct: Option<i16>,
+    pub voltage_v: Option<f64>,
+    pub snr: Option<f32>,
+    pub rssi: Option<i16>,
+    pub hops: Option<i16>,
+    pub last_seen_at: DateTime<Utc>,
+    pub last_position_at: Option<DateTime<Utc>>,
+    pub source_updated_at: Option<DateTime<Utc>>,
+    pub first_seen_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub confidence: f32,
+    pub license: String,
+    pub attribution: String,
+}
+
+/// One local authoritative mesh opt-out. The requester hash, evidence URL, and
+/// internal notes are admin-only.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeshOptoutSummary {
+    pub id: i64,
+    pub source: String,
+    pub node_id: String,
+    pub reason: Option<String>,
+    pub requested_at: DateTime<Utc>,
+    pub status: String,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_by: Option<Uuid>,
+    pub revoked_by_username: Option<String>,
+    pub evidence_url: Option<String>,
+    pub notes: Option<String>,
+    pub created_by: Option<Uuid>,
+    pub created_by_username: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MeshOptoutsResponse {
+    pub optouts: Vec<MeshOptoutSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshOptoutQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshOptoutCreateRequest {
+    pub source: String,
+    pub node_id: String,
+    pub reason: Option<String>,
+    pub evidence_url: Option<String>,
+    pub notes: Option<String>,
+    /// Optional SHA-256 of the requester's contact. Never store the contact.
+    pub requested_by_hash: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshNodeQuery {
+    pub source: Option<String>,
+    pub role: Option<String>,
+    /// Alias for `role`, accepted for older clients.
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshNodeDetailQuery {
+    pub as_of: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

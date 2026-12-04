@@ -1,0 +1,231 @@
+{
+  "snapshot_at": "2026-12-04T02:10:00Z",
+  "source_endpoint": "https://map.meshcore.io/api/v1/nodes",
+  "notes": "Raw node objects are verbatim. First three are the requested client/repeater/room examples; the fourth is a sensor example. last_seen_at uses last_advert (node-claimed); source_updated_at is the map DB update time and is NOT liveness; first_seen_at is our platform first-ingest time, not node birth.",
+  "samples": [
+    {
+      "source": "MESHCORE",
+      "node_id": "6d4938fe4be863066d1a64f93fbb8992dc990c8a5cc0a2001de13af7d3a74d23",
+      "node_id_native": "6d4938fe4be863066d1a64f93fbb8992dc990c8a5cc0a2001de13af7d3a74d23",
+      "long_name": "Brett",
+      "short_name": null,
+      "role": "CLIENT",
+      "hardware": null,
+      "firmware": null,
+      "region": null,
+      "modem_preset": null,
+      "radio_params": {
+        "freq_mhz": 910.525,
+        "bw_khz": 62.5,
+        "sf": 7,
+        "cr": 5
+      },
+      "location": {
+        "lat": 34.1043,
+        "lon": -81.2023
+      },
+      "altitude_m": null,
+      "precision_bits": null,
+      "battery_pct": null,
+      "voltage_v": null,
+      "snr_db": null,
+      "rssi_dbm": null,
+      "hops": null,
+      "last_seen_at": "2026-12-04T01:00:06.000Z",
+      "last_position_at": "2026-12-04T01:00:06.000Z",
+      "first_seen_at": "2026-12-04T02:10:00Z",
+      "source_updated_at": "2026-12-04T02:00:09.000Z",
+      "license": "MeshCore Map (MIT code; no explicit data license)",
+      "attribution": "MeshCore Map (map.meshcore.io)",
+      "confidence": 0.95,
+      "raw": {
+        "public_key": "6d4938fe4be863066d1a64f93fbb8992dc990c8a5cc0a2001de13af7d3a74d23",
+        "type": 1,
+        "adv_name": "Brett",
+        "last_advert": "2026-12-04T01:00:06.000Z",
+        "adv_lat": 34.1043,
+        "adv_lon": -81.2023,
+        "inserted_date": "2026-12-04T02:00:09.000Z",
+        "updated_date": "2026-12-04T02:00:09.000Z",
+        "params": {
+          "freq": 910.525,
+          "bw": 62.5,
+          "cr": 5,
+          "sf": 7
+        },
+        "link": "meshcore://11006d4938fe4be863066d1a64f93fbb8992dc990c8a5cc0a2001de13af7d3a74d23a61e126b00840102944e5f6feadfa41b18ee55dc969ba826a7f1ced86f1534ffb31f18c631bf9e75d864e11d25b9d607bb7fb89f6403dff5d2aace2dc94429617644d80e91c8630802adf328fb4272657474",
+        "source": "app",
+        "inserted_by": "6d4938fe4be863066d1a64f93fbb8992dc990c8a5cc0a2001de13af7d3a74d23",
+        "updated_by": null
+      }
+    },
+    {
+      "source": "MESHCORE",
+      "node_id": "2a7b280c01c22d07e73ed07662409c3f45276ecdda34ed69a7eaa676b050ff97",
+      "node_id_native": "2a7b280c01c22d07e73ed07662409c3f45276ecdda34ed69a7eaa676b050ff97",
+      "long_name": "WWL KONTEXT RPT",
+      "short_name": null,
+      "role": "REPEATER",
+      "hardware": null,
+      "firmware": null,
+      "region": null,
+      "modem_preset": null,
+      "radio_params": {
+        "freq_mhz": 869.618,
+        "bw_khz": 62.5,
+        "sf": 8,
+        "cr": 8
+      },
+      "location": {
+        "lat": 52.3424,
+        "lon": 21.2063
+      },
+      "altitude_m": null,
+      "precision_bits": null,
+      "battery_pct": null,
+      "voltage_v": null,
+      "snr_db": null,
+      "rssi_dbm": null,
+      "hops": null,
+      "last_seen_at": "2026-12-03T13:24:27.000Z",
+      "last_position_at": "2026-12-03T13:24:27.000Z",
+      "first_seen_at": "2026-12-04T02:10:00Z",
+      "source_updated_at": "2026-12-03T14:25:10.000Z",
+      "license": "MeshCore Map (MIT code; no explicit data license)",
+      "attribution": "MeshCore Map (map.meshcore.io)",
+      "confidence": 0.85,
+      "raw": {
+        "public_key": "2a7b280c01c22d07e73ed07662409c3f45276ecdda34ed69a7eaa676b050ff97",
+        "type": 2,
+        "adv_name": "WWL KONTEXT RPT",
+        "last_advert": "2026-12-03T13:24:27.000Z",
+        "adv_lat": 52.3424,
+        "adv_lon": 21.2063,
+        "inserted_date": "2026-11-07T01:02:38.000Z",
+        "updated_date": "2026-12-03T14:25:10.000Z",
+        "params": {
+          "freq": 869.618,
+          "cr": 8,
+          "sf": 8,
+          "bw": 62.5
+        },
+        "link": "meshcore://1145e15080519792b00f65d02a7b280c01c22d07e73ed07662409c3f45276ecdda34ed69a7eaa676b050ff979b7b116b06125cadf2a545cc96ab95155a6a4f4ed53aa550e6bf86d5a90deb21e8ce1cf92ee6d879cfce5cb7a453780415444d2ef14e58673469c4446be9f1782bddcb089299ae1e03eb94430157574c204b4f4e5445585420525054",
+        "source": "uploader",
+        "inserted_by": "c0c94804912b421d4c0f15cf40766d1068cca8e3dd207f09110802f6a6b61a7f",
+        "updated_by": "b13506f5a1eeabf1c5ff9fc251a17c80b7b7da30c5e33f348b69ddfca651152a"
+      }
+    },
+    {
+      "source": "MESHCORE",
+      "node_id": "82757ca2fdee41a333c76c4878d2dbcc30d00201f5cb807558cbb509a1352b1e",
+      "node_id_native": "82757ca2fdee41a333c76c4878d2dbcc30d00201f5cb807558cbb509a1352b1e",
+      "long_name": "Chandrila (NB Chat)",
+      "short_name": null,
+      "role": "ROOM_SERVER",
+      "hardware": null,
+      "firmware": null,
+      "region": null,
+      "modem_preset": null,
+      "radio_params": {
+        "freq_mhz": 910.525,
+        "bw_khz": 62.5,
+        "sf": 7,
+        "cr": 5
+      },
+      "location": {
+        "lat": 29.6675,
+        "lon": -98.128
+      },
+      "altitude_m": null,
+      "precision_bits": null,
+      "battery_pct": null,
+      "voltage_v": null,
+      "snr_db": null,
+      "rssi_dbm": null,
+      "hops": null,
+      "last_seen_at": "2026-12-04T00:24:22.000Z",
+      "last_position_at": "2026-12-04T00:24:22.000Z",
+      "first_seen_at": "2026-12-04T02:10:00Z",
+      "source_updated_at": "2026-12-04T01:24:03.000Z",
+      "license": "MeshCore Map (MIT code; no explicit data license)",
+      "attribution": "MeshCore Map (map.meshcore.io)",
+      "confidence": 0.85,
+      "raw": {
+        "public_key": "82757ca2fdee41a333c76c4878d2dbcc30d00201f5cb807558cbb509a1352b1e",
+        "type": 3,
+        "adv_name": "Chandrila (NB Chat)",
+        "last_advert": "2026-12-04T00:24:22.000Z",
+        "adv_lat": 29.6675,
+        "adv_lon": -98.128,
+        "inserted_date": "2026-11-17T23:53:51.000Z",
+        "updated_date": "2026-12-04T01:24:03.000Z",
+        "params": {
+          "freq": 910.525,
+          "cr": 5,
+          "sf": 7,
+          "bw": 62.5
+        },
+        "link": "meshcore://120082757ca2fdee41a333c76c4878d2dbcc30d00201f5cb807558cbb509a1352b1e4616126b4d6ce25e6c6731c5db787cc3a12ae35a6dbe3abf44fafeaddffaf49a2d5f912e4705edf52f4eb54dc8077fa04c8689031707e8bb9ac86b2ced940725c2efb20e93acb0c40180af26fa4368616e6472696c6120284e42204368617429",
+        "source": "uploader",
+        "inserted_by": "022592ad81013f24c5b1220f41760bcb0c592ec5fba1fb0472b28ebd2ff1c42e",
+        "updated_by": "022592ad81013f24c5b1220f41760bcb0c592ec5fba1fb0472b28ebd2ff1c42e"
+      }
+    },
+    {
+      "source": "MESHCORE",
+      "node_id": "46770947deaa3516f9937760a26fe3cbdb5cdaad53301f6a73efcc50def21dea",
+      "node_id_native": "46770947deaa3516f9937760a26fe3cbdb5cdaad53301f6a73efcc50def21dea",
+      "long_name": "Unit C6L Sensor",
+      "short_name": null,
+      "role": "SENSOR",
+      "hardware": null,
+      "firmware": null,
+      "region": null,
+      "modem_preset": null,
+      "radio_params": {
+        "freq_mhz": 910.525,
+        "bw_khz": 62.5,
+        "sf": 7,
+        "cr": 7
+      },
+      "location": {
+        "lat": 30.5538,
+        "lon": -97.883
+      },
+      "altitude_m": null,
+      "precision_bits": null,
+      "battery_pct": null,
+      "voltage_v": null,
+      "snr_db": null,
+      "rssi_dbm": null,
+      "hops": null,
+      "last_seen_at": "2024-05-23T17:52:32.000Z",
+      "last_position_at": "2024-05-23T17:52:32.000Z",
+      "first_seen_at": "2026-12-04T02:10:00Z",
+      "source_updated_at": "2026-12-04T01:04:54.000Z",
+      "license": "MeshCore Map (MIT code; no explicit data license)",
+      "attribution": "MeshCore Map (map.meshcore.io)",
+      "confidence": 0.05,
+      "raw": {
+        "public_key": "46770947deaa3516f9937760a26fe3cbdb5cdaad53301f6a73efcc50def21dea",
+        "type": 4,
+        "adv_name": "Unit C6L Sensor",
+        "last_advert": "2024-05-23T17:52:32.000Z",
+        "adv_lat": 30.5538,
+        "adv_lon": -97.883,
+        "inserted_date": "2026-08-17T11:39:29.000Z",
+        "updated_date": "2026-12-04T01:04:54.000Z",
+        "params": {
+          "freq": 910.525,
+          "cr": 7,
+          "sf": 7,
+          "bw": 62.5
+        },
+        "link": "meshcore://1142d81e349d46770947deaa3516f9937760a26fe3cbdb5cdaad53301f6a73efcc50def21dea809e4f66f79726b925b15909cfe4dfe9c0c3eb68836dea7f346f5f6c3b5ea1dd39a3376d12192b45155d6ccc69d37788820c57befe7d1b5a94aeb71a29f50f144daa550194a336d2015a6c2afa556e69742043364c2053656e736f72",
+        "source": "uploader",
+        "inserted_by": "6396ff5f35a041a39dc87cd5430967b38368f2b53fd266fbe42ee795fdee1bad",
+        "updated_by": "fc166029d92beb99ee12f5cf4a351a50d4f6bdfaf0c7031bbcbf98f5acb49ed8"
+      }
+    }
+  ]
+}

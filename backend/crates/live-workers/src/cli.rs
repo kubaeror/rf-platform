@@ -52,6 +52,10 @@ pub enum SourceSelection {
     WebSdr,
     #[value(name = "aprs")]
     Aprs,
+    #[value(name = "meshtastic")]
+    Meshtastic,
+    #[value(name = "meshcore")]
+    MeshCore,
 }
 
 impl SourceSelection {
@@ -64,6 +68,8 @@ impl SourceSelection {
             Self::SondeHub => vec![SourceKind::SondeHub],
             Self::WebSdr => vec![SourceKind::WebSdr],
             Self::Aprs => vec![SourceKind::Aprs],
+            Self::Meshtastic => vec![SourceKind::Meshtastic],
+            Self::MeshCore => vec![SourceKind::MeshCore],
         }
     }
 }
@@ -129,6 +135,21 @@ mod tests {
         };
         assert_eq!(args.source, SourceSelection::Aprs);
         assert_eq!(args.source.kinds(), vec![SourceKind::Aprs]);
+    }
+
+    #[test]
+    fn run_accepts_mesh_sources() {
+        for (name, expected) in [
+            ("meshtastic", SourceKind::Meshtastic),
+            ("meshcore", SourceKind::MeshCore),
+        ] {
+            let cli =
+                Cli::try_parse_from(["live-workers", "run", "--source", name]).expect("parse");
+            let Command::Run(args) = cli.command else {
+                panic!("expected run");
+            };
+            assert_eq!(args.source.kinds(), vec![expected]);
+        }
     }
 
     #[test]
