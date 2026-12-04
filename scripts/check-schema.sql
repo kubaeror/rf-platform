@@ -5013,6 +5013,28 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1
         FROM pg_constraint
+        WHERE conname = 'env_stations_pkey'
+          AND conrelid = to_regclass('public.env_stations')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)'
+    ) THEN
+        RAISE EXCEPTION 'env_stations_pkey must be PRIMARY KEY (id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'env_stations_location_match_chk'
+          AND conrelid = to_regclass('public.env_stations')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) = $chk$CHECK ((((location IS NULL) AND (location_precision = 'UNKNOWN'::text)) OR ((location IS NOT NULL) AND (location_precision = 'EXACT'::text))))$chk$
+    ) THEN
+        RAISE EXCEPTION 'env_stations_location_match_chk must pair a null location with UNKNOWN and a non-null location with EXACT';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
         WHERE conname = 'env_current_station_variable_uq'
           AND conrelid = to_regclass('public.env_current')
           AND contype = 'u'

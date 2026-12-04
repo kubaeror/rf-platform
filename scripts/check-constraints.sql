@@ -509,29 +509,38 @@ BEGIN
 END $$;
 
 -- GIOŚ environment tables: station identity, coordinate/precision pairing,
--- current-value identity, and quality labels.
-INSERT INTO env_stations
-    (source_key, external_id, station_kind, name, city, voivodeship, location,
-     location_precision, metadata, license, attribution, raw)
-VALUES
-    ('GIOS', '52', 'AIR_QUALITY', 'Legnica, Al. Rzeczypospolitej', 'Legnica',
-     'DOLNOŚLĄSKIE',
-     ST_SetSRID(ST_MakePoint(16.180513, 51.204503), 4326)::geography,
-     'EXACT', '{"station_code":"DsLegAlRzecz"}'::jsonb, 'CC BY 4.0',
-     'Źródło danych: GIOŚ - EKOINFONET', '{}'::jsonb);
-
--- A station without a usable point is stored only as UNKNOWN precision.
-INSERT INTO env_stations
-    (source_key, external_id, station_kind, name, location_precision)
-VALUES
-    ('GIOS', 'unlocated-1', 'AIR_QUALITY', 'Unlocated station', 'UNKNOWN');
-
+-- current-value identity, and quality labels. Use sentinel IDs and variables so
+-- this script is safe to run against a database that already contains real
+-- GIOŚ station 52 and current AQI rows.
 DO $$
+DECLARE
+  v_station_id uuid;
+  remaining int;
 BEGIN
+  INSERT INTO env_stations
+      (source_key, external_id, station_kind, name, city, voivodeship,
+       location, location_precision, metadata, license, attribution, raw)
+  VALUES
+      ('GIOS', 'check-constraints-gios-station', 'AIR_QUALITY',
+       'Check constraints station', 'Legnica', 'DOLNOŚLĄSKIE',
+       ST_SetSRID(ST_MakePoint(16.180513, 51.204503), 4326)::geography,
+       'EXACT', '{"station_code":"DsLegAlRzecz"}'::jsonb, 'CC BY 4.0',
+       'Źródło danych: GIOŚ - EKOINFONET', '{}'::jsonb)
+  RETURNING id INTO v_station_id;
+
+  -- A station without a usable point is stored only as UNKNOWN precision.
+  INSERT INTO env_stations
+      (source_key, external_id, station_kind, name, location_precision)
+  VALUES
+      ('GIOS', 'check-constraints-gios-unlocated', 'AIR_QUALITY',
+       'Unlocated station', 'UNKNOWN');
+
   BEGIN
     INSERT INTO env_stations
         (source_key, external_id, station_kind, name, location_precision)
-    VALUES ('GIOS', '52', 'AIR_QUALITY', 'Duplicate station', 'UNKNOWN');
+    VALUES
+        ('GIOS', 'check-constraints-gios-station', 'AIR_QUALITY',
+         'Duplicate station', 'UNKNOWN');
     RAISE EXCEPTION 'duplicate env station identity accepted';
   EXCEPTION WHEN unique_violation THEN
     NULL;
@@ -540,7 +549,9 @@ BEGIN
   BEGIN
     INSERT INTO env_stations
         (source_key, external_id, station_kind, name, location_precision)
-    VALUES ('GIOS', 'bad-kind', 'WEATHER', 'Bad kind', 'UNKNOWN');
+    VALUES
+        ('GIOS', 'check-constraints-gios-bad-kind', 'WEATHER',
+         'Bad kind', 'UNKNOWN');
     RAISE EXCEPTION 'invalid env station kind accepted';
   EXCEPTION WHEN check_violation THEN
     NULL;
@@ -549,7 +560,9 @@ BEGIN
   BEGIN
     INSERT INTO env_stations
         (source_key, external_id, station_kind, name, location_precision)
-    VALUES ('GIOS', 'bad-location', 'AIR_QUALITY', 'Bad location', 'EXACT');
+    VALUES
+        ('GIOS', 'check-constraints-gios-bad-location', 'AIR_QUALITY',
+         'Bad location', 'EXACT');
     RAISE EXCEPTION 'EXACT precision without a location accepted';
   EXCEPTION WHEN check_violation THEN
     NULL;
@@ -557,73 +570,130 @@ BEGIN
 
   BEGIN
     INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location,
+         location_precision)
+    VALUES
+        ('GIOS', 'check-constraints-gios-unknown-with-location',
+         'AIR_QUALITY', 'Unknown precision with a location',
+         ST_SetSRID(ST_MakePoint(16.180513, 51.204503), 4326)::geography,
+         'UNKNOWN');
+    RAISE EXCEPTION 'UNKNOWN precision with a location accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
         (source_key, external_id, station_kind, name, location_precision)
-    VALUES ('MISSING_SOURCE', 'station-1', 'AIR_QUALITY', 'Bad source', 'UNKNOWN');
+    VALUES
+        ('GIOS', '', 'AIR_QUALITY', 'Empty external id', 'UNKNOWN');
+    RAISE EXCEPTION 'empty env station external_id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision,
+         first_seen_at, last_seen_at)
+    VALUES
+        ('GIOS', 'check-constraints-gios-time-travel', 'AIR_QUALITY',
+         'Bad seen window', 'UNKNOWN',
+         '2026-12-04T10:00:00Z', '2026-12-04T09:00:00Z');
+    RAISE EXCEPTION 'last_seen_at before first_seen_at accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES
+        ('MISSING_SOURCE', 'check-constraints-missing-source', 'AIR_QUALITY',
+         'Bad source', 'UNKNOWN');
     RAISE EXCEPTION 'unknown env source key accepted';
   EXCEPTION WHEN foreign_key_violation THEN
     NULL;
   END;
-END $$;
 
-INSERT INTO env_current
-    (station_id, variable, value, unit, observed_at, quality, detail, raw)
-SELECT id, 'aqi', 1, 'index', '2026-12-04T09:20:23Z', 'OK',
-       '{"category":"Dobry","critical":"PYL"}'::jsonb, '{}'::jsonb
-FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+  INSERT INTO env_current
+      (station_id, variable, value, unit, observed_at, quality, detail, raw)
+  VALUES
+      (v_station_id, 'check_aqi', 1, 'index', '2026-12-04T09:20:23Z', 'OK',
+       '{"category":"Dobry","critical":"PYL"}'::jsonb, '{}'::jsonb);
 
-DO $$
-BEGIN
   BEGIN
-    INSERT INTO env_current (station_id, variable, value, unit, quality)
-    SELECT id, 'aqi', 2, 'index', 'OK'
-    FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+    INSERT INTO env_current
+        (station_id, variable, value, unit, quality)
+    VALUES (v_station_id, 'check_aqi', 2, 'index', 'OK');
     RAISE EXCEPTION 'duplicate env current variable accepted';
   EXCEPTION WHEN unique_violation THEN
     NULL;
   END;
 
   BEGIN
-    INSERT INTO env_current (station_id, variable, value, unit, quality)
-    SELECT id, 'aqi_pm10', NULL, 'index', 'UNKNOWN'
-    FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+    INSERT INTO env_current
+        (station_id, variable, value, unit, quality)
+    VALUES (v_station_id, 'check_aqi_pm10', NULL, 'index', 'UNKNOWN');
     RAISE EXCEPTION 'unknown env current quality label accepted';
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
-END $$;
 
--- A missing sub-index is stored as a null value with quality MISSING.
-INSERT INTO env_current (station_id, variable, value, unit, quality)
-SELECT id, 'aqi_no2', NULL, 'index', 'MISSING'
-FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+  BEGIN
+    INSERT INTO env_current (station_id, variable, value, unit, quality)
+    VALUES (v_station_id, '', NULL, 'index', 'MISSING');
+    RAISE EXCEPTION 'empty env current variable accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
 
-DO $$
-BEGIN
+  BEGIN
+    INSERT INTO env_current (station_id, variable, value, unit, quality)
+    VALUES (v_station_id, 'check_aqi_so2', NULL, '', 'MISSING');
+    RAISE EXCEPTION 'empty env current unit accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_current (station_id, variable, value, unit, quality)
+    VALUES (gen_random_uuid(), 'check_aqi_no2', NULL, 'index', 'MISSING');
+    RAISE EXCEPTION 'env current row without a station accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  -- A missing sub-index is stored as a null value with quality MISSING.
+  INSERT INTO env_current (station_id, variable, value, unit, quality)
+  VALUES (v_station_id, 'check_aqi_no2', NULL, 'index', 'MISSING');
+
   IF NOT EXISTS (
-    SELECT 1
-    FROM env_current
-    WHERE variable = 'aqi_no2'
-      AND value IS NULL
-      AND quality = 'MISSING'
+      SELECT 1
+      FROM env_current
+      WHERE station_id = v_station_id
+        AND variable = 'check_aqi_no2'
+        AND value IS NULL
+        AND quality = 'MISSING'
   ) THEN
     RAISE EXCEPTION 'expected a null MISSING sub-index row';
   END IF;
-END $$;
 
-DO $$
-DECLARE
-  remaining int;
-BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM env_current WHERE variable = 'aqi' AND quality = 'OK'
+      SELECT 1
+      FROM env_current
+      WHERE station_id = v_station_id
+        AND variable = 'check_aqi'
+        AND quality = 'OK'
   ) THEN
     RAISE EXCEPTION 'expected the inserted env current row';
   END IF;
 
-  DELETE FROM env_stations WHERE source_key = 'GIOS' AND external_id = '52';
+  DELETE FROM env_stations WHERE id = v_station_id;
 
   SELECT count(*) INTO remaining
-  FROM env_current WHERE variable = 'aqi';
+  FROM env_current
+  WHERE station_id = v_station_id;
   IF remaining <> 0 THEN
     RAISE EXCEPTION 'env_current rows must cascade with the station';
   END IF;
