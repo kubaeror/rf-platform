@@ -11,7 +11,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{get, patch};
+use axum::routing::{delete, get, patch};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -20,15 +20,20 @@ use crate::db::live::{
     self, NewWebSdr, WORKER_CATEGORIES, WORKER_DATA_CATEGORIES, WORKER_KINDS, WORKER_STATUSES,
     WebSdrChanges, WorkerDirection, WorkerEnableOutcome, WorkerFilters, WorkerOrder, WorkerSort,
 };
+use crate::db::mesh::{self, NewMeshOptout};
 use crate::error::ApiError;
 use crate::models::{
-    AdminWebSdrSummary, CurrentUser, GeoPoint, WebSdrCreateRequest, WebSdrUpdateRequest,
+    AdminWebSdrSummary, CurrentUser, GeoPoint, MeshOptoutCreateRequest, MeshOptoutQuery,
+    MeshOptoutSummary, MeshOptoutsResponse, WebSdrCreateRequest, WebSdrUpdateRequest,
     WebSdrsResponse, WorkerDetailResponse, WorkerListQuery, WorkerStatus, WorkerUpdateRequest,
     WorkersResponse,
 };
 
 const MAX_NAME_CHARS: usize = 255;
 const MAX_LOCATION_NAME_CHARS: usize = 255;
+const MAX_MESH_REASON_CHARS: usize = 500;
+const MAX_MESH_EVIDENCE_CHARS: usize = 1000;
+const MAX_MESH_NOTES_CHARS: usize = 2000;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -44,6 +49,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/web-sdrs/{id}",
             patch(update_web_sdr).delete(delete_web_sdr),
+        )
+        .route(
+            "/api/v1/admin/mesh-optouts",
+            get(list_mesh_optouts).post(create_mesh_optout),
+        )
+        .route(
+            "/api/v1/admin/mesh-optouts/{id}",
+            delete(revoke_mesh_optout),
         )
 }
 
@@ -232,6 +245,157 @@ pub async fn delete_web_sdr(
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("nie znaleziono odbiornika WebSDR"))
+    }
+}
+
+/// Every local mesh opt-out, including revoked rows.
+pub async fn list_mesh_optouts(
+    State(state): State<AppState>,
+    Query(query): Query<MeshOptoutQuery>,
+) -> Result<Json<MeshOptoutsResponse>, ApiError> {
+    let source = normalize_filter(query.source).map(|value| value.to_ascii_uppercase());
+    if source
+        .as_deref()
+        .is_some_and(|value| !matches!(value, "MESHTASTIC" | "MESHCORE"))
+    {
+        return Err(ApiError::bad_request(
+            "source must be MESHTASTIC or MESHCORE",
+        ));
+    }
+    let status = normalize_filter(query.status).map(|value| value.to_ascii_uppercase());
+    if status
+        .as_deref()
+        .is_some_and(|value| !matches!(value, "ACTIVE" | "REVOKED"))
+    {
+        return Err(ApiError::bad_request("status must be ACTIVE or REVOKED"));
+    }
+
+    Ok(Json(MeshOptoutsResponse {
+        optouts: mesh::list_mesh_optouts(&state.db, source.as_deref(), status.as_deref()).await?,
+    }))
+}
+
+/// Add an authoritative local opt-out and purge the node immediately.
+pub async fn create_mesh_optout(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<MeshOptoutCreateRequest>,
+) -> Result<(StatusCode, Json<MeshOptoutSummary>), ApiError> {
+    let source = payload.source.trim().to_ascii_uppercase();
+    let node_id = validate_mesh_node_id(&source, &payload.node_id)?;
+    let reason = normalize_optional_text(
+        payload.reason,
+        "powód opt-outu jest za długi",
+        MAX_MESH_REASON_CHARS,
+    )?;
+    let evidence_url = normalize_optional_text(
+        payload.evidence_url,
+        "link dowodu jest za długi",
+        MAX_MESH_EVIDENCE_CHARS,
+    )?;
+    let notes = normalize_optional_text(
+        payload.notes,
+        "notatki opt-outu są za długie",
+        MAX_MESH_NOTES_CHARS,
+    )?;
+    let requested_by_hash = match normalize_filter(payload.requested_by_hash) {
+        Some(value) => {
+            let value = value.to_ascii_lowercase();
+            if value.len() != 64 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(ApiError::bad_request(
+                    "requested_by_hash must be a SHA-256 hex digest",
+                ));
+            }
+            Some(value)
+        }
+        None => None,
+    };
+
+    let created = mesh::create_mesh_optout(
+        &state.db,
+        &NewMeshOptout {
+            source: &source,
+            node_id: &node_id,
+            reason: reason.as_deref(),
+            evidence_url: evidence_url.as_deref(),
+            notes: notes.as_deref(),
+            requested_by_hash: requested_by_hash.as_deref(),
+            created_by: user.id,
+        },
+    )
+    .await?;
+
+    tracing::info!(
+        admin_user_id = %user.id,
+        source = %source,
+        node_id = %node_id,
+        optout_id = created.id,
+        "admin mesh opt-out created"
+    );
+
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// Revoke a local opt-out. Revocation never restores purged history.
+pub async fn revoke_mesh_optout(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    mesh::revoke_mesh_optout(&state.db, id).await?;
+
+    tracing::info!(
+        admin_user_id = %user.id,
+        optout_id = id,
+        "admin mesh opt-out revoked"
+    );
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Normalize a node id to the canonical database form for its source.
+fn validate_mesh_node_id(source: &str, raw: &str) -> Result<String, ApiError> {
+    let raw = raw.trim();
+    match source {
+        "MESHTASTIC" => {
+            let hex = if let Some(hex) = raw.strip_prefix('!') {
+                let hex = hex.to_ascii_lowercase();
+                if hex.is_empty() || hex.len() > 8 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(ApiError::bad_request(
+                        "node_id must be !{{8 hex digits}} or a decimal node number",
+                    ));
+                }
+                format!("{hex:0>8}")
+            } else {
+                let native = raw.parse::<u32>().map_err(|_| {
+                    ApiError::bad_request(
+                        "node_id must be !{{8 hex digits}} or a decimal node number",
+                    )
+                })?;
+                if native == 0 {
+                    return Err(ApiError::bad_request("node_id must be non-zero"));
+                }
+                format!("{native:08x}")
+            };
+            let native = u32::from_str_radix(&hex, 16)
+                .map_err(|_| ApiError::bad_request("node_id is not a valid Meshtastic id"))?;
+            if native == 0 {
+                return Err(ApiError::bad_request("node_id must be non-zero"));
+            }
+            Ok(format!("!{native:08x}"))
+        }
+        "MESHCORE" => {
+            let key = raw.to_ascii_lowercase();
+            if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(ApiError::bad_request(
+                    "MeshCore node_id must be a 64-character public key",
+                ));
+            }
+            Ok(key)
+        }
+        _ => Err(ApiError::bad_request(
+            "source must be MESHTASTIC or MESHCORE",
+        )),
     }
 }
 
@@ -617,5 +781,35 @@ mod tests {
         assert!(validate_location_update(Some(Some(52.2)), None).is_err());
         assert!(validate_location_update(None, Some(Some(21.0))).is_err());
         assert!(validate_location_update(Some(Some(91.0)), Some(Some(21.0))).is_err());
+    }
+
+    #[test]
+    fn mesh_node_ids_are_normalized_and_validated() {
+        assert_eq!(
+            validate_mesh_node_id("MESHTASTIC", "17521700").expect("decimal"),
+            "!010b5c24"
+        );
+        assert_eq!(
+            validate_mesh_node_id("MESHTASTIC", "!010B5C24").expect("hex"),
+            "!010b5c24"
+        );
+        assert_eq!(
+            validate_mesh_node_id("MESHCORE", &"A".repeat(64)).expect("public key"),
+            "a".repeat(64)
+        );
+
+        for (source, raw) in [
+            ("MESHTASTIC", "0"),
+            ("MESHTASTIC", "!xyz"),
+            ("MESHTASTIC", "!1234567890"),
+            ("MESHCORE", "abc"),
+            ("MESHCORE", &"z".repeat(64)),
+            ("NOPE", "!010b5c24"),
+        ] {
+            assert!(
+                validate_mesh_node_id(source, raw).is_err(),
+                "{source} {raw:?} must be rejected"
+            );
+        }
     }
 }

@@ -490,11 +490,85 @@ export interface WebSdrUpdateInput {
   is_active?: boolean
 }
 
+/** One current Meshtastic or MeshCore node. */
+export interface MeshNodeSummary {
+  id: number
+  source: 'MESHTASTIC' | 'MESHCORE'
+  node_id: string
+  node_id_native: string | null
+  long_name: string | null
+  short_name: string | null
+  role: string | null
+  hardware: string | null
+  firmware: string | null
+  region: string | null
+  modem_preset: string | null
+  radio_params: Record<string, number> | null
+  lat: number | null
+  lon: number | null
+  altitude_m: number | null
+  precision_bits: number | null
+  battery_pct: number | null
+  voltage_v: number | null
+  snr: number | null
+  rssi: number | null
+  hops: number | null
+  last_seen_at: string
+  first_seen_at: string
+  confidence: number
+  license: string
+  attribution: string
+}
+
+/** A mesh node plus source-position provenance. */
+export interface MeshNodeDetail extends MeshNodeSummary {
+  last_position_at: string | null
+  source_updated_at: string | null
+  updated_at: string
+}
+
+export interface MeshNodeParams {
+  source?: string
+  role?: string
+  q?: string
+  bbox?: string
+  limit?: number
+  offset?: number
+}
+
+/** Visible mesh counts in the live summary. */
+export interface MeshNodesSummary {
+  total: number
+  meshtastic: number
+  meshcore: number
+}
+
+/** One local mesh opt-out in the admin view. */
+export interface MeshOptoutSummary {
+  id: number
+  source: string
+  node_id: string
+  reason: string | null
+  requested_at: string
+  status: 'ACTIVE' | 'REVOKED'
+  revoked_at: string | null
+  evidence_url: string | null
+  notes: string | null
+  created_by: string | null
+  created_by_username: string | null
+  created_at: string
+}
+
+export interface MeshOptoutsResponse {
+  optouts: MeshOptoutSummary[]
+}
+
 /** Counts and freshness timestamps for the live feeds. */
 export interface LiveSummary {
   repeaters: number
   sondes: number
   web_sdrs: number
+  mesh_nodes: MeshNodesSummary
   last_repeater_update: string | null
   last_sonde_update: string | null
   last_web_sdr_check: string | null

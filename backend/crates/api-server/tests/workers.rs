@@ -96,6 +96,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "FM_POLAND",
         "GSM",
         "KRRIT",
+        "MESHCORE",
+        "MESHTASTIC",
         "OPENAIP",
         "OSM",
         "OURAIRPORTS",
@@ -146,7 +148,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 17, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 19, "all deployed workers are seeded");
     let expected = [
         (
             "aprs",
@@ -207,6 +209,36 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             true,
             false,
             Some(90),
+        ),
+        (
+            "meshcore",
+            "MESHCORE",
+            "MESH_LORA",
+            "LIVE_NODES",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            80,
+            false,
+            true,
+            false,
+            Some(30),
+        ),
+        (
+            "meshtastic",
+            "MESHTASTIC",
+            "MESH_LORA",
+            "LIVE_NODES",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            80,
+            true,
+            true,
+            false,
+            Some(30),
         ),
         (
             "openaip-worker",
@@ -453,8 +485,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 28);
-    assert_eq!(worker_count, 17);
+    assert_eq!(source_count, 30);
+    assert_eq!(worker_count, 19);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -560,6 +592,24 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "pending",
             "ARCHIVAL",
             false,
+        ),
+        (
+            "MESHCORE",
+            "MESH_LORA",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "LIVE",
+            false,
+        ),
+        (
+            "MESHTASTIC",
+            "MESH_LORA",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "LIVE",
+            true,
         ),
         (
             "OPENAIP",
@@ -725,11 +775,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         ),
     ];
 
-    assert_eq!(
-        rows.len(),
-        expected.len(),
-        "twenty-eight source rows are seeded"
-    );
+    assert_eq!(rows.len(), expected.len(), "thirty source rows are seeded");
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
             (
@@ -926,6 +972,8 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "fm-poland",
             "sondehub",
             "web-sdr",
+            "meshcore",
+            "meshtastic",
             "uke-hotspots-worker",
             "uke-telecom-operators-worker",
             "uke-unlicensed-equipment-worker",
@@ -1172,6 +1220,8 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "fm-poland",
             "sondehub",
             "web-sdr",
+            "meshcore",
+            "meshtastic",
             "uke-hotspots-worker",
             "uke-telecom-operators-worker",
             "uke-unlicensed-equipment-worker",
@@ -1181,13 +1231,13 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=false").await,
-        vec!["openaip-worker", "aprs", "legacy-worker"]
+        vec!["openaip-worker", "aprs", "meshcore", "legacy-worker"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        15
+        16
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

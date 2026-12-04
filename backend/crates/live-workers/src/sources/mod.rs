@@ -13,6 +13,7 @@ use crate::context::WorkerContext;
 pub mod aprs;
 pub mod brandmeister;
 pub mod fm_poland;
+pub mod mesh;
 pub mod sondehub;
 pub mod web_sdr;
 
@@ -24,6 +25,8 @@ pub enum SourceKind {
     SondeHub,
     WebSdr,
     Aprs,
+    Meshtastic,
+    MeshCore,
 }
 
 const ALL_SOURCES: &[SourceKind] = &[
@@ -32,6 +35,8 @@ const ALL_SOURCES: &[SourceKind] = &[
     SourceKind::SondeHub,
     SourceKind::WebSdr,
     SourceKind::Aprs,
+    SourceKind::Meshtastic,
+    SourceKind::MeshCore,
 ];
 
 impl SourceKind {
@@ -48,6 +53,8 @@ impl SourceKind {
             Self::SondeHub => "sondehub",
             Self::WebSdr => "web-sdr",
             Self::Aprs => "aprs",
+            Self::Meshtastic => "meshtastic",
+            Self::MeshCore => "meshcore",
         }
     }
 
@@ -61,9 +68,11 @@ impl SourceKind {
             "sondehub" => Ok(Self::SondeHub),
             "web-sdr" | "web_sdr" | "websdr" => Ok(Self::WebSdr),
             "aprs" => Ok(Self::Aprs),
+            "meshtastic" => Ok(Self::Meshtastic),
+            "meshcore" => Ok(Self::MeshCore),
             other => bail!(
                 "unknown live source {other:?}; expected one of: \
-                 brandmeister, fm-poland, sondehub, web-sdr, aprs"
+                 brandmeister, fm-poland, sondehub, web-sdr, aprs, meshtastic, meshcore"
             ),
         }
     }
@@ -76,6 +85,8 @@ impl SourceKind {
             Self::SondeHub => config.sondehub_max_reconnect,
             Self::WebSdr => config.web_sdr_interval,
             Self::Aprs => config.aprs_max_reconnect,
+            Self::Meshtastic => config.meshtastic_interval,
+            Self::MeshCore => config.meshcore_interval,
         }
     }
 
@@ -109,6 +120,8 @@ pub async fn run_source(kind: SourceKind, ctx: &WorkerContext) -> anyhow::Result
         SourceKind::SondeHub => sondehub::run_once(ctx).await,
         SourceKind::WebSdr => web_sdr::run_once(ctx).await,
         SourceKind::Aprs => aprs::run_once(ctx).await,
+        SourceKind::Meshtastic => mesh::run_meshtastic(ctx).await,
+        SourceKind::MeshCore => mesh::run_meshcore(ctx).await,
     }
 }
 
@@ -150,6 +163,6 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), SourceKind::all().len());
-        assert_eq!(names.len(), 5);
+        assert_eq!(names.len(), 7);
     }
 }

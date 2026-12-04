@@ -18,6 +18,7 @@ export type LiveTileLayer =
   | 'live_repeaters'
   | 'live_sondes'
   | 'live_aprs'
+  | 'mesh_nodes'
   | 'web_sdrs'
 export type CurrentTileLayer =
   | 'external_sites'
@@ -38,6 +39,7 @@ export const LIVE_TILE_LAYERS: readonly LiveTileLayer[] = [
   'live_repeaters',
   'live_sondes',
   'live_aprs',
+  'mesh_nodes',
   'web_sdrs',
 ]
 
@@ -58,6 +60,7 @@ const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
   live_repeaters: SOURCE_IDS.liveRepeaters,
   live_sondes: SOURCE_IDS.liveSondes,
   live_aprs: SOURCE_IDS.liveAprs,
+  mesh_nodes: SOURCE_IDS.meshNodes,
   web_sdrs: SOURCE_IDS.webSdrs,
 }
 

@@ -29,6 +29,7 @@ import type {
   LiveRepeaterSummary,
   LiveSondeDetail,
   LiveSondeSummary,
+  MeshNodeSummary,
   WebSdrSummary,
 } from '@/types/api'
 
@@ -203,6 +204,35 @@ const aprsStation: LiveAprsSummary = {
   attribution: 'APRS-IS / T2POLAND',
 }
 
+const meshNode: MeshNodeSummary = {
+  id: 7,
+  source: 'MESHTASTIC',
+  node_id: '!010b5c24',
+  node_id_native: '17521700',
+  long_name: 'W7FED SANDIA',
+  short_name: 'SAND',
+  role: 'ROUTER',
+  hardware: 'PORTDUINO',
+  firmware: '2.7.26',
+  region: 'US',
+  modem_preset: 'LONG_FAST',
+  radio_params: null,
+  lat: 35.2059392,
+  lon: -106.4566784,
+  altitude_m: 3252,
+  precision_bits: 13,
+  battery_pct: null,
+  voltage_v: null,
+  snr: null,
+  rssi: null,
+  hops: null,
+  last_seen_at: '2026-12-04T00:04:13Z',
+  first_seen_at: '2026-12-04T02:10:00Z',
+  confidence: 0.7,
+  license: 'Public MQTT; no explicit data licence',
+  attribution: 'Meshtastic MQTT via MeshMap.net',
+}
+
 const aprsDetail: LiveAprsDetail = {
   ...aprsStation,
   observed_at: '2026-12-04T02:16:00Z',
@@ -282,6 +312,14 @@ function installLiveHandlers() {
     http.get('/api/v1/live/web-sdrs', () =>
       HttpResponse.json({
         items: [webSdr],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      }),
+    ),
+    http.get('/api/v1/live/mesh-nodes', () =>
+      HttpResponse.json({
+        items: [meshNode],
         total: 1,
         limit: 50,
         offset: 0,
@@ -971,6 +1009,11 @@ describe('LivePanel', () => {
     await user.click(screen.getByRole('button', { name: 'APRS' }))
     expect(await screen.findByText('SQ9IAB-13')).toBeInTheDocument()
     expect(screen.getByText('op. Rafal QRV SR9OA')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Mesh' }))
+    expect(await screen.findByText('W7FED SANDIA')).toBeInTheDocument()
+    expect(screen.getByText(/!010b5c24/)).toBeInTheDocument()
+    expect(screen.getByText(/Meshtastic MQTT via MeshMap.net/)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'WebSDR' }))
     expect(await screen.findByText('WebSDR Warszawa')).toBeInTheDocument()
@@ -1674,6 +1717,27 @@ describe('live deep links', () => {
 })
 
 describe('LayerToggles live layers', () => {
+  it('mesh children are disabled until the parent toggle is on', async () => {
+    const user = userEvent.setup()
+
+    renderWithProviders(<LayerToggles />)
+
+    const mesh = screen.getByRole('checkbox', { name: 'Mesh' })
+    const meshtastic = screen.getByRole('checkbox', { name: 'Meshtastic' })
+    const meshcore = screen.getByRole('checkbox', { name: 'MeshCore' })
+
+    expect(mesh).not.toBeChecked()
+    expect(meshtastic).toBeChecked()
+    expect(meshtastic).toBeDisabled()
+    expect(meshcore).toBeDisabled()
+
+    await user.click(mesh)
+
+    expect(useUiStore.getState().filters.showMesh).toBe(true)
+    expect(meshtastic).toBeEnabled()
+    expect(meshcore).toBeEnabled()
+  })
+
   it('toggles the live repeater, sonde, and WebSDR layers', async () => {
     const user = userEvent.setup()
 

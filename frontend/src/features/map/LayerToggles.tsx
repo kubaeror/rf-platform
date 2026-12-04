@@ -10,6 +10,9 @@ interface LayerToggle {
     | 'showLiveRepeaters'
     | 'showSondes'
     | 'showAprs'
+    | 'showMesh'
+    | 'showMeshtastic'
+    | 'showMeshcore'
     | 'showWebSdrs'
     | 'showHotspots'
     | 'showBroadband'
@@ -29,6 +32,9 @@ const LAYER_TOGGLES: LayerToggle[] = [
   { key: 'showLiveRepeaters', label: 'Przemienniki' },
   { key: 'showSondes', label: 'Sondy' },
   { key: 'showAprs', label: 'APRS' },
+  { key: 'showMesh', label: 'Mesh' },
+  { key: 'showMeshtastic', label: 'Meshtastic' },
+  { key: 'showMeshcore', label: 'MeshCore' },
   { key: 'showWebSdrs', label: 'WebSDR' },
   { key: 'showHotspots', label: 'Hotspoty JST' },
   { key: 'showBroadband', label: 'SIIS 2020 (archiwalne)' },
@@ -54,24 +60,31 @@ export function LayerToggles() {
       </legend>
 
       <div className="mt-1 flex flex-col gap-1.5">
-        {LAYER_TOGGLES.map(({ key, label }) => (
-          <label
-            key={key}
-            className="flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11"
-          >
-            <input
-              type="checkbox"
-              checked={filters[key]}
-              onChange={(event) => {
-                setFilters({
-                  [key]: event.target.checked,
-                } as Partial<MapFilters>)
-              }}
-              className="size-4 rounded border-border accent-cyan-400"
-            />
-            <span>{label}</span>
-          </label>
-        ))}
+        {LAYER_TOGGLES.map(({ key, label }) => {
+          const meshChild = key === 'showMeshtastic' || key === 'showMeshcore'
+
+          return (
+            <label
+              key={key}
+              className={`flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11 ${
+                meshChild ? 'ml-4' : ''
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={filters[key]}
+                disabled={meshChild && !filters.showMesh}
+                onChange={(event) => {
+                  setFilters({
+                    [key]: event.target.checked,
+                  } as Partial<MapFilters>)
+                }}
+                className="size-4 rounded border-border accent-cyan-400"
+              />
+              <span>{label}</span>
+            </label>
+          )
+        })}
       </div>
     </fieldset>
   )

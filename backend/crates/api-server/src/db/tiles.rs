@@ -24,6 +24,7 @@ pub enum TileLayer {
     LiveRepeaters,
     LiveSondes,
     LiveAprs,
+    MeshNodes,
     WebSdrs,
     ExternalSites,
     BroadbandSites,
@@ -41,6 +42,7 @@ impl TileLayer {
             Self::LiveRepeaters => "live_repeaters",
             Self::LiveSondes => "live_sondes",
             Self::LiveAprs => "live_aprs",
+            Self::MeshNodes => "mesh_nodes",
             Self::WebSdrs => "web_sdrs",
             Self::ExternalSites => "external_sites",
             Self::BroadbandSites => "broadband_sites",
@@ -54,7 +56,11 @@ impl TileLayer {
     pub fn is_live(self) -> bool {
         matches!(
             self,
-            Self::LiveRepeaters | Self::LiveSondes | Self::LiveAprs | Self::WebSdrs
+            Self::LiveRepeaters
+                | Self::LiveSondes
+                | Self::LiveAprs
+                | Self::MeshNodes
+                | Self::WebSdrs
         )
     }
 
@@ -81,6 +87,7 @@ impl TileLayer {
             "live_repeaters" => Some(Self::LiveRepeaters),
             "live_sondes" => Some(Self::LiveSondes),
             "live_aprs" => Some(Self::LiveAprs),
+            "mesh_nodes" => Some(Self::MeshNodes),
             "web_sdrs" => Some(Self::WebSdrs),
             "external_sites" => Some(Self::ExternalSites),
             "broadband_sites" => Some(Self::BroadbandSites),
@@ -152,6 +159,7 @@ pub async fn tile(
         (TileLayer::LiveRepeaters, false) => CURRENT_LIVE_REPEATERS_SQL,
         (TileLayer::LiveSondes, false) => CURRENT_LIVE_SONDES_SQL,
         (TileLayer::LiveAprs, false) => CURRENT_LIVE_APRS_SQL,
+        (TileLayer::MeshNodes, false) => CURRENT_MESH_NODES_SQL,
         (TileLayer::WebSdrs, false) => CURRENT_WEB_SDRS_SQL,
         (TileLayer::ExternalSites, false) => CURRENT_EXTERNAL_SITES_SQL,
         (TileLayer::BroadbandSites, false) => CURRENT_BROADBAND_SITES_SQL,
@@ -162,6 +170,7 @@ pub async fn tile(
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
             | TileLayer::LiveAprs
+            | TileLayer::MeshNodes
             | TileLayer::WebSdrs,
             true,
         ) => {
@@ -477,6 +486,36 @@ const CURRENT_LIVE_APRS_SQL: &str = tile_sql!(
         ORDER BY a.callsign \
     ) \
     SELECT ST_AsMVT(features.*, 'live_aprs', 4096, 'geom') FROM features"
+);
+
+// Mesh nodes are current-state only and opt-outs are authoritative in the tile
+// SQL. The source-specific 8 h/30 d windows keep a delayed prune off the map.
+// `raw` and uploader keys are never put in a tile.
+const CURRENT_MESH_NODES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT n.id, n.source, n.node_id, n.role, n.long_name, n.short_name, \
+               n.battery_level AS battery_pct, n.confidence, \
+               extract(epoch FROM n.last_seen_at)::bigint AS last_seen, \
+               ST_AsMVTGeom( \
+                   ST_Transform(n.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM live_mesh_nodes n, bounds \
+        WHERE n.location IS NOT NULL \
+          AND ( \
+              (n.source = 'MESHTASTIC' AND n.last_seen_at > now() - interval '8 hours') \
+              OR \
+              (n.source = 'MESHCORE' AND n.last_seen_at > now() - interval '30 days') \
+          ) \
+          AND NOT EXISTS ( \
+              SELECT 1 FROM mesh_node_optouts o \
+              WHERE o.status = 'ACTIVE' \
+                AND o.source = n.source AND o.node_id = n.node_id \
+          ) \
+          AND ST_DWithin(n.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(n.location::geometry, bounds.geom4326) \
+        ORDER BY n.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'mesh_nodes', 4096, 'geom') FROM features"
 );
 
 // Inactive receivers are hidden from the map, matching the public live list.

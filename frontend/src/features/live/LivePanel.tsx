@@ -4,16 +4,18 @@ import { Button } from '@/components/ui/button'
 import { useUiStore, type LiveSelection } from '@/stores/ui'
 
 import { LiveAprsList } from './LiveAprsList'
+import { LiveMeshList } from './LiveMeshList'
 import { LiveRepeaterList } from './LiveRepeaterList'
 import { LiveSondeList } from './LiveSondeList'
 import { WebSdrList } from './WebSdrList'
 
-type LiveSection = 'repeaters' | 'sondes' | 'aprs' | 'websdrs'
+type LiveSection = 'repeaters' | 'sondes' | 'aprs' | 'mesh' | 'websdrs'
 
 const LIVE_SECTIONS: { key: LiveSection; label: string }[] = [
   { key: 'repeaters', label: 'Przemienniki' },
   { key: 'sondes', label: 'Sondy' },
   { key: 'aprs', label: 'APRS' },
+  { key: 'mesh', label: 'Mesh' },
   { key: 'websdrs', label: 'WebSDR' },
 ]
 
@@ -83,7 +85,7 @@ export function LivePanel() {
       <div
         role="group"
         aria-label="Sekcje live"
-        className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1"
+        className="grid grid-cols-5 gap-1 rounded-lg bg-muted p-1"
       >
         {LIVE_SECTIONS.map(({ key, label }) => (
           <button
@@ -108,6 +110,8 @@ export function LivePanel() {
         <LiveSondeList />
       ) : section === 'aprs' ? (
         <LiveAprsList />
+      ) : section === 'mesh' ? (
+        <LiveMeshList />
       ) : (
         <WebSdrList />
       )}

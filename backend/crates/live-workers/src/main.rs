@@ -104,10 +104,17 @@ fn selected_sources(args: &RunArgs, config: &Config) -> anyhow::Result<Vec<Sourc
     if !config.aprs_enabled || config.aprs_callsign.trim().is_empty() {
         kinds.retain(|kind| *kind != SourceKind::Aprs);
     }
+    if !config.meshtastic_enabled {
+        kinds.retain(|kind| *kind != SourceKind::Meshtastic);
+    }
+    if !config.meshcore_enabled {
+        kinds.retain(|kind| *kind != SourceKind::MeshCore);
+    }
     if kinds.is_empty() {
         bail!(
             "no live sources are enabled; set SONDEHUB_ENABLED=true, \
-             APRS_ENABLED=true with APRS_CALLSIGN, or select another source"
+             APRS_ENABLED=true with APRS_CALLSIGN, LIVE_MESHCORE_ENABLED=true, \
+             or select another source"
         );
     }
     Ok(kinds)
@@ -447,7 +454,7 @@ mod tests {
         };
 
         let kinds = selected_sources(&args, &config).expect("sources");
-        assert_eq!(kinds.len(), 3);
+        assert_eq!(kinds.len(), 4);
         assert!(!kinds.contains(&SourceKind::SondeHub));
     }
 
@@ -489,6 +496,28 @@ mod tests {
                 .expect("sources")
                 .contains(&SourceKind::Aprs)
         );
+    }
+
+    #[test]
+    fn meshcore_is_skipped_until_explicitly_enabled() {
+        let disabled = Config::from_lookup(|_| None).expect("config");
+        let args = RunArgs {
+            source: live_workers::cli::SourceSelection::All,
+            once: false,
+        };
+        let kinds = selected_sources(&args, &disabled).expect("sources");
+        assert!(kinds.contains(&SourceKind::Meshtastic));
+        assert!(!kinds.contains(&SourceKind::MeshCore));
+
+        let enabled = Config::from_lookup(|key| match key {
+            "LIVE_MESHCORE_ENABLED" => Some("true".to_string()),
+            "LIVE_MESHTASTIC_ENABLED" => Some("false".to_string()),
+            _ => None,
+        })
+        .expect("config");
+        let kinds = selected_sources(&args, &enabled).expect("sources");
+        assert!(!kinds.contains(&SourceKind::Meshtastic));
+        assert!(kinds.contains(&SourceKind::MeshCore));
     }
 
     #[tokio::test]

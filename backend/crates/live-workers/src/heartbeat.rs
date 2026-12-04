@@ -164,6 +164,22 @@ pub async fn run_maintenance_with_retention(
     .await?
     .rows_affected();
 
+    let mesh_live = sqlx::query(
+        "DELETE FROM live_mesh_nodes
+         WHERE (source = 'MESHTASTIC' AND last_seen_at < now() - interval '24 hours')
+            OR (source = 'MESHCORE'  AND last_seen_at < now() - interval '90 days')",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    let mesh_positions = sqlx::query(
+        "DELETE FROM mesh_node_positions WHERE observed_at < now() - interval '30 days'",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
     let repeater_history = sqlx::query(
         "DELETE FROM live_repeater_history WHERE observed_at < now() - interval '90 days'",
     )
@@ -187,6 +203,8 @@ pub async fn run_maintenance_with_retention(
         live_sondes,
         web_sdr_checks,
         live_aprs,
+        mesh_live,
+        mesh_positions,
         repeater_history,
         worker_runs,
         "live retention complete"
@@ -478,6 +496,35 @@ mod tests {
         .await
         .expect("live aprs");
 
+        sqlx::query(
+            "INSERT INTO live_mesh_nodes
+                 (source, node_id, last_seen_at, raw, license, attribution, row_hash)
+             VALUES
+                 ('MESHTASTIC', '!00000001', now() - interval '25 hours',
+                  '{}'::jsonb, 'test', 'test', repeat('a', 64)),
+                 ('MESHTASTIC', '!00000002', now(),
+                  '{}'::jsonb, 'test', 'test', repeat('b', 64)),
+                 ('MESHCORE', repeat('c', 64), now() - interval '91 days',
+                  '{}'::jsonb, 'test', 'test', repeat('c', 64)),
+                 ('MESHCORE', repeat('d', 64), now() - interval '29 days',
+                  '{}'::jsonb, 'test', 'test', repeat('d', 64))",
+        )
+        .execute(&pool)
+        .await
+        .expect("live mesh");
+
+        sqlx::query(
+            "INSERT INTO mesh_node_positions (source, node_id, observed_at, location)
+             VALUES
+                 ('MESHTASTIC', '!00000002', now() - interval '31 days',
+                  ST_SetSRID(ST_MakePoint(21, 52), 4326)::geography),
+                 ('MESHTASTIC', '!00000002', now(),
+                  ST_SetSRID(ST_MakePoint(21, 52), 4326)::geography)",
+        )
+        .execute(&pool)
+        .await
+        .expect("mesh positions");
+
         let receiver_id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO web_sdr_receivers (name, url)
              VALUES ('Test receiver', 'https://example.test/sdr')
@@ -524,6 +571,8 @@ mod tests {
         assert_eq!(count(&pool, "sonde_positions").await, 1);
         assert_eq!(count(&pool, "live_sondes").await, 1);
         assert_eq!(count(&pool, "live_aprs").await, 1);
+        assert_eq!(count(&pool, "live_mesh_nodes").await, 2);
+        assert_eq!(count(&pool, "mesh_node_positions").await, 1);
         assert_eq!(count(&pool, "web_sdr_checks").await, 1);
         assert_eq!(count(&pool, "live_repeater_history").await, 1);
         assert_eq!(count(&pool, "worker_runs").await, 1);

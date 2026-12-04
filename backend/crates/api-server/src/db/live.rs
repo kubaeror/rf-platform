@@ -691,6 +691,9 @@ struct SummaryRow {
     repeaters: i64,
     sondes: i64,
     web_sdrs: i64,
+    mesh_total: i64,
+    mesh_meshtastic: i64,
+    mesh_meshcore: i64,
     last_repeater_update: Option<DateTime<Utc>>,
     last_sonde_update: Option<DateTime<Utc>>,
     last_web_sdr_check: Option<DateTime<Utc>>,
@@ -1126,24 +1129,36 @@ pub async fn delete_web_sdr(pool: &PgPool, id: Uuid) -> Result<bool, ApiError> {
 /// Counts for every current live feed: all repeaters and sondes, and active
 /// WebSDR receivers only. Timestamps are the latest row update per feed.
 pub async fn summary(pool: &PgPool) -> Result<LiveSummary, ApiError> {
-    let row = sqlx::query_as::<_, SummaryRow>(
+    let predicate = super::mesh::MESH_VISIBLE_PREDICATE;
+    let sql = format!(
         "SELECT \
              (SELECT count(*) FROM live_repeaters) AS repeaters, \
              (SELECT count(*) FROM live_sondes) AS sondes, \
              (SELECT count(*) FROM web_sdr_receivers WHERE is_active) AS web_sdrs, \
+             (SELECT count(*) FROM live_mesh_nodes n WHERE {predicate}) AS mesh_total, \
+             (SELECT count(*) FROM live_mesh_nodes n WHERE {predicate} \
+                  AND n.source = 'MESHTASTIC') AS mesh_meshtastic, \
+             (SELECT count(*) FROM live_mesh_nodes n WHERE {predicate} \
+                  AND n.source = 'MESHCORE') AS mesh_meshcore, \
              (SELECT max(updated_at) FROM live_repeaters) AS last_repeater_update, \
              (SELECT max(updated_at) FROM live_sondes) AS last_sonde_update, \
              (SELECT max(last_checked_at) FROM web_sdr_receivers WHERE is_active) \
-                 AS last_web_sdr_check",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|error| query_error("live summary", error))?;
+                 AS last_web_sdr_check"
+    );
+    let row = sqlx::query_as::<_, SummaryRow>(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
+        .map_err(|error| query_error("live summary", error))?;
 
     Ok(LiveSummary {
         repeaters: row.repeaters,
         sondes: row.sondes,
         web_sdrs: row.web_sdrs,
+        mesh_nodes: crate::models::MeshNodesSummary {
+            total: row.mesh_total,
+            meshtastic: row.mesh_meshtastic,
+            meshcore: row.mesh_meshcore,
+        },
         last_repeater_update: row.last_repeater_update,
         last_sonde_update: row.last_sonde_update,
         last_web_sdr_check: row.last_web_sdr_check,

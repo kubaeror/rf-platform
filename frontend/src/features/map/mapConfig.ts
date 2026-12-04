@@ -29,6 +29,7 @@ export const SOURCE_IDS = {
   liveRepeaters: 'live_repeaters',
   liveSondes: 'live_sondes',
   liveAprs: 'live_aprs',
+  meshNodes: 'mesh_nodes',
   webSdrs: 'web_sdrs',
   externalSites: 'external_sites',
   osm: 'osm',

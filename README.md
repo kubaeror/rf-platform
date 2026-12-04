@@ -141,7 +141,8 @@ rf-platform/
     │   ├── 0026_phase_c1_osm.sql
     │   ├── 0027_phase_c3_aviation.sql
     │   ├── 0028_phase_c4_satellites.sql
-    │   └── 0029_phase_c5_aprs.sql
+    │   ├── 0029_phase_c5_aprs.sql
+    │   └── 0030_phase_c6_mesh.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -549,6 +550,13 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `VITE_MAP_STYLE_URL` | Build-time map style URL for the frontend (`frontend/.env`); defaults to the OpenFreeMap dark style. |
 | `API_UPSTREAM` | Nginx runtime upstream for `/api`, `/health`, and `/ready` in the frontend image; default `http://api:8080`. |
 | `APRS_ENABLED` | Enable the receive-only APRS-IS stream, default `false`; requires `APRS_CALLSIGN`. See the live-worker table below. |
+| `LIVE_MESHTASTIC_ENABLED` | Enable the Meshtastic MeshMap.net poller, default `true`. |
+| `LIVE_MESHTASTIC_INTERVAL_SECS` | Meshtastic poll interval, default `120` (minimum `60`). |
+| `LIVE_MESHTASTIC_MAX_BYTES` | Meshtastic response body cap, default `16777216` (minimum 4 MiB). |
+| `LIVE_MESHCORE_ENABLED` | Enable the MeshCore Map poller, default `false`; keep it off until written data-reuse permission is accepted. |
+| `LIVE_MESHCORE_INTERVAL_SECS` | MeshCore poll interval, default `900` (minimum `300`; the snapshot is ~13 MiB gzip). |
+| `LIVE_MESHCORE_MAX_BYTES` | MeshCore response body cap, default `67108864` (minimum 16 MiB). |
+| `LIVE_MESH_POSITION_RETENTION_DAYS` | Mesh position-history retention, default `30` (minimum `7`). |
 | `LIVE_USER_AGENT` | Contactable User-Agent for BrandMeister, FM Poland, and WebSDR requests, for example `"rf-platform-live-workers/0.1 (+https://example.org/contact)"`; quote values containing spaces. |
 | `LIVE_HTTP_TIMEOUT_SECS` | HTTP timeout for live source requests, default `30`. |
 | `LIVE_BRANDMEISTER_INTERVAL_SECS` | BrandMeister poll interval, default `900`. |
@@ -582,7 +590,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0029` (`EXPECTED_SCHEMA_VERSION` 29).
+The current schema is migration `0030` (`EXPECTED_SCHEMA_VERSION` 30).
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -1031,20 +1039,21 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0029`
+secrets and must never be baked into the image or CI. Deploy migration `0030`
 first, then the Phase B/C worker apps; the image deploy workflow does not
 patch these app UUIDs. See [`deploy/coolify.md`](deploy/coolify.md) for the
 complete list.
 
 ## Live feeds
 
-Step 6a adds four live sources next to the regulatory data; Phase C5 adds a
-fifth, APRS-IS. They live in their own tables (`live_repeaters`, `live_sondes` +
-`sonde_positions`, `live_aprs`, `web_sdr_receivers` + `web_sdr_checks`, and
-`worker_heartbeats`). Live rows never rewrite `stations`/`station_channels` and
-never appear in `as_of` time travel. While a historical date is selected, the
-map hides every live layer and the Live tab shows **Dane live są dostępne tylko
-dla teraz.**
+Step 6a adds four live sources next to the regulatory data; Phase C5 adds
+APRS-IS and Phase C6 adds the two mesh sources. They live in their own tables
+(`live_repeaters`, `live_sondes` + `sonde_positions`, `live_aprs`,
+`live_mesh_nodes` + `mesh_node_positions`, `web_sdr_receivers` +
+`web_sdr_checks`, and `worker_heartbeats`). Live rows never rewrite
+`stations`/`station_channels` and never appear in `as_of` time travel. While a
+historical date is selected, the map hides every live layer and the Live tab
+shows **Dane live są dostępne tylko dla teraz.**
 
 | Source | Content | Cadence | Attribution |
 | --- | --- | --- | --- |
@@ -1052,20 +1061,25 @@ dla teraz.**
 | FM Poland | FM/DMR nodes from the FM Poland reflector map. | 10 min (`LIVE_FM_POLAND_INTERVAL_SECS=600`). | FM Poland; link to [fm-poland.pl](https://fm-poland.pl). |
 | SondeHub | Radiosonde telemetry streamed over MQTT/WebSocket, with a 2 h track per selected sonde. | Continuous stream; reconnect backoff capped at 60 s. | **Dane: SondeHub (CC BY-SA 2.0)**; link to [sondehub.org](https://sondehub.org). |
 | APRS-IS | Receive-only APRS station positions, weather and telemetry from the filtered Poland feed, with 24 h map/API current state and 36 h retention. | Continuous TCP stream; server heartbeat every 20 s, 90 s read timeout, reconnect backoff 1→300 s. | `APRS-IS / T2POLAND` and the originating stations; no formal open-data licence. The worker ships disabled until `APRS_ENABLED=true` and a licensed `APRS_CALLSIGN` are configured. |
+| Meshtastic | Public node metadata from the MeshMap.net `nodes.json` snapshot: names, role, hardware, firmware, region/preset, int32 coordinates, altitude, precision, battery/voltage, and `max(seenBy)` as last heard. | Every 2 min (`LIVE_MESHTASTIC_INTERVAL_SECS=120`); ETag/Last-Modified; 8 h map/API visibility and 24 h retention. | `Meshtastic MQTT via MeshMap.net`; data licence pending written permission. Meshtastic® is a registered trademark of Meshtastic LLC; this site is not affiliated with or endorsed by the project. |
+| MeshCore | Public advert metadata from the MeshCore map: public key, advertised name, type/role, position and radio parameters. `last_advert` is liveness; `updated_date` is not. | Every 15 min (`LIVE_MESHCORE_INTERVAL_SECS=900`) only when `LIVE_MESHCORE_ENABLED=true`; SHA-256 change detection, 30 d visibility and 90 d retention. **Disabled by default** pending written permission. | `MeshCore Map`; no explicit data licence. No telemetry is exposed by the public API. |
 | WebSDR | Admin-curated receiver list with online/offline health, KiwiSDR `sdr_type`/users/bands/API metadata, and a permission-gated Kiwi import. | Health check every 5 min (`LIVE_WEBSDR_INTERVAL_SECS=300`). | The receiver operator and its own URL; the platform never scrapes websdr.org or a Kiwi directory. |
 
-The Live tab has four sections: **Przemienniki** (search, source and status
+The Live tab has five sections: **Przemienniki** (search, source and status
 filters), **Sondy** (active/landed filter and track), **APRS** (callsign search,
-packet-type filter, confidence), and **WebSDR** (type filter, name, bands,
-status, users/max, external link). Repeater, sonde, APRS and WebSDR clicks fly
-the map to the item and open its detail popover.
+packet-type filter, confidence), **Mesh** (Meshtastic/MeshCore source and role
+filters), and **WebSDR** (type filter, name, bands, status, users/max, external
+link). Repeater, sonde, APRS and mesh clicks fly the map to the item; repeater,
+sonde, APRS and WebSDR detail popovers keep their source attribution.
 
 Live data is current-state only. `as_of` is rejected on live JSON and MVT
 endpoints with `400`. The worker writes history only for meaningful repeater
 changes and enforces retention daily: `sonde_positions` and `web_sdr_checks`
 for 7 days, `live_repeater_history` for 90 days, `live_sondes` 7 days after
-`last_seen_at`, and `live_aprs` for 36 hours (clamped 24-48 h) after
-`last_seen_at`.
+`last_seen_at`, `live_aprs` for 36 hours (clamped 24-48 h) after
+`last_seen_at`, `live_mesh_nodes` for 24 h (Meshtastic) or 90 days (MeshCore),
+and `mesh_node_positions` for 30 days. Active mesh opt-outs are authoritative in
+every worker write and in the API/MVT queries.
 
 ### Local live commands
 
@@ -1085,6 +1099,8 @@ make live-once
 (cd backend && cargo run -p live-workers -- run --source sondehub --once)
 (cd backend && cargo run -p live-workers -- run --source web-sdr --once)
 (cd backend && cargo run -p live-workers -- run --source aprs --once)
+(cd backend && cargo run -p live-workers -- run --source meshtastic --once)
+(cd backend && LIVE_MESHCORE_ENABLED=true cargo run -p live-workers -- run --source meshcore --once)
 
 # Bootstrap the curated WebSDR list from a CSV.
 (cd backend && cargo run -p live-workers -- seed-websdr --file receivers.csv)
@@ -1542,6 +1558,11 @@ and attribution, and label the data as reference only, not for navigation.
 | `GET` | `/api/v1/live/sondes/{serial}` | Sonde detail plus its recent track. Query: `hours` (1–6, default 2; at most 720 points). |
 | `GET` | `/api/v1/live/aprs` | Current APRS stations. Query: `bbox`, `q`, `packet_type`, `since` (1–48 h, default 24), `limit`, `offset`; never returns `raw`. |
 | `GET` | `/api/v1/live/aprs/{callsign}` | APRS station detail with weather/telemetry, provenance and confidence; 404 outside the 36 h retention window. |
+| `GET` | `/api/v1/live/mesh-nodes` | Current Meshtastic/MeshCore nodes. Query: `source`, `role`, `bbox`, `q`, `limit` (default 500, max 1000), `offset`; never returns `raw`; rejects `as_of`. |
+| `GET` | `/api/v1/live/mesh-nodes/{id}` | Mesh node detail with typed radio parameters and source timestamps; 404 for stale or opted-out rows. |
+| `GET` | `/api/v1/admin/mesh-optouts` | Admin-only list of local mesh opt-outs, including revoked audit rows. |
+| `POST` | `/api/v1/admin/mesh-optouts` | Admin-only create/re-activate an opt-out; deletes the live row and history in the same transaction. |
+| `DELETE` | `/api/v1/admin/mesh-optouts/{id}` | Admin-only revoke; purged history is never restored. |
 | `GET` | `/api/v1/live/web-sdrs` | Curated WebSDR receivers. Query: `bbox`, `status`, `sdr_type`, `limit`, `offset`; includes derived `stale`. |
 | `GET` | `/api/v1/live/summary` | Counts by source/status and the last update timestamps. |
 

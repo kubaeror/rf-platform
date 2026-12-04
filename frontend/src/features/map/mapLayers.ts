@@ -46,6 +46,10 @@ export const LAYER_IDS = {
   liveSondeLabels: 'live-sondes-labels',
   liveAprsCircles: 'live-aprs-circles',
   liveAprsLabels: 'live-aprs-labels',
+  meshNodeCirclesMeshtastic: 'mesh-nodes-meshtastic-circles',
+  meshNodeCirclesMeshcore: 'mesh-nodes-meshcore-circles',
+  meshNodeLabelsMeshtastic: 'mesh-nodes-meshtastic-labels',
+  meshNodeLabelsMeshcore: 'mesh-nodes-meshcore-labels',
   webSdrCircles: 'web-sdrs-circles',
   webSdrLabels: 'web-sdrs-labels',
   sondeTrackLine: 'sonde-track-line',
@@ -87,6 +91,10 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.liveRepeaterLabels,
   LAYER_IDS.liveAprsCircles,
   LAYER_IDS.liveAprsLabels,
+  LAYER_IDS.meshNodeCirclesMeshtastic,
+  LAYER_IDS.meshNodeCirclesMeshcore,
+  LAYER_IDS.meshNodeLabelsMeshtastic,
+  LAYER_IDS.meshNodeLabelsMeshcore,
   LAYER_IDS.sondeTrackLine,
   LAYER_IDS.sondeHalo,
   LAYER_IDS.liveSondeCircles,
@@ -780,6 +788,10 @@ function liveSondeLabelLayer(): AddLayerObject {
   }
 }
 
+/** Mesh source colours, distinct from the existing live palette. */
+export const MESH_MESHTASTIC_COLOR = '#2dd4bf'
+export const MESH_MESHCORE_COLOR = '#f472b6'
+
 function liveAprsCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveAprsCircles,
@@ -812,6 +824,68 @@ function liveAprsLabelLayer(): AddLayerObject {
     },
     paint: {
       'text-color': '#dbeafe',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function meshNodeCircleLayer(
+  id: string,
+  source: 'MESHTASTIC' | 'MESHCORE',
+  color: string,
+): AddLayerObject {
+  return {
+    id,
+    type: 'circle',
+    source: SOURCE_IDS.meshNodes,
+    'source-layer': 'mesh_nodes',
+    filter: ['==', ['get', 'source'], source],
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 2.5, 8, 5, 12, 8],
+      'circle-color': color,
+      'circle-opacity': [
+        'interpolate',
+        ['linear'],
+        ['get', 'confidence'],
+        0,
+        0.3,
+        1,
+        0.95,
+      ],
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+    },
+  }
+}
+
+function meshNodeLabelLayer(
+  id: string,
+  source: 'MESHTASTIC' | 'MESHCORE',
+  color: string,
+): AddLayerObject {
+  return {
+    id,
+    type: 'symbol',
+    source: SOURCE_IDS.meshNodes,
+    'source-layer': 'mesh_nodes',
+    minzoom: 9,
+    filter: ['==', ['get', 'source'], source],
+    layout: {
+      'text-field': [
+        'coalesce',
+        ['get', 'long_name'],
+        ['get', 'short_name'],
+        ['get', 'node_id'],
+        '',
+      ],
+      'text-size': 11,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': color,
       'text-halo-color': '#020617',
       'text-halo-width': 1.5,
     },
@@ -983,6 +1057,13 @@ export function layersForTileLayer(
       return [LAYER_IDS.liveSondeCircles, LAYER_IDS.liveSondeLabels]
     case 'live_aprs':
       return [LAYER_IDS.liveAprsCircles, LAYER_IDS.liveAprsLabels]
+    case 'mesh_nodes':
+      return [
+        LAYER_IDS.meshNodeCirclesMeshtastic,
+        LAYER_IDS.meshNodeCirclesMeshcore,
+        LAYER_IDS.meshNodeLabelsMeshtastic,
+        LAYER_IDS.meshNodeLabelsMeshcore,
+      ]
     case 'web_sdrs':
       return [LAYER_IDS.webSdrCircles, LAYER_IDS.webSdrLabels]
   }
@@ -1039,6 +1120,36 @@ export function addLayerForTileLayer(
       map.addLayer(liveAprsCircleLayer())
       map.addLayer(liveAprsLabelLayer())
       return
+    case 'mesh_nodes':
+      map.addLayer(
+        meshNodeCircleLayer(
+          LAYER_IDS.meshNodeCirclesMeshtastic,
+          'MESHTASTIC',
+          MESH_MESHTASTIC_COLOR,
+        ),
+      )
+      map.addLayer(
+        meshNodeCircleLayer(
+          LAYER_IDS.meshNodeCirclesMeshcore,
+          'MESHCORE',
+          MESH_MESHCORE_COLOR,
+        ),
+      )
+      map.addLayer(
+        meshNodeLabelLayer(
+          LAYER_IDS.meshNodeLabelsMeshtastic,
+          'MESHTASTIC',
+          MESH_MESHTASTIC_COLOR,
+        ),
+      )
+      map.addLayer(
+        meshNodeLabelLayer(
+          LAYER_IDS.meshNodeLabelsMeshcore,
+          'MESHCORE',
+          MESH_MESHCORE_COLOR,
+        ),
+      )
+      return
     case 'web_sdrs':
       map.addLayer(webSdrCircleLayer())
       map.addLayer(webSdrLabelLayer())
@@ -1084,6 +1195,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   addLayerForTileLayer(map, 'live_aprs')
+  addLayerForTileLayer(map, 'mesh_nodes')
   map.addLayer(sondeTrackLayer())
   map.addLayer(sondeHaloLayer())
   addLayerForTileLayer(map, 'live_sondes')
@@ -1252,6 +1364,9 @@ export function applyVisibility(
   const sondesVisible = liveVisible && filters.showSondes
   const aprsVisible = liveVisible && filters.showAprs
   const webSdrsVisible = liveVisible && filters.showWebSdrs
+  const meshVisible = liveVisible && filters.showMesh
+  const meshtasticVisible = meshVisible && filters.showMeshtastic
+  const meshcoreVisible = meshVisible && filters.showMeshcore
 
   setLayerVisibility(map, LAYER_IDS.liveRepeaterCircles, repeatersVisible)
   setLayerVisibility(
@@ -1270,6 +1385,18 @@ export function applyVisibility(
     map,
     LAYER_IDS.liveSondeLabels,
     sondesVisible && filters.showLabels,
+  )
+  setLayerVisibility(map, LAYER_IDS.meshNodeCirclesMeshtastic, meshtasticVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.meshNodeLabelsMeshtastic,
+    meshtasticVisible && filters.showLabels,
+  )
+  setLayerVisibility(map, LAYER_IDS.meshNodeCirclesMeshcore, meshcoreVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.meshNodeLabelsMeshcore,
+    meshcoreVisible && filters.showLabels,
   )
   setLayerVisibility(map, LAYER_IDS.sondeTrackLine, sondesVisible)
   setLayerVisibility(map, LAYER_IDS.sondeHalo, sondesVisible)
