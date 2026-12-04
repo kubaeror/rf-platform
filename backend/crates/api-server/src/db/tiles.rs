@@ -104,16 +104,20 @@ impl TileCoords {
 
 /// Render one tile for `layer`, optionally as of an earlier snapshot date.
 ///
-/// `category` selects the external-site category and is only used by
-/// [`TileLayer::ExternalSites`]. The route validates its allowlist before
-/// calling here; the query layer still requires a category so a direct caller
-/// cannot accidentally render every external category.
+/// `category` selects the external-site category and `source` optionally
+/// restricts it further; both are only used by [`TileLayer::ExternalSites`].
+/// The route validates the category allowlist before calling here. At least one
+/// of category/source is required: the OSM layer uses `source=OSM` alone so its
+/// single circle layer can colour every category, while the UKE hotspot layer
+/// keeps `category=HOTSPOT`. An absent source keeps the category tile
+/// unfiltered.
 pub async fn tile(
     pool: &PgPool,
     layer: TileLayer,
     coords: TileCoords,
     as_of: Option<NaiveDate>,
     category: Option<&str>,
+    source: Option<&str>,
 ) -> Result<Vec<u8>, ApiError> {
     let sql = match (layer, as_of.is_some()) {
         (TileLayer::Stations, false) => CURRENT_STATIONS_SQL,
@@ -145,10 +149,12 @@ pub async fn tile(
         .bind(coords.y as i32);
 
     if layer == TileLayer::ExternalSites {
-        let category = category.ok_or_else(|| {
-            ApiError::bad_request("category is required for external_sites tiles")
-        })?;
-        query = query.bind(category);
+        if category.is_none() && source.is_none() {
+            return Err(ApiError::bad_request(
+                "category or source is required for external_sites tiles",
+            ));
+        }
+        query = query.bind(category).bind(source);
     }
 
     if let Some(as_of) = as_of {
@@ -426,10 +432,13 @@ const CURRENT_WEB_SDRS_SQL: &str = tile_sql!(
 
 // External open-data layers are current-state only: there is no state
 // history for them, so `as_of` is rejected before reaching these queries.
-// The category arrives as `$4`, after the three tile coordinates.
+// The category arrives as `$4` and the optional source as `$5`, after the
+// three tile coordinates. At least one is non-null (the route rejects an
+// unfiltered request). The source predicate keeps the OSM layer isolated from
+// same-category rows in other external datasets.
 const CURRENT_EXTERNAL_SITES_SQL: &str = tile_sql!(
     "features AS ( \
-        SELECT s.id, s.name, s.category, s.source, s.license, s.attribution, \
+        SELECT s.id, s.name, s.operator, s.category, s.source, s.license, s.attribution, \
                s.tags->>'city_name' AS city, \
                s.tags->>'commune_name' AS commune, \
                s.tags->>'street' AS street, \
@@ -438,7 +447,8 @@ const CURRENT_EXTERNAL_SITES_SQL: &str = tile_sql!(
                ) AS geom \
         FROM external_sites s, bounds \
         WHERE s.location IS NOT NULL \
-          AND s.category = $4 \
+          AND ($4::text IS NULL OR s.category = $4) \
+          AND ($5::text IS NULL OR s.source = $5) \
           AND ST_DWithin(s.location, bounds.center, bounds.radius) \
           AND ST_Intersects(s.location::geometry, bounds.geom4326) \
         ORDER BY s.id \

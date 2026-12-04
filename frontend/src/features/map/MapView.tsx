@@ -84,6 +84,7 @@ export interface MapHandle {
 const CLICKABLE_LAYERS = [
   LAYER_IDS.networkSiteCircles,
   LAYER_IDS.externalSiteCircles,
+  LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
@@ -187,6 +188,19 @@ function hotspotPopupHtml(properties: Record<string, unknown>): string {
     ['Ulica', properties.street],
     ['Źródło', properties.source],
     ['Licencja', properties.license ?? HOTSPOT_LICENSE],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+function osmPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Operator', properties.operator],
+    ['Kategoria', properties.category],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
     ['Atrybucja', properties.attribution],
   ]
 
@@ -493,6 +507,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (externalSite) {
                 openPopup(hotspotPopupHtml(externalSite.properties ?? {}))
+                return
+              }
+
+              const osmSite = features.find(
+                (feature) => feature.layer?.id === LAYER_IDS.osmSiteCircles,
+              )
+
+              if (osmSite) {
+                openPopup(osmPopupHtml(osmSite.properties ?? {}))
                 return
               }
 

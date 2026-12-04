@@ -1,3 +1,4 @@
+pub mod osm_overpass;
 pub mod radioid;
 pub mod repeaterbook;
 pub mod uke_hotspots;

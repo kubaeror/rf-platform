@@ -29,13 +29,16 @@ const LIVE_LAYER_CACHE_CONTROL: &str = "private, max-age=30";
 /// Historical tiles are immutable snapshots.
 const HISTORICAL_CACHE_CONTROL: &str = "private, max-age=86400, immutable";
 
-/// External-site categories rendered as tiles.
-const EXTERNAL_SITE_TILE_CATEGORIES: [&str; 1] = ["HOTSPOT"];
+/// External-site categories rendered as tiles. OSM contributes TOWER,
+/// ANTENNA, BTS, REPEATER, and OTHER; the UKE hotspot layer stays HOTSPOT.
+const EXTERNAL_SITE_TILE_CATEGORIES: [&str; 6] =
+    ["HOTSPOT", "TOWER", "ANTENNA", "BTS", "REPEATER", "OTHER"];
 
 #[derive(Debug, Deserialize)]
 pub struct TileQuery {
     pub as_of: Option<String>,
     pub category: Option<String>,
+    pub source: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -66,9 +69,23 @@ pub async fn get_tile(
         return Err(ApiError::bad_request(message));
     }
     let category = parse_category(layer, query.category)?;
+    let source = parse_source(layer, query.source)?;
+    if layer == TileLayer::ExternalSites && category.is_none() && source.is_none() {
+        return Err(ApiError::bad_request(
+            "category or source is required for external_sites tiles",
+        ));
+    }
     let as_of = parse_as_of(query.as_of.as_deref())?;
 
-    let tile = tiles::tile(&state.db, layer, coords, as_of, category.as_deref()).await?;
+    let tile = tiles::tile(
+        &state.db,
+        layer,
+        coords,
+        as_of,
+        category.as_deref(),
+        source.as_deref(),
+    )
+    .await?;
 
     let etag = format!("\"{}\"", hex::encode(Sha256::digest(&tile)));
     let cache_control = if layer.is_live() {
@@ -172,13 +189,16 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
 
     match layer {
         TileLayer::ExternalSites => {
-            let category = category.ok_or_else(|| {
-                ApiError::bad_request("category is required for external_sites tiles")
-            })?;
-            if !EXTERNAL_SITE_TILE_CATEGORIES.contains(&category.as_str()) {
-                return Err(ApiError::bad_request("category must be one of HOTSPOT"));
+            if let Some(category) = category {
+                if !EXTERNAL_SITE_TILE_CATEGORIES.contains(&category.as_str()) {
+                    return Err(ApiError::bad_request(
+                        "category must be one of HOTSPOT, TOWER, ANTENNA, BTS, REPEATER, OTHER",
+                    ));
+                }
+                Ok(Some(category))
+            } else {
+                Ok(None)
             }
-            Ok(Some(category))
         }
         TileLayer::BroadbandSites => {
             if category.is_some() {
@@ -188,6 +208,17 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
             }
             Ok(None)
         }
+        _ => Ok(None),
+    }
+}
+
+/// The optional source filter for the external-site layer. Other layers ignore
+/// it, and an empty value is treated as absent.
+fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String>, ApiError> {
+    let source = normalize(value);
+
+    match layer {
+        TileLayer::ExternalSites => Ok(source.map(|value| value.to_ascii_uppercase())),
         _ => Ok(None),
     }
 }

@@ -31,6 +31,7 @@ export const LAYER_IDS = {
   expiredLinkLines: 'links-expired-lines',
   networkSiteCircles: 'network-sites-circles',
   externalSiteCircles: 'external-sites-circles',
+  osmSiteCircles: 'osm-sites-circles',
   broadbandSiteCircles: 'broadband-sites-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
@@ -62,6 +63,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.networkSiteCircles,
   LAYER_IDS.externalSiteCircles,
+  LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
@@ -99,6 +101,22 @@ export const LOS_BLOCKED_COLOR = '#ef4444'
 // stations, blue links, purple BTS and cyan/amber live layers.
 export const HOTSPOT_COLOR = '#fb923c'
 export const BROADBAND_COLOR = '#7c3aed'
+export const OSM_OTHER_COLOR = '#94a3b8'
+
+/** OSM sites are coloured by their external-site category. */
+export const OSM_SITE_CATEGORY_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'category'],
+  'TOWER',
+  '#f472b6',
+  'ANTENNA',
+  '#a3e635',
+  'BTS',
+  '#facc15',
+  'REPEATER',
+  '#fb7185',
+  OSM_OTHER_COLOR,
+]
 
 const STATION_STATUS_COLOR: ExpressionSpecification = [
   'match',
@@ -420,6 +438,22 @@ function externalSiteCircleLayer(): AddLayerObject {
   }
 }
 
+function osmSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.osmSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.osm,
+    'source-layer': 'external_sites',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
+      'circle-color': OSM_SITE_CATEGORY_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#4c0519',
+      'circle-opacity': 0.85,
+    },
+  }
+}
+
 function broadbandSiteCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.broadbandSiteCircles,
@@ -662,6 +696,8 @@ export function layersForTileLayer(
       return [LAYER_IDS.networkSiteCircles]
     case 'external_sites':
       return [LAYER_IDS.externalSiteCircles]
+    case 'osm':
+      return [LAYER_IDS.osmSiteCircles]
     case 'broadband_sites':
       return [LAYER_IDS.broadbandSiteCircles]
     case 'live_repeaters':
@@ -692,6 +728,9 @@ export function addLayerForTileLayer(
       return
     case 'external_sites':
       map.addLayer(externalSiteCircleLayer())
+      return
+    case 'osm':
+      map.addLayer(osmSiteCircleLayer())
       return
     case 'broadband_sites':
       map.addLayer(broadbandSiteCircleLayer())
@@ -741,6 +780,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'links')
   addLayerForTileLayer(map, 'network_sites')
   addLayerForTileLayer(map, 'external_sites')
+  addLayerForTileLayer(map, 'osm')
   addLayerForTileLayer(map, 'broadband_sites')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
@@ -860,6 +900,11 @@ export function applyVisibility(
     map,
     LAYER_IDS.externalSiteCircles,
     currentVisible && filters.showHotspots,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.osmSiteCircles,
+    currentVisible && filters.showOsm,
   )
   setLayerVisibility(
     map,

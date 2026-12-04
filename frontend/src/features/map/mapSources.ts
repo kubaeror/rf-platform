@@ -15,7 +15,7 @@ export { SOURCE_IDS }
 
 export type TileLayer = 'stations' | 'links' | 'network_sites'
 export type LiveTileLayer = 'live_repeaters' | 'live_sondes' | 'web_sdrs'
-export type CurrentTileLayer = 'external_sites' | 'broadband_sites'
+export type CurrentTileLayer = 'external_sites' | 'osm' | 'broadband_sites'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -36,6 +36,7 @@ export const LIVE_TILE_LAYERS: readonly LiveTileLayer[] = [
  */
 export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'external_sites',
+  'osm',
   'broadband_sites',
 ]
 
@@ -47,6 +48,7 @@ const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
 
 const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   external_sites: SOURCE_IDS.externalSites,
+  osm: SOURCE_IDS.osm,
   broadband_sites: SOURCE_IDS.broadbandSites,
 }
 
@@ -73,12 +75,20 @@ export function buildLiveTileUrl(
 
 /**
  * Build the static template for a current-only open-data layer. The hotspot
- * tile route requires a category; broadband is archived whole.
+ * tile route requires a category, the OSM layer renders from the same
+ * `external_sites` tile layer but is filtered to `source=OSM`, and broadband is
+ * archived whole.
  */
 export function buildCurrentTileUrl(layer: CurrentTileLayer): string {
   const path = `/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt`
 
-  return layer === 'external_sites' ? `${path}?category=HOTSPOT` : path
+  if (layer === 'external_sites') {
+    return `${path}?category=HOTSPOT`
+  }
+  if (layer === 'osm') {
+    return `/api/v1/map/tiles/external_sites/{z}/{x}/{y}.mvt?source=OSM`
+  }
+  return path
 }
 
 function vectorSourceSpecification(url: string): {

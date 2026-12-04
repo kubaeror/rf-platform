@@ -152,11 +152,13 @@ const EMPTY_FILTERS: MapFilters = {
   showWebSdrs: true,
   showHotspots: true,
   showBroadband: true,
+  showOsm: true,
   showLabels: true,
 }
 
 const CURRENT_LAYER_IDS = [
   LAYER_IDS.externalSiteCircles,
+  LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
 ]
 
@@ -280,9 +282,12 @@ describe('buildLiveTileUrl', () => {
 })
 
 describe('buildCurrentTileUrl', () => {
-  it('keeps the hotspot category and never adds a snapshot query', () => {
+  it('builds the hotspot and source-filtered OSM templates without snapshots', () => {
     expect(buildCurrentTileUrl('external_sites')).toBe(
       '/api/v1/map/tiles/external_sites/{z}/{x}/{y}.mvt?category=HOTSPOT',
+    )
+    expect(buildCurrentTileUrl('osm')).toBe(
+      '/api/v1/map/tiles/external_sites/{z}/{x}/{y}.mvt?source=OSM',
     )
     expect(buildCurrentTileUrl('broadband_sites')).toBe(
       '/api/v1/map/tiles/broadband_sites/{z}/{x}/{y}.mvt',
@@ -426,7 +431,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(12)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(13)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -502,6 +507,15 @@ describe('MapView', () => {
       }),
     )
     expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.osm,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('osm')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
       SOURCE_IDS.broadbandSites,
       expect.objectContaining({
         type: 'vector',
@@ -546,6 +560,14 @@ describe('MapView', () => {
         id: LAYER_IDS.externalSiteCircles,
         type: 'circle',
         source: SOURCE_IDS.externalSites,
+        'source-layer': 'external_sites',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.osmSiteCircles,
+        type: 'circle',
+        source: SOURCE_IDS.osm,
         'source-layer': 'external_sites',
       }),
     )
@@ -633,12 +655,14 @@ describe('MapView', () => {
 
     const networkSiteIndex = LAYER_ORDER.indexOf(LAYER_IDS.networkSiteCircles)
     const hotspotIndex = LAYER_ORDER.indexOf(LAYER_IDS.externalSiteCircles)
+    const osmIndex = LAYER_ORDER.indexOf(LAYER_IDS.osmSiteCircles)
     const broadbandIndex = LAYER_ORDER.indexOf(LAYER_IDS.broadbandSiteCircles)
     const stationIndex = LAYER_ORDER.indexOf(LAYER_IDS.stationCircles)
 
     expect(networkSiteIndex).toBeGreaterThanOrEqual(0)
     expect(hotspotIndex).toBeGreaterThan(networkSiteIndex)
-    expect(broadbandIndex).toBeGreaterThan(hotspotIndex)
+    expect(osmIndex).toBeGreaterThan(hotspotIndex)
+    expect(broadbandIndex).toBeGreaterThan(osmIndex)
     expect(stationIndex).toBeGreaterThan(broadbandIndex)
 
     const layers = addedLayers()
@@ -649,6 +673,9 @@ describe('MapView', () => {
     expect(circleColor(LAYER_IDS.broadbandSiteCircles)).toBe('#7c3aed')
     expect(circleColor(LAYER_IDS.networkSiteCircles)).not.toBe('#7c3aed')
     expect(circleColor(LAYER_IDS.stationCircles)).not.toBe('#fb923c')
+    expect(JSON.stringify(circleColor(LAYER_IDS.osmSiteCircles))).toContain(
+      'TOWER',
+    )
   })
 
   it('uses only fields present in the live MVT properties for labels', async () => {
@@ -1014,6 +1041,43 @@ describe('MapView', () => {
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
   })
 
+  it('opens an OSM popup with category, source and ODbL provenance', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'osm-1',
+          name: 'RTCN Ryki',
+          operator: 'Emitel',
+          category: 'TOWER',
+          source: 'OSM',
+          license: 'ODbL-1.0',
+          attribution:
+            '© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)',
+        },
+        layer: { id: LAYER_IDS.osmSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('RTCN Ryki')
+    expect(html).toContain('Emitel')
+    expect(html).toContain('TOWER')
+    expect(html).toContain('OSM')
+    expect(html).toContain('Licencja')
+    expect(html).toContain('ODbL-1.0')
+    expect(html).toContain('Atrybucja')
+    expect(html).toContain('© OpenStreetMap contributors')
+    expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
+  })
+
   it('marks the broadband popup as SIIS 2020 archival data', async () => {
     mocks.map.queryRenderedFeatures.mockReturnValue([
       {
@@ -1069,6 +1133,9 @@ describe('MapView', () => {
       screen.getByRole('checkbox', { name: 'Hotspoty JST' }),
     ).toBeChecked()
     expect(
+      screen.getByRole('checkbox', { name: 'OSM / społeczność' }),
+    ).toBeChecked()
+    expect(
       screen.getByRole('checkbox', { name: 'SIIS 2020 (archiwalne)' }),
     ).toBeChecked()
   })
@@ -1082,6 +1149,7 @@ describe('MapView', () => {
     mocks.sources[SOURCE_IDS.links]?.setTiles.mockClear()
     mocks.sources[SOURCE_IDS.network_sites]?.setTiles.mockClear()
     mocks.sources[SOURCE_IDS.externalSites]?.setTiles.mockClear()
+    mocks.sources[SOURCE_IDS.osm]?.setTiles.mockClear()
     mocks.sources[SOURCE_IDS.broadbandSites]?.setTiles.mockClear()
 
     rerender(<MapView {...props} asOf="2026-09-30" />)
@@ -1100,6 +1168,7 @@ describe('MapView', () => {
     expect(
       mocks.sources[SOURCE_IDS.externalSites]?.setTiles,
     ).not.toHaveBeenCalled()
+    expect(mocks.sources[SOURCE_IDS.osm]?.setTiles).not.toHaveBeenCalled()
     expect(
       mocks.sources[SOURCE_IDS.broadbandSites]?.setTiles,
     ).not.toHaveBeenCalled()
@@ -1764,6 +1833,7 @@ describe('applyVisibility live layers', () => {
 
   it.each([
     ['showHotspots', [LAYER_IDS.externalSiteCircles]],
+    ['showOsm', [LAYER_IDS.osmSiteCircles]],
     ['showBroadband', [LAYER_IDS.broadbandSiteCircles]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }

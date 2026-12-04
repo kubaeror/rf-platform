@@ -77,6 +77,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "repeaterbook" => Ok(WorkerSource::RepeaterBook),
         "radioid" => Ok(WorkerSource::RadioId),
         "uke-hotspots" => Ok(WorkerSource::UkeHotspots),
+        "osm-overpass" => Ok(WorkerSource::OsmOverpass),
         "uke-siib-broadband" => Ok(WorkerSource::UkeSiibBroadband),
         "uke-telecom-operators" => Ok(WorkerSource::UkeTelecomOperators),
         "uke-unlicensed-equipment" => Ok(WorkerSource::UkeUnlicensedEquipment),

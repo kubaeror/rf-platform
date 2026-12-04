@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0025_phase_b_uke_open_data.sql.
+-- 0026_phase_c1_osm.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2836,7 +2836,7 @@ BEGIN
         'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB', 'WEBSDR',
         'REPEATERBOOK', 'KRRIT', 'RADIOID',
         'UKE_HOTSPOTS', 'UKE_TELECOM_OPERATORS', 'UKE_UNLICENSED_EQUIPMENT',
-        'UKE_SIIB_BROADBAND', 'UKE_NUMBERING'
+        'UKE_SIIB_BROADBAND', 'UKE_NUMBERING', 'OSM'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM source_catalog WHERE key = source_key) THEN
             RAISE EXCEPTION 'missing seeded source_catalog row %', source_key;
@@ -2847,7 +2847,7 @@ BEGIN
         'brandmeister', 'fm-poland', 'sondehub', 'web-sdr', 'repeaterbook', 'radioid',
         'uke-hotspots-worker', 'uke-telecom-operators-worker',
         'uke-unlicensed-equipment-worker', 'uke-siib-broadband-worker',
-        'uke-numbering-worker'
+        'uke-numbering-worker', 'osm-overpass-worker'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM worker_catalog WHERE worker = worker_name) THEN
             RAISE EXCEPTION 'missing seeded worker_catalog row %', worker_name;
