@@ -2,6 +2,7 @@ pub mod admin;
 pub mod admin_alerts;
 pub mod auth;
 pub mod chirp;
+pub mod external;
 pub mod live;
 pub mod live_admin;
 pub mod los;

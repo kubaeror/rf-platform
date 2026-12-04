@@ -104,6 +104,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::scan::router())
         .merge(routes::los::router())
         .merge(routes::chirp::router())
+        .merge(routes::external::router())
         .merge(routes::watchdogs::router())
         .merge(admin)
         .route_layer(middleware::from_fn(require_csrf))
