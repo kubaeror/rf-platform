@@ -4,6 +4,7 @@ pub mod aprs;
 pub mod auth;
 pub mod aviation;
 pub mod chirp;
+pub mod environment;
 pub mod external;
 pub mod live;
 pub mod live_admin;
