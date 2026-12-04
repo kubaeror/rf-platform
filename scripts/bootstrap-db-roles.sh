@@ -170,8 +170,8 @@ GRANT TEMP ON DATABASE :"db_name" TO rf_ingestor;
 -- rf_api: full DML on every application relation, read-only on the migration
 -- bookkeeping and the PostGIS spatial reference table. The relation loop
 -- includes materialized views and worker-runtime-owned external tables such as
--- `lorawan_gateways`; those tables are deliberately absent from the rf_live
--- grant list below.
+-- `lorawan_gateways` and the `space_weather_*` tables; those tables are
+-- deliberately absent from the rf_live grant list below.
 SELECT format(
     'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO rf_api',
     c.relname

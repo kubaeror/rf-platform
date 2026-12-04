@@ -362,4 +362,150 @@ BEGIN
   END;
 END $$;
 
+-- NOAA SWPC: observation identity, quality labels, scales ranges, alert
+-- identity, grid shape/length, and feed-state primary key.
+INSERT INTO space_weather_observations
+    (source_key, product, component, valid_at, value, unit, quality, issued_at)
+VALUES
+    ('NOAA_SWPC', 'kp_3h', '', '2026-12-04T06:00:00Z', 3.33, 'unitless',
+     'observed', '2026-12-04T06:00:00Z');
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_observations
+        (source_key, product, component, valid_at, value, unit, quality)
+    VALUES
+        ('NOAA_SWPC', 'kp_3h', '', '2026-12-04T06:00:00Z', 3.33, 'unitless',
+         'observed');
+    RAISE EXCEPTION 'duplicate space weather observation accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO space_weather_observations
+        (source_key, product, component, valid_at, value, unit, quality)
+    VALUES
+        ('NOAA_SWPC', 'kp_3h', 'bad', '2026-12-04T09:00:00Z', 1.0,
+         'unitless', 'unknown');
+    RAISE EXCEPTION 'unknown space weather quality label accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO space_weather_scales
+    (source_key, valid_on, issued_at, lead_day, r_scale, r_text, r_minor_prob,
+     r_major_prob, s_scale, s_text, s_prob, g_scale, g_text)
+VALUES
+    ('NOAA_SWPC', '2026-12-04', '2026-12-04T09:30:00Z', 0, 0, 'none', 5, 1,
+     0, 'none', 1, 1, 'minor');
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_scales
+        (source_key, valid_on, lead_day, r_scale)
+    VALUES ('NOAA_SWPC', '2026-12-04', 0, 0);
+    RAISE EXCEPTION 'duplicate space weather scale accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO space_weather_scales
+        (source_key, valid_on, lead_day, r_scale)
+    VALUES ('NOAA_SWPC', '2026-12-05', 1, 6);
+    RAISE EXCEPTION 'out-of-range R scale accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO space_weather_alerts
+    (source_key, product_id, issue_datetime, message_code, serial_number, message)
+VALUES
+    ('NOAA_SWPC', 'K04W', '2026-12-04T04:30:03Z', 'WARK04', '5460',
+     'WARNING: Geomagnetic K-index of 4 expected');
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_alerts
+        (source_key, product_id, issue_datetime, message)
+    VALUES
+        ('NOAA_SWPC', 'K04W', '2026-12-04T04:30:03Z', 'duplicate');
+    RAISE EXCEPTION 'duplicate space weather alert accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO space_weather_grids
+    (source_key, product, valid_at, lat_min, lat_max, lon_min, lon_max,
+     lat_step, lon_step, rows, cols, grid_order, values, unit, quality,
+     bbox_max, bbox_mean, raw_sha256)
+VALUES
+    ('NOAA_SWPC', 'drap_haf_1db', '2026-12-04T09:31:00Z', 49, 55, 14, 24,
+     2, 4, 2, 2, 'lat_desc_lon_asc', ARRAY[0.0, 0.0, 1.1, 1.1]::real[],
+     'MHz', 'predicted', 1.1, 0.55, repeat('a', 64));
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_grids
+        (source_key, product, valid_at, lat_min, lat_max, lon_min, lon_max,
+         lat_step, lon_step, rows, cols, grid_order, values, unit)
+    VALUES
+        ('NOAA_SWPC', 'drap_haf_bad_length', '2026-12-04T09:31:00Z', 49, 55,
+         14, 24, 2, 4, 2, 3, 'lat_desc_lon_asc',
+         ARRAY[0.0, 0.0, 1.1, 1.1]::real[], 'MHz');
+    RAISE EXCEPTION 'grid with mismatched values length accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO space_weather_grids
+        (source_key, product, valid_at, lat_min, lat_max, lon_min, lon_max,
+         lat_step, lon_step, rows, cols, grid_order, values, unit)
+    VALUES
+        ('NOAA_SWPC', 'drap_haf_bad_bounds', '2026-12-04T09:31:00Z', 49, 95,
+         14, 24, 2, 4, 2, 2, 'lat_desc_lon_asc',
+         ARRAY[0.0, 0.0, 1.1, 1.1]::real[], 'MHz');
+    RAISE EXCEPTION 'grid with out-of-range latitude accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO space_weather_feed_state
+    (source_key, product, last_success_at, last_attempt_at, last_valid_at,
+     expected_interval_secs, stale_after_secs)
+VALUES
+    ('NOAA_SWPC', 'kp_3h', '2026-12-04T09:30:00Z', '2026-12-04T09:30:00Z',
+     '2026-12-04T06:00:00Z', 900, 1800);
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_feed_state
+        (source_key, product, expected_interval_secs, stale_after_secs)
+    VALUES ('NOAA_SWPC', 'kp_3h', 900, 1800);
+    RAISE EXCEPTION 'duplicate space weather feed state accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO space_weather_feed_state
+        (source_key, product, expected_interval_secs, stale_after_secs)
+    VALUES ('NOAA_SWPC', 'bad_interval', 0, 1800);
+    RAISE EXCEPTION 'zero space weather expected interval accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
 ROLLBACK;
