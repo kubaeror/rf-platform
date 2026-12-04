@@ -1792,6 +1792,7 @@ pub struct ListAlertEventsQuery {
 #[derive(Debug, Deserialize)]
 pub struct PropagationObservationsQuery {
     pub product: Option<String>,
+    pub component: Option<String>,
     pub hours: Option<i64>,
     pub limit: Option<u32>,
 }
@@ -1834,7 +1835,12 @@ pub struct PropagationSeriesResponse {
     pub source_key: String,
     pub generated_at: DateTime<Utc>,
     pub product: String,
+    /// Selected channel; `null` for scalar products.
+    pub component: Option<String>,
     pub hours: i64,
+    pub limit: i64,
+    pub returned: i64,
+    pub truncated: bool,
     pub as_of: Option<DateTime<Utc>>,
     pub stale: bool,
     pub items: Vec<PropagationObservation>,

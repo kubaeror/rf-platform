@@ -25,6 +25,10 @@ const IP_GRID: &str = "198.51.100.134";
 const IP_SOURCES: &str = "198.51.100.135";
 const IP_AUTH: &str = "198.51.100.136";
 const IP_ALERTS: &str = "198.51.100.137";
+const IP_COMPONENT: &str = "198.51.100.138";
+const IP_ROWS: &str = "198.51.100.139";
+const IP_SOLAR: &str = "198.51.100.140";
+const IP_F107: &str = "198.51.100.141";
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
     send(app, request(Method::GET, uri, ip, jar, false, None)).await
@@ -523,6 +527,363 @@ async fn observations_filter_by_product_window_and_limit(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn series_filters_by_component_and_defaults_to_the_canonical_channel(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_COMPONENT,
+        "propagation-component-admin",
+        "propagation component password",
+    )
+    .await;
+
+    let now = Utc::now();
+    let fresh = now - Duration::minutes(1);
+    for (minutes, value) in [(30, 10.0), (20, 11.0), (10, 12.0)] {
+        insert_observation(
+            &state.db,
+            "proton_flux",
+            ">=10 MeV",
+            now - Duration::minutes(minutes),
+            value,
+            "pfu",
+            "observed",
+            fresh,
+        )
+        .await;
+        insert_observation(
+            &state.db,
+            "proton_flux",
+            ">=100 MeV",
+            now - Duration::minutes(minutes),
+            value * 10.0,
+            "pfu",
+            "observed",
+            fresh,
+        )
+        .await;
+    }
+    for (minutes, flux) in [(20, 7.6e-7), (10, 8.0e-7)] {
+        insert_observation(
+            &state.db,
+            "xray_flux",
+            "0.1-0.8nm",
+            now - Duration::minutes(minutes),
+            flux,
+            "W/m^2",
+            "observed",
+            fresh,
+        )
+        .await;
+        insert_observation(
+            &state.db,
+            "xray_flux",
+            "0.05-0.4nm",
+            now - Duration::minutes(minutes),
+            flux / 10.0,
+            "W/m^2",
+            "observed",
+            fresh,
+        )
+        .await;
+    }
+    insert_feed(&state.db, "proton_1d", Some(fresh), 2_700).await;
+    insert_feed(&state.db, "xray_latest", Some(fresh), 900).await;
+
+    let protons = body_json(
+        get(
+            &app,
+            "/api/v1/propagation/observations?product=proton_flux&component=%3E%3D10%20MeV&limit=2",
+            &jar,
+            IP_COMPONENT,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(protons["component"], ">=10 MeV");
+    assert_eq!(protons["returned"], 2);
+    assert_eq!(protons["limit"], 2);
+    assert_eq!(protons["truncated"], true);
+    let proton_items = protons["items"].as_array().unwrap();
+    assert_eq!(proton_items.len(), 2);
+    assert_eq!(proton_items[0]["value"], 11.0);
+    assert_eq!(proton_items[1]["value"], 12.0);
+    assert!(
+        proton_items
+            .iter()
+            .all(|item| item["component"] == ">=10 MeV")
+    );
+
+    let xrays = body_json(
+        get(
+            &app,
+            "/api/v1/propagation/observations?product=xray_flux&component=0.1-0.8nm",
+            &jar,
+            IP_COMPONENT,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(xrays["component"], "0.1-0.8nm");
+    let xray_items = xrays["items"].as_array().unwrap();
+    assert_eq!(xray_items.len(), 2);
+    assert_eq!(xray_items[0]["value"], 7.6e-7);
+    assert_eq!(xray_items[1]["value"], 8.0e-7);
+    assert!(
+        xray_items
+            .iter()
+            .all(|item| item["component"] == "0.1-0.8nm")
+    );
+
+    let canonical = body_json(
+        get(
+            &app,
+            "/api/v1/propagation/observations?product=xray_flux",
+            &jar,
+            IP_COMPONENT,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(canonical["component"], "0.1-0.8nm");
+    assert!(
+        canonical["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["component"] == "0.1-0.8nm"),
+        "an omitted component must not silently mix channels"
+    );
+
+    let canonical_proton = body_json(
+        get(
+            &app,
+            "/api/v1/propagation/observations?product=proton_flux",
+            &jar,
+            IP_COMPONENT,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(canonical_proton["component"], ">=10 MeV");
+    assert!(
+        canonical_proton["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["component"] == ">=10 MeV")
+    );
+
+    for uri in [
+        "/api/v1/propagation/observations?product=proton_flux&component=%3E%3D7%20MeV",
+        "/api/v1/propagation/observations?product=kp_3h&component=%3E%3D10%20MeV",
+    ] {
+        let response = get(&app, uri, &jar, IP_COMPONENT).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn series_default_returns_more_than_500_rows_and_reports_truncation(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ROWS,
+        "propagation-rows-admin",
+        "propagation rows password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO space_weather_observations
+             (source_key, product, component, valid_at, value, unit, quality,
+              fetched_at, raw)
+         SELECT 'NOAA_SWPC', 'kp_1m', '', now() - make_interval(mins => g),
+                5000.0 + g, 'unitless', 'estimated', now(), '{}'::jsonb
+         FROM generate_series(1, 600) AS g",
+    )
+    .execute(&state.db)
+    .await
+    .expect("insert 600 observations");
+    insert_feed(
+        &state.db,
+        "kp_1m",
+        Some(Utc::now() - Duration::minutes(1)),
+        900,
+    )
+    .await;
+
+    let body = body_json(
+        get(
+            &app,
+            "/api/v1/propagation/observations?product=kp_1m",
+            &jar,
+            IP_ROWS,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(body["limit"], 5000);
+    assert_eq!(body["returned"], 600);
+    assert_eq!(body["truncated"], false);
+    assert_eq!(body["items"].as_array().unwrap().len(), 600);
+
+    let limited = body_json(
+        get(
+            &app,
+            "/api/v1/propagation/observations?product=kp_1m&limit=550",
+            &jar,
+            IP_ROWS,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(limited["limit"], 550);
+    assert_eq!(limited["returned"], 550);
+    assert_eq!(limited["truncated"], true);
+    assert_eq!(limited["items"].as_array().unwrap().len(), 550);
+    assert_eq!(limited["items"][0]["value"], 5550.0);
+    assert_eq!(limited["items"][549]["value"], 5001.0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn solar_cycle_series_accepts_a_twelve_month_window(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_SOLAR,
+        "propagation-solar-admin",
+        "propagation solar password",
+    )
+    .await;
+
+    sqlx::query(
+        "INSERT INTO space_weather_observations
+             (source_key, product, component, valid_at, value, unit, quality,
+              fetched_at, raw)
+         SELECT 'NOAA_SWPC', 'solar_cycle_ssn', 'monthly',
+                now() - make_interval(days => g * 30), 100.0 + g, 'count',
+                'observed', now(), '{}'::jsonb
+         FROM generate_series(0, 11) AS g",
+    )
+    .execute(&state.db)
+    .await
+    .expect("insert 12 monthly solar-cycle rows");
+    insert_observation(
+        &state.db,
+        "f107",
+        "2800MHz",
+        Utc::now() - Duration::days(30),
+        127.0,
+        "sfu",
+        "observed",
+        Utc::now(),
+    )
+    .await;
+    insert_feed(
+        &state.db,
+        "solar_cycle",
+        Some(Utc::now() - Duration::minutes(1)),
+        259_200,
+    )
+    .await;
+    insert_feed(
+        &state.db,
+        "f107_30d",
+        Some(Utc::now() - Duration::minutes(1)),
+        259_200,
+    )
+    .await;
+
+    let body = body_json(
+        get(
+            &app,
+            "/api/v1/propagation/observations?product=solar_cycle_ssn&hours=8760",
+            &jar,
+            IP_SOLAR,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(body["hours"], 8760);
+    assert_eq!(body["component"], "monthly");
+    assert_eq!(body["returned"], 12);
+    assert_eq!(body["truncated"], false);
+    assert_eq!(body["items"].as_array().unwrap().len(), 12);
+
+    let f107 = body_json(
+        get(
+            &app,
+            "/api/v1/propagation/observations?product=f107&hours=8760",
+            &jar,
+            IP_SOLAR,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(f107["hours"], 8760);
+    assert_eq!(f107["returned"], 1);
+
+    let oversized = get(
+        &app,
+        "/api/v1/propagation/observations?product=solar_cycle_ssn&hours=8761",
+        &jar,
+        IP_SOLAR,
+    )
+    .await;
+    assert_eq!(oversized.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn f107_staleness_is_not_masked_by_a_fresh_solar_cycle_feed(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_F107,
+        "propagation-f107-admin",
+        "propagation f107 password",
+    )
+    .await;
+
+    let now = Utc::now();
+    let stale_at = now - Duration::hours(2);
+    insert_observation(
+        &state.db, "f107", "2800MHz", stale_at, 127.0, "sfu", "observed", stale_at,
+    )
+    .await;
+    insert_feed(
+        &state.db,
+        "solar_cycle",
+        Some(now - Duration::minutes(1)),
+        259_200,
+    )
+    .await;
+
+    let body = body_json(get(&app, "/api/v1/propagation/summary", &jar, IP_F107).await).await;
+    assert_eq!(body["f107"]["sfu"], 127.0);
+    assert_eq!(
+        body["f107"]["stale"], true,
+        "a fresh solar_cycle feed must not mask a stale F10.7 summary"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn alerts_are_newest_first_and_limit_is_bounded(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
@@ -581,6 +942,8 @@ async fn drap_nearest_cell_uses_grid_math_and_poland_summary(pool: PgPool) {
             values.push((row * 10 + column) as f32);
         }
     }
+    // f32 cannot represent 7.2 exactly; the API boundary must round it.
+    values[2 * 4 + 2] = 7.2_f32;
     insert_grid(
         &state.db,
         48.0,
@@ -611,7 +974,7 @@ async fn drap_nearest_cell_uses_grid_math_and_poland_summary(pool: PgPool) {
     .await;
     assert_eq!(body["cell"]["lat"], 52.0);
     assert_eq!(body["cell"]["lon"], 20.0);
-    assert_eq!(body["cell"]["haf_mhz"], 22.0);
+    assert_eq!(body["cell"]["haf_mhz"], 7.2);
     assert_eq!(body["poland_haf_max_mhz"], 7.5);
     assert_eq!(body["poland_haf_mean_mhz"], 2.5);
     assert_eq!(body["stale"], false);
@@ -643,7 +1006,10 @@ async fn drap_grid_clips_and_downsamples_to_at_most_2000_features(pool: PgPool) 
     .await;
 
     let now = Utc::now();
-    let values = vec![1.0_f32; 90 * 90];
+    let mut values = vec![1.0_f32; 90 * 90];
+    // Row 17 is 55N, column 48 is 14E: the first Poland cell. f32 7.2 is
+    // 7.1999998 and must round to one decimal in the FeatureCollection.
+    values[17 * 90 + 48] = 7.2_f32;
     insert_grid(
         &state.db,
         -89.0,
@@ -679,7 +1045,7 @@ async fn drap_grid_clips_and_downsamples_to_at_most_2000_features(pool: PgPool) 
     assert_eq!(first["type"], "Feature");
     assert_eq!(first["properties"]["lat"], 55.0);
     assert_eq!(first["properties"]["lon"], 14.0);
-    assert_eq!(first["properties"]["haf_mhz"], 1.0);
+    assert_eq!(first["properties"]["haf_mhz"], 7.2);
     let ring = first["geometry"]["coordinates"][0].as_array().unwrap();
     assert_eq!(ring[0][0], 12.0);
     assert_eq!(ring[0][1], 54.0);

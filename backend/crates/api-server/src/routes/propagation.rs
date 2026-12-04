@@ -14,8 +14,7 @@ use axum::routing::get;
 use crate::AppState;
 use crate::db::propagation::{
     self, ALERTS_DEFAULT_LIMIT, ALERTS_MAX_LIMIT, GRID_DEFAULT_STEP, GRID_MAX_STEP,
-    OBSERVATIONS_DEFAULT_HOURS, OBSERVATIONS_DEFAULT_LIMIT, OBSERVATIONS_MAX_HOURS,
-    OBSERVATIONS_MAX_LIMIT,
+    OBSERVATIONS_DEFAULT_HOURS, OBSERVATIONS_DEFAULT_LIMIT, OBSERVATIONS_MAX_LIMIT,
 };
 use crate::error::ApiError;
 use crate::models::{
@@ -58,9 +57,10 @@ pub async fn observations(
     }
 
     let hours = query.hours.unwrap_or(OBSERVATIONS_DEFAULT_HOURS);
-    if hours <= 0 || hours > OBSERVATIONS_MAX_HOURS {
+    let max_hours = propagation::max_hours_for(&product);
+    if hours <= 0 || hours > max_hours {
         return Err(ApiError::bad_request(format!(
-            "hours must be between 1 and {OBSERVATIONS_MAX_HOURS}"
+            "hours must be between 1 and {max_hours}"
         )));
     }
 
@@ -71,8 +71,27 @@ pub async fn observations(
         )));
     }
 
+    let component = match normalize(query.component) {
+        Some(component) => {
+            if !propagation::component_is_valid(&product, &component) {
+                return Err(ApiError::bad_request(format!(
+                    "component is not valid for {product}: {component}"
+                )));
+            }
+            Some(component)
+        }
+        None => propagation::default_component(&product).map(str::to_string),
+    };
+
     Ok(Json(
-        propagation::observations(&state.db, &product, hours, i64::from(limit)).await?,
+        propagation::observations(
+            &state.db,
+            &product,
+            component.as_deref(),
+            hours,
+            i64::from(limit),
+        )
+        .await?,
     ))
 }
 

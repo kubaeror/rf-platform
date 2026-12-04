@@ -63,7 +63,9 @@ pub const OBSERVATION_PRODUCTS: [&str; 17] = [
 
 pub const OBSERVATIONS_DEFAULT_HOURS: i64 = 168;
 pub const OBSERVATIONS_MAX_HOURS: i64 = 720;
-pub const OBSERVATIONS_DEFAULT_LIMIT: u32 = 500;
+/// Monthly solar-cycle and F10.7 series need at least a full year.
+pub const OBSERVATIONS_SOLAR_CYCLE_MAX_HOURS: i64 = 8_760;
+pub const OBSERVATIONS_DEFAULT_LIMIT: u32 = 5_000;
 pub const OBSERVATIONS_MAX_LIMIT: u32 = 5_000;
 
 pub const ALERTS_DEFAULT_LIMIT: u32 = 20;
@@ -79,6 +81,61 @@ pub fn is_known_product(product: &str) -> bool {
     OBSERVATION_PRODUCTS.contains(&product)
 }
 
+/// The default channel for multi-channel series. Omitting `component` must not
+/// silently mix X-ray bands or proton energy thresholds.
+pub fn default_component(product: &str) -> Option<&'static str> {
+    match product {
+        "xray_flux" | "xray_flare" => Some("0.1-0.8nm"),
+        "proton_flux" => Some(">=10 MeV"),
+        "f107" => Some("2800MHz"),
+        "solar_cycle_ssn" | "solar_cycle_ssn_smoothed" | "solar_cycle_f107" => Some("monthly"),
+        "drap_haf_max" | "drap_haf_mean" => Some("poland_bbox"),
+        _ => None,
+    }
+}
+
+const XRAY_COMPONENTS: [&str; 2] = ["0.05-0.4nm", "0.1-0.8nm"];
+const PROTON_COMPONENTS: [&str; 8] = [
+    ">=1 MeV",
+    ">=5 MeV",
+    ">=10 MeV",
+    ">=30 MeV",
+    ">=50 MeV",
+    ">=60 MeV",
+    ">=100 MeV",
+    ">=500 MeV",
+];
+
+/// Whether the requested channel exists for this product. Scalar products have
+/// no selectable channel and reject an explicit `component`.
+pub fn component_is_valid(product: &str, component: &str) -> bool {
+    if component.is_empty() {
+        return false;
+    }
+    match product {
+        "xray_flux" => XRAY_COMPONENTS.contains(&component),
+        "xray_flare" => component == "0.1-0.8nm",
+        "proton_flux" => PROTON_COMPONENTS.contains(&component),
+        "f107" => component == "2800MHz",
+        "solar_cycle_ssn" | "solar_cycle_ssn_smoothed" | "solar_cycle_f107" => {
+            component == "monthly"
+        }
+        "drap_haf_max" | "drap_haf_mean" => component == "poland_bbox",
+        _ => false,
+    }
+}
+
+/// Monthly context products keep a longer window than the 30-day cap used by
+/// the high-cadence scalar products.
+pub fn max_hours_for(product: &str) -> i64 {
+    match product {
+        "f107" | "solar_cycle_ssn" | "solar_cycle_ssn_smoothed" | "solar_cycle_f107" => {
+            OBSERVATIONS_SOLAR_CYCLE_MAX_HOURS
+        }
+        _ => OBSERVATIONS_MAX_HOURS,
+    }
+}
+
 /// Feed products that can produce an observation product. Summary feeds and
 /// full-resolution feeds both write the same observation state, so either a
 /// fresh fast feed or a fresh slow feed keeps the card fresh.
@@ -92,7 +149,7 @@ fn producers_for(product: &str) -> &'static [&'static str] {
         "xray_flux" => &["xray_latest", "xray_1d"],
         "xray_flare" => &["xray_latest"],
         "proton_flux" => &["proton_1d"],
-        "f107" => &["f107_summary", "f107_30d", "solar_cycle"],
+        "f107" => &["f107_summary", "f107_30d"],
         "solar_cycle_ssn" | "solar_cycle_ssn_smoothed" | "solar_cycle_f107" => &["solar_cycle"],
         "dst" => &["dst"],
         "drap_haf_max" | "drap_haf_mean" => &["drap_haf"],
@@ -425,18 +482,33 @@ async fn latest_grid_summary(pool: &PgPool) -> Result<Option<GridSummaryRow>, Ap
 // ---------------------------------------------------------------------------
 
 fn xray_class(flux: f64) -> String {
-    let (letter, base) = if flux >= 1e-4 {
-        ('X', 1e-4)
-    } else if flux >= 1e-5 {
-        ('M', 1e-5)
-    } else if flux >= 1e-6 {
-        ('C', 1e-6)
-    } else if flux >= 1e-7 {
-        ('B', 1e-7)
-    } else {
-        ('A', 1e-8)
-    };
-    format!("{letter}{:.1}", flux / base)
+    const BANDS: [(char, f64); 5] = [
+        ('A', 1e-8),
+        ('B', 1e-7),
+        ('C', 1e-6),
+        ('M', 1e-5),
+        ('X', 1e-4),
+    ];
+
+    let mut index = BANDS
+        .iter()
+        .rposition(|(_, base)| flux >= *base)
+        .unwrap_or(0);
+    let mut value = flux / BANDS[index].1;
+    // Solar classes never read C10.0, M10.0, ...; one decimal rounding must
+    // promote to the next decade instead (9.99e-6 -> M1.0, not C10.0).
+    while index + 1 < BANDS.len() && (value * 10.0).round() / 10.0 >= 10.0 {
+        index += 1;
+        value = flux / BANDS[index].1;
+    }
+
+    format!("{}{value:.1}", BANDS[index].0)
+}
+
+/// D-RAP `real` values carry f32 noise (7.2 becomes 7.1999998); the API
+/// contract is one decimal MHz.
+fn round_haf(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
 }
 
 fn latest_valid_at(rows: &[Option<&ObservationRow>]) -> Option<DateTime<Utc>> {
@@ -663,10 +735,12 @@ pub async fn summary(pool: &PgPool) -> Result<PropagationSummary, ApiError> {
 // ---------------------------------------------------------------------------
 
 /// One product's time series inside the requested window, oldest first with
-/// `id` as the stable tie-break.
+/// `id` as the stable tie-break. The SQL component filter is applied before
+/// `LIMIT`, so a channel never consumes another channel's row budget.
 pub async fn observations(
     pool: &PgPool,
     product: &str,
+    component: Option<&str>,
     hours: i64,
     limit: i64,
 ) -> Result<PropagationSeriesResponse, ApiError> {
@@ -682,6 +756,7 @@ pub async fn observations(
                     issued_at, fetched_at
              FROM space_weather_observations
              WHERE source_key = $1 AND product = $2 AND valid_at >= $3
+               AND ($5::text IS NULL OR component = $5)
              ORDER BY valid_at DESC, id DESC
              LIMIT $4
          ) recent
@@ -690,7 +765,8 @@ pub async fn observations(
     .bind(SOURCE_KEY)
     .bind(product)
     .bind(since)
-    .bind(limit)
+    .bind(limit + 1)
+    .bind(component)
     .fetch_all(pool)
     .await
     .map_err(|error| {
@@ -701,6 +777,14 @@ pub async fn observations(
             error,
         )
     })?;
+
+    let mut rows = rows;
+    let truncated = rows.len() as i64 > limit;
+    if truncated {
+        // The outer query is ascending, so the oldest of the limit+1 newest
+        // rows is first and must be dropped to keep the newest `limit`.
+        rows.remove(0);
+    }
 
     let items: Vec<PropagationObservation> = rows.into_iter().map(Into::into).collect();
     let as_of = items.last().map(|item| item.valid_at);
@@ -719,7 +803,11 @@ pub async fn observations(
         source_key: SOURCE_KEY.to_string(),
         generated_at: now,
         product: product.to_string(),
+        component: component.map(str::to_string),
         hours,
+        limit,
+        returned: items.len() as i64,
+        truncated,
         as_of,
         stale,
         items,
@@ -772,7 +860,7 @@ fn nearest_cell(grid: &GridRow, lat: f64, lon: f64) -> Option<PropagationDrapCel
     Some(PropagationDrapCell {
         lat: grid.lat_max - row as f64 * grid.lat_step,
         lon: grid.lon_min + column as f64 * grid.lon_step,
-        haf_mhz: f64::from(value),
+        haf_mhz: round_haf(f64::from(value)),
     })
 }
 
@@ -841,7 +929,7 @@ fn clip_grid(
                     ]],
                 },
                 properties: PropagationGridProperties {
-                    haf_mhz: f64::from(*value),
+                    haf_mhz: round_haf(f64::from(*value)),
                     lat,
                     lon,
                     valid_at: grid.valid_at,
@@ -1132,5 +1220,33 @@ mod tests {
         assert_eq!(xray_class(2.5e-5), "M2.5");
         assert_eq!(xray_class(1.0e-4), "X1.0");
         assert_eq!(xray_class(5.0e-9), "A0.5");
+    }
+
+    #[test]
+    fn xray_class_never_rounds_across_a_decade() {
+        assert_eq!(xray_class(9.99e-7), "C1.0");
+        assert_eq!(xray_class(9.99e-6), "M1.0");
+        assert_eq!(xray_class(9.99e-5), "X1.0");
+        assert_eq!(xray_class(9.94e-6), "C9.9");
+        assert_eq!(xray_class(1.0e-3), "X10.0");
+    }
+
+    #[test]
+    fn haf_values_round_to_one_decimal_mhz() {
+        let mut grid = test_grid(90, 90);
+        grid.values[18 * 90 + 50] = 7.2_f32;
+        let cell = nearest_cell(&grid, 52.2, 21.1).expect("nearest cell");
+        assert!((cell.haf_mhz - 7.2).abs() < 1e-9);
+        assert_eq!(round_haf(f64::from(7.2_f32)), 7.2);
+
+        let bbox = Bbox {
+            min_lon: 14.0,
+            min_lat: 49.0,
+            max_lon: 24.0,
+            max_lat: 55.0,
+        };
+        grid.values[17 * 90 + 48] = 7.2_f32;
+        let (features, _) = clip_grid(&grid, Some(bbox), 1);
+        assert!((features[0].properties.haf_mhz - 7.2).abs() < 1e-9);
     }
 }
