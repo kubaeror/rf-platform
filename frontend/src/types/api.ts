@@ -387,6 +387,39 @@ export interface LiveSondeDetail extends LiveSondeSummary {
   positions: SondePosition[]
 }
 
+/** APRS symbol table identifier and code. */
+export interface AprsSymbol {
+  table: string
+  code: string
+}
+
+/** One current APRS station as returned by the list endpoint. */
+export interface LiveAprsSummary {
+  callsign: string
+  base_callsign: string
+  ssid: string | null
+  packet_type: string
+  position: GeoPoint | null
+  altitude_m: number | null
+  speed_kmh: number | null
+  course_deg: number | null
+  symbol: AprsSymbol | null
+  comment: string | null
+  weather: Record<string, number | null> | null
+  telemetry: Record<string, unknown> | null
+  last_seen_at: string
+  confidence: string
+  attribution: string
+}
+
+/** One current APRS station plus its first-seen/provenance fields. */
+export interface LiveAprsDetail extends LiveAprsSummary {
+  observed_at: string | null
+  first_seen_at: string
+  packet_count: number
+  license: string
+}
+
 /** One curated WebSDR receiver. */
 export interface WebSdrSummary {
   id: string
@@ -395,10 +428,16 @@ export interface WebSdrSummary {
   location: GeoPoint | null
   location_name: string | null
   bands: string | null
+  bands_hz: number[][] | null
+  sdr_type: string
   status: string
   users: number | null
+  users_max: number | null
+  ext_api: number | null
   last_checked_at: string | null
   last_online_at: string | null
+  attribution: string | null
+  stale: boolean
 }
 
 /** One receiver in the admin list, including inactive receivers. */
@@ -409,8 +448,17 @@ export interface AdminWebSdrSummary {
   location: GeoPoint | null
   location_name: string | null
   bands: string | null
+  bands_hz: number[][] | null
+  sdr_type: string
   status: string
   users: number | null
+  users_max: number | null
+  ext_api: number | null
+  source: string
+  attribution: string | null
+  last_imported_at: string | null
+  health_fail_count: number
+  last_error: string | null
   notes: string | null
   is_active: boolean
   last_checked_at: string | null
@@ -469,9 +517,19 @@ export interface LiveSondeParams {
   offset?: number
 }
 
+export interface LiveAprsParams {
+  bbox?: string
+  q?: string
+  packet_type?: string
+  since?: number
+  limit?: number
+  offset?: number
+}
+
 export interface WebSdrParams {
   bbox?: string
   status?: string
+  sdr_type?: string
   limit?: number
   offset?: number
 }

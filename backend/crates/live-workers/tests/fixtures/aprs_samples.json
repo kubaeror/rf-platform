@@ -1,0 +1,55 @@
+[
+  {
+    "name": "uncompressed_weather",
+    "raw": "SQ9IAB-13>APU25N,TCPIP*,qAC,T2KA:@040216z4958.89N/02004.33E_000/000g000t033r000p000P000h85b10511op. Rafal QRV SR9OA {UIV32N}",
+    "lat": 49.9815,
+    "lon": 20.072167,
+    "packet_type": "WEATHER",
+    "symbol": "/_",
+    "comment": "op. Rafal QRV SR9OA {UIV32N}",
+    "temp_c": 0.56,
+    "humidity_pct": 85.0,
+    "pressure_hpa": 1051.1
+  },
+  {
+    "name": "compressed_weather",
+    "raw": "SQ9IWE-13>APLRW1,WIDE1-1,qAO,SQ9IWE-3:!/5'orS>h7_ wX.../...g...t029h89b10400Wx Station",
+    "lat": 50.285502,
+    "lon": 19.120995,
+    "packet_type": "WEATHER",
+    "symbol": "/_",
+    "comment": "Wx Station",
+    "temp_c": -1.67,
+    "humidity_pct": 89.0,
+    "pressure_hpa": 1040.0
+  },
+  {
+    "name": "mic_e",
+    "raw": "OK1ALX-12>TYUQ69,WIDE1-1,WIDE2-1,qAR,OK1LP-1:'+8#l -/]op.Libor@Home QTH",
+    "lat": 49.8615,
+    "lon": 15.4674,
+    "packet_type": "POSITION",
+    "symbol": "/]",
+    "comment": "op.Libor@Home QTH",
+    "speed_kmh": 0.0,
+    "course_deg": 17.0
+  },
+  {
+    "name": "position_with_altitude",
+    "raw": "SP1AKB-7>APRSMC,TCPIP*,qAR,SP1AZ-5:!5354.41N/01414.42E#Dom#AKB/B=003/A=000105/N1",
+    "lat": 53.906833,
+    "lon": 14.240333,
+    "packet_type": "POSITION",
+    "symbol": "/#",
+    "comment": "Dom#AKB",
+    "altitude_m": 32.004
+  },
+  {
+    "name": "telemetry",
+    "raw": "SR9WXL>AKLPRZ,WIDE2-1,qAR,SR9NH:T#012,075,004,000,000,100,00111110",
+    "packet_type": "TELEMETRY",
+    "sequence": "012",
+    "analog": [75, 4, 0, 0, 100],
+    "digital": "00111110"
+  }
+]

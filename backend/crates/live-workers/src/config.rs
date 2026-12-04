@@ -53,6 +53,52 @@ pub const DEFAULT_SONDEHUB_TOPIC: &str = "sondes/#";
 pub const DEFAULT_SONDEHUB_MAX_RECONNECT_SECS: u64 = 60;
 /// Default `SONDEHUB_ONCE_SECS`; `--once` streams for this long.
 pub const DEFAULT_SONDEHUB_ONCE_SECS: u64 = 30;
+/// Default APRS-IS server (Tier 2, Poland).
+pub const DEFAULT_APRS_SERVER: &str = "poland.aprs2.net";
+/// Fallback APRS-IS server.
+pub const DEFAULT_APRS_FALLBACK_SERVER: &str = "euro.aprs2.net";
+/// Default APRS-IS filter port.
+pub const DEFAULT_APRS_PORT: u16 = 14580;
+/// Default APRS area filter with a 0.2° margin around Poland.
+pub const DEFAULT_APRS_FILTER: &str = "a/55.2/13.8/48.8/24.8";
+/// Default APRS client-side bounding box (`min_lon,min_lat,max_lon,max_lat`).
+pub const DEFAULT_APRS_BBOX: Bbox = Bbox {
+    min_lon: 13.8,
+    min_lat: 48.8,
+    max_lon: 24.8,
+    max_lat: 55.2,
+};
+/// Default WebSDR import bbox: Poland plus a small margin.
+pub const DEFAULT_WEBSDR_IMPORT_BBOX: Bbox = Bbox {
+    min_lon: 14.0,
+    min_lat: 49.0,
+    max_lon: 24.5,
+    max_lat: 55.0,
+};
+/// Default APRS-IS application name (one word, no spaces).
+pub const DEFAULT_APRS_APP_NAME: &str = "rf-platform-live-workers";
+/// Default APRS-IS application version (one word, no spaces).
+pub const DEFAULT_APRS_APP_VERSION: &str = "0.1";
+/// Default APRS read timeout: three 20 s server heartbeats.
+pub const DEFAULT_APRS_READ_TIMEOUT_SECS: u64 = 90;
+/// Default APRS reconnect cap.
+pub const DEFAULT_APRS_MAX_RECONNECT_SECS: u64 = 300;
+/// Default APRS reconnect base in milliseconds.
+pub const DEFAULT_APRS_RECONNECT_BASE_MS: u64 = 1_000;
+/// Default APRS heartbeat cadence while logged in.
+pub const DEFAULT_APRS_HEARTBEAT_SECS: u64 = 60;
+/// A logged-in APRS session this old resets the reconnect backoff.
+pub const DEFAULT_APRS_STABLE_SECS: u64 = 60;
+/// Default APRS retention (24-48 h window).
+pub const DEFAULT_APRS_RETENTION_HOURS: u64 = 36;
+/// Default APRS `--once` stream duration.
+pub const DEFAULT_APRS_ONCE_SECS: u64 = 30;
+/// Default APRS upsert batch size.
+pub const DEFAULT_APRS_BATCH_SIZE: usize = 200;
+/// Default APRS partial-batch flush interval.
+pub const DEFAULT_APRS_FLUSH_INTERVAL_SECS: u64 = 2;
+/// Default APRS maximum packet age.
+pub const DEFAULT_APRS_MAX_PACKET_AGE_SECS: u64 = 24 * 60 * 60;
 
 /// Poland bounding box used to accept new radiosondes by default.
 pub const DEFAULT_SONDEHUB_BBOX: Bbox = Bbox {
@@ -81,10 +127,14 @@ impl Bbox {
     /// Parse `min_lon,min_lat,max_lon,max_lat`, rejecting non-finite values and
     /// inverted or out-of-range boxes.
     pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        Self::parse_named(raw, "SONDEHUB_BBOX")
+    }
+
+    fn parse_named(raw: &str, key: &str) -> anyhow::Result<Self> {
         let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
         if parts.len() != 4 {
             bail!(
-                "SONDEHUB_BBOX must be four comma-separated numbers: \
+                "{key} must be four comma-separated numbers: \
                  min_lon,min_lat,max_lon,max_lat"
             );
         }
@@ -93,27 +143,30 @@ impl Bbox {
         for (index, part) in parts.iter().enumerate() {
             values[index] = part
                 .parse::<f64>()
-                .with_context(|| format!("SONDEHUB_BBOX component {part:?} is not a number"))?;
+                .with_context(|| format!("{key} component {part:?} is not a number"))?;
         }
 
-        Self::from_values(values)
+        Self::from_values(values, key)
     }
 
-    fn from_values([min_lon, min_lat, max_lon, max_lat]: [f64; 4]) -> anyhow::Result<Self> {
+    fn from_values(
+        [min_lon, min_lat, max_lon, max_lat]: [f64; 4],
+        key: &str,
+    ) -> anyhow::Result<Self> {
         if ![min_lon, min_lat, max_lon, max_lat]
             .iter()
             .all(|value| value.is_finite())
         {
-            bail!("SONDEHUB_BBOX values must be finite");
+            bail!("{key} values must be finite");
         }
         if !(-180.0..=180.0).contains(&min_lon) || !(-180.0..=180.0).contains(&max_lon) {
-            bail!("SONDEHUB_BBOX longitudes must be between -180 and 180");
+            bail!("{key} longitudes must be between -180 and 180");
         }
         if !(-90.0..=90.0).contains(&min_lat) || !(-90.0..=90.0).contains(&max_lat) {
-            bail!("SONDEHUB_BBOX latitudes must be between -90 and 90");
+            bail!("{key} latitudes must be between -90 and 90");
         }
         if min_lon >= max_lon || min_lat >= max_lat {
-            bail!("SONDEHUB_BBOX must satisfy min_lon < max_lon and min_lat < max_lat");
+            bail!("{key} must satisfy min_lon < max_lon and min_lat < max_lat");
         }
 
         Ok(Self {
@@ -165,6 +218,8 @@ pub struct Config {
     pub web_sdr_timeout: Duration,
     /// Allow private/loopback WebSDR URLs (`WEBSDR_ALLOW_PRIVATE`, dev only).
     pub websdr_allow_private: bool,
+    /// Bounding box for the curated WebSDR/Kiwi import (`WEBSDR_IMPORT_BBOX`).
+    pub websdr_import_bbox: Bbox,
     /// Enable the SondeHub stream (`SONDEHUB_ENABLED`).
     pub sondehub_enabled: bool,
     /// Bounding box used to accept new sondes (`SONDEHUB_BBOX`).
@@ -175,6 +230,47 @@ pub struct Config {
     pub sondehub_max_reconnect: Duration,
     /// How long `--once` streams from SondeHub (`SONDEHUB_ONCE_SECS`).
     pub sondehub_once: Duration,
+    /// Enable the APRS-IS stream (`APRS_ENABLED`, default false).
+    pub aprs_enabled: bool,
+    /// APRS-IS server host (`APRS_SERVER`).
+    pub aprs_server: String,
+    /// APRS-IS fallback host (`APRS_FALLBACK_SERVER`).
+    pub aprs_fallback_server: String,
+    /// APRS-IS filtered port (`APRS_PORT`, must be 14580).
+    pub aprs_port: u16,
+    /// Licensed sponsor callsign (`APRS_CALLSIGN`); required to enable APRS.
+    pub aprs_callsign: String,
+    /// Receive-only passcode (`APRS_PASSCODE`, must be `-1`).
+    pub aprs_passcode: String,
+    /// APRS-IS login-line area filter (`APRS_FILTER`).
+    pub aprs_filter: String,
+    /// Client-side position filter (`APRS_BBOX`).
+    pub aprs_bbox: Bbox,
+    /// APRS application name (`APRS_APP_NAME`).
+    pub aprs_app_name: String,
+    /// APRS application version (`APRS_APP_VERSION`).
+    pub aprs_app_version: String,
+    /// APRS read timeout (`APRS_READ_TIMEOUT_SECS`).
+    pub aprs_read_timeout: Duration,
+    /// APRS reconnect cap (`APRS_MAX_RECONNECT_SECS`).
+    pub aprs_max_reconnect: Duration,
+    /// APRS reconnect base delay (`APRS_RECONNECT_BASE_MS`).
+    pub aprs_reconnect_base: Duration,
+    /// APRS heartbeat cadence while logged in (`APRS_HEARTBEAT_SECS`).
+    pub aprs_heartbeat_interval: Duration,
+    /// A logged-in session this old resets the reconnect backoff
+    /// (`APRS_STABLE_SECS`).
+    pub aprs_stable_session: Duration,
+    /// APRS retention in hours (`APRS_RETENTION_HOURS`, 24-48).
+    pub aprs_retention_hours: i64,
+    /// How long `--once` streams from APRS-IS (`APRS_ONCE_SECS`).
+    pub aprs_once: Duration,
+    /// Upsert batch size (`APRS_BATCH_SIZE`).
+    pub aprs_batch_size: usize,
+    /// Partial-batch flush interval (`APRS_FLUSH_INTERVAL_SECS`).
+    pub aprs_flush_interval: Duration,
+    /// Maximum accepted packet age (`APRS_MAX_PACKET_AGE_SECS`).
+    pub aprs_max_packet_age_secs: u64,
     /// Deployment environment (`RF_ENV`, default `development`).
     pub environment: Environment,
 }
@@ -191,11 +287,32 @@ impl fmt::Debug for Config {
             .field("web_sdr_interval", &self.web_sdr_interval)
             .field("web_sdr_timeout", &self.web_sdr_timeout)
             .field("websdr_allow_private", &self.websdr_allow_private)
+            .field("websdr_import_bbox", &self.websdr_import_bbox)
             .field("sondehub_enabled", &self.sondehub_enabled)
             .field("sondehub_bbox", &self.sondehub_bbox)
             .field("sondehub_topic", &self.sondehub_topic)
             .field("sondehub_max_reconnect", &self.sondehub_max_reconnect)
             .field("sondehub_once", &self.sondehub_once)
+            .field("aprs_enabled", &self.aprs_enabled)
+            .field("aprs_server", &self.aprs_server)
+            .field("aprs_fallback_server", &self.aprs_fallback_server)
+            .field("aprs_port", &self.aprs_port)
+            .field("aprs_callsign", &self.aprs_callsign)
+            .field("aprs_passcode", &"<redacted>")
+            .field("aprs_filter", &self.aprs_filter)
+            .field("aprs_bbox", &self.aprs_bbox)
+            .field("aprs_app_name", &self.aprs_app_name)
+            .field("aprs_app_version", &self.aprs_app_version)
+            .field("aprs_read_timeout", &self.aprs_read_timeout)
+            .field("aprs_max_reconnect", &self.aprs_max_reconnect)
+            .field("aprs_reconnect_base", &self.aprs_reconnect_base)
+            .field("aprs_heartbeat_interval", &self.aprs_heartbeat_interval)
+            .field("aprs_stable_session", &self.aprs_stable_session)
+            .field("aprs_retention_hours", &self.aprs_retention_hours)
+            .field("aprs_once", &self.aprs_once)
+            .field("aprs_batch_size", &self.aprs_batch_size)
+            .field("aprs_flush_interval", &self.aprs_flush_interval)
+            .field("aprs_max_packet_age_secs", &self.aprs_max_packet_age_secs)
             .field("environment", &self.environment)
             .finish()
     }
@@ -255,6 +372,10 @@ impl Config {
         )?;
         let websdr_allow_private =
             parse_bool(lookup("WEBSDR_ALLOW_PRIVATE"), "WEBSDR_ALLOW_PRIVATE")?.unwrap_or(false);
+        let websdr_import_bbox = match non_empty(lookup("WEBSDR_IMPORT_BBOX")) {
+            Some(raw) => Bbox::parse_named(&raw, "WEBSDR_IMPORT_BBOX")?,
+            None => DEFAULT_WEBSDR_IMPORT_BBOX,
+        };
         let sondehub_enabled =
             parse_bool(lookup("SONDEHUB_ENABLED"), "SONDEHUB_ENABLED")?.unwrap_or(true);
         let sondehub_bbox = match non_empty(lookup("SONDEHUB_BBOX")) {
@@ -275,6 +396,79 @@ impl Config {
             DEFAULT_SONDEHUB_ONCE_SECS,
             1,
         )?;
+        let aprs_enabled = parse_bool(lookup("APRS_ENABLED"), "APRS_ENABLED")?.unwrap_or(false);
+        let aprs_server =
+            non_empty(lookup("APRS_SERVER")).unwrap_or_else(|| DEFAULT_APRS_SERVER.to_string());
+        let aprs_fallback_server = non_empty(lookup("APRS_FALLBACK_SERVER"))
+            .unwrap_or_else(|| DEFAULT_APRS_FALLBACK_SERVER.to_string());
+        let aprs_port =
+            parse_env::<u16>(lookup("APRS_PORT"), "APRS_PORT")?.unwrap_or(DEFAULT_APRS_PORT);
+        let aprs_callsign = non_empty(lookup("APRS_CALLSIGN")).unwrap_or_default();
+        let aprs_passcode = non_empty(lookup("APRS_PASSCODE")).unwrap_or_else(|| "-1".to_string());
+        let aprs_filter =
+            non_empty(lookup("APRS_FILTER")).unwrap_or_else(|| DEFAULT_APRS_FILTER.to_string());
+        let aprs_bbox = match non_empty(lookup("APRS_BBOX")) {
+            Some(raw) => Bbox::parse_named(&raw, "APRS_BBOX")?,
+            None => DEFAULT_APRS_BBOX,
+        };
+        let aprs_app_name =
+            non_empty(lookup("APRS_APP_NAME")).unwrap_or_else(|| DEFAULT_APRS_APP_NAME.to_string());
+        let aprs_app_version = non_empty(lookup("APRS_APP_VERSION"))
+            .unwrap_or_else(|| DEFAULT_APRS_APP_VERSION.to_string());
+        let aprs_read_timeout = parse_duration(
+            lookup("APRS_READ_TIMEOUT_SECS"),
+            "APRS_READ_TIMEOUT_SECS",
+            DEFAULT_APRS_READ_TIMEOUT_SECS,
+            1,
+        )?;
+        let aprs_max_reconnect = parse_duration(
+            lookup("APRS_MAX_RECONNECT_SECS"),
+            "APRS_MAX_RECONNECT_SECS",
+            DEFAULT_APRS_MAX_RECONNECT_SECS,
+            1,
+        )?;
+        let aprs_reconnect_base = parse_millis(
+            lookup("APRS_RECONNECT_BASE_MS"),
+            "APRS_RECONNECT_BASE_MS",
+            DEFAULT_APRS_RECONNECT_BASE_MS,
+        )?;
+        let aprs_heartbeat_interval = parse_duration(
+            lookup("APRS_HEARTBEAT_SECS"),
+            "APRS_HEARTBEAT_SECS",
+            DEFAULT_APRS_HEARTBEAT_SECS,
+            1,
+        )?;
+        let aprs_stable_session = parse_duration(
+            lookup("APRS_STABLE_SECS"),
+            "APRS_STABLE_SECS",
+            DEFAULT_APRS_STABLE_SECS,
+            1,
+        )?;
+        let aprs_retention_hours =
+            parse_env::<u64>(lookup("APRS_RETENTION_HOURS"), "APRS_RETENTION_HOURS")?
+                .unwrap_or(DEFAULT_APRS_RETENTION_HOURS)
+                .clamp(24, 48) as i64;
+        let aprs_once = parse_duration(
+            lookup("APRS_ONCE_SECS"),
+            "APRS_ONCE_SECS",
+            DEFAULT_APRS_ONCE_SECS,
+            1,
+        )?;
+        let aprs_batch_size = parse_env::<usize>(lookup("APRS_BATCH_SIZE"), "APRS_BATCH_SIZE")?
+            .unwrap_or(DEFAULT_APRS_BATCH_SIZE)
+            .clamp(1, 1000);
+        let aprs_flush_interval = parse_duration(
+            lookup("APRS_FLUSH_INTERVAL_SECS"),
+            "APRS_FLUSH_INTERVAL_SECS",
+            DEFAULT_APRS_FLUSH_INTERVAL_SECS,
+            1,
+        )?;
+        let aprs_max_packet_age_secs = parse_env::<u64>(
+            lookup("APRS_MAX_PACKET_AGE_SECS"),
+            "APRS_MAX_PACKET_AGE_SECS",
+        )?
+        .unwrap_or(DEFAULT_APRS_MAX_PACKET_AGE_SECS)
+        .max(60);
         // An explicitly present but empty `RF_ENV=` is invalid. Only an
         // absent variable selects the development default.
         let environment = match lookup("RF_ENV") {
@@ -291,11 +485,32 @@ impl Config {
             web_sdr_interval,
             web_sdr_timeout,
             websdr_allow_private,
+            websdr_import_bbox,
             sondehub_enabled,
             sondehub_bbox,
             sondehub_topic,
             sondehub_max_reconnect,
             sondehub_once,
+            aprs_enabled,
+            aprs_server,
+            aprs_fallback_server,
+            aprs_port,
+            aprs_callsign,
+            aprs_passcode,
+            aprs_filter,
+            aprs_bbox,
+            aprs_app_name,
+            aprs_app_version,
+            aprs_read_timeout,
+            aprs_max_reconnect,
+            aprs_reconnect_base,
+            aprs_heartbeat_interval,
+            aprs_stable_session,
+            aprs_retention_hours,
+            aprs_once,
+            aprs_batch_size,
+            aprs_flush_interval,
+            aprs_max_packet_age_secs,
             environment,
         })
     }
@@ -310,6 +525,44 @@ impl Config {
                 "WEBSDR_ALLOW_PRIVATE must be false when RF_ENV=production"
             );
         }
+
+        if self.aprs_enabled {
+            anyhow::ensure!(
+                !self.aprs_callsign.is_empty(),
+                "APRS_CALLSIGN is required when APRS_ENABLED=true"
+            );
+            anyhow::ensure!(
+                !self.aprs_callsign.eq_ignore_ascii_case("N0CALL")
+                    && !self
+                        .aprs_callsign
+                        .to_ascii_uppercase()
+                        .starts_with("N0CALL-"),
+                "APRS_CALLSIGN must be a licensed sponsor callsign, not N0CALL"
+            );
+            anyhow::ensure!(
+                !self.aprs_callsign.contains(['\r', '\n']),
+                "APRS_CALLSIGN must not contain a newline"
+            );
+            anyhow::ensure!(
+                !self.aprs_filter.contains(['\r', '\n']),
+                "APRS_FILTER must be a single line"
+            );
+            anyhow::ensure!(
+                self.aprs_port == DEFAULT_APRS_PORT,
+                "APRS_PORT must be 14580 (the filtered, receive-only port)"
+            );
+            anyhow::ensure!(
+                self.aprs_passcode == "-1",
+                "APRS_PASSCODE must be -1; the platform is receive-only"
+            );
+            for forbidden in ["t/poiw", "t/poimqstuw", "r/0/0/20000"] {
+                anyhow::ensure!(
+                    !self.aprs_filter.contains(forbidden),
+                    "APRS_FILTER must not request a near-full APRS-IS feed"
+                );
+            }
+        }
+
         Ok(())
     }
 }
@@ -348,6 +601,14 @@ fn parse_duration(
         bail!("{key} must be at least {min_secs} seconds (source rate limit)");
     }
     Ok(Duration::from_secs(secs))
+}
+
+fn parse_millis(raw: Option<String>, key: &str, default_ms: u64) -> anyhow::Result<Duration> {
+    let millis = parse_env::<u64>(raw, key)?.unwrap_or(default_ms);
+    if millis == 0 {
+        bail!("{key} must be at least 1 millisecond");
+    }
+    Ok(Duration::from_millis(millis))
 }
 
 fn parse_bool(raw: Option<String>, key: &str) -> anyhow::Result<Option<bool>> {
@@ -407,6 +668,19 @@ mod tests {
         );
         assert_eq!(config.sondehub_max_reconnect, Duration::from_secs(60));
         assert_eq!(config.sondehub_once, Duration::from_secs(30));
+        assert!(!config.aprs_enabled);
+        assert_eq!(config.aprs_server, "poland.aprs2.net");
+        assert_eq!(config.aprs_port, 14580);
+        assert_eq!(config.aprs_callsign, "");
+        assert_eq!(config.aprs_passcode, "-1");
+        assert_eq!(config.aprs_filter, "a/55.2/13.8/48.8/24.8");
+        assert_eq!(config.aprs_bbox, DEFAULT_APRS_BBOX);
+        assert_eq!(config.aprs_read_timeout, Duration::from_secs(90));
+        assert_eq!(config.aprs_reconnect_base, Duration::from_millis(1_000));
+        assert_eq!(config.aprs_heartbeat_interval, Duration::from_secs(60));
+        assert_eq!(config.aprs_stable_session, Duration::from_secs(60));
+        assert_eq!(config.aprs_retention_hours, 36);
+        assert_eq!(config.websdr_import_bbox, DEFAULT_WEBSDR_IMPORT_BBOX);
     }
 
     #[test]
@@ -558,6 +832,70 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("db-password"));
+    }
+
+    #[test]
+    fn aprs_is_disabled_by_default_and_requires_a_sponsor_callsign() {
+        let config = Config::from_lookup(|_| None).expect("defaults");
+        config
+            .validate_for_environment()
+            .expect("disabled APRS needs no callsign");
+
+        let enabled_without_callsign =
+            Config::from_lookup(lookup_from(&[("APRS_ENABLED", "true")])).expect("config parses");
+        let error = enabled_without_callsign
+            .validate_for_environment()
+            .expect_err("APRS_CALLSIGN is required");
+        assert!(error.to_string().contains("APRS_CALLSIGN"), "{error}");
+
+        let n0call = Config::from_lookup(lookup_from(&[
+            ("APRS_ENABLED", "true"),
+            ("APRS_CALLSIGN", "N0CALL"),
+        ]))
+        .expect("config parses");
+        let error = n0call
+            .validate_for_environment()
+            .expect_err("N0CALL must be rejected");
+        assert!(error.to_string().contains("licensed sponsor"), "{error}");
+
+        let valid = Config::from_lookup(lookup_from(&[
+            ("APRS_ENABLED", "true"),
+            ("APRS_CALLSIGN", "SP5ABC"),
+        ]))
+        .expect("config parses");
+        valid
+            .validate_for_environment()
+            .expect("a licensed sponsor callsign is valid");
+    }
+
+    #[test]
+    fn aprs_rejects_the_full_feed_and_a_real_passcode() {
+        for (key, value, expected) in [
+            ("APRS_PORT", "10152", "APRS_PORT"),
+            ("APRS_PASSCODE", "12345", "APRS_PASSCODE"),
+            ("APRS_FILTER", "t/poiw", "APRS_FILTER"),
+        ] {
+            let config = Config::from_lookup(lookup_from(&[
+                ("APRS_ENABLED", "true"),
+                ("APRS_CALLSIGN", "SP5ABC"),
+                (key, value),
+            ]))
+            .expect("config parses");
+            let error = config
+                .validate_for_environment()
+                .expect_err("unsafe APRS config must be rejected");
+            assert!(error.to_string().contains(expected), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn aprs_retention_is_clamped_to_the_documented_window() {
+        let low =
+            Config::from_lookup(lookup_from(&[("APRS_RETENTION_HOURS", "1")])).expect("config");
+        assert_eq!(low.aprs_retention_hours, 24);
+        let high =
+            Config::from_lookup(lookup_from(&[("APRS_RETENTION_HOURS", "999")])).expect("config");
+        assert_eq!(high.aprs_retention_hours, 48);
     }
 
     #[test]

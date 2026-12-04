@@ -17,12 +17,14 @@ import {
 } from '@/lib/format'
 import type { LiveSelection } from '@/stores/ui'
 import type {
+  LiveAprsDetail,
   LiveRepeaterDetail,
   LiveSondeDetail,
   WebSdrSummary,
 } from '@/types/api'
 
 import {
+  useLiveAprsDetail,
   useLiveRepeaterDetail,
   useLiveWebSdrDetail,
   useSondeDetail,
@@ -231,21 +233,211 @@ function SondeBody({ sonde }: { sonde: LiveSondeDetail }) {
   )
 }
 
-function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
-  const url = safeExternalUrl(receiver.url)
+function aprsLicenseLabel(license: string): string {
+  if (license === 'AMATEUR_RADIO_PUBLIC') {
+    return 'Amateur radio public data / APRS-IS'
+  }
+
+  return license
+}
+
+function AprsBody({ station }: { station: LiveAprsDetail }) {
+  const aprsFi = `https://aprs.fi/#!call=a%2F${encodeURIComponent(station.callsign)}`
+  const weather = station.weather
+  const telemetry = station.telemetry as
+    | {
+        format?: string
+        sequence?: string
+        analog?: number[]
+        digital?: string | null
+      }
+    | null
 
   return (
     <>
-      <Badge variant={statusVariant(receiver.status)}>
-        {liveStatusLabel(receiver.status)}
-      </Badge>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant={statusVariant(station.packet_type === 'WEATHER' ? 'ACTIVE' : 'UNKNOWN')}>
+          {station.packet_type}
+        </Badge>
+        <Badge
+          variant={
+            station.confidence === 'LOW'
+              ? 'outline'
+              : station.confidence === 'MEDIUM'
+                ? 'secondary'
+                : 'default'
+          }
+        >
+          {station.confidence}
+        </Badge>
+        {station.symbol ? (
+          <Badge variant="outline">
+            {station.symbol.table}
+            {station.symbol.code}
+          </Badge>
+        ) : null}
+      </div>
+
+      {station.comment ? (
+        <p className="text-sm break-words text-muted-foreground">
+          {station.comment}
+        </p>
+      ) : null}
+
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-border p-3">
+        <Fact label="Pozycja">
+          {station.position
+            ? `${station.position.lat.toFixed(4)}, ${station.position.lon.toFixed(4)}`
+            : EMPTY_VALUE}
+        </Fact>
+        <Fact label="Wysokość">{formatMeters(station.altitude_m)}</Fact>
+        <Fact label="Prędkość">
+          {station.speed_kmh === null
+            ? EMPTY_VALUE
+            : `${station.speed_kmh.toFixed(1)} km/h`}
+        </Fact>
+        <Fact label="Kurs">{formatBearing(station.course_deg)}</Fact>
+        <Fact label="Ostatnio widziany">
+          {formatDateTime(station.last_seen_at)}
+        </Fact>
+        <Fact label="Pierwsze wykrycie">
+          {formatDateTime(station.first_seen_at)}
+        </Fact>
+        <Fact label="Pakietów">{formatCount(station.packet_count)}</Fact>
+        <Fact label="Licencja">{aprsLicenseLabel(station.license)}</Fact>
+      </dl>
+
+      {weather ? (
+        <div className="rounded-lg border border-border p-3">
+          <h3 className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            Pogoda
+          </h3>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
+            {weather.temp_c !== undefined && weather.temp_c !== null ? (
+              <Fact label="Temperatura">{weather.temp_c.toFixed(1)} °C</Fact>
+            ) : null}
+            {weather.wind_speed_kmh !== undefined &&
+            weather.wind_speed_kmh !== null ? (
+              <Fact label="Wiatr">
+                {weather.wind_speed_kmh.toFixed(1)} km/h
+                {weather.wind_dir_deg !== undefined &&
+                weather.wind_dir_deg !== null
+                  ? ` · ${formatBearing(weather.wind_dir_deg)}`
+                  : ''}
+              </Fact>
+            ) : null}
+            {weather.wind_gust_kmh !== undefined &&
+            weather.wind_gust_kmh !== null ? (
+              <Fact label="Porywy">
+                {weather.wind_gust_kmh.toFixed(1)} km/h
+              </Fact>
+            ) : null}
+            {weather.humidity_pct !== undefined &&
+            weather.humidity_pct !== null ? (
+              <Fact label="Wilgotność">
+                {weather.humidity_pct.toFixed(0)}%
+              </Fact>
+            ) : null}
+            {weather.pressure_hpa !== undefined &&
+            weather.pressure_hpa !== null ? (
+              <Fact label="Ciśnienie">
+                {weather.pressure_hpa.toFixed(1)} hPa
+              </Fact>
+            ) : null}
+            {weather.rain_1h_mm !== undefined &&
+            weather.rain_1h_mm !== null ? (
+              <Fact label="Deszcz 1 h">
+                {weather.rain_1h_mm.toFixed(1)} mm
+              </Fact>
+            ) : null}
+            {weather.rain_24h_mm !== undefined &&
+            weather.rain_24h_mm !== null ? (
+              <Fact label="Deszcz 24 h">
+                {weather.rain_24h_mm.toFixed(1)} mm
+              </Fact>
+            ) : null}
+          </dl>
+        </div>
+      ) : null}
+
+      {telemetry ? (
+        <div className="rounded-lg border border-border p-3">
+          <h3 className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            Telemetria
+          </h3>
+          <p className="text-sm">
+            Kanały: {(telemetry.analog ?? []).join(' · ') || EMPTY_VALUE}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Sekwencja: {telemetry.sequence ?? EMPTY_VALUE} · bity:{' '}
+            {telemetry.digital ?? EMPTY_VALUE} · format:{' '}
+            {telemetry.format ?? EMPTY_VALUE}
+          </p>
+        </div>
+      ) : null}
+
+      <p className="text-xs text-muted-foreground">
+        Dane:{' '}
+        <AttributionLink href="https://www.aprs-is.net/">
+          {station.attribution || 'APRS-IS'}
+        </AttributionLink>{' '}
+        (amatorskie dane społecznościowe; stan bieżący 24 h)
+      </p>
+
+      <a
+        href={aprsFi}
+        target="_blank"
+        rel="noreferrer noopener"
+        className="text-xs text-primary underline-offset-4 hover:underline"
+      >
+        Zobacz w aprs.fi
+      </a>
+    </>
+  )
+}
+
+function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
+  const url = safeExternalUrl(receiver.url)
+  const typeLabel =
+    receiver.sdr_type === 'KIWISDR'
+      ? 'KiwiSDR'
+      : receiver.sdr_type === 'OPENWEBRX'
+        ? 'OpenWebRX'
+        : receiver.sdr_type === 'PHANTOM'
+          ? 'PhantomSDR'
+          : receiver.sdr_type === 'WEBSDR'
+            ? 'WebSDR'
+            : receiver.sdr_type
+  const apiLabel =
+    receiver.ext_api === null
+      ? null
+      : receiver.ext_api > 0
+        ? `API: ${receiver.ext_api}`
+        : receiver.ext_api === 0
+          ? 'Tylko web'
+          : 'API: nieznane'
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant={statusVariant(receiver.status)}>
+          {liveStatusLabel(receiver.status)}
+        </Badge>
+        <Badge variant="outline">{typeLabel}</Badge>
+        {apiLabel ? <Badge variant="secondary">{apiLabel}</Badge> : null}
+        {receiver.stale ? <Badge variant="outline">Nieaktualne</Badge> : null}
+      </div>
 
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-border p-3">
         <Fact label="Lokalizacja">
           {receiver.location_name ?? EMPTY_VALUE}
         </Fact>
         <Fact label="Pasma">{receiver.bands ?? EMPTY_VALUE}</Fact>
-        <Fact label="Użytkownicy">{formatCount(receiver.users)}</Fact>
+        <Fact label="Użytkownicy">
+          {receiver.users_max === null
+            ? formatCount(receiver.users)
+            : `${formatCount(receiver.users)} / ${formatCount(receiver.users_max)}`}
+        </Fact>
         <Fact label="Ostatnie sprawdzenie">
           {formatDateTime(receiver.last_checked_at)}
         </Fact>
@@ -272,11 +464,27 @@ function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
       <p className="text-xs text-muted-foreground">
         Dane:{' '}
         {url ? (
-          <AttributionLink href={url}>WebSDR</AttributionLink>
+          <AttributionLink href={url}>
+            {receiver.attribution ??
+              (receiver.sdr_type === 'KIWISDR'
+                ? 'KiwiSDR / operator odbiornika'
+                : 'WebSDR / operator odbiornika')}
+          </AttributionLink>
         ) : (
-          <span>WebSDR (brak linku)</span>
+          <span>
+            {receiver.attribution ??
+              (receiver.sdr_type === 'KIWISDR'
+                ? 'KiwiSDR / operator odbiornika'
+                : 'WebSDR / operator odbiornika')}
+          </span>
         )}
       </p>
+
+      {receiver.sdr_type === 'KIWISDR' ? (
+        <p className="text-xs text-muted-foreground">
+          Audio nie jest proxy'owane; link otwiera odbiornik operatora.
+        </p>
+      ) : null}
     </>
   )
 }
@@ -293,10 +501,12 @@ export function LiveDetailPopover({
   const repeaterId = selection?.kind === 'repeater' ? selection.id : null
   const sondeSerial = selection?.kind === 'sonde' ? selection.serial : null
   const webSdrId = selection?.kind === 'websdr' ? selection.id : null
+  const aprsCallsign = selection?.kind === 'aprs' ? selection.callsign : null
 
   const repeaterQuery = useLiveRepeaterDetail(repeaterId)
   const sondeQuery = useSondeDetail(sondeSerial)
   const webSdrQuery = useLiveWebSdrDetail(webSdrId)
+  const aprsQuery = useLiveAprsDetail(aprsCallsign)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
@@ -315,7 +525,9 @@ export function LiveDetailPopover({
         ? `repeater:${selection.id}`
         : selection.kind === 'sonde'
           ? `sonde:${selection.serial}`
-          : `websdr:${selection.id}`
+          : selection.kind === 'aprs'
+            ? `aprs:${selection.callsign}`
+            : `websdr:${selection.id}`
 
   // Restore focus only when the popover unmounts. The most recent selection
   // update refreshes the trigger ref below, so switching rows does not send
@@ -425,6 +637,24 @@ export function LiveDetailPopover({
       )
     } else {
       body = <SondeBody sonde={sondeQuery.data} />
+    }
+  } else if (selection.kind === 'aprs') {
+    title = selection.callsign
+
+    if (aprsQuery.isPending) {
+      body = (
+        <p role="status" className="text-sm text-muted-foreground">
+          Ładowanie szczegółów…
+        </p>
+      )
+    } else if (aprsQuery.isError || !aprsQuery.data) {
+      body = (
+        <p role="alert" className="text-sm text-destructive">
+          Nie udało się pobrać szczegółów stacji APRS.
+        </p>
+      )
+    } else {
+      body = <AprsBody station={aprsQuery.data} />
     }
   } else {
     const lookup = webSdrQuery.data

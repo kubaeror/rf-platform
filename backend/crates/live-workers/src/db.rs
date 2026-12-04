@@ -37,6 +37,58 @@ pub struct GeoPoint {
     pub lon: f64,
 }
 
+/// One validated APRS station packet ready for `live_aprs`.
+///
+/// `last_seen_at` is ingest time, not the packet timestamp: retention and
+/// freshness must follow receipt, while `observed_at` records the packet clock
+/// when the format carries one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AprsDraft {
+    pub callsign: String,
+    pub base_callsign: String,
+    pub ssid: Option<String>,
+    pub packet_type: &'static str,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub altitude_m: Option<f64>,
+    pub speed_kmh: Option<f64>,
+    pub course_deg: Option<f64>,
+    pub symbol_table: Option<String>,
+    pub symbol_code: Option<String>,
+    pub comment: Option<String>,
+    pub weather: Option<Value>,
+    pub telemetry: Option<Value>,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub last_seen_at: DateTime<Utc>,
+    pub raw: Value,
+    pub confidence: &'static str,
+}
+
+impl AprsDraft {
+    pub fn from_packet(packet: &crate::sources::aprs::AprsPacket, seen_at: DateTime<Utc>) -> Self {
+        Self {
+            callsign: packet.callsign.clone(),
+            base_callsign: packet.base_callsign.clone(),
+            ssid: packet.ssid.clone(),
+            packet_type: packet.packet_type,
+            lat: packet.lat,
+            lon: packet.lon,
+            altitude_m: packet.altitude_m,
+            speed_kmh: packet.speed_kmh,
+            course_deg: packet.course_deg,
+            symbol_table: packet.symbol_table.map(|value| value.to_string()),
+            symbol_code: packet.symbol_code.map(|value| value.to_string()),
+            comment: packet.comment.clone(),
+            weather: packet.weather.clone(),
+            telemetry: packet.telemetry.clone(),
+            observed_at: packet.observed_at,
+            last_seen_at: seen_at,
+            raw: serde_json::json!({ "tnc2": packet.raw }),
+            confidence: packet.confidence,
+        }
+    }
+}
+
 /// A normalized live repeater ready for `live_repeaters`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepeaterDraft {
@@ -462,6 +514,158 @@ WHERE status = 'ACTIVE'
   AND last_seen_at < now() - interval '30 minutes'
 ";
 
+const UPSERT_APRS_SQL: &str = r"
+INSERT INTO live_aprs
+    (source, callsign, base_callsign, ssid, packet_type, lat, lon, location,
+     altitude_m, speed_kmh, course_deg, symbol_table, symbol_code, comment,
+     weather, telemetry, observed_at, last_seen_at, packet_count, raw, license,
+     attribution, confidence)
+VALUES
+    ('APRS_IS', $1, $2, $3, $4, $5, $6,
+     CASE WHEN $5::double precision IS NULL OR $6::double precision IS NULL
+          THEN NULL
+          ELSE ST_SetSRID(ST_MakePoint($6::double precision, $5::double precision), 4326)::geography
+     END,
+     $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, $17,
+     'AMATEUR_RADIO_PUBLIC', 'APRS-IS / T2POLAND', $18)
+ON CONFLICT (source, callsign) DO UPDATE SET
+    base_callsign = EXCLUDED.base_callsign,
+    ssid = EXCLUDED.ssid,
+    packet_type = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN EXCLUDED.packet_type ELSE live_aprs.packet_type END,
+    lat = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.lat IS NOT NULL THEN EXCLUDED.lat ELSE live_aprs.lat END,
+    lon = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.lon IS NOT NULL THEN EXCLUDED.lon ELSE live_aprs.lon END,
+    location = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.location IS NOT NULL THEN EXCLUDED.location ELSE live_aprs.location END,
+    altitude_m = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.altitude_m, live_aprs.altitude_m)
+        ELSE live_aprs.altitude_m END,
+    speed_kmh = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.speed_kmh, live_aprs.speed_kmh)
+        ELSE live_aprs.speed_kmh END,
+    course_deg = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.course_deg, live_aprs.course_deg)
+        ELSE live_aprs.course_deg END,
+    symbol_table = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.symbol_table, live_aprs.symbol_table)
+        ELSE live_aprs.symbol_table END,
+    symbol_code = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.symbol_code, live_aprs.symbol_code)
+        ELSE live_aprs.symbol_code END,
+    comment = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.comment, live_aprs.comment)
+        ELSE live_aprs.comment END,
+    weather = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.weather, live_aprs.weather)
+        ELSE live_aprs.weather END,
+    telemetry = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.telemetry, live_aprs.telemetry)
+        ELSE live_aprs.telemetry END,
+    observed_at = CASE WHEN (
+            EXCLUDED.observed_at IS NOT NULL
+            AND (live_aprs.observed_at IS NULL
+                 OR EXCLUDED.observed_at >= live_aprs.observed_at)
+        ) THEN EXCLUDED.observed_at ELSE live_aprs.observed_at END,
+    -- Receipt-time fields always advance; an out-of-order packet is still a
+    -- fresh observation of the station and must not disappear from the map.
+    last_seen_at = GREATEST(live_aprs.last_seen_at, EXCLUDED.last_seen_at),
+    packet_count = live_aprs.packet_count + 1,
+    raw = EXCLUDED.raw,
+    confidence = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN EXCLUDED.confidence ELSE live_aprs.confidence END
+RETURNING 1
+";
+
+/// Upsert an APRS batch and report how many rows changed current state.
+///
+/// The single transaction keeps a flush atomic. A packet older than the row's
+/// current `observed_at` does not overwrite position/weather/telemetry/type,
+/// but its receipt still advances `last_seen_at`, `packet_count`, and `raw`.
+/// Every accepted packet increments `packet_count`.
+pub async fn upsert_aprs_batch(pool: &PgPool, drafts: &[AprsDraft]) -> anyhow::Result<RunStats> {
+    if drafts.is_empty() {
+        return Ok(RunStats::default());
+    }
+
+    let mut tx = pool.begin().await?;
+    let mut changed = 0_i64;
+
+    for draft in drafts {
+        let updated: Option<i32> = sqlx::query_scalar(UPSERT_APRS_SQL)
+            .bind(&draft.callsign)
+            .bind(&draft.base_callsign)
+            .bind(draft.ssid.as_deref())
+            .bind(draft.packet_type)
+            .bind(draft.lat)
+            .bind(draft.lon)
+            .bind(draft.altitude_m)
+            .bind(draft.speed_kmh)
+            .bind(draft.course_deg)
+            .bind(draft.symbol_table.as_deref())
+            .bind(draft.symbol_code.as_deref())
+            .bind(draft.comment.as_deref())
+            .bind(&draft.weather)
+            .bind(&draft.telemetry)
+            .bind(draft.observed_at)
+            .bind(draft.last_seen_at)
+            .bind(&draft.raw)
+            .bind(draft.confidence)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if updated.is_some() {
+            changed += 1;
+        }
+    }
+
+    tx.commit().await?;
+
+    Ok(RunStats {
+        seen: i64::try_from(drafts.len()).unwrap_or(i64::MAX),
+        changed,
+    })
+}
+
 /// Upsert one sonde position and its current state.
 ///
 /// `live_sondes` keeps the latest position and is marked `ACTIVE`. An
@@ -532,6 +736,8 @@ pub struct WebSdrTarget {
     pub url: String,
     /// Status before this run, used to count transitions.
     pub status: String,
+    /// `WEBSDR`, `KIWISDR`, `OPENWEBRX`, `PHANTOM`, or `OTHER`.
+    pub sdr_type: String,
 }
 
 /// A curated WebSDR receiver ready to upsert.
@@ -544,8 +750,31 @@ pub struct WebSdrReceiverDraft {
     pub bands: Option<String>,
 }
 
+/// One receiver from an approved KiwiSDR directory snapshot.
+///
+/// Imported rows are inserted `is_active=false`; an existing row keeps its
+/// admin-owned fields (notes, created_by, is_active, status, health).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebSdrImportDraft {
+    pub external_id: String,
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub bands_hz: Option<Value>,
+    pub users_max: Option<i32>,
+    pub ext_api: Option<i16>,
+    pub grid_locator: Option<String>,
+    pub source_url: Option<String>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: &'static str,
+    pub is_flagged: bool,
+}
+
 const SELECT_ACTIVE_WEBSDR_SQL: &str = r"
-SELECT id, name, url, status
+SELECT id, name, url, status, sdr_type
 FROM web_sdr_receivers
 WHERE is_active
 ORDER BY id
@@ -578,30 +807,39 @@ const UPDATE_WEBSDR_CHECK_SQL: &str = r"
 UPDATE web_sdr_receivers
 SET status = $2,
     users = $3,
-    last_checked_at = $4,
-    last_online_at = CASE WHEN $2 = 'ONLINE' THEN $4 ELSE last_online_at END
+    users_max = COALESCE($4, users_max),
+    ext_api = COALESCE($5, ext_api),
+    bands_hz = COALESCE($6, bands_hz),
+    last_checked_at = $7,
+    last_online_at = CASE WHEN $2 = 'ONLINE' THEN $7 ELSE last_online_at END,
+    health_fail_count = CASE WHEN $2 = 'ONLINE' THEN 0
+                             ELSE health_fail_count + 1 END,
+    last_error = $8
 WHERE id = $1
 ";
 
 const INSERT_WEBSDR_CHECK_SQL: &str = r"
 INSERT INTO web_sdr_checks
-    (receiver_id, checked_at, status, http_status, latency_ms, users, error)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+    (receiver_id, checked_at, status, http_status, latency_ms, users, users_max,
+     sdr_type, error)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ";
 
 /// Load every active receiver for a health-check run.
 pub async fn active_web_sdr_targets(pool: &PgPool) -> anyhow::Result<Vec<WebSdrTarget>> {
-    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(SELECT_ACTIVE_WEBSDR_SQL)
-        .fetch_all(pool)
-        .await?;
+    let rows: Vec<(Uuid, String, String, String, String)> =
+        sqlx::query_as(SELECT_ACTIVE_WEBSDR_SQL)
+            .fetch_all(pool)
+            .await?;
 
     Ok(rows
         .into_iter()
-        .map(|(id, name, url, status)| WebSdrTarget {
+        .map(|(id, name, url, status, sdr_type)| WebSdrTarget {
             id,
             name,
             url,
             status,
+            sdr_type,
         })
         .collect())
 }
@@ -628,6 +866,71 @@ pub async fn upsert_web_sdr_receiver(
     Ok(id.is_some())
 }
 
+/// Insert or refresh one imported receiver.
+///
+/// The upsert key is `(source, external_id)`. Existing rows keep `is_active`,
+/// `notes`, `created_by`, `status`, `users`, and health columns; the import only
+/// refreshes directory metadata and stages new rows inactive.
+pub async fn upsert_imported_web_sdr(
+    pool: &PgPool,
+    draft: &WebSdrImportDraft,
+) -> anyhow::Result<bool> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO web_sdr_receivers
+             (name, url, location, location_name, bands, bands_hz, users_max,
+              ext_api, grid_locator, source, sdr_type, external_id, source_url,
+              license, attribution, confidence, is_flagged, is_active,
+              last_imported_at)
+         VALUES
+             ($1, $2,
+              CASE WHEN $3::double precision IS NULL OR $4::double precision IS NULL
+                   THEN NULL
+                   ELSE ST_SetSRID(ST_MakePoint($4::double precision, $3::double precision), 4326)::geography
+              END,
+              $5, $6, $7, $8, $9, $10, 'KIWISDR', 'KIWISDR', $11, $12,
+              $13, $14, $15, $16, false, now())
+         ON CONFLICT (source, external_id) WHERE external_id IS NOT NULL
+         DO UPDATE SET
+             name = EXCLUDED.name,
+             url = EXCLUDED.url,
+             location = EXCLUDED.location,
+             location_name = EXCLUDED.location_name,
+             bands = EXCLUDED.bands,
+             bands_hz = EXCLUDED.bands_hz,
+             users_max = EXCLUDED.users_max,
+             ext_api = EXCLUDED.ext_api,
+             grid_locator = EXCLUDED.grid_locator,
+             sdr_type = EXCLUDED.sdr_type,
+             source_url = EXCLUDED.source_url,
+             license = EXCLUDED.license,
+             attribution = EXCLUDED.attribution,
+             confidence = EXCLUDED.confidence,
+             is_flagged = EXCLUDED.is_flagged,
+             last_imported_at = now()
+         RETURNING id",
+    )
+    .bind(&draft.name)
+    .bind(&draft.url)
+    .bind(draft.location.map(|point| point.lat))
+    .bind(draft.location.map(|point| point.lon))
+    .bind(draft.location_name.as_deref())
+    .bind(draft.bands.as_deref())
+    .bind(&draft.bands_hz)
+    .bind(draft.users_max)
+    .bind(draft.ext_api)
+    .bind(draft.grid_locator.as_deref())
+    .bind(&draft.external_id)
+    .bind(draft.source_url.as_deref())
+    .bind(draft.license.as_deref())
+    .bind(draft.attribution.as_deref())
+    .bind(draft.confidence)
+    .bind(draft.is_flagged)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(id.is_some())
+}
+
 /// Update one receiver and append its check to `web_sdr_checks`.
 ///
 /// The update and the history insert share a transaction. Returns `false` when
@@ -645,7 +948,11 @@ pub async fn record_web_sdr_check(
         .bind(receiver_id)
         .bind(check.status)
         .bind(check.users)
+        .bind(check.users_max)
+        .bind(check.ext_api)
+        .bind(&check.bands_hz)
         .bind(checked_at)
+        .bind(check.error.as_deref())
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -662,6 +969,8 @@ pub async fn record_web_sdr_check(
         .bind(check.http_status)
         .bind(check.latency_ms)
         .bind(check.users)
+        .bind(check.users_max)
+        .bind(check.sdr_type.as_deref())
         .bind(check.error.as_deref())
         .execute(&mut *tx)
         .await?;
@@ -1173,6 +1482,119 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore]
+    async fn aprs_batch_upsert_keeps_current_state_and_counts_packets(pool: PgPool) {
+        let seen = Utc::now();
+        let first = AprsDraft {
+            callsign: "SQ9IAB-13".to_string(),
+            base_callsign: "SQ9IAB".to_string(),
+            ssid: Some("13".to_string()),
+            packet_type: "WEATHER",
+            lat: Some(49.9815),
+            lon: Some(20.072167),
+            altitude_m: None,
+            speed_kmh: None,
+            course_deg: None,
+            symbol_table: Some("/".to_string()),
+            symbol_code: Some("_".to_string()),
+            comment: Some("op. Rafal".to_string()),
+            weather: Some(json!({"temp_c": 0.56})),
+            telemetry: None,
+            observed_at: Some(seen - Duration::minutes(2)),
+            last_seen_at: seen - Duration::minutes(2),
+            raw: json!({"tnc2": "first"}),
+            confidence: "HIGH",
+        };
+        let stats = upsert_aprs_batch(&pool, std::slice::from_ref(&first))
+            .await
+            .expect("first APRS upsert");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        // A positionless telemetry packet updates the type/telemetry but keeps
+        // the last known position, weather, comment and symbol.
+        let telemetry = AprsDraft {
+            packet_type: "TELEMETRY",
+            lat: None,
+            lon: None,
+            weather: None,
+            telemetry: Some(json!({"format": "TNC2", "sequence": "012"})),
+            observed_at: None,
+            last_seen_at: seen,
+            raw: json!({"tnc2": "second"}),
+            ..first.clone()
+        };
+        let stats = upsert_aprs_batch(&pool, std::slice::from_ref(&telemetry))
+            .await
+            .expect("telemetry APRS upsert");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        // An out-of-order position must not regress position/weather/type, but
+        // its receipt still advances last_seen/packet_count and raw.
+        let older_seen = seen + Duration::minutes(1);
+        let older = AprsDraft {
+            lat: Some(50.0),
+            lon: Some(19.0),
+            packet_type: "POSITION",
+            observed_at: Some(seen - Duration::minutes(5)),
+            last_seen_at: older_seen,
+            raw: json!({"tnc2": "older"}),
+            ..first.clone()
+        };
+        let stats = upsert_aprs_batch(&pool, std::slice::from_ref(&older))
+            .await
+            .expect("old APRS upsert");
+        assert_eq!(
+            stats.changed, 1,
+            "an older packet still advances receipt-time state"
+        );
+
+        type AprsDbRow = (
+            String,
+            f64,
+            f64,
+            Option<Value>,
+            Option<Value>,
+            Option<String>,
+            i32,
+            DateTime<Utc>,
+            String,
+        );
+        let row: AprsDbRow = sqlx::query_as(
+            "SELECT packet_type, ST_Y(location::geometry), ST_X(location::geometry), \
+                    weather, telemetry, comment, packet_count, last_seen_at, raw->>'tnc2' \
+             FROM live_aprs WHERE callsign = 'SQ9IAB-13'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("APRS row");
+        assert_eq!(row.0, "TELEMETRY");
+        assert_eq!(row.1, 49.9815);
+        assert_eq!(row.2, 20.072167);
+        assert_eq!(row.3, Some(json!({"temp_c": 0.56})));
+        assert_eq!(row.4, Some(json!({"format": "TNC2", "sequence": "012"})));
+        assert_eq!(row.5.as_deref(), Some("op. Rafal"));
+        assert_eq!(row.6, 3, "every accepted packet counts");
+        assert_eq!(
+            row.7.timestamp_micros(),
+            older_seen.timestamp_micros(),
+            "last_seen_at uses receipt time even for an older packet"
+        );
+        assert_eq!(row.8, "older", "raw tracks the latest received line");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
     async fn websdr_check_updates_status_and_writes_history(pool: PgPool) {
         type ReceiverStateRow = (
             String,
@@ -1202,6 +1624,10 @@ mod tests {
             http_status: Some(200),
             latency_ms: Some(42),
             users: Some(3),
+            users_max: Some(8),
+            ext_api: Some(0),
+            bands_hz: None,
+            sdr_type: Some("KIWISDR".to_string()),
             error: None,
         };
         assert!(
@@ -1245,6 +1671,10 @@ mod tests {
             http_status: Some(503),
             latency_ms: Some(10),
             users: None,
+            users_max: None,
+            ext_api: None,
+            bands_hz: None,
+            sdr_type: Some("WEBSDR".to_string()),
             error: Some("HTTP 503".to_string()),
         };
         assert!(

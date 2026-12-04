@@ -1,5 +1,6 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 /// The role stored in `users.role`.
@@ -1189,6 +1190,57 @@ pub struct SondePosition {
     pub snr_db: Option<f64>,
 }
 
+/// APRS symbol table identifier and code.
+#[derive(Debug, Clone, Serialize)]
+pub struct AprsSymbol {
+    pub table: String,
+    pub code: String,
+}
+
+/// One current APRS station as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveAprsSummary {
+    pub callsign: String,
+    pub base_callsign: String,
+    pub ssid: Option<String>,
+    pub packet_type: String,
+    pub position: Option<GeoPoint>,
+    pub altitude_m: Option<f64>,
+    pub speed_kmh: Option<f64>,
+    pub course_deg: Option<f64>,
+    pub symbol: Option<AprsSymbol>,
+    pub comment: Option<String>,
+    pub weather: Option<Value>,
+    pub telemetry: Option<Value>,
+    pub last_seen_at: DateTime<Utc>,
+    pub confidence: String,
+    pub attribution: String,
+}
+
+/// One current APRS station plus its first-seen/provenance fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveAprsDetail {
+    pub callsign: String,
+    pub base_callsign: String,
+    pub ssid: Option<String>,
+    pub packet_type: String,
+    pub position: Option<GeoPoint>,
+    pub altitude_m: Option<f64>,
+    pub speed_kmh: Option<f64>,
+    pub course_deg: Option<f64>,
+    pub symbol: Option<AprsSymbol>,
+    pub comment: Option<String>,
+    pub weather: Option<Value>,
+    pub telemetry: Option<Value>,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub last_seen_at: DateTime<Utc>,
+    pub first_seen_at: DateTime<Utc>,
+    pub packet_count: i32,
+    pub license: String,
+    pub attribution: String,
+    pub confidence: String,
+}
+
 /// One curated WebSDR receiver as returned by the list endpoint.
 #[derive(Debug, Clone, Serialize)]
 pub struct WebSdrSummary {
@@ -1198,10 +1250,17 @@ pub struct WebSdrSummary {
     pub location: Option<GeoPoint>,
     pub location_name: Option<String>,
     pub bands: Option<String>,
+    pub bands_hz: Option<Value>,
+    pub sdr_type: String,
     pub status: String,
     pub users: Option<i32>,
+    pub users_max: Option<i32>,
+    pub ext_api: Option<i16>,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub last_online_at: Option<DateTime<Utc>>,
+    pub attribution: Option<String>,
+    /// Derived: the last health check is older than two intervals.
+    pub stale: bool,
 }
 
 /// One receiver in the admin list, including inactive receivers.
@@ -1216,8 +1275,17 @@ pub struct AdminWebSdrSummary {
     pub location: Option<GeoPoint>,
     pub location_name: Option<String>,
     pub bands: Option<String>,
+    pub bands_hz: Option<Value>,
+    pub sdr_type: String,
     pub status: String,
     pub users: Option<i32>,
+    pub users_max: Option<i32>,
+    pub ext_api: Option<i16>,
+    pub source: String,
+    pub attribution: Option<String>,
+    pub last_imported_at: Option<DateTime<Utc>>,
+    pub health_fail_count: i32,
+    pub last_error: Option<String>,
     pub notes: Option<String>,
     pub is_active: bool,
     pub last_checked_at: Option<DateTime<Utc>>,
@@ -1305,6 +1373,7 @@ pub struct LiveSondeQuery {
 pub struct WebSdrQuery {
     pub bbox: Option<String>,
     pub status: Option<String>,
+    pub sdr_type: Option<String>,
     pub as_of: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
@@ -1320,6 +1389,23 @@ pub struct LiveSondeDetailQuery {
     pub as_of: Option<String>,
     /// Clamped to 1–6 hours; negative values clamp to one hour.
     pub hours: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveAprsQuery {
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub packet_type: Option<String>,
+    /// Clamped to 1–48 hours, default 24.
+    pub since: Option<i64>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveAprsDetailQuery {
+    pub as_of: Option<String>,
 }
 
 /// One watchdog as returned by the API.

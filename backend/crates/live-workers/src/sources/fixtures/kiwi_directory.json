@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "source": "https://files.kiwisdr.com/public/",
+  "fetched_at": "2026-12-04T02:00:48.000Z",
+  "receiver_count": 4,
+  "receivers": [
+    {
+      "id": "kiwi-warsaw",
+      "status": "active",
+      "offline": false,
+      "flagged": false,
+      "name": "Warszawa Kiwi",
+      "url": "http://kiwi.example.test:8073",
+      "gps": [52.2297, 21.0122],
+      "grid": "KO02mf",
+      "bands": [0, 30000000],
+      "users": 1,
+      "users_max": 8,
+      "ext_api": 0,
+      "loc": "Poland"
+    },
+    {
+      "id": "kiwi-flagged",
+      "status": "active",
+      "offline": false,
+      "flagged": true,
+      "name": "Flagged",
+      "url": "http://flagged.example.test:8073",
+      "gps": [52.0, 21.0],
+      "grid": "KO02",
+      "bands": [0, 30000000],
+      "users_max": 4,
+      "ext_api": 0
+    },
+    {
+      "id": "kiwi-offline",
+      "status": "active",
+      "offline": true,
+      "flagged": false,
+      "name": "Offline",
+      "url": "http://offline.example.test:8073",
+      "gps": [52.0, 21.0],
+      "grid": "KO02",
+      "bands": [0, 30000000]
+    },
+    {
+      "id": "kiwi-outside",
+      "status": "active",
+      "offline": false,
+      "flagged": false,
+      "name": "Berlin",
+      "url": "http://berlin.example.test:8073",
+      "gps": [52.52, 13.405],
+      "grid": "JO62",
+      "bands": [0, 30000000]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0028_phase_c4_satellites.sql.
+-- 0029_phase_c5_aprs.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -3510,6 +3510,269 @@ BEGIN
        OR NOT satellite_worker.enabled
        OR NOT satellite_worker.needs_network THEN
         RAISE EXCEPTION 'satnogs-worker seed is incomplete';
+    END IF;
+END
+$$;
+
+-- 0029: APRS current state and the WebSDR/KiwiSDR source policy.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY['live_aprs'];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_aprs:id,source,callsign,base_callsign,ssid,packet_type,lat,lon,location,altitude_m,speed_kmh,course_deg,symbol_table,symbol_code,comment,weather,telemetry,observed_at,last_seen_at,first_seen_at,packet_count,raw,license,attribution,confidence,created_at,updated_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'live_aprs:id,source,callsign,base_callsign,packet_type,last_seen_at,first_seen_at,packet_count,raw,license,attribution,confidence,created_at,updated_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+                  AND is_nullable = 'NO'
+            ) THEN
+                RAISE EXCEPTION 'column %.% must be NOT NULL', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    con text;
+    expected text[] := ARRAY[
+        'live_aprs_source_callsign_uq',
+        'live_aprs_source_chk',
+        'live_aprs_packet_type_chk',
+        'live_aprs_ssid_chk',
+        'live_aprs_lat_chk',
+        'live_aprs_lon_chk',
+        'live_aprs_location_chk',
+        'live_aprs_alt_chk',
+        'live_aprs_speed_chk',
+        'live_aprs_course_chk',
+        'live_aprs_packet_count_chk',
+        'live_aprs_confidence_chk'
+    ];
+BEGIN
+    FOREACH con IN ARRAY expected LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass('public.live_aprs')
+        ) THEN
+            RAISE EXCEPTION 'missing constraint live_aprs.%', con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    idx text;
+    expected text[] := ARRAY[
+        'live_aprs_location_gist:gist',
+        'live_aprs_last_seen_idx:btree',
+        'live_aprs_callsign_idx:btree',
+        'live_aprs_packet_type_idx:btree',
+        'live_aprs_base_callsign_idx:btree'
+    ];
+    spec text;
+    tbl text;
+    method text;
+BEGIN
+    FOREACH spec IN ARRAY expected LOOP
+        idx := split_part(spec, ':', 1);
+        method := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = 'live_aprs'
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+        ) THEN
+            RAISE EXCEPTION 'missing index % on live_aprs using %', idx, method;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgname = 'live_aprs_set_updated_at'
+          AND t.tgrelid = to_regclass('public.live_aprs')
+          AND NOT t.tgisinternal
+          AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+    ) THEN
+        RAISE EXCEPTION 'missing BEFORE UPDATE trigger live_aprs_set_updated_at';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'web_sdr_receivers:external_id,sdr_type,users_max,bands_hz,grid_locator,source_url,license,attribution,confidence,ext_api,is_flagged,last_imported_at,health_fail_count,last_error',
+        'web_sdr_checks:users_max,sdr_type'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    con text;
+    expected text[] := ARRAY[
+        'web_sdr_receivers_sdr_type_chk',
+        'web_sdr_receivers_users_max_chk',
+        'web_sdr_receivers_ext_api_chk',
+        'web_sdr_receivers_confidence_chk',
+        'web_sdr_receivers_health_fail_chk'
+    ];
+BEGIN
+    FOREACH con IN ARRAY expected LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass('public.web_sdr_receivers')
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'missing CHECK constraint web_sdr_receivers.%', con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'web_sdr_receivers_source_external_uq'
+          AND tc.relname = 'web_sdr_receivers'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisunique
+          AND i.indpred IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION 'missing partial unique index web_sdr_receivers_source_external_uq';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    aprs_source record;
+    aprs_worker record;
+BEGIN
+    SELECT enabled, license_status, category, auth_mode, key_free,
+           refresh_interval_secs, stale_after_secs, confidence
+      INTO aprs_source
+      FROM source_catalog WHERE key = 'APRS_IS';
+    IF NOT FOUND
+       OR aprs_source.enabled
+       OR aprs_source.license_status <> 'pending'
+       OR aprs_source.category <> 'LIVE_RF'
+       OR aprs_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT aprs_source.key_free
+       OR aprs_source.refresh_interval_secs <> 60
+       OR aprs_source.stale_after_secs <> 180
+       OR aprs_source.confidence <> 'MEDIUM' THEN
+        RAISE EXCEPTION 'APRS_IS source seed is incomplete';
+    END IF;
+
+    SELECT data_category, category, worker_kind, fetch_mode, health_mode,
+           schedule, enabled, needs_network
+      INTO aprs_worker
+      FROM worker_catalog WHERE worker = 'aprs';
+    IF NOT FOUND
+       OR aprs_worker.data_category <> 'LIVE_NODES'
+       OR aprs_worker.category <> 'LIVE_RF'
+       OR aprs_worker.worker_kind <> 'LIVE_STREAM'
+       OR aprs_worker.fetch_mode <> 'TCP'
+       OR aprs_worker.health_mode <> 'stream'
+       OR aprs_worker.schedule <> '60s'
+       OR aprs_worker.enabled
+       OR NOT aprs_worker.needs_network THEN
+        RAISE EXCEPTION 'aprs worker seed is incomplete';
     END IF;
 END
 $$;

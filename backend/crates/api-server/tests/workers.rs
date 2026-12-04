@@ -87,6 +87,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
 
     let mut expected_sources = vec![
         "AMATEUR",
+        "APRS_IS",
         "AIRPORT",
         "BRANDMEISTER",
         "BROADCAST_RADIO",
@@ -145,8 +146,23 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 16, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 17, "all deployed workers are seeded");
     let expected = [
+        (
+            "aprs",
+            "APRS_IS",
+            "LIVE_RF",
+            "LIVE_NODES",
+            "LIVE_STREAM",
+            "TCP",
+            "service",
+            "stream",
+            100,
+            false,
+            true,
+            false,
+            Some(2),
+        ),
         (
             "brandmeister",
             "BRANDMEISTER",
@@ -437,8 +453,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 27);
-    assert_eq!(worker_count, 16);
+    assert_eq!(source_count, 28);
+    assert_eq!(worker_count, 17);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -472,6 +488,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "approved",
             "WEEKLY",
             true,
+        ),
+        (
+            "APRS_IS",
+            "LIVE_RF",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "LIVE",
+            false,
         ),
         (
             "BRANDMEISTER",
@@ -703,7 +728,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "twenty-seven source rows are seeded"
+        "twenty-eight source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -732,7 +757,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("live source count");
     assert_eq!(uke, 10, "ten UKE sources are seeded");
-    assert_eq!(live, 4, "four live sources are seeded");
+    assert_eq!(live, 5, "five live sources are seeded");
     let geospatial: i64 =
         sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'GEOSPATIAL'")
             .fetch_one(&pool)
@@ -896,6 +921,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "satnogs-worker",
             "future-b",
             "osm-overpass-worker",
+            "aprs",
             "brandmeister",
             "fm-poland",
             "sondehub",
@@ -1106,7 +1132,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "category=LIVE_RF")
             .await
             .len(),
-        4
+        5
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=UNCATEGORIZED").await,
@@ -1122,7 +1148,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "kind=LIVE_STREAM").await,
-        vec!["sondehub"]
+        vec!["aprs", "sondehub"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=OK").await,
@@ -1142,6 +1168,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "celestrak-worker",
             "satnogs-worker",
             "osm-overpass-worker",
+            "aprs",
             "fm-poland",
             "sondehub",
             "web-sdr",
@@ -1154,7 +1181,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=false").await,
-        vec!["openaip-worker", "legacy-worker"]
+        vec!["openaip-worker", "aprs", "legacy-worker"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
