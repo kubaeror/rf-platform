@@ -25,6 +25,7 @@ import {
 } from './drapLayer'
 import { useDrapGrid } from './usePropagation'
 import { formatPfu, xrayClassFromFlux } from './format'
+import { Sparkline } from './Sparkline'
 
 const AS_OF = '2026-12-04T09:20:00Z'
 const ALERT_AT = '2026-12-04T08:45:00Z'
@@ -131,7 +132,7 @@ const DEFAULT_SERIES: Record<
 function makeSeries(
   product: string,
   values: number[],
-  options: { component?: string; hours?: number } = {},
+  options: { component?: string; hours?: number; stale?: boolean } = {},
 ): PropagationSeriesResponse {
   const start = Date.parse('2026-12-04T05:00:00Z')
   const items = values.map((value, index) => ({
@@ -156,7 +157,7 @@ function makeSeries(
     returned: items.length,
     truncated: false,
     as_of: items.at(-1)?.valid_at ?? null,
-    stale: false,
+    stale: options.stale ?? false,
     items,
   }
 }
@@ -233,7 +234,7 @@ describe('Propagation page', () => {
     expect(geomagnetic).toHaveTextContent('Kp 1m (szacowany)')
     expect(geomagnetic).toHaveTextContent('4,7')
     expect(geomagnetic).toHaveTextContent('5,3')
-    expect(geomagnetic).toHaveTextContent('Stan na: 04.12.2026 09:20 UTC')
+    expect(geomagnetic).toHaveTextContent('Stan na: 04.12.2026 09:30 UTC')
     expect(within(geomagnetic).queryByTestId('stale-badge')).toBeNull()
 
     expect(screen.getByTestId('solar-wind-card')).toHaveTextContent('558 km/s')
@@ -300,10 +301,52 @@ describe('Propagation page', () => {
     expect(within(xray).getByTestId('stale-badge')).toHaveTextContent(
       'Nieaktualne',
     )
-    expect(xray).toHaveTextContent('Stan na: 04.12.2026 07:00 UTC')
+    expect(xray).toHaveTextContent('Stan na: 04.12.2026 09:30 UTC')
     expect(
       within(screen.getByTestId('proton-card')).queryByTestId('stale-badge'),
     ).toBeNull()
+  })
+
+  it('marks a card stale when a displayed scale snapshot is stale', async () => {
+    const summary = makeSummary()
+    summary.scales = {
+      ...summary.scales,
+      stale: true,
+      as_of: '2026-12-04T09:35:00Z',
+    }
+    installHandlers(summary)
+    renderWithProviders(<PropagationPage />)
+
+    await screen.findByTestId('xray-card')
+    const xray = screen.getByTestId('xray-card')
+
+    expect(within(xray).getByTestId('stale-badge')).toHaveTextContent(
+      'Nieaktualne',
+    )
+    expect(xray).toHaveTextContent('Stan na: 04.12.2026 09:35 UTC')
+  })
+
+  it('marks the solar-cycle card stale when the SSN series is stale', async () => {
+    installHandlers(makeSummary(), (product, hours) => {
+      const definition = DEFAULT_SERIES[product]
+      if (!definition) {
+        return makeSeries(product, [], { hours })
+      }
+
+      return makeSeries(product, definition.values, {
+        component: definition.component,
+        hours,
+        stale: product === 'solar_cycle_ssn_smoothed',
+      })
+    })
+    renderWithProviders(<PropagationPage />)
+
+    await screen.findByTestId('solar-cycle-card')
+    const solarCycle = screen.getByTestId('solar-cycle-card')
+
+    expect(within(solarCycle).getByTestId('stale-badge')).toHaveTextContent(
+      'Nieaktualne',
+    )
   })
 
   it('renders placeholders instead of crashing when products are missing', async () => {
@@ -401,9 +444,10 @@ describe('Propagation page', () => {
     expect(screen.getByTestId('propagation-attribution')).toBeInTheDocument()
   })
 
-  it('turns on the D-RAP map layer and navigates to the map', async () => {
+  it('turns on the D-RAP map layer, clears history and navigates to the map', async () => {
     installHandlers(makeSummary())
     const user = userEvent.setup()
+    useUiStore.setState({ asOf: '2026-09-30' })
 
     renderWithProviders(
       <Routes>
@@ -415,6 +459,7 @@ describe('Propagation page', () => {
 
     await screen.findByTestId('drap-card')
     expect(useUiStore.getState().filters.showDrapHaf).toBe(false)
+    expect(useUiStore.getState().asOf).toBe('2026-09-30')
 
     await user.click(
       within(screen.getByTestId('drap-card')).getByRole('button', {
@@ -423,6 +468,7 @@ describe('Propagation page', () => {
     )
 
     expect(useUiStore.getState().filters.showDrapHaf).toBe(true)
+    expect(useUiStore.getState().asOf).toBeNull()
     expect(await screen.findByTestId('map-route')).toBeInTheDocument()
   })
 
@@ -442,6 +488,21 @@ describe('Propagation formatting', () => {
     expect(formatPfu(0.228)).toBe('0,23')
     expect(xrayClassFromFlux(6e-7)).toBe('B6.0')
     expect(xrayClassFromFlux(9.99e-6)).toBe('M1.0')
+  })
+
+  it('stretches the sparkline to the card width with a fixed height', () => {
+    render(
+      <Sparkline
+        values={[1, 2, 3]}
+        label="Testowy wykres"
+        height={40}
+      />,
+    )
+
+    const chart = screen.getByRole('img', { name: 'Testowy wykres' })
+    expect(chart).toHaveAttribute('width', '100%')
+    expect(chart).toHaveAttribute('height', '40')
+    expect(chart).toHaveClass('w-full')
   })
 })
 

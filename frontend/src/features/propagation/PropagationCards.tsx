@@ -215,14 +215,16 @@ export function GeomagneticCard({
   const values = seriesValues(series)
   const gaugeValue = card.kp_3h ?? card.kp_estimated
   const hasData = hasValue(card.kp_3h) || hasValue(card.kp_estimated)
+  const asOf = latestTimestamp([card.as_of, scales.as_of])
+  const stale = card.stale || scales.stale
 
   return (
     <PropagationCard
       id="geomagnetic-card"
       title="Pole geomagnetyczne"
       description="Kp i skala G — wartości oficjalne i szacowane są zawsze rozdzielone."
-      asOf={card.as_of}
-      stale={card.stale}
+      asOf={asOf}
+      stale={stale}
     >
       {hasData ? (
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
@@ -366,14 +368,16 @@ export function XrayCard({
   const logValues = seriesValues(series)
     .filter((value) => value > 0)
     .map((value) => Math.log10(value))
+  const asOf = latestTimestamp([card.as_of, scales.as_of])
+  const stale = card.stale || scales.stale
 
   return (
     <PropagationCard
       id="xray-card"
       title="Rentgen / blackout radiowy"
       description="Klasa A/B/C/M/X i skala R; degradacja HF występuje po stronie dziennej."
-      asOf={card.as_of}
-      stale={card.stale}
+      asOf={asOf}
+      stale={stale}
     >
       {hasData ? (
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -421,13 +425,16 @@ export function ProtonCard({
   scales: PropagationScalesCard
   series: PropagationSeriesResponse | undefined
 }) {
+  const asOf = latestTimestamp([card.as_of, scales.as_of])
+  const stale = card.stale || scales.stale
+
   return (
     <PropagationCard
       id="proton-card"
       title="Burza radiacyjna"
       description="Protony ≥10 MeV i skala S; zagrożenie dla satelitów i HF na dużych szerokościach."
-      asOf={card.as_of}
-      stale={card.stale}
+      asOf={asOf}
+      stale={stale}
     >
       {hasValue(card.ge10mev_pfu) ? (
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -548,14 +555,21 @@ export function SolarCycleCard({
   const ssn = latestSeriesValue(ssnSeries)
   const hasData =
     hasValue(card.sfu) || f107Values.length > 0 || ssnValues.length > 0
+  const asOf = latestTimestamp([
+    card.as_of,
+    f107Series?.as_of,
+    ssnSeries?.as_of,
+  ])
+  const stale =
+    card.stale || Boolean(f107Series?.stale) || Boolean(ssnSeries?.stale)
 
   return (
     <PropagationCard
       id="solar-cycle-card"
       title="F10.7 i cykl słoneczny"
       description="Kontekst cyklu: strumień radiowy Słońca i wygładzona liczba plam."
-      asOf={card.as_of}
-      stale={card.stale}
+      asOf={asOf}
+      stale={stale}
     >
       {hasData ? (
         <dl className="grid grid-cols-2 gap-1">

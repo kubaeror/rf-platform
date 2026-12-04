@@ -1,5 +1,7 @@
 import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
 
+import { POLAND_BOUNDS } from '@/features/map/mapConfig'
+
 import { formatCoordinate, formatHafMhz, formatUtcDateTime } from './format'
 
 /** D-RAP values are HAF MHz, not absorption decibels. */
@@ -10,7 +12,7 @@ export const DRAP_SOURCE_ID = 'drap_haf'
 export const DRAP_LAYER_ID = 'drap_haf-fill'
 
 /** Poland's bounding box; the D-RAP API clips cells to this area. */
-export const DRAP_POLAND_BBOX = '14.1,49,24.2,54.9'
+export const DRAP_POLAND_BBOX = POLAND_BOUNDS.join(',')
 
 /** The API `step` is a stride multiplier; 1 means every grid cell. */
 export const DRAP_GRID_STEP = 1

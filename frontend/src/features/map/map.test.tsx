@@ -184,6 +184,7 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.airspaceLabels,
   LAYER_IDS.lorawanGatewayClusters,
   LAYER_IDS.lorawanGatewayCircles,
+  LAYER_IDS.drapHaf,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -2548,6 +2549,7 @@ describe('applyVisibility live layers', () => {
       'showLorawanGateways',
       [LAYER_IDS.lorawanGatewayClusters, LAYER_IDS.lorawanGatewayCircles],
     ],
+    ['showDrapHaf', [LAYER_IDS.drapHaf]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)

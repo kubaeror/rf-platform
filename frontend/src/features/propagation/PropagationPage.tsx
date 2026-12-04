@@ -42,6 +42,7 @@ function LoadingCards() {
  */
 export function PropagationPage() {
   const navigate = useNavigate()
+  const setAsOf = useUiStore((state) => state.setAsOf)
   const setFilters = useUiStore((state) => state.setFilters)
   const summaryQuery = usePropagationSummary()
   const summary = summaryQuery.data
@@ -57,6 +58,9 @@ export function PropagationPage() {
   const ssnSeries = usePropagationSeries('solar_cycle_ssn_smoothed', 8760)
 
   function showDrapOnMap() {
+    // The D-RAP grid is current-state only, so leave historical mode before
+    // enabling the overlay; otherwise the toggle would stay hidden on the map.
+    setAsOf(null)
     setFilters({ showDrapHaf: true })
     navigate('/map')
   }

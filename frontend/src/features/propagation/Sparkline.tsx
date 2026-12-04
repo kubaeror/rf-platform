@@ -1,3 +1,5 @@
+import { cn } from '@/lib/utils'
+
 interface SparklineProps {
   values: number[]
   label: string
@@ -69,9 +71,11 @@ export function Sparkline({
       data-testid={testId}
       role="img"
       aria-label={label}
+      width="100%"
+      height={height}
       viewBox={`0 0 ${VIEWBOX_WIDTH} ${height}`}
       preserveAspectRatio="none"
-      className={className}
+      className={cn('block w-full', className)}
     >
       {zeroLine ? (
         <line
