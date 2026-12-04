@@ -223,11 +223,13 @@
 **Rules:**
 - Document the source as **disabled/pending**, exact permission needed
   (`ops@packetbroker.net`), no owner/contact exposure, and the inferred frequency plan.
-- Deploy migration 0031, then a new `rf-lorawan-worker` app from the
-  `worker-runtime` image with `WORKER_SOURCE=lorawan-gateways`; keep the source
-  disabled. No API/frontend deploy is required for data (UI ships with the branch).
-- Post-deploy: confirm the worker logs "source disabled", `/api/v1/lorawan/gateways`
-  is empty/404, and the map toggle is off.
+- Deploy migration 0031. **Do not deploy a worker app while the source is
+  disabled/pending** (matching OpenAIP and MeshCore). Once written permission is
+  recorded and `LORAWAN` is flipped to enabled/approved, deploy a new
+  `rf-lorawan-worker` from the `worker-runtime` image with
+  `WORKER_SOURCE=lorawan-gateways`.
+- Post-migration: confirm `/api/v1/lorawan/gateways` is empty/404 and the map
+  toggle is off. No API/frontend deploy is required for data (UI ships with the branch).
 
 - [ ] **Step 1: Update docs, env, restore-drill schema 31, and counts.**
 - [ ] **Step 2: Run the full gates:** backend fmt/clippy/workspace tests,
