@@ -9,6 +9,7 @@ pub mod live_admin;
 pub mod los;
 pub mod manual_imports;
 pub mod map;
+pub mod satellites;
 pub mod scan;
 pub mod sources;
 pub mod stations;

@@ -814,6 +814,86 @@ pub struct Airspace {
     pub confidence: String,
 }
 
+/// One satellite catalog row for the list/search endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct SatelliteSummary {
+    pub id: uuid::Uuid,
+    pub norad_cat_id: i64,
+    pub name: String,
+    pub alt_names: Option<String>,
+    pub status: String,
+    pub categories: Vec<String>,
+    pub tle_epoch: Option<DateTime<Utc>>,
+    pub tle_age_hours: Option<f64>,
+    pub active_transponder_count: i64,
+    pub has_transponders: bool,
+}
+
+/// One transmitter, transceiver, or transponder attached to a satellite.
+#[derive(Debug, Clone, Serialize)]
+pub struct TransponderSummary {
+    pub id: uuid::Uuid,
+    pub description: String,
+    pub transmitter_type: String,
+    pub mode: Option<String>,
+    pub mode_id: Option<i32>,
+    pub uplink_low_hz: Option<i64>,
+    pub uplink_high_hz: Option<i64>,
+    pub downlink_low_hz: Option<i64>,
+    pub downlink_high_hz: Option<i64>,
+    pub baud: Option<f64>,
+    pub invert: bool,
+    pub status: String,
+    pub service: Option<String>,
+    pub frequency_violation: bool,
+    pub unconfirmed: bool,
+    pub license: String,
+    pub attribution: String,
+    pub citation: Option<String>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// One satellite plus its durable metadata and current (non-withdrawn)
+/// transponders. Positions are intentionally out of scope for C4.
+#[derive(Debug, Clone, Serialize)]
+pub struct SatelliteDetail {
+    pub id: uuid::Uuid,
+    pub norad_cat_id: i64,
+    pub name: String,
+    pub alt_names: Option<String>,
+    pub status: String,
+    pub categories: Vec<String>,
+    pub launched: Option<NaiveDate>,
+    pub decayed: Option<NaiveDate>,
+    pub operator: Option<String>,
+    pub countries: Option<String>,
+    pub website: Option<String>,
+    pub tle_epoch: Option<DateTime<Utc>>,
+    pub tle_age_hours: Option<f64>,
+    pub tle_license: Option<String>,
+    pub tle_attribution: Option<String>,
+    pub metadata_license: Option<String>,
+    pub metadata_attribution: Option<String>,
+    pub transponders: Vec<TransponderSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SatelliteQuery {
+    pub q: Option<String>,
+    pub category: Option<String>,
+    pub status: Option<String>,
+    #[serde(alias = "norad")]
+    pub norad_id: Option<i64>,
+    pub freq_hz: Option<i64>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub direction: Option<String>,
+    pub mode: Option<String>,
+    pub has_transponders: Option<bool>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AirportQuery {
     pub q: Option<String>,

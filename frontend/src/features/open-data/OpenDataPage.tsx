@@ -38,6 +38,7 @@ import type {
   EquipmentStation,
   ExternalOperator,
   NumberingPlan,
+  SatelliteSummary,
 } from '@/types/api'
 
 import {
@@ -57,14 +58,23 @@ import {
   OPERATOR_STATUSES,
   operatorStatusLabel,
   operatorStatusVariant,
+  SATELLITE_ATTRIBUTION,
+  SATELLITE_CATEGORIES,
+  SATELLITE_LICENSE,
+  SATELLITE_SOURCE_LABEL,
+  SATELLITE_STATUSES,
+  satelliteStatusLabel,
+  satelliteStatusVariant,
   useDebouncedValue,
   useEquipment,
   useEquipmentDetail,
   useExternalOperators,
   useNumberingPlans,
+  useSatellites,
   type EquipmentParams,
   type ExternalOperatorsParams,
   type NumberingPlansParams,
+  type SatellitesParams,
 } from './useOpenData'
 
 const ALL = 'ALL'
@@ -748,6 +758,224 @@ function EquipmentTab() {
   )
 }
 
+function SatellitesTable({ satellites }: { satellites: SatelliteSummary[] }) {
+  return (
+    <div className="rounded-lg border border-border">
+      <Table data-testid="satellites-table">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Nazwa</TableHead>
+            <TableHead>NORAD</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Kategorie</TableHead>
+            <TableHead className="text-right">Transpondery</TableHead>
+            <TableHead>Epoka TLE</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {satellites.map((satellite) => (
+            <TableRow key={satellite.id} data-testid="satellite-row">
+              <TableCell>
+                <div className="flex max-w-80 flex-col gap-0.5 whitespace-normal">
+                  <span className="font-medium">{satellite.name}</span>
+                  {satellite.alt_names ? (
+                    <span className="text-xs text-muted-foreground">
+                      {satellite.alt_names}
+                    </span>
+                  ) : null}
+                </div>
+              </TableCell>
+              <TableCell>
+                <code className="font-mono text-sm">
+                  {satellite.norad_cat_id}
+                </code>
+              </TableCell>
+              <TableCell>
+                <Badge variant={satelliteStatusVariant(satellite.status)}>
+                  {satelliteStatusLabel(satellite.status)}
+                </Badge>
+              </TableCell>
+              <TableCell>
+                <div className="flex flex-wrap gap-1">
+                  {satellite.categories.length > 0
+                    ? satellite.categories.map((category) => (
+                        <Badge key={category} variant="outline">
+                          {category}
+                        </Badge>
+                      ))
+                    : EMPTY_VALUE}
+                </div>
+              </TableCell>
+              <TableCell className="text-right">
+                {formatCount(satellite.active_transponder_count)}
+              </TableCell>
+              <TableCell className="text-muted-foreground">
+                {formatDate(satellite.tle_epoch)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
+}
+
+function SatellitesTab() {
+  const [category, setCategory] = useState(ALL)
+  const [status, setStatus] = useState(ALL)
+  const [search, setSearch] = useState('')
+  const [frequency, setFrequency] = useState('')
+  const [offset, setOffset] = useState(0)
+  const debouncedSearch = useDebouncedValue(search)
+  const debouncedFrequency = useDebouncedValue(frequency)
+  const query = debouncedSearch.trim()
+  const parsedFrequency = Number(debouncedFrequency.trim())
+  const frequencyHz =
+    Number.isFinite(parsedFrequency) && parsedFrequency > 0
+      ? Math.trunc(parsedFrequency)
+      : undefined
+
+  const params = useMemo<SatellitesParams>(
+    () => ({
+      q: query || undefined,
+      category: category === ALL ? undefined : category,
+      status: status === ALL ? undefined : status,
+      freq_hz: frequencyHz,
+      limit: OPEN_DATA_PAGE_SIZE,
+      offset,
+    }),
+    [category, frequencyHz, offset, query, status],
+  )
+
+  const { data, isPending, isError, isFetching, refetch } =
+    useSatellites(params)
+  const satellites = data?.items ?? []
+  const total = data?.total ?? 0
+  const hasActiveFilters =
+    category !== ALL ||
+    status !== ALL ||
+    search.trim() !== '' ||
+    frequency.trim() !== ''
+
+  function clearFilters() {
+    setCategory(ALL)
+    setStatus(ALL)
+    setSearch('')
+    setFrequency('')
+    setOffset(0)
+  }
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="open-data-satellites">
+      <div className="flex flex-wrap items-end gap-3">
+        <SearchField
+          label="Szukaj"
+          ariaLabel="Szukaj satelity"
+          placeholder="nazwa lub NORAD"
+          value={search}
+          onChange={(value) => {
+            setOffset(0)
+            setSearch(value)
+          }}
+        />
+
+        <FilterSelect
+          label="Kategoria"
+          ariaLabel="Filtr kategorii satelitów"
+          value={category}
+          onChange={(value) => {
+            setOffset(0)
+            setCategory(value)
+          }}
+        >
+          <SelectItem value={ALL}>Wszystkie kategorie</SelectItem>
+          {SATELLITE_CATEGORIES.map((option) => (
+            <SelectItem key={option} value={option}>
+              {option}
+            </SelectItem>
+          ))}
+        </FilterSelect>
+
+        <FilterSelect
+          label="Status"
+          ariaLabel="Filtr statusu satelitów"
+          value={status}
+          onChange={(value) => {
+            setOffset(0)
+            setStatus(value)
+          }}
+        >
+          <SelectItem value={ALL}>Wszystkie statusy</SelectItem>
+          {SATELLITE_STATUSES.map((option) => (
+            <SelectItem key={option} value={option}>
+              {satelliteStatusLabel(option)}
+            </SelectItem>
+          ))}
+        </FilterSelect>
+
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">Częstotliwość</span>
+          <Input
+            type="number"
+            min={1}
+            step={1}
+            inputMode="numeric"
+            aria-label="Filtr częstotliwości satelitów"
+            placeholder="Hz, np. 145825000"
+            value={frequency}
+            onChange={(event) => {
+              setOffset(0)
+              setFrequency(event.target.value)
+            }}
+            className="w-52"
+          />
+        </div>
+
+        {hasActiveFilters ? (
+          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
+            Wyczyść filtry
+          </Button>
+        ) : null}
+      </div>
+
+      <Provenance
+        source={SATELLITE_SOURCE_LABEL}
+        license={SATELLITE_LICENSE}
+        attribution={SATELLITE_ATTRIBUTION}
+      />
+
+      {isError ? (
+        <QueryError
+          label="katalogu satelitów"
+          hasData={satellites.length > 0}
+          onRetry={() => void refetch()}
+        />
+      ) : null}
+
+      {isPending ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Ładowanie satelitów…
+        </p>
+      ) : null}
+
+      {!isPending && !isError && satellites.length === 0 ? (
+        <EmptyState hasActiveFilters={hasActiveFilters} />
+      ) : null}
+
+      {satellites.length > 0 ? (
+        <SatellitesTable satellites={satellites} />
+      ) : null}
+
+      <Pagination
+        total={total}
+        offset={offset}
+        isFetching={isFetching}
+        onOffsetChange={setOffset}
+      />
+    </div>
+  )
+}
+
 function NumberingTable({ plans }: { plans: NumberingPlan[] }) {
   return (
     <div className="rounded-lg border border-border">
@@ -914,8 +1142,9 @@ function NumberingTab() {
 }
 
 /**
- * One authenticated page with three read-only UKE open-data registers. Every
- * tab keeps the original source strings; numbering values are never formatted.
+ * One authenticated page with the read-only UKE open-data registers and the
+ * satellite/transponder catalog. Every tab keeps the original source strings;
+ * numbering values are never formatted, and satellites have no map positions.
  */
 export function OpenDataPage() {
   return (
@@ -930,7 +1159,8 @@ export function OpenDataPage() {
         </h2>
         <p className="text-sm text-muted-foreground">
           Rejestry UKE: operatorzy telekomunikacyjni, urządzenia
-          niezlicencjonowane i tablice zagospodarowania numeracji.
+          niezlicencjonowane i tablice zagospodarowania numeracji oraz katalog
+          satelitów i transponderów.
         </p>
       </div>
 
@@ -945,6 +1175,9 @@ export function OpenDataPage() {
           <TabsTrigger value="numbering" className="max-lg:min-h-11">
             Numeracja
           </TabsTrigger>
+          <TabsTrigger value="satellites" className="max-lg:min-h-11">
+            Satelity
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -955,6 +1188,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="numbering">
           <NumberingTab />
+        </TabsContent>
+        <TabsContent value="satellites">
+          <SatellitesTab />
         </TabsContent>
       </Tabs>
     </section>

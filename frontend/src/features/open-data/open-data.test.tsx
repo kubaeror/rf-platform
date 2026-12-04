@@ -11,11 +11,13 @@ import type {
   EquipmentStation,
   ExternalOperator,
   NumberingPlan,
+  SatelliteSummary,
 } from '@/types/api'
 
 const operatorRequests: URL[] = []
 const equipmentRequests: URL[] = []
 const numberingRequests: URL[] = []
+const satelliteRequests: URL[] = []
 const detailRequests: URL[] = []
 
 beforeAll(() => {
@@ -31,6 +33,7 @@ beforeEach(() => {
   operatorRequests.length = 0
   equipmentRequests.length = 0
   numberingRequests.length = 0
+  satelliteRequests.length = 0
   detailRequests.length = 0
 })
 
@@ -142,6 +145,25 @@ function makePlan(overrides: Partial<NumberingPlan> = {}): NumberingPlan {
   return Object.assign(base, overrides)
 }
 
+function makeSatellite(
+  overrides: Partial<SatelliteSummary> = {},
+): SatelliteSummary {
+  const base: SatelliteSummary = {
+    id: '33333333-3333-4333-8333-333333333333',
+    norad_cat_id: 25544,
+    name: 'ISS',
+    alt_names: 'ZARYA, RS0ISS',
+    status: 'IN_ORBIT',
+    categories: ['active', 'amateur', 'stations'],
+    tle_epoch: '2026-12-03T14:29:06Z',
+    tle_age_hours: 12.5,
+    active_transponder_count: 2,
+    has_transponders: true,
+  }
+
+  return Object.assign(base, overrides)
+}
+
 function page<T>(items: T[]) {
   return { items, total: items.length, limit: 50, offset: 0 }
 }
@@ -163,6 +185,13 @@ function equipmentHandler(getItems: () => Equipment[] = () => []) {
 function numberingHandler(getItems: () => NumberingPlan[] = () => []) {
   return http.get('/api/v1/numbering-plans', ({ request }) => {
     numberingRequests.push(new URL(request.url))
+    return HttpResponse.json(page(getItems()))
+  })
+}
+
+function satelliteHandler(getItems: () => SatelliteSummary[] = () => []) {
+  return http.get('/api/v1/satellites', ({ request }) => {
+    satelliteRequests.push(new URL(request.url))
     return HttpResponse.json(page(getItems()))
   })
 }
@@ -199,12 +228,13 @@ async function selectOption(
 }
 
 describe('OpenDataPage', () => {
-  it('renders the three tabs and switches between datasets', async () => {
+  it('renders the four tabs and switches between datasets', async () => {
     const user = userEvent.setup()
     server.use(
       operatorsHandler(() => [makeOperator()]),
       equipmentHandler(() => [makeEquipment()]),
       numberingHandler(() => [makePlan()]),
+      satelliteHandler(() => [makeSatellite()]),
     )
 
     renderPage()
@@ -238,6 +268,17 @@ describe('OpenDataPage', () => {
       await screen.findByRole('tab', { name: 'Numeracja' }),
     ).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByText('12(5,7)')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Satelity' }))
+
+    expect(
+      await screen.findByRole('tab', { name: 'Satelity' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('ISS')).toBeInTheDocument()
+    expect(screen.getByText('25544')).toBeInTheDocument()
+    expect(screen.getByText('Na orbicie')).toBeInTheDocument()
+    expect(screen.getByText('amateur')).toBeInTheDocument()
+    expect(screen.getByText(/CC BY-SA 4\.0/)).toBeInTheDocument()
   })
 
   it('sends the operator search as a debounced q parameter', async () => {
@@ -333,12 +374,56 @@ describe('OpenDataPage', () => {
     expect(screen.getByText('12(5,7)')).toBeInTheDocument()
   })
 
+  it('sends satellite name, category, status, and frequency filters', async () => {
+    const user = userEvent.setup()
+    server.use(satelliteHandler(() => [makeSatellite()]))
+
+    renderPage()
+    await user.click(await screen.findByRole('tab', { name: 'Satelity' }))
+
+    await user.type(
+      await screen.findByRole('searchbox', { name: 'Szukaj satelity' }),
+      'ISS',
+    )
+    await waitFor(() => {
+      expect(satelliteRequests.at(-1)?.searchParams.get('q')).toBe('ISS')
+      expect(satelliteRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
+    await selectOption(user, 'Filtr kategorii satelitów', 'amateur')
+    await waitFor(() => {
+      expect(satelliteRequests.at(-1)?.searchParams.get('category')).toBe(
+        'amateur',
+      )
+    })
+
+    await selectOption(user, 'Filtr statusu satelitów', 'Na orbicie')
+    await waitFor(() => {
+      expect(satelliteRequests.at(-1)?.searchParams.get('status')).toBe(
+        'IN_ORBIT',
+      )
+    })
+
+    await user.type(
+      screen.getByRole('spinbutton', {
+        name: 'Filtr częstotliwości satelitów',
+      }),
+      '145825000',
+    )
+    await waitFor(() => {
+      expect(satelliteRequests.at(-1)?.searchParams.get('freq_hz')).toBe(
+        '145825000',
+      )
+    })
+  })
+
   it('shows the not-yet-run empty state on every tab', async () => {
     const user = userEvent.setup()
     server.use(
       operatorsHandler(() => []),
       equipmentHandler(() => []),
       numberingHandler(() => []),
+      satelliteHandler(() => []),
     )
 
     renderPage()
@@ -353,6 +438,11 @@ describe('OpenDataPage', () => {
     ).toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: 'Numeracja' }))
+    expect(
+      await screen.findByText(/worker nie uruchomił się jeszcze/i),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Satelity' }))
     expect(
       await screen.findByText(/worker nie uruchomił się jeszcze/i),
     ).toBeInTheDocument()
