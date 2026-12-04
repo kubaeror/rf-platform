@@ -161,16 +161,39 @@ async fn seed_gateways(pool: &PgPool) {
         },
     )
     .await;
+    // `retired_at` alone must be authoritative even when `hidden_at` is null.
+    insert_gateway(
+        pool,
+        GatewaySeed {
+            external_id: "pb:000013:ttn:retired-only-gw",
+            gateway_id: "retired-only-gw",
+            tenant_id: "ttn",
+            eui: None,
+            lat: 52.0,
+            lon: 21.0,
+            online: Some(true),
+            placement: Some("OUTDOOR"),
+            hidden_at: None,
+            retired_at: Some("2026-12-03T00:00:00Z"),
+        },
+    )
+    .await;
+}
+
+async fn set_lorawan_gate(pool: &PgPool, enabled: bool, license_status: &str) {
+    sqlx::query(
+        "UPDATE source_catalog SET enabled = $1, license_status = $2
+         WHERE key = 'LORAWAN'",
+    )
+    .bind(enabled)
+    .bind(license_status)
+    .execute(pool)
+    .await
+    .expect("set the LORAWAN gate for the test");
 }
 
 async fn approve_lorawan(pool: &PgPool) {
-    sqlx::query(
-        "UPDATE source_catalog SET enabled = true, license_status = 'approved'
-         WHERE key = 'LORAWAN'",
-    )
-    .execute(pool)
-    .await
-    .expect("approve LORAWAN for the test");
+    set_lorawan_gate(pool, true, "approved").await;
 }
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
@@ -197,12 +220,45 @@ async fn lorawan_gateways_are_hidden_while_the_source_is_pending(pool: PgPool) {
     .await;
     seed_gateways(&state.db).await;
 
-    let body = body_json(get(&app, "/api/v1/lorawan/gateways", &jar, IP_PENDING).await).await;
-    assert_eq!(
-        body["total"], 0,
-        "a disabled/pending source must not expose rows"
-    );
-    assert_eq!(body["items"], json!([]));
+    async fn assert_hidden(app: &Router, jar: &CookieJar, context: &str) {
+        let body = body_json(get(app, "/api/v1/lorawan/gateways", jar, IP_PENDING).await).await;
+        assert_eq!(body["total"], 0, "{context}: the list must stay empty");
+        assert_eq!(body["items"], json!([]), "{context}: no list items");
+
+        let detail = get(
+            app,
+            "/api/v1/lorawan/gateways/pb:000013:ttn:test-gw-01",
+            jar,
+            IP_PENDING,
+        )
+        .await;
+        assert_eq!(
+            detail.status(),
+            StatusCode::NOT_FOUND,
+            "{context}: the detail must stay hidden"
+        );
+        assert_eq!(
+            body_json(detail).await["error"]["message"],
+            "LoRaWAN gateway not found"
+        );
+    }
+
+    // The seeded default: disabled and pending.
+    set_lorawan_gate(&state.db, false, "pending").await;
+    assert_hidden(&app, &jar, "disabled/pending").await;
+
+    // Enabling alone is not enough while the licence is pending.
+    set_lorawan_gate(&state.db, true, "pending").await;
+    assert_hidden(&app, &jar, "enabled but licence pending").await;
+
+    // Approval alone is not enough while the source is disabled.
+    set_lorawan_gate(&state.db, false, "approved").await;
+    assert_hidden(&app, &jar, "approved but source disabled").await;
+
+    // Both halves of the gate together expose the rows.
+    set_lorawan_gate(&state.db, true, "approved").await;
+    let visible = body_json(get(&app, "/api/v1/lorawan/gateways", &jar, IP_PENDING).await).await;
+    assert_eq!(visible["total"], 3, "enabled and approved exposes rows");
 
     let detail = get(
         &app,
@@ -211,15 +267,8 @@ async fn lorawan_gateways_are_hidden_while_the_source_is_pending(pool: PgPool) {
         IP_PENDING,
     )
     .await;
-    assert_eq!(
-        detail.status(),
-        StatusCode::NOT_FOUND,
-        "a pending source must hide even an existing row"
-    );
-    assert_eq!(
-        body_json(detail).await["error"]["message"],
-        "LoRaWAN gateway not found"
-    );
+    assert_eq!(detail.status(), StatusCode::OK);
+    assert_eq!(body_json(detail).await["gateway_id"], "test-gw-01");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -303,6 +352,7 @@ async fn approved_gateways_are_listed_filtered_and_paginated(pool: PgPool) {
         ("tenant=other-tenant", 1),
         ("placement=OUTDOOR", 2),
         ("placement=indoor", 1),
+        ("q=retired-only-gw", 0),
     ] {
         let body = body_json(
             get(
@@ -353,6 +403,7 @@ async fn approved_gateways_are_listed_filtered_and_paginated(pool: PgPool) {
     for external_id in [
         "pb:000013:ttn:hidden-gw",
         "pb:000013:ttn:retired-gw",
+        "pb:000013:ttn:retired-only-gw",
         "pb:000013:ttn:missing-gw",
     ] {
         let response = get(

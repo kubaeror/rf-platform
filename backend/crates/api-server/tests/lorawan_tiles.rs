@@ -107,16 +107,35 @@ async fn seed_gateways(pool: &PgPool) {
         },
     )
     .await;
+    // `retired_at` alone must hide a row even when `hidden_at` is null.
+    insert_gateway(
+        pool,
+        GatewaySeed {
+            external_id: "pb:000013:ttn:test-gw-retired-only",
+            gateway_id: "test-gw-retired-only",
+            lat: 52.3,
+            lon: 21.3,
+            hidden_at: None,
+            retired_at: Some("2026-12-03T00:00:00Z"),
+        },
+    )
+    .await;
+}
+
+async fn set_lorawan_gate(pool: &PgPool, enabled: bool, license_status: &str) {
+    sqlx::query(
+        "UPDATE source_catalog SET enabled = $1, license_status = $2
+         WHERE key = 'LORAWAN'",
+    )
+    .bind(enabled)
+    .bind(license_status)
+    .execute(pool)
+    .await
+    .expect("set the LORAWAN gate for the test");
 }
 
 async fn approve_lorawan(pool: &PgPool) {
-    sqlx::query(
-        "UPDATE source_catalog SET enabled = true, license_status = 'approved'
-         WHERE key = 'LORAWAN'",
-    )
-    .execute(pool)
-    .await
-    .expect("approve LORAWAN for the test");
+    set_lorawan_gate(pool, true, "approved").await;
 }
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str, headers: HeaderMap) -> Response {
@@ -163,13 +182,37 @@ async fn lorawan_tile_is_empty_while_the_source_is_pending(pool: PgPool) {
     seed_gateways(&state.db).await;
 
     let uri = "/api/v1/map/tiles/lorawan_gateways/0/0/0.mvt";
+
+    for (enabled, license_status, context) in [
+        (false, "pending", "disabled/pending"),
+        (true, "pending", "enabled but licence pending"),
+        (false, "approved", "approved but source disabled"),
+    ] {
+        set_lorawan_gate(&state.db, enabled, license_status).await;
+        let response = get(&app, uri, &jar, IP_RENDER, HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::OK, "{context}");
+        assert_eq!(
+            header(&response, CONTENT_TYPE),
+            Some(MVT_CONTENT_TYPE),
+            "{context}"
+        );
+        assert!(
+            body_bytes(response).await.is_empty(),
+            "{context}: the tile must stay empty even with rows present"
+        );
+    }
+
+    // Both halves of the gate together render the layer.
+    set_lorawan_gate(&state.db, true, "approved").await;
     let response = get(&app, uri, &jar, IP_RENDER, HeaderMap::new()).await;
-    assert_eq!(response.status(), StatusCode::OK, "{uri}");
-    assert_eq!(header(&response, CONTENT_TYPE), Some(MVT_CONTENT_TYPE));
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = body_bytes(response).await;
     assert!(
-        body_bytes(response).await.is_empty(),
-        "a disabled/pending source must render an empty tile even with rows present"
+        !bytes.is_empty(),
+        "enabled and approved must render a non-empty tile"
     );
+    assert!(body_contains(&bytes, "lorawan_gateways"));
+    assert!(body_contains(&bytes, "test-gw-01"));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -231,7 +274,12 @@ async fn approved_lorawan_tile_renders_current_gateways_and_properties(pool: PgP
     assert!(body_contains(&bytes, "EU_863_870"));
     assert!(body_contains(&bytes, "inferred_pl"));
 
-    for marker in ["test-gw-hidden", "test-gw-retired", "secret-contact"] {
+    for marker in [
+        "test-gw-hidden",
+        "test-gw-retired",
+        "test-gw-retired-only",
+        "secret-contact",
+    ] {
         assert!(
             !body_contains(&bytes, marker),
             "{marker} must never reach the tile"
