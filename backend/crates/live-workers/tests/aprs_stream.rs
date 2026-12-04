@@ -413,8 +413,22 @@ async fn aprs_stream_backoff_resets_after_a_stable_session(pool: sqlx::PgPool) {
         drop(_writer);
         drop(_reader);
 
-        let (_reader, _writer) = accept_and_login(&listener).await;
-        let _ = elapsed_tx.send(closed_at.elapsed()).await;
+        let (stream, _) = listener.accept().await.expect("fourth connection");
+        let accepted_at = Instant::now();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        write_half
+            .write_all(b"# aprsc 3.0.2-g7b3beb4\r\n")
+            .await
+            .expect("banner");
+        let mut login = String::new();
+        reader.read_line(&mut login).await.expect("login line");
+        write_half
+            .write_all(b"# logresp SP5ABC unverified, server T2TEST\r\n")
+            .await
+            .expect("logresp");
+        let elapsed = accepted_at.duration_since(closed_at);
+        let _ = elapsed_tx.send(elapsed).await;
         sleep(Duration::from_secs(2)).await;
     });
 
@@ -599,7 +613,7 @@ async fn aprs_stream_keepalive_without_lines_degrades(pool: sqlx::PgPool) {
             && error
                 .as_deref()
                 .unwrap_or_default()
-                .contains("no APRS-IS line")
+                .contains("no APRS-IS line received yet")
         {
             degraded = true;
             break;

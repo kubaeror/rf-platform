@@ -738,6 +738,12 @@ fn valid_symbol_code(character: char) -> Option<char> {
     }
 }
 
+fn course_speed_field(text: &str) -> bool {
+    text.as_bytes()
+        .iter()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b' '))
+}
+
 fn parse_course_speed(rest: &str) -> Option<(Option<f64>, Option<f64>)> {
     let bytes = rest.as_bytes();
     if bytes.len() < 7 || bytes[3] != b'/' {
@@ -745,6 +751,9 @@ fn parse_course_speed(rest: &str) -> Option<(Option<f64>, Option<f64>)> {
     }
     let course_text = std::str::from_utf8(&bytes[..3]).ok()?;
     let speed_text = std::str::from_utf8(&bytes[4..7]).ok()?;
+    if !course_speed_field(course_text) || !course_speed_field(speed_text) {
+        return None;
+    }
 
     let course = if course_text
         .chars()
@@ -1062,7 +1071,7 @@ fn strip_extensions(rest: &str) -> (Option<f64>, String) {
                 .find(|character: char| !character.is_ascii_alphanumeric())
                 .unwrap_or(after_n.len());
             let total = 1 + end;
-            if total <= 4 {
+            if total <= 5 {
                 consumed = Some(total);
             }
         }
@@ -1347,13 +1356,16 @@ fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 }
 
 /// Heartbeat state for one APRS stream attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamHealth {
     connected: bool,
     logged_in: bool,
     /// Set on a successful login and preserved through a disconnect so the
     /// reconnect loop can tell whether the session was stable.
     logged_in_at: Option<Instant>,
+    /// A batch is still pending after a failed write. Keep the stream degraded
+    /// (and keep the last error) until a retry succeeds.
+    flush_error: Option<String>,
     status: HeartbeatStatus,
     stats: RunStats,
 }
@@ -1364,6 +1376,7 @@ impl StreamHealth {
             connected: false,
             logged_in: false,
             logged_in_at: None,
+            flush_error: None,
             status: HeartbeatStatus::Unknown,
             stats: RunStats::default(),
         }
@@ -1373,6 +1386,7 @@ impl StreamHealth {
         self.connected = false;
         self.logged_in = false;
         self.logged_in_at = None;
+        self.flush_error = None;
     }
 
     pub fn connected(&mut self) {
@@ -1425,12 +1439,22 @@ impl StreamHealth {
         self.status = HeartbeatStatus::Failed;
     }
 
-    pub fn flush_failed(&mut self) {
+    pub fn flush_failed(&mut self, error: impl Into<String>) {
+        self.flush_error = Some(error.into());
         self.stalled();
     }
 
+    /// A retrying flush reached the database: the pending error is cleared.
+    pub fn flush_succeeded(&mut self) {
+        self.flush_error = None;
+    }
+
+    pub fn flush_error(&self) -> Option<&str> {
+        self.flush_error.as_deref()
+    }
+
     pub fn keepalive(&mut self) {
-        self.status = if self.logged_in {
+        self.status = if self.logged_in && self.flush_error.is_none() {
             HeartbeatStatus::Ok
         } else {
             HeartbeatStatus::Degraded
@@ -1751,6 +1775,7 @@ async fn stream_connected(
     });
 
     let mut last_line_at = Instant::now();
+    let mut saw_line = false;
     let mut idle_deadline = last_line_at + ctx.config.aprs_read_timeout;
 
     let outcome = loop {
@@ -1771,16 +1796,30 @@ async fn stream_connected(
                 // A keepalive tick is not proof of life. The server sends a
                 // comment every ~20 s; a full heartbeat interval without any
                 // line is degraded, and the idle deadline closes the socket.
-                if last_line_at.elapsed() < ctx.config.aprs_heartbeat_interval {
-                    health.keepalive();
-                    write_heartbeat(ctx, health, None).await;
-                } else {
-                    let message = format!(
+                // A pending failed batch also keeps the stream degraded until
+                // a retry succeeds.
+                let message = if let Some(error) = health.flush_error().map(str::to_string) {
+                    Some(error)
+                } else if !saw_line {
+                    Some("no APRS-IS line received yet".to_string())
+                } else if last_line_at.elapsed() >= ctx.config.aprs_heartbeat_interval {
+                    Some(format!(
                         "no APRS-IS line for {} seconds",
                         last_line_at.elapsed().as_secs()
-                    );
-                    health.stalled();
-                    write_heartbeat(ctx, health, Some(&message)).await;
+                    ))
+                } else {
+                    None
+                };
+
+                match message {
+                    Some(message) => {
+                        health.stalled();
+                        write_heartbeat(ctx, health, Some(&message)).await;
+                    }
+                    None => {
+                        health.keepalive();
+                        write_heartbeat(ctx, health, None).await;
+                    }
                 }
                 filter.prune(Utc::now());
             }
@@ -1796,6 +1835,7 @@ async fn stream_connected(
                     None => break Err(anyhow!("the APRS-IS reader task ended")),
                 };
                 last_line_at = Instant::now();
+                saw_line = true;
                 idle_deadline = last_line_at + ctx.config.aprs_read_timeout;
                 if line.is_empty() {
                     continue;
@@ -1848,6 +1888,7 @@ async fn flush(
     match db::upsert_aprs_batch(&ctx.pool, &drafts).await {
         Ok(stats) => {
             pending.clear();
+            health.flush_succeeded();
             // Every accepted packet is `seen`; only a row whose upsert actually
             // changed current state is `changed`.
             health.stats.seen = health.stats.seen.saturating_add(stats.seen);
@@ -1855,8 +1896,8 @@ async fn flush(
             Ok(())
         }
         Err(error) => {
-            health.flush_failed();
             let message = short_error(&error);
+            health.flush_failed(message.clone());
             write_heartbeat(ctx, health, Some(&message)).await;
             Err(error)
         }
@@ -2029,6 +2070,18 @@ mod tests {
         assert_eq!(packet.altitude_m, Some(32.004));
         assert_eq!(packet.comment.as_deref(), Some("Dom#AKB"));
         assert_eq!(packet.packet_type, "POSITION");
+    }
+
+    #[test]
+    fn n_status_extension_caps_at_five_bytes() {
+        let raw = "SP1AKB-7>APRSMC,TCPIP*,qAR,SP1AZ-5:!5354.41N/01414.42E#Dom/N1234";
+        let packet = parse_tnc2_at(raw, fixture_time()).expect("fixture parses");
+        assert_eq!(packet.comment.as_deref(), Some("Dom"));
+
+        // More than four payload characters is not the documented `/N` form.
+        let raw = "SP1AKB-7>APRSMC,TCPIP*,qAR,SP1AZ-5:!5354.41N/01414.42E#Dom/N12345";
+        let packet = parse_tnc2_at(raw, fixture_time()).expect("fixture parses");
+        assert_eq!(packet.comment.as_deref(), Some("Dom/N12345"));
     }
 
     #[test]
@@ -2277,6 +2330,16 @@ mod tests {
         health.begin_session();
         health.logged_in();
 
+        // Seed a successful heartbeat so the test can prove a later keepalive
+        // does not advance last_success_at while the failed batch is pending.
+        write_heartbeat(&ctx, &health, None).await;
+        let first_success: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT last_success_at FROM worker_heartbeats WHERE worker = 'aprs'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("initial success");
+
         let error = flush(&ctx, &mut pending, &mut health)
             .await
             .expect_err("the injected insert failure must surface");
@@ -2284,6 +2347,37 @@ mod tests {
         assert_eq!(pending.len(), 1, "a failed batch is retained for retry");
         assert_eq!(health.status(), HeartbeatStatus::Degraded);
         assert_eq!(health.stats(), RunStats::default());
+        let flush_error = health
+            .flush_error()
+            .expect("the failed batch is tracked")
+            .to_string();
+
+        // A keepalive tick must not turn a pending failed batch into OK or
+        // clear the error/last success.
+        health.keepalive();
+        assert_eq!(health.status(), HeartbeatStatus::Degraded);
+        write_heartbeat(&ctx, &health, Some(&flush_error)).await;
+
+        let (status, last_error, last_success): (String, Option<String>, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                "SELECT status, last_error, last_success_at \
+             FROM worker_heartbeats WHERE worker = 'aprs'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("APRS heartbeat");
+        assert_eq!(status, "DEGRADED");
+        assert!(
+            last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("simulated"),
+            "{last_error:?}"
+        );
+        assert_eq!(
+            last_success, first_success,
+            "a degraded keepalive must not refresh last_success_at"
+        );
 
         let (status, last_error): (String, Option<String>) = sqlx::query_as(
             "SELECT status, last_error FROM worker_heartbeats WHERE worker = 'aprs'",
