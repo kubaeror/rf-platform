@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use blob_store::ManualImportStore;
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use worker_runtime::sources::noaa_swpc::{PRODUCTS, ProductKind};
+use worker_runtime::sources::noaa_swpc::{PRODUCTS, ProductKind, ProductSpec};
 use worker_runtime::{HeartbeatStatus, WorkerSource, run_once};
 
 const KP_3H: &[u8] = include_bytes!("fixtures/phase_c9/noaa/kp_3h.json");
@@ -219,11 +220,13 @@ async fn suppress_all_but(pool: &PgPool, due: &[&str]) {
         }
         sqlx::query(
             "INSERT INTO space_weather_feed_state
-                 (source_key, product, last_attempt_at, expected_interval_secs,
-                  stale_after_secs)
-             VALUES ('NOAA_SWPC', $1, now(), $2, $3)
+                 (source_key, product, last_success_at, last_attempt_at,
+                  last_error, expected_interval_secs, stale_after_secs)
+             VALUES ('NOAA_SWPC', $1, now(), now(), NULL, $2, $3)
              ON CONFLICT (source_key, product) DO UPDATE SET
+                 last_success_at = now(),
                  last_attempt_at = now(),
+                 last_error = NULL,
                  expected_interval_secs = EXCLUDED.expected_interval_secs,
                  stale_after_secs = EXCLUDED.stale_after_secs",
         )
@@ -278,6 +281,124 @@ async fn observation_count(pool: &PgPool, product: &str) -> i64 {
     .fetch_one(pool)
     .await
     .unwrap()
+}
+
+async fn budget_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM fetch_budget WHERE source_key = 'NOAA_SWPC'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Seeds the post-failure state: a successful observation an hour ago, a
+/// failed attempt a minute ago, and a cache backoff. The daily cadence has not
+/// elapsed, so only the failure-aware retry rule can make this product due.
+async fn seed_failed_feed_state(
+    pool: &PgPool,
+    spec: &ProductSpec,
+    base_url: &str,
+    next_allowed_at: DateTime<Utc>,
+    last_error: &str,
+) {
+    sqlx::query(
+        "INSERT INTO space_weather_feed_state
+             (source_key, product, last_success_at, last_attempt_at, last_error,
+              expected_interval_secs, stale_after_secs)
+         VALUES ('NOAA_SWPC', $1, now() - interval '1 hour',
+                 now() - interval '1 minute', $2, $3, $4)
+         ON CONFLICT (source_key, product) DO UPDATE SET
+             last_success_at = now() - interval '1 hour',
+             last_attempt_at = now() - interval '1 minute',
+             last_error = EXCLUDED.last_error,
+             expected_interval_secs = EXCLUDED.expected_interval_secs,
+             stale_after_secs = EXCLUDED.stale_after_secs",
+    )
+    .bind(spec.name)
+    .bind(last_error)
+    .bind(spec.group.expected_interval_secs())
+    .bind(spec.group.stale_after_secs())
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let request_key = format!("{}{}", base_url.trim_end_matches('/'), spec.path);
+    sqlx::query(
+        "INSERT INTO fetch_cache
+             (source_key, request_key, fetched_at, next_allowed_at, status)
+         VALUES ('NOAA_SWPC', $1, now(), $2, 'ERROR')
+         ON CONFLICT (source_key, request_key) DO UPDATE SET
+             fetched_at = now(),
+             next_allowed_at = EXCLUDED.next_allowed_at,
+             status = 'ERROR'",
+    )
+    .bind(request_key)
+    .bind(next_allowed_at)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn assert_daily_product_retries_on_cache_backoff(
+    pool: &PgPool,
+    last_error: &str,
+    backoff_secs: i64,
+) {
+    let spec = PRODUCTS
+        .iter()
+        .find(|spec| spec.name == "f107_30d")
+        .expect("the daily F10.7 product");
+    suppress_all_but(pool, &["f107_30d"]).await;
+    let server = MockServer::new(happy_responses()).await;
+    set_source(pool, &server.base_url).await;
+    seed_failed_feed_state(
+        pool,
+        spec,
+        &server.base_url,
+        Utc::now() + chrono::Duration::seconds(backoff_secs),
+        last_error,
+    )
+    .await;
+
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .expect("a backoff-only skip is not an error")
+        .expect("automatic worker stats");
+    assert_eq!(stats.seen, 0);
+    assert!(
+        server.requests().await.is_empty(),
+        "the cache backoff is still active"
+    );
+    assert_eq!(
+        budget_count(pool).await,
+        0,
+        "no due work means no budget reservation"
+    );
+
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'NOAA_SWPC' AND request_key LIKE $1",
+    )
+    .bind(format!("%{}", spec.path))
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let stats = run_once(pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .expect("the retry succeeds")
+        .expect("automatic worker stats");
+    assert_eq!(stats.seen, 30, "the full 30-day F10.7 file is fetched");
+    assert_eq!(server.requests().await.len(), 1);
+    assert_eq!(observation_count(pool, "f107").await, 30);
+    let last_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM space_weather_feed_state
+         WHERE source_key = 'NOAA_SWPC' AND product = 'f107_30d'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(last_error.is_none(), "a successful retry clears the error");
 }
 
 async fn sync(
@@ -619,12 +740,26 @@ async fn second_run_is_idempotent_and_due_time_gating_limits_fetches(pool: PgPoo
     let (first, _) = sync(&pool, happy_responses()).await;
     first.expect("first sync succeeds");
     let before = observation_count(&pool, "kp_1m").await;
+    let used_before: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'NOAA_SWPC'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
 
     let (second, requests) = sync(&pool, happy_responses()).await;
     let stats = second.expect("a run with nothing due still succeeds");
     assert!(requests.is_empty(), "nothing is due after a successful run");
     assert_eq!(stats.seen, 0);
     assert!(!stats.skipped);
+    let used_after: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'NOAA_SWPC'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        used_after, used_before,
+        "a no-work run must not reserve budget"
+    );
 
     suppress_all_but(&pool, &["kp_1m"]).await;
     let (third, requests) = sync(&pool, happy_responses()).await;
@@ -843,22 +978,56 @@ async fn a_429_backs_off_and_never_blanks_the_last_good_row(pool: PgPool) {
     .unwrap();
     assert!(budget_next.is_some_and(|next| next > Utc::now()));
 
-    // The next immediate run must be skipped by the budget/backoff rule.
+    // The next immediate run has no due work (the cache backoff is active),
+    // so it does not reserve budget or fetch again.
     let stats = run_once(&pool, &store, WorkerSource::NoaaSwpc)
         .await
-        .expect("a budget skip is not an error")
+        .expect("a backoff-only run is not an error")
         .expect("automatic worker stats");
-    assert!(stats.skipped);
+    assert_eq!(stats.seen, 0);
+    assert!(!stats.skipped);
     assert_eq!(
         server.requests().await.len(),
         1,
-        "the skipped run never fetched again"
+        "the backoff-only run never fetched again"
     );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn a_5xx_retries_three_times_then_keeps_the_last_good_row(pool: PgPool) {
+async fn a_429_stops_the_rest_of_the_run_immediately(pool: PgPool) {
+    suppress_all_but(&pool, &["kp_1m", "kp_3h"]).await;
+
+    let mut responses = happy_responses();
+    responses.insert(
+        "/json/planetary_k_index_1m.json".to_string(),
+        rate_limited(),
+    );
+    let server = MockServer::new(responses).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+    let error = run_once(&pool, &store, WorkerSource::NoaaSwpc)
+        .await
+        .expect_err("429 fails the run");
+    assert!(
+        error.to_string().to_ascii_lowercase().contains("rate"),
+        "unexpected: {error}"
+    );
+    assert_eq!(
+        server.requests().await.len(),
+        1,
+        "the later kp_3h product must not be requested after a 429"
+    );
+    assert_eq!(
+        observation_count(&pool, "kp_3h").await,
+        0,
+        "no later product was written"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn a_5xx_backs_off_immediately_and_keeps_the_last_good_row(pool: PgPool) {
     suppress_all_but(&pool, &["kp_1m"]).await;
     seed_observation(&pool, "kp_1m", "", 0.42).await;
 
@@ -870,7 +1039,7 @@ async fn a_5xx_retries_three_times_then_keeps_the_last_good_row(pool: PgPool) {
     let (result, requests) = sync(&pool, responses).await;
     let error = result.expect_err("5xx fails the run");
     assert!(error.to_string().contains("503"), "unexpected: {error}");
-    assert_eq!(requests.len(), 3, "the request is retried twice");
+    assert_eq!(requests.len(), 1, "5xx is not retried inline");
 
     let value: f64 = sqlx::query_scalar(
         "SELECT value FROM space_weather_observations
@@ -891,6 +1060,28 @@ async fn a_5xx_retries_three_times_then_keeps_the_last_good_row(pool: PgPool) {
     .unwrap();
     assert_eq!(cache.0, "ERROR");
     assert!(cache.1.is_some_and(|next| next > Utc::now()));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn daily_product_503_retry_uses_the_cache_backoff(pool: PgPool) {
+    assert_daily_product_retries_on_cache_backoff(
+        &pool,
+        "NOAA SWPC f107_30d unavailable: HTTP 503",
+        480,
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn daily_product_404_retry_uses_the_permanent_backoff(pool: PgPool) {
+    assert_daily_product_retries_on_cache_backoff(
+        &pool,
+        "NOAA SWPC f107_30d fetch failed: HTTP 404",
+        1_800,
+    )
+    .await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -993,6 +1184,33 @@ async fn a_drap_404_keeps_the_last_good_grid(pool: PgPool) {
     .await
     .unwrap();
     assert!(state.unwrap().contains("404"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn duplicate_observation_keys_are_deduped_before_upsert(pool: PgPool) {
+    suppress_all_but(&pool, &["kp_1m"]).await;
+
+    let mut payload: Value = serde_json::from_slice(KP_1M).expect("Kp 1m fixture");
+    let duplicate = payload
+        .as_array()
+        .unwrap()
+        .first()
+        .expect("one Kp 1m row")
+        .clone();
+    payload.as_array_mut().unwrap().push(duplicate);
+    let body = serde_json::to_vec(&payload).unwrap();
+
+    let mut responses = HashMap::new();
+    responses.insert("/json/planetary_k_index_1m.json".to_string(), ok(&body));
+    let (result, requests) = sync(&pool, responses).await;
+    let stats = result.expect("duplicate keys must not abort the upsert");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        stats.seen, 359,
+        "the duplicate is collapsed before batching"
+    );
+    assert_eq!(observation_count(&pool, "kp_1m").await, 359);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

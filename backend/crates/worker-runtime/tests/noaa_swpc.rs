@@ -110,31 +110,61 @@ fn product_map_matches_the_brief_cadences_and_groups() {
 }
 
 #[test]
-fn due_gating_uses_the_group_interval_and_respects_backoff() {
+fn due_gating_uses_success_cadence_and_cache_backoff_for_retries() {
     let now = utc(2026, 12, 4, 10, 0, 0);
-    assert!(is_due(None, None, 300, now));
+    // Never succeeded and no backoff: due immediately.
+    assert!(is_due(None, false, None, 300, now));
+    // Normal cadence is measured from the last success.
     assert!(is_due(
         Some(now - chrono::Duration::seconds(300)),
+        false,
         None,
         300,
         now
     ));
     assert!(!is_due(
         Some(now - chrono::Duration::seconds(299)),
+        false,
         None,
         300,
         now
     ));
     assert!(!is_due(
         Some(now - chrono::Duration::seconds(400)),
+        false,
         Some(now + chrono::Duration::seconds(1)),
         300,
         now
     ));
     assert!(is_due(
         Some(now - chrono::Duration::seconds(400)),
+        false,
         Some(now - chrono::Duration::seconds(1)),
         300,
+        now
+    ));
+    // A failed daily product retries on the cache backoff, not on the 24 h
+    // cadence measured from its last success.
+    assert!(is_due(
+        Some(now - chrono::Duration::seconds(60)),
+        true,
+        Some(now - chrono::Duration::seconds(1)),
+        86_400,
+        now
+    ));
+    assert!(!is_due(
+        Some(now - chrono::Duration::seconds(60)),
+        true,
+        Some(now + chrono::Duration::seconds(480)),
+        86_400,
+        now
+    ));
+    // A successful daily product still waits a day.
+    assert!(!is_due(
+        Some(now - chrono::Duration::seconds(3_600)),
+        false,
+        None,
+        86_400,
         now
     ));
 }
