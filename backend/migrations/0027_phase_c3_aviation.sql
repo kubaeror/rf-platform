@@ -268,3 +268,11 @@ ON CONFLICT (source_key) DO NOTHING;
 UPDATE source_catalog
 SET refresh_interval_secs = 3600, daily_budget = 50
 WHERE key = 'OSM';
+
+-- `fetch_budget.min_interval_secs` and `daily_limit` are copied from
+-- `source_catalog` only on the first reservation. A production database that
+-- has already run the weekly OSM worker still carries the old 604800 s value,
+-- so update the existing budget row as well as the catalog default.
+UPDATE fetch_budget
+SET min_interval_secs = 3600, daily_limit = 50
+WHERE source_key = 'OSM';
