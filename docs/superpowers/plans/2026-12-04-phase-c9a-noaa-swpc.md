@@ -52,8 +52,8 @@
   - `space_weather_alerts`: id, source_key, product_id, issue_datetime, message_code, serial_number, message, fetched_at; unique `(source_key, product_id, issue_datetime)`.
   - `space_weather_grids`: id, source_key, product, valid_at, issued_at, lat_min/lat_max/lon_min/lon_max, lat_step/lon_step, rows, cols, grid_order, values real[], unit, quality, bbox_max, bbox_mean, fetched_at, raw_sha256; unique `(source_key, product, valid_at)`; checks for bounds, rows>0, cols>0, `array_length(values,1)=rows*cols`.
   - `space_weather_feed_state`: source_key, product, last_success_at, last_attempt_at, last_valid_at, last_error, expected_interval_secs, stale_after_secs; PK `(source_key, product)`.
-- Seed source `NOAA_SWPC` with the Global Constraints values, category `SPACE_WEATHER`, freshness `LIVE`, confidence `HIGH`.
-- Seed worker `noaa-swpc-worker` (`NOAA_SWPC`, `SPACE_WEATHER`, `PROPAGATION`, `LIVE_POLL`/`FETCH_SYNC`, `HTTP_JSON`, service/interval, endpoint `https://services.swpc.noaa.gov/`, `300s`, priority 70, enabled, `needs_network=true`, `needs_secrets=false`, retention 365).
+- Seed source `NOAA_SWPC` with the Global Constraints values, category `ENVIRONMENT`, freshness `LIVE`, confidence `HIGH`.
+- Seed worker `noaa-swpc-worker` (`NOAA_SWPC`, `ENVIRONMENT`, `WEATHER`, `LIVE_POLL`/`FETCH_SYNC`, `HTTP_JSON`, service/interval, endpoint `https://services.swpc.noaa.gov/`, `300s`, priority 70, enabled, `needs_network=true`, `needs_secrets=false`, retention 365).
 - Seed `source_freshness` LIVE.
 - Grants: no explicit migration grants; rely on the `rf_api` loop and established worker-runtime DSN pattern.
 - Counts: sources 32, workers 21, data_status 21.
