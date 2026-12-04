@@ -216,7 +216,7 @@
 
 **Files:**
 - Modify: `README.md`, `deploy/coolify.md`, `.env.example`,
-  `docs/restore-drill.md`, `docs/superpowers/plans/2026-12-04-phase-c-external-data.md`
+  `docs/runbooks/restore-drill.md`, `docs/superpowers/plans/2026-12-04-phase-c-external-data.md`
 - Modify: `scripts/check-docs.sh` if it pins schema/count values
 - Modify: `.superpowers/sdd/2026-12-04-phase-c-external-data/progress.md` after deploy
 
