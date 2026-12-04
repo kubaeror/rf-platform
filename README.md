@@ -21,10 +21,14 @@ data dump, and no third-party analytics.
   pinned to the same multi-arch digest; do not replace it with a floating tag.
 - **Redis 8.10.2** — cache and ephemeral coordination only. Losing Redis never
   loses data.
-- **S3-compatible storage** — raw source snapshots in the `rf-raw` bucket
-  (SeaweedFS in local Compose and in the Coolify deployment; any compatible
-  provider that exposes the same S3 API is an option). Only the scheduled
-  ingestor reads and writes this bucket; the API, live workers, watchdog, and
+- **S3-compatible storage** — the `rf-raw` bucket holds raw source snapshots
+  (written by the scheduled ingestor) and manual-import objects (uploaded and
+  downloaded through the API and consumed by the RepeaterBook worker).
+  SeaweedFS provides it in local Compose and Coolify; any compatible S3
+  provider works. The scheduled ingestor, the API manual-import store, and
+  every `worker-runtime` process receive the five `S3_*` variables; the worker
+  apps share the API's manual-import bucket/credentials unless a dedicated
+  worker credential is provisioned. Live workers, the watchdog, and the
   migration job have no S3 credentials. Backups use a separate off-host bucket
   with their own `BACKUP_S3_*` / `AWS_*` credentials.
 - **Frontend** (`frontend/`) — Vite + React SPA served as static files by
@@ -525,11 +529,11 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `RF_BACKUP_PASSWORD` | Password assigned to `rf_backup`; never commit a production value. |
 | `RF_MAINT_PASSWORD` | Password assigned to `rf_maint`; never commit a production value. |
 | `REDIS_URL` | Redis connection string for caching and readiness checks. |
-| `S3_ENDPOINT` | S3-compatible endpoint for raw snapshot storage, read and written by the scheduled ingestor (SeaweedFS in local Compose and Coolify; any compatible provider). The API, live workers, watchdog, migration job, and backup jobs do not use it. |
-| `S3_REGION` | S3 region for the ingestor; SeaweedFS accepts `us-east-1`. |
-| `S3_ACCESS_KEY` | Ingestor-only S3 access key ID. Never grant it to the API, live workers, watchdog, migration job, or backup jobs. |
-| `S3_SECRET_KEY` | Ingestor-only S3 secret access key; generate a unique production value and never share it. |
-| `S3_BUCKET` | Ingestor bucket for raw source files (`rf-raw`). |
+| `S3_ENDPOINT` | S3-compatible endpoint for raw snapshots and manual imports (SeaweedFS in local Compose and Coolify; any compatible provider). Required by the scheduled ingestor, the API manual-import store, and every `worker-runtime` process. |
+| `S3_REGION` | S3 region for the ingestor, API manual imports, and `worker-runtime`; SeaweedFS accepts `us-east-1`. |
+| `S3_ACCESS_KEY` | S3 access key ID for the scheduled ingestor, API manual imports, and `worker-runtime`. The worker apps share the API's manual-import credentials unless a dedicated worker credential is provisioned. Never grant it to live workers, the watchdog, the migration job, or backup jobs. |
+| `S3_SECRET_KEY` | S3 secret access key for the scheduled ingestor, API manual imports, and `worker-runtime`; generate a unique production value. The worker apps share the API's manual-import credentials unless a dedicated worker credential is provisioned. |
+| `S3_BUCKET` | Bucket for raw snapshots and manual-import objects (`rf-raw`), used by the ingestor, the API, and `worker-runtime`. |
 | `API_BIND` | API listen address, default `0.0.0.0:8080`. |
 | `ROLE_SMOKE_BIND` | Optional fixed `host:port` for `scripts/role-smoke.sh`; unset means a dynamic free loopback port, and a pinned address must be free. |
 | `RUST_LOG` | `tracing` filter, for example `info` or `debug`. |
@@ -982,10 +986,12 @@ actual number of bytes received.
 ## Worker runtime
 
 `worker-runtime` is one shared image that selects exactly one source per process
-with `WORKER_SOURCE`. It reads the source policy from `source_catalog`, enforces
-the fetch budget and conditional GET (`ETag`/`Last-Modified`), and records
-`worker_heartbeats`, `worker_runs`, and `source_freshness`. External data never
-writes the regulatory `stations`/`network_sites` tables.
+with `WORKER_SOURCE`. It reads the source policy from `source_catalog` for every
+source. Auto-bulk sources enforce the fetch budget and conditional GET
+(`ETag`/`Last-Modified`); the `repeaterbook` source is the manual-inbox worker
+and does no HTTP fetch. Every source records `worker_heartbeats`,
+`worker_runs`, and `source_freshness`. External data never writes the
+regulatory `stations`/`network_sites` tables.
 
 | `WORKER_SOURCE` | Source key | Cadence | Content |
 | --- | --- | --- | --- |
@@ -1013,7 +1019,10 @@ WORKER_SOURCE=uke-numbering cargo run -p worker-runtime -- run
 
 In Coolify, deploy one Docker-image application per `WORKER_SOURCE` with the
 shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
-domain or healthcheck, one replica, and restart always. Deploy migration `0025`
+domain or healthcheck, one replica, and restart always. Use the API's
+manual-import `S3_*` values; the worker apps share that bucket/credentials
+unless a dedicated worker credential is provisioned. `S3_*` values are runtime
+secrets and must never be baked into the image or CI. Deploy migration `0025`
 first, then the five Phase B worker apps; the image deploy workflow does not
 patch these app UUIDs. See [`deploy/coolify.md`](deploy/coolify.md) for the
 complete list.
@@ -1443,9 +1452,10 @@ state rather than the current row. Omit it for live data.
 
 ### External open data
 
-All Phase B open-data endpoints require an authenticated session and return the
-same paginated `Page` envelope as the other list routes (`limit` is capped at
-200).
+All Phase B open-data endpoints require an authenticated session. The list
+endpoints return the same paginated `Page` envelope as the other list routes
+(`limit` is capped at 200); `/api/v1/equipment/{id}` returns a single
+`EquipmentDetail`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -1555,8 +1565,10 @@ use Redis for the login limiter.
 
 ## Data sources and licenses
 
-Every dataset keeps its license and source URL in `station_sources`. Derived
-output must preserve attribution.
+Every regulatory station dataset keeps its license and source URL in
+`station_sources`; the Phase B open-data sources keep provenance in their own
+tables and the shared `source_catalog`. Derived output must preserve
+attribution.
 
 | Source | Use | License / attribution |
 | --- | --- | --- |

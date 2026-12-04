@@ -12,7 +12,7 @@ the live workers, the watchdog, and the frontend.
 | --- | --- | --- | --- |
 | PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
-| SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots. |
+| SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots and manual imports. |
 | Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Runs schema migrations with the owner role, then the role bootstrap. |
 | API | Docker image application | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Axum HTTP API on port 8080. |
 | Ingestor image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
@@ -151,7 +151,11 @@ Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 `rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B app per UKE
 source. All share the worker image and the shared `DATABASE_URL`/`S3_*`
 environment. The RadioID worker fetches the public CSV daily; the RepeaterBook
-worker polls the manual inbox every five minutes.
+worker polls the manual inbox every five minutes. The public UKE endpoints are
+key-free, so no source API key is needed. `S3_*` is a runtime secret: the
+worker apps use the API's manual-import bucket/credentials unless a dedicated
+worker credential is provisioned, and it must never be baked into the image or
+CI.
 
 | Phase B app | `WORKER_SOURCE` | Cadence | Download / scope |
 | --- | --- | --- | --- |
@@ -658,17 +662,20 @@ which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
 - **Type:** Coolify one-click SeaweedFS service.
 - **Persistent volume:** mount the data directory (for example `/data`) so raw
   snapshots survive redeploys.
-- **S3 credentials:** generate a dedicated access key and secret in the
-  SeaweedFS configuration. Only the scheduled ingestor receives them; the API,
-  live workers, watchdog, migration job, and backup jobs must not share them.
-  Do not reuse the local development credentials.
+- **S3 credentials:** create the access key(s) and secret(s) in the SeaweedFS
+  configuration for `rf-raw`. The scheduled ingestor, the API manual-import
+  store, and every `worker-runtime` process require the five `S3_*` variables;
+  the worker apps share the API's manual-import bucket/credentials unless a
+  dedicated worker credential is provisioned. Do not give these credentials to
+  live workers, the watchdog, the migration job, or the backup jobs, and do not
+  reuse the local development credentials.
 - **Bucket:** create `rf-raw` after the service is running.
 - **Internal endpoint:** `http://<seaweedfs-service>:8333` is the S3 API used
-  by the ingestor for `rf-raw`. The backup SeaweedFS job reads the mounted
+  by the ingestor for raw snapshots and by the API/worker-runtime for
+  manual-import objects in `rf-raw`. The backup SeaweedFS job reads the mounted
   `SEAWEEDFS_DATA_DIR` locally and uploads the archive to the off-host
-  `BACKUP_S3_*` bucket, so it does not use this endpoint. The API does not use
-  S3 at all. Do not expose the S3 API publicly unless a specific source
-  requires it.
+  `BACKUP_S3_*` bucket, so it does not use this endpoint. Do not expose the S3
+  API publicly unless a specific source requires it.
 - **Backups:** snapshot or copy the data volume (see [Backups](#backups)).
 
 Archived raw files are immutable source snapshots. Losing them means
@@ -709,6 +716,11 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | --- | --- |
 | `DATABASE_URL` | `postgres://rf_api:<password>@<postgis-service>:5432/rf_platform` |
 | `REDIS_URL` | `redis://<redis-service>:6379` |
+| `S3_ENDPOINT` | `http://<seaweedfs-service>:8333` — manual-import store |
+| `S3_REGION` | `us-east-1` |
+| `S3_ACCESS_KEY` | SeaweedFS access key for `rf-raw`; required in production, never in CI |
+| `S3_SECRET_KEY` | SeaweedFS secret for `rf-raw`; required in production, never in CI |
+| `S3_BUCKET` | `rf-raw` |
 | `API_BIND` | `0.0.0.0:8080` |
 | `RUST_LOG` | `info` (use `debug` only while diagnosing) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
@@ -722,11 +734,15 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
 
-The API does **not** use S3: it has no `S3_*` variables and no access to the
-raw-snapshot bucket. Only the scheduled ingestor (which reads and writes
-`rf-raw`) and the host-run backup jobs (off-host backup bucket) hold S3
-credentials, and each purpose uses its own keys. No other resource, including
-live workers, the watchdog, and the migration job, receives an S3 credential.
+The API uses S3 only for manual imports: in production it requires the five
+`S3_*` variables for the `rf-raw` bucket, and the manual-import store falls back
+to memory only outside production. The scheduled ingestor reads and writes raw
+snapshots in the same bucket, and every `worker-runtime` process constructs the
+manual-import store, so all worker apps also need the five `S3_*` variables.
+The worker apps share the API's manual-import bucket/credentials unless a
+dedicated worker credential is provisioned. Live workers, the watchdog, and the
+migration job receive no S3 credentials. The host-run backup jobs use only the
+separate off-host `BACKUP_S3_*` / `AWS_*` credentials.
 
 Set `RF_ENV=production` on the API resource. This is required: with that value
 the API validates its configuration at startup and exits with an error when
@@ -1139,9 +1155,10 @@ The ingestor only needs DML rights on the data tables plus the ability to write
 `ingest_runs`; it does not create schema objects. It has no access to `users`,
 `sessions`, or `watchdogs`. The four history triggers stay `SECURITY INVOKER`,
 so `rf_ingestor` has direct `INSERT` on the four `*_state_history` tables and
-no `SELECT`/`UPDATE`/`DELETE`/`TRUNCATE` there. The S3 credentials are its own
-and must not be shared with any other resource, in particular not with the API
-or the backup jobs.
+no `SELECT`/`UPDATE`/`DELETE`/`TRUNCATE` there. The ingestor uses the `rf-raw`
+bucket, which is also the API/worker manual-import bucket. Use a dedicated
+ingestor key when one is provisioned; otherwise the same `S3_*` values can
+serve all `rf-raw` consumers. Never reuse the off-host backup credentials.
 
 ### Host timer and manual runs
 
