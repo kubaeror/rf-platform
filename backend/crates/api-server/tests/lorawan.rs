@@ -20,6 +20,7 @@ use common::{CookieJar, body_json, login_as_admin, request, send, state};
 const IP_PENDING: &str = "198.51.100.90";
 const IP_LIST: &str = "198.51.100.91";
 const IP_VALIDATION: &str = "198.51.100.92";
+const IP_DUPLICATES: &str = "198.51.100.95";
 
 const ATTRIBUTION: &str = "Packet Broker Mapper API — The Things Network / The Things Industries and contributing network operators. Data shown as published by the operators.";
 
@@ -37,6 +38,10 @@ struct GatewaySeed<'a> {
 }
 
 async fn insert_gateway(pool: &PgPool, seed: GatewaySeed<'_>) {
+    insert_gateway_at(pool, seed, "2026-12-04T09:18:32Z").await;
+}
+
+async fn insert_gateway_at(pool: &PgPool, seed: GatewaySeed<'_>, source_updated_at: &str) {
     // The `raw` column keeps contact markers on purpose: the API must never
     // select it, even for a row whose stored snapshot still contains contacts.
     let raw = json!({
@@ -59,7 +64,7 @@ async fn insert_gateway(pool: &PgPool, seed: GatewaySeed<'_>) {
              ($1, '000013', $2, $3, $4, $5, $6,
               ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography,
               120.0, 5.0, $7, $8, 1, 'EU_863_870', 'inferred_pl',
-              '2026-12-04T09:18:32Z', '2026-11-01T00:00:00Z',
+              $13::timestamptz, '2026-11-01T00:00:00Z',
               '2026-12-04T10:00:00Z', $9::timestamptz, $10::timestamptz,
               $11, 'test-hash', $12)",
     )
@@ -75,6 +80,7 @@ async fn insert_gateway(pool: &PgPool, seed: GatewaySeed<'_>) {
     .bind(seed.retired_at)
     .bind(raw)
     .bind(ATTRIBUTION)
+    .bind(source_updated_at)
     .execute(pool)
     .await
     .expect("insert LoRaWAN gateway");
@@ -293,10 +299,11 @@ async fn approved_gateways_are_listed_filtered_and_paginated(pool: PgPool) {
     assert_eq!(body["limit"], 200, "the list defaults to 200 rows");
     assert_eq!(body["offset"], 0);
 
-    // Stable gateway_id ordering: test-gw-01, test-gw-02, test-gw-03.
+    // Stable group-key ordering: EUI 0000000000000001, EUI 0000000000000003,
+    // then the EUI-less group keyed by its external_id.
     assert_eq!(item(&body, 0)["gateway_id"], "test-gw-01");
-    assert_eq!(item(&body, 1)["gateway_id"], "test-gw-02");
-    assert_eq!(item(&body, 2)["gateway_id"], "test-gw-03");
+    assert_eq!(item(&body, 1)["gateway_id"], "test-gw-03");
+    assert_eq!(item(&body, 2)["gateway_id"], "test-gw-02");
 
     let first = item(&body, 0);
     assert_eq!(first["source"], "LORAWAN");
@@ -330,6 +337,11 @@ async fn approved_gateways_are_listed_filtered_and_paginated(pool: PgPool) {
         "the catalog licence text is exposed with the row"
     );
     assert_eq!(first["confidence"], "MEDIUM");
+    assert_eq!(first["registration_count"], 1);
+    assert_eq!(
+        first["registration_ids"],
+        json!(["pb:000013:ttn:test-gw-01"])
+    );
     assert!(
         first.get("raw").is_none(),
         "the API must never return the raw snapshot"
@@ -380,7 +392,7 @@ async fn approved_gateways_are_listed_filtered_and_paginated(pool: PgPool) {
     assert_eq!(page["total"], 3);
     assert_eq!(page["limit"], 1);
     assert_eq!(page["offset"], 1);
-    assert_eq!(item(&page, 0)["gateway_id"], "test-gw-02");
+    assert_eq!(item(&page, 0)["gateway_id"], "test-gw-03");
 
     let max = get(&app, "/api/v1/lorawan/gateways?limit=2000", &jar, IP_LIST).await;
     assert_eq!(max.status(), StatusCode::OK);
@@ -418,6 +430,170 @@ async fn approved_gateways_are_listed_filtered_and_paginated(pool: PgPool) {
             StatusCode::NOT_FOUND,
             "{external_id} must not be served"
         );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn duplicate_eui_registrations_are_one_list_group(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DUPLICATES,
+        "lorawan-duplicate-admin",
+        "lorawan duplicate password",
+    )
+    .await;
+    approve_lorawan(&state.db).await;
+
+    insert_gateway_at(
+        &state.db,
+        GatewaySeed {
+            external_id: "pb:000013:ttn:dup-gw-older",
+            gateway_id: "dup-gw-older",
+            tenant_id: "ttn",
+            eui: Some("00000000000000AA"),
+            lat: 52.0,
+            lon: 21.0,
+            online: Some(true),
+            placement: Some("OUTDOOR"),
+            hidden_at: None,
+            retired_at: None,
+        },
+        "2026-12-04T09:00:00Z",
+    )
+    .await;
+    insert_gateway_at(
+        &state.db,
+        GatewaySeed {
+            external_id: "pb:000013:ttnv2:dup-gw-newer",
+            gateway_id: "dup-gw-newer",
+            tenant_id: "ttnv2",
+            eui: Some("00000000000000AA"),
+            lat: 52.1,
+            lon: 21.1,
+            online: Some(false),
+            placement: Some("INDOOR"),
+            hidden_at: None,
+            retired_at: None,
+        },
+        "2026-12-04T10:00:00Z",
+    )
+    .await;
+    insert_gateway(
+        &state.db,
+        GatewaySeed {
+            external_id: "pb:000013:ttn:solo-gw",
+            gateway_id: "solo-gw",
+            tenant_id: "ttn",
+            eui: None,
+            lat: 52.2,
+            lon: 21.2,
+            online: Some(false),
+            placement: Some("OUTDOOR"),
+            hidden_at: None,
+            retired_at: None,
+        },
+    )
+    .await;
+
+    let body = body_json(get(&app, "/api/v1/lorawan/gateways", &jar, IP_DUPLICATES).await).await;
+    assert_eq!(
+        body["total"], 2,
+        "the total counts groups, not registrations"
+    );
+    let groups = body["items"].as_array().expect("groups");
+    assert_eq!(groups.len(), 2);
+
+    let duplicate = &groups[0];
+    assert_eq!(
+        duplicate["external_id"], "pb:000013:ttnv2:dup-gw-newer",
+        "the most recently updated registration represents the group"
+    );
+    assert_eq!(duplicate["gateway_id"], "dup-gw-newer");
+    assert_eq!(duplicate["tenant_id"], "ttnv2");
+    assert_eq!(duplicate["registration_count"], 2);
+    assert_eq!(
+        duplicate["registration_ids"],
+        json!(["pb:000013:ttn:dup-gw-older", "pb:000013:ttnv2:dup-gw-newer"])
+    );
+
+    let solo = &groups[1];
+    assert_eq!(solo["external_id"], "pb:000013:ttn:solo-gw");
+    assert_eq!(solo["registration_count"], 1);
+    assert_eq!(solo["registration_ids"], json!(["pb:000013:ttn:solo-gw"]));
+
+    // Filters select registrations before grouping: only the online member of
+    // the duplicate EUI remains, so its group count drops to one.
+    let online = body_json(
+        get(
+            &app,
+            "/api/v1/lorawan/gateways?online=true",
+            &jar,
+            IP_DUPLICATES,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(online["total"], 1);
+    assert_eq!(
+        online["items"][0]["external_id"],
+        "pb:000013:ttn:dup-gw-older"
+    );
+    assert_eq!(online["items"][0]["registration_count"], 1);
+    assert_eq!(
+        online["items"][0]["registration_ids"],
+        json!(["pb:000013:ttn:dup-gw-older"])
+    );
+
+    // A search matching both registrations still yields one group of two.
+    let searched = body_json(
+        get(
+            &app,
+            "/api/v1/lorawan/gateways?q=dup-gw",
+            &jar,
+            IP_DUPLICATES,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(searched["total"], 1);
+    assert_eq!(searched["items"][0]["registration_count"], 2);
+
+    // Pagination is by group key, then representative external_id.
+    let page = body_json(
+        get(
+            &app,
+            "/api/v1/lorawan/gateways?limit=1&offset=1",
+            &jar,
+            IP_DUPLICATES,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][0]["external_id"], "pb:000013:ttn:solo-gw");
+
+    // The detail endpoint still returns each registration individually.
+    for (external_id, gateway_id) in [
+        ("pb:000013:ttn:dup-gw-older", "dup-gw-older"),
+        ("pb:000013:ttnv2:dup-gw-newer", "dup-gw-newer"),
+    ] {
+        let detail = body_json(
+            get(
+                &app,
+                &format!("/api/v1/lorawan/gateways/{external_id}"),
+                &jar,
+                IP_DUPLICATES,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(detail["external_id"], external_id);
+        assert_eq!(detail["gateway_id"], gateway_id);
     }
 }
 

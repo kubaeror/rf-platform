@@ -1517,6 +1517,17 @@ pub struct LorawanGateway {
     pub confidence: String,
 }
 
+/// One list row: the representative registration plus its physical-gateway
+/// group metadata. Registrations sharing an EUI are one group; rows without an
+/// EUI group by their own `external_id`.
+#[derive(Debug, Clone, Serialize)]
+pub struct LorawanGatewayGroup {
+    #[serde(flatten)]
+    pub gateway: LorawanGateway,
+    pub registration_count: i64,
+    pub registration_ids: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LorawanGatewayQuery {
     pub q: Option<String>,

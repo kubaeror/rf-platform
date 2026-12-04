@@ -16,7 +16,7 @@ use sqlx::{PgPool, QueryBuilder};
 use super::like_pattern;
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
-use crate::models::{LorawanGateway, Page};
+use crate::models::{LorawanGateway, LorawanGatewayGroup, Page};
 
 /// The shared public visibility predicate. `g` is the `lorawan_gateways` alias.
 ///
@@ -41,6 +41,21 @@ const GATEWAY_COLUMNS: &str = "\
            g.frequency_plan_source, g.source_updated_at, g.first_seen_at, \
            g.last_synced_at, catalog.license, g.attribution, catalog.confidence \
     FROM lorawan_gateways g \
+    JOIN source_catalog catalog ON catalog.key = 'LORAWAN'";
+
+/// The grouped list projection. `representatives` supplies the selected
+/// registration, `group_meta` the group count and registration IDs.
+const GROUPED_GATEWAY_COLUMNS: &str = "\
+    SELECT r.id, 'LORAWAN' AS source, r.external_id, r.net_id::text AS net_id, \
+           r.tenant_id, r.gateway_id, r.eui::text AS eui, r.cluster_id, \
+           r.latitude AS lat, r.longitude AS lon, r.altitude_m, \
+           r.altitude_known, r.accuracy_m, r.online, r.antenna_placement, \
+           r.antenna_count, r.fine_timestamps, r.frequency_plan, \
+           r.frequency_plan_source, r.source_updated_at, r.first_seen_at, \
+           r.last_synced_at, catalog.license, r.attribution, catalog.confidence, \
+           group_meta.registration_count, group_meta.registration_ids \
+    FROM representatives r \
+    JOIN group_meta ON group_meta.group_key = r.group_key \
     JOIN source_catalog catalog ON catalog.key = 'LORAWAN'";
 
 /// Filters for `GET /api/v1/lorawan/gateways`.
@@ -114,23 +129,69 @@ impl From<LorawanGatewayRow> for LorawanGateway {
     }
 }
 
-/// List visible gateways in stable `gateway_id` order.
+#[derive(Debug, sqlx::FromRow)]
+struct LorawanGatewayGroupRow {
+    #[sqlx(flatten)]
+    gateway: LorawanGatewayRow,
+    registration_count: i64,
+    registration_ids: Vec<String>,
+}
+
+impl From<LorawanGatewayGroupRow> for LorawanGatewayGroup {
+    fn from(row: LorawanGatewayGroupRow) -> Self {
+        Self {
+            gateway: row.gateway.into(),
+            registration_count: row.registration_count,
+            registration_ids: row.registration_ids,
+        }
+    }
+}
+
+/// List visible gateways grouped by physical gateway.
+///
+/// The group key is the EUI when present, else the registration's own
+/// `external_id`. The representative is the most recently updated registration
+/// (`external_id` as the stable tie-break).
 pub async fn list_gateways(
     pool: &PgPool,
     filters: &LorawanFilters,
     page: Pagination,
-) -> Result<Page<LorawanGateway>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(GATEWAY_COLUMNS);
-    query.push(" WHERE ");
+) -> Result<Page<LorawanGatewayGroup>, ApiError> {
+    let mut query = QueryBuilder::<Postgres>::new(
+        "WITH filtered AS ( \
+             SELECT g.id, g.external_id, g.net_id, g.tenant_id, g.gateway_id, \
+                    g.eui, g.cluster_id, g.latitude, g.longitude, g.geom, \
+                    g.altitude_m, g.altitude_known, g.accuracy_m, g.online, \
+                    g.antenna_placement, g.antenna_count, g.fine_timestamps, \
+                    g.frequency_plan, g.frequency_plan_source, \
+                    g.source_updated_at, g.first_seen_at, g.last_synced_at, \
+                    g.attribution, \
+                    COALESCE(g.eui::text, g.external_id) AS group_key \
+             FROM lorawan_gateways g \
+             WHERE ",
+    );
     query.push(LORAWAN_VISIBLE_PREDICATE);
     push_lorawan_filters(&mut query, filters);
-    query.push(" ORDER BY g.gateway_id ASC, g.id ASC LIMIT ");
+    query.push(
+        "), representatives AS ( \
+             SELECT DISTINCT ON (f.group_key) f.* \
+             FROM filtered f \
+             ORDER BY f.group_key, f.source_updated_at DESC, f.external_id ASC \
+         ), group_meta AS ( \
+             SELECT f.group_key, count(*) AS registration_count, \
+                    array_agg(f.external_id ORDER BY f.external_id) AS registration_ids \
+             FROM filtered f \
+             GROUP BY f.group_key \
+         ) ",
+    );
+    query.push(GROUPED_GATEWAY_COLUMNS);
+    query.push(" ORDER BY r.group_key ASC, r.external_id ASC LIMIT ");
     query.push_bind(page.limit);
     query.push(" OFFSET ");
     query.push_bind(page.offset);
 
     let rows = query
-        .build_query_as::<LorawanGatewayRow>()
+        .build_query_as::<LorawanGatewayGroupRow>()
         .fetch_all(pool)
         .await
         .map_err(|error| query_error("LoRaWAN gateway list", error))?;
@@ -138,7 +199,7 @@ pub async fn list_gateways(
     let total = gateway_count(pool, filters).await?;
 
     Ok(Page {
-        items: rows.into_iter().map(LorawanGateway::from).collect(),
+        items: rows.into_iter().map(LorawanGatewayGroup::from).collect(),
         total,
         limit: page.limit,
         offset: page.offset,
@@ -166,9 +227,15 @@ pub async fn get_gateway(
 }
 
 async fn gateway_count(pool: &PgPool, filters: &LorawanFilters) -> Result<i64, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new("SELECT count(*) FROM lorawan_gateways g WHERE ");
+    let mut query = QueryBuilder::<Postgres>::new(
+        "SELECT count(*) FROM ( \
+             SELECT DISTINCT COALESCE(g.eui::text, g.external_id) AS group_key \
+             FROM lorawan_gateways g \
+             WHERE ",
+    );
     query.push(LORAWAN_VISIBLE_PREDICATE);
     push_lorawan_filters(&mut query, filters);
+    query.push(") grouped_rows");
     query
         .build_query_scalar::<i64>()
         .fetch_one(pool)

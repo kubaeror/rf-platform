@@ -13,7 +13,9 @@ use crate::AppState;
 use crate::db::lorawan::{self, LorawanFilters};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
-use crate::models::{LorawanGateway, LorawanGatewayDetailQuery, LorawanGatewayQuery, Page};
+use crate::models::{
+    LorawanGateway, LorawanGatewayDetailQuery, LorawanGatewayGroup, LorawanGatewayQuery, Page,
+};
 use crate::routes::normalize;
 
 use super::live::parse_bbox;
@@ -35,11 +37,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/lorawan/gateways/{external_id}", get(get_gateway))
 }
 
-/// Approved gateways with search, bbox, online, tenant, and placement filters.
+/// Approved gateways grouped by physical gateway, with search, bbox, online,
+/// tenant, and placement filters applying before grouping.
 pub async fn list_gateways(
     State(state): State<AppState>,
     Query(query): Query<LorawanGatewayQuery>,
-) -> Result<Json<Page<LorawanGateway>>, ApiError> {
+) -> Result<Json<Page<LorawanGatewayGroup>>, ApiError> {
     reject_as_of(query.as_of.as_deref())?;
 
     let filters = LorawanFilters {

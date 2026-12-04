@@ -22,6 +22,7 @@ use common::{CookieJar, body_json, login_as_admin, request, send, state};
 
 const IP_RENDER: &str = "198.51.100.93";
 const IP_AS_OF: &str = "198.51.100.94";
+const IP_DUPLICATES: &str = "198.51.100.96";
 
 const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
 const CURRENT_CACHE_CONTROL: &str = "private, max-age=60";
@@ -165,6 +166,158 @@ fn header(response: &Response, name: axum::http::header::HeaderName) -> Option<&
         .and_then(|value| value.to_str().ok())
 }
 
+/// A minimal protobuf wire reader, sufficient to inspect the MVT bytes this
+/// suite produces without adding a test-only dependency.
+enum Wire<'a> {
+    Varint(u64),
+    Fixed64,
+    Bytes(&'a [u8]),
+    Fixed32,
+}
+
+struct Proto<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Proto<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn varint(&mut self) -> Option<u64> {
+        let mut value = 0_u64;
+        let mut shift = 0_u32;
+
+        loop {
+            let byte = *self.bytes.get(self.pos)?;
+            self.pos += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+            shift += 7;
+            if shift >= 64 {
+                return None;
+            }
+        }
+    }
+
+    fn take(&mut self, length: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(length)?;
+        let slice = self.bytes.get(self.pos..end)?;
+        self.pos = end;
+        Some(slice)
+    }
+
+    fn next(&mut self) -> Option<(u64, Wire<'a>)> {
+        let key = self.varint()?;
+        let field = key >> 3;
+        let wire = match key & 7 {
+            0 => Wire::Varint(self.varint()?),
+            1 => {
+                self.take(8)?;
+                Wire::Fixed64
+            }
+            2 => {
+                let length = self.varint()? as usize;
+                Wire::Bytes(self.take(length)?)
+            }
+            5 => {
+                self.take(4)?;
+                Wire::Fixed32
+            }
+            _ => return None,
+        };
+        Some((field, wire))
+    }
+}
+
+fn integer_value(bytes: &[u8]) -> Option<i64> {
+    let mut proto = Proto::new(bytes);
+    while let Some((field, wire)) = proto.next() {
+        match (field, wire) {
+            (4 | 5, Wire::Varint(value)) => return Some(value as i64),
+            (6, Wire::Varint(value)) => {
+                return Some(((value >> 1) as i64) ^ -((value & 1) as i64));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn feature_tags(bytes: &[u8]) -> Vec<u32> {
+    let mut proto = Proto::new(bytes);
+    let mut tags = Vec::new();
+
+    while let Some((field, wire)) = proto.next() {
+        if field != 2 {
+            continue;
+        }
+        match wire {
+            Wire::Bytes(packed) => {
+                let mut packed = Proto::new(packed);
+                while let Some(value) = packed.varint() {
+                    tags.push(value as u32);
+                }
+            }
+            Wire::Varint(value) => tags.push(value as u32),
+            _ => {}
+        }
+    }
+
+    tags
+}
+
+/// Returns `(feature_count, registration_count)` for the named MVT layer.
+fn mvt_group_metrics(bytes: &[u8], layer_name: &str) -> Option<(usize, Option<i64>)> {
+    let mut tile = Proto::new(bytes);
+    while let Some((field, wire)) = tile.next() {
+        let Wire::Bytes(layer) = wire else {
+            continue;
+        };
+        if field != 3 {
+            continue;
+        }
+
+        let mut proto = Proto::new(layer);
+        let mut name = None;
+        let mut features: Vec<&[u8]> = Vec::new();
+        let mut keys: Vec<&str> = Vec::new();
+        let mut values: Vec<Option<i64>> = Vec::new();
+
+        while let Some((field, wire)) = proto.next() {
+            match (field, wire) {
+                (1, Wire::Bytes(value)) => name = std::str::from_utf8(value).ok(),
+                (2, Wire::Bytes(value)) => features.push(value),
+                (3, Wire::Bytes(value)) => keys.push(std::str::from_utf8(value).ok()?),
+                (4, Wire::Bytes(value)) => values.push(integer_value(value)),
+                _ => {}
+            }
+        }
+
+        if name != Some(layer_name) {
+            continue;
+        }
+
+        let registration_key = keys.iter().position(|key| *key == "registration_count");
+        let mut registration_count = None;
+        for feature in &features {
+            let tags = feature_tags(feature);
+            for pair in tags.as_chunks::<2>().0 {
+                if Some(pair[0] as usize) == registration_key {
+                    registration_count = values.get(pair[1] as usize).copied().flatten();
+                }
+            }
+        }
+
+        return Some((features.len(), registration_count));
+    }
+
+    None
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn lorawan_tile_is_empty_while_the_source_is_pending(pool: PgPool) {
@@ -217,6 +370,76 @@ async fn lorawan_tile_is_empty_while_the_source_is_pending(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn duplicate_eui_registrations_render_one_tile_feature(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DUPLICATES,
+        "lorawan-tile-duplicate-admin",
+        "lorawan tile duplicate password",
+    )
+    .await;
+
+    insert_gateway(
+        &state.db,
+        GatewaySeed {
+            external_id: "pb:000013:ttn:test-gw-dup-a",
+            gateway_id: "test-gw-dup-a",
+            lat: 52.0,
+            lon: 21.0,
+            hidden_at: None,
+            retired_at: None,
+        },
+    )
+    .await;
+    insert_gateway(
+        &state.db,
+        GatewaySeed {
+            external_id: "pb:000013:ttn:test-gw-dup-b",
+            gateway_id: "test-gw-dup-b",
+            lat: 52.05,
+            lon: 21.05,
+            hidden_at: None,
+            retired_at: None,
+        },
+    )
+    .await;
+    // `insert_gateway` hard-codes the same EUI for every row, which is exactly
+    // the duplicate-registration case under test.
+    approve_lorawan(&state.db).await;
+
+    let uri = "/api/v1/map/tiles/lorawan_gateways/0/0/0.mvt";
+    let response = get(&app, uri, &jar, IP_DUPLICATES, HeaderMap::new()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = body_bytes(response).await;
+
+    let (features, registration_count) =
+        mvt_group_metrics(&bytes, "lorawan_gateways").expect("lorawan layer");
+    assert_eq!(
+        features, 1,
+        "two registrations with the same EUI must be one feature"
+    );
+    assert_eq!(
+        registration_count,
+        Some(2),
+        "the feature must carry the group registration count"
+    );
+    assert!(body_contains(&bytes, "registration_count"));
+    assert!(
+        body_contains(&bytes, "test-gw-dup-a"),
+        "the stable tie-break representative must render"
+    );
+    assert!(
+        !body_contains(&bytes, "test-gw-dup-b"),
+        "the duplicate registration must not render as a second feature"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn approved_lorawan_tile_renders_current_gateways_and_properties(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
@@ -243,6 +466,10 @@ async fn approved_lorawan_tile_renders_current_gateways_and_properties(pool: PgP
 
     let bytes = body_bytes(response).await;
     assert!(!bytes.is_empty(), "{uri} must return a non-empty tile");
+    let (features, registration_count) =
+        mvt_group_metrics(&bytes, "lorawan_gateways").expect("lorawan layer");
+    assert_eq!(features, 1, "one visible registration is one feature");
+    assert_eq!(registration_count, Some(1));
     assert!(
         body_contains(&bytes, "lorawan_gateways"),
         "the tile must contain the ASCII layer name"
