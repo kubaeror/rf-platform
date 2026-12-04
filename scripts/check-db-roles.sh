@@ -75,8 +75,9 @@ DECLARE
     ];
     live_tables text[] := ARRAY[
         'live_repeaters', 'live_repeater_history', 'live_sondes',
-        'sonde_positions', 'live_aprs', 'web_sdr_receivers', 'web_sdr_checks',
-        'worker_heartbeats'
+        'sonde_positions', 'live_aprs', 'live_mesh_nodes',
+        'mesh_node_positions', 'mesh_node_optouts', 'mesh_source_state',
+        'web_sdr_receivers', 'web_sdr_checks', 'worker_heartbeats'
     ];
     live_read_tables text[] := ARRAY['worker_catalog'];
     live_insert_delete_tables text[] := ARRAY['worker_runs'];
