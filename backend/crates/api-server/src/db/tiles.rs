@@ -744,7 +744,8 @@ const CURRENT_AIR_QUALITY_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT s.id, s.external_id, s.name, s.city, s.voivodeship, \
                c.value AS aqi, c.detail->>'category' AS category, \
-               extract(epoch FROM c.observed_at)::bigint AS observed_at, \
+               extract(epoch FROM CASE WHEN c.value IS NOT NULL THEN c.observed_at END)::bigint \
+                   AS observed_at, \
                ST_AsMVTGeom( \
                    ST_Transform(s.location::geometry, 3857), bounds.geom, 4096, 64, true \
                ) AS geom \

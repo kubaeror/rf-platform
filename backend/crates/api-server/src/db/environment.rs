@@ -41,7 +41,7 @@ const STATION_COLUMNS: &str = "\
            ST_Y(s.location::geometry) AS lat, ST_X(s.location::geometry) AS lon, \
            s.location_precision, s.license, s.attribution, \
            c.value AS aqi, c.detail->>'category' AS category, \
-           c.observed_at AS aqi_observed_at ";
+           CASE WHEN c.value IS NOT NULL THEN c.observed_at END AS aqi_observed_at ";
 
 const STATION_FROM: &str = "\
     FROM env_stations s \
@@ -55,7 +55,7 @@ const SUMMARY_STATS: &str = "\
            count(c.value) AS station_with_aqi_count, \
            max(c.value) AS worst_aqi, \
            avg(c.value) AS mean_aqi, \
-           max(c.observed_at) AS as_of \
+           max(c.observed_at) FILTER (WHERE c.value IS NOT NULL) AS as_of \
     FROM env_stations s \
     JOIN source_catalog sc ON sc.key = s.source_key \
      AND sc.enabled AND sc.license_status = 'approved' \

@@ -20,6 +20,8 @@ use common::{CookieJar, body_json, login_as_admin, request, send, state};
 const IP_SUMMARY: &str = "198.51.100.200";
 const IP_LIST: &str = "198.51.100.201";
 const IP_DETAIL: &str = "198.51.100.202";
+const IP_NULL_AQI: &str = "198.51.100.205";
+const IP_AUTH: &str = "198.51.100.206";
 
 struct Fixtures {
     warsaw_id: Uuid,
@@ -522,4 +524,122 @@ async fn station_detail_returns_all_current_variables_and_unknown_is_404(pool: P
         StatusCode::NOT_FOUND,
         "a pending source hides existing stations"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn null_value_aqi_rows_do_not_count_as_fresh_data(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_NULL_AQI,
+        "environment-null-aqi-admin",
+        "environment null aqi password",
+    )
+    .await;
+    let fixtures = seed_fixtures(&state.db).await;
+
+    // The worker stores a null value with a fresh observation time when the
+    // upstream index is -1/missing. That row must not make the station or the
+    // summary look fresh.
+    sqlx::query(
+        "INSERT INTO env_current
+             (station_id, variable, value, unit, observed_at, quality, detail, raw)
+         VALUES ($1, 'aqi', NULL, 'index', now(), 'MISSING', '{}'::jsonb,
+                 '{\"sentinel\":\"CURRENT_RAW_SENTINEL\"}'::jsonb)",
+    )
+    .bind(fixtures.gdansk_id)
+    .execute(&state.db)
+    .await
+    .expect("null AQI row");
+
+    // Every valid AQI is older than the three-hour source window, while the
+    // null row above is fresh. Summary/stations must ignore the null row.
+    sqlx::query(
+        "UPDATE env_current SET observed_at = now() - interval '4 hours'
+         WHERE variable = 'aqi' AND value IS NOT NULL",
+    )
+    .execute(&state.db)
+    .await
+    .expect("backdate valid AQI");
+
+    let summary = body_json(
+        get(
+            &app,
+            "/api/v1/environment/air-quality/summary",
+            &jar,
+            IP_NULL_AQI,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        summary["stale"], true,
+        "a fresh null AQI must not mask stale valid data"
+    );
+    assert_eq!(summary["station_with_aqi_count"], 2);
+    assert!(summary["as_of"].is_string());
+
+    let list = body_json(
+        get(
+            &app,
+            "/api/v1/environment/air-quality/stations",
+            &jar,
+            IP_NULL_AQI,
+        )
+        .await,
+    )
+    .await;
+    let gdansk = list["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["external_id"] == "53")
+        .expect("Gdańsk station");
+    assert!(gdansk["aqi"].is_null());
+    assert!(
+        gdansk["observed_at"].is_null(),
+        "a null AQI value must not expose its observation time"
+    );
+    assert_eq!(gdansk["stale"], true);
+
+    let detail = body_json(
+        get(
+            &app,
+            &format!(
+                "/api/v1/environment/air-quality/stations/{}",
+                fixtures.gdansk_id
+            ),
+            &jar,
+            IP_NULL_AQI,
+        )
+        .await,
+    )
+    .await;
+    assert!(detail["station"]["observed_at"].is_null());
+    assert_eq!(detail["station"]["stale"], true);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn environment_routes_require_auth(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let jar = CookieJar::default();
+
+    let uris = [
+        "/api/v1/environment/air-quality/summary".to_string(),
+        "/api/v1/environment/air-quality/stations".to_string(),
+        format!(
+            "/api/v1/environment/air-quality/stations/{}",
+            Uuid::new_v4()
+        ),
+    ];
+    for uri in uris {
+        let response = get(&app, &uri, &jar, IP_AUTH).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
 }
