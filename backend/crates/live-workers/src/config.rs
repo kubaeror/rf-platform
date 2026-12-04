@@ -83,6 +83,12 @@ pub const DEFAULT_APRS_APP_VERSION: &str = "0.1";
 pub const DEFAULT_APRS_READ_TIMEOUT_SECS: u64 = 90;
 /// Default APRS reconnect cap.
 pub const DEFAULT_APRS_MAX_RECONNECT_SECS: u64 = 300;
+/// Default APRS reconnect base in milliseconds.
+pub const DEFAULT_APRS_RECONNECT_BASE_MS: u64 = 1_000;
+/// Default APRS heartbeat cadence while logged in.
+pub const DEFAULT_APRS_HEARTBEAT_SECS: u64 = 60;
+/// A logged-in APRS session this old resets the reconnect backoff.
+pub const DEFAULT_APRS_STABLE_SECS: u64 = 60;
 /// Default APRS retention (24-48 h window).
 pub const DEFAULT_APRS_RETENTION_HOURS: u64 = 36;
 /// Default APRS `--once` stream duration.
@@ -248,6 +254,13 @@ pub struct Config {
     pub aprs_read_timeout: Duration,
     /// APRS reconnect cap (`APRS_MAX_RECONNECT_SECS`).
     pub aprs_max_reconnect: Duration,
+    /// APRS reconnect base delay (`APRS_RECONNECT_BASE_MS`).
+    pub aprs_reconnect_base: Duration,
+    /// APRS heartbeat cadence while logged in (`APRS_HEARTBEAT_SECS`).
+    pub aprs_heartbeat_interval: Duration,
+    /// A logged-in session this old resets the reconnect backoff
+    /// (`APRS_STABLE_SECS`).
+    pub aprs_stable_session: Duration,
     /// APRS retention in hours (`APRS_RETENTION_HOURS`, 24-48).
     pub aprs_retention_hours: i64,
     /// How long `--once` streams from APRS-IS (`APRS_ONCE_SECS`).
@@ -292,6 +305,9 @@ impl fmt::Debug for Config {
             .field("aprs_app_version", &self.aprs_app_version)
             .field("aprs_read_timeout", &self.aprs_read_timeout)
             .field("aprs_max_reconnect", &self.aprs_max_reconnect)
+            .field("aprs_reconnect_base", &self.aprs_reconnect_base)
+            .field("aprs_heartbeat_interval", &self.aprs_heartbeat_interval)
+            .field("aprs_stable_session", &self.aprs_stable_session)
             .field("aprs_retention_hours", &self.aprs_retention_hours)
             .field("aprs_once", &self.aprs_once)
             .field("aprs_batch_size", &self.aprs_batch_size)
@@ -403,12 +419,29 @@ impl Config {
             lookup("APRS_READ_TIMEOUT_SECS"),
             "APRS_READ_TIMEOUT_SECS",
             DEFAULT_APRS_READ_TIMEOUT_SECS,
-            10,
+            1,
         )?;
         let aprs_max_reconnect = parse_duration(
             lookup("APRS_MAX_RECONNECT_SECS"),
             "APRS_MAX_RECONNECT_SECS",
             DEFAULT_APRS_MAX_RECONNECT_SECS,
+            1,
+        )?;
+        let aprs_reconnect_base = parse_millis(
+            lookup("APRS_RECONNECT_BASE_MS"),
+            "APRS_RECONNECT_BASE_MS",
+            DEFAULT_APRS_RECONNECT_BASE_MS,
+        )?;
+        let aprs_heartbeat_interval = parse_duration(
+            lookup("APRS_HEARTBEAT_SECS"),
+            "APRS_HEARTBEAT_SECS",
+            DEFAULT_APRS_HEARTBEAT_SECS,
+            1,
+        )?;
+        let aprs_stable_session = parse_duration(
+            lookup("APRS_STABLE_SECS"),
+            "APRS_STABLE_SECS",
+            DEFAULT_APRS_STABLE_SECS,
             1,
         )?;
         let aprs_retention_hours =
@@ -470,6 +503,9 @@ impl Config {
             aprs_app_version,
             aprs_read_timeout,
             aprs_max_reconnect,
+            aprs_reconnect_base,
+            aprs_heartbeat_interval,
+            aprs_stable_session,
             aprs_retention_hours,
             aprs_once,
             aprs_batch_size,
@@ -502,6 +538,14 @@ impl Config {
                         .to_ascii_uppercase()
                         .starts_with("N0CALL-"),
                 "APRS_CALLSIGN must be a licensed sponsor callsign, not N0CALL"
+            );
+            anyhow::ensure!(
+                !self.aprs_callsign.contains(['\r', '\n']),
+                "APRS_CALLSIGN must not contain a newline"
+            );
+            anyhow::ensure!(
+                !self.aprs_filter.contains(['\r', '\n']),
+                "APRS_FILTER must be a single line"
             );
             anyhow::ensure!(
                 self.aprs_port == DEFAULT_APRS_PORT,
@@ -557,6 +601,14 @@ fn parse_duration(
         bail!("{key} must be at least {min_secs} seconds (source rate limit)");
     }
     Ok(Duration::from_secs(secs))
+}
+
+fn parse_millis(raw: Option<String>, key: &str, default_ms: u64) -> anyhow::Result<Duration> {
+    let millis = parse_env::<u64>(raw, key)?.unwrap_or(default_ms);
+    if millis == 0 {
+        bail!("{key} must be at least 1 millisecond");
+    }
+    Ok(Duration::from_millis(millis))
 }
 
 fn parse_bool(raw: Option<String>, key: &str) -> anyhow::Result<Option<bool>> {
@@ -623,6 +675,10 @@ mod tests {
         assert_eq!(config.aprs_passcode, "-1");
         assert_eq!(config.aprs_filter, "a/55.2/13.8/48.8/24.8");
         assert_eq!(config.aprs_bbox, DEFAULT_APRS_BBOX);
+        assert_eq!(config.aprs_read_timeout, Duration::from_secs(90));
+        assert_eq!(config.aprs_reconnect_base, Duration::from_millis(1_000));
+        assert_eq!(config.aprs_heartbeat_interval, Duration::from_secs(60));
+        assert_eq!(config.aprs_stable_session, Duration::from_secs(60));
         assert_eq!(config.aprs_retention_hours, 36);
         assert_eq!(config.websdr_import_bbox, DEFAULT_WEBSDR_IMPORT_BBOX);
     }

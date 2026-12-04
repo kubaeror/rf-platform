@@ -98,6 +98,10 @@ async fn live_aprs_tile_is_non_empty_current_and_cacheable(pool: PgPool) {
         String::from_utf8_lossy(&bytes).contains("live_aprs"),
         "{uri} must contain the ASCII layer name"
     );
+    assert!(
+        !String::from_utf8_lossy(&bytes).contains("STALE"),
+        "{uri} must exclude rows outside the 24 h current-state window"
+    );
 
     let etag = format!("\"{}\"", hex::encode(sha2::Sha256::digest(&bytes)));
     let mut request_headers = HeaderMap::new();

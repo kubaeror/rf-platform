@@ -531,38 +531,98 @@ VALUES
 ON CONFLICT (source, callsign) DO UPDATE SET
     base_callsign = EXCLUDED.base_callsign,
     ssid = EXCLUDED.ssid,
-    packet_type = EXCLUDED.packet_type,
-    lat = CASE WHEN EXCLUDED.lat IS NOT NULL THEN EXCLUDED.lat ELSE live_aprs.lat END,
-    lon = CASE WHEN EXCLUDED.lon IS NOT NULL THEN EXCLUDED.lon ELSE live_aprs.lon END,
-    location = CASE WHEN EXCLUDED.location IS NOT NULL
-                    THEN EXCLUDED.location
-                    ELSE live_aprs.location
-               END,
-    altitude_m = COALESCE(EXCLUDED.altitude_m, live_aprs.altitude_m),
-    speed_kmh = COALESCE(EXCLUDED.speed_kmh, live_aprs.speed_kmh),
-    course_deg = COALESCE(EXCLUDED.course_deg, live_aprs.course_deg),
-    symbol_table = COALESCE(EXCLUDED.symbol_table, live_aprs.symbol_table),
-    symbol_code = COALESCE(EXCLUDED.symbol_code, live_aprs.symbol_code),
-    comment = COALESCE(EXCLUDED.comment, live_aprs.comment),
-    weather = COALESCE(EXCLUDED.weather, live_aprs.weather),
-    telemetry = COALESCE(EXCLUDED.telemetry, live_aprs.telemetry),
-    observed_at = COALESCE(EXCLUDED.observed_at, live_aprs.observed_at),
+    packet_type = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN EXCLUDED.packet_type ELSE live_aprs.packet_type END,
+    lat = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.lat IS NOT NULL THEN EXCLUDED.lat ELSE live_aprs.lat END,
+    lon = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.lon IS NOT NULL THEN EXCLUDED.lon ELSE live_aprs.lon END,
+    location = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.location IS NOT NULL THEN EXCLUDED.location ELSE live_aprs.location END,
+    altitude_m = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.altitude_m, live_aprs.altitude_m)
+        ELSE live_aprs.altitude_m END,
+    speed_kmh = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.speed_kmh, live_aprs.speed_kmh)
+        ELSE live_aprs.speed_kmh END,
+    course_deg = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.course_deg, live_aprs.course_deg)
+        ELSE live_aprs.course_deg END,
+    symbol_table = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.symbol_table, live_aprs.symbol_table)
+        ELSE live_aprs.symbol_table END,
+    symbol_code = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.symbol_code, live_aprs.symbol_code)
+        ELSE live_aprs.symbol_code END,
+    comment = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.comment, live_aprs.comment)
+        ELSE live_aprs.comment END,
+    weather = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.weather, live_aprs.weather)
+        ELSE live_aprs.weather END,
+    telemetry = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.telemetry, live_aprs.telemetry)
+        ELSE live_aprs.telemetry END,
+    observed_at = CASE WHEN (
+            EXCLUDED.observed_at IS NOT NULL
+            AND (live_aprs.observed_at IS NULL
+                 OR EXCLUDED.observed_at >= live_aprs.observed_at)
+        ) THEN EXCLUDED.observed_at ELSE live_aprs.observed_at END,
+    -- Receipt-time fields always advance; an out-of-order packet is still a
+    -- fresh observation of the station and must not disappear from the map.
     last_seen_at = GREATEST(live_aprs.last_seen_at, EXCLUDED.last_seen_at),
     packet_count = live_aprs.packet_count + 1,
     raw = EXCLUDED.raw,
-    confidence = EXCLUDED.confidence
-WHERE EXCLUDED.observed_at IS NULL
-   OR live_aprs.observed_at IS NULL
-   OR EXCLUDED.observed_at >= live_aprs.observed_at
+    confidence = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN EXCLUDED.confidence ELSE live_aprs.confidence END
 RETURNING 1
 ";
 
 /// Upsert an APRS batch and report how many rows changed current state.
 ///
 /// The single transaction keeps a flush atomic. A packet older than the row's
-/// current `observed_at` does not overwrite a newer position, but
-/// `last_seen_at` still advances through the `GREATEST` expression for packets
-/// with no timestamp. `packet_count` increments for every accepted packet.
+/// current `observed_at` does not overwrite position/weather/telemetry/type,
+/// but its receipt still advances `last_seen_at`, `packet_count`, and `raw`.
+/// Every accepted packet increments `packet_count`.
 pub async fn upsert_aprs_batch(pool: &PgPool, drafts: &[AprsDraft]) -> anyhow::Result<RunStats> {
     if drafts.is_empty() {
         return Ok(RunStats::default());
@@ -1479,22 +1539,27 @@ mod tests {
             }
         );
 
-        // An out-of-order position is ignored by the observed_at guard.
+        // An out-of-order position must not regress position/weather/type, but
+        // its receipt still advances last_seen/packet_count and raw.
+        let older_seen = seen + Duration::minutes(1);
         let older = AprsDraft {
             lat: Some(50.0),
             lon: Some(19.0),
             packet_type: "POSITION",
             observed_at: Some(seen - Duration::minutes(5)),
-            last_seen_at: seen,
+            last_seen_at: older_seen,
             raw: json!({"tnc2": "older"}),
             ..first.clone()
         };
         let stats = upsert_aprs_batch(&pool, std::slice::from_ref(&older))
             .await
             .expect("old APRS upsert");
-        assert_eq!(stats.changed, 0, "an older packet must not regress state");
+        assert_eq!(
+            stats.changed, 1,
+            "an older packet still advances receipt-time state"
+        );
 
-        let row: (
+        type AprsDbRow = (
             String,
             f64,
             f64,
@@ -1502,10 +1567,13 @@ mod tests {
             Option<Value>,
             Option<String>,
             i32,
-        ) = sqlx::query_as(
+            DateTime<Utc>,
+            String,
+        );
+        let row: AprsDbRow = sqlx::query_as(
             "SELECT packet_type, ST_Y(location::geometry), ST_X(location::geometry), \
-                        weather, telemetry, comment, packet_count \
-                 FROM live_aprs WHERE callsign = 'SQ9IAB-13'",
+                    weather, telemetry, comment, packet_count, last_seen_at, raw->>'tnc2' \
+             FROM live_aprs WHERE callsign = 'SQ9IAB-13'",
         )
         .fetch_one(&pool)
         .await
@@ -1516,7 +1584,13 @@ mod tests {
         assert_eq!(row.3, Some(json!({"temp_c": 0.56})));
         assert_eq!(row.4, Some(json!({"format": "TNC2", "sequence": "012"})));
         assert_eq!(row.5.as_deref(), Some("op. Rafal"));
-        assert_eq!(row.6, 2, "only the two accepted updates count");
+        assert_eq!(row.6, 3, "every accepted packet counts");
+        assert_eq!(
+            row.7.timestamp_micros(),
+            older_seen.timestamp_micros(),
+            "last_seen_at uses receipt time even for an older packet"
+        );
+        assert_eq!(row.8, "older", "raw tracks the latest received line");
     }
 
     #[sqlx::test(migrations = "../../migrations")]

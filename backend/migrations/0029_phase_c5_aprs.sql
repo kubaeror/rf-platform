@@ -155,7 +155,8 @@ ALTER TABLE web_sdr_checks
 --
 -- APRS_IS starts disabled and pending: enabling it requires a licensed sponsor
 -- callsign plus a legal review of APRS-IS/amateur data use. The worker also
--- refuses to start without `APRS_CALLSIGN`.
+-- refuses to start without `APRS_CALLSIGN`. The worker's `retention_days = 2`
+-- rounds the 36 h current-state cap up to whole catalog days.
 -- ---------------------------------------------------------------------------
 INSERT INTO source_catalog
     (key, name, category, enabled, auth_mode, key_free, license_status,

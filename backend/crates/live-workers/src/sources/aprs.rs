@@ -26,6 +26,7 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::RunStats;
@@ -56,8 +57,8 @@ const MAX_PLAUSIBLE_KMH: f64 = 300.0;
 const MAX_PACKET_AGE: TimeDelta = TimeDelta::hours(24);
 /// Reject timestamps this far in the future.
 const MAX_FUTURE: TimeDelta = TimeDelta::minutes(15);
-/// Heartbeat cadence while logged in.
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+/// Maximum bytes buffered for one line before rejecting it.
+const MAX_READ_BYTES: usize = 2048;
 /// Connect timeout for the TCP session.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Refresh the accepted-position guard map after this long.
@@ -214,6 +215,27 @@ pub fn parse_tnc2_at(raw: &str, now: DateTime<Utc>) -> Result<AprsPacket, ParseE
     Ok(packet)
 }
 
+/// Whether a sponsor callsign is safe for the single-line APRS-IS login.
+fn valid_login_callsign(callsign: &str) -> bool {
+    if !(3..=9).contains(&callsign.len()) {
+        return false;
+    }
+    let (base, ssid) = match callsign.split_once('-') {
+        Some((base, ssid)) => (base, Some(ssid)),
+        None => (callsign, None),
+    };
+    (3..=9).contains(&base.len())
+        && base
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
+        && ssid.is_none_or(|ssid| {
+            (1..=2).contains(&ssid.len())
+                && ssid
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
+}
+
 /// Split an APRS source into `(full, base, ssid)`.
 ///
 /// The full callsign is at most nine characters, the base at least three, and
@@ -273,7 +295,7 @@ fn parse_uncompressed(
     _now: DateTime<Utc>,
 ) -> Result<(), ParseError> {
     let bytes = rest.as_bytes();
-    if bytes.len() < 19 {
+    if bytes.len() < 19 || !bytes[..19].is_ascii() {
         return Err(ParseError::InvalidPosition);
     }
 
@@ -296,7 +318,9 @@ fn parse_uncompressed(
         "HIGH"
     };
 
-    let mut rest = &rest[19..];
+    // The first 19 bytes are ASCII, so this is a char boundary; `get` keeps a
+    // malformed line from ever panicking on a multi-byte character.
+    let mut rest = rest.get(19..).ok_or(ParseError::InvalidPosition)?;
     let mut weather = None;
 
     if packet.symbol_code == Some('_') || looks_like_weather(rest) {
@@ -340,7 +364,7 @@ fn parse_compressed(
     observed_at: Option<DateTime<Utc>>,
 ) -> Result<(), ParseError> {
     let bytes = rest.as_bytes();
-    if bytes.len() < 13 {
+    if bytes.len() < 13 || !bytes[..13].is_ascii() {
         return Err(ParseError::InvalidPosition);
     }
 
@@ -381,7 +405,8 @@ fn parse_compressed(
         }
     }
 
-    let mut rest = &rest[13..];
+    // The fixed compressed field is ASCII and exactly 13 bytes.
+    let mut rest = rest.get(13..).ok_or(ParseError::InvalidPosition)?;
     let mut weather = None;
     if packet.symbol_code == Some('_') || looks_like_weather(rest) {
         let (parsed, consumed) = parse_weather(rest);
@@ -422,15 +447,12 @@ fn parse_positionless_weather(
     info: &str,
     now: DateTime<Utc>,
 ) -> Result<(), ParseError> {
-    if info.len() < 6 {
+    if info.len() < 6 || !info.as_bytes()[..6].is_ascii() {
         return Err(ParseError::InvalidPosition);
     }
     packet.observed_at = parse_timestamp(&info[..6], now);
-    let rest = if info.as_bytes().get(6) == Some(&b'z') {
-        &info[7..]
-    } else {
-        &info[6..]
-    };
+    let rest = info.get(6..).ok_or(ParseError::InvalidPosition)?;
+    let rest = rest.strip_prefix('z').unwrap_or(rest);
     let (weather, consumed) = parse_weather(rest);
     let (_, stripped) = strip_extensions(&rest[consumed..]);
     let (telemetry, comment) = extract_telemetry(&stripped);
@@ -967,10 +989,14 @@ fn mph_to_kmh(text: &str) -> Option<f64> {
 
 fn fahrenheit_to_celsius(text: &str) -> Option<f64> {
     let value = text.parse::<f64>().ok()?;
-    if !(-90.0..=140.0).contains(&value) {
+    if !value.is_finite() {
         return None;
     }
-    Some(((value - 32.0) * 5.0 / 9.0).round_to(2))
+    let celsius = (value - 32.0) * 5.0 / 9.0;
+    if !(-90.0..=60.0).contains(&celsius) {
+        return None;
+    }
+    Some(celsius.round_to(2))
 }
 
 fn hundredths_inch_to_mm(text: &str) -> Option<f64> {
@@ -1004,37 +1030,45 @@ fn strip_extensions(rest: &str) -> (Option<f64>, String) {
 
     while let Some(index) = remaining.find('/') {
         output.push_str(&remaining[..index]);
-        let tail = &remaining[index + 1..];
+        // `index` points at ASCII `/`; the next byte is always a char boundary.
+        let Some(tail) = remaining.get(index + 1..) else {
+            break;
+        };
         let mut consumed = None;
 
-        if let Some(value) = tail.strip_prefix("A=")
-            && value.len() >= 6
-        {
-            let digits = &value[..6];
-            if digits.chars().all(|character| character.is_ascii_digit()) {
+        if let Some(value) = tail.strip_prefix("A=") {
+            if let Some(digits) = value.as_bytes().get(..6)
+                && digits.iter().all(u8::is_ascii_digit)
+            {
+                let digits = std::str::from_utf8(digits).expect("ASCII digits are valid UTF-8");
                 let feet: f64 = digits.parse().unwrap_or(0.0);
                 let metres = (feet * 0.3048).round_to(3);
                 if (-1000.0..=50_000.0).contains(&metres) {
                     altitude = Some(metres);
                 }
-                consumed = Some(2 + 6);
+                consumed = Some(8);
             }
         } else if tail.starts_with("B=") {
             let end = tail
                 .find(|character: char| !(character.is_ascii_alphanumeric() || character == '='));
             consumed = Some(end.unwrap_or(tail.len()));
-        } else if tail.starts_with("N")
-            && tail[1..].chars().next().is_some_and(|c| c.is_ascii_digit())
+        } else if let Some(after_n) = tail.strip_prefix('N')
+            && after_n
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
         {
-            let end = tail[1..]
+            let end = after_n
                 .find(|character: char| !character.is_ascii_alphanumeric())
-                .map(|index| index + 1)
-                .unwrap_or(1);
-            consumed = Some(1 + end.min(4));
+                .unwrap_or(after_n.len());
+            let total = 1 + end;
+            if total <= 4 {
+                consumed = Some(total);
+            }
         }
 
-        match consumed {
-            Some(length) => remaining = &tail[length..],
+        match consumed.and_then(|length| tail.get(length..)) {
+            Some(next) => remaining = next,
             None => {
                 output.push('/');
                 remaining = tail;
@@ -1050,13 +1084,21 @@ fn strip_extensions(rest: &str) -> (Option<f64>, String) {
 /// that token. Invalid tokens are left untouched.
 fn extract_telemetry(rest: &str) -> (Option<Value>, String) {
     let mut search_from = 0;
-    while let Some(start_relative) = rest[search_from..].find('|') {
+    while let Some(segment) = rest.get(search_from..) {
+        let Some(start_relative) = segment.find('|') else {
+            break;
+        };
         let start = search_from + start_relative;
-        let Some(end_relative) = rest[start + 1..].find('|') else {
+        let Some(after_start) = rest.get(start + 1..) else {
+            break;
+        };
+        let Some(end_relative) = after_start.find('|') else {
             break;
         };
         let end = start + 1 + end_relative;
-        let token = &rest[start + 1..end];
+        let Some(token) = rest.get(start + 1..end) else {
+            break;
+        };
         if let Some(value) = parse_base91_telemetry(token) {
             let mut comment = String::with_capacity(rest.len() - (end - start + 1));
             comment.push_str(&rest[..start]);
@@ -1309,6 +1351,9 @@ fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 pub struct StreamHealth {
     connected: bool,
     logged_in: bool,
+    /// Set on a successful login and preserved through a disconnect so the
+    /// reconnect loop can tell whether the session was stable.
+    logged_in_at: Option<Instant>,
     status: HeartbeatStatus,
     stats: RunStats,
 }
@@ -1318,6 +1363,7 @@ impl StreamHealth {
         Self {
             connected: false,
             logged_in: false,
+            logged_in_at: None,
             status: HeartbeatStatus::Unknown,
             stats: RunStats::default(),
         }
@@ -1326,6 +1372,7 @@ impl StreamHealth {
     pub fn begin_session(&mut self) {
         self.connected = false;
         self.logged_in = false;
+        self.logged_in_at = None;
     }
 
     pub fn connected(&mut self) {
@@ -1334,12 +1381,21 @@ impl StreamHealth {
     }
 
     pub fn logged_in(&mut self) {
+        self.connected = true;
         self.logged_in = true;
+        self.logged_in_at = Some(Instant::now());
         self.status = HeartbeatStatus::Ok;
     }
 
     pub fn logged_in_ok(&self) -> bool {
         self.logged_in
+    }
+
+    /// Whether the current (or most recent) logged-in session lasted long
+    /// enough to prove the endpoint works.
+    pub fn session_stable(&self, threshold: Duration) -> bool {
+        self.logged_in_at
+            .is_some_and(|logged_in_at| logged_in_at.elapsed() >= threshold)
     }
 
     pub fn logged_out(&mut self) {
@@ -1350,7 +1406,27 @@ impl StreamHealth {
     pub fn login_rejected(&mut self) {
         self.connected = false;
         self.logged_in = false;
+        self.logged_in_at = None;
         self.status = HeartbeatStatus::Failed;
+    }
+
+    /// Mark a read/connection stall as degraded. A FAILED session is terminal
+    /// for this attempt and is never downgraded.
+    pub fn stalled(&mut self) {
+        if self.status != HeartbeatStatus::Failed {
+            self.status = HeartbeatStatus::Degraded;
+        }
+    }
+
+    /// Repeated connect failures reach the terminal FAILED state.
+    pub fn failed(&mut self) {
+        self.connected = false;
+        self.logged_in = false;
+        self.status = HeartbeatStatus::Failed;
+    }
+
+    pub fn flush_failed(&mut self) {
+        self.stalled();
     }
 
     pub fn keepalive(&mut self) {
@@ -1400,6 +1476,15 @@ pub fn login_line(
     if callsign.eq_ignore_ascii_case("N0CALL") || callsign.starts_with("N0CALL-") {
         bail!("APRS_CALLSIGN must be a licensed sponsor callsign, not N0CALL");
     }
+    if !valid_login_callsign(callsign) {
+        bail!("APRS_CALLSIGN must be 3-9 alphanumerics with an optional 1-2 character SSID");
+    }
+    if filter.trim().is_empty() || filter.contains(['\r', '\n']) {
+        bail!("APRS_FILTER must be a non-empty single line");
+    }
+    if app_name.is_empty() || app_version.is_empty() {
+        bail!("APRS_APP_NAME and APRS_APP_VERSION must not be empty");
+    }
     if app_name.contains(char::is_whitespace) || app_version.contains(char::is_whitespace) {
         bail!("APRS_APP_NAME and APRS_APP_VERSION must not contain spaces");
     }
@@ -1423,21 +1508,39 @@ pub fn area_filter(bbox: Bbox) -> String {
 
 /// Exponential reconnect delay: 1, 2, 4, ... capped at `cap`.
 pub fn reconnect_delay(failures: u32, cap: Duration) -> Duration {
+    reconnect_delay_with_base(failures, Duration::from_secs(1), cap)
+}
+
+/// [`reconnect_delay`] with an explicit base delay.
+pub fn reconnect_delay_with_base(failures: u32, base: Duration, cap: Duration) -> Duration {
     let exponent = failures.saturating_sub(1).min(16);
     let factor = 1_u32 << exponent;
-    Duration::from_secs(1).saturating_mul(factor).min(cap)
+    base.saturating_mul(factor).min(cap)
 }
 
 /// Failure streak for continuous-mode reconnects.
 #[derive(Debug, Clone, Copy)]
 pub struct ReconnectBackoff {
     failures: u32,
+    base: Duration,
     cap: Duration,
 }
 
 impl ReconnectBackoff {
     pub fn new(cap: Duration) -> Self {
-        Self { failures: 0, cap }
+        Self {
+            failures: 0,
+            base: Duration::from_secs(1),
+            cap,
+        }
+    }
+
+    pub fn with_base(base: Duration, cap: Duration) -> Self {
+        Self {
+            failures: 0,
+            base,
+            cap,
+        }
     }
 
     pub fn connected(&mut self) {
@@ -1446,7 +1549,7 @@ impl ReconnectBackoff {
 
     pub fn failed(&mut self) -> Duration {
         self.failures = self.failures.saturating_add(1);
-        reconnect_delay(self.failures, self.cap)
+        reconnect_delay_with_base(self.failures, self.base, self.cap)
     }
 }
 
@@ -1473,7 +1576,10 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
         return Ok(health.stats());
     }
 
-    let mut backoff = ReconnectBackoff::new(ctx.config.aprs_max_reconnect);
+    let mut backoff = ReconnectBackoff::with_base(
+        ctx.config.aprs_reconnect_base,
+        ctx.config.aprs_max_reconnect,
+    );
     let mut consecutive_failures = 0_u32;
     loop {
         health.begin_session();
@@ -1483,6 +1589,14 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
                 consecutive_failures = 0;
             }
             Err(error) => {
+                // A session that stayed logged in for the stable threshold
+                // proves the endpoint/configuration works; a later transient
+                // disconnect starts from the base delay again.
+                if health.session_stable(ctx.config.aprs_stable_session) {
+                    backoff.connected();
+                    consecutive_failures = 0;
+                }
+
                 // A login rejection is a fatal configuration problem, not a
                 // transient network failure: fail the heartbeat and stop.
                 if health.status() == HeartbeatStatus::Failed
@@ -1493,12 +1607,13 @@ pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
                     return Err(error);
                 }
                 consecutive_failures = consecutive_failures.saturating_add(1);
-                let delay = backoff.failed();
                 let message = short_error(&error);
-                tracing::warn!(error = %message, ?delay, "APRS-IS stream disconnected; reconnecting");
                 if consecutive_failures >= 5 {
+                    health.failed();
                     write_heartbeat(ctx, &health, Some(&message)).await;
                 }
+                let delay = backoff.failed();
+                tracing::warn!(error = %message, ?delay, "APRS-IS stream disconnected; reconnecting");
                 tokio::time::sleep(delay).await;
             }
         }
@@ -1560,8 +1675,9 @@ async fn stream_connected(
 
     // The server banner arrives before the login line is accepted.
     let mut reader = BufReader::new(stream);
-    let mut banner = String::new();
-    read_line(&mut reader, &mut banner, ctx.config.aprs_read_timeout).await?;
+    let banner = read_line_with_timeout(&mut reader, ctx.config.aprs_read_timeout)
+        .await?
+        .ok_or_else(|| anyhow!("APRS-IS closed before sending a banner"))?;
     if !banner.starts_with('#') {
         bail!("APRS-IS did not send the expected banner");
     }
@@ -1578,8 +1694,9 @@ async fn stream_connected(
     // Wait for the login response. A `# logresp ... unverified` line is the
     // expected success response for a receive-only `pass -1` connection.
     loop {
-        let mut line = String::new();
-        read_line(&mut reader, &mut line, ctx.config.aprs_read_timeout).await?;
+        let line = read_line_with_timeout(&mut reader, ctx.config.aprs_read_timeout)
+            .await?
+            .ok_or_else(|| anyhow!("APRS-IS closed before the login response"))?;
         if let Some(rest) = line.strip_prefix("# logresp ") {
             if rest.contains("unverified") || rest.contains("verified") {
                 health.logged_in();
@@ -1595,8 +1712,10 @@ async fn stream_connected(
         // Ignore any other comment line while waiting for the response.
     }
 
-    let mut keepalive =
-        tokio::time::interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
+    let mut keepalive = tokio::time::interval_at(
+        Instant::now() + ctx.config.aprs_heartbeat_interval,
+        ctx.config.aprs_heartbeat_interval,
+    );
     let mut flush_tick = tokio::time::interval_at(
         Instant::now() + ctx.config.aprs_flush_interval,
         ctx.config.aprs_flush_interval,
@@ -1604,27 +1723,82 @@ async fn stream_connected(
     let deadline = once.map(|duration| Instant::now() + duration);
     let mut pending: Vec<AprsPacket> = Vec::with_capacity(ctx.config.aprs_batch_size);
 
+    // A dedicated reader owns the socket buffer and its partial line across
+    // every select iteration. Cancelling a `read_until` future (as the old
+    // select did on each heartbeat/flush tick) could drop buffered bytes and
+    // reset the idle clock.
+    let (line_tx, mut line_rx) = mpsc::channel::<anyhow::Result<String>>(64);
+    let read_task = tokio::spawn(async move {
+        loop {
+            match read_line_capped(&mut reader, MAX_READ_BYTES).await {
+                Ok(Some(line)) => {
+                    if line_tx.send(Ok(line)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    let _ = line_tx
+                        .send(Err(anyhow!("APRS-IS closed the connection")))
+                        .await;
+                    break;
+                }
+                Err(error) => {
+                    let _ = line_tx.send(Err(error)).await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut last_line_at = Instant::now();
+    let mut idle_deadline = last_line_at + ctx.config.aprs_read_timeout;
+
     let outcome = loop {
         tokio::select! {
             _ = wait_for_deadline(deadline) => {
-                flush(ctx, &mut pending, health).await;
                 break Ok(());
             }
+            _ = tokio::time::sleep_until(idle_deadline) => {
+                let error = anyhow!(
+                    "APRS-IS read timeout after {} seconds",
+                    ctx.config.aprs_read_timeout.as_secs()
+                );
+                health.stalled();
+                write_heartbeat(ctx, health, Some(&short_error(&error))).await;
+                break Err(error);
+            }
             _ = keepalive.tick() => {
-                health.keepalive();
-                write_heartbeat(ctx, health, None).await;
+                // A keepalive tick is not proof of life. The server sends a
+                // comment every ~20 s; a full heartbeat interval without any
+                // line is degraded, and the idle deadline closes the socket.
+                if last_line_at.elapsed() < ctx.config.aprs_heartbeat_interval {
+                    health.keepalive();
+                    write_heartbeat(ctx, health, None).await;
+                } else {
+                    let message = format!(
+                        "no APRS-IS line for {} seconds",
+                        last_line_at.elapsed().as_secs()
+                    );
+                    health.stalled();
+                    write_heartbeat(ctx, health, Some(&message)).await;
+                }
                 filter.prune(Utc::now());
             }
             _ = flush_tick.tick() => {
-                flush(ctx, &mut pending, health).await;
+                if let Err(error) = flush(ctx, &mut pending, health).await {
+                    tracing::warn!(%error, "APRS batch flush failed; batch retained for retry");
+                }
             }
-            result = read_line_async(&mut reader, ctx.config.aprs_read_timeout) => {
+            result = line_rx.recv() => {
                 let line = match result {
-                    Ok(line) => line,
-                    Err(error) => break Err(error),
+                    Some(Ok(line)) => line,
+                    Some(Err(error)) => break Err(error),
+                    None => break Err(anyhow!("the APRS-IS reader task ended")),
                 };
+                last_line_at = Instant::now();
+                idle_deadline = last_line_at + ctx.config.aprs_read_timeout;
                 if line.is_empty() {
-                    break Err(anyhow!("APRS-IS closed the connection"));
+                    continue;
                 }
                 if line.starts_with('#') {
                     continue;
@@ -1633,8 +1807,10 @@ async fn stream_connected(
                     Ok(packet) => {
                         if let Some(packet) = filter.accept(packet, Utc::now()) {
                             pending.push(packet);
-                            if pending.len() >= ctx.config.aprs_batch_size {
-                                flush(ctx, &mut pending, health).await;
+                            if pending.len() >= ctx.config.aprs_batch_size
+                                && let Err(error) = flush(ctx, &mut pending, health).await
+                            {
+                                tracing::warn!(%error, "APRS batch flush failed; batch retained for retry");
                             }
                         }
                     }
@@ -1646,60 +1822,94 @@ async fn stream_connected(
         }
     };
 
-    flush(ctx, &mut pending, health).await;
-    outcome
+    read_task.abort();
+    let _ = read_task.await;
+
+    let final_flush = flush(ctx, &mut pending, health).await;
+    match (outcome, final_flush) {
+        (Ok(()), Err(error)) => Err(error),
+        (outcome, _) => outcome,
+    }
 }
 
-async fn flush(ctx: &WorkerContext, pending: &mut Vec<AprsPacket>, health: &mut StreamHealth) {
+async fn flush(
+    ctx: &WorkerContext,
+    pending: &mut Vec<AprsPacket>,
+    health: &mut StreamHealth,
+) -> anyhow::Result<()> {
     if pending.is_empty() {
-        return;
+        return Ok(());
     }
     let now = Utc::now();
     let drafts: Vec<AprsDraft> = pending
-        .drain(..)
-        .map(|packet| AprsDraft::from_packet(&packet, now))
+        .iter()
+        .map(|packet| AprsDraft::from_packet(packet, now))
         .collect();
     match db::upsert_aprs_batch(&ctx.pool, &drafts).await {
         Ok(stats) => {
+            pending.clear();
             // Every accepted packet is `seen`; only a row whose upsert actually
             // changed current state is `changed`.
             health.stats.seen = health.stats.seen.saturating_add(stats.seen);
             health.stats.changed = health.stats.changed.saturating_add(stats.changed);
+            Ok(())
         }
         Err(error) => {
-            tracing::warn!(%error, "APRS batch write failed; dropping the batch");
+            health.flush_failed();
+            let message = short_error(&error);
+            write_heartbeat(ctx, health, Some(&message)).await;
+            Err(error)
         }
     }
 }
 
-async fn read_line(
+async fn read_line_with_timeout(
     reader: &mut BufReader<TcpStream>,
-    target: &mut String,
     timeout: Duration,
-) -> anyhow::Result<()> {
-    let line = read_line_async(reader, timeout).await?;
-    *target = line;
-    Ok(())
+) -> anyhow::Result<Option<String>> {
+    tokio::time::timeout(timeout, read_line_capped(reader, MAX_READ_BYTES))
+        .await
+        .context("timed out waiting for an APRS-IS line")?
 }
 
-async fn read_line_async(
+/// Read one newline-terminated line without allocating past `max` bytes.
+///
+/// `fill_buf`/`consume` keep the reader's own buffer intact, so a partial line
+/// survives a future that yields between bytes. EOF with a non-empty buffer
+/// returns the final line.
+async fn read_line_capped(
     reader: &mut BufReader<TcpStream>,
-    timeout: Duration,
-) -> anyhow::Result<String> {
-    let mut bytes = Vec::new();
-    let read = tokio::time::timeout(timeout, reader.read_until(b'\n', &mut bytes))
-        .await
-        .context("timed out waiting for an APRS-IS line")??;
-    if read == 0 {
-        return Ok(String::new());
+    max: usize,
+) -> anyhow::Result<Option<String>> {
+    let mut bytes = Vec::with_capacity(256);
+
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let take = newline.unwrap_or(available.len());
+        if bytes.len().saturating_add(take) > max {
+            bail!("APRS-IS line exceeds the {max}-byte read buffer");
+        }
+        bytes.extend_from_slice(&available[..take]);
+        let consumed = newline.map_or(take, |index| index + 1);
+        reader.consume(consumed);
+
+        if newline.is_some() {
+            break;
+        }
     }
-    if bytes.len() > 2048 {
-        bail!("APRS-IS line exceeds the read buffer");
-    }
+
     // APRS-IS comments are often Latin-1; decode lossily so one non-UTF-8
     // comment cannot drop the stream.
     let line = String::from_utf8_lossy(&bytes);
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+    Ok(Some(line.trim_end_matches(['\r', '\n']).to_string()))
 }
 
 async fn wait_for_deadline(deadline: Option<Instant>) {
@@ -1864,6 +2074,52 @@ mod tests {
     }
 
     #[test]
+    fn multibyte_characters_never_panic_fixed_offsets() {
+        // `é` occupies bytes 18-19, crossing the old `&rest[19..]` boundary.
+        let symbol_code = "SP5ABC>APRS:!5354.41N/01414.42é#";
+        assert_eq!(
+            parse_tnc2_at(symbol_code, fixture_time()),
+            Err(ParseError::InvalidPosition)
+        );
+
+        // Multibyte inside an extension value must be left as comment text,
+        // not sliced at byte six.
+        let raw = "SP5ABC>APRS:!5354.41N/01414.42E#/A=12345é";
+        let packet = parse_tnc2_at(raw, fixture_time()).expect("position still parses");
+        assert!(
+            (packet.lat.expect("lat") - 53.906833).abs() < 1e-5,
+            "{:?}",
+            packet.lat
+        );
+        assert_eq!(packet.comment.as_deref(), Some("/A=12345é"));
+
+        // Compressed fixed field and `/N` extension boundaries.
+        for raw in [
+            "SP5ABC>APRS:!/5'orS>h7é wX.../...g...t029h89b10400",
+            "SP5ABC>APRS:!5354.41N/01414.42E#/Né",
+            "SP5ABC>APRS:_0216é...",
+        ] {
+            let _ = parse_tnc2_at(raw, fixture_time());
+        }
+    }
+
+    #[test]
+    fn login_line_rejects_callsign_and_filter_injection() {
+        for callsign in ["SP5ABC\r\nuser X", "SP5ABC-123", "AB", "SP5_ABC"] {
+            assert!(
+                login_line(callsign, "app", "1", "a/1/1/0/2").is_err(),
+                "{callsign:?} must be rejected"
+            );
+        }
+        for filter in ["", "a/1/1/0/2\r\nuser X"] {
+            assert!(
+                login_line("SP5ABC", "app", "1", filter).is_err(),
+                "{filter:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_a_line_longer_than_the_protocol_limit() {
         let raw = format!("SP5ABC>APRS:!5354.41N/01414.42E#{}\r\n", "x".repeat(500));
         assert_eq!(
@@ -1984,6 +2240,86 @@ mod tests {
         assert_eq!(backoff.failed(), Duration::from_secs(300));
         backoff.connected();
         assert_eq!(backoff.failed(), Duration::from_secs(1));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn flush_failure_is_degraded_and_retried(pool: sqlx::PgPool) {
+        use std::sync::Arc;
+
+        use crate::config::Config;
+
+        let config = Arc::new(Config::from_lookup(|_| None).expect("config"));
+        let ctx = WorkerContext::new(pool.clone(), config).expect("context");
+
+        sqlx::query(
+            "CREATE FUNCTION c5_fail_aprs() RETURNS trigger AS $$
+             BEGIN
+                 RAISE EXCEPTION 'simulated APRS insert failure';
+             END;
+             $$ LANGUAGE plpgsql",
+        )
+        .execute(&pool)
+        .await
+        .expect("trigger function");
+        sqlx::query(
+            "CREATE TRIGGER c5_fail_aprs_trigger
+             BEFORE INSERT OR UPDATE ON live_aprs
+             FOR EACH ROW EXECUTE FUNCTION c5_fail_aprs()",
+        )
+        .execute(&pool)
+        .await
+        .expect("trigger");
+
+        let packet = parse_tnc2_at("FAIL>APRS:!5354.41N/01414.42E#", Utc::now()).expect("packet");
+        let mut pending = vec![packet];
+        let mut health = StreamHealth::new();
+        health.begin_session();
+        health.logged_in();
+
+        let error = flush(&ctx, &mut pending, &mut health)
+            .await
+            .expect_err("the injected insert failure must surface");
+        assert!(error.to_string().contains("simulated"), "{error}");
+        assert_eq!(pending.len(), 1, "a failed batch is retained for retry");
+        assert_eq!(health.status(), HeartbeatStatus::Degraded);
+        assert_eq!(health.stats(), RunStats::default());
+
+        let (status, last_error): (String, Option<String>) = sqlx::query_as(
+            "SELECT status, last_error FROM worker_heartbeats WHERE worker = 'aprs'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("APRS heartbeat");
+        assert_eq!(status, "DEGRADED");
+        assert!(
+            last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("simulated"),
+            "{last_error:?}"
+        );
+
+        sqlx::query("DROP TRIGGER c5_fail_aprs_trigger ON live_aprs")
+            .execute(&pool)
+            .await
+            .expect("drop trigger");
+        sqlx::query("DROP FUNCTION c5_fail_aprs()")
+            .execute(&pool)
+            .await
+            .expect("drop function");
+
+        flush(&ctx, &mut pending, &mut health)
+            .await
+            .expect("retry succeeds");
+        assert!(pending.is_empty());
+        assert_eq!(
+            health.stats(),
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
     }
 
     #[test]

@@ -35,7 +35,7 @@ function sectionForSelection(
 }
 
 /**
- * The Live tab: a segmented switcher over the three live sources. Live data is
+ * The Live tab: a segmented switcher over the live sources. Live data is
  * current-state only, so historical mode replaces the whole panel.
  */
 export function LivePanel() {

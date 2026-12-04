@@ -233,6 +233,14 @@ function SondeBody({ sonde }: { sonde: LiveSondeDetail }) {
   )
 }
 
+function aprsLicenseLabel(license: string): string {
+  if (license === 'AMATEUR_RADIO_PUBLIC') {
+    return 'Amateur radio public data / APRS-IS'
+  }
+
+  return license
+}
+
 function AprsBody({ station }: { station: LiveAprsDetail }) {
   const aprsFi = `https://aprs.fi/#!call=a%2F${encodeURIComponent(station.callsign)}`
   const weather = station.weather
@@ -296,7 +304,7 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
           {formatDateTime(station.first_seen_at)}
         </Fact>
         <Fact label="Pakietów">{formatCount(station.packet_count)}</Fact>
-        <Fact label="Licencja">{station.license}</Fact>
+        <Fact label="Licencja">{aprsLicenseLabel(station.license)}</Fact>
       </dl>
 
       {weather ? (
@@ -369,7 +377,10 @@ function AprsBody({ station }: { station: LiveAprsDetail }) {
       ) : null}
 
       <p className="text-xs text-muted-foreground">
-        Dane: <AttributionLink href="https://www.aprs-is.net/">APRS-IS</AttributionLink>{' '}
+        Dane:{' '}
+        <AttributionLink href="https://www.aprs-is.net/">
+          {station.attribution || 'APRS-IS'}
+        </AttributionLink>{' '}
         (amatorskie dane społecznościowe; stan bieżący 24 h)
       </p>
 
@@ -402,7 +413,9 @@ function WebSdrBody({ receiver }: { receiver: WebSdrSummary }) {
       ? null
       : receiver.ext_api > 0
         ? `API: ${receiver.ext_api}`
-        : 'Tylko web'
+        : receiver.ext_api === 0
+          ? 'Tylko web'
+          : 'API: nieznane'
 
   return (
     <>

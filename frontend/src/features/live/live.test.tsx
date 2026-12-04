@@ -1129,7 +1129,12 @@ describe('LiveDetailPopover', () => {
     expect(screen.getByText('0.6 °C')).toBeInTheDocument()
     expect(screen.getByText('Telemetria')).toBeInTheDocument()
     expect(screen.getByText(/Kanały: 75/)).toBeInTheDocument()
-    expect(screen.getByText(/APRS-IS/)).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'APRS-IS / T2POLAND' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Amateur radio public data / APRS-IS'),
+    ).toBeInTheDocument()
     expect(
       screen.getByRole('link', { name: 'Zobacz w aprs.fi' }),
     ).toHaveAttribute(
@@ -1156,6 +1161,8 @@ describe('LiveDetailPopover', () => {
       screen.getByRole('link', { name: 'WebSDR / operator' }),
     ).toHaveAttribute('href', 'https://websdr.example.com')
     expect(screen.getByText('Odbiornik: WebSDR Warszawa')).toBeInTheDocument()
+    expect(screen.getByText('Tylko web')).toBeInTheDocument()
+    expect(screen.getByText('3 / 20')).toBeInTheDocument()
   })
 
   it('does not link a WebSDR receiver with a non-http URL', async () => {

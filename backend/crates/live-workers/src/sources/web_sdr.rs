@@ -181,7 +181,7 @@ async fn check_receiver_for_inner(
             match fetch_body(client, &status_url, allow_private).await {
                 Ok(fetched) => match parse_websdr_status(&fetched.body) {
                     Some(status) => {
-                        let check = if status.online {
+                        let mut check = if status.online {
                             ReceiverCheck::online(fetched.status, fetched.latency_ms, status.users)
                         } else {
                             ReceiverCheck::offline(
@@ -193,6 +193,7 @@ async fn check_receiver_for_inner(
                                     .unwrap_or_else(|| "WebSDR reports offline".to_string()),
                             )
                         };
+                        check.users_max = status.users_max;
                         check.for_type("WEBSDR")
                     }
                     None => marker_check(client, url, allow_private)
@@ -584,6 +585,7 @@ pub fn parse_bands(value: &str) -> Option<serde_json::Value> {
 pub struct WebSdrStatus {
     pub online: bool,
     pub users: Option<i32>,
+    pub users_max: Option<i32>,
     pub offline_reason: Option<String>,
 }
 
@@ -597,11 +599,13 @@ pub fn parse_websdr_status(body: &str) -> Option<WebSdrStatus> {
         return Some(WebSdrStatus {
             online: true,
             users: None,
+            users_max: None,
             offline_reason: None,
         });
     }
 
     let mut max_users = false;
+    let mut users_max = None;
     let mut users_index = None;
     let mut users = 0_i32;
     let mut saw_users = false;
@@ -615,6 +619,13 @@ pub fn parse_websdr_status(body: &str) -> Option<WebSdrStatus> {
             max_users = true;
         }
         let tokens: Vec<&str> = line.split_whitespace().collect();
+        for token in &tokens {
+            if let Some(value) = token.strip_prefix("maxusers=")
+                && let Ok(value) = value.parse::<i32>()
+            {
+                users_max = Some(value);
+            }
+        }
         if users_index.is_none() {
             users_index = tokens.iter().position(|token| *token == "users");
             if users_index.is_some() {
@@ -634,6 +645,7 @@ pub fn parse_websdr_status(body: &str) -> Option<WebSdrStatus> {
         return Some(WebSdrStatus {
             online: true,
             users: saw_users.then_some(users),
+            users_max,
             offline_reason: None,
         });
     }
@@ -2060,6 +2072,7 @@ name overruns readb. blocks timestamp users
         let status = parse_websdr_status(table).expect("table body");
         assert!(status.online);
         assert_eq!(status.users, Some(12));
+        assert_eq!(status.users_max, Some(50));
 
         assert!(parse_websdr_status("<html>not a status page</html>").is_none());
     }
@@ -2171,6 +2184,7 @@ name overruns readb. blocks timestamp users
         .await;
         assert_eq!(table.status, "ONLINE", "{table:?}");
         assert_eq!(table.users, Some(12));
+        assert_eq!(table.users_max, Some(50));
 
         let marker = check_raw_for(
             &test_client(),
