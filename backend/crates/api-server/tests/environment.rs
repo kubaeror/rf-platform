@@ -89,13 +89,13 @@ async fn seed_fixtures(pool: &PgPool) -> Fixtures {
              (station_id, variable, value, unit, observed_at, quality, detail, raw)
          VALUES
              ($1, 'aqi', 3, 'index', now() - interval '1 hour', 'OK',
-              '{\"category\":\"Umiarkowany\",\"critical\":\"PM10\"}'::jsonb,
+              '{\"category\":\"Dostateczny\",\"critical\":\"PM10\"}'::jsonb,
               '{\"sentinel\":\"CURRENT_RAW_SENTINEL\"}'::jsonb),
              ($1, 'aqi_pm10', 2, 'index', now() - interval '1 hour', 'OK',
               '{\"category\":\"Dobry\"}'::jsonb,
               '{\"sentinel\":\"CURRENT_RAW_SENTINEL\"}'::jsonb),
              ($1, 'aqi_pm2_5', 3, 'index', now() - interval '1 hour', 'OK',
-              '{\"category\":\"Umiarkowany\"}'::jsonb,
+              '{\"category\":\"Dostateczny\"}'::jsonb,
               '{\"sentinel\":\"CURRENT_RAW_SENTINEL\"}'::jsonb),
              ($1, 'aqi_no2', 1, 'index', now() - interval '1 hour', 'OK',
               '{\"category\":\"Bardzo dobry\"}'::jsonb,
@@ -172,7 +172,7 @@ async fn summary_reports_stats_freshness_source_metadata_and_gate(pool: PgPool) 
         "Gdańsk has no overall AQI row"
     );
     assert_eq!(body["worst_aqi"], 3.0);
-    assert_eq!(body["worst_category"], "Umiarkowany");
+    assert_eq!(body["worst_category"], "Dostateczny");
     assert_eq!(body["mean_aqi"], 2.0);
     assert!(body["as_of"].is_string(), "as_of is the latest AQI time");
     assert_eq!(body["stale"], false, "one-hour-old data is fresh");
@@ -306,7 +306,7 @@ async fn station_list_filters_paginates_and_keeps_partial_current_nulls(pool: Pg
     .await;
     assert_eq!(warsaw["total"], 1);
     assert_eq!(warsaw["items"][0]["aqi"], 3.0);
-    assert_eq!(warsaw["items"][0]["category"], "Umiarkowany");
+    assert_eq!(warsaw["items"][0]["category"], "Dostateczny");
     assert_eq!(warsaw["items"][0]["city"], "Warszawa");
     assert_eq!(warsaw["items"][0]["voivodeship"], "mazowieckie");
     assert!(warsaw["items"][0]["lat"].is_number());
@@ -444,7 +444,7 @@ async fn station_detail_returns_all_current_variables_and_unknown_is_404(pool: P
 
     assert_eq!(detail["station"]["name"], "Warszawa Krucza");
     assert_eq!(detail["station"]["aqi"], 3.0);
-    assert_eq!(detail["station"]["category"], "Umiarkowany");
+    assert_eq!(detail["station"]["category"], "Dostateczny");
     let current = detail["current"].as_array().expect("current variables");
     assert_eq!(current.len(), 5);
     assert_no_raw_sentinels(&detail);
@@ -458,13 +458,13 @@ async fn station_detail_returns_all_current_variables_and_unknown_is_404(pool: P
     let aqi = find("aqi");
     assert_eq!(aqi["value"], 3.0);
     assert_eq!(aqi["unit"], "index");
-    assert_eq!(aqi["category"], "Umiarkowany");
+    assert_eq!(aqi["category"], "Dostateczny");
     assert_eq!(aqi["critical"], "PM10");
     assert_eq!(aqi["quality"], "OK");
     assert!(aqi["observed_at"].is_string());
     let pm25 = find("aqi_pm2_5");
     assert_eq!(pm25["value"], 3.0);
-    assert_eq!(pm25["category"], "Umiarkowany");
+    assert_eq!(pm25["category"], "Dostateczny");
     assert_eq!(pm25["unit"], "index");
     let ozone = find("aqi_o3");
     assert!(ozone["value"].is_null(), "missing sub-index remains null");

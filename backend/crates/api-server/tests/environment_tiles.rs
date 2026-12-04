@@ -57,7 +57,7 @@ async fn seed_fixtures(pool: &PgPool) {
         "INSERT INTO env_current
              (station_id, variable, value, unit, observed_at, quality, detail, raw)
          SELECT s.id, 'aqi', 3, 'index', now() - interval '1 hour', 'OK',
-                '{\"category\":\"Umiarkowany\",\"critical\":\"PM10\"}'::jsonb,
+                '{\"category\":\"Dostateczny\",\"critical\":\"PM10\"}'::jsonb,
                 '{\"sentinel\":\"CURRENT_RAW_SENTINEL\"}'::jsonb
          FROM env_stations s
          WHERE s.source_key = 'GIOS' AND s.external_id = '52'",
@@ -119,7 +119,7 @@ async fn air_quality_tile_renders_points_properties_and_gate(pool: PgPool) {
         "air_quality",
         "Warszawa Krucza",
         "Warszawa",
-        "Umiarkowany",
+        "Dostateczny",
         "Poznań Cytadela",
         "aqi",
         "category",
