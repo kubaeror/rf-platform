@@ -209,14 +209,12 @@ fn index_body(id: i64, overall: i64, category: &str) -> Vec<u8> {
         "Kod zanieczyszczenia krytycznego": "PYL",
         "Data wykonania obliczeń indeksu dla wskaźnika PM10": "2026-12-04 10:20:23",
         "Wartość indeksu dla wskaźnika PM10": overall,
-        "Nazwa kategorii indeksu dla wskaźnika PM10": category,
+        "Nazwa kategorii indeksu dla wskażnika PM10": category,
         "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM10": "2026-12-04 10:00:00",
-        "Wartość indeksu dla wskaźnika CO": null,
-        "Nazwa kategorii indeksu dla wskaźnika CO": null,
     });
     if overall < 0 {
         payload["Wartość indeksu dla wskaźnika PM10"] = Value::Null;
-        payload["Nazwa kategorii indeksu dla wskaźnika PM10"] = Value::Null;
+        payload["Nazwa kategorii indeksu dla wskażnika PM10"] = Value::Null;
     }
     serde_json::to_vec(&json!({ "AqIndex": payload, "totalPages": 1 })).unwrap()
 }
@@ -559,6 +557,12 @@ async fn failed_index_keeps_last_good_and_alerts_above_ten_percent(pool: PgPool)
             .fetch_one(&pool)
             .await
             .unwrap();
+    let before_last_success: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'GIOS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     let mut second_indices = indices(&[(52, 4, "Zły")]);
     second_indices.insert(
@@ -567,7 +571,7 @@ async fn failed_index_keeps_last_good_and_alerts_above_ten_percent(pool: PgPool)
     );
     second_indices.insert(
         "54".to_string(),
-        MockReply::ok(include_bytes!("fixtures/gios/index_manual_error.json").to_vec()),
+        MockReply::status("500 Internal Server Error"),
     );
     let second = MockGios::start(pages, second_indices, Duration::ZERO).await;
     sqlx::query("UPDATE source_catalog SET bulk_source_url = $1 WHERE key = 'GIOS'")
@@ -622,7 +626,11 @@ async fn failed_index_keeps_last_good_and_alerts_above_ten_percent(pool: PgPool)
             .is_some_and(|message| message.contains("index sweep failed")),
         "source freshness records the partial-sweep alert: {last_error:?}"
     );
-    assert!(last_success.is_some(), "the station list still succeeded");
+    assert_eq!(
+        last_success,
+        Some(before_last_success),
+        "a failed sweep must not advance last_success_at"
+    );
 
     let (heartbeat, run_status, cache): (String, String, String) = sqlx::query_as(
         "SELECT (SELECT status FROM worker_heartbeats WHERE worker = 'gios-air-quality'),
@@ -657,6 +665,153 @@ async fn failed_index_keeps_last_good_and_alerts_above_ten_percent(pool: PgPool)
         3,
         "each station is attempted once, with no retry storm"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn manual_no_data_is_missing_and_not_counted_as_failure(pool: PgPool) {
+    let pages = vec![vec![
+        station_row(52, "Legnica", 51.204503, 16.180513),
+        station_row(53, "Manual", 51.1, 17.0),
+    ]];
+    let first = MockGios::start(
+        pages.clone(),
+        indices(&[(52, 1, "Dobry"), (53, 2, "Umiarkowany")]),
+        Duration::ZERO,
+    )
+    .await;
+    configure_source(&pool, &first.base_url, 0).await;
+    run_gios(&pool).await.unwrap().unwrap();
+
+    let mut second_indices = indices(&[(52, 4, "Zły")]);
+    second_indices.insert(
+        "53".to_string(),
+        MockReply::ok(include_bytes!("fixtures/gios/index_manual_error.json").to_vec()),
+    );
+    let second = MockGios::start(pages, second_indices, Duration::ZERO).await;
+    sqlx::query("UPDATE source_catalog SET bulk_source_url = $1 WHERE key = 'GIOS'")
+        .bind(&second.base_url)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let stats = run_gios(&pool)
+        .await
+        .expect("API-ERR-100003 is expected no-data, not a sweep failure")
+        .unwrap();
+    assert_eq!(stats.seen, 2);
+    assert_eq!(
+        stats.changed, 1,
+        "only the data-bearing station counts as changed"
+    );
+
+    type CurrentRow = (String, Option<f64>, String);
+    let manual: Vec<CurrentRow> = sqlx::query_as(
+        "SELECT c.variable, c.value, c.quality
+         FROM env_current c
+         JOIN env_stations s ON s.id = c.station_id
+         WHERE s.external_id = '53'
+         ORDER BY c.variable",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(manual.len(), 8);
+    assert!(
+        manual
+            .iter()
+            .all(|row| row.1.is_none() && row.2 == "MISSING"),
+        "manual-only index rows are stored as MISSING: {manual:?}"
+    );
+    let good: Option<f64> = sqlx::query_scalar(
+        "SELECT c.value
+         FROM env_current c
+         JOIN env_stations s ON s.id = c.station_id
+         WHERE s.external_id = '52' AND c.variable = 'aqi'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(good, Some(4.0));
+
+    let (last_error, heartbeat, cache): (Option<String>, String, String) = sqlx::query_as(
+        "SELECT (SELECT last_error FROM source_freshness WHERE source_key = 'GIOS'),
+                (SELECT status FROM worker_heartbeats WHERE worker = 'gios-air-quality'),
+                (SELECT status FROM fetch_cache WHERE source_key = 'GIOS'
+                 ORDER BY fetched_at DESC LIMIT 1)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(last_error.is_none(), "manual no-data is not a source error");
+    assert_eq!(heartbeat, "OK");
+    assert_eq!(cache, "OK");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn total_failure_sweep_does_not_mark_source_fresh(pool: PgPool) {
+    let pages = vec![vec![
+        station_row(52, "Legnica", 51.204503, 16.180513),
+        station_row(53, "Wrocław", 51.1, 17.0),
+    ]];
+    let failing: HashMap<String, MockReply> = ["52", "53"]
+        .iter()
+        .map(|id| {
+            (
+                (*id).to_string(),
+                MockReply::status("500 Internal Server Error"),
+            )
+        })
+        .collect();
+    let mock = MockGios::start(pages, failing, Duration::ZERO).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+
+    let error = run_gios(&pool)
+        .await
+        .expect_err("a total index failure must fail the run");
+    assert!(
+        error.to_string().contains("index sweep failed"),
+        "unexpected error: {error}"
+    );
+
+    let (last_success, last_error, last_attempt): (
+        Option<DateTime<Utc>>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    ) = sqlx::query_as(
+        "SELECT last_success_at, last_error, last_attempt_at
+         FROM source_freshness WHERE source_key = 'GIOS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        last_success.is_none(),
+        "a failed sweep must not look fresh: {last_success:?}"
+    );
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("index sweep failed")),
+        "unexpected last_error: {last_error:?}"
+    );
+    assert!(last_attempt.is_some());
+
+    let (cache, current_rows, heartbeats): (String, i64, String) = sqlx::query_as(
+        "SELECT (SELECT status FROM fetch_cache WHERE source_key = 'GIOS'
+                 ORDER BY fetched_at DESC LIMIT 1),
+                (SELECT count(*) FROM env_current c
+                 JOIN env_stations s ON s.id = c.station_id
+                 WHERE s.source_key = 'GIOS'),
+                (SELECT status FROM worker_heartbeats WHERE worker = 'gios-air-quality')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache, "ERROR");
+    assert_eq!(current_rows, 0);
+    assert_eq!(heartbeats, "FAILED");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

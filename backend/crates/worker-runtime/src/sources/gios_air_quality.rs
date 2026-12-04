@@ -51,12 +51,16 @@ pub const USER_AGENT_VALUE: &str = "rf-platform-gios/0.1";
 
 /// The inclusive Poland-and-border-areas clip. Stations outside it are stored
 /// with `location = NULL`/`location_precision = 'UNKNOWN'`, never at (0, 0).
-pub const POLAND_BBOX: (f64, f64, f64, f64) = (49.0, 14.0, 55.0, 24.0);
+pub const POLAND_BBOX: (f64, f64, f64, f64) = (49.0, 14.0, 55.0, 24.2);
 
 /// Sub-index variables exposed by the v1 index response. The response omits
 /// keys or sends `null`/`-1` per pollutant; all seven variables are still
 /// written so consumers can distinguish "missing" from "absent".
 pub const SUB_INDEX_POLLUTANTS: [&str; 7] = ["PM10", "PM2.5", "NO2", "O3", "SO2", "CO", "C6H6"];
+
+/// The API error code returned for manual-only stations. It is HTTP 200, not
+/// an HTTP error, and means "no current automatic index", not "fetch failed".
+pub const MANUAL_NO_DATA_CODE: &str = "API-ERR-100003";
 
 /// One station-list row normalized from the Polish JSON-LD fields.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +115,9 @@ pub struct GiosIndex {
     pub source_at: Option<DateTime<Utc>>,
     pub status: Option<bool>,
     pub critical: Option<String>,
+    /// True when the API returned `API-ERR-100003` (manual-only station). The
+    /// rows are written as `MISSING` and do not count as a station failure.
+    pub no_data: bool,
     pub sub_indices: Vec<GiosSubIndex>,
     pub raw: Value,
 }
@@ -175,13 +182,44 @@ fn station_identifier(value: &Value) -> Option<String> {
     }
 }
 
-fn reject_error_body(object: &Map<String, Value>) -> Result<()> {
-    let Some(code) = text(object, "error_code") else {
-        return Ok(());
-    };
+fn api_error(object: &Map<String, Value>) -> Option<(String, String)> {
+    let code = text(object, "error_code")?;
     let result = text(object, "error_result").unwrap_or_default();
     let reason = text(object, "error_reason").unwrap_or_default();
-    bail!("GIOŚ API error {code}: {result} {reason}");
+    Some((code, format!("{result} {reason}")))
+}
+
+fn reject_error_body(object: &Map<String, Value>) -> Result<()> {
+    if let Some((code, message)) = api_error(object) {
+        bail!("GIOŚ API error {code}: {message}");
+    }
+    Ok(())
+}
+
+/// Builds a complete MISSING index for a manual-only station. No upstream
+/// value, category, or timestamp is promoted into the data fields.
+fn no_data_index(station_id: &str, raw: Value) -> GiosIndex {
+    GiosIndex {
+        station_id: station_id.to_string(),
+        value: None,
+        category: None,
+        calculated_at: None,
+        source_at: None,
+        status: None,
+        critical: None,
+        no_data: true,
+        sub_indices: SUB_INDEX_POLLUTANTS
+            .iter()
+            .map(|pollutant| GiosSubIndex {
+                pollutant,
+                value: None,
+                category: None,
+                calculated_at: None,
+                source_at: None,
+            })
+            .collect(),
+        raw,
+    }
 }
 
 /// True for the inclusive national clip used for map-visible stations.
@@ -328,13 +366,23 @@ pub fn parse_index(station_id: &str, body: &[u8]) -> Result<GiosIndex> {
             .ok_or_else(|| anyhow!("GIOŚ index schema change: empty JSON array"))?,
         _ => bail!("GIOŚ index schema change: expected a JSON object"),
     };
-    reject_error_body(object)?;
+    if let Some((code, message)) = api_error(object) {
+        if code == MANUAL_NO_DATA_CODE {
+            return Ok(no_data_index(station_id, value.clone()));
+        }
+        bail!("GIOŚ API error {code}: {message}");
+    }
     let payload = match object.get("AqIndex") {
         Some(Value::Object(payload)) => payload,
         Some(_) => bail!("GIOŚ index schema change: AqIndex is not an object"),
         None => object,
     };
-    reject_error_body(payload)?;
+    if let Some((code, message)) = api_error(payload) {
+        if code == MANUAL_NO_DATA_CODE {
+            return Ok(no_data_index(station_id, value.clone()));
+        }
+        bail!("GIOŚ API error {code}: {message}");
+    }
 
     if let Some(api_id) = payload
         .get("Identyfikator stacji pomiarowej")
@@ -354,7 +402,9 @@ pub fn parse_index(station_id: &str, body: &[u8]) -> Result<GiosIndex> {
             ),
             category: text(
                 payload,
-                &format!("Nazwa kategorii indeksu dla wskaźnika {pollutant}"),
+                // Live v1 uses ż (U+017C) in the category key but ź (U+017A)
+                // in the value and date keys. Keep this spelling exact.
+                &format!("Nazwa kategorii indeksu dla wskażnika {pollutant}"),
             ),
             calculated_at: local_time(
                 payload,
@@ -380,6 +430,7 @@ pub fn parse_index(station_id: &str, body: &[u8]) -> Result<GiosIndex> {
         ),
         status: bool_field(payload, "Status indeksu ogólnego dla stacji pomiarowej"),
         critical: text(payload, "Kod zanieczyszczenia krytycznego"),
+        no_data: false,
         sub_indices,
         raw: value,
     })
@@ -975,6 +1026,7 @@ async fn run_with_base(
     let mut rows: Vec<(Uuid, CurrentValue)> = Vec::with_capacity(targeted_count * 8);
     let mut failures: Vec<String> = Vec::new();
     let mut successful = 0_i64;
+    let mut no_data = 0_i64;
     for (external_id, result) in sweep.results {
         match result {
             Ok(index) => {
@@ -982,7 +1034,15 @@ async fn run_with_base(
                     failures.push(format!("{external_id}: station was not upserted"));
                     continue;
                 };
-                successful += 1;
+                if index.no_data {
+                    no_data += 1;
+                    tracing::info!(
+                        station = %external_id,
+                        "GIOŚ manual-only station has no current index data"
+                    );
+                } else {
+                    successful += 1;
+                }
                 for value in current_values(&index) {
                     rows.push((station_id, value));
                 }
@@ -1005,16 +1065,6 @@ async fn run_with_base(
     }
 
     let written = upsert_current(pool, &rows, now).await?;
-    fetch_runtime::record_success(
-        pool,
-        SOURCE,
-        &station_list.url,
-        now,
-        None,
-        None,
-        &station_list.sha256,
-    )
-    .await?;
 
     let failed = failures.len();
     if targeted_count > 0 && failed * 10 > targeted_count {
@@ -1036,6 +1086,20 @@ async fn run_with_base(
             .join("; ");
         bail!("{message}: {detail}");
     }
+
+    // Only a sweep that stays below the failure threshold may advance
+    // `source_freshness.last_success_at` and mark the fetch cache OK.
+    fetch_runtime::record_success(
+        pool,
+        SOURCE,
+        &station_list.url,
+        now,
+        None,
+        None,
+        &station_list.sha256,
+    )
+    .await?;
+
     if failed > 0 {
         tracing::warn!(
             failed,
@@ -1048,6 +1112,7 @@ async fn run_with_base(
         stations = station_list.stations.len(),
         targeted = targeted_count,
         successful,
+        no_data,
         current_rows = written,
         "GIOŚ air-quality snapshot upserted"
     );
