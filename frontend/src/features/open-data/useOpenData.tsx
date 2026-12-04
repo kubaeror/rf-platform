@@ -8,6 +8,7 @@ import type {
   EquipmentResponse,
   ExternalOperatorsResponse,
   NumberingPlansResponse,
+  SatellitesResponse,
 } from '@/types/api'
 
 /** Rows requested per page on every Open Data tab. */
@@ -44,9 +45,32 @@ export const NUMBERING_CATEGORIES = [
   'ORVC',
 ] as const
 
+/** CelesTrak group memberships exposed by the satellite list. */
+export const SATELLITE_CATEGORIES = [
+  'active',
+  'amateur',
+  'weather',
+  'stations',
+] as const
+
+/** Satellite statuses written by the CelesTrak/SatNOGS workers. */
+export const SATELLITE_STATUSES = [
+  'IN_ORBIT',
+  'FUTURE',
+  'RE_ENTERED',
+  'LAUNCH_FAILED',
+  'UNKNOWN',
+] as const
+
 /** Attribution shown on every open-data tab. */
 export const OPEN_DATA_ATTRIBUTION =
   'Urząd Komunikacji Elektronicznej (UKE)'
+
+/** Satellite catalog attribution; SatNOGS data carries a share-alike licence. */
+export const SATELLITE_ATTRIBUTION =
+  'CelesTrak / Dr. T.S. Kelso · SatNOGS DB contributors / Libre Space Foundation'
+export const SATELLITE_LICENSE = 'CC BY-SA 4.0 (SatNOGS); USSF GP public data (CelesTrak)'
+export const SATELLITE_SOURCE_LABEL = 'CelesTrak GP + SatNOGS DB'
 
 /** Fallback licence for the CC0 UKE registers (operators and numbering). */
 export const OPEN_DATA_LICENSE = 'CC0 1.0'
@@ -83,6 +107,34 @@ export function operatorStatusVariant(status: string | null) {
   }
 
   return status === 'removed' ? ('secondary' as const) : ('outline' as const)
+}
+
+const SATELLITE_STATUS_LABELS: Record<string, string> = {
+  IN_ORBIT: 'Na orbicie',
+  FUTURE: 'Przyszły',
+  RE_ENTERED: 'Wrócił do atmosfery',
+  LAUNCH_FAILED: 'Nieudany start',
+  UNKNOWN: 'Nieznany',
+}
+
+/** Polish label for a satellite catalog status. */
+export function satelliteStatusLabel(status: string | null): string {
+  if (!status) {
+    return EMPTY_VALUE
+  }
+
+  return SATELLITE_STATUS_LABELS[status] ?? status
+}
+
+/** Badge variant for a satellite catalog status. */
+export function satelliteStatusVariant(status: string | null) {
+  if (status === 'IN_ORBIT') {
+    return 'success' as const
+  }
+
+  return status === 'RE_ENTERED' || status === 'LAUNCH_FAILED'
+    ? ('destructive' as const)
+    : ('outline' as const)
 }
 
 const EQUIPMENT_STATUS_LABELS: Record<string, string> = {
@@ -196,6 +248,15 @@ export interface NumberingPlansParams {
   offset?: number
 }
 
+export interface SatellitesParams {
+  q?: string
+  category?: string
+  status?: string
+  freq_hz?: number
+  limit?: number
+  offset?: number
+}
+
 /** Paginated telecom-operator register rows. */
 export function useExternalOperators(params: ExternalOperatorsParams) {
   return useQuery<ExternalOperatorsResponse>({
@@ -241,6 +302,19 @@ export function useNumberingPlans(params: NumberingPlansParams) {
     queryKey: ['open-data-numbering', params],
     queryFn: ({ signal }) =>
       apiFetch<NumberingPlansResponse>('/api/v1/numbering-plans', {
+        query: params,
+        signal,
+      }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Paginated satellite catalog rows with frequency and category filters. */
+export function useSatellites(params: SatellitesParams) {
+  return useQuery<SatellitesResponse>({
+    queryKey: ['open-data-satellites', params],
+    queryFn: ({ signal }) =>
+      apiFetch<SatellitesResponse>('/api/v1/satellites', {
         query: params,
         signal,
       }),

@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0027_phase_c3_aviation.sql.
+-- 0028_phase_c4_satellites.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2836,7 +2836,8 @@ BEGIN
         'BRANDMEISTER', 'FM_POLAND', 'SONDEHUB', 'WEBSDR',
         'REPEATERBOOK', 'KRRIT', 'RADIOID',
         'UKE_HOTSPOTS', 'UKE_TELECOM_OPERATORS', 'UKE_UNLICENSED_EQUIPMENT',
-        'UKE_SIIB_BROADBAND', 'UKE_NUMBERING', 'OSM', 'OURAIRPORTS', 'OPENAIP'
+        'UKE_SIIB_BROADBAND', 'UKE_NUMBERING', 'OSM', 'OURAIRPORTS', 'OPENAIP',
+        'CELESTRAK', 'SATNOGS'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM source_catalog WHERE key = source_key) THEN
             RAISE EXCEPTION 'missing seeded source_catalog row %', source_key;
@@ -2848,7 +2849,7 @@ BEGIN
         'uke-hotspots-worker', 'uke-telecom-operators-worker',
         'uke-unlicensed-equipment-worker', 'uke-siib-broadband-worker',
         'uke-numbering-worker', 'osm-overpass-worker', 'ourairports-worker',
-        'openaip-worker'
+        'openaip-worker', 'celestrak-worker', 'satnogs-worker'
     ] LOOP
         IF NOT EXISTS (SELECT 1 FROM worker_catalog WHERE worker = worker_name) THEN
             RAISE EXCEPTION 'missing seeded worker_catalog row %', worker_name;
@@ -3208,6 +3209,308 @@ BEGIN
             RAISE EXCEPTION 'missing BEFORE UPDATE trigger %', tbl;
         END IF;
     END LOOP;
+END
+$$;
+
+-- 0028: satellite catalog, SatNOGS transponders, and source seeds.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY['satellites', 'satellite_transponders'];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'satellites:id,norad_cat_id,norad_follow_id,satnogs_sat_id,name,alt_names,status,categories,launched,decayed,operator,countries,website,tle_line1,tle_line2,tle_epoch,tle_source,tle_license,tle_attribution,tle_fetched_at,omm,metadata_source,metadata_license,metadata_attribution,raw,fetched_at,created_at,updated_at',
+        'satellite_transponders:id,satellite_id,source,source_uuid,description,transmitter_type,mode,mode_id,uplink_mode,uplink_low_hz,uplink_high_hz,downlink_low_hz,downlink_high_hz,uplink_drift_ppb,downlink_drift_ppb,uplink_drifted_hz,downlink_drifted_hz,baud,invert,status,service,iaru_coordination,iaru_coordination_url,frequency_violation,unconfirmed,citation,license,attribution,source_updated_at,fetched_at,last_seen_at,withdrawn_at,raw,created_at,updated_at,downlink_range,uplink_range'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'satellites:norad_cat_id,name,status,categories,raw,fetched_at,created_at,updated_at',
+        'satellite_transponders:satellite_id,source,source_uuid,description,transmitter_type,invert,status,license,attribution,fetched_at,last_seen_at,raw,created_at,updated_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+                  AND is_nullable = 'NO'
+            ) THEN
+                RAISE EXCEPTION 'column %.% must be NOT NULL', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'satellite_transponders:downlink_range:int8range',
+        'satellite_transponders:uplink_range:int8range'
+    ];
+    tbl text;
+    col text;
+    expected_type text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        expected_type := split_part(spec, ':', 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_attribute a
+            JOIN pg_class c ON c.oid = a.attrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+              AND c.relname = tbl
+              AND a.attname = col
+              AND a.attgenerated = 's'
+              AND format_type(a.atttypid, a.atttypmod) = expected_type
+        ) THEN
+            RAISE EXCEPTION 'column %.% must be a stored generated %', tbl, col, expected_type;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'satellites:satellites_norad_cat_id_chk',
+        'satellites:satellites_status_chk',
+        'satellites:satellites_tle_pair_chk',
+        'satellites:satellites_tle_epoch_chk',
+        'satellites:satellites_tle_length_chk',
+        'satellites:satellites_norad_cat_id_uq',
+        'satellite_transponders:satellite_transponders_source_uuid_uq',
+        'satellite_transponders:satellite_transponders_source_uuid_chk',
+        'satellite_transponders:satellite_transponders_type_chk',
+        'satellite_transponders:satellite_transponders_status_chk',
+        'satellite_transponders:satellite_transponders_uplink_chk',
+        'satellite_transponders:satellite_transponders_downlink_chk',
+        'satellite_transponders:satellite_transponders_uplink_order_chk',
+        'satellite_transponders:satellite_transponders_downlink_order_chk',
+        'satellite_transponders:satellite_transponders_mode_id_chk',
+        'satellite_transponders:satellite_transponders_baud_chk',
+        'satellite_transponders:satellite_transponders_withdrawn_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype IN ('c', 'u')
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'satellite_transponders_satellite_id_fkey'
+          AND conrelid = 'public.satellite_transponders'::regclass
+          AND contype = 'f'
+          AND confrelid = 'public.satellites'::regclass
+          AND confdeltype = 'c'
+    ) THEN
+        RAISE EXCEPTION 'satellite_transponders.satellite_id must cascade from satellites';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'satellites_norad_cat_id_uq:satellites:btree:norad_cat_id',
+        'satellites_satnogs_sat_id_uq:satellites:btree:satnogs_sat_id',
+        'satellites_norad_follow_idx:satellites:btree:norad_follow_id',
+        'satellites_name_trgm:satellites:gin:name',
+        'satellites_alt_names_trgm:satellites:gin:alt_names',
+        'satellites_categories_gin:satellites:gin:categories',
+        'satellites_status_idx:satellites:btree:status',
+        'satellites_tle_epoch_idx:satellites:btree:tle_epoch',
+        'satellite_transponders_source_uuid_uq:satellite_transponders:btree:source',
+        'satellite_transponders_satellite_idx:satellite_transponders:btree:satellite_id',
+        'satellite_transponders_active_satellite_idx:satellite_transponders:btree:satellite_id',
+        'satellite_transponders_downlink_gist:satellite_transponders:gist:downlink_range',
+        'satellite_transponders_uplink_gist:satellite_transponders:gist:uplink_range',
+        'satellite_transponders_mode_idx:satellite_transponders:btree:lower(mode)',
+        'satellite_transponders_status_idx:satellite_transponders:btree:status'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using % (first column %)',
+                idx, tbl, method, first_col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'satellites:satellites_set_updated_at',
+        'satellite_transponders:satellite_transponders_set_updated_at'
+    ];
+    tbl text;
+    trg text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        trg := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_trigger t
+            WHERE t.tgname = trg
+              AND t.tgrelid = to_regclass(format('public.%I', tbl))
+              AND NOT t.tgisinternal
+              AND t.tgfoid = 'public.set_updated_at()'::regprocedure
+              AND (t.tgtype & 1) = 1
+              AND (t.tgtype & 2) = 2
+              AND (t.tgtype & 16) = 16
+        ) THEN
+            RAISE EXCEPTION 'missing BEFORE UPDATE trigger % on public.%', trg, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    satellite_source record;
+    satellite_worker record;
+BEGIN
+    SELECT enabled, license_status, refresh_interval_secs, daily_budget,
+           stale_after_secs, confidence
+      INTO satellite_source
+      FROM source_catalog WHERE key = 'CELESTRAK';
+    IF NOT FOUND
+       OR NOT satellite_source.enabled
+       OR satellite_source.license_status <> 'approved'
+       OR satellite_source.refresh_interval_secs <> 21600
+       OR satellite_source.daily_budget <> 4
+       OR satellite_source.stale_after_secs <> 43200
+       OR satellite_source.confidence <> 'HIGH' THEN
+        RAISE EXCEPTION 'CELESTRAK source seed is incomplete';
+    END IF;
+
+    SELECT enabled, license_status, refresh_interval_secs, daily_budget,
+           stale_after_secs, confidence
+      INTO satellite_source
+      FROM source_catalog WHERE key = 'SATNOGS';
+    IF NOT FOUND
+       OR NOT satellite_source.enabled
+       OR satellite_source.license_status <> 'approved'
+       OR satellite_source.refresh_interval_secs <> 86400
+       OR satellite_source.daily_budget <> 4
+       OR satellite_source.stale_after_secs <> 129600
+       OR satellite_source.confidence <> 'MEDIUM' THEN
+        RAISE EXCEPTION 'SATNOGS source seed is incomplete';
+    END IF;
+
+    SELECT data_category, fetch_mode, schedule, enabled, needs_network
+      INTO satellite_worker
+      FROM worker_catalog WHERE worker = 'celestrak-worker';
+    IF NOT FOUND
+       OR satellite_worker.data_category <> 'SATELLITES'
+       OR satellite_worker.fetch_mode <> 'HTTP_CSV'
+       OR satellite_worker.schedule <> '21600s'
+       OR NOT satellite_worker.enabled
+       OR NOT satellite_worker.needs_network THEN
+        RAISE EXCEPTION 'celestrak-worker seed is incomplete';
+    END IF;
+
+    SELECT data_category, fetch_mode, schedule, enabled, needs_network
+      INTO satellite_worker
+      FROM worker_catalog WHERE worker = 'satnogs-worker';
+    IF NOT FOUND
+       OR satellite_worker.data_category <> 'SATELLITES'
+       OR satellite_worker.fetch_mode <> 'HTTP_JSON'
+       OR satellite_worker.schedule <> '86400s'
+       OR NOT satellite_worker.enabled
+       OR NOT satellite_worker.needs_network THEN
+        RAISE EXCEPTION 'satnogs-worker seed is incomplete';
+    END IF;
 END
 $$;
 

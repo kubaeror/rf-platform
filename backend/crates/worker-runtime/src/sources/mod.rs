@@ -1,8 +1,10 @@
+pub mod celestrak;
 pub mod openaip;
 pub mod osm_overpass;
 pub mod ourairports;
 pub mod radioid;
 pub mod repeaterbook;
+pub mod satnogs;
 pub mod uke_hotspots;
 pub mod uke_numbering;
 pub mod uke_siib_broadband;

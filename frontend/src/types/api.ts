@@ -665,6 +665,70 @@ export interface NumberingPlan {
 
 export type NumberingPlansResponse = Page<NumberingPlan>
 
+/**
+ * One CelesTrak/SatNOGS satellite catalog row. `categories` contains CelesTrak
+ * group memberships; positions are not part of C4.
+ */
+export interface SatelliteSummary {
+  id: string
+  norad_cat_id: number
+  name: string
+  alt_names: string | null
+  status: string
+  categories: string[]
+  tle_epoch: string | null
+  tle_age_hours: number | null
+  active_transponder_count: number
+  has_transponders: boolean
+}
+
+export type SatellitesResponse = Page<SatelliteSummary>
+
+/** One non-withdrawn SatNOGS transmitter, transceiver, or transponder. */
+export interface SatelliteTransponder {
+  id: string
+  description: string
+  transmitter_type: string
+  mode: string | null
+  mode_id: number | null
+  uplink_low_hz: number | null
+  uplink_high_hz: number | null
+  downlink_low_hz: number | null
+  downlink_high_hz: number | null
+  baud: number | null
+  invert: boolean
+  status: string
+  service: string | null
+  frequency_violation: boolean
+  unconfirmed: boolean
+  license: string
+  attribution: string
+  citation: string | null
+  updated_at: string | null
+}
+
+/** One satellite plus its metadata and current transponders. */
+export interface SatelliteDetail {
+  id: string
+  norad_cat_id: number
+  name: string
+  alt_names: string | null
+  status: string
+  categories: string[]
+  launched: string | null
+  decayed: string | null
+  operator: string | null
+  countries: string | null
+  website: string | null
+  tle_epoch: string | null
+  tle_age_hours: number | null
+  tle_license: string | null
+  tle_attribution: string | null
+  metadata_license: string | null
+  metadata_attribution: string | null
+  transponders: SatelliteTransponder[]
+}
+
 /** Database versions and size shown on the admin data-status page. */
 export interface DataStatusDatabase {
   postgres_version: string

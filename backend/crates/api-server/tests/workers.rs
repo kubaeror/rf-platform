@@ -91,6 +91,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "BRANDMEISTER",
         "BROADCAST_RADIO",
         "BROADCAST_TV",
+        "CELESTRAK",
         "FM_POLAND",
         "GSM",
         "KRRIT",
@@ -104,6 +105,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "REGISTRY",
         "REPEATERBOOK",
         "RRL",
+        "SATNOGS",
         "SONDEHUB",
         "UKE_HOTSPOTS",
         "UKE_NUMBERING",
@@ -115,7 +117,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     expected_sources.sort_unstable();
     assert_eq!(
         source_keys, expected_sources,
-        "the ten ingest, four live, three external, five UKE open-data, and one geospatial OSM sources are seeded"
+        "the seeded source catalog matches the migration seed set"
     );
 
     #[allow(clippy::type_complexity)]
@@ -143,7 +145,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 14, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 16, "all deployed workers are seeded");
     let expected = [
         (
             "brandmeister",
@@ -159,6 +161,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             true,
             false,
             Some(90),
+        ),
+        (
+            "celestrak-worker",
+            "CELESTRAK",
+            "EXTERNAL_STATIC",
+            "SATELLITES",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            220,
+            true,
+            true,
+            false,
+            None,
         ),
         (
             "fm-poland",
@@ -247,6 +264,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             100,
             true,
             false,
+            false,
+            None,
+        ),
+        (
+            "satnogs-worker",
+            "SATNOGS",
+            "EXTERNAL_STATIC",
+            "SATELLITES",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            230,
+            true,
+            true,
             false,
             None,
         ),
@@ -405,8 +437,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 25);
-    assert_eq!(worker_count, 14);
+    assert_eq!(source_count, 27);
+    assert_eq!(worker_count, 16);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -466,6 +498,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
             "approved",
             "DAILY",
+            true,
+        ),
+        (
+            "CELESTRAK",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "HOURLY",
             true,
         ),
         (
@@ -586,6 +627,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "SATNOGS",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
             "SONDEHUB",
             "LIVE_RF",
             "FREE_NO_KEY",
@@ -653,7 +703,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "twenty-five source rows are seeded"
+        "twenty-seven source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -842,6 +892,8 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "repeaterbook",
             "ourairports-worker",
             "openaip-worker",
+            "celestrak-worker",
+            "satnogs-worker",
             "future-b",
             "osm-overpass-worker",
             "brandmeister",
@@ -1087,6 +1139,8 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "repeaterbook",
             "ourairports-worker",
             "openaip-worker",
+            "celestrak-worker",
+            "satnogs-worker",
             "osm-overpass-worker",
             "fm-poland",
             "sondehub",
@@ -1106,7 +1160,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        13
+        15
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

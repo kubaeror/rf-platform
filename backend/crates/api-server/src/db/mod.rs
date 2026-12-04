@@ -6,6 +6,7 @@ pub mod ingest;
 pub mod live;
 pub mod los;
 pub mod manual_imports;
+pub mod satellites;
 pub mod scan;
 pub mod sources;
 pub mod stations;
