@@ -142,7 +142,8 @@ rf-platform/
     │   ├── 0027_phase_c3_aviation.sql
     │   ├── 0028_phase_c4_satellites.sql
     │   ├── 0029_phase_c5_aprs.sql
-    │   └── 0030_phase_c6_mesh.sql
+    │   ├── 0030_phase_c6_mesh.sql
+    │   └── 0031_phase_c7_ttn.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -590,7 +591,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0030` (`EXPECTED_SCHEMA_VERSION` 30).
+The current schema is migration `0031` (`EXPECTED_SCHEMA_VERSION` 31).
 The checks include exact `pg_get_expr` strings for generated columns and
 partial-index predicates, plus exact view definitions. Those strings are
 deparsed by the server and pinned to PostgreSQL 18; re-verify them after any
@@ -1039,7 +1040,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0030`
+secrets and must never be baked into the image or CI. Deploy migration `0031`
 first, then the Phase B/C worker apps; the image deploy workflow does not
 patch these app UUIDs. See [`deploy/coolify.md`](deploy/coolify.md) for the
 complete list.

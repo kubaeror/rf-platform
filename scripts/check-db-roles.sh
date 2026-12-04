@@ -81,6 +81,9 @@ DECLARE
     ];
     live_read_tables text[] := ARRAY['worker_catalog'];
     live_insert_delete_tables text[] := ARRAY['worker_runs'];
+    -- Worker-runtime-owned external source tables. These are never granted to
+    -- rf_live; the explicit denial check below keeps that contract visible.
+    worker_runtime_tables text[] := ARRAY['lorawan_gateways'];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
     ];
@@ -374,6 +377,23 @@ BEGIN
                             privilege_name, relation_name
                         );
                     END IF;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END IF;
+
+    -- rf_live must never write worker-runtime-owned external source tables.
+    IF NOT ('rf_live' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY worker_runtime_tables LOOP
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF has_table_privilege(
+                    'rf_live', format('public.%I', relation_name),
+                    privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_live must not have %s on %s',
+                        privilege_name, relation_name
+                    );
                 END IF;
             END LOOP;
         END LOOP;

@@ -171,7 +171,7 @@ image or CI.
 | `rf-satnogs-worker` | `satnogs` | Daily | Full SatNOGS satellite and transmitter snapshots (about 1.6 MB + 4.0 MB), joined by NORAD ID then `sat_id`. CC BY-SA 4.0 attribution is stored on every row. Transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog; one budget reservation covers both requests. |
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0030` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0031` first,
 then the nine apps; the image deploy workflow does not patch their UUIDs, so
 deploy them manually and confirm each writes `worker_heartbeats`,
 `worker_runs`, and `source_freshness`. The SIIS worker reads only
@@ -703,7 +703,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 30), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 31), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -788,7 +788,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0030`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0031`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -799,8 +799,9 @@ disabled OpenAIP aviation tables and seeds, `0028_phase_c4_satellites.sql`
 for the satellite/transponder catalog and CelesTrak/SatNOGS workers,
 `0029_phase_c5_aprs.sql` for APRS current state and the WebSDR/Kiwi
 provenance columns, and `0030_phase_c6_mesh.sql` for Meshtastic/MeshCore live
-nodes, position history and local opt-outs). The deploy script requires every deploy trigger to
-return a deployment UUID and waits for each deployment to finish; it never uses
+nodes, position history and local opt-outs, and `0031_phase_c7_ttn.sql` for the
+disabled/pending Packet Broker Mapper LoRaWAN gateway source). The deploy script
+requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
 is below `EXPECTED_SCHEMA_VERSION`, so a failed or skipped migration stops the
@@ -2291,11 +2292,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 30). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 31). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0030_phase_c6_mesh.sql`.
+`0031_phase_c7_ttn.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
