@@ -1,9 +1,16 @@
 import { render, screen, waitFor } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import {
+  AIR_QUALITY_ATTRIBUTION,
+  AIR_QUALITY_COLORS,
+  AIR_QUALITY_MISSING_COLOR,
+} from '@/features/environment/airQuality'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
+import { server } from '@/test/msw'
 import { useUiStore, type MapFilters } from '@/stores/ui'
 import type {
   PropagationDrapFeatureCollection,
@@ -168,6 +175,7 @@ const EMPTY_FILTERS: MapFilters = {
   showAirspaces: true,
   showLorawanGateways: true,
   showDrapHaf: true,
+  showAirQuality: true,
   showLabels: true,
 }
 
@@ -185,6 +193,7 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.lorawanGatewayClusters,
   LAYER_IDS.lorawanGatewayCircles,
   LAYER_IDS.drapHaf,
+  LAYER_IDS.airQualityCircles,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -353,6 +362,9 @@ describe('buildCurrentTileUrl', () => {
     expect(buildCurrentTileUrl('lorawan_gateways')).toBe(
       '/api/v1/map/tiles/lorawan_gateways/{z}/{x}/{y}.mvt',
     )
+    expect(buildCurrentTileUrl('air_quality')).toBe(
+      '/api/v1/map/tiles/air_quality/{z}/{x}/{y}.mvt',
+    )
   })
 })
 
@@ -371,6 +383,14 @@ describe('aviation layer defaults', () => {
     expect(filters.showAirports).toBe(true)
     expect(filters.showNavaids).toBe(true)
     expect(filters.showAirspaces).toBe(false)
+  })
+})
+
+describe('air-quality layer defaults', () => {
+  it('keeps the GIOŚ layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showAirQuality).toBe(false)
   })
 })
 
@@ -510,7 +530,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(20)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(21)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -638,6 +658,15 @@ describe('MapView', () => {
       }),
     )
     expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.airQuality,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('air_quality')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
       OVERLAY_SOURCE_IDS.drapHaf,
       expect.objectContaining({ type: 'geojson' }),
     )
@@ -712,6 +741,14 @@ describe('MapView', () => {
         source: SOURCE_IDS.lorawanGateways,
         'source-layer': 'lorawan_gateways',
         minzoom: 8,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.airQualityCircles,
+        type: 'circle',
+        source: SOURCE_IDS.airQuality,
+        'source-layer': 'air_quality',
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -933,6 +970,196 @@ describe('MapView', () => {
     expect(JSON.stringify(circleColor(LAYER_IDS.osmSiteCircles))).toContain(
       'TOWER',
     )
+  })
+
+  it('colours the air-quality layer by AQI and keeps missing values grey', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const airQuality = layers.find(
+      (layer) => layer.id === LAYER_IDS.airQualityCircles,
+    )
+    const circleColor = JSON.stringify(airQuality?.paint?.['circle-color'])
+
+    for (const colour of AIR_QUALITY_COLORS) {
+      expect(circleColor).toContain(colour)
+    }
+    expect(circleColor).toContain(AIR_QUALITY_MISSING_COLOR)
+  })
+
+  it('shows the GIOŚ attribution only while the air-quality layer is on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAirQuality: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('air-quality-map-attribution')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAirQuality: true },
+        })}
+      />,
+    )
+
+    expect(
+      await screen.findByTestId('air-quality-map-attribution'),
+    ).toHaveTextContent(AIR_QUALITY_ATTRIBUTION)
+    expect(screen.getByTestId('air-quality-map-attribution')).toHaveTextContent(
+      'CC BY 4.0',
+    )
+  })
+
+  it('toggles the air-quality layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Jakość powietrza',
+    })
+    expect(toggle).not.toBeChecked()
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showAirQuality).toBe(true)
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: useUiStore.getState().filters,
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.airQualityCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('opens an air-quality popup with sub-indices and source time', async () => {
+    server.use(
+      http.get(
+        '/api/v1/environment/air-quality/stations/station-aq',
+        () =>
+          HttpResponse.json({
+            station: {
+              id: 'station-aq',
+              source_key: 'GIOS',
+              external_id: '52',
+              name: 'Warszawa Krucza',
+              city: 'Warszawa',
+              voivodeship: 'mazowieckie',
+              lat: 52.2297,
+              lon: 21.0067,
+              location_precision: 'EXACT',
+              license: 'CC BY 4.0',
+              attribution: AIR_QUALITY_ATTRIBUTION,
+              aqi: 3,
+              category: 'Umiarkowany',
+              observed_at: '2025-12-04T09:20:00Z',
+              stale: false,
+            },
+            current: [
+              {
+                variable: 'aqi_pm10',
+                value: 2,
+                unit: 'index',
+                observed_at: '2025-12-04T09:20:00Z',
+                fetched_at: '2025-12-04T09:25:00Z',
+                quality: 'OK',
+                category: 'Dobry',
+                critical: null,
+              },
+              {
+                variable: 'aqi_o3',
+                value: null,
+                unit: 'index',
+                observed_at: null,
+                fetched_at: '2025-12-04T09:25:00Z',
+                quality: 'MISSING',
+                category: null,
+                critical: null,
+              },
+            ],
+          }),
+      ),
+    )
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'station-aq',
+          name: 'Warszawa Krucza',
+          city: 'Warszawa',
+          aqi: 3,
+          category: 'Umiarkowany',
+          observed_at: 1_764_840_000,
+        },
+        layer: { id: LAYER_IDS.airQualityCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2297, lng: 21.0067 },
+    })
+
+    const baseHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(baseHtml).toContain('Warszawa Krucza')
+    expect(baseHtml).toContain('Umiarkowany')
+    expect(baseHtml).toContain('04.12.2025 09:20 UTC')
+    expect(baseHtml).toContain(AIR_QUALITY_ATTRIBUTION)
+
+    await waitFor(() => {
+      const html = String(mocks.popup.setHTML.mock.calls.at(-1)?.[0])
+      expect(html).toContain('<dt>PM10</dt><dd>Dobry (2)</dd>')
+    })
+    expect(mocks.popup.setHTML.mock.calls.at(-1)?.[0]).not.toContain(
+      '<dt>O₃</dt>',
+    )
+  })
+
+  it('opens a missing-AQI popup without inventing an index', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: null,
+          name: 'Gdańsk Wrzeszcz',
+          city: 'Gdańsk',
+          aqi: null,
+          category: null,
+          observed_at: null,
+        },
+        layer: { id: LAYER_IDS.airQualityCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 54.35, lng: 18.65 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('Brak danych')
+    expect(html).toContain(AIR_QUALITY_MISSING_COLOR)
+    expect(html).not.toContain('>0<')
   })
 
   it('colours LoRaWAN gateways by online state and clusters at low zoom', async () => {
@@ -2550,6 +2777,7 @@ describe('applyVisibility live layers', () => {
       [LAYER_IDS.lorawanGatewayClusters, LAYER_IDS.lorawanGatewayCircles],
     ],
     ['showDrapHaf', [LAYER_IDS.drapHaf]],
+    ['showAirQuality', [LAYER_IDS.airQualityCircles]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)

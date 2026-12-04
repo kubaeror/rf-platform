@@ -1,0 +1,282 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
+
+import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
+import type {
+  AirQualityStation,
+  AirQualitySummary,
+  EnvironmentSource,
+} from '@/types/api'
+
+import { AirQualityList } from './AirQualityList'
+
+const listRequests: URL[] = []
+const summaryRequests: URL[] = []
+
+beforeAll(() => {
+  // Radix Select uses pointer-capture and scroll APIs that jsdom lacks.
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
+
+beforeEach(() => {
+  listRequests.length = 0
+  summaryRequests.length = 0
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function makeSource(overrides: Partial<EnvironmentSource> = {}): EnvironmentSource {
+  return {
+    key: 'GIOS',
+    name: 'GIOŚ - EKOINFONET',
+    license: 'CC BY 4.0',
+    attribution: 'Źródło danych: GIOŚ - EKOINFONET',
+    terms_url: 'https://powietrze.gios.gov.pl/pjp/content/terms_of_service',
+    data_freshness: 'LIVE',
+    enabled: true,
+    license_status: 'approved',
+    refresh_interval_secs: 3600,
+    stale_after_secs: 10800,
+    last_success_at: '2026-12-04T09:20:00Z',
+    last_attempt_at: '2026-12-04T09:20:00Z',
+    last_error: null,
+    stale: false,
+    ...overrides,
+  }
+}
+
+function makeSummary(
+  overrides: Partial<AirQualitySummary> = {},
+): AirQualitySummary {
+  return {
+    source_key: 'GIOS',
+    generated_at: '2026-12-04T09:30:00Z',
+    station_count: 288,
+    station_with_aqi_count: 280,
+    worst_aqi: 3,
+    worst_category: 'Umiarkowany',
+    mean_aqi: 1.42,
+    as_of: '2026-12-04T09:20:00Z',
+    stale: false,
+    source: makeSource(),
+    ...overrides,
+  }
+}
+
+function makeStation(
+  overrides: Partial<AirQualityStation> = {},
+): AirQualityStation {
+  return {
+    id: '11111111-1111-4111-8111-111111111111',
+    source_key: 'GIOS',
+    external_id: '52',
+    name: 'Warszawa Krucza',
+    city: 'Warszawa',
+    voivodeship: 'mazowieckie',
+    lat: 52.2297,
+    lon: 21.0067,
+    location_precision: 'EXACT',
+    license: 'CC BY 4.0',
+    attribution: 'Źródło danych: GIOŚ - EKOINFONET',
+    aqi: 3,
+    category: 'Umiarkowany',
+    observed_at: '2026-12-04T09:20:00Z',
+    stale: false,
+    ...overrides,
+  }
+}
+
+function page<T>(items: T[]) {
+  return { items, total: items.length, limit: 50, offset: 0 }
+}
+
+function summaryHandler(getSummary: () => AirQualitySummary = makeSummary) {
+  return http.get(
+    '/api/v1/environment/air-quality/summary',
+    ({ request }) => {
+      summaryRequests.push(new URL(request.url))
+      return HttpResponse.json(getSummary())
+    },
+  )
+}
+
+function stationsHandler(
+  getItems: () => AirQualityStation[] = () => [],
+  total?: number,
+) {
+  return http.get(
+    '/api/v1/environment/air-quality/stations',
+    ({ request }) => {
+      listRequests.push(new URL(request.url))
+      const items = getItems()
+      return HttpResponse.json({
+        ...page(items),
+        total: total ?? items.length,
+      })
+    },
+  )
+}
+
+function renderList() {
+  return renderWithProviders(<AirQualityList />, { route: '/open-data' })
+}
+
+async function selectOption(
+  user: ReturnType<typeof userEvent.setup>,
+  combobox: string,
+  option: string | RegExp,
+) {
+  await user.click(screen.getByRole('combobox', { name: combobox }))
+  await user.click(await screen.findByRole('option', { name: option }))
+}
+
+describe('AirQualityList', () => {
+  it('renders stations, AQI category, source time and exact attribution', async () => {
+    server.use(
+      summaryHandler(),
+      stationsHandler(() => [
+        makeStation(),
+        makeStation({
+          id: '22222222-2222-4222-8222-222222222222',
+          external_id: '53',
+          name: 'Gdańsk Wrzeszcz',
+          city: 'Gdańsk',
+          aqi: null,
+          category: null,
+          observed_at: null,
+          stale: true,
+        }),
+      ]),
+    )
+
+    renderList()
+
+    const rows = await screen.findAllByTestId('air-quality-row')
+    expect(rows).toHaveLength(2)
+
+    const [warsaw, gdansk] = rows
+    expect(within(warsaw).getByText('Warszawa Krucza')).toBeInTheDocument()
+    expect(within(warsaw).getByText('Warszawa')).toBeInTheDocument()
+    expect(within(warsaw).getByText(/Umiarkowany/)).toBeInTheDocument()
+    expect(within(warsaw).getByText('04.12.2026 09:20 UTC')).toBeInTheDocument()
+    expect(within(warsaw).getByText('Aktualne')).toBeInTheDocument()
+
+    expect(within(gdansk).getByText('Gdańsk Wrzeszcz')).toBeInTheDocument()
+    expect(within(gdansk).getByTestId('aqi-missing')).toHaveTextContent(
+      'Brak danych',
+    )
+    expect(within(gdansk).queryByTestId('aqi-badge')).not.toBeInTheDocument()
+    expect(within(gdansk).getByText('Nieaktualne')).toBeInTheDocument()
+
+    const provenance = screen.getByTestId('air-quality-provenance')
+    expect(provenance).toHaveTextContent(
+      'Źródło danych: GIOŚ - EKOINFONET',
+    )
+    expect(provenance).toHaveTextContent('CC BY 4.0')
+    const sourceLink = within(provenance).getByRole('link', {
+      name: 'powietrze.gios.gov.pl',
+    })
+    expect(sourceLink).toHaveAttribute('href', 'https://powietrze.gios.gov.pl/')
+    expect(screen.getByTestId('air-quality-processed-note')).toHaveTextContent(
+      'Dane zostały przetworzone i zagregowane przez RF Platform.',
+    )
+  })
+
+  it('shows the summary count, worst index and stale state', async () => {
+    server.use(
+      summaryHandler(() =>
+        makeSummary({ stale: true, worst_category: 'Zły', worst_aqi: 4 }),
+      ),
+      stationsHandler(() => []),
+    )
+
+    renderList()
+
+    const summary = await screen.findByTestId('air-quality-summary')
+    expect(within(summary).getByText('Stacje: 288')).toBeInTheDocument()
+    expect(within(summary).getByText('Z indeksem AQI: 280')).toBeInTheDocument()
+    expect(within(summary).getByText('Najgorszy: Zły (4)')).toBeInTheDocument()
+    expect(within(summary).getByText('Dane nieaktualne')).toBeInTheDocument()
+  })
+
+  it('sends the station search as a debounced q parameter and resets offset', async () => {
+    const user = userEvent.setup()
+    server.use(summaryHandler(), stationsHandler(() => [makeStation()]))
+
+    renderList()
+
+    await user.type(
+      await screen.findByRole('searchbox', {
+        name: 'Szukaj stacji jakości powietrza',
+      }),
+      'Warszawa',
+    )
+
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Warszawa')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+  })
+
+  it('sends the AQI filter and resets offset', async () => {
+    const user = userEvent.setup()
+    server.use(summaryHandler(), stationsHandler(() => [makeStation()]))
+
+    renderList()
+
+    await screen.findAllByTestId('air-quality-row')
+    await selectOption(
+      user,
+      'Filtr indeksu jakości powietrza',
+      /3 — Dostateczny/,
+    )
+
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('aqi')).toBe('3')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+  })
+
+  it('pages through the station list without dropping filters', async () => {
+    const user = userEvent.setup()
+    server.use(
+      summaryHandler(),
+      stationsHandler(() => [makeStation()], 120),
+    )
+
+    renderList()
+
+    await screen.findAllByTestId('air-quality-row')
+    await user.click(screen.getByRole('button', { name: 'Następna strona' }))
+
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('50')
+    })
+  })
+
+  it('shows the empty state when no station matches', async () => {
+    server.use(summaryHandler(), stationsHandler(() => []))
+
+    renderList()
+
+    expect(
+      await screen.findByText(/worker nie uruchomił się jeszcze/i),
+    ).toBeInTheDocument()
+  })
+})

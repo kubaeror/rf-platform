@@ -875,6 +875,92 @@ export interface LorawanGatewayParams {
   offset?: number
 }
 
+/**
+ * GIOŚ source metadata returned alongside the air-quality summary. The
+ * environment API is current-only; `stale` is derived from the latest AQI
+ * observation and the source's `stale_after_secs`.
+ */
+export interface EnvironmentSource {
+  key: string
+  name: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  data_freshness: string
+  enabled: boolean
+  license_status: string
+  refresh_interval_secs: number | null
+  stale_after_secs: number | null
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_error: string | null
+  stale: boolean
+}
+
+/** Aggregate air-quality state for the current hourly GIOŚ sweep. */
+export interface AirQualitySummary {
+  source_key: string
+  generated_at: string
+  station_count: number
+  station_with_aqi_count: number
+  worst_aqi: number | null
+  worst_category: string | null
+  mean_aqi: number | null
+  as_of: string | null
+  stale: boolean
+  source: EnvironmentSource | null
+}
+
+/**
+ * One air-quality station with its current overall AQI. Partial data is
+ * normal: a station without an overall index has null `aqi`/`category` and
+ * `stale` true even when sub-indices exist.
+ */
+export interface AirQualityStation {
+  id: string
+  source_key: string
+  external_id: string
+  name: string
+  city: string | null
+  voivodeship: string | null
+  lat: number | null
+  lon: number | null
+  location_precision: string
+  license: string | null
+  attribution: string | null
+  aqi: number | null
+  category: string | null
+  observed_at: string | null
+  stale: boolean
+}
+
+/** One latest `env_current` row: the overall AQI or a pollutant sub-index. */
+export interface AirQualityCurrent {
+  variable: string
+  value: number | null
+  unit: string
+  observed_at: string | null
+  fetched_at: string
+  quality: string
+  category: string | null
+  critical: string | null
+}
+
+export interface AirQualityStationDetail {
+  station: AirQualityStation
+  current: AirQualityCurrent[]
+}
+
+export type AirQualityStationsResponse = Page<AirQualityStation>
+
+export interface AirQualityStationsParams {
+  bbox?: string
+  q?: string
+  aqi?: number
+  limit?: number
+  offset?: number
+}
+
 /** One non-withdrawn SatNOGS transmitter, transceiver, or transponder. */
 export interface SatelliteTransponder {
   id: string

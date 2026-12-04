@@ -7,6 +7,8 @@ import { OpenDataPage } from '@/routes/OpenDataPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import type {
+  AirQualityStation,
+  AirQualitySummary,
   Equipment,
   EquipmentStation,
   ExternalOperator,
@@ -202,6 +204,49 @@ function lorawanHandler(getItems: () => unknown[] = () => []) {
   })
 }
 
+function airQualitySummaryHandler() {
+  const summary: AirQualitySummary = {
+    source_key: 'GIOS',
+    generated_at: '2026-12-04T09:30:00Z',
+    station_count: 288,
+    station_with_aqi_count: 280,
+    worst_aqi: 3,
+    worst_category: 'Umiarkowany',
+    mean_aqi: 1.42,
+    as_of: '2026-12-04T09:20:00Z',
+    stale: false,
+    source: null,
+  }
+
+  return http.get('/api/v1/environment/air-quality/summary', () =>
+    HttpResponse.json(summary),
+  )
+}
+
+function airQualityHandler() {
+  const station: AirQualityStation = {
+    id: '44444444-4444-4444-8444-444444444444',
+    source_key: 'GIOS',
+    external_id: '52',
+    name: 'Warszawa Krucza',
+    city: 'Warszawa',
+    voivodeship: 'mazowieckie',
+    lat: 52.2297,
+    lon: 21.0067,
+    location_precision: 'EXACT',
+    license: 'CC BY 4.0',
+    attribution: 'Źródło danych: GIOŚ - EKOINFONET',
+    aqi: 3,
+    category: 'Umiarkowany',
+    observed_at: '2026-12-04T09:20:00Z',
+    stale: false,
+  }
+
+  return http.get('/api/v1/environment/air-quality/stations', () =>
+    HttpResponse.json(page([station])),
+  )
+}
+
 function equipmentDetailHandler(
   equipment: Equipment,
   stations: EquipmentStation[],
@@ -300,6 +345,28 @@ describe('OpenDataPage', () => {
       await screen.findByText(/oczekuje na pisemną zgodę/i),
     ).toBeInTheDocument()
     expect(screen.getByText('Pending data-reuse permission')).toBeInTheDocument()
+  })
+
+  it('opens the air-quality tab with GIOŚ attribution and stations', async () => {
+    const user = userEvent.setup()
+    server.use(airQualitySummaryHandler(), airQualityHandler())
+
+    renderPage()
+
+    await user.click(
+      await screen.findByRole('tab', { name: 'Jakość powietrza' }),
+    )
+
+    expect(
+      await screen.findByTestId('open-data-air-quality'),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('Warszawa Krucza')).toBeInTheDocument()
+    expect(screen.getByTestId('air-quality-provenance')).toHaveTextContent(
+      'Źródło danych: GIOŚ - EKOINFONET',
+    )
+    expect(screen.getByTestId('air-quality-provenance')).toHaveTextContent(
+      'CC BY 4.0',
+    )
   })
 
   it('sends the operator search as a debounced q parameter', async () => {

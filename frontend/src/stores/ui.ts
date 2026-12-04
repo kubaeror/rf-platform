@@ -74,6 +74,8 @@ export interface MapFilters {
   showLorawanGateways: boolean
   /** NOAA SWPC D-RAP HAF overlay; default off and current-state only. */
   showDrapHaf: boolean
+  /** GIOŚ air-quality stations; default off and current-state only. */
+  showAirQuality: boolean
   showLabels: boolean
 }
 
@@ -180,6 +182,7 @@ const initialUiState = {
     showAirspaces: false,
     showLorawanGateways: false,
     showDrapHaf: false,
+    showAirQuality: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

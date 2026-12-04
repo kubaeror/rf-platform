@@ -26,6 +26,7 @@ interface LayerToggle {
     | 'showAirspaces'
     | 'showLorawanGateways'
     | 'showDrapHaf'
+    | 'showAirQuality'
     | 'showLabels'
   >
   label: string
@@ -60,6 +61,11 @@ const LAYER_TOGGLES: LayerToggle[] = [
     key: 'showDrapHaf',
     label: 'D-RAP HAF',
     title: 'HAF for 1 dB absorption (MHz) — NOAA SWPC (public domain)',
+  },
+  {
+    key: 'showAirQuality',
+    label: 'Jakość powietrza',
+    title: 'GIOŚ - EKOINFONET — indeks AQI 0–5 (CC BY 4.0)',
   },
   { key: 'showLabels', label: 'Etykiety' },
 ]
