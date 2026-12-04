@@ -426,8 +426,14 @@ Git and must never be committed.
 ### Architecture
 
 - `src/App.tsx` defines the routes and lazy-loads the map and admin pages.
-- `src/features/` holds the map, station, scanner, line-of-sight, and export
-  views. `src/components/ui/` contains the shadcn/ui primitives.
+- `src/features/` holds the map, station, scanner, line-of-sight, export, and
+  propagation views. `src/components/ui/` contains the shadcn/ui primitives.
+- The `/propagation` page (`src/features/propagation/`) renders the NOAA SWPC
+  now-cast: Kp estimated and 3-hour, R/S/G scales, solar wind/IMF, X-ray,
+  ≥10 MeV proton, D-RAP Poland HAF, F10.7/solar cycle, and latest alerts. Every
+  card carries `as_of` and a stale badge, and the page links to the default-off
+  D-RAP map overlay. D-RAP values are HAF for 1 dB vertical absorption in MHz,
+  not absorption decibels.
 - The map is MapLibre GL with the OpenFreeMap dark style from
   `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
   `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
@@ -1026,9 +1032,24 @@ regulatory `stations`/`network_sites` tables.
 | `ourairports` | `OURAIRPORTS` | Daily | OurAirports public-domain airports, runways, navaids, and voice frequencies for Poland. One run fetches four CSVs, reserves one budget slot, converts feet/metres and kHz/MHz to metres/hertz, and only prunes complete snapshots. |
 | `celestrak` | `CELESTRAK` | 6 hours | CelesTrak GP CSV/OMM for the `active`, `amateur`, `weather`, and `stations` groups. One budget reservation covers four requests; TLE lines stay nullable because six-digit NORAD objects have no TLE representation. A repeat 403 “has not updated” is a skip, not a failure; 5xx pauses requests for at least 15 minutes. |
 | `satnogs` | `SATNOGS` | Daily | Full SatNOGS satellite and transmitter snapshots, joined by NORAD ID then `sat_id`. CC BY-SA 4.0 with attribution; transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog. |
-| `noaa-swpc` | `NOAA_SWPC` | 5 min | NOAA SWPC space-weather products: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain, key-free; data are stored in `space_weather_*` tables and never write UKE `stations`/`network_sites`. |
+| `noaa-swpc` | `NOAA_SWPC` | 5 min | NOAA SWPC space-weather products from `https://services.swpc.noaa.gov/`: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain, key-free, no secrets; one budget unit per run (`daily_budget=350`). Data stay in `space_weather_*` tables and never write UKE `stations`/`network_sites`. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
 | `lorawan-gateways` | `LORAWAN` | 3 hours (gated) | Packet Broker Mapper LoRaWAN gateways within a 500 km circle around central Poland, clipped to the national bbox. The worker scrubs `administrativeContact` and `technicalContact` before storing raw data and infers `frequency_plan='EU_863_870'` with source `inferred_pl` for rows inside the bbox; the upstream API publishes no frequency plan. The source is **disabled** and `license_status='pending'` because Packet Broker Mapper has no explicit data-reuse licence (its OpenAPI metadata is Apache-2.0 only). Written permission must be recorded from `ops@packetbroker.net` before flipping the row to enabled/approved. The worker exits before any network request while gated, and no API/MVT row is exposed. Do not deploy a LoRaWAN worker app while pending. |
+
+The NOAA SWPC worker polls with per-product due times backed by
+`space_weather_feed_state`: fast products every 300 s (1-minute Kp, scales,
+alerts, solar-wind and F10.7 summaries, latest X-ray/flares, D-RAP text),
+medium products every 900 s (3-hour Kp, Kp forecast, 1-day X-ray/proton), slow
+products every 3600 s (1-minute wind/IMF), and daily products every 86400 s
+(F10.7 30-day, solar cycle, Dst). It uses conditional GET, reserves one budget
+unit per run (`refresh_interval_secs=300`, `daily_budget=350`,
+`stale_after_secs=1800`), and keeps the last good snapshot when one product
+fails. D-RAP values are the Highest Affected Frequency for 1 dB vertical
+absorption in MHz, not absorption dB. If SWPC moves a product path or changes a
+response shape, the worker fails that product loudly (404/schema/range error),
+records it in `space_weather_feed_state`, and leaves the old rows visible as
+stale; do not paper over it with empty writes. The operational procedure is in
+[`deploy/coolify.md`](deploy/coolify.md#worker-runtime-runbook).
 
 Run one source once, or run the service form and repeat on the source interval:
 
@@ -1050,8 +1071,11 @@ domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
 secrets and must never be baked into the image or CI. Deploy migration `0032`
-first, then the ten deployable Phase B/C worker apps; the image deploy workflow
-does not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
+first, then the API/frontend release, then the ten deployable Phase B/C worker
+apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc` after the API
+and frontend so the propagation cards and D-RAP layer can render against a
+reachable source; it needs no source API secret. The image deploy workflow does
+not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
 `LORAWAN` is `enabled=false` and `license_status='pending'`; once written
 permission is recorded and the row is flipped, deploy it from the same image
 with `WORKER_SOURCE=lorawan-gateways`. See
@@ -1060,7 +1084,9 @@ with `WORKER_SOURCE=lorawan-gateways`. See
 ## Live feeds
 
 Step 6a adds four live sources next to the regulatory data; Phase C5 adds
-APRS-IS and Phase C6 adds the two mesh sources. They live in their own tables
+APRS-IS and Phase C6 adds the two mesh sources. Phase C9a adds the separate
+NOAA SWPC `/propagation` dashboard and default-off D-RAP overlay, not another
+live feed. The live sources live in their own tables
 (`live_repeaters`, `live_sondes` + `sonde_positions`, `live_aprs`,
 `live_mesh_nodes` + `mesh_node_positions`, `web_sdr_receivers` +
 `web_sdr_checks`, and `worker_heartbeats`). Live rows never rewrite
@@ -1360,7 +1386,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `25`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `32`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -1543,6 +1569,46 @@ returns `400`. Numbering values such as `01` and `12(5,7)` are returned verbatim
 Satellite frequency search uses active, non-withdrawn transponders and the
 generated `int8range` columns; positions and map tiles are deferred to C4b.
 
+### HF propagation (NOAA SWPC)
+
+All propagation routes require a session and are read-only. The
+`noaa-swpc-worker` owns ingestion; these endpoints never write
+`stations`/`network_sites`. Missing products are a normal state: cards return
+`null`/empty with `stale` and `as_of`, not a `500`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/propagation/summary` | Current cards: estimated and 3-hour Kp, R/S/G scales, solar-wind speed/density/Bt/Bz, X-ray class/flux, ≥10 MeV proton, D-RAP Poland max/mean, F10.7, and the latest alerts. |
+| `GET` | `/api/v1/propagation/observations` | One scalar product's time series. Required `product`; optional `component`, `hours` (default `168`, max `720`; `f107` and solar-cycle products max `8760`), and `limit` (default and max `5000`). |
+| `GET` | `/api/v1/propagation/alerts` | Recent NOAA SWPC alerts, watches, and warnings. `limit` default `20`, max `200`. |
+| `GET` | `/api/v1/propagation/drap` | Nearest D-RAP HAF cell for required `lat`/`lon` plus the Poland bbox `max`/`mean`. |
+| `GET` | `/api/v1/propagation/drap/grid` | Clipped/downsampled D-RAP HAF GeoJSON for the map. Optional `bbox=min_lon,min_lat,max_lon,max_lat` and `step` (default `1`, max `10`); the effective stride rises until the collection has at most 2,000 features. |
+| `GET` | `/api/v1/propagation/sources` | Source licence, attribution, and per-product freshness metadata. |
+
+Accepted scalar products are `kp_3h`, `kp_1m`, `kp_forecast`,
+`solar_wind_speed`, `solar_wind_density`, `imf_bt`, `imf_bz_gsm`, `xray_flux`,
+`xray_flare`, `proton_flux`, `f107`, `solar_cycle_ssn`,
+`solar_cycle_ssn_smoothed`, `solar_cycle_f107`, `dst`, `drap_haf_max`, and
+`drap_haf_mean`. Multi-channel products default to `0.1-0.8nm` (X-ray),
+`>=10 MeV` (proton), `2800MHz` (F10.7), `monthly` (solar cycle), and
+`poland_bbox` (D-RAP summaries); an explicit `component` must match the
+product's channel. Kp 1-minute estimated and 3-hour official rows stay separate
+products and are labelled, never merged.
+
+The D-RAP grid is the numeric **Highest Affected Frequency (HAF) for 1 dB
+vertical absorption, in MHz**, not an absorption value in dB. It is a 90×90
+grid (row 0 = 89°N, row 89 = 89°S; longitude −178..178 step 4) and is exposed
+only as a clipped/downsampled overlay, never as 8,100 map features. The map
+source is `drap_haf`, the fill layer is `drap_haf-fill`, and the layer is off
+by default. Its colour scale is transparent below 3 MHz, yellow 3–5, orange
+5–7, red 7–10, magenta 10–15, and purple at 15+; the legend reads
+“HAF for 1 dB absorption (MHz)”.
+
+Attribution is required wherever the data appears:
+“Space weather data: NOAA Space Weather Prediction Center (SWPC), public
+domain.” Do not imply NOAA/NWS endorsement, and do not present modified
+products as official government material.
+
 ### Map tiles
 
 `GET /api/v1/map/tiles/{layer}/{z}/{x}/{y}.mvt` returns Mapbox Vector Tiles
@@ -1679,7 +1745,7 @@ attribution.
 | OurAirports | Airports, runways, navaids, and airport voice frequencies | **Public Domain** — attribute OurAirports (https://ourairports.com); data is reference/context, not certified for navigation. |
 | CelesTrak | Satellite catalog, OMM, group categories, frequency search | USSF GP public data under the **CelesTrak usage policy** — attribute “CelesTrak / Dr. T.S. Kelso”; fetch each group at most once per two-hour update and do not bulk-rehost without legal review. |
 | SatNOGS DB | Transponders, modes, and satellite metadata | **CC BY-SA 4.0** — attribute “SatNOGS DB contributors / Libre Space Foundation” and link https://db.satnogs.org/about/; share-alike applies to a redistributed derived database. |
-| NOAA SWPC | Space weather, geomagnetic indices, and HF absorption | **Public domain** (US NWS) — attribute “Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.” Do not imply NOAA/NWS endorsement and do not present modified products as official government material. |
+| NOAA SWPC | Space weather, geomagnetic indices, and HF absorption (`https://services.swpc.noaa.gov/`) | **Public domain** (US NWS; terms https://www.weather.gov/disclaimer) — attribute “Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.” D-RAP is HAF for 1 dB vertical absorption in MHz, not absorption dB. Do not imply NOAA/NWS endorsement and do not present modified products as official government material. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
 | Packet Broker Mapper (LoRaWAN gateways) | LoRaWAN gateway registrations (**disabled/pending**) | No explicit data-reuse licence; the OpenAPI metadata is Apache-2.0 only. The source is seeded `enabled=false`, `license_status='pending'` until written permission is recorded; the permission contact is `ops@packetbroker.net`. No API/MVT row is served while pending. Attribute “Packet Broker Mapper API — The Things Network / The Things Industries and contributing network operators. Data shown as published by the operators.” Administrative and technical contacts are scrubbed before storage and are never exposed. The `EU_863_870` frequency plan is inferred for rows inside the Polish bbox (`frequency_plan_source='inferred_pl'`), not published by the API. |

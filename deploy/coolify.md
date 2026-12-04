@@ -174,15 +174,36 @@ image or CI.
 | `rf-noaa-swpc-worker` | `noaa-swpc` | 5 min | NOAA SWPC space weather: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain and key-free; no secrets. Rows stay in `space_weather_*` and never write UKE `stations`/`network_sites`. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
+### Worker runtime runbook
+
 Each app is a separate Docker-image application with one replica, restart
 always, `ports_exposes=8080`, and no domain. Deploy migration `0032` first,
-then the ten deployable apps; the image deploy workflow does not patch their
-UUIDs, so deploy them manually and confirm each writes `worker_heartbeats`,
-`worker_runs`, and `source_freshness`. The `rf-lorawan-worker` row in the table
-stays undeployed while `LORAWAN` is disabled/pending. The SIIS worker reads only
+then the API/frontend release, then the ten deployable apps; deploy
+`rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`) after the API and frontend so
+the propagation cards and D-RAP layer can render. The image deploy workflow
+does not patch their UUIDs, so deploy them manually and confirm each writes
+`worker_heartbeats`, `worker_runs`, and `source_freshness`. The
+`rf-lorawan-worker` row in the table stays undeployed while `LORAWAN` is
+disabled/pending. The SIIS worker reads only
 `2020/infrastructure_node_view.csv`; its data is the 2020 SIIS archive, not
 current broadband coverage. The OSM worker sends a truthful
 `rf-platform-osm/0.1` User-Agent and spaces its 16 requests 3 seconds apart.
+
+**NOAA SWPC moved endpoint or schema change.** SWPC reorganizes product paths
+from time to time (during C9 research, `solar-wind/plasma-7-day.json` returned
+404). The pinned paths are the `PRODUCTS` table in
+`backend/crates/worker-runtime/src/sources/noaa_swpc.rs`. Treat a 404 or an
+unexpected JSON/text shape or unit as a failed product, not an empty feed: the
+worker records the error in `space_weather_feed_state`, keeps the last good
+observations/grid, and the API marks the card stale. Find the current path
+under `https://services.swpc.noaa.gov/products/` or `/json/`, update the pinned
+path and parser, add a static fixture or range test, deploy the worker image,
+and confirm `last_success_at`/`as_of` recover for that product. For D-RAP,
+re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 4,
+the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
+validation or insert empty rows to make a moved endpoint look healthy. If the
+change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
+report schema 32 for this release.
 
 After migration `0032`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
@@ -337,6 +358,11 @@ After step 5, `rf-ingestor` and `rf-backup` image tags are patched when their
 optional UUIDs are set, but those applications are not deployed. If an
 optional UUID is set, its digest artifact must also exist; verification
 happens before the first PATCH.
+
+The script does not manage `worker-runtime` apps. Deploy migration, API, and
+frontend first, then deploy each worker app manually. For C9a, deploy
+`rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`) only after the API/frontend
+release; it needs no source API key or other new secret.
 
 ### Digest verification and recording
 
