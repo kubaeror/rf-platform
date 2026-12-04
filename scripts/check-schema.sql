@@ -4279,7 +4279,8 @@ BEGIN
         WHERE conname = 'lorawan_gateways_external_id_chk'
           AND conrelid = to_regclass('public.lorawan_gateways')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) LIKE '%pb:%'
+          AND pg_get_constraintdef(oid) =
+              'CHECK ((external_id ~~ ''pb:%''::text))'
     ) THEN
         RAISE EXCEPTION 'lorawan_gateways_external_id_chk must require the pb: prefix';
     END IF;
@@ -4323,6 +4324,22 @@ BEGIN
                 idx, method, first_col;
         END IF;
     END LOOP;
+
+    -- EUI is deliberately not unique: several physical gateways can share one
+    -- EUI, and the row key is (net_id, tenant_id, gateway_id).
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'lorawan_gateways_eui_idx'
+          AND tc.relname = 'lorawan_gateways'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisvalid
+          AND NOT i.indisunique
+    ) THEN
+        RAISE EXCEPTION 'lorawan_gateways_eui_idx must be a non-unique index on (eui)';
+    END IF;
 END
 $$;
 
@@ -4350,9 +4367,9 @@ BEGIN
            'https://www.thethingsindustries.com/docs/concepts/packet-broker/api/'
        OR lorawan_source.license_status <> 'pending'
        OR lorawan_source.data_freshness <> 'LIVE'
-       OR lorawan_source.refresh_interval_secs <> 10800
-       OR lorawan_source.daily_budget <> 60
-       OR lorawan_source.stale_after_secs <> 86400
+       OR lorawan_source.refresh_interval_secs IS DISTINCT FROM 10800
+       OR lorawan_source.daily_budget IS DISTINCT FROM 60
+       OR lorawan_source.stale_after_secs IS DISTINCT FROM 86400
        OR lorawan_source.confidence <> 'MEDIUM' THEN
         RAISE EXCEPTION 'LORAWAN source seed is incomplete';
     END IF;

@@ -184,6 +184,29 @@ BEGIN
   END IF;
 END $$;
 
+-- EUI is not unique: a second gateway may share the same physical EUI.
+INSERT INTO lorawan_gateways
+    (external_id, net_id, tenant_id, gateway_id, eui, latitude, longitude, geom,
+     source_updated_at, first_seen_at, last_synced_at,
+     raw, raw_hash, attribution)
+VALUES
+    ('pb:000013:ttn:gw-2b', '000013', 'ttn', 'gw-2b', '0011223344556677',
+     52.0, 19.2, ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+     '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+     '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('5', 64), 'test attribution');
+
+DO $$
+DECLARE
+  same_eui int;
+BEGIN
+  SELECT count(*) INTO same_eui
+  FROM lorawan_gateways
+  WHERE eui = '0011223344556677';
+  IF same_eui <> 2 THEN
+    RAISE EXCEPTION 'expected duplicate EUIs to be accepted, found % rows', same_eui;
+  END IF;
+END $$;
+
 -- Duplicate external_id must fail.
 DO $$
 BEGIN
@@ -319,6 +342,21 @@ BEGIN
          '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
          '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('3', 64), 'test attribution');
     RAISE EXCEPTION 'lorawan external_id without pb: prefix accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+         source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('xxpb:000013:ttn:gw-8b', '000013', 'ttn', 'gw-8b', 52.0, 19.2,
+         ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('6', 64), 'test attribution');
+    RAISE EXCEPTION 'lorawan external_id with embedded pb: accepted';
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
