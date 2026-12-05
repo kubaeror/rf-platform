@@ -962,7 +962,7 @@ export interface AirQualityStationsParams {
 }
 
 /**
- * UKE DAB+ source metadata. The broadcast API is current-only and derives
+ * UKE broadcast source metadata. The broadcast API is current-only and derives
  * `stale` from the latest snapshot plus the source's `stale_after_secs`.
  */
 export interface BroadcastSource {
@@ -982,8 +982,9 @@ export interface BroadcastSource {
   stale: boolean
 }
 
-/** Aggregate DAB network/multiplex/site and current-transmitter counts. */
-export interface BroadcastDabSummary {
+/** Aggregate broadcast network/multiplex/site and current-transmitter counts. */
+export interface BroadcastSummary {
+  service: string
   source_key: string
   generated_at: string
   network_count: number
@@ -995,7 +996,10 @@ export interface BroadcastDabSummary {
   source: BroadcastSource | null
 }
 
-/** One DAB network (multiplex brand) with current site/transmitter counts. */
+/** Backwards-compatible DAB alias; the API shape is service-neutral. */
+export type BroadcastDabSummary = BroadcastSummary
+
+/** One broadcast network (multiplex brand) with current site/transmitter counts. */
 export interface BroadcastNetwork {
   id: number
   key: string
@@ -1014,8 +1018,8 @@ export interface BroadcastNetwork {
 export type BroadcastNetworksResponse = Page<BroadcastNetwork>
 
 /**
- * One physical DAB site. `networks` and `blocks` are presentation summaries
- * of the current transmitters; a MUXR3 block layer is not an ensemble.
+ * One physical broadcast site. `networks` and `blocks` are presentation
+ * summaries of the current transmitters; a block layer is not an ensemble.
  */
 export interface BroadcastSite {
   id: number

@@ -449,6 +449,7 @@ describe('AuthProvider session cache', () => {
     showDrapHaf: false,
     showAirQuality: false,
     showBroadcastSites: false,
+    showBroadcastDvbSites: false,
     showLabels: false,
   }
 
@@ -483,6 +484,7 @@ describe('AuthProvider session cache', () => {
     showDrapHaf: false,
     showAirQuality: false,
     showBroadcastSites: false,
+    showBroadcastDvbSites: false,
     showLabels: true,
   }
 

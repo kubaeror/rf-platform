@@ -35,6 +35,7 @@ import {
 import { EMPTY_VALUE, formatCount, formatDate } from '@/lib/format'
 import { AirQualityList } from '@/features/environment/AirQualityList'
 import { DabList } from '@/features/broadcast/DabList'
+import { DvbList } from '@/features/broadcast/DvbList'
 import type {
   Equipment,
   EquipmentStation,
@@ -1166,7 +1167,7 @@ export function OpenDataPage() {
           niezlicencjonowane i tablice zagospodarowania numeracji, katalog
           satelitów i transponderów, bramki LoRaWAN (źródło oczekuje na zgodę
           na ponowne wykorzystanie danych) oraz jakość powietrza GIOŚ,
-          pozwolenia DAB+ UKE.
+          pozwolenia radiowe DAB+ i DVB-T/T2 UKE.
         </p>
       </div>
 
@@ -1193,6 +1194,9 @@ export function OpenDataPage() {
           <TabsTrigger value="dab" className="max-lg:min-h-11">
             Radiofonia DAB+
           </TabsTrigger>
+          <TabsTrigger value="dvb" className="max-lg:min-h-11">
+            Telewizja DVB-T
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -1215,6 +1219,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="dab">
           <DabList />
+        </TabsContent>
+        <TabsContent value="dvb">
+          <DvbList />
         </TabsContent>
       </Tabs>
     </section>

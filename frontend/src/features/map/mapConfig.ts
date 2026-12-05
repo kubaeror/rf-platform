@@ -40,4 +40,5 @@ export const SOURCE_IDS = {
   lorawanGateways: 'lorawan_gateways',
   airQuality: 'air_quality',
   broadcastSites: 'broadcast_sites',
+  broadcastDvbSites: 'broadcast_dvb_sites',
 } as const

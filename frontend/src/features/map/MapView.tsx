@@ -32,6 +32,13 @@ import {
   dabSitePopupHtml,
   fetchDabSiteDetail,
 } from '@/features/broadcast/dab'
+import {
+  DVB_ATTRIBUTION,
+  DVB_LAYER_LABEL,
+  DVB_SCOPE_LEGEND,
+  dvbSitePopupHtml,
+  fetchDvbSiteDetail,
+} from '@/features/broadcast/dvb'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
   formatLorawanAltitude,
@@ -779,6 +786,35 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              const broadcastDvbSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.broadcastDvbSiteCircles,
+              )
+
+              if (broadcastDvbSite) {
+                const properties = broadcastDvbSite.properties ?? {}
+                const sequence = openPopup(dvbSitePopupHtml(properties))
+                const siteId = featureProperty(broadcastDvbSite, 'site_id')
+
+                // The tile carries the site summary only; fetch the current
+                // transmitters for frequency, system, bandwidth and validity.
+                if (siteId) {
+                  void fetchDvbSiteDetail(siteId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        dvbSitePopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows the site summary.
+                    })
+                }
+                return
+              }
+
               const broadcastSite = features.find(
                 (feature) =>
                   feature.layer?.id === LAYER_IDS.broadcastSiteCircles,
@@ -1240,6 +1276,30 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             ))}
           </ul>
           <p className="mt-1">{DAB_ATTRIBUTION}</p>
+        </div>
+      ) : null}
+
+      {filters.showBroadcastDvbSites && asOf === null ? (
+        <div
+          data-testid="dvb-map-legend"
+          className="pointer-events-none absolute bottom-44 left-3 z-10 max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+        >
+          <p className="mb-1 font-semibold text-foreground">
+            {DVB_LAYER_LABEL}
+          </p>
+          <ul className="flex flex-wrap gap-x-3 gap-y-1">
+            {DVB_SCOPE_LEGEND.map((entry) => (
+              <li key={entry.scope} className="flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-2 rounded-full"
+                  style={{ backgroundColor: entry.color }}
+                />
+                {entry.label}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1">{DVB_ATTRIBUTION}</p>
         </div>
       ) : null}
 

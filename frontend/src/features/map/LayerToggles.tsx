@@ -28,6 +28,7 @@ interface LayerToggle {
     | 'showDrapHaf'
     | 'showAirQuality'
     | 'showBroadcastSites'
+    | 'showBroadcastDvbSites'
     | 'showLabels'
   >
   label: string
@@ -72,6 +73,11 @@ const LAYER_TOGGLES: LayerToggle[] = [
     key: 'showBroadcastSites',
     label: 'Radiofonia DAB+',
     title: 'UKE — pozwolenia radiowe DAB+ (CC BY 4.0, dane przetworzone)',
+  },
+  {
+    key: 'showBroadcastDvbSites',
+    label: 'Telewizja DVB-T',
+    title: 'UKE — pozwolenia radiowe DVB-T/T2 (CC BY 4.0, dane przetworzone)',
   },
   { key: 'showLabels', label: 'Etykiety' },
 ]
