@@ -19,6 +19,14 @@ export const DVB_SCOPE_PAGE_SIZE = 200
  */
 export const DVB_SCOPE_SITE_CAP = 1000
 
+/**
+ * A scope query can be incomplete when a later page returns fewer rows than
+ * the first page promised. The list must not report a partial set as complete.
+ */
+export interface DvbScopeSitesResponse extends BroadcastSitesResponse {
+  partial: boolean
+}
+
 /** DVB-T/T2 summary counts and source freshness. */
 export function useDvbSummary() {
   return useQuery<BroadcastSummary>({
@@ -72,7 +80,7 @@ export function useDvbScopeSites(
   params: BroadcastSitesParams,
   enabled = true,
 ) {
-  return useQuery<BroadcastSitesResponse>({
+  return useQuery<DvbScopeSitesResponse>({
     queryKey: ['open-data-dvb-scope-sites', params, enabled],
     enabled,
     queryFn: async ({ signal }) => {
@@ -89,7 +97,7 @@ export function useDvbScopeSites(
       const first = await fetchPage(0)
 
       if (first.total > DVB_SCOPE_SITE_CAP) {
-        return first
+        return { ...first, partial: first.items.length !== first.total }
       }
 
       const items = [...first.items]
@@ -107,7 +115,13 @@ export function useDvbScopeSites(
         }
       }
 
-      return { ...first, items, limit: items.length, offset: 0 }
+      return {
+        ...first,
+        items,
+        limit: items.length,
+        offset: 0,
+        partial: items.length !== first.total,
+      }
     },
     placeholderData: keepPreviousData,
   })

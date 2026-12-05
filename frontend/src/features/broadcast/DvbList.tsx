@@ -78,18 +78,21 @@ export function DvbList() {
   // rows than the safety cap, do not present a partial count as complete.
   const scopeOverflow =
     scopeActive && (scopeQuery.data?.total ?? 0) > DVB_SCOPE_SITE_CAP
+  const scopePartial =
+    scopeActive && !scopeOverflow && scopeQuery.data?.partial === true
+  const scopeIncomplete = scopeOverflow || scopePartial
   const scopedSites =
-    scopeActive && !scopeOverflow
+    scopeActive && !scopeIncomplete
       ? rawSites.filter((site) =>
           site.networks.some((label) => dvbNetworkScope(label) === scope),
         )
       : rawSites
-  const sites = scopeOverflow
+  const sites = scopeIncomplete
     ? []
     : scopeActive
       ? scopedSites.slice(offset, offset + OPEN_DATA_PAGE_SIZE)
       : rawSites
-  const total = scopeOverflow
+  const total = scopeIncomplete
     ? 0
     : scopeActive
       ? scopedSites.length
@@ -213,6 +216,18 @@ export function DvbList() {
         </div>
       ) : null}
 
+      {scopePartial ? (
+        <div
+          role="alert"
+          data-testid="dvb-scope-partial"
+          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+        >
+          Filtr zasięgu nie może zostać zastosowany: pobrano{' '}
+          {rawSites.length} z {scopeQuery.data?.total ?? 0} stacji. Zawęź
+          województwo lub sieć, aby otrzymać kompletną listę.
+        </div>
+      ) : null}
+
       {activeQuery.isError ? (
         <div
           role="alert"
@@ -241,7 +256,7 @@ export function DvbList() {
 
       {!activeQuery.isPending &&
       !activeQuery.isError &&
-      !scopeOverflow &&
+      !scopeIncomplete &&
       sites.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
           {hasActiveFilters
@@ -258,7 +273,7 @@ export function DvbList() {
         />
       ) : null}
 
-      {!scopeOverflow ? (
+      {!scopeIncomplete ? (
         <Pagination
           total={total}
           offset={offset}

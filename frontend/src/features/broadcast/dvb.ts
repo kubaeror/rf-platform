@@ -79,20 +79,21 @@ export const DVB_SCOPE_LEGEND: readonly {
 ]
 
 /**
- * Classify a UKE DVB multiplex label. The tile carries comma-joined labels, so
- * the map expression mirrors this precedence: experimental, cross-border,
- * local, national, otherwise unknown.
+ * Classify a UKE DVB multiplex label. The tile carries comma-joined labels and
+ * the map expression gives experimental precedence over every other scope, so
+ * the classifier checks `EKSPERYMENT` first: experimental, cross-border, local,
+ * national, otherwise unknown.
  */
 export function dvbNetworkScope(
   label: string | null | undefined,
 ): DvbScope {
   const normalised = (label ?? '').trim().toUpperCase()
 
-  if (normalised.includes('MUX LITWA')) {
-    return 'cross_border'
-  }
   if (normalised.includes('EKSPERYMENT')) {
     return 'experimental'
+  }
+  if (normalised.includes('MUX LITWA')) {
+    return 'cross_border'
   }
   if (normalised.startsWith('MUXL')) {
     return 'local'

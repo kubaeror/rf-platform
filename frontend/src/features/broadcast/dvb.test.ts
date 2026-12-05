@@ -99,6 +99,9 @@ describe('DVB scope helpers', () => {
     expect(dvbNetworkScope('DVB-T2 EKSPERYMENT')).toBe('experimental')
     expect(dvbNetworkScope('DVB-T2 eksperyment')).toBe('experimental')
     expect(dvbNetworkScope('MUX Litwa')).toBe('cross_border')
+    // The map expression gives experimental precedence over every other scope.
+    expect(dvbNetworkScope('MUX LITWA EKSPERYMENT')).toBe('experimental')
+    expect(dvbNetworkScope('MUXL1 EKSPERYMENT')).toBe('experimental')
     expect(dvbNetworkScope(null)).toBe('unknown')
     expect(dvbNetworkScope(undefined)).toBe('unknown')
     expect(dvbNetworkScope('something else')).toBe('unknown')

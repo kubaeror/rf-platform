@@ -1584,6 +1584,19 @@ describe('MapView', () => {
       lngLat: { lat: 52.2, lng: 21.0 },
     })
 
+    // The DVB branch can only run when the click query includes its layer:
+    // MapLibre filters the returned features by this array before we inspect
+    // the feature list.
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([
+          LAYER_IDS.broadcastSiteCircles,
+          LAYER_IDS.broadcastDvbSiteCircles,
+        ]),
+      },
+    )
+
     const baseHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(baseHtml).toContain('RTCN Warszawa')
     expect(baseHtml).toContain('TV-84')

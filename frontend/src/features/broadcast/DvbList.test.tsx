@@ -361,7 +361,44 @@ describe('DvbList', () => {
     expect(screen.queryByText(/Łącznie:/)).not.toBeInTheDocument()
   })
 
-  it('shows a retryable error without dropping the last known rows', async () => {
+  it('warns when a later scope page is short and the set is incomplete', async () => {
+    const user = userEvent.setup()
+    const sites = Array.from({ length: 200 }, (_, index) =>
+      makeSite({
+        id: index + 1,
+        external_id: `TV-${index + 1}`,
+        name: `Site ${index + 1}`,
+        networks: ['MUX3'],
+        blocks: [String(30 + (index % 10))],
+        transmitter_count: 1,
+      }),
+    )
+
+    server.use(
+      summaryHandler(),
+      networksHandler(),
+      http.get('/api/v1/broadcast/dvb/sites', ({ request }) => {
+        const url = new URL(request.url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const limit = Number(url.searchParams.get('limit') ?? 50)
+        // Promise 201 rows, but the second page comes back empty.
+        const items = offset === 0 ? sites.slice(0, limit) : []
+        return HttpResponse.json(page(items, 201, offset))
+      }),
+    )
+
+    renderList()
+    expect(await screen.findAllByTestId('dvb-site-row')).toHaveLength(50)
+
+    await selectOption(user, 'Filtr zasięgu DVB-T', 'Eksperymentalna')
+
+    const warning = await screen.findByTestId('dvb-scope-partial')
+    expect(warning).toHaveTextContent('pobrano 200 z 201 stacji')
+    expect(screen.queryAllByTestId('dvb-site-row')).toHaveLength(0)
+    expect(screen.queryByText(/Łącznie:/)).not.toBeInTheDocument()
+  })
+
+  it('shows a retryable error when the sites request fails', async () => {
     server.use(
       summaryHandler(),
       networksHandler(),
