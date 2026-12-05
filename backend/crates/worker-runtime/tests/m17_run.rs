@@ -325,8 +325,8 @@ async fn full_run_upserts_reflectors_and_network_provenance(pool: PgPool) {
     assert_eq!(reflector.4, ["A"]);
     assert_eq!(
         reflector.5.as_deref(),
-        Some("94.177.202.207"),
-        "dns is null, so ipv4 is the stored host"
+        None,
+        "an ipv4-only reflector stores no host; raw IPs are never persisted"
     );
     assert_eq!(reflector.6, Some(17000));
     assert_eq!(reflector.7.as_deref(), Some("PL"));
@@ -361,7 +361,7 @@ async fn full_run_upserts_reflectors_and_network_provenance(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(urf.0.as_deref(), Some("94.177.202.207"));
+    assert_eq!(urf.0.as_deref(), None, "raw IPv4 hosts are not stored");
     assert_eq!(urf.1, ["A", "M"], "module objects are normalised");
     assert_eq!(urf.2, None);
 
