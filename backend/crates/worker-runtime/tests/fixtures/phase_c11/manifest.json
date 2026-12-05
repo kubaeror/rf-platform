@@ -1,0 +1,41 @@
+{
+  "phase": "C11a",
+  "description": "UKE DAB+ test fixtures. dab/* and dab.zip are the full 2026-11-26 UKE snapshot; dab_edge_* are synthetic edge cases using the same header.",
+  "source": {
+    "dataset": "https://dane.gov.pl/pl/dataset/723",
+    "resources_api": "https://api.dane.gov.pl/1.4/datasets/723/resources?per_page=100",
+    "resource_id": "3102403",
+    "resource_url": "https://api.dane.gov.pl/media/resources/20261130/wykaz_pozwolen_radiofonia.zip",
+    "resource_date": "2026-11-30",
+    "data_date": "2026-11-26",
+    "license": "CC BY 4.0",
+    "attribution": "Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform."
+  },
+  "full_snapshot_sha256": {
+    "uke_723_latest.zip": "5700858e909d78e9a1410d5235c3c7af64ede1da5d7f0b6ebf42de01688db8d6",
+    "pozwolenia_dab_r_2026-11-26.csv": "9e9798ab45131a3c334009d5670cbcb38ffa967944b238aff81af6b22a8b910a",
+    "pozwolenia_dab_h_2026-11-26.csv": "932c26c259d4e15dd25e68bb74903180acd53a0f3fccc25b2081b6ce5f005ca9"
+  },
+  "files": {
+    "dab.zip": {
+      "bytes": 28504,
+      "sha256": "cf70f0cddf256d0b3b48336c1cb44fdd0b0dea3d3f091cad71dc16f70b1cf344"
+    },
+    "dab/pozwolenia_dab_r_2026-11-26.csv": {
+      "bytes": 43673,
+      "sha256": "9e9798ab45131a3c334009d5670cbcb38ffa967944b238aff81af6b22a8b910a"
+    },
+    "dab/pozwolenia_dab_h_2026-11-26.csv": {
+      "bytes": 62098,
+      "sha256": "932c26c259d4e15dd25e68bb74903180acd53a0f3fccc25b2081b6ce5f005ca9"
+    },
+    "dab_edge_r.csv": {
+      "bytes": 4086,
+      "sha256": "2a15674a69dc2b728b0c2130af8722b988d077912065469ff2bdadc4dbe773b2"
+    },
+    "dab_edge_h.csv": {
+      "bytes": 2500,
+      "sha256": "8e6d1cc05ddeaf552560b3f3e63f1683f21d902f085cf869c7aeaed0979e65c3"
+    }
+  }
+}

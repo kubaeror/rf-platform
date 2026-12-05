@@ -17,6 +17,7 @@ pub enum WorkerSource {
     RepeaterBook,
     RadioId,
     UkeHotspots,
+    UkeDab,
     OsmOverpass,
     OurAirports,
     OpenAip,
@@ -37,6 +38,7 @@ impl WorkerSource {
             Self::RepeaterBook => "repeaterbook",
             Self::RadioId => "radioid",
             Self::UkeHotspots => "uke-hotspots-worker",
+            Self::UkeDab => "uke-dab-worker",
             Self::OsmOverpass => "osm-overpass-worker",
             Self::OurAirports => "ourairports-worker",
             Self::OpenAip => "openaip-worker",
@@ -57,6 +59,7 @@ impl WorkerSource {
             Self::RepeaterBook => "REPEATERBOOK",
             Self::RadioId => "RADIOID",
             Self::UkeHotspots => "UKE_HOTSPOTS",
+            Self::UkeDab => "UKE_DAB",
             Self::OsmOverpass => "OSM",
             Self::OurAirports => "OURAIRPORTS",
             Self::OpenAip => "OPENAIP",
@@ -77,6 +80,7 @@ impl WorkerSource {
             Self::RepeaterBook => Duration::from_secs(300),
             Self::RadioId => Duration::from_secs(86_400),
             Self::UkeHotspots => Duration::from_secs(2_592_000),
+            Self::UkeDab => Duration::from_secs(2_592_000),
             Self::OsmOverpass => Duration::from_secs(604_800),
             Self::OurAirports => Duration::from_secs(86_400),
             Self::OpenAip => Duration::from_secs(86_400),
@@ -101,6 +105,7 @@ impl WorkerSource {
             Self::UkeSiibBroadband | Self::OsmOverpass | Self::LorawanGateways => {
                 Duration::from_secs(3_600)
             }
+            Self::UkeDab => Duration::from_secs(86_400),
             _ => self.interval(),
         }
     }
@@ -230,6 +235,7 @@ async fn run_inner(
             }
             WorkerSource::RadioId => crate::sources::radioid::run(pool, &policy).await,
             WorkerSource::UkeHotspots => crate::sources::uke_hotspots::run(pool, &policy).await,
+            WorkerSource::UkeDab => crate::sources::uke_dab::run(pool, &policy).await,
             WorkerSource::OsmOverpass => crate::sources::osm_overpass::run(pool, &policy).await,
             WorkerSource::OurAirports => crate::sources::ourairports::run(pool, &policy).await,
             WorkerSource::OpenAip => crate::sources::openaip::run(pool, &policy).await,
@@ -474,6 +480,32 @@ mod tests {
         assert_eq!(
             WorkerSource::GiosAirQuality.wait_after(&success()),
             Duration::from_secs(3_600)
+        );
+    }
+
+    #[test]
+    fn uke_dab_maps_to_the_seeded_worker_and_retries_daily() {
+        assert_eq!(WorkerSource::UkeDab.worker_name(), "uke-dab-worker");
+        assert_eq!(WorkerSource::UkeDab.source_key(), "UKE_DAB");
+        assert_eq!(
+            WorkerSource::UkeDab.interval(),
+            Duration::from_secs(2_592_000)
+        );
+        assert_eq!(
+            WorkerSource::UkeDab.retry_interval(),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::UkeDab.wait_after(&skipped()),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::UkeDab.wait_after(&failure()),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::UkeDab.wait_after(&success()),
+            Duration::from_secs(2_592_000)
         );
     }
 
