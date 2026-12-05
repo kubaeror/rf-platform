@@ -319,6 +319,29 @@ describe('DabList', () => {
     expect(screen.getByText('Łącznie: 1')).toBeInTheDocument()
   })
 
+  it('warns instead of dropping scope matches when the current set exceeds the limit', async () => {
+    const user = userEvent.setup()
+    server.use(
+      summaryHandler(),
+      networksHandler(),
+      sitesHandler(() => [makeSite()], 250),
+    )
+
+    renderList()
+    expect(await screen.findAllByTestId('dab-site-row')).toHaveLength(1)
+
+    await selectOption(user, 'Filtr zasięgu DAB+', 'Eksperymentalna')
+
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('limit')).toBe('200')
+    })
+    expect(await screen.findByTestId('dab-scope-overflow')).toHaveTextContent(
+      'przekracza 200 stacji',
+    )
+    expect(screen.queryAllByTestId('dab-site-row')).toHaveLength(0)
+    expect(screen.queryByText(/Łącznie:/)).not.toBeInTheDocument()
+  })
+
   it('shows the empty state when no site matches', async () => {
     server.use(summaryHandler(), networksHandler(), sitesHandler(() => []))
 

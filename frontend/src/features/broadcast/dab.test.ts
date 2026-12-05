@@ -1,3 +1,7 @@
+import {
+  createExpression,
+  type StylePropertySpecification,
+} from '@maplibre/maplibre-gl-style-spec'
 import { describe, expect, it } from 'vitest'
 
 import type { BroadcastSiteDetail, BroadcastTransmitter } from '@/types/api'
@@ -75,6 +79,14 @@ function makeDetail(transmitters: BroadcastTransmitter[]): BroadcastSiteDetail {
   }
 }
 
+const COLOR_PROPERTY_SPEC: StylePropertySpecification = {
+  type: 'color',
+  'property-type': 'data-driven',
+  transition: false,
+  default: '#000000',
+  overridable: true,
+}
+
 describe('DAB+ scope helpers', () => {
   it('classifies UKE multiplex labels into national/local/experimental scopes', () => {
     expect(dabNetworkScope('MUXR3')).toBe('national')
@@ -95,17 +107,62 @@ describe('DAB+ scope helpers', () => {
     )
   })
 
-  it('builds a legend entry for each scope in the layer colour expression', () => {
-    const expression = JSON.stringify(DAB_SCOPE_COLOR_EXPRESSION)
+  it('has a legend entry for every scope colour, including unknown', () => {
+    expect(DAB_SCOPE_LEGEND.map((entry) => entry.scope)).toEqual([
+      'national',
+      'regional',
+      'local',
+      'experimental',
+      'unknown',
+    ])
+    expect(
+      DAB_SCOPE_LEGEND.find((entry) => entry.scope === 'unknown'),
+    ).toMatchObject({ label: 'Inna', color: DAB_SCOPE_COLORS.unknown })
+    expect(new Set(DAB_SCOPE_LEGEND.map((entry) => entry.color)).size).toBe(
+      DAB_SCOPE_LEGEND.length,
+    )
+  })
 
-    for (const entry of DAB_SCOPE_LEGEND) {
-      expect(entry.label).toBeTruthy()
-      expect(expression).toContain(entry.color)
-      expect(expression).toContain(entry.match)
+  it('parses as a real MapLibre expression and evaluates every scope', () => {
+    const compiled = createExpression(
+      DAB_SCOPE_COLOR_EXPRESSION,
+      'circle-color',
+      COLOR_PROPERTY_SPEC,
+    )
+
+    if (compiled.result !== 'success') {
+      throw new Error(
+        compiled.value.map((error) => error.message).join(', '),
+      )
     }
-    expect(expression).toContain('MUXR3')
-    expect(expression).toContain('MUXRL')
-    expect(expression).toContain('MUXR-EXP')
+
+    const colourFor = (network?: string) =>
+      String(
+        compiled.value.evaluate(
+          { zoom: 6 },
+          {
+            type: 'Point',
+            properties: network === undefined ? {} : { network },
+          },
+        ),
+      )
+
+    expect(colourFor('MUXR3')).toBe('rgba(245,158,11,1)')
+    expect(colourFor('MUXRL WARSZAWA')).toBe('rgba(163,230,53,1)')
+    expect(colourFor('MUXR-ExpKRAKÓW')).toBe('rgba(244,114,182,1)')
+    expect(colourFor('Eksperymentalna')).toBe('rgba(244,114,182,1)')
+    expect(colourFor('REGIONAL')).toBe('rgba(56,189,248,1)')
+    expect(colourFor('MUXR3, MUXRL WARSZAWA')).toBe('rgba(245,158,11,1)')
+    expect(colourFor(undefined)).toBe('rgba(148,163,184,1)')
+    expect(colourFor('something else')).toBe('rgba(148,163,184,1)')
+  })
+})
+
+describe('DAB+ attribution', () => {
+  it('pins the exact Global Constraints attribution string', () => {
+    expect(DAB_ATTRIBUTION).toBe(
+      'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform.',
+    )
   })
 })
 

@@ -267,15 +267,26 @@ export function DabList() {
   const networksQuery = useDabNetworks({ limit: SCOPE_FILTER_LIMIT })
   const { data, isPending, isError, isFetching, refetch } = useDabSites(params)
   const rawSites = data?.items ?? []
-  const scopedSites = scopeActive
-    ? rawSites.filter((site) =>
-        site.networks.some((label) => dabNetworkScope(label) === scope),
-      )
-    : rawSites
-  const sites = scopeActive
-    ? scopedSites.slice(offset, offset + OPEN_DATA_PAGE_SIZE)
-    : rawSites
-  const total = scopeActive ? scopedSites.length : (data?.total ?? 0)
+  // The scope filter needs the entire current set. If the API reports more
+  // rows than the request limit, do not present a partial count as complete.
+  const scopeOverflow =
+    scopeActive && (data?.total ?? 0) > SCOPE_FILTER_LIMIT
+  const scopedSites =
+    scopeActive && !scopeOverflow
+      ? rawSites.filter((site) =>
+          site.networks.some((label) => dabNetworkScope(label) === scope),
+        )
+      : rawSites
+  const sites = scopeOverflow
+    ? []
+    : scopeActive
+      ? scopedSites.slice(offset, offset + OPEN_DATA_PAGE_SIZE)
+      : rawSites
+  const total = scopeOverflow
+    ? 0
+    : scopeActive
+      ? scopedSites.length
+      : (data?.total ?? 0)
   const networks = networksQuery.data?.items ?? []
   const hasActiveFilters =
     search.trim() !== '' ||
@@ -380,6 +391,18 @@ export function DabList() {
 
       <Summary summary={summaryQuery.data} />
 
+      {scopeOverflow ? (
+        <div
+          role="alert"
+          data-testid="dab-scope-overflow"
+          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+        >
+          Filtr zasięgu nie może zostać zastosowany: bieżący zbiór przekracza{' '}
+          {SCOPE_FILTER_LIMIT} stacji. Zawęź województwo lub sieć, aby otrzymać
+          kompletną listę.
+        </div>
+      ) : null}
+
       {isError ? (
         <div
           role="alert"
@@ -406,7 +429,7 @@ export function DabList() {
         </p>
       ) : null}
 
-      {!isPending && !isError && sites.length === 0 ? (
+      {!isPending && !isError && !scopeOverflow && sites.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
           {hasActiveFilters
             ? 'Brak wyników spełniających wybrane filtry.'
@@ -416,12 +439,14 @@ export function DabList() {
 
       {sites.length > 0 ? <SitesTable sites={sites} /> : null}
 
-      <Pagination
-        total={total}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
+      {!scopeOverflow ? (
+        <Pagination
+          total={total}
+          offset={offset}
+          isFetching={isFetching}
+          onOffsetChange={setOffset}
+        />
+      ) : null}
     </div>
   )
 }

@@ -5,7 +5,6 @@ import type {
   BroadcastDabSummary,
   BroadcastNetworksParams,
   BroadcastNetworksResponse,
-  BroadcastSiteDetail,
   BroadcastSitesParams,
   BroadcastSitesResponse,
 } from '@/types/api'
@@ -44,18 +43,5 @@ export function useDabSites(params: BroadcastSitesParams) {
         signal,
       }),
     placeholderData: keepPreviousData,
-  })
-}
-
-/** One DAB+ site with its current transmitters. */
-export function useDabSiteDetail(id: number | null) {
-  return useQuery<BroadcastSiteDetail>({
-    queryKey: ['open-data-dab-site', id],
-    queryFn: ({ signal }) =>
-      apiFetch<BroadcastSiteDetail>(
-        `/api/v1/broadcast/dab/sites/${encodeURIComponent(String(id ?? ''))}`,
-        { signal },
-      ),
-    enabled: id !== null,
   })
 }

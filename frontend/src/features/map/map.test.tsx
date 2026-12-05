@@ -1,4 +1,5 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { createExpression } from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1040,6 +1041,14 @@ describe('MapView', () => {
     expect(circleColor).toContain('MUXR3')
     expect(circleColor).toContain('MUXRL')
     expect(circleColor).toContain('MUXR-EXP')
+
+    // Parse the actual layer paint value, not just the helper constant: a
+    // malformed `case` would render an unusable layer in production.
+    const compiled = createExpression(
+      broadcast?.paint?.['circle-color'],
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
   })
 
   it('shows the GIOŚ attribution only while the air-quality layer is on', async () => {

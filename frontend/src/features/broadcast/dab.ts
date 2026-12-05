@@ -37,39 +37,38 @@ const DAB_SCOPE_LABELS: Record<DabScope, string> = {
 }
 
 /**
- * Legend entries and the network-label token that drives each colour. UKE
- * labels are the only scope signal in the current-only map contract: MUXR3 is
- * national, MUXRL is local and MUXR-Exp is experimental.
+ * Legend entries. The map contract has no scope property, so UKE network
+ * labels drive the colour; `Inna` covers a label that matches no known layer.
  */
 export const DAB_SCOPE_LEGEND: readonly {
   scope: DabScope
   label: string
   color: string
-  match: string
 }[] = [
   {
     scope: 'national',
     label: 'Krajowa (MUXR3)',
     color: DAB_SCOPE_COLORS.national,
-    match: 'MUXR3',
   },
   {
     scope: 'regional',
     label: 'Regionalna',
     color: DAB_SCOPE_COLORS.regional,
-    match: 'REGIONAL',
   },
   {
     scope: 'local',
     label: 'Lokalna (MUXRL)',
     color: DAB_SCOPE_COLORS.local,
-    match: 'MUXRL',
   },
   {
     scope: 'experimental',
     label: 'Eksperymentalna (MUXR-Exp)',
     color: DAB_SCOPE_COLORS.experimental,
-    match: 'MUXR-EXP',
+  },
+  {
+    scope: 'unknown',
+    label: 'Inna',
+    color: DAB_SCOPE_COLORS.unknown,
   },
 ]
 
@@ -108,28 +107,41 @@ export function dabScopeLabel(scope: string | null | undefined): string {
   return DAB_SCOPE_LABELS[scope as DabScope] ?? scope
 }
 
-function networkScopeCase(match: string): unknown[] {
+function networkTokenCase(token: string): unknown[] {
   return [
     'in',
-    match,
+    token,
     ['upcase', ['coalesce', ['get', 'network'], '']],
+  ]
+}
+
+/** Experimental labels can come from MUXR-Exp or an "Eksperymentalnie" permit. */
+function experimentalTokenCase(): unknown[] {
+  return [
+    'any',
+    networkTokenCase('MUXR-EXP'),
+    networkTokenCase('EKSPERYM'),
   ]
 }
 
 /**
  * Circle colour expression for `broadcast_sites`. A site can carry more than
- * one network label; the strongest/rarest scope wins so a mixed site is never
- * painted as the national layer by accident.
+ * one network label; experimental wins, then national, local and regional, so
+ * a mixed site is never painted as the national layer by accident.
+ *
+ * The conditions are nested `case` pairs. They must never be spread into the
+ * outer `case`: that would put the `"in"` operator in a condition slot and
+ * MapLibre would reject the whole circle layer.
  */
 export const DAB_SCOPE_COLOR_EXPRESSION: ExpressionSpecification = [
   'case',
-  ...networkScopeCase('MUXR-EXP'),
+  experimentalTokenCase(),
   DAB_SCOPE_COLORS.experimental,
-  ...networkScopeCase('MUXR3'),
+  networkTokenCase('MUXR3'),
   DAB_SCOPE_COLORS.national,
-  ...networkScopeCase('MUXRL'),
+  networkTokenCase('MUXRL'),
   DAB_SCOPE_COLORS.local,
-  ...networkScopeCase('REGIONAL'),
+  networkTokenCase('REGIONAL'),
   DAB_SCOPE_COLORS.regional,
   DAB_SCOPE_COLORS.unknown,
 ] as unknown as ExpressionSpecification
