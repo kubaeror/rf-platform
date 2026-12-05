@@ -170,9 +170,9 @@ GRANT TEMP ON DATABASE :"db_name" TO rf_ingestor;
 -- rf_api: full DML on every application relation, read-only on the migration
 -- bookkeeping and the PostGIS spatial reference table. The relation loop
 -- includes materialized views and worker-runtime-owned external tables such as
--- `lorawan_gateways`, the `space_weather_*` tables, and `env_stations`/
--- `env_current`; those tables are deliberately absent from the rf_live grant
--- list below.
+-- `lorawan_gateways`, the `space_weather_*` tables, `env_stations`/
+-- `env_current`, and the `broadcast_*` tables; those tables are deliberately
+-- absent from the rf_live grant list below.
 SELECT format(
     'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO rf_api',
     c.relname
@@ -228,8 +228,8 @@ GRANT SELECT ON TABLE city_centroids, city_centroid_unique TO rf_ingestor;
 -- rf_live: live tables, heartbeats, the worker catalog (read-only), and
 -- append-only run history. It needs no source_catalog access. External
 -- worker-runtime sources (OSM, aviation, satellites, lorawan_gateways,
--- space_weather_*, env_*) are owned by worker-runtime and intentionally stay
--- outside this list.
+-- space_weather_*, env_*, broadcast_*) are owned by worker-runtime and
+-- intentionally stay outside this list.
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     live_repeaters,
     live_repeater_history,

@@ -699,4 +699,356 @@ BEGIN
   END IF;
 END $$;
 
+-- UKE DAB+ broadcast tables: source/site identity, block-layer uniqueness,
+-- permit status, 36-value radiation patterns, history dedupe, and the no-write
+-- contract for the UKE regulatory tables.
+DO $$
+DECLARE
+  v_network_id bigint;
+  v_multiplex_id bigint;
+  v_site_id bigint;
+  v_transmitter_id bigint;
+  v_pattern jsonb := (SELECT jsonb_agg(0) FROM generate_series(1, 36));
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+
+  INSERT INTO broadcast_networks
+      (source_key, network_key, label, operator, scope, is_experimental)
+  VALUES
+      ('UKE_DAB', 'dab:check-constraints-muxr3', 'MUXR3', 'Polskie Radio',
+       'national', false)
+  RETURNING id INTO v_network_id;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM broadcast_networks
+      WHERE id = v_network_id
+        AND standard = 'DAB'
+        AND NOT is_experimental
+  ) THEN
+    RAISE EXCEPTION 'expected the default DAB network standard and flags';
+  END IF;
+
+  BEGIN
+    INSERT INTO broadcast_networks (source_key, network_key, label, scope)
+    VALUES ('UKE_DAB', 'dab:check-constraints-muxr3', 'Duplicate MUXR3', 'national');
+    RAISE EXCEPTION 'duplicate broadcast network accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks (source_key, network_key, label, scope)
+    VALUES ('UKE_DAB', 'dab:check-bad-scope', 'Bad scope', 'continental');
+    RAISE EXCEPTION 'invalid broadcast network scope accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks (source_key, network_key, label, scope)
+    VALUES ('UKE_DAB', 'dab:check-empty-label', '', 'national');
+    RAISE EXCEPTION 'empty broadcast network label accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks
+        (source_key, network_key, label, scope, first_seen, last_seen)
+    VALUES
+        ('UKE_DAB', 'dab:check-time-travel', 'Time travel', 'national',
+         '2026-12-05T10:00:00Z', '2026-12-05T09:00:00Z');
+    RAISE EXCEPTION 'network last_seen before first_seen accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO broadcast_multiplexes
+      (network_id, source_key, mux_key, block_or_channel, frequency_hz,
+       region_label, valid_from, valid_to, status)
+  VALUES
+      (v_network_id, 'UKE_DAB', 'dab:check-constraints-muxr3:6a', '6A',
+       181936000, 'Mazowieckie', '2026-01-01', '2027-12-31', 'active')
+  RETURNING id INTO v_multiplex_id;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM broadcast_multiplexes
+      WHERE id = v_multiplex_id
+        AND bandwidth_hz = 1536000
+        AND official_ensemble_id IS NULL
+  ) THEN
+    RAISE EXCEPTION 'expected the default DAB bandwidth and a null official EId';
+  END IF;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:check-constraints-muxr3:6a', '6A',
+         181936000, 'active');
+    RAISE EXCEPTION 'duplicate broadcast multiplex accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-freq', '6B', 0, 'active');
+    RAISE EXCEPTION 'non-positive multiplex frequency accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz,
+         bandwidth_hz, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-bw', '6B', 181936000, 0,
+         'active');
+    RAISE EXCEPTION 'non-positive multiplex bandwidth accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-status', '6B', 181936000,
+         'unknown');
+    RAISE EXCEPTION 'invalid multiplex status accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz,
+         valid_from, valid_to, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-window', '6B', 181936000,
+         '2027-01-01', '2026-01-01', 'active');
+    RAISE EXCEPTION 'reversed multiplex validity window accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz,
+         official_ensemble_id, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-eid', '6B', 181936000, -1,
+         'active');
+    RAISE EXCEPTION 'negative official ensemble id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO broadcast_sites
+      (source_key, external_id, name, location, voivodeship, city, address,
+       site_type, height_amsl_m)
+  VALUES
+      ('UKE_DAB', 'check-constraints-uke-dab-site',
+       'Ciechanów ul. Monte Cassino',
+       ST_SetSRID(ST_MakePoint(20.580, 52.872), 4326)::geography,
+       'MAZOWIECKIE', 'Ciechanów', 'Al. Monte Cassino 1', 'SLR', 357)
+  RETURNING id INTO v_site_id;
+
+  BEGIN
+    INSERT INTO broadcast_sites
+        (source_key, external_id, name, site_type)
+    VALUES
+        ('UKE_DAB', 'check-constraints-uke-dab-site', 'Duplicate site',
+         'SLR');
+    RAISE EXCEPTION 'duplicate broadcast site identity accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_sites
+        (source_key, external_id, name, site_type)
+    VALUES
+        ('UKE_DAB', '2958002', 'Bad site type', 'MAST');
+    RAISE EXCEPTION 'invalid broadcast site type accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_sites
+        (source_key, external_id, name, height_amsl_m)
+    VALUES
+        ('UKE_DAB', '2958003', 'Bad height', -1001);
+    RAISE EXCEPTION 'out-of-range broadcast site height accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO broadcast_transmitters
+      (multiplex_id, site_id, source_key, decision_number, decision_date,
+       permit_status, is_experimental, is_current, erp_watts, erp_dbw,
+       antenna_height_agl_m, site_height_amsl_m, polarization, antenna_type,
+       antenna_configuration, radiation_pattern, system, valid_from, valid_to,
+       row_hash)
+  VALUES
+      (v_multiplex_id, v_site_id, 'UKE_DAB',
+       'check-constraints-decision', '2023-12-20', 'Pozwolenie', false, true,
+       8400, 39.24, 120, 357, 'V', 'DAB-1A / (1x1)', '(1x1)', v_pattern,
+       'T-DAB', '2023-12-20', '2027-12-31', repeat('a', 64))
+  RETURNING id INTO v_transmitter_id;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB',
+         'check-constraints-decision', 'Pozwolenie', 'T-DAB',
+         repeat('a', 64));
+    RAISE EXCEPTION 'duplicate transmitter row hash accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         polarization, system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-pol', 'Pozwolenie', 'X',
+         'T-DAB', repeat('b', 64));
+    RAISE EXCEPTION 'invalid transmitter polarization accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-system', 'Pozwolenie',
+         'DVB-T2', repeat('c', 64));
+    RAISE EXCEPTION 'non-DAB transmitter system accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         radiation_pattern, system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-pattern', 'Pozwolenie',
+         jsonb_build_array(1, 2, 3), 'T-DAB', repeat('d', 64));
+    RAISE EXCEPTION 'short radiation pattern accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         erp_watts, system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-erp', 'Pozwolenie', -1,
+         'T-DAB', repeat('e', 64));
+    RAISE EXCEPTION 'negative transmitter ERP accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         valid_from, valid_to, system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-window', 'Pozwolenie',
+         '2027-01-01', '2026-01-01', 'T-DAB', repeat('f', 64));
+    RAISE EXCEPTION 'reversed transmitter validity window accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         system, row_hash)
+    VALUES
+        (999999999, v_site_id, 'UKE_DAB', 'missing-mux', 'Pozwolenie',
+         'T-DAB', repeat('1', 64));
+    RAISE EXCEPTION 'transmitter without a multiplex accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO broadcast_transmitter_history
+      (transmitter_id, observed_at, decision_number, decision_date, valid_from,
+       valid_to, permit_status, erp_watts, antenna_height_agl_m, polarization,
+       radiation_pattern, row_hash)
+  VALUES
+      (v_transmitter_id, '2026-12-05T00:00:00Z', 'check-constraints-decision',
+       '2023-12-20', '2023-12-20', '2027-12-31', 'Pozwolenie', 8400, 120, 'V',
+       v_pattern, repeat('b', 64));
+
+  BEGIN
+    INSERT INTO broadcast_transmitter_history
+        (transmitter_id, observed_at, row_hash)
+    VALUES
+        (v_transmitter_id, '2026-12-05T00:00:00Z', repeat('b', 64));
+    RAISE EXCEPTION 'duplicate transmitter history row accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitter_history
+        (transmitter_id, observed_at, polarization, row_hash)
+    VALUES
+        (v_transmitter_id, '2026-12-05T01:00:00Z', 'X', repeat('c', 64));
+    RAISE EXCEPTION 'invalid history polarization accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitter_history
+        (transmitter_id, observed_at, radiation_pattern, row_hash)
+    VALUES
+        (v_transmitter_id, '2026-12-05T01:00:00Z', jsonb_build_array(1, 2),
+         repeat('d', 64));
+    RAISE EXCEPTION 'short history radiation pattern accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'broadcast writes changed the UKE stations count';
+  END IF;
+
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'broadcast writes changed the UKE network_sites count';
+  END IF;
+
+  DELETE FROM broadcast_transmitters WHERE id = v_transmitter_id;
+
+  IF EXISTS (
+      SELECT 1
+      FROM broadcast_transmitter_history
+      WHERE transmitter_id = v_transmitter_id
+  ) THEN
+    RAISE EXCEPTION 'transmitter history must cascade with the transmitter';
+  END IF;
+END $$;
+
 ROLLBACK;

@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0033_phase_c10_gios_air_quality.sql.
+-- 0034_phase_c11_uke_dab.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2594,7 +2594,7 @@ DECLARE
         'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED',
         'source_catalog:source_catalog_auth_mode_chk:FREE_NO_KEY,FREE_KEY,FREE_ACCOUNT,FREE_APPROVAL,RECIPROCITY,RESTRICTED,NO_API,PAID',
         'source_catalog:source_catalog_license_status_chk:pending,approved,rejected',
-        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED',
+        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST',
         'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING',
         'worker_catalog:worker_catalog_kind_chk:BATCH_INGEST,FETCH_SYNC,LIVE_STREAM,LIVE_POLL,DERIVED,EXPORT',
         'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
@@ -5225,6 +5225,607 @@ BEGIN
           AND data_freshness = 'LIVE'
     ) THEN
         RAISE EXCEPTION 'missing GIOS source_freshness seed';
+    END IF;
+END
+$$;
+
+-- 0034: UKE DAB+ broadcast networks, multiplexes, sites, transmitters, and
+-- append-only transmitter history.
+DO $$
+DECLARE
+    tbl text;
+    expected text[] := ARRAY[
+        'broadcast_networks', 'broadcast_multiplexes', 'broadcast_sites',
+        'broadcast_transmitters', 'broadcast_transmitter_history'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY expected LOOP
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'broadcast_networks:id,source_key,network_key,label,standard,operator,scope,is_experimental,first_seen,last_seen,raw',
+        'broadcast_multiplexes:id,network_id,source_key,mux_key,block_or_channel,frequency_hz,bandwidth_hz,region_label,official_ensemble_id,official_network_id,official_transport_stream_id,valid_from,valid_to,status,first_seen,last_seen,raw',
+        'broadcast_sites:id,source_key,external_id,name,location,voivodeship,city,address,site_type,height_amsl_m,first_seen,last_seen,raw',
+        'broadcast_transmitters:id,multiplex_id,site_id,source_key,decision_number,decision_date,permit_status,is_experimental,is_current,erp_watts,erp_dbw,antenna_height_agl_m,site_height_amsl_m,polarization,antenna_type,antenna_configuration,radiation_pattern,system,valid_from,valid_to,row_hash,first_seen,last_seen,raw',
+        'broadcast_transmitter_history:id,transmitter_id,observed_at,decision_number,decision_date,valid_from,valid_to,permit_status,erp_watts,antenna_height_agl_m,polarization,radiation_pattern,row_hash,raw'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'broadcast_networks:id:bigint:NO:NULL',
+        'broadcast_networks:source_key:text:NO:NULL',
+        'broadcast_networks:network_key:text:NO:NULL',
+        'broadcast_networks:label:text:NO:NULL',
+        'broadcast_networks:standard:text:NO:NULL',
+        'broadcast_networks:operator:text:YES:NULL',
+        'broadcast_networks:scope:text:NO:NULL',
+        'broadcast_networks:is_experimental:boolean:NO:NULL',
+        'broadcast_networks:first_seen:timestamp with time zone:NO:NULL',
+        'broadcast_networks:last_seen:timestamp with time zone:NO:NULL',
+        'broadcast_networks:raw:jsonb:NO:NULL',
+        'broadcast_multiplexes:id:bigint:NO:NULL',
+        'broadcast_multiplexes:network_id:bigint:NO:NULL',
+        'broadcast_multiplexes:source_key:text:NO:NULL',
+        'broadcast_multiplexes:mux_key:text:NO:NULL',
+        'broadcast_multiplexes:block_or_channel:text:NO:NULL',
+        'broadcast_multiplexes:frequency_hz:bigint:NO:NULL',
+        'broadcast_multiplexes:bandwidth_hz:integer:NO:NULL',
+        'broadcast_multiplexes:region_label:text:YES:NULL',
+        'broadcast_multiplexes:official_ensemble_id:integer:YES:NULL',
+        'broadcast_multiplexes:official_network_id:integer:YES:NULL',
+        'broadcast_multiplexes:official_transport_stream_id:integer:YES:NULL',
+        'broadcast_multiplexes:valid_from:date:YES:NULL',
+        'broadcast_multiplexes:valid_to:date:YES:NULL',
+        'broadcast_multiplexes:status:text:NO:NULL',
+        'broadcast_multiplexes:first_seen:timestamp with time zone:NO:NULL',
+        'broadcast_multiplexes:last_seen:timestamp with time zone:NO:NULL',
+        'broadcast_multiplexes:raw:jsonb:NO:NULL',
+        'broadcast_sites:id:bigint:NO:NULL',
+        'broadcast_sites:source_key:text:NO:NULL',
+        'broadcast_sites:external_id:text:NO:NULL',
+        'broadcast_sites:name:text:NO:NULL',
+        'broadcast_sites:location:USER-DEFINED:YES:NULL',
+        'broadcast_sites:voivodeship:text:YES:NULL',
+        'broadcast_sites:city:text:YES:NULL',
+        'broadcast_sites:address:text:YES:NULL',
+        'broadcast_sites:site_type:text:YES:NULL',
+        'broadcast_sites:height_amsl_m:numeric:YES:NULL',
+        'broadcast_sites:first_seen:timestamp with time zone:NO:NULL',
+        'broadcast_sites:last_seen:timestamp with time zone:NO:NULL',
+        'broadcast_sites:raw:jsonb:NO:NULL',
+        'broadcast_transmitters:id:bigint:NO:NULL',
+        'broadcast_transmitters:multiplex_id:bigint:NO:NULL',
+        'broadcast_transmitters:site_id:bigint:NO:NULL',
+        'broadcast_transmitters:source_key:text:NO:NULL',
+        'broadcast_transmitters:decision_number:text:NO:NULL',
+        'broadcast_transmitters:decision_date:date:YES:NULL',
+        'broadcast_transmitters:permit_status:text:NO:NULL',
+        'broadcast_transmitters:is_experimental:boolean:NO:NULL',
+        'broadcast_transmitters:is_current:boolean:NO:NULL',
+        'broadcast_transmitters:erp_watts:numeric:YES:NULL',
+        'broadcast_transmitters:erp_dbw:numeric:YES:NULL',
+        'broadcast_transmitters:antenna_height_agl_m:numeric:YES:NULL',
+        'broadcast_transmitters:site_height_amsl_m:numeric:YES:NULL',
+        'broadcast_transmitters:polarization:text:YES:NULL',
+        'broadcast_transmitters:antenna_type:text:YES:NULL',
+        'broadcast_transmitters:antenna_configuration:text:YES:NULL',
+        'broadcast_transmitters:radiation_pattern:jsonb:YES:NULL',
+        'broadcast_transmitters:system:text:NO:NULL',
+        'broadcast_transmitters:valid_from:date:YES:NULL',
+        'broadcast_transmitters:valid_to:date:YES:NULL',
+        'broadcast_transmitters:row_hash:character:NO:64',
+        'broadcast_transmitters:first_seen:timestamp with time zone:NO:NULL',
+        'broadcast_transmitters:last_seen:timestamp with time zone:NO:NULL',
+        'broadcast_transmitters:raw:jsonb:NO:NULL',
+        'broadcast_transmitter_history:id:bigint:NO:NULL',
+        'broadcast_transmitter_history:transmitter_id:bigint:NO:NULL',
+        'broadcast_transmitter_history:observed_at:timestamp with time zone:NO:NULL',
+        'broadcast_transmitter_history:decision_number:text:YES:NULL',
+        'broadcast_transmitter_history:decision_date:date:YES:NULL',
+        'broadcast_transmitter_history:valid_from:date:YES:NULL',
+        'broadcast_transmitter_history:valid_to:date:YES:NULL',
+        'broadcast_transmitter_history:permit_status:text:YES:NULL',
+        'broadcast_transmitter_history:erp_watts:numeric:YES:NULL',
+        'broadcast_transmitter_history:antenna_height_agl_m:numeric:YES:NULL',
+        'broadcast_transmitter_history:polarization:text:YES:NULL',
+        'broadcast_transmitter_history:radiation_pattern:jsonb:YES:NULL',
+        'broadcast_transmitter_history:row_hash:character:NO:64',
+        'broadcast_transmitter_history:raw:jsonb:NO:NULL'
+    ];
+    tbl text;
+    col text;
+    typ text;
+    nullable text;
+    max_len text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        col := split_part(spec, ':', 2);
+        typ := split_part(spec, ':', 3);
+        nullable := split_part(spec, ':', 4);
+        max_len := split_part(spec, ':', 5);
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = tbl
+              AND column_name = col
+              AND data_type = typ
+              AND is_nullable = nullable
+              AND (
+                  max_len = 'NULL'
+                  OR character_maximum_length = max_len::integer
+              )
+        ) THEN
+            RAISE EXCEPTION '%.% must be % %', tbl, col, typ, nullable;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'broadcast_networks'
+          AND column_name = 'standard'
+          AND column_default = '''DAB''::text'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_networks.standard must default to ''DAB''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'broadcast_multiplexes'
+          AND column_name = 'bandwidth_hz'
+          AND column_default = '1536000'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_multiplexes.bandwidth_hz must default to 1536000';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'broadcast_networks'
+          AND column_name = 'raw'
+          AND column_default = '''{}''::jsonb'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_networks.raw must default to an empty jsonb object';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'broadcast_sites'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.broadcast_sites.location';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'broadcast_networks:broadcast_networks_source_network_key_uq',
+        'broadcast_networks:broadcast_networks_network_key_chk',
+        'broadcast_networks:broadcast_networks_label_chk',
+        'broadcast_networks:broadcast_networks_standard_chk',
+        'broadcast_networks:broadcast_networks_scope_chk',
+        'broadcast_networks:broadcast_networks_seen_window_chk',
+        'broadcast_multiplexes:broadcast_multiplexes_source_mux_key_uq',
+        'broadcast_multiplexes:broadcast_multiplexes_mux_key_chk',
+        'broadcast_multiplexes:broadcast_multiplexes_block_chk',
+        'broadcast_multiplexes:broadcast_multiplexes_frequency_chk',
+        'broadcast_multiplexes:broadcast_multiplexes_bandwidth_chk',
+        'broadcast_multiplexes:broadcast_multiplexes_official_ids_chk',
+        'broadcast_multiplexes:broadcast_multiplexes_valid_window_chk',
+        'broadcast_multiplexes:broadcast_multiplexes_status_chk',
+        'broadcast_multiplexes:broadcast_multiplexes_seen_window_chk',
+        'broadcast_sites:broadcast_sites_source_external_id_uq',
+        'broadcast_sites:broadcast_sites_external_id_chk',
+        'broadcast_sites:broadcast_sites_name_chk',
+        'broadcast_sites:broadcast_sites_site_type_chk',
+        'broadcast_sites:broadcast_sites_height_chk',
+        'broadcast_sites:broadcast_sites_lat_chk',
+        'broadcast_sites:broadcast_sites_lon_chk',
+        'broadcast_sites:broadcast_sites_seen_window_chk',
+        'broadcast_transmitters:broadcast_transmitters_source_row_hash_uq',
+        'broadcast_transmitters:broadcast_transmitters_decision_chk',
+        'broadcast_transmitters:broadcast_transmitters_permit_status_chk',
+        'broadcast_transmitters:broadcast_transmitters_erp_chk',
+        'broadcast_transmitters:broadcast_transmitters_antenna_height_chk',
+        'broadcast_transmitters:broadcast_transmitters_site_height_chk',
+        'broadcast_transmitters:broadcast_transmitters_polarization_chk',
+        'broadcast_transmitters:broadcast_transmitters_pattern_chk',
+        'broadcast_transmitters:broadcast_transmitters_system_chk',
+        'broadcast_transmitters:broadcast_transmitters_valid_window_chk',
+        'broadcast_transmitters:broadcast_transmitters_seen_window_chk',
+        'broadcast_transmitter_history:broadcast_transmitter_history_transmitter_row_hash_uq',
+        'broadcast_transmitter_history:broadcast_transmitter_history_erp_chk',
+        'broadcast_transmitter_history:broadcast_transmitter_history_antenna_height_chk',
+        'broadcast_transmitter_history:broadcast_transmitter_history_polarization_chk',
+        'broadcast_transmitter_history:broadcast_transmitter_history_pattern_chk',
+        'broadcast_transmitter_history:broadcast_transmitter_history_valid_window_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype IN ('c', 'u', 'p')
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_networks_source_network_key_uq'
+          AND conrelid = to_regclass('public.broadcast_networks')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (source_key, network_key)'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_networks_source_network_key_uq must be UNIQUE (source_key, network_key)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_multiplexes_source_mux_key_uq'
+          AND conrelid = to_regclass('public.broadcast_multiplexes')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (source_key, mux_key)'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_multiplexes_source_mux_key_uq must be UNIQUE (source_key, mux_key)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_sites_source_external_id_uq'
+          AND conrelid = to_regclass('public.broadcast_sites')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (source_key, external_id)'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_sites_source_external_id_uq must be UNIQUE (source_key, external_id)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitters_source_row_hash_uq'
+          AND conrelid = to_regclass('public.broadcast_transmitters')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (source_key, row_hash)'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_transmitters_source_row_hash_uq must be UNIQUE (source_key, row_hash)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitter_history_transmitter_row_hash_uq'
+          AND conrelid = to_regclass('public.broadcast_transmitter_history')
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) =
+              'UNIQUE (transmitter_id, row_hash)'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_transmitter_history_transmitter_row_hash_uq must be UNIQUE (transmitter_id, row_hash)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_networks_source_key_fkey'
+          AND conrelid = to_regclass('public.broadcast_networks')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.source_catalog')
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (source_key) REFERENCES source_catalog(key)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key broadcast_networks.source_key -> source_catalog.key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_multiplexes_network_id_fkey'
+          AND conrelid = to_regclass('public.broadcast_multiplexes')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.broadcast_networks')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (network_id) REFERENCES broadcast_networks(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key broadcast_multiplexes.network_id -> broadcast_networks.id with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitters_multiplex_id_fkey'
+          AND conrelid = to_regclass('public.broadcast_transmitters')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.broadcast_multiplexes')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (multiplex_id) REFERENCES broadcast_multiplexes(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key broadcast_transmitters.multiplex_id -> broadcast_multiplexes.id with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitters_site_id_fkey'
+          AND conrelid = to_regclass('public.broadcast_transmitters')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.broadcast_sites')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (site_id) REFERENCES broadcast_sites(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key broadcast_transmitters.site_id -> broadcast_sites.id with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitter_history_transmitter_id_fkey'
+          AND conrelid = to_regclass('public.broadcast_transmitter_history')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.broadcast_transmitters')
+          AND confdeltype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (transmitter_id) REFERENCES broadcast_transmitters(id)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key broadcast_transmitter_history.transmitter_id -> broadcast_transmitters.id with ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_networks_scope_chk'
+          AND conrelid = to_regclass('public.broadcast_networks')
+          AND contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(oid), '''([A-Za-z0-9_]+)''', 'g') AS m
+          ) = ARRAY['cross_border', 'experimental', 'local', 'national', 'regional']
+    ) THEN
+        RAISE EXCEPTION 'broadcast_networks_scope_chk must allow national, regional, local, experimental, and cross_border only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_multiplexes_status_chk'
+          AND conrelid = to_regclass('public.broadcast_multiplexes')
+          AND contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(oid), '''([A-Za-z0-9_]+)''', 'g') AS m
+          ) = ARRAY['active', 'experimental', 'expired', 'pending', 'revoked']
+    ) THEN
+        RAISE EXCEPTION 'broadcast_multiplexes_status_chk must allow active, pending, expired, revoked, and experimental only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_sites_site_type_chk'
+          AND conrelid = to_regclass('public.broadcast_sites')
+          AND contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(oid), '''([A-Za-z0-9_]+)''', 'g') AS m
+          ) = (
+              -- Mixed-case labels sort differently under the database
+              -- collation; compare against the same ordered set.
+              SELECT array_agg(label ORDER BY label)
+              FROM unnest(ARRAY['SLR', 'RTCN', 'RTON', 'TSR', 'other']) AS label
+          )
+    ) THEN
+        RAISE EXCEPTION 'broadcast_sites_site_type_chk must allow SLR, RTCN, RTON, TSR, and other only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitters_polarization_chk'
+          AND conrelid = to_regclass('public.broadcast_transmitters')
+          AND contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(oid), '''([A-Za-z0-9_]+)''', 'g') AS m
+          ) = ARRAY['H', 'V']
+    ) THEN
+        RAISE EXCEPTION 'broadcast_transmitters_polarization_chk must allow H and V only';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitters_pattern_chk'
+          AND conrelid = to_regclass('public.broadcast_transmitters')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%jsonb_array_length(radiation_pattern) = 36%'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_transmitters_pattern_chk must require a 36-value radiation pattern';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitters_system_chk'
+          AND conrelid = to_regclass('public.broadcast_transmitters')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%T-DAB%'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_transmitters_system_chk must allow T-DAB';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'broadcast_networks_source_scope_idx:broadcast_networks:btree:source_key:scope',
+        'broadcast_multiplexes_network_idx:broadcast_multiplexes:btree:network_id:',
+        'broadcast_multiplexes_source_status_idx:broadcast_multiplexes:btree:source_key:status',
+        'broadcast_sites_location_gist:broadcast_sites:gist:location:',
+        'broadcast_sites_source_voivodeship_idx:broadcast_sites:btree:source_key:voivodeship',
+        'broadcast_transmitters_site_multiplex_idx:broadcast_transmitters:btree:site_id:multiplex_id',
+        'broadcast_transmitters_multiplex_current_idx:broadcast_transmitters:btree:multiplex_id:is_current',
+        'broadcast_transmitter_history_transmitter_observed_idx:broadcast_transmitter_history:btree:transmitter_id:observed_at'
+    ];
+    idx text;
+    tbl text;
+    method text;
+    first_col text;
+    second_col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        idx := split_part(spec, ':', 1);
+        tbl := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        first_col := split_part(spec, ':', 4);
+        second_col := split_part(spec, ':', 5);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = first_col
+              AND (
+                  second_col = ''
+                  OR pg_get_indexdef(i.indexrelid, 2, true) = second_col
+              )
+        ) THEN
+            RAISE EXCEPTION 'missing index % on public.% using % (first column %, second column %)',
+                idx, tbl, method, first_col, second_col;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    uke_source record;
+    uke_worker record;
+BEGIN
+    SELECT name, category, license, attribution, enabled, auth_mode, key_free,
+           terms_url, license_status, data_freshness, refresh_interval_secs,
+           daily_budget, stale_after_secs, confidence
+      INTO uke_source
+      FROM source_catalog WHERE key = 'UKE_DAB';
+    IF NOT FOUND
+       OR uke_source.name <> 'UKE DAB+ permits'
+       OR uke_source.category <> 'EXTERNAL_STATIC'
+       OR uke_source.license IS DISTINCT FROM 'CC BY 4.0'
+       OR uke_source.attribution IS DISTINCT FROM
+           'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform.'
+       OR NOT uke_source.enabled
+       OR uke_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT uke_source.key_free
+       OR uke_source.terms_url IS DISTINCT FROM
+           'https://dane.gov.pl/pl/dataset/723'
+       OR uke_source.license_status <> 'approved'
+       OR uke_source.data_freshness <> 'MONTHLY'
+       OR uke_source.refresh_interval_secs IS DISTINCT FROM 2592000
+       OR uke_source.daily_budget IS DISTINCT FROM 4
+       OR uke_source.stale_after_secs IS DISTINCT FROM 5184000
+       OR uke_source.confidence <> 'HIGH' THEN
+        RAISE EXCEPTION 'UKE_DAB source seed is incomplete';
+    END IF;
+
+    SELECT source_key, category, data_category, worker_kind, fetch_mode,
+           deployment_kind, health_mode, endpoint, schedule, priority, enabled,
+           needs_network, needs_secrets, retention_days
+      INTO uke_worker
+      FROM worker_catalog WHERE worker = 'uke-dab-worker';
+    IF NOT FOUND
+       OR uke_worker.source_key IS DISTINCT FROM 'UKE_DAB'
+       OR uke_worker.category <> 'BROADCAST'
+       OR uke_worker.data_category <> 'BROADCAST'
+       OR uke_worker.worker_kind <> 'FETCH_SYNC'
+       OR uke_worker.fetch_mode <> 'HTTP_ZIP'
+       OR uke_worker.deployment_kind <> 'service'
+       OR uke_worker.health_mode <> 'interval'
+       OR uke_worker.endpoint IS DISTINCT FROM
+           'https://api.dane.gov.pl/1.4/datasets/723/resources?per_page=100'
+       OR uke_worker.schedule IS DISTINCT FROM '2592000s'
+       OR uke_worker.priority <> 50
+       OR NOT uke_worker.enabled
+       OR NOT uke_worker.needs_network
+       OR uke_worker.needs_secrets
+       OR uke_worker.retention_days IS DISTINCT FROM 3650 THEN
+        RAISE EXCEPTION 'uke-dab-worker worker seed is incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_freshness
+        WHERE source_key = 'UKE_DAB'
+          AND data_freshness = 'MONTHLY'
+    ) THEN
+        RAISE EXCEPTION 'missing UKE_DAB source_freshness seed';
     END IF;
 END
 $$;
