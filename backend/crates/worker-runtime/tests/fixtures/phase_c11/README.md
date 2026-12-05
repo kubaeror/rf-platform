@@ -16,9 +16,10 @@ CSV rows into these fixtures.
   pattern, two active regular decisions, duplicate antenna rows, a regular
   permit that only exists in `_h`, an experimental row, an expired permit, a
   pending future permit, an invalid coordinate pair, an out-of-Poland point,
-  sparse revocations, a revocation whose exact decision number targets an
-  experimental row while a regular decision exists at the same MUXRL Warszawa
-  layer, and an `Uchylenie w części` row.
+  `ŚLĄSKIE` and `SLASKIE` variants at the same site, sparse revocations, a
+  revocation whose exact decision number targets an experimental row while a
+  regular decision exists at the same MUXRL Warszawa layer, and an
+  `Uchylenie w części` row.
 
 `manifest.json` records the source URL, licence, retrieval data and SHA-256
 hashes. The full ZIP was not contacted by the tests; only these bytes are used.

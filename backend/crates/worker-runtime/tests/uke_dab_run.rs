@@ -280,6 +280,16 @@ fn mini_zip(rows: usize) -> Vec<u8> {
     ])
 }
 
+/// First two UKE rows with the same voivodeship spelled both ways:
+/// Andrychów gets ASCII `SLASKIE`, Bielsko-Biała keeps `ŚLĄSKIE`.
+fn mini_csv_with_mixed_voivodeships() -> Vec<u8> {
+    let bytes = mini_csv(2);
+    let text = encoding_rs::WINDOWS_1250.decode(&bytes).0.into_owned();
+    let text = text.replacen("MAŁOPOLSKIE", "SLASKIE", 1);
+    let (bytes, _, _) = encoding_rs::WINDOWS_1250.encode(&text);
+    bytes.into_owned()
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct SnapshotCounts {
     networks: i64,
@@ -401,6 +411,46 @@ async fn run_imports_the_full_snapshot_and_is_idempotent(pool: PgPool) {
         "the ZIP cache must be revalidated: {}",
         requests[3]
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn normalizes_voivodeship_variants_before_storing_sites(pool: PgPool) {
+    let csv = mini_csv_with_mixed_voivodeships();
+    let zip = zip_with(&[
+        ("pozwolenia_dab_r_2026-11-26.csv", &csv),
+        ("pozwolenia_dab_h_2026-11-26.csv", &csv),
+    ]);
+    let server = mock_server(ServerConfig::mini(zip, "3102403", "2026-11-30T08:25:19Z")).await;
+    set_source(&pool, &server.base_url, 10).await;
+    let store = ManualImportStore::in_memory();
+
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 2);
+    assert_eq!(stats.changed, 2);
+
+    let sites: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT external_id, voivodeship FROM broadcast_sites
+         WHERE source_key = 'UKE_DAB' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sites,
+        vec![
+            ("2323911".to_string(), Some("śląskie".to_string())),
+            ("2691585".to_string(), Some("śląskie".to_string())),
+        ],
+        "ŚLĄSKIE and SLASKIE must both become the canonical lower-case name"
+    );
+    let distinct: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT voivodeship FROM broadcast_sites WHERE source_key = 'UKE_DAB'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(distinct, vec!["śląskie".to_string()]);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

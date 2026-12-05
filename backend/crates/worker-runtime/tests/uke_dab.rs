@@ -8,7 +8,8 @@
 
 use chrono::NaiveDate;
 use worker_runtime::sources::uke_dab::{
-    MergedSnapshot, TransmitterDraft, merge_reports, parse_csv, parse_zip, select_latest_resource,
+    MergedSnapshot, TransmitterDraft, merge_reports, normalize_voivodeship, parse_csv, parse_zip,
+    select_latest_resource,
 };
 
 const FULL_ZIP: &[u8] = include_bytes!("fixtures/phase_c11/dab.zip");
@@ -83,7 +84,7 @@ fn parses_cp1250_dms_and_the_full_snapshot_counts() {
         .find(|site| site.external_id == "2958001")
         .expect("Ciechanów site");
     assert_eq!(site.name, "Ciechanów ul. Monte Cassino");
-    assert_eq!(site.voivodeship.as_deref(), Some("MAZOWIECKIE"));
+    assert_eq!(site.voivodeship.as_deref(), Some("mazowieckie"));
     assert!((site.latitude - 52.871_944).abs() < 1e-6);
     assert!((site.longitude - 20.58).abs() < 1e-6);
 
@@ -101,6 +102,60 @@ fn parses_cp1250_dms_and_the_full_snapshot_counts() {
         assert_eq!(multiplex.official_ensemble_id, None);
         assert_eq!(multiplex.official_network_id, None);
         assert_eq!(multiplex.official_transport_stream_id, None);
+    }
+}
+
+#[test]
+fn normalizes_voivodeship_variants_to_canonical_lower_case() {
+    let report = parse_csv(EDGE_R).expect("edge _r parses");
+    let site_one: Vec<_> = report
+        .rows
+        .iter()
+        .filter(|row| row.external_id == "9100001")
+        .collect();
+    assert!(site_one.len() >= 2);
+    assert!(
+        site_one
+            .iter()
+            .all(|row| row.voivodeship.as_deref() == Some("śląskie")),
+        "both ŚLĄSKIE and SLASKIE must normalize to śląskie"
+    );
+
+    assert_eq!(
+        normalize_voivodeship(" ŚLĄSKIE "),
+        Some("śląskie".to_string())
+    );
+    assert_eq!(
+        normalize_voivodeship("SLASKIE"),
+        Some("śląskie".to_string())
+    );
+    assert_eq!(
+        normalize_voivodeship("NIEZNANE"),
+        Some("NIEZNANE".to_string()),
+        "unknown values are preserved, never invented"
+    );
+    assert_eq!(normalize_voivodeship("   "), None);
+
+    for source in [
+        "DOLNOŚLĄSKIE",
+        "KUJAWSKO-POMORSKIE",
+        "LUBELSKIE",
+        "LUBUSKIE",
+        "ŁÓDZKIE",
+        "MAŁOPOLSKIE",
+        "MAZOWIECKIE",
+        "OPOLSKIE",
+        "PODKARPACKIE",
+        "PODLASKIE",
+        "POMORSKIE",
+        "ŚLĄSKIE",
+        "ŚWIĘTOKRZYSKIE",
+        "WARMIŃSKO-MAZURSKIE",
+        "WIELKOPOLSKIE",
+        "ZACHODNIOPOMORSKIE",
+    ] {
+        let normalized = normalize_voivodeship(source).unwrap();
+        assert_eq!(normalized, source.to_lowercase(), "{source}");
     }
 }
 
@@ -206,6 +261,12 @@ fn merges_regular_experimental_expired_pending_and_revoked_rows() {
             .iter()
             .all(|row| row.decision_number != "EDGE.D1.2023")
     );
+    let site_one_draft = snapshot
+        .sites
+        .iter()
+        .find(|site| site.external_id == "9100001")
+        .unwrap();
+    assert_eq!(site_one_draft.voivodeship.as_deref(), Some("śląskie"));
 
     // Regular + experimental at the same local mux are both kept.
     let site_two: Vec<&TransmitterDraft> = snapshot

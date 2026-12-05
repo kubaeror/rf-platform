@@ -13,7 +13,9 @@
 //! active decision per `(site, mux, block, regular|experimental)`.
 //!
 //! UKE publishes transmitter permits, not ensembles or services. EId, SId,
-//! ONID/NID/TSID and LCN are never inferred; they stay null.
+//! ONID/NID/TSID and LCN are never inferred; they stay null. The `Województwo`
+//! field is normalized to canonical lower-case Polish names because the API
+//! filter uses those, while UKE mixes `ŚLĄSKIE`/`SLASKIE` and similar spellings.
 //!
 //! Every stored `raw` object carries a `_provenance` member with the source
 //! key, licence and attribution. The `broadcast_*` tables also link to
@@ -470,7 +472,7 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
                 bandwidth_hz,
                 station_name: text(columns.station_name).to_string(),
                 location_text: optional(text(columns.location_text)),
-                voivodeship: optional(text(columns.voivodeship)),
+                voivodeship: normalize_voivodeship(text(columns.voivodeship)),
                 antenna_type: optional(text(columns.antenna_type)),
                 antenna_configuration: optional(text(columns.antenna_configuration)),
                 latitude,
@@ -547,7 +549,7 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
             bandwidth_hz,
             station_name: station_name.to_string(),
             location_text: optional(text(columns.location_text)),
-            voivodeship: optional(text(columns.voivodeship)),
+            voivodeship: normalize_voivodeship(text(columns.voivodeship)),
             antenna_type: optional(text(columns.antenna_type)),
             antenna_configuration: optional(text(columns.antenna_configuration)),
             latitude: Some(latitude),
@@ -916,11 +918,10 @@ fn build_multiplexes(
             let region_label = if scope == "national" {
                 None
             } else {
-                let mut regions: Vec<&str> = rows
+                let mut regions: Vec<String> = rows
                     .iter()
                     .filter_map(|row| row.raw.get("Województwo").and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
+                    .filter_map(normalize_voivodeship)
                     .collect();
                 regions.sort_unstable();
                 regions.dedup();
@@ -1190,6 +1191,37 @@ fn required<'a>(value: &'a str, column: &str) -> Result<&'a str> {
 fn optional(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
+}
+
+/// Canonical lower-case names used by the public API filter. UKE publishes
+/// uppercase names with mixed Polish/ASCII spellings (`ŚLĄSKIE`, `SLASKIE`),
+/// so match the folded form and return the canonical spelling. Unknown values
+/// are preserved as trimmed source text; they are never invented or dropped.
+pub fn normalize_voivodeship(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let canonical = match fold_text(trimmed).as_str() {
+        "dolnoslaskie" => "dolnośląskie",
+        "kujawsko-pomorskie" => "kujawsko-pomorskie",
+        "lubelskie" => "lubelskie",
+        "lubuskie" => "lubuskie",
+        "lodzkie" => "łódzkie",
+        "malopolskie" => "małopolskie",
+        "mazowieckie" => "mazowieckie",
+        "opolskie" => "opolskie",
+        "podkarpackie" => "podkarpackie",
+        "podlaskie" => "podlaskie",
+        "pomorskie" => "pomorskie",
+        "slaskie" => "śląskie",
+        "swietokrzyskie" => "świętokrzyskie",
+        "warminsko-mazurskie" => "warmińsko-mazurskie",
+        "wielkopolskie" => "wielkopolskie",
+        "zachodniopomorskie" => "zachodniopomorskie",
+        _ => return Some(trimmed.to_string()),
+    };
+    Some(canonical.to_string())
 }
 
 fn parse_decimal(value: &str) -> Result<f64> {
