@@ -10,6 +10,7 @@ pub mod repeaterbook;
 pub mod satnogs;
 pub mod uke_broadcast;
 pub mod uke_dab;
+pub mod uke_dvb;
 pub mod uke_hotspots;
 pub mod uke_numbering;
 pub mod uke_siib_broadband;

@@ -91,6 +91,19 @@ pub const DAB_PROFILE: BroadcastProfile = BroadcastProfile {
     kind: BroadcastKind::Dab,
 };
 
+pub const DVB_PROFILE: BroadcastProfile = BroadcastProfile {
+    source_key: "UKE_DVB",
+    license: "CC BY 4.0",
+    attribution: "Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.",
+    resources_url: "https://api.dane.gov.pl/1.4/datasets/994/resources?per_page=100",
+    user_agent: "rf-platform-uke-dvb/0.1",
+    zip_prefix: "pozwolenia_ntc",
+    title_prefix: "wykazy pozwole",
+    dataset_label: "UKE DVB-T/T2",
+    default_bandwidth_hz: 8_000_000,
+    kind: BroadcastKind::Dvb,
+};
+
 impl BroadcastProfile {
     pub fn provenance(&self) -> Value {
         json!({
@@ -103,7 +116,36 @@ impl BroadcastProfile {
     pub fn network_key(&self, label: &str) -> String {
         match self.kind {
             BroadcastKind::Dab => format!("dab:{}", slug(label)),
-            BroadcastKind::Dvb => format!("dvb:{}", slug(label)),
+            BroadcastKind::Dvb => {
+                let slugged = slug(label);
+                if matches!(
+                    slugged.as_str(),
+                    "mux1"
+                        | "mux2"
+                        | "mux3"
+                        | "mux4"
+                        | "mux6"
+                        | "mux8"
+                        | "muxl1"
+                        | "muxl2"
+                        | "muxl3"
+                        | "muxl4"
+                        | "muxl5"
+                        | "muxl6"
+                        | "muxl7"
+                        | "mux-litwa"
+                        | "5g-broadcast-eksperyment"
+                        | "dvb-t2-eksperyment"
+                ) {
+                    format!("dvb:{slugged}")
+                } else {
+                    tracing::warn!(
+                        label,
+                        "unknown UKE DVB multiplex label; using its slug as the network key"
+                    );
+                    format!("dvb:{slugged}")
+                }
+            }
         }
     }
 
@@ -805,8 +847,16 @@ pub fn merge_reports(
             .into_iter()
             .max_by(|left, right| decision_key_sort(left).cmp(&decision_key_sort(right)))
             .expect("a non-empty group has a candidate");
+        // A decision can have several validity versions in `_h` (an extension
+        // keeps the decision number) and several antenna rows for the same
+        // version. Keep only the winning validity window so a version change
+        // is an update, not a second transmitter, while distinct antenna
+        // configurations remain separate rows.
         for row in rows {
-            if row.decision_number == winner.decision_number {
+            if row.decision_number == winner.decision_number
+                && row.valid_from == winner.valid_from
+                && row.valid_to == winner.valid_to
+            {
                 selected.push(row);
             }
         }
@@ -1484,13 +1534,20 @@ fn erp_watts(erp_kw: &str, erp_dbw: &str) -> Result<Option<f64>> {
         if kw < 0.0 {
             bail!("negative ERP[kW] {erp_kw:?}");
         }
-        return Ok(Some(kw * 1000.0));
+        return Ok(Some(normalize_erp(kw * 1000.0)));
     }
     if !erp_dbw.trim().is_empty() {
         let dbw = parse_decimal(erp_dbw)?;
-        return Ok(Some(10f64.powf(dbw / 10.0)));
+        return Ok(Some(normalize_erp(10f64.powf(dbw / 10.0))));
     }
     Ok(None)
+}
+
+/// Removes floating-point noise from decimal source ERP values so the numeric
+/// column, the natural-key lookup and the row hash all see the same value
+/// (`0,0151 kW` must be 15.1 W, not 15.100000000000001 W).
+fn normalize_erp(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
 }
 
 fn parse_coordinate(latitude: &str, longitude: &str) -> Option<(f64, f64)> {
@@ -1767,7 +1824,7 @@ pub async fn sync(
                AND decision_date IS NOT DISTINCT FROM $5
                AND antenna_configuration IS NOT DISTINCT FROM $6
                AND antenna_type IS NOT DISTINCT FROM $7
-               AND erp_watts IS NOT DISTINCT FROM $8
+               AND erp_watts::float8 IS NOT DISTINCT FROM $8
                AND is_experimental = $9
              ORDER BY id LIMIT 1",
         )
