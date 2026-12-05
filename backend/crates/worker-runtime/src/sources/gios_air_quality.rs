@@ -29,8 +29,8 @@ use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
 
 const SOURCE: &str = "GIOS";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
 const STATION_PAGE_SIZE: usize = 1000;
 const MAX_STATION_PAGES: usize = 10;
@@ -575,7 +575,10 @@ async fn fetch_station_list(
         {
             Ok(response) => response,
             Err(error) => {
-                let message = format!("GIOŚ station-list request failed: {}", error.without_url());
+                let message = format!(
+                    "GIOŚ station-list request failed: {:#}",
+                    error.without_url()
+                );
                 record_cache_error(
                     pool,
                     &url,
@@ -723,7 +726,7 @@ async fn fetch_index(
         .send()
         .await
         .map_err(|error| IndexFailure {
-            message: format!("request failed: {}", error.without_url()),
+            message: format!("request failed: {:#}", error.without_url()),
             rate_limited: false,
         })?;
     let status = response.status();
@@ -986,6 +989,7 @@ async fn run_with_base(
         .timeout(REQUEST_TIMEOUT)
         .user_agent(USER_AGENT_VALUE)
         .gzip(true)
+        .http1_only()
         .build()?;
 
     let station_list = fetch_station_list(pool, &client, base, now).await?;
