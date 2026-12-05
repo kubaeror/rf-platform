@@ -82,6 +82,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "osm-overpass" => Ok(WorkerSource::OsmOverpass),
         "ourairports" => Ok(WorkerSource::OurAirports),
         "openaip" => Ok(WorkerSource::OpenAip),
+        "pzk-repeaters" => Ok(WorkerSource::Pzk),
         "celestrak" => Ok(WorkerSource::Celestrak),
         "satnogs" => Ok(WorkerSource::Satnogs),
         "uke-siib-broadband" => Ok(WorkerSource::UkeSiibBroadband),
@@ -121,6 +122,14 @@ mod tests {
         assert_eq!(source, WorkerSource::UkeDvb);
         assert_eq!(source.worker_name(), "uke-dvb-worker");
         assert_eq!(source.source_key(), "UKE_DVB");
+    }
+
+    #[test]
+    fn pzk_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" PZK-REPEATERS ").expect("pzk-repeaters is a known source");
+        assert_eq!(source, WorkerSource::Pzk);
+        assert_eq!(source.worker_name(), "pzk-repeaters");
+        assert_eq!(source.source_key(), "PZK");
     }
 
     #[test]

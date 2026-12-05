@@ -22,6 +22,7 @@ pub enum WorkerSource {
     OsmOverpass,
     OurAirports,
     OpenAip,
+    Pzk,
     Celestrak,
     Satnogs,
     UkeSiibBroadband,
@@ -44,6 +45,7 @@ impl WorkerSource {
             Self::OsmOverpass => "osm-overpass-worker",
             Self::OurAirports => "ourairports-worker",
             Self::OpenAip => "openaip-worker",
+            Self::Pzk => "pzk-repeaters",
             Self::Celestrak => "celestrak-worker",
             Self::Satnogs => "satnogs-worker",
             Self::UkeSiibBroadband => "uke-siib-broadband-worker",
@@ -66,6 +68,7 @@ impl WorkerSource {
             Self::OsmOverpass => "OSM",
             Self::OurAirports => "OURAIRPORTS",
             Self::OpenAip => "OPENAIP",
+            Self::Pzk => "PZK",
             Self::Celestrak => "CELESTRAK",
             Self::Satnogs => "SATNOGS",
             Self::UkeSiibBroadband => "UKE_SIIB_BROADBAND",
@@ -88,6 +91,7 @@ impl WorkerSource {
             Self::OsmOverpass => Duration::from_secs(604_800),
             Self::OurAirports => Duration::from_secs(86_400),
             Self::OpenAip => Duration::from_secs(86_400),
+            Self::Pzk => Duration::from_secs(86_400),
             Self::Celestrak => Duration::from_secs(21_600),
             Self::Satnogs => Duration::from_secs(86_400),
             Self::UkeSiibBroadband => Duration::from_secs(31_536_000),
@@ -106,7 +110,7 @@ impl WorkerSource {
     /// source keeps its normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
-            Self::UkeSiibBroadband | Self::OsmOverpass | Self::LorawanGateways => {
+            Self::UkeSiibBroadband | Self::OsmOverpass | Self::LorawanGateways | Self::Pzk => {
                 Duration::from_secs(3_600)
             }
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
@@ -260,6 +264,7 @@ async fn run_inner(
             WorkerSource::OsmOverpass => crate::sources::osm_overpass::run(pool, &policy).await,
             WorkerSource::OurAirports => crate::sources::ourairports::run(pool, &policy).await,
             WorkerSource::OpenAip => crate::sources::openaip::run(pool, &policy).await,
+            WorkerSource::Pzk => crate::sources::pzk::run(pool, &policy).await,
             WorkerSource::Celestrak => crate::sources::celestrak::run(pool, &policy).await,
             WorkerSource::Satnogs => crate::sources::satnogs::run(pool, &policy).await,
             WorkerSource::UkeSiibBroadband => {
@@ -421,6 +426,29 @@ mod tests {
         ] {
             assert_eq!(source.retry_interval(), source.interval());
         }
+    }
+
+    #[test]
+    fn pzk_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(WorkerSource::Pzk.worker_name(), "pzk-repeaters");
+        assert_eq!(WorkerSource::Pzk.source_key(), "PZK");
+        assert_eq!(WorkerSource::Pzk.interval(), Duration::from_secs(86_400));
+        assert_eq!(
+            WorkerSource::Pzk.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Pzk.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Pzk.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Pzk.wait_after(&success()),
+            Duration::from_secs(86_400)
+        );
     }
 
     #[test]
