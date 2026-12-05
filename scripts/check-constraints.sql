@@ -1,8 +1,8 @@
 \set ON_ERROR_STOP on
 
--- Behavioral checks for the station key-collision rules and the state-history
--- triggers. Runs inside a transaction that is always rolled back, so no test
--- rows remain.
+-- Behavioral checks for the station key-collision rules, the state-history
+-- triggers, and the amateur-network write-isolation contract. Runs inside a
+-- transaction that is always rolled back, so no test rows remain.
 
 BEGIN;
 

@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0035_phase_c11b_uke_dvb.sql.
+-- 0036_phase_c8a_amateur_networks.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -5995,6 +5995,46 @@ END
 $$;
 
 DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'amateur_nodes'
+          AND f_geography_column = 'location'
+          AND type = 'Point'
+          AND srid = 4326
+    ) THEN
+        RAISE EXCEPTION 'amateur_nodes.location must be geography(Point,4326)';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    table_name text;
+    tables text[] := ARRAY[
+        'amateur_networks', 'amateur_talkgroups', 'amateur_nodes',
+        'amateur_reflectors', 'amateur_optouts'
+    ];
+BEGIN
+    FOREACH table_name IN ARRAY tables LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = 'public'
+              AND t.relname = table_name
+              AND c.contype = 'p'
+        ) THEN
+            RAISE EXCEPTION 'missing primary key on %', table_name;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
@@ -6193,6 +6233,16 @@ BEGIN
             RAISE EXCEPTION 'amateur source seed % is incomplete', seed.key;
         END IF;
     END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'PZK'
+          AND privacy_review ILIKE '%private%'
+          AND privacy_review ILIKE '%non-commercial%'
+    ) THEN
+        RAISE EXCEPTION 'PZK privacy review must state private/non-commercial only';
+    END IF;
 
     IF (SELECT count(*) FROM source_catalog WHERE key IN (
         'PZK', 'BRANDMEISTER_TALKGROUPS', 'ALLSTAR', 'M17', 'DVREF'
