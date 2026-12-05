@@ -24,6 +24,8 @@ pub enum WorkerSource {
     OpenAip,
     Pzk,
     BrandmeisterTalkgroups,
+    Allstar,
+    M17,
     Celestrak,
     Satnogs,
     UkeSiibBroadband,
@@ -48,6 +50,8 @@ impl WorkerSource {
             Self::OpenAip => "openaip-worker",
             Self::Pzk => "pzk-repeaters",
             Self::BrandmeisterTalkgroups => "brandmeister-talkgroups",
+            Self::Allstar => "allstar-nodes",
+            Self::M17 => "m17-reflectors",
             Self::Celestrak => "celestrak-worker",
             Self::Satnogs => "satnogs-worker",
             Self::UkeSiibBroadband => "uke-siib-broadband-worker",
@@ -72,6 +76,8 @@ impl WorkerSource {
             Self::OpenAip => "OPENAIP",
             Self::Pzk => "PZK",
             Self::BrandmeisterTalkgroups => "BRANDMEISTER_TALKGROUPS",
+            Self::Allstar => "ALLSTAR",
+            Self::M17 => "M17",
             Self::Celestrak => "CELESTRAK",
             Self::Satnogs => "SATNOGS",
             Self::UkeSiibBroadband => "UKE_SIIB_BROADBAND",
@@ -96,6 +102,8 @@ impl WorkerSource {
             Self::OpenAip => Duration::from_secs(86_400),
             Self::Pzk => Duration::from_secs(86_400),
             Self::BrandmeisterTalkgroups => Duration::from_secs(604_800),
+            Self::Allstar => Duration::from_secs(21_600),
+            Self::M17 => Duration::from_secs(86_400),
             Self::Celestrak => Duration::from_secs(21_600),
             Self::Satnogs => Duration::from_secs(86_400),
             Self::UkeSiibBroadband => Duration::from_secs(31_536_000),
@@ -110,15 +118,18 @@ impl WorkerSource {
 
     /// Delay before the next attempt after a failed run. The archival B5
     /// source is fetched yearly on success, but transient failures must not
-    /// wait a year; OSM, LoRaWAN, PZK, and BrandMeister talkgroup failures
-    /// retry hourly, and every other source keeps its normal interval.
+    /// wait a year; OSM, LoRaWAN, PZK, BrandMeister talkgroups, AllStar, and
+    /// M17 failures retry hourly, and every other source keeps its normal
+    /// interval.
     pub fn retry_interval(self) -> Duration {
         match self {
             Self::UkeSiibBroadband
             | Self::OsmOverpass
             | Self::LorawanGateways
             | Self::Pzk
-            | Self::BrandmeisterTalkgroups => Duration::from_secs(3_600),
+            | Self::BrandmeisterTalkgroups
+            | Self::Allstar
+            | Self::M17 => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
         }
@@ -274,6 +285,8 @@ async fn run_inner(
             WorkerSource::BrandmeisterTalkgroups => {
                 crate::sources::brandmeister_talkgroups::run(pool, &policy).await
             }
+            WorkerSource::Allstar => crate::sources::allstar::run(pool, &policy).await,
+            WorkerSource::M17 => crate::sources::m17::run(pool, &policy).await,
             WorkerSource::Celestrak => crate::sources::celestrak::run(pool, &policy).await,
             WorkerSource::Satnogs => crate::sources::satnogs::run(pool, &policy).await,
             WorkerSource::UkeSiibBroadband => {
@@ -489,6 +502,55 @@ mod tests {
         assert_eq!(
             WorkerSource::BrandmeisterTalkgroups.wait_after(&success()),
             Duration::from_secs(604_800)
+        );
+    }
+
+    #[test]
+    fn allstar_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(WorkerSource::Allstar.worker_name(), "allstar-nodes");
+        assert_eq!(WorkerSource::Allstar.source_key(), "ALLSTAR");
+        assert_eq!(
+            WorkerSource::Allstar.interval(),
+            Duration::from_secs(21_600)
+        );
+        assert_eq!(
+            WorkerSource::Allstar.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Allstar.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Allstar.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Allstar.wait_after(&success()),
+            Duration::from_secs(21_600)
+        );
+    }
+
+    #[test]
+    fn m17_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(WorkerSource::M17.worker_name(), "m17-reflectors");
+        assert_eq!(WorkerSource::M17.source_key(), "M17");
+        assert_eq!(WorkerSource::M17.interval(), Duration::from_secs(86_400));
+        assert_eq!(
+            WorkerSource::M17.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::M17.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::M17.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::M17.wait_after(&success()),
+            Duration::from_secs(86_400)
         );
     }
 
