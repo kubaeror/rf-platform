@@ -443,6 +443,13 @@ Git and must never be committed.
   current stations and opens a popup with overall AQI, pollutant sub-indices,
   source time, and the same attribution. Both are current-only and never render
   historical `as_of` data.
+- The `/open-data` **Radiofonia DAB+** and **Telewizja DVB-T** tabs list current
+  UKE permit sites with search, voivodeship/network/scope filters, a stale
+  badge, and the exact UKE attribution. The default-off `broadcast_sites` and
+  `broadcast_dvb_sites` map layers show the same current sites and open a
+  popup with network/block/ERP plus, for DVB, frequency, system, bandwidth,
+  polarization, and permit validity. DVB never renders the stored 5G Broadcast
+  experiment; both views are current-only.
 - The map is MapLibre GL with the OpenFreeMap dark style from
   `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
   `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
@@ -1115,8 +1122,8 @@ domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
 secrets and must never be baked into the image or CI. Deploy migration `0035`
-first, then the API/frontend release, then the thirteen deployable Phase B/C worker
-apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
+first, then the API/frontend release, then the fourteen deployable Phase B/C
+worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
 `rf-uke-dab-worker` with `WORKER_SOURCE=uke-dab`, and
 `rf-uke-dvb-worker` with `WORKER_SOURCE=uke-dvb` after the API and frontend so
@@ -1131,7 +1138,8 @@ UKE DAB+ worker's first run, confirm about 99 `broadcast_sites` and 17
 confirm about 629 `broadcast_sites` and 13 visible `broadcast_networks` for
 `UKE_DVB` (14 stored including the 5G experiment), 647 current transmitters, no
 5G rows in the DVB API/MVT, and unchanged UKE `stations`/`network_sites`
-counts. IMGW weather/hydrology is not part of this
+counts. The DAB API, DAB UI, and `UKE_DAB` counts must stay unchanged. IMGW
+weather/hydrology is not part of this
 release and remains deferred pending its CC BY-NC-ND legal review. The image
 deploy workflow does not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
 `LORAWAN` is `enabled=false` and `license_status='pending'`; once written
@@ -1626,6 +1634,33 @@ operator `status` and numbering `category` are allowlists and an invalid value
 returns `400`. Numbering values such as `01` and `12(5,7)` are returned verbatim.
 Satellite frequency search uses active, non-withdrawn transponders and the
 generated `int8range` columns; positions and map tiles are deferred to C4b.
+
+### Broadcast permits (UKE DAB+ / DVB-T/T2)
+
+All broadcast routes require a session and are read-only. The `{service}`
+segment is `dab` (`UKE_DAB`, dataset 723) or `dvb` (`UKE_DVB`, dataset 994);
+any other value returns `404`. Both sources are CC BY 4.0 and key-free, and
+every summary/list/detail response carries the source licence and the exact
+attribution. A network or site ID from the other service also returns `404`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/broadcast/{service}/summary` | Visible network/site/current-transmitter counts, `as_of`/`stale`, and the source licence/attribution metadata. `service` is echoed in the payload. |
+| `GET` | `/api/v1/broadcast/{service}/networks` | Networks for the service. Query: `q`, `scope` (`national`/`local`/`cross_border`/`experimental`), `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/broadcast/{service}/networks/{key}` | One network with its multiplex layers and sites; `404` when scoped to the other service. |
+| `GET` | `/api/v1/broadcast/{service}/sites` | Current sites. Query: `q`, `bbox`, `voivodeship`, `network`, `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/broadcast/{service}/sites/{id}` | One site with current transmitters (frequency, system, bandwidth, polarization, validity, ERP); `404` when scoped to the other service. |
+
+Both services are current-only and never expose `raw` records. DVB stores the
+5G Broadcast experiment with `standard='5G_BROADCAST'` but excludes it from the
+summary, networks, sites, and MVT counts; MUX8 is VHF 7 MHz `DVB-T/T2`, `MUX
+Litwa` is cross-border, `MUXL*` is local, and `DVB-T2 eksperyment` is
+experimental. Official ONID/NID/TSID/SID/LCN/EId values stay `NULL` and are
+never inferred. The `/open-data` page has **Radiofonia DAB+** and **Telewizja
+DVB-T** tabs, and the map has default-off DAB+ and DVB-T layers
+(`broadcast_sites` and `broadcast_dvb_sites`); the DVB list and layer never show
+5G. The permit registers describe licensed transmitter parameters, not
+confirmed on-air status.
 
 ### Air quality (GIOŚ)
 

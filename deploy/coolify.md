@@ -181,7 +181,7 @@ image or CI.
 
 Each app is a separate Docker-image application with one replica, restart
 always, `ports_exposes=8080`, and no domain. Deploy migration `0035` first,
-then the API/frontend release, then the thirteen deployable apps; deploy
+then the API/frontend release, then the fourteen deployable apps; deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
 `rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
 `rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`), and
@@ -274,9 +274,16 @@ after the worker's first run:
   counts).
 - `broadcast_multiplexes` contains MUX1–8 plus the local MUXL layers,
   `MUX Litwa`, and `DVB-T2 eksperyment`; MUX8 is VHF 7 MHz `DVB-T/T2`, not
-  UHF 8 MHz.
+  UHF 8 MHz; `MUX Litwa` is `scope='cross_border'`, `MUXL*` is local, and
+  `DVB-T2 eksperyment` is experimental.
 - `standard='5G_BROADCAST'`/`system='5G Broadcast'` rows exist in the database
   but are absent from the DVB API, MVT layer, list, and map.
+- The DVB list, map popup, and attribution control show the exact CC BY 4.0
+  attribution `Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy
+  pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie
+  radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.`
+- The `UKE_DAB` counts, `broadcast_sites` DAB MVT layer, and the
+  Radiofonia DAB+ list are unchanged by the C11b deploy.
 - `official_ensemble_id`, `official_network_id`,
   `official_transport_stream_id`, and any ONID/NID/TSID/SID/LCN columns remain
   `NULL`; do not infer them from labels or frequencies.
