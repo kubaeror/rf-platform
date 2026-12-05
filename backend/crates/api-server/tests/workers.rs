@@ -86,18 +86,22 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .expect("source catalog");
 
     let mut expected_sources = vec![
+        "ALLSTAR",
         "AMATEUR",
         "APRS_IS",
         "AIRPORT",
         "BRANDMEISTER",
+        "BRANDMEISTER_TALKGROUPS",
         "BROADCAST_RADIO",
         "BROADCAST_TV",
         "CELESTRAK",
+        "DVREF",
         "FM_POLAND",
         "GIOS",
         "GSM",
         "KRRIT",
         "LORAWAN",
+        "M17",
         "MESHCORE",
         "MESHTASTIC",
         "NOAA_SWPC",
@@ -106,6 +110,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "OURAIRPORTS",
         "PKP",
         "PWP",
+        "PZK",
         "RADIOID",
         "RADIOLINK",
         "REGISTRY",
@@ -153,8 +158,83 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 24, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 29, "all deployed workers are seeded");
     let expected = [
+        (
+            "allstar-nodes",
+            "ALLSTAR",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            90,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "brandmeister-talkgroups",
+            "BRANDMEISTER_TALKGROUPS",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            90,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "dvref-ysf",
+            "DVREF",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            90,
+            false,
+            true,
+            true,
+            None,
+        ),
+        (
+            "m17-reflectors",
+            "M17",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            90,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "pzk-repeaters",
+            "PZK",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            90,
+            true,
+            true,
+            false,
+            None,
+        ),
         (
             "aprs",
             "APRS_IS",
@@ -517,8 +597,11 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         ),
     ];
 
-    for (row, expected) in workers.iter().zip(expected) {
-        assert_eq!(row.0, expected.0, "worker");
+    for expected in expected {
+        let row = workers
+            .iter()
+            .find(|row| row.0 == expected.0)
+            .unwrap_or_else(|| panic!("missing seeded worker {}", expected.0));
         assert_eq!(row.1, expected.1, "source key");
         assert_eq!(row.2, expected.2, "category");
         assert_eq!(row.3, expected.3, "data category");
@@ -565,8 +648,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 35);
-    assert_eq!(worker_count, 24);
+    assert_eq!(source_count, 40);
+    assert_eq!(worker_count, 29);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -590,6 +673,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
             "approved",
             "WEEKLY",
+            true,
+        ),
+        (
+            "ALLSTAR",
+            "AMATEUR",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "HOURLY",
             true,
         ),
         (
@@ -620,6 +712,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "BRANDMEISTER_TALKGROUPS",
+            "AMATEUR",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
             "BROADCAST_RADIO",
             "UKE_PL",
             "FREE_NO_KEY",
@@ -645,6 +746,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "approved",
             "HOURLY",
             true,
+        ),
+        (
+            "DVREF",
+            "AMATEUR",
+            "FREE_APPROVAL",
+            false,
+            "approved",
+            "HOURLY",
+            false,
         ),
         (
             "FM_POLAND",
@@ -690,6 +800,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "pending",
             "LIVE",
             false,
+        ),
+        (
+            "M17",
+            "AMATEUR",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
         ),
         (
             "MESHCORE",
@@ -757,6 +876,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         (
             "PWP",
             "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "PZK",
+            "AMATEUR",
             "FREE_NO_KEY",
             true,
             "approved",
@@ -900,11 +1028,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         ),
     ];
 
-    assert_eq!(
-        rows.len(),
-        expected.len(),
-        "thirty-four source rows are seeded"
-    );
+    assert_eq!(rows.len(), expected.len(), "forty source rows are seeded");
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
             (
@@ -939,6 +1063,12 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("geospatial source count");
     assert_eq!(geospatial, 1, "one geospatial OSM source is seeded");
+    let amateur: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'AMATEUR'")
+            .fetch_one(&pool)
+            .await
+            .expect("amateur source count");
+    assert_eq!(amateur, 5, "five amateur sources are seeded");
 
     #[allow(clippy::type_complexity)]
     let osm_source: (
@@ -1087,6 +1217,11 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
     assert_eq!(
         names(&body),
         vec![
+            "allstar-nodes",
+            "brandmeister-talkgroups",
+            "dvref-ysf",
+            "m17-reflectors",
+            "pzk-repeaters",
             "uke-dab-worker",
             "uke-dvb-worker",
             "derived-a",
@@ -1321,6 +1456,26 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec!["uke-dab-worker", "uke-dvb-worker"]
     );
     assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=AMATEUR").await,
+        vec![
+            "allstar-nodes",
+            "brandmeister-talkgroups",
+            "dvref-ysf",
+            "m17-reflectors",
+            "pzk-repeaters"
+        ]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=AMATEUR").await,
+        vec![
+            "allstar-nodes",
+            "brandmeister-talkgroups",
+            "dvref-ysf",
+            "m17-reflectors",
+            "pzk-repeaters"
+        ]
+    );
+    assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=UNCATEGORIZED").await,
         vec!["legacy-worker"]
     );
@@ -1347,6 +1502,11 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=UNKNOWN").await,
         vec![
+            "allstar-nodes",
+            "brandmeister-talkgroups",
+            "dvref-ysf",
+            "m17-reflectors",
+            "pzk-repeaters",
             "uke-dab-worker",
             "uke-dvb-worker",
             "gios-air-quality",
@@ -1375,6 +1535,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=false").await,
         vec![
+            "dvref-ysf",
             "openaip-worker",
             "aprs",
             "lorawan-gateways",
@@ -1386,11 +1547,11 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        20
+        24
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,
-        vec!["brandmeister"]
+        vec!["brandmeister-talkgroups", "brandmeister"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=WebSDR").await,

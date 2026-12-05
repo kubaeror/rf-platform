@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 35) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 36) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -225,6 +225,11 @@ UNION ALL SELECT 'broadcast_multiplexes', count(*) FROM broadcast_multiplexes
 UNION ALL SELECT 'broadcast_sites', count(*) FROM broadcast_sites
 UNION ALL SELECT 'broadcast_transmitters', count(*) FROM broadcast_transmitters
 UNION ALL SELECT 'broadcast_transmitter_history', count(*) FROM broadcast_transmitter_history
+UNION ALL SELECT 'amateur_networks', count(*) FROM amateur_networks
+UNION ALL SELECT 'amateur_talkgroups', count(*) FROM amateur_talkgroups
+UNION ALL SELECT 'amateur_nodes', count(*) FROM amateur_nodes
+UNION ALL SELECT 'amateur_reflectors', count(*) FROM amateur_reflectors
+UNION ALL SELECT 'amateur_optouts', count(*) FROM amateur_optouts
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
@@ -233,12 +238,13 @@ Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 35) and `success` is true;
+  (currently 36) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore;
-- `source_catalog` contains 35 sources including `UKE_DAB` and `UKE_DVB`, and
-  the five `broadcast_*` tables are present.
+- `source_catalog` contains 40 sources including `UKE_DAB`, `UKE_DVB`, and the
+  five amateur sources `PZK`, `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, `M17`, and
+  `DVREF`; the five `broadcast_*` and five `amateur_*` tables are present.
 
 Do not copy production users, sessions, watchdog targets, community reports,
 or alert bodies into a shared record. The counts are enough.

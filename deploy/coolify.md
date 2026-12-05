@@ -180,7 +180,7 @@ image or CI.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0035` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0036` first,
 then the API/frontend release, then the thirteen deployable apps (plus the gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
 `rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
@@ -210,7 +210,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 35 for this release.
+report schema 36 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -222,7 +222,7 @@ stay `MISSING`, never 0, and the worker must respect the GIOŚ courtesy limit
 (no more than two requests per hour per resource; one station-index sweep per
 hour). Do not add retry storms or a second sweep.
 
-After migration `0035`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+After migration `0036`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
 enabled/approved and, after the worker's first run:
@@ -842,7 +842,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 35), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 36), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -927,7 +927,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0035`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0036`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -947,7 +947,10 @@ air-quality tables, source seed, and worker seed, and
 site/transmitter tables, source seed, and worker seed, and
 `0035_phase_c11b_uke_dvb.sql` for the UKE DVB-T/T2 source and worker seeds
 plus the relaxed `broadcast_networks.standard` and
-`broadcast_transmitters.system` allowlists). The deploy script
+`broadcast_transmitters.system` allowlists, and
+`0036_phase_c8a_amateur_networks.sql` for the PZK, BrandMeister talkgroup,
+AllStarLink, M17, and DVRef amateur tables, catalog category, and
+source/worker/freshness seeds). The deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2439,11 +2442,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 35). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 36). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0035_phase_c11b_uke_dvb.sql`.
+`0036_phase_c8a_amateur_networks.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

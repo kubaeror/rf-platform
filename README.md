@@ -147,7 +147,8 @@ rf-platform/
     │   ├── 0032_phase_c9_space_weather.sql
     │   ├── 0033_phase_c10_gios_air_quality.sql
     │   ├── 0034_phase_c11_uke_dab.sql
-    │   └── 0035_phase_c11b_uke_dvb.sql
+    │   ├── 0035_phase_c11b_uke_dvb.sql
+    │   └── 0036_phase_c8a_amateur_networks.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -614,11 +615,16 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0035` (`EXPECTED_SCHEMA_VERSION` 35).
-The seeded catalogs contain 35 `source_catalog` rows and 24 `worker_catalog`
+The current schema is migration `0036` (`EXPECTED_SCHEMA_VERSION` 36).
+The seeded catalogs contain 40 `source_catalog` rows and 29 `worker_catalog`
 rows; the `UKE_DAB` and `UKE_DVB` sources are seeded
-`enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `GIOS`
-source is seeded
+`enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
+`BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
+`enabled=true, license_status='approved'`, while `DVREF` is seeded
+`enabled=false, license_status='approved'` with `auth_mode='FREE_APPROVAL'` and
+`api_key_env='DVREF_CALLSIGN'` until a licensed callsign is configured. PZK is
+enabled only under its private/non-commercial exception and must be disabled if
+the deployment becomes public or commercial. The `GIOS` source is seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free), and the
 `NOAA_SWPC` source is also seeded `enabled=true, license_status='approved'`
 (public domain, key-free), while the `LORAWAN` source is seeded
@@ -672,6 +678,14 @@ major PostgreSQL upgrade before restoring or migrating production.
 - **`broadcast_transmitter_history`** — append-only DAB+ and DVB-T/T2
   transmitter changes, keyed by the canonical `row_hash`; a repeat snapshot
   appends nothing.
+- **`amateur_networks`**, **`amateur_talkgroups`**, **`amateur_nodes`**,
+  **`amateur_reflectors`**, **`amateur_optouts`** — C8a amateur-network catalog
+  kept separate from the UKE `stations`/`network_sites` and C11 `broadcast_*`
+  tables. Networks are seeded for PZK, BrandMeister, AllStarLink, M17, and
+  DVRef; nodes carry optional PostGIS points (PZK only maps in C8a), and
+  opt-outs are checked before every worker upsert. Rows store public callsigns
+  and repeater/reflector metadata only: no owner names, emails, postal
+  addresses, or IPs, and no public bulk export.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1121,7 +1135,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0035`
+secrets and must never be baked into the image or CI. Deploy migration `0036`
 first, then the API/frontend release, then the thirteen deployable Phase B/C
 worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,

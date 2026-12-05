@@ -2591,11 +2591,11 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED',
+        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,AMATEUR',
         'source_catalog:source_catalog_auth_mode_chk:FREE_NO_KEY,FREE_KEY,FREE_ACCOUNT,FREE_APPROVAL,RECIPROCITY,RESTRICTED,NO_API,PAID',
         'source_catalog:source_catalog_license_status_chk:pending,approved,rejected',
-        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST',
-        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING',
+        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST,AMATEUR',
+        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING,AMATEUR',
         'worker_catalog:worker_catalog_kind_chk:BATCH_INGEST,FETCH_SYNC,LIVE_STREAM,LIVE_POLL,DERIVED,EXPORT',
         'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
         'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
@@ -5954,6 +5954,370 @@ BEGIN
           AND data_freshness = 'MONTHLY'
     ) THEN
         RAISE EXCEPTION 'missing UKE_DVB source_freshness seed';
+    END IF;
+END
+$$;
+
+-- 0036: amateur-network catalog tables, indexes, constraints, and seeds.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_networks:network_id,name,mode,operator,homepage,source_key,license,attribution,auth_mode,enabled,metadata,first_seen,last_seen,fetched_at',
+        'amateur_talkgroups:id,network_id,tgid,name,description,country_code,language,timeslot,bridge,source_key,external_id,fetched_at,raw',
+        'amateur_nodes:id,network_id,external_id,callsign,name,modes,freq_hz,offset_hz,color_code,ran,nac,location,location_text,country_code,status,last_seen_at,source_key,license,attribution,confidence,fetched_at,raw',
+        'amateur_reflectors:id,network_id,external_id,designator,name,modules,host,port,country_code,sponsor,last_verified_at,source_key,license,attribution,fetched_at,raw',
+        'amateur_optouts:network_id,external_id,reason,created_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_nodes:amateur_nodes_location_gist'
+    ];
+    idx text;
+    tbl text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = 'gist'
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = 'location'
+        ) THEN
+            RAISE EXCEPTION 'missing GiST index % on public.%', idx, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_networks:amateur_networks_name_chk',
+        'amateur_networks:amateur_networks_auth_mode_chk',
+        'amateur_talkgroups:amateur_talkgroups_tgid_chk',
+        'amateur_talkgroups:amateur_talkgroups_timeslot_chk',
+        'amateur_nodes:amateur_nodes_freq_chk',
+        'amateur_nodes:amateur_nodes_color_code_chk',
+        'amateur_nodes:amateur_nodes_ran_chk',
+        'amateur_nodes:amateur_nodes_nac_chk',
+        'amateur_nodes:amateur_nodes_status_chk',
+        'amateur_nodes:amateur_nodes_confidence_chk',
+        'amateur_reflectors:amateur_reflectors_port_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'missing CHECK constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_talkgroups:amateur_talkgroups_network_tgid_uq:UNIQUE (network_id, tgid)',
+        'amateur_nodes:amateur_nodes_network_external_uq:UNIQUE (network_id, external_id)',
+        'amateur_reflectors:amateur_reflectors_network_external_uq:UNIQUE (network_id, external_id)',
+        'amateur_optouts:amateur_optouts_pkey:PRIMARY KEY (network_id, external_id)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_networks:amateur_networks_source_key_fkey:source_catalog:a',
+        'amateur_talkgroups:amateur_talkgroups_network_id_fkey:amateur_networks:c',
+        'amateur_talkgroups:amateur_talkgroups_source_key_fkey:source_catalog:a',
+        'amateur_nodes:amateur_nodes_network_id_fkey:amateur_networks:c',
+        'amateur_nodes:amateur_nodes_source_key_fkey:source_catalog:a',
+        'amateur_reflectors:amateur_reflectors_network_id_fkey:amateur_networks:c',
+        'amateur_reflectors:amateur_reflectors_source_key_fkey:source_catalog:a',
+        'amateur_optouts:amateur_optouts_network_id_fkey:amateur_networks:c'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'f'
+              AND confrelid = to_regclass(format('public.%I', split_part(spec, ':', 3)))
+              AND confdeltype = split_part(spec, ':', 4)
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be a foreign key to % with delete action %',
+                tbl, con, split_part(spec, ':', 3), split_part(spec, ':', 4);
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    seed record;
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'PZK', 'PZK repeater map', 'AMATEUR',
+                'PZK database rights (private/non-commercial only)',
+                'Dane: przemienniki.net / PZK', true, 'FREE_NO_KEY', true,
+                NULL::text, 'https://przemienniki.net/regulamin/', 'approved',
+                'DAILY', 3600, 2, 604800, 'HIGH'
+            ),
+            (
+                'BRANDMEISTER_TALKGROUPS', 'BrandMeister talkgroups', 'AMATEUR',
+                NULL::text, 'Dane: BrandMeister', true, 'FREE_NO_KEY', true,
+                NULL::text, 'https://api.brandmeister.network/docs', 'approved',
+                'WEEKLY', 3600, 2, 2592000, 'HIGH'
+            ),
+            (
+                'ALLSTAR', 'AllStarLink nodes', 'AMATEUR', 'CC BY-SA 4.0',
+                'Dane: AllStarLink (CC BY-SA 4.0)', true, 'FREE_NO_KEY', true,
+                NULL::text, 'https://www.allstarlink.org/terms', 'approved',
+                'HOURLY', 3600, 4, 86400, 'HIGH'
+            ),
+            (
+                'M17', 'M17 reflectors', 'AMATEUR', 'CC BY 4.0',
+                'M17 Project hostfiles (CC BY 4.0); data provided by DVRef',
+                true, 'FREE_NO_KEY', true, NULL::text,
+                'https://github.com/M17-Project/hostfiles', 'approved',
+                'DAILY', 3600, 2, 172800, 'HIGH'
+            ),
+            (
+                'DVREF', 'DVRef YSF reflectors', 'AMATEUR', 'CC BY 4.0',
+                'Reflector data provided by DVRef', false, 'FREE_APPROVAL',
+                false, 'DVREF_CALLSIGN', 'https://dvref.com/aup', 'approved',
+                'HOURLY', 3600, 4, 86400, 'HIGH'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, api_key_env, terms_url, license_status, data_freshness,
+            refresh_interval_secs, daily_budget, stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.api_key_env IS NOT DISTINCT FROM seed.api_key_env
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'amateur source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM source_catalog WHERE key IN (
+        'PZK', 'BRANDMEISTER_TALKGROUPS', 'ALLSTAR', 'M17', 'DVREF'
+    )) <> 5 THEN
+        RAISE EXCEPTION 'one or more amateur source seeds are missing';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('PZK', 'PZK repeater map', 'MULTI',
+             'Polski Związek Krótkofalowców', 'https://przemienniki.net/',
+             'PZK', 'PZK database rights (private/non-commercial only)',
+             'Dane: przemienniki.net / PZK', 'FREE_NO_KEY', true),
+            ('BRANDMEISTER', 'BrandMeister', 'DMR', 'BrandMeister',
+             'https://brandmeister.network/', 'BRANDMEISTER_TALKGROUPS',
+             NULL::text, 'Dane: BrandMeister', 'FREE_NO_KEY', true),
+            ('ALLSTAR', 'AllStarLink', 'AllStar', 'AllStarLink',
+             'https://allstarlink.org/', 'ALLSTAR', 'CC BY-SA 4.0',
+             'Dane: AllStarLink (CC BY-SA 4.0)', 'FREE_NO_KEY', true),
+            ('M17', 'M17 Project', 'M17', 'M17 Project',
+             'https://m17project.org/', 'M17', 'CC BY 4.0',
+             'M17 Project hostfiles (CC BY 4.0); data provided by DVRef',
+             'FREE_NO_KEY', true),
+            ('DVREF', 'DVRef YSF reflectors', 'YSF', 'DVRef',
+             'https://dvref.com/', 'DVREF', 'CC BY 4.0',
+             'Reflector data provided by DVRef', 'FREE_APPROVAL', false)
+        ) AS e (
+            network_id, name, mode, operator, homepage, source_key, license,
+            attribution, auth_mode, enabled
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM amateur_networks n
+            WHERE n.network_id = seed.network_id
+              AND n.name = seed.name
+              AND n.mode = seed.mode
+              AND n.operator IS NOT DISTINCT FROM seed.operator
+              AND n.homepage IS NOT DISTINCT FROM seed.homepage
+              AND n.source_key = seed.source_key
+              AND n.license IS NOT DISTINCT FROM seed.license
+              AND n.attribution IS NOT DISTINCT FROM seed.attribution
+              AND n.auth_mode = seed.auth_mode
+              AND n.enabled = seed.enabled
+        ) THEN
+            RAISE EXCEPTION 'amateur network seed % is incomplete', seed.network_id;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM amateur_networks WHERE network_id IN (
+        'PZK', 'BRANDMEISTER', 'ALLSTAR', 'M17', 'DVREF'
+    )) <> 5 THEN
+        RAISE EXCEPTION 'one or more amateur network seeds are missing';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('pzk-repeaters', 'PZK', 'AMATEUR', 'AMATEUR', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval',
+             'https://przemienniki.net/export/rpts.json', '86400s', 90,
+             true, true, false, NULL::text),
+            ('brandmeister-talkgroups', 'BRANDMEISTER_TALKGROUPS', 'AMATEUR',
+             'AMATEUR', 'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://api.brandmeister.network/v2/talkgroup', '604800s', 90,
+             true, true, false, NULL::text),
+            ('allstar-nodes', 'ALLSTAR', 'AMATEUR', 'AMATEUR', 'FETCH_SYNC',
+             'HTTP_CSV', 'service', 'interval',
+             'https://allmondb.allstarlink.org/allmondb.php', '21600s', 90,
+             true, true, false, NULL::text),
+            ('m17-reflectors', 'M17', 'AMATEUR', 'AMATEUR', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval',
+             'https://raw.githubusercontent.com/M17-Project/hostfiles/main/M17Hosts.json',
+             '86400s', 90, true, true, false, NULL::text),
+            ('dvref-ysf', 'DVREF', 'AMATEUR', 'AMATEUR', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval',
+             'https://dvref.com/api/v2/ysf/reflectors/', '21600s', 90,
+             false, true, true, 'DVREF_')
+        ) AS e (
+            worker, source_key, category, data_category, worker_kind,
+            fetch_mode, deployment_kind, health_mode, endpoint, schedule,
+            priority, enabled, needs_network, needs_secrets, secret_env_prefix
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM worker_catalog w
+            WHERE w.worker = seed.worker
+              AND w.source_key = seed.source_key
+              AND w.category = seed.category
+              AND w.data_category = seed.data_category
+              AND w.worker_kind = seed.worker_kind
+              AND w.fetch_mode = seed.fetch_mode
+              AND w.deployment_kind = seed.deployment_kind
+              AND w.health_mode = seed.health_mode
+              AND w.endpoint IS NOT DISTINCT FROM seed.endpoint
+              AND w.schedule IS NOT DISTINCT FROM seed.schedule
+              AND w.priority = seed.priority
+              AND w.enabled = seed.enabled
+              AND w.needs_network = seed.needs_network
+              AND w.needs_secrets = seed.needs_secrets
+              AND w.secret_env_prefix IS NOT DISTINCT FROM seed.secret_env_prefix
+              AND w.retention_days IS NULL
+        ) THEN
+            RAISE EXCEPTION 'amateur worker seed % is incomplete', seed.worker;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE worker IN (
+        'pzk-repeaters', 'brandmeister-talkgroups', 'allstar-nodes',
+        'm17-reflectors', 'dvref-ysf'
+    )) <> 5 THEN
+        RAISE EXCEPTION 'one or more amateur worker seeds are missing';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (
+            ('PZK', 'DAILY'),
+            ('BRANDMEISTER_TALKGROUPS', 'WEEKLY'),
+            ('ALLSTAR', 'HOURLY'),
+            ('M17', 'DAILY'),
+            ('DVREF', 'HOURLY')
+        )) <> 5 THEN
+        RAISE EXCEPTION 'one or more amateur source_freshness seeds are missing';
     END IF;
 END
 $$;

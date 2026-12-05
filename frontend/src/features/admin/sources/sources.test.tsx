@@ -121,6 +121,7 @@ async function selectOption(
 
 it('does not expose the worker-only BROADCAST category as a source filter', () => {
   expect(SOURCE_CATEGORIES).not.toContain('BROADCAST')
+  expect(SOURCE_CATEGORIES).toContain('AMATEUR')
 })
 
 describe('AdminSourcesPage', () => {
