@@ -127,7 +127,7 @@ function experimentalTokenCase(): unknown[] {
 /**
  * Circle colour expression for `broadcast_sites`. A site can carry more than
  * one network label; experimental wins, then national, local and regional, so
- * a mixed site is never painted as the national layer by accident.
+ * a mixed site is painted by the highest-precedence label.
  *
  * The conditions are nested `case` pairs. They must never be spread into the
  * outer `case`: that would put the `"in"` operator in a condition slot and

@@ -173,7 +173,7 @@ function Summary({
       <span>{`Stacje: ${formatCount(summary.site_count)}`}</span>
       <span>{`Nadajniki: ${formatCount(summary.transmitter_count)}`}</span>
       <span className="text-muted-foreground">
-        {`Stan danych: ${formatDateTime(summary.as_of)}`}
+        {`Pobrano: ${formatDateTime(summary.as_of)}`}
       </span>
       {stale ? (
         <Badge variant="destructive">Dane nieaktualne</Badge>

@@ -139,3 +139,11 @@
 - [x] Step 1: docs/restore-drill schema 34, source/licence/attribution, merge/cadence, out-of-scope sources.
 - [x] Step 2: full backend and frontend gates; fresh schema-34 schema/constraints/roles checks.
 - [x] Step 3: commit, push, PR #69, green CI; merge/deploy left to the maintainer.
+
+## Post-merge follow-ups (2026-12-05 final review)
+
+- `summary.as_of` is the ingest time, not the UKE snapshot date. Persist `data_date`/`created` in a snapshot row (or label the field as ingest time) before treating it as source freshness.
+- `transmitter_row_hash` does not cover `polarization`, `radiation_pattern`, `antenna_type`, `permit_status`, or `frequency_hz`, so those changes update in place without a history row. Harden the hash in the shared C11b engine and add a change test.
+- `broadcast_sites.city` currently duplicates the station name. Parse a locality from `Lokalizacja stacji` or leave it null.
+- The DAB scope filter is client-side and capped at 200 sites; add a server-side `scope` filter if the dataset grows beyond that.
+- Revocation fallback remains inferred when no exact decision number exists; documented and acceptable for the UKE source.
