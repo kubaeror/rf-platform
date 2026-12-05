@@ -360,6 +360,14 @@ describe('AdminWorkersPage', () => {
     await waitFor(() =>
       expect(requests.at(-1)?.searchParams.get('category')).toBe('AMATEUR'),
     )
+
+    await selectOption(user, 'Filtr danych', 'AMATEUR')
+
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('data_category')).toBe(
+        'AMATEUR',
+      ),
+    )
   })
 
   it('sends the selected filters and the debounced search to the API', async () => {

@@ -8,22 +8,9 @@ import type {
   AmateurNodesResponse,
   AmateurReflectorsParams,
   AmateurReflectorsResponse,
-  AmateurSummary,
   AmateurTalkgroupsParams,
   AmateurTalkgroupsResponse,
 } from '@/types/api'
-
-/** Aggregate counts and per-network/per-mode state for the amateur tab. */
-export function useAmateurSummary(country: string) {
-  return useQuery<AmateurSummary>({
-    queryKey: ['amateur-summary', country],
-    queryFn: ({ signal }) =>
-      apiFetch<AmateurSummary>('/api/v1/amateur/summary', {
-        query: { country },
-        signal,
-      }),
-  })
-}
 
 /** The network catalogue, including disabled networks such as DVRef. */
 export function useAmateurNetworks(params: AmateurNetworksParams = {}) {

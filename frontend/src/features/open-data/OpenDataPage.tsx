@@ -1169,7 +1169,8 @@ export function OpenDataPage() {
           satelitów i transponderów, bramki LoRaWAN (źródło oczekuje na zgodę
           na ponowne wykorzystanie danych) oraz jakość powietrza GIOŚ,
           pozwolenia radiowe DAB+ i DVB-T/T2 UKE oraz sieci amatorskie:
-          repeatery PZK, talkgrupy BrandMeister i reflektory M17.
+          repeatery PZK i węzły AllStar, talkgrupy BrandMeister oraz reflektory
+          M17.
         </p>
       </div>
 

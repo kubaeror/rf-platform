@@ -1345,6 +1345,37 @@ describe('MapView', () => {
     expect(within(legend).getByText(AMATEUR_PZK_ATTRIBUTION)).toBeInTheDocument()
   })
 
+  it('stacks DVB and PZK legends in one column without shared bottom offsets', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showBroadcastDvbSites: true,
+            showAmateurNodes: true,
+          },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    const container = screen.getByTestId('map-bottom-legends')
+    const dvb = screen.getByTestId('dvb-map-legend')
+    const amateur = screen.getByTestId('amateur-map-legend')
+
+    expect(container.className).toContain('flex-col')
+    expect(container.className).toContain('gap-2')
+    expect(dvb.parentElement).toBe(container)
+    expect(amateur.parentElement).toBe(container)
+
+    // The legends no longer each pin themselves to a bottom offset; the
+    // shared flex column is what prevents overlap.
+    for (const legend of [dvb, amateur]) {
+      expect(legend.className).not.toContain('absolute')
+      expect(legend.className).not.toMatch(/\bbottom-(?:\d|\[)/)
+    }
+  })
+
   it('toggles the PZK repeater layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
@@ -1353,6 +1384,9 @@ describe('MapView', () => {
       name: 'Repeatery społecznościowe',
     })
     expect(toggle).not.toBeChecked()
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      AMATEUR_PZK_ATTRIBUTION,
+    )
 
     toggle.click()
 

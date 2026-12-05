@@ -866,8 +866,9 @@ function broadcastDvbSiteCircleLayer(): AddLayerObject {
 
 /**
  * Phase C8a PZK repeater sites. The layer is current-only and only PZK rows
- * exist in the tile; circles are coloured by the decoded status. Missing
- * modes are handled by the popup, not by the marker.
+ * exist in the tile. Deliberately coloured by the single decoded `status`
+ * dimension rather than by the multi-valued `modes`; the status legend keeps a
+ * multi-mode repeater unambiguous. Missing modes are handled by the popup.
  */
 function amateurNodeCircleLayer(): AddLayerObject {
   return {

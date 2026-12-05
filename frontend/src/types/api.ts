@@ -1125,24 +1125,6 @@ export interface AmateurNetwork {
   reflector_count: number
 }
 
-/** A per-mode node total; a multi-mode PZK row counts once per mode. */
-export interface AmateurModeCount {
-  mode: string
-  node_count: number
-}
-
-/** Poland-first aggregate amateur counts plus per-network and per-mode totals. */
-export interface AmateurSummary {
-  generated_at: string
-  last_success_at: string | null
-  stale: boolean
-  total_nodes: number
-  total_talkgroups: number
-  total_reflectors: number
-  networks: AmateurNetwork[]
-  modes: AmateurModeCount[]
-}
-
 /** One BrandMeister talkgroup; the internal `raw` payload is never exposed. */
 export interface AmateurTalkgroup {
   id: number

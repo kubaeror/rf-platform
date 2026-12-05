@@ -316,6 +316,24 @@ describe('AmateurPage', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('defaults nodes and reflectors to country=PL and shows both node attributions', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Węzły' }))
+    await screen.findByTestId('amateur-nodes-table')
+
+    expect(nodeRequests.at(-1)?.searchParams.get('country')).toBe('PL')
+    const attribution = screen.getByTestId('amateur-attribution')
+    expect(attribution).toHaveTextContent(AMATEUR_PZK_ATTRIBUTION)
+    expect(attribution).toHaveTextContent(AMATEUR_ALLSTAR_ATTRIBUTION)
+
+    await user.click(screen.getByRole('button', { name: 'Reflektory' }))
+    await screen.findByTestId('amateur-reflectors-table')
+
+    expect(reflectorRequests.at(-1)?.searchParams.get('country')).toBe('PL')
+  })
+
   it('applies network, mode, country, status and text filters to nodes', async () => {
     const user = userEvent.setup()
     renderPage()

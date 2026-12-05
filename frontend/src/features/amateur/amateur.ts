@@ -66,7 +66,15 @@ export const AMATEUR_STATUS_LEGEND: readonly {
   color: AMATEUR_STATUS_COLORS[status],
 }))
 
-/** Circle colour expression for `amateur_nodes` (PZK only). */
+/**
+ * Circle colour expression for `amateur_nodes` (PZK only).
+ *
+ * Deliberate choice: colour by `status`, not by mode. PZK rows are multi-mode
+ * (`modes` can contain FM, DMR, D-STAR, …), so a single mode colour would either
+ * hide the other modes or need one marker per mode. Status is a single decoded
+ * dimension and gives the map a stable, unambiguous legend; the popup lists all
+ * modes (and renders `Nieznane` when the mask carried none).
+ */
 export const AMATEUR_STATUS_COLOR_EXPRESSION: ExpressionSpecification = [
   'match',
   ['get', 'status'],

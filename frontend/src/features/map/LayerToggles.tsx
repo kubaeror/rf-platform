@@ -2,6 +2,7 @@ import {
   LORAWAN_PENDING_TITLE,
   LORAWAN_SOURCE_PENDING,
 } from '@/lib/lorawan'
+import { AMATEUR_PZK_ATTRIBUTION } from '@/features/amateur/amateur'
 import type { MapFilters } from '@/stores/ui'
 import { useUiStore } from '@/stores/ui'
 
@@ -83,7 +84,7 @@ const LAYER_TOGGLES: LayerToggle[] = [
   {
     key: 'showAmateurNodes',
     label: 'Repeatery społecznościowe',
-    title: 'PZK — mapa przemienników (dane: przemienniki.net / PZK)',
+    title: `PZK — mapa przemienników (${AMATEUR_PZK_ATTRIBUTION})`,
   },
   { key: 'showLabels', label: 'Etykiety' },
 ]
