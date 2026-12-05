@@ -1283,7 +1283,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       {filters.showBroadcastDvbSites && asOf === null ? (
         <div
           data-testid="dvb-map-legend"
-          className="pointer-events-none absolute bottom-44 left-3 z-10 max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          className="pointer-events-none absolute bottom-60 left-3 z-10 max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
         >
           <p className="mb-1 font-semibold text-foreground">
             {DVB_LAYER_LABEL}
