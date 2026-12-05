@@ -10,7 +10,7 @@
 //! The worker writes `amateur_talkgroups`/`amateur_networks` only; it never
 //! touches UKE `stations`/`network_sites` or C11 `broadcast_*`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -163,7 +163,7 @@ async fn touch_network(
 
 async fn upsert_talkgroups(
     tx: &mut sqlx::Transaction<'_, Postgres>,
-    rows: &[BrandmeisterTalkgroup],
+    rows: &[&BrandmeisterTalkgroup],
     now: DateTime<Utc>,
 ) -> Result<()> {
     for chunk in rows.chunks(BATCH_SIZE) {
@@ -197,48 +197,65 @@ async fn upsert_talkgroups(
     Ok(())
 }
 
-/// Upserts a snapshot that already passed [`ensure_complete`] and prunes rows
-/// missing from it. An incomplete snapshot never reaches this function.
+/// Upserts a complete snapshot, excludes opted-out talkgroups, and prunes rows
+/// missing from the snapshot. The caller applies [`ensure_complete`] before
+/// this function, so every snapshot here is allowed to prune.
 async fn sync_snapshot(
     pool: &PgPool,
     snapshot: &BrandmeisterSnapshot,
     now: DateTime<Utc>,
     attribution: &str,
 ) -> Result<RunStats> {
-    let written = snapshot.talkgroups.len() as i64;
+    let seen = snapshot.talkgroups.len() as i64;
     let mut tx = pool.begin().await?;
 
     touch_network(&mut tx, now, snapshot, attribution).await?;
-    upsert_talkgroups(&mut tx, &snapshot.talkgroups, now).await?;
 
-    if snapshot.talkgroups.len() >= MIN_TALKGROUPS {
-        let pruned = sqlx::query(
+    let optouts: Vec<String> =
+        sqlx::query_scalar("SELECT external_id FROM amateur_optouts WHERE network_id = $1")
+            .bind(NETWORK_ID)
+            .fetch_all(&mut *tx)
+            .await?;
+    if !optouts.is_empty() {
+        sqlx::query(
             "DELETE FROM amateur_talkgroups
-             WHERE network_id = $1 AND fetched_at < $2",
+             WHERE network_id = $1 AND external_id = ANY($2::text[])",
         )
         .bind(NETWORK_ID)
-        .bind(now)
+        .bind(&optouts)
         .execute(&mut *tx)
-        .await?
-        .rows_affected() as i64;
-        if pruned > 0 {
-            tracing::info!(
-                pruned,
-                written,
-                "BrandMeister removed talkgroups missing from the snapshot"
-            );
-        }
-    } else {
-        tracing::warn!(
+        .await?;
+    }
+    let opted_out: HashSet<&str> = optouts.iter().map(String::as_str).collect();
+    let rows: Vec<&BrandmeisterTalkgroup> = snapshot
+        .talkgroups
+        .iter()
+        .filter(|talkgroup| !opted_out.contains(talkgroup.external_id.as_str()))
+        .collect();
+    upsert_talkgroups(&mut tx, &rows, now).await?;
+    let written = rows.len() as i64;
+
+    let pruned = sqlx::query(
+        "DELETE FROM amateur_talkgroups
+         WHERE network_id = $1 AND fetched_at < $2",
+    )
+    .bind(NETWORK_ID)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected() as i64;
+    if pruned > 0 {
+        tracing::info!(
+            pruned,
             written,
-            "BrandMeister snapshot is incomplete; keeping rows missing from this run"
+            "BrandMeister removed talkgroups missing from the snapshot"
         );
     }
 
     tx.commit().await?;
 
     Ok(RunStats {
-        seen: written,
+        seen,
         changed: written,
         skipped: false,
     })

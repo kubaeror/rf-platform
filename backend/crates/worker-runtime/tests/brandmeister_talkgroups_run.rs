@@ -124,7 +124,7 @@ fn snapshot_with_entries(ids: impl IntoIterator<Item = i32>, extra: &[(&str, Val
 }
 
 async fn configure_source(pool: &PgPool, base_url: &str) {
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE source_catalog
          SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 10
          WHERE key = 'BRANDMEISTER_TALKGROUPS'",
@@ -132,7 +132,12 @@ async fn configure_source(pool: &PgPool, base_url: &str) {
     .bind(format!("{base_url}/v2/talkgroup"))
     .execute(pool)
     .await
-    .unwrap();
+    .unwrap()
+    .rows_affected();
+    assert_eq!(
+        updated, 1,
+        "the BRANDMEISTER_TALKGROUPS source row must exist; a renamed key must not fall back to the live endpoint"
+    );
 }
 
 async fn run_brandmeister(pool: &PgPool) -> anyhow::Result<Option<worker_runtime::RunStats>> {
@@ -347,6 +352,72 @@ async fn repeated_runs_are_idempotent_and_refresh_names_and_timestamps(pool: PgP
     .await
     .unwrap();
     assert_eq!(name, "Poland renamed");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn opted_out_talkgroups_are_deleted_and_never_reinserted(pool: PgPool) {
+    let mock = MockServer::start(snapshot(1..=1_200)).await;
+    configure_source(&pool, &mock.base_url).await;
+    run_brandmeister(&pool).await.unwrap().unwrap();
+
+    sqlx::query(
+        "INSERT INTO amateur_optouts (network_id, external_id, reason)
+         VALUES ('BRANDMEISTER', '260', 'test removal request')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let stats = run_brandmeister(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 1_200);
+    assert_eq!(stats.changed, 1_199, "the opted-out row is not written");
+
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM amateur_talkgroups WHERE network_id = 'BRANDMEISTER'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1_199);
+    let removed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM amateur_talkgroups
+         WHERE network_id = 'BRANDMEISTER' AND tgid = 260",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(removed, 0, "an existing opted-out talkgroup is removed");
+    let retained: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM amateur_talkgroups
+         WHERE network_id = 'BRANDMEISTER' AND tgid = 1200",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retained, 1, "the other talkgroups remain");
+
+    let optout: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM amateur_optouts
+         WHERE network_id = 'BRANDMEISTER' AND external_id = '260'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(optout, 1, "the opt-out record itself is retained");
+
+    let again = run_brandmeister(&pool).await.unwrap().unwrap();
+    assert_eq!(again.seen, 1_200);
+    assert_eq!(again.changed, 1_199, "a later run does not re-add it");
+
+    let absent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM amateur_talkgroups
+         WHERE network_id = 'BRANDMEISTER' AND tgid = 260",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(absent, 0);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
