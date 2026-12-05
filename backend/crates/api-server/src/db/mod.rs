@@ -1,3 +1,4 @@
+pub mod amateur;
 pub mod aprs;
 pub mod aviation;
 pub mod broadcast;

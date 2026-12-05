@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+pub mod amateur;
 pub mod broadcast;
 
 use std::collections::BTreeMap;

@@ -2313,6 +2313,157 @@ pub struct BroadcastSiteQuery {
     pub offset: Option<u32>,
 }
 
+/// One amateur network in the catalogue. `enabled` is the effective gate:
+/// the network must be enabled and its source must be enabled and
+/// licence-approved. Counts are zero while the gate is closed, but the row is
+/// still listed so the UI can show a pending source.
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurNetwork {
+    pub network_id: String,
+    pub name: String,
+    pub mode: String,
+    pub operator: Option<String>,
+    pub homepage: Option<String>,
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub auth_mode: String,
+    pub enabled: bool,
+    pub license_status: String,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub node_count: i64,
+    pub talkgroup_count: i64,
+    pub reflector_count: i64,
+}
+
+/// A node count for one decoded mode (a multi-mode PZK row counts once per
+/// mode).
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurModeCount {
+    pub mode: String,
+    pub node_count: i64,
+}
+
+/// Aggregate amateur counts, per-network state, and per-mode node totals.
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurSummary {
+    pub generated_at: DateTime<Utc>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub total_nodes: i64,
+    pub total_talkgroups: i64,
+    pub total_reflectors: i64,
+    pub networks: Vec<AmateurNetwork>,
+    pub modes: Vec<AmateurModeCount>,
+}
+
+/// One talkgroup row. The internal `raw` column is never selected.
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurTalkgroup {
+    pub id: i64,
+    pub network_id: String,
+    pub network_name: String,
+    pub tgid: i32,
+    pub name: String,
+    pub description: Option<String>,
+    pub country_code: Option<String>,
+    pub language: Option<String>,
+    pub timeslot: Option<i16>,
+    pub bridge: Option<String>,
+    pub external_id: String,
+    pub source_key: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One repeater/node row with its provenance. `lat`/`lon` are null for
+/// sources that publish no coordinates (AllStar).
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurNode {
+    pub id: i64,
+    pub network_id: String,
+    pub network_name: String,
+    pub external_id: String,
+    pub callsign: Option<String>,
+    pub name: Option<String>,
+    pub modes: Vec<String>,
+    pub freq_hz: Option<i64>,
+    pub offset_hz: Option<i64>,
+    pub color_code: Option<i16>,
+    pub ran: Option<i16>,
+    pub nac: Option<i16>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub location_text: Option<String>,
+    pub country_code: Option<String>,
+    pub status: Option<String>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One reflector row with its provenance. `host` is the public reflector
+/// hostname or address; no owner data is stored.
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurReflector {
+    pub id: i64,
+    pub network_id: String,
+    pub network_name: String,
+    pub external_id: String,
+    pub designator: Option<String>,
+    pub name: Option<String>,
+    pub modules: Vec<String>,
+    pub host: Option<String>,
+    pub port: Option<i32>,
+    pub country_code: Option<String>,
+    pub sponsor: Option<String>,
+    pub last_verified_at: Option<DateTime<Utc>>,
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurNetworkQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurTalkgroupQuery {
+    pub network: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurNodeQuery {
+    pub network: Option<String>,
+    pub mode: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub country: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurReflectorQuery {
+    pub network: Option<String>,
+    pub q: Option<String>,
+    pub country: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

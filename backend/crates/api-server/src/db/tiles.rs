@@ -35,6 +35,7 @@ pub enum TileLayer {
     AirQuality,
     BroadcastSites,
     BroadcastDvbSites,
+    AmateurNodes,
 }
 
 impl TileLayer {
@@ -57,6 +58,7 @@ impl TileLayer {
             Self::AirQuality => "air_quality",
             Self::BroadcastSites => "broadcast_sites",
             Self::BroadcastDvbSites => "broadcast_dvb_sites",
+            Self::AmateurNodes => "amateur_nodes",
         }
     }
 
@@ -87,6 +89,7 @@ impl TileLayer {
                     | Self::LorawanGateways
                     | Self::BroadcastSites
                     | Self::BroadcastDvbSites
+                    | Self::AmateurNodes
             )
     }
 
@@ -110,6 +113,7 @@ impl TileLayer {
             "air_quality" => Some(Self::AirQuality),
             "broadcast_sites" => Some(Self::BroadcastSites),
             "broadcast_dvb_sites" => Some(Self::BroadcastDvbSites),
+            "amateur_nodes" => Some(Self::AmateurNodes),
             _ => None,
         }
     }
@@ -186,6 +190,7 @@ pub async fn tile(
         (TileLayer::AirQuality, false) => CURRENT_AIR_QUALITY_SQL,
         (TileLayer::BroadcastSites, false) => CURRENT_BROADCAST_SITES_SQL,
         (TileLayer::BroadcastDvbSites, false) => CURRENT_BROADCAST_DVB_SITES_SQL,
+        (TileLayer::AmateurNodes, false) => CURRENT_AMATEUR_NODES_SQL,
         (
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
@@ -207,7 +212,8 @@ pub async fn tile(
             | TileLayer::AirQuality
             | TileLayer::LorawanGateways
             | TileLayer::BroadcastSites
-            | TileLayer::BroadcastDvbSites,
+            | TileLayer::BroadcastDvbSites
+            | TileLayer::AmateurNodes,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -857,6 +863,39 @@ const CURRENT_BROADCAST_DVB_SITES_SQL: &str = tile_sql!(
         ORDER BY site_id \
     ) \
     SELECT ST_AsMVT(features.*, 'broadcast_dvb_sites', 4096, 'geom') FROM features"
+);
+
+// Phase C8a PZK repeaters are current-only and gated on both the network and
+// the PZK source being enabled with an approved licence. Only PZK rows render:
+// AllStar/M17/DVRef have no coordinates. Opt-outs are authoritative. The
+// internal `raw` column is never selected and `node_id` is the stable
+// external id, not the internal bigserial. `modes` is a text[] array, which
+// MVT cannot encode, so it is comma-joined for the popup.
+const CURRENT_AMATEUR_NODES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT n.external_id AS node_id, n.callsign, n.name, \
+               array_to_string(n.modes, ',') AS modes, n.status, \
+               n.freq_hz, n.offset_hz, \
+               ST_AsMVTGeom( \
+                   ST_Transform(n.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM amateur_nodes n \
+        JOIN amateur_networks net ON net.network_id = n.network_id \
+         AND net.enabled \
+        JOIN source_catalog sc ON sc.key = n.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE n.network_id = 'PZK' \
+          AND n.location IS NOT NULL \
+          AND NOT EXISTS ( \
+              SELECT 1 FROM amateur_optouts o \
+              WHERE o.network_id = n.network_id AND o.external_id = n.external_id \
+          ) \
+          AND ST_DWithin(n.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(n.location::geometry, bounds.geom4326) \
+        ORDER BY n.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'amateur_nodes', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {
