@@ -11,6 +11,11 @@
 //! `(network_id, external_id)` is opted out is never returned by a list or a
 //! detail endpoint. The internal `raw` column is never selected.
 //!
+//! Summary and network counts are country-scoped (the routes default to `PL`)
+//! for nodes and reflectors; talkgroup counts stay global because the
+//! BrandMeister talkgroup catalogue has no country column. A `None` country
+//! means the full catalogue (`country=all` on the route).
+//!
 //! No route writes these tables, and nothing here reads the UKE
 //! `stations`/`network_sites` or C11 `broadcast_*` tables.
 
@@ -181,6 +186,8 @@ struct TalkgroupRow {
     bridge: Option<String>,
     external_id: String,
     source_key: String,
+    license: Option<String>,
+    attribution: Option<String>,
     fetched_at: DateTime<Utc>,
 }
 
@@ -199,6 +206,8 @@ impl From<TalkgroupRow> for AmateurTalkgroup {
             bridge: row.bridge,
             external_id: row.external_id,
             source_key: row.source_key,
+            license: row.license,
+            attribution: row.attribution,
             fetched_at: row.fetched_at,
         }
     }
@@ -254,12 +263,13 @@ struct ModeRow {
 }
 
 /// Aggregate totals per network and per mode plus the shared freshness
-/// window. A disabled or pending source contributes no counts, while every
-/// network still appears in `networks` so the pending DVRef row is visible in
-/// the catalogue.
-pub async fn summary(pool: &PgPool) -> Result<AmateurSummary, ApiError> {
+/// window. Node/reflector counts and mode totals are scoped to `country`
+/// (`None` means global); talkgroup counts stay global. A disabled or pending
+/// source contributes no counts, while every network still appears in
+/// `networks` so the pending DVRef row is visible in the catalogue.
+pub async fn summary(pool: &PgPool, country: Option<&str>) -> Result<AmateurSummary, ApiError> {
     let now = Utc::now();
-    let networks = load_networks(pool, now).await?;
+    let networks = load_networks(pool, now, country).await?;
 
     let visible: Vec<&AmateurNetwork> = networks.iter().filter(|network| network.enabled).collect();
     let last_success_at = visible
@@ -273,6 +283,7 @@ pub async fn summary(pool: &PgPool) -> Result<AmateurSummary, ApiError> {
     let total_reflectors = networks.iter().map(|network| network.reflector_count).sum();
 
     let modes = sqlx::query_as::<_, ModeRow>(MODE_COUNTS_SQL)
+        .bind(country)
         .fetch_all(pool)
         .await
         .map_err(|error| query_error("amateur mode counts", error))?
@@ -298,9 +309,10 @@ pub async fn summary(pool: &PgPool) -> Result<AmateurSummary, ApiError> {
 /// The network catalogue, including disabled networks with zero counts.
 pub async fn list_networks(
     pool: &PgPool,
+    country: Option<&str>,
     page: Pagination,
 ) -> Result<Page<AmateurNetwork>, ApiError> {
-    let networks = load_networks(pool, Utc::now()).await?;
+    let networks = load_networks(pool, Utc::now(), country).await?;
     let total = networks.len() as i64;
     let offset = usize::try_from(page.offset).unwrap_or(usize::MAX);
     let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
@@ -427,8 +439,13 @@ pub async fn list_reflectors(
     })
 }
 
-async fn load_networks(pool: &PgPool, now: DateTime<Utc>) -> Result<Vec<AmateurNetwork>, ApiError> {
+async fn load_networks(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+    country: Option<&str>,
+) -> Result<Vec<AmateurNetwork>, ApiError> {
     sqlx::query_as::<_, NetworkRow>(NETWORK_SQL)
+        .bind(country)
         .fetch_all(pool)
         .await
         .map_err(|error| query_error("amateur network catalogue", error))
@@ -488,6 +505,7 @@ const NETWORK_SQL: &str = "\
            CASE WHEN n.enabled AND sc.enabled AND sc.license_status = 'approved' \
                 THEN (SELECT count(*) FROM amateur_nodes x \
                       WHERE x.network_id = n.network_id \
+                        AND ($1::text IS NULL OR lower(x.country_code) = lower($1)) \
                         AND NOT EXISTS ( \
                             SELECT 1 FROM amateur_optouts o \
                             WHERE o.network_id = x.network_id \
@@ -504,6 +522,7 @@ const NETWORK_SQL: &str = "\
            CASE WHEN n.enabled AND sc.enabled AND sc.license_status = 'approved' \
                 THEN (SELECT count(*) FROM amateur_reflectors x \
                       WHERE x.network_id = n.network_id \
+                        AND ($1::text IS NULL OR lower(x.country_code) = lower($1)) \
                         AND NOT EXISTS ( \
                             SELECT 1 FROM amateur_optouts o \
                             WHERE o.network_id = x.network_id \
@@ -521,6 +540,7 @@ const MODE_COUNTS_SQL: &str = "\
     JOIN source_catalog sc ON sc.key = n.source_key \
     CROSS JOIN LATERAL unnest(n.modes) AS node_mode(mode) \
     WHERE net.enabled AND sc.enabled AND sc.license_status = 'approved' \
+      AND ($1::text IS NULL OR lower(n.country_code) = lower($1)) \
       AND NOT EXISTS ( \
           SELECT 1 FROM amateur_optouts o \
           WHERE o.network_id = n.network_id AND o.external_id = n.external_id) \
@@ -554,7 +574,9 @@ const TALKGROUP_FROM: &str = "\
 const TALKGROUP_COLUMNS: &str = "\
     SELECT t.id, t.network_id, net.name AS network_name, t.tgid, t.name, \
            t.description, t.country_code, t.language, t.timeslot, t.bridge, \
-           t.external_id, t.source_key, t.fetched_at \
+           t.external_id, t.source_key, \
+           COALESCE(net.license, sc.license) AS license, \
+           COALESCE(net.attribution, sc.attribution) AS attribution, t.fetched_at \
     FROM amateur_talkgroups t \
     JOIN amateur_networks net ON net.network_id = t.network_id \
     JOIN source_catalog sc ON sc.key = t.source_key";

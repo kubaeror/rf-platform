@@ -19,13 +19,16 @@ use crate::db::amateur::{
 use crate::error::ApiError;
 use crate::models::{
     AmateurNetwork, AmateurNetworkQuery, AmateurNode, AmateurNodeQuery, AmateurReflector,
-    AmateurReflectorQuery, AmateurSummary, AmateurTalkgroup, AmateurTalkgroupQuery, Page,
+    AmateurReflectorQuery, AmateurSummary, AmateurSummaryQuery, AmateurTalkgroup,
+    AmateurTalkgroupQuery, Page,
 };
 use crate::routes::{normalize, pagination};
 
 use super::live::parse_bbox;
 
-/// The amateur catalogue is Poland-first; both list endpoints default to it.
+/// The amateur catalogue is Poland-first; summary, network counts, nodes, and
+/// reflectors default to it. `country=all` opens the full catalogue, while
+/// talkgroups stay global because they carry no country column.
 const DEFAULT_COUNTRY: &str = "PL";
 
 pub fn router() -> Router<AppState> {
@@ -41,13 +44,24 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/amateur/reflectors", get(list_reflectors))
 }
 
-fn default_country(value: Option<String>) -> Option<String> {
-    Some(normalize(value).unwrap_or_else(|| DEFAULT_COUNTRY.to_string()))
+/// Resolves the country filter. An absent value keeps the PL default;
+/// `all` (case-insensitive) means no country predicate.
+fn country_filter(value: Option<String>) -> Option<String> {
+    match normalize(value) {
+        Some(value) if value.eq_ignore_ascii_case("all") => None,
+        Some(value) => Some(value),
+        None => Some(DEFAULT_COUNTRY.to_string()),
+    }
 }
 
-/// Totals, per-network state, and per-mode node counts.
-pub async fn summary(State(state): State<AppState>) -> Result<Json<AmateurSummary>, ApiError> {
-    Ok(Json(amateur::summary(&state.db).await?))
+/// Totals, per-network state, and per-mode node counts, scoped to `country`
+/// (default PL; `country=all` for the global catalogue).
+pub async fn summary(
+    State(state): State<AppState>,
+    Query(query): Query<AmateurSummaryQuery>,
+) -> Result<Json<AmateurSummary>, ApiError> {
+    let country = country_filter(query.country);
+    Ok(Json(amateur::summary(&state.db, country.as_deref()).await?))
 }
 
 /// The full network catalogue, including disabled networks with zero counts.
@@ -55,8 +69,11 @@ pub async fn list_networks(
     State(state): State<AppState>,
     Query(query): Query<AmateurNetworkQuery>,
 ) -> Result<Json<Page<AmateurNetwork>>, ApiError> {
+    let country = country_filter(query.country);
     let page = pagination(query.limit, query.offset);
-    Ok(Json(amateur::list_networks(&state.db, page).await?))
+    Ok(Json(
+        amateur::list_networks(&state.db, country.as_deref(), page).await?,
+    ))
 }
 
 /// Talkgroups, filtered by network and free text, ordered by `(network, tgid)`.
@@ -75,7 +92,8 @@ pub async fn list_talkgroups(
 }
 
 /// Nodes with network/mode/status/country/text/bbox filters. The country
-/// defaults to PL; a bbox only matches rows with a stored point.
+/// defaults to PL; `country=all` browses every country. A bbox only matches
+/// rows with a stored point.
 pub async fn list_nodes(
     State(state): State<AppState>,
     Query(query): Query<AmateurNodeQuery>,
@@ -86,7 +104,7 @@ pub async fn list_nodes(
         bbox: parse_bbox(query.bbox.as_deref())?,
         q: normalize(query.q),
         status: normalize(query.status).map(|value| value.to_ascii_lowercase()),
-        country: default_country(query.country),
+        country: country_filter(query.country),
     };
     let page = pagination(query.limit, query.offset);
     Ok(Json(amateur::list_nodes(&state.db, &filters, page).await?))
@@ -103,7 +121,8 @@ pub async fn node_detail(
         .ok_or_else(|| ApiError::not_found("amateur node not found"))
 }
 
-/// Reflectors, defaulting to PL. The pending DVRef source returns no rows.
+/// Reflectors, defaulting to PL; `country=all` browses the global catalogue.
+/// The pending DVRef source returns no rows.
 pub async fn list_reflectors(
     State(state): State<AppState>,
     Query(query): Query<AmateurReflectorQuery>,
@@ -111,7 +130,7 @@ pub async fn list_reflectors(
     let filters = AmateurReflectorFilters {
         network: normalize(query.network),
         q: normalize(query.q),
-        country: default_country(query.country),
+        country: country_filter(query.country),
     };
     let page = pagination(query.limit, query.offset);
     Ok(Json(

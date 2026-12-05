@@ -6,8 +6,8 @@
 //! response or a vector tile.
 //!
 //! The fixture covers:
-//! - five PZK nodes (FM, DMR, D-STAR + C4FM, a locator fallback and a
-//!   `testing` status), all geolocated;
+//! - five PZK nodes: three with exact points, one locator-derived fallback,
+//!   and one `LOW` row with no exact and no locator point;
 //! - two AllStar nodes with no coordinates;
 //! - three M17 reflectors (PL, GB, DE);
 //! - three BrandMeister talkgroups;
@@ -23,6 +23,10 @@ pub const RAW_SENTINEL: &str = "RAW_SECRET_AMATEUR";
 
 const PZK_FIXTURE: &[u8] =
     include_bytes!("../../../worker-runtime/tests/fixtures/c8a/pzk_rpts.json");
+/// A focused one-row PZK snapshot whose row has neither a usable exact point
+/// nor a usable locator-derived point, so the worker keeps it with
+/// `location = NULL` and `confidence = "LOW"`.
+const PZK_NO_POINT_FIXTURE: &[u8] = include_bytes!("../fixtures/c8a/pzk_no_point.json");
 const ALLSTAR_FIXTURE: &[u8] =
     include_bytes!("../../../worker-runtime/tests/fixtures/c8a/allstar_allmon.txt");
 const M17_FIXTURE: &[u8] =
@@ -35,6 +39,7 @@ pub struct AmateurFixtures {
     pub pzk_geolocated_nodes: i64,
     pub allstar_nodes: i64,
     pub m17_reflectors: i64,
+    pub m17_poland_reflectors: i64,
     pub talkgroups: i64,
 }
 
@@ -48,69 +53,7 @@ pub async fn seed(pool: &PgPool) -> AmateurFixtures {
         brandmeister_talkgroups::parse(BRANDMEISTER_FIXTURE).expect("BrandMeister fixture");
 
     for repeater in &pzk_snapshot.repeaters {
-        match repeater.location {
-            Some((latitude, longitude)) => {
-                sqlx::query(
-                    "INSERT INTO amateur_nodes
-                         (network_id, external_id, callsign, name, modes, freq_hz,
-                          offset_hz, location, location_text, country_code, status,
-                          last_seen_at, source_key, license, attribution, confidence,
-                          fetched_at, raw)
-                     VALUES ('PZK', $1, $2, $3, $4, $5, $6,
-                             ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography,
-                             $9, $10, $11, $12, 'PZK', $13, $14, $15, now(),
-                             jsonb_build_object('marker', $16))",
-                )
-                .bind(&repeater.external_id)
-                .bind(&repeater.callsign)
-                .bind(&repeater.name)
-                .bind(&repeater.modes)
-                .bind(repeater.freq_hz)
-                .bind(repeater.offset_hz)
-                .bind(longitude)
-                .bind(latitude)
-                .bind(&repeater.location_text)
-                .bind(repeater.country_code)
-                .bind(&repeater.status)
-                .bind(repeater.last_seen_at)
-                .bind(pzk::LICENSE)
-                .bind(pzk::ATTRIBUTION)
-                .bind(repeater.confidence)
-                .bind(RAW_SENTINEL)
-                .execute(pool)
-                .await
-                .expect("PZK node");
-            }
-            None => {
-                sqlx::query(
-                    "INSERT INTO amateur_nodes
-                         (network_id, external_id, callsign, name, modes, freq_hz,
-                          offset_hz, location, location_text, country_code, status,
-                          last_seen_at, source_key, license, attribution, confidence,
-                          fetched_at, raw)
-                     VALUES ('PZK', $1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10,
-                             'PZK', $11, $12, $13, now(),
-                             jsonb_build_object('marker', $14))",
-                )
-                .bind(&repeater.external_id)
-                .bind(&repeater.callsign)
-                .bind(&repeater.name)
-                .bind(&repeater.modes)
-                .bind(repeater.freq_hz)
-                .bind(repeater.offset_hz)
-                .bind(&repeater.location_text)
-                .bind(repeater.country_code)
-                .bind(&repeater.status)
-                .bind(repeater.last_seen_at)
-                .bind(pzk::LICENSE)
-                .bind(pzk::ATTRIBUTION)
-                .bind(repeater.confidence)
-                .bind(RAW_SENTINEL)
-                .execute(pool)
-                .await
-                .expect("PZK node without a point");
-            }
-        }
+        insert_pzk_node(pool, repeater).await;
     }
 
     for node in &allstar_snapshot.nodes {
@@ -221,8 +164,96 @@ pub async fn seed(pool: &PgPool) -> AmateurFixtures {
             .count() as i64,
         allstar_nodes: allstar_snapshot.nodes.len() as i64,
         m17_reflectors: m17_snapshot.reflectors.len() as i64,
+        m17_poland_reflectors: m17_snapshot
+            .reflectors
+            .iter()
+            .filter(|reflector| reflector.country_code.as_deref() == Some("PL"))
+            .count() as i64,
         talkgroups: brandmeister_snapshot.talkgroups.len() as i64,
     }
+}
+
+/// Inserts one row produced by the PZK parser, preserving its optional point.
+async fn insert_pzk_node(pool: &PgPool, repeater: &pzk::PzkRepeater) {
+    match repeater.location {
+        Some((latitude, longitude)) => {
+            sqlx::query(
+                "INSERT INTO amateur_nodes
+                     (network_id, external_id, callsign, name, modes, freq_hz,
+                      offset_hz, location, location_text, country_code, status,
+                      last_seen_at, source_key, license, attribution, confidence,
+                      fetched_at, raw)
+                 VALUES ('PZK', $1, $2, $3, $4, $5, $6,
+                         ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography,
+                         $9, $10, $11, $12, 'PZK', $13, $14, $15, now(),
+                         jsonb_build_object('marker', $16))",
+            )
+            .bind(&repeater.external_id)
+            .bind(&repeater.callsign)
+            .bind(&repeater.name)
+            .bind(&repeater.modes)
+            .bind(repeater.freq_hz)
+            .bind(repeater.offset_hz)
+            .bind(longitude)
+            .bind(latitude)
+            .bind(&repeater.location_text)
+            .bind(repeater.country_code)
+            .bind(&repeater.status)
+            .bind(repeater.last_seen_at)
+            .bind(pzk::LICENSE)
+            .bind(pzk::ATTRIBUTION)
+            .bind(repeater.confidence)
+            .bind(RAW_SENTINEL)
+            .execute(pool)
+            .await
+            .expect("PZK node");
+        }
+        None => {
+            sqlx::query(
+                "INSERT INTO amateur_nodes
+                     (network_id, external_id, callsign, name, modes, freq_hz,
+                      offset_hz, location, location_text, country_code, status,
+                      last_seen_at, source_key, license, attribution, confidence,
+                      fetched_at, raw)
+                 VALUES ('PZK', $1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10,
+                         'PZK', $11, $12, $13, now(),
+                         jsonb_build_object('marker', $14))",
+            )
+            .bind(&repeater.external_id)
+            .bind(&repeater.callsign)
+            .bind(&repeater.name)
+            .bind(&repeater.modes)
+            .bind(repeater.freq_hz)
+            .bind(repeater.offset_hz)
+            .bind(&repeater.location_text)
+            .bind(repeater.country_code)
+            .bind(&repeater.status)
+            .bind(repeater.last_seen_at)
+            .bind(pzk::LICENSE)
+            .bind(pzk::ATTRIBUTION)
+            .bind(repeater.confidence)
+            .bind(RAW_SENTINEL)
+            .execute(pool)
+            .await
+            .expect("PZK node without a point");
+        }
+    }
+}
+
+/// Inserts the focused no-point PZK fixture row and returns its external id.
+/// The JSON API must count it while the MVT layer must skip it.
+pub async fn seed_no_point_node(pool: &PgPool) -> String {
+    let snapshot = pzk::parse(PZK_NO_POINT_FIXTURE).expect("PZK no-point fixture");
+    let repeater = snapshot
+        .repeaters
+        .first()
+        .expect("one no-point repeater in the fixture");
+    assert!(
+        repeater.location.is_none(),
+        "the focused fixture must have no exact and no locator point"
+    );
+    insert_pzk_node(pool, repeater).await;
+    repeater.external_id.clone()
 }
 
 /// Opens or closes the `source_catalog` gate for one source.
@@ -263,4 +294,20 @@ pub async fn age_enabled_freshness(pool: &PgPool, days: i32) {
     .execute(pool)
     .await
     .expect("age amateur freshness");
+}
+
+/// Ages one source's success so a mixed fresh/stale summary can be tested.
+pub async fn age_source_freshness(pool: &PgPool, source_key: &str, days: i32) {
+    sqlx::query(
+        "UPDATE source_freshness
+         SET last_success_at = now() - make_interval(days => $1),
+             last_attempt_at = now() - make_interval(days => $1),
+             stale = true
+         WHERE source_key = $2",
+    )
+    .bind(days)
+    .bind(source_key)
+    .execute(pool)
+    .await
+    .expect("age one amateur source");
 }

@@ -21,12 +21,13 @@ use sqlx::PgPool;
 use api_server::app;
 
 use common::amateur::{self, RAW_SENTINEL};
-use common::{CookieJar, login_as_admin, request, send, state};
+use common::{CookieJar, body_json, login_as_admin, request, send, state};
 
 const IP_RENDER: &str = "198.51.100.220";
 const IP_ETAG: &str = "198.51.100.221";
 const IP_AUTH: &str = "198.51.100.222";
 const IP_OPTOUT: &str = "198.51.100.223";
+const IP_NO_POINT: &str = "198.51.100.224";
 const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
 const TILE_URI: &str = "/api/v1/map/tiles/amateur_nodes/0/0/0.mvt";
 
@@ -112,33 +113,169 @@ async fn amateur_node_tile_renders_pzk_only_with_expected_properties(pool: PgPoo
         .find(|layer| layer.name == "amateur_nodes")
         .expect("amateur_nodes layer");
     assert_eq!(
-        layer.feature_keys.len() as i64,
+        layer.features.len() as i64,
         fixtures.pzk_geolocated_nodes,
         "every geolocated PZK node renders; the LOW/no-point row is omitted"
     );
 
     let mut keys: Vec<&str> = layer
-        .feature_keys
+        .features
         .iter()
-        .flat_map(|feature| feature.iter().map(String::as_str))
+        .flat_map(|tags| layer.properties(tags))
+        .map(|(key, _)| key)
         .collect();
     keys.sort_unstable();
     keys.dedup();
-    for expected in [
-        "node_id",
-        "callsign",
-        "name",
-        "modes",
-        "status",
-        "freq_hz",
-        "offset_hz",
-    ] {
-        assert!(
-            keys.contains(&expected),
-            "amateur_nodes tile must expose {expected}, got {keys:?}"
-        );
-    }
-    assert!(!keys.contains(&"raw"), "the raw column is never selected");
+    assert_eq!(
+        keys,
+        [
+            "callsign",
+            "freq_hz",
+            "modes",
+            "name",
+            "node_id",
+            "offset_hz",
+            "status"
+        ],
+        "the tile exposes exactly the seven documented properties"
+    );
+
+    let feature = layer
+        .features
+        .iter()
+        .find(|tags| {
+            layer
+                .properties(tags)
+                .iter()
+                .any(|(key, value)| *key == "callsign" && value.as_str() == Some("SR1ASR"))
+        })
+        .expect("SR1ASR feature");
+    let properties = layer.properties(feature);
+    let mut names: Vec<&str> = properties.iter().map(|(key, _)| *key).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "callsign",
+            "freq_hz",
+            "modes",
+            "name",
+            "node_id",
+            "offset_hz",
+            "status"
+        ],
+        "the SR1ASR feature has every property (none are null)"
+    );
+
+    let value = |key: &str| {
+        properties
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, value)| *value)
+            .unwrap_or_else(|| panic!("missing property {key}"))
+    };
+    assert_eq!(value("node_id").as_str(), Some("1906"));
+    assert_eq!(value("callsign").as_str(), Some("SR1ASR"));
+    assert_eq!(value("name").as_str(), Some("Szczecin"));
+    assert_eq!(value("modes").as_str(), Some("DMR"));
+    assert_eq!(value("status").as_str(), Some("on_air"));
+    assert_eq!(value("freq_hz").as_i64(), Some(438_625_000));
+    assert_eq!(value("offset_hz").as_i64(), Some(-7_600_000));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn amateur_node_tile_skips_rows_without_a_point(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_NO_POINT,
+        "amateur-tile-no-point-admin",
+        "amateur tile no point password",
+    )
+    .await;
+    let fixtures = amateur::seed(&state.db).await;
+
+    let before = get(&app, TILE_URI, &jar, IP_NO_POINT, HeaderMap::new()).await;
+    assert_eq!(before.status(), StatusCode::OK);
+    let before = body_bytes(before).await;
+
+    let external_id = amateur::seed_no_point_node(&state.db).await;
+    assert_eq!(external_id, "9901");
+
+    let all_nodes = body_json(
+        get(
+            &app,
+            "/api/v1/amateur/nodes",
+            &jar,
+            IP_NO_POINT,
+            HeaderMap::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        all_nodes["total"],
+        fixtures.pzk_nodes + fixtures.allstar_nodes + 1,
+        "the JSON API counts the no-point row"
+    );
+
+    let nodes = body_json(
+        get(
+            &app,
+            "/api/v1/amateur/nodes?q=SR0NPT",
+            &jar,
+            IP_NO_POINT,
+            HeaderMap::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(nodes["total"], 1);
+    assert!(nodes["items"][0]["lat"].is_null());
+    assert!(nodes["items"][0]["lon"].is_null());
+    assert_eq!(
+        nodes["items"][0]["confidence"], "LOW",
+        "the parser keeps the row without a point"
+    );
+
+    let detail = get(
+        &app,
+        "/api/v1/amateur/nodes/PZK/9901",
+        &jar,
+        IP_NO_POINT,
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(detail.status(), StatusCode::OK);
+
+    let after = get(&app, TILE_URI, &jar, IP_NO_POINT, HeaderMap::new()).await;
+    assert_eq!(after.status(), StatusCode::OK);
+    let after = body_bytes(after).await;
+    assert!(
+        !body_contains(&after, "SR0NPT"),
+        "a no-point row must not render in the tile"
+    );
+    let before_layer = mvt_layers(&before)
+        .into_iter()
+        .find(|layer| layer.name == "amateur_nodes")
+        .expect("amateur_nodes layer");
+    let after_layer = mvt_layers(&after)
+        .into_iter()
+        .find(|layer| layer.name == "amateur_nodes")
+        .expect("amateur_nodes layer");
+    assert_eq!(
+        after_layer.features.len(),
+        before_layer.features.len(),
+        "adding a no-point row does not change the rendered feature count"
+    );
+    assert_eq!(
+        after_layer.features.len() as i64,
+        fixtures.pzk_geolocated_nodes
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -262,16 +399,61 @@ async fn amateur_node_tile_honors_optouts(pool: PgPool) {
         .find(|layer| layer.name == "amateur_nodes")
         .expect("amateur_nodes layer");
     assert_eq!(
-        layer.feature_keys.len() as i64,
+        layer.features.len() as i64,
         fixtures.pzk_geolocated_nodes - 1
     );
 }
 
 /// Minimal MVT protobuf reader used to assert the layer name, feature count,
-/// and the property keys present on each feature.
+/// exact property set, and decoded property values.
 struct MvtLayer {
     name: String,
-    feature_keys: Vec<Vec<String>>,
+    keys: Vec<String>,
+    values: Vec<MvtValue>,
+    features: Vec<Vec<u32>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum MvtValue {
+    String(String),
+    Float(f32),
+    Double(f64),
+    Int(i64),
+    UInt(u64),
+    SInt(i64),
+    Bool(bool),
+}
+
+impl MvtValue {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Int(value) | Self::SInt(value) => Some(*value),
+            Self::UInt(value) => i64::try_from(*value).ok(),
+            Self::Double(value) if value.fract() == 0.0 => Some(*value as i64),
+            _ => None,
+        }
+    }
+}
+
+impl MvtLayer {
+    fn properties<'a>(&'a self, tags: &[u32]) -> Vec<(&'a str, &'a MvtValue)> {
+        tags.as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|pair| {
+                let key = self.keys.get(pair[0] as usize)?;
+                let value = self.values.get(pair[1] as usize)?;
+                Some((key.as_str(), value))
+            })
+            .collect()
+    }
 }
 
 fn mvt_layers(bytes: &[u8]) -> Vec<MvtLayer> {
@@ -296,7 +478,8 @@ fn mvt_layers(bytes: &[u8]) -> Vec<MvtLayer> {
 fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
     let mut name = String::new();
     let mut keys = Vec::new();
-    let mut tag_indices = Vec::new();
+    let mut values = Vec::new();
+    let mut features = Vec::new();
     let mut position = 0;
 
     while position < bytes.len() {
@@ -312,7 +495,7 @@ fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
             }
             (2, 2) => {
                 let feature = read_length_delimited(bytes, &mut position).expect("feature");
-                tag_indices.push(parse_mvt_feature_tags(feature));
+                features.push(parse_mvt_feature_tags(feature));
             }
             (3, 2) => {
                 keys.push(
@@ -322,22 +505,67 @@ fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
                     .into_owned(),
                 );
             }
+            (4, 2) => {
+                let value = read_length_delimited(bytes, &mut position).expect("layer value");
+                values.push(parse_mvt_value(value));
+            }
             _ => skip_field(bytes, &mut position, wire),
         }
     }
 
-    let feature_keys = tag_indices
-        .into_iter()
-        .map(|tags| {
-            tags.as_chunks::<2>()
-                .0
-                .iter()
-                .filter_map(|pair| keys.get(pair[0] as usize).cloned())
-                .collect()
-        })
-        .collect();
+    MvtLayer {
+        name,
+        keys,
+        values,
+        features,
+    }
+}
 
-    MvtLayer { name, feature_keys }
+fn parse_mvt_value(bytes: &[u8]) -> MvtValue {
+    let mut value = MvtValue::String(String::new());
+    let mut position = 0;
+
+    while position < bytes.len() {
+        let header = read_varint(bytes, &mut position).expect("value field header");
+        let field = header >> 3;
+        let wire = header & 7;
+        match (field, wire) {
+            (1, 2) => {
+                value = MvtValue::String(
+                    String::from_utf8_lossy(
+                        read_length_delimited(bytes, &mut position).expect("string value"),
+                    )
+                    .into_owned(),
+                );
+            }
+            (2, 5) => {
+                value = MvtValue::Float(f32::from_le_bytes(
+                    read_fixed32(bytes, &mut position).expect("float value"),
+                ));
+            }
+            (3, 1) => {
+                value = MvtValue::Double(f64::from_le_bytes(
+                    read_fixed64(bytes, &mut position).expect("double value"),
+                ));
+            }
+            (4, 0) => {
+                value = MvtValue::Int(read_varint(bytes, &mut position).expect("int value") as i64);
+            }
+            (5, 0) => {
+                value = MvtValue::UInt(read_varint(bytes, &mut position).expect("uint value"));
+            }
+            (6, 0) => {
+                let raw = read_varint(bytes, &mut position).expect("sint value");
+                value = MvtValue::SInt(((raw >> 1) as i64) ^ -((raw & 1) as i64));
+            }
+            (7, 0) => {
+                value = MvtValue::Bool(read_varint(bytes, &mut position).expect("bool value") != 0);
+            }
+            _ => skip_field(bytes, &mut position, wire),
+        }
+    }
+
+    value
 }
 
 fn parse_mvt_feature_tags(bytes: &[u8]) -> Vec<u32> {
@@ -385,6 +613,20 @@ fn read_length_delimited<'a>(bytes: &'a [u8], position: &mut usize) -> Option<&'
     let slice = bytes.get(*position..end)?;
     *position = end;
     Some(slice)
+}
+
+fn read_fixed32(bytes: &[u8], position: &mut usize) -> Option<[u8; 4]> {
+    let end = position.checked_add(4)?;
+    let slice = bytes.get(*position..end)?;
+    *position = end;
+    slice.try_into().ok()
+}
+
+fn read_fixed64(bytes: &[u8], position: &mut usize) -> Option<[u8; 8]> {
+    let end = position.checked_add(8)?;
+    let slice = bytes.get(*position..end)?;
+    *position = end;
+    slice.try_into().ok()
 }
 
 fn skip_field(bytes: &[u8], position: &mut usize, wire: u64) {

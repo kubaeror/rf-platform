@@ -2375,6 +2375,8 @@ pub struct AmateurTalkgroup {
     pub bridge: Option<String>,
     pub external_id: String,
     pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
     pub fetched_at: DateTime<Utc>,
 }
 
@@ -2430,7 +2432,13 @@ pub struct AmateurReflector {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AmateurSummaryQuery {
+    pub country: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct AmateurNetworkQuery {
+    pub country: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }

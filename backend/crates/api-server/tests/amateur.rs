@@ -28,6 +28,8 @@ const IP_GATES: &str = "198.51.100.212";
 const IP_TALKGROUPS: &str = "198.51.100.213";
 const IP_NODES: &str = "198.51.100.214";
 const IP_REFLECTORS: &str = "198.51.100.215";
+const IP_STALE: &str = "198.51.100.217";
+const IP_OPTOUTS: &str = "198.51.100.218";
 const IP_RAW_WRITES: &str = "198.51.100.216";
 
 async fn get(app: &Router, uri: &str, jar: &CookieJar, ip: &str) -> Response {
@@ -99,7 +101,10 @@ async fn amateur_summary_and_networks_report_counts_gates_and_licences(pool: PgP
         fixtures.pzk_nodes + fixtures.allstar_nodes
     );
     assert_eq!(summary["total_talkgroups"], fixtures.talkgroups);
-    assert_eq!(summary["total_reflectors"], fixtures.m17_reflectors);
+    assert_eq!(
+        summary["total_reflectors"], fixtures.m17_poland_reflectors,
+        "summary counts reflectors inside the default PL scope"
+    );
     assert!(!summary["last_success_at"].is_null());
     assert_eq!(summary["stale"], false);
 
@@ -146,6 +151,28 @@ async fn amateur_summary_and_networks_report_counts_gates_and_licences(pool: PgP
     assert_eq!(mode_count("C4FM"), 1);
     assert_eq!(mode_count("AllStar"), fixtures.allstar_nodes);
 
+    let global = body_json(
+        get(
+            &app,
+            "/api/v1/amateur/summary?country=all",
+            &jar,
+            IP_SUMMARY,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        global["total_reflectors"], fixtures.m17_reflectors,
+        "country=all opens the global reflector scope"
+    );
+    let global_m17 = global["networks"]
+        .as_array()
+        .expect("global networks")
+        .iter()
+        .find(|network| network["network_id"] == "M17")
+        .expect("global M17 network");
+    assert_eq!(global_m17["reflector_count"], fixtures.m17_reflectors);
+
     amateur::age_enabled_freshness(&state.db, 100).await;
     let stale = body_json(get(&app, "/api/v1/amateur/summary", &jar, IP_SUMMARY).await).await;
     assert_eq!(stale["stale"], true);
@@ -177,8 +204,29 @@ async fn amateur_summary_and_networks_report_counts_gates_and_licences(pool: PgP
     assert_eq!(brandmeister["talkgroup_count"], fixtures.talkgroups);
 
     let m17 = item(&catalogue, "network_id", "M17");
-    assert_eq!(m17["reflector_count"], fixtures.m17_reflectors);
+    assert_eq!(
+        m17["reflector_count"], fixtures.m17_poland_reflectors,
+        "the network catalogue uses the same PL default as the summary"
+    );
     assert_eq!(m17["license"], "CC BY 4.0");
+
+    let global_catalogue = body_json(
+        get(
+            &app,
+            "/api/v1/amateur/networks?country=all",
+            &jar,
+            IP_SUMMARY,
+        )
+        .await,
+    )
+    .await;
+    let global_m17 = item(&global_catalogue, "network_id", "M17");
+    assert_eq!(global_m17["reflector_count"], fixtures.m17_reflectors);
+    let global_brandmeister = item(&global_catalogue, "network_id", "BRANDMEISTER");
+    assert_eq!(
+        global_brandmeister["talkgroup_count"], fixtures.talkgroups,
+        "talkgroups are global and ignore the country scope"
+    );
 
     let dvref = item(&catalogue, "network_id", "DVREF");
     assert_eq!(dvref["enabled"], false);
@@ -366,6 +414,11 @@ async fn amateur_talkgroups_filter_and_paginate_stably(pool: PgPool) {
     assert_eq!(all["items"][0]["external_id"], "260");
     assert_eq!(all["items"][1]["tgid"], 2600);
     assert_eq!(all["items"][2]["tgid"], 2601);
+    assert_eq!(all["items"][0]["attribution"], "Dane: BrandMeister");
+    assert!(
+        all["items"][0].get("license").is_some(),
+        "talkgroups expose the source/network licence field"
+    );
 
     let by_network = body_json(
         get(
@@ -460,6 +513,14 @@ async fn amateur_nodes_filter_by_network_mode_status_country_bbox_and_detail(poo
             .iter()
             .all(|node| node["country_code"] == "PL"),
         "the node list defaults to Poland"
+    );
+
+    let global =
+        body_json(get(&app, "/api/v1/amateur/nodes?country=all", &jar, IP_NODES).await).await;
+    assert_eq!(
+        global["total"],
+        fixtures.pzk_nodes + fixtures.allstar_nodes,
+        "country=all browses the full node catalogue"
     );
 
     let by_network =
@@ -638,6 +699,14 @@ async fn amateur_nodes_filter_by_network_mode_status_country_bbox_and_detail(poo
         body_json(get(&app, "/api/v1/amateur/nodes?country=DE", &jar, IP_NODES).await).await;
     assert_eq!(germany["total"], 1);
     assert_eq!(germany["items"][0]["callsign"], "SR0GOL");
+
+    let global_after_relabel =
+        body_json(get(&app, "/api/v1/amateur/nodes?country=all", &jar, IP_NODES).await).await;
+    assert_eq!(
+        global_after_relabel["total"],
+        fixtures.pzk_nodes + fixtures.allstar_nodes,
+        "country=all includes the row relabelled outside PL"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -695,6 +764,21 @@ async fn amateur_reflectors_default_to_poland_and_hide_pending_dvref(pool: PgPoo
     )
     .await;
     assert_eq!(m17["total"], 1);
+
+    let global = body_json(
+        get(
+            &app,
+            "/api/v1/amateur/reflectors?country=all",
+            &jar,
+            IP_REFLECTORS,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        global["total"], fixtures.m17_reflectors,
+        "country=all browses the global reflector catalogue"
+    );
 
     let gb = body_json(
         get(
@@ -763,6 +847,159 @@ async fn amateur_reflectors_default_to_poland_and_hide_pending_dvref(pool: PgPoo
     assert_eq!(dvref["total"], 0);
 
     assert!(fixtures.m17_reflectors >= 3);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn amateur_summary_stale_edges(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_STALE,
+        "amateur-stale-admin",
+        "amateur stale password",
+    )
+    .await;
+    amateur::seed(&state.db).await;
+
+    // One stale visible source plus three fresh visible sources: the summary is
+    // still fresh, while that network's own row is stale.
+    amateur::age_source_freshness(&state.db, "PZK", 100).await;
+    let mixed = body_json(get(&app, "/api/v1/amateur/summary", &jar, IP_STALE).await).await;
+    assert_eq!(mixed["stale"], false);
+    assert!(!mixed["last_success_at"].is_null());
+    let pzk = mixed["networks"]
+        .as_array()
+        .expect("networks")
+        .iter()
+        .find(|network| network["network_id"] == "PZK")
+        .expect("PZK network");
+    assert_eq!(pzk["stale"], true);
+    let allstar = mixed["networks"]
+        .as_array()
+        .expect("networks")
+        .iter()
+        .find(|network| network["network_id"] == "ALLSTAR")
+        .expect("AllStar network");
+    assert_eq!(allstar["stale"], false);
+
+    // No visible source at all: the summary is stale with no last success and
+    // zero counts.
+    for source in ["PZK", "BRANDMEISTER_TALKGROUPS", "ALLSTAR", "M17"] {
+        amateur::set_source_gate(&state.db, source, false, "approved").await;
+    }
+    let closed = body_json(get(&app, "/api/v1/amateur/summary", &jar, IP_STALE).await).await;
+    assert_eq!(closed["stale"], true);
+    assert!(closed["last_success_at"].is_null());
+    assert_eq!(closed["total_nodes"], 0);
+    assert_eq!(closed["total_talkgroups"], 0);
+    assert_eq!(closed["total_reflectors"], 0);
+    assert!(
+        closed["networks"]
+            .as_array()
+            .expect("networks")
+            .iter()
+            .all(|network| network["enabled"] == false),
+        "every catalogue row is disabled while all source gates are closed"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn amateur_optouts_hide_lists_details_and_summary_counts(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_OPTOUTS,
+        "amateur-optout-admin",
+        "amateur optout password",
+    )
+    .await;
+    let fixtures = amateur::seed(&state.db).await;
+
+    for (network_id, external_id) in [("PZK", "1906"), ("BRANDMEISTER", "260"), ("M17", "M17-512")]
+    {
+        sqlx::query(
+            "INSERT INTO amateur_optouts (network_id, external_id, reason)
+             VALUES ($1, $2, 'test removal')",
+        )
+        .bind(network_id)
+        .bind(external_id)
+        .execute(&state.db)
+        .await
+        .expect("opt-out");
+    }
+
+    let summary = body_json(get(&app, "/api/v1/amateur/summary", &jar, IP_OPTOUTS).await).await;
+    assert_eq!(
+        summary["total_nodes"],
+        fixtures.pzk_nodes + fixtures.allstar_nodes - 1
+    );
+    assert_eq!(summary["total_talkgroups"], fixtures.talkgroups - 1);
+    assert_eq!(summary["total_reflectors"], 0);
+    let pzk = summary["networks"]
+        .as_array()
+        .expect("networks")
+        .iter()
+        .find(|network| network["network_id"] == "PZK")
+        .expect("PZK network");
+    assert_eq!(pzk["node_count"], fixtures.pzk_nodes - 1);
+    let brandmeister = summary["networks"]
+        .as_array()
+        .expect("networks")
+        .iter()
+        .find(|network| network["network_id"] == "BRANDMEISTER")
+        .expect("BrandMeister network");
+    assert_eq!(brandmeister["talkgroup_count"], fixtures.talkgroups - 1);
+    let m17 = summary["networks"]
+        .as_array()
+        .expect("networks")
+        .iter()
+        .find(|network| network["network_id"] == "M17")
+        .expect("M17 network");
+    assert_eq!(m17["reflector_count"], 0);
+
+    let nodes =
+        body_json(get(&app, "/api/v1/amateur/nodes?q=SR1ASR", &jar, IP_OPTOUTS).await).await;
+    assert_eq!(nodes["total"], 0);
+    let detail = get(&app, "/api/v1/amateur/nodes/PZK/1906", &jar, IP_OPTOUTS).await;
+    assert_eq!(detail.status(), StatusCode::NOT_FOUND);
+
+    let talkgroups =
+        body_json(get(&app, "/api/v1/amateur/talkgroups", &jar, IP_OPTOUTS).await).await;
+    assert_eq!(talkgroups["total"], fixtures.talkgroups - 1);
+    let poland = body_json(
+        get(
+            &app,
+            "/api/v1/amateur/talkgroups?q=poland",
+            &jar,
+            IP_OPTOUTS,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(poland["total"], 0);
+
+    let reflectors =
+        body_json(get(&app, "/api/v1/amateur/reflectors", &jar, IP_OPTOUTS).await).await;
+    assert_eq!(reflectors["total"], 0);
+    let global = body_json(
+        get(
+            &app,
+            "/api/v1/amateur/reflectors?country=all",
+            &jar,
+            IP_OPTOUTS,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(global["total"], fixtures.m17_reflectors - 1);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
