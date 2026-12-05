@@ -167,7 +167,7 @@ image or CI.
 | `rf-uke-unlicensed-equipment-worker` | `uke-unlicensed-equipment` | 30 days | About 273 MB ZIP; base-station register, not a product catalogue. |
 | `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. Failures and budget skips retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
-| `rf-uke-dab-worker` | `uke-dab` | 30 days | UKE DAB+ permit snapshot from dane.gov.pl dataset 723 (`pozwolenia_dab_{r,h}`) into `broadcast_*` networks, block layers, sites, current transmitters, and append-only history. Merges `_r` and `_h` by validity, keeps regular and experimental decisions, and never infers EId/SId/ONID/NID/TSID/LCN. CC BY 4.0, key-free; the worker polls the monthly resource list daily but only downloads a changed ZIP (`daily_budget=4`). Never writes UKE `stations`/`network_sites`. |
+| `rf-uke-dab-worker` | `uke-dab` | 30 days (daily discovery/retry) | UKE DAB+ permit snapshot from dane.gov.pl dataset 723 (`pozwolenia_dab_{r,h}`) into `broadcast_*` networks, block layers, sites, current transmitters, and append-only history. Merges `_r` and `_h` by validity, keeps regular and experimental decisions, and never infers EId/SId/ONID/NID/TSID/LCN. CC BY 4.0, key-free with no source API secret; the worker polls the monthly resource list daily but only downloads a changed ZIP (`daily_budget=4`) and retries a failed fetch after 24 hours. Never writes UKE `stations`/`network_sites`. |
 | `rf-osm-overpass-worker` | `osm-overpass` | 7 days (1 h retry) | 16 sequential voivodeship Overpass requests, clipped to Poland; `external_sites` source `OSM`, ODbL 1.0 attribution. Tries the primary endpoint, then dresel Europe, VK Maps, and Private.coffee on 429/502/503/504 or network errors; `overpass.kumi.systems` is deliberately not used because it aliases the Private.coffee backend. A failed or partial request keeps the previous snapshot; failures retry hourly. |
 | `rf-ourairports-worker` | `ourairports` | Daily | Four public-domain CSVs (airports, runways, navaids, airport frequencies) filtered to Poland. One budget reservation per run, conditional GET per file, feet/metres and kHz/MHz normalized to metres/hertz, prune only complete snapshots. **Do not deploy an OpenAIP app**: its CC BY-NC 4.0 licence is pending legal review and the source is seeded disabled. |
 | `rf-celestrak-worker` | `celestrak` | 6 hours | Four CelesTrak GP CSV/OMM groups (`active`, `amateur`, `weather`, `stations`), one budget reservation per run. Send the `rf-platform-celestrak/0.1` User-Agent; a repeat-download 403 “has not updated” is a skip, and a 5xx pauses requests for at least 15 minutes. Six-digit NORAD objects keep OMM but have no TLE. |
@@ -253,6 +253,12 @@ the worker's first run:
   labels or frequencies.
 - `stations`, `station_channels`, `station_sources`, `station_history`, and
   `network_sites` counts are unchanged from before the first run.
+
+UKE DAB+ uses only dane.gov.pl dataset 723 and needs no source API secret. Do
+not add EmiMaps coverage polygons, RDS PI/PS, or an automated KRRiT fetch to
+this release: EmiMaps and RDS have no acceptable reuse licence for this
+deployment, and KRRiT remains manual-only pending written permission. DVB-T/T2
+is a separate C11b source; do not point the DAB+ worker at dataset 994.
 
 No API or frontend deploy is required for the source data; the UI ships with the
 release, gated by the source row. IMGW weather/hydrology is not enabled: do not

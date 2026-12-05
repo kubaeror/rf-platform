@@ -4,6 +4,8 @@
 
 **Goal:** Ingest the official UKE DAB+ permit snapshot (dane.gov.pl dataset 723) into separate `broadcast_*` tables and expose a current DAB network/multiplex/site/transmitter map and list.
 
+**Status:** Complete — migration 0034/schema 34; worker, API, UI, docs, and gates verified 2026-12-05. PR #69; CI green. Merge/deploy left to the maintainer.
+
 **Architecture:** One `worker-runtime` process (`WORKER_SOURCE=uke-dab`) discovers the latest DAB ZIP through the dane.gov.pl JSON:API, downloads it, parses `pozwolenia_dab_r` and `_h` CSVs (CP1250), merges current/valid decisions, and upserts `broadcast_*`. DVB is C11b, not this plan.
 
 **Tech Stack:** Rust 1.100, SQLx/PostgreSQL/PostGIS, reqwest, zip, csv, encoding_rs, Tokio, React/TypeScript, MapLibre.
@@ -53,10 +55,10 @@
 - No explicit grants; `rf_api` loop/worker DSN pattern; no `rf_live`.
 - Counts: sources 34, workers 23, data_status 23.
 
-- [ ] Step 1: migration/seeds.
-- [ ] Step 2: schema/constraint/role/count/docs contracts.
-- [ ] Step 3: fresh schema-34 checks.
-- [ ] Step 4: commit `feat(db): add UKE DAB+ broadcast source`.
+- [x] Step 1: migration/seeds.
+- [x] Step 2: schema/constraint/role/count/docs contracts.
+- [x] Step 3: fresh schema-34 checks.
+- [x] Step 4: commit `feat(db): add UKE DAB+ broadcast source`.
 
 ---
 
@@ -77,11 +79,11 @@
 - Attribution/licence on every row; no inferred EId/SId.
 - Tests: CP1250 decode, DMS, merge/revocation, experimental, duplicates, history, 304/404/429, no UKE writes.
 
-- [ ] Step 1: parser fixtures/tests RED.
-- [ ] Step 2: parser GREEN.
-- [ ] Step 3: DB sync/merge tests RED.
-- [ ] Step 4: sync GREEN; wire source/CLI.
-- [ ] Step 5: full worker suite; commit `feat(worker): add UKE DAB+ sync`.
+- [x] Step 1: parser fixtures/tests RED.
+- [x] Step 2: parser GREEN.
+- [x] Step 3: DB sync/merge tests RED.
+- [x] Step 4: sync GREEN; wire source/CLI.
+- [x] Step 5: full worker suite; commit `feat(worker): add UKE DAB+ sync`.
 
 ---
 
@@ -100,10 +102,10 @@
 - No raw; current transmitters only for map; history only in detail if needed.
 - Tests: gate, filters, summary, detail, MVT, no UKE writes.
 
-- [ ] Step 1: API tests RED.
-- [ ] Step 2: DB/routes/models GREEN.
-- [ ] Step 3: MVT.
-- [ ] Step 4: commit `feat(api): add UKE DAB+ broadcast endpoints`.
+- [x] Step 1: API tests RED.
+- [x] Step 2: DB/routes/models GREEN.
+- [x] Step 3: MVT.
+- [x] Step 4: commit `feat(api): add UKE DAB+ broadcast endpoints`.
 
 ---
 
@@ -119,9 +121,9 @@
 - Attribution exact from Global Constraints; label "dane przetworzone".
 - Tests: toggle/URL/colors/popup/list/filters, no live network.
 
-- [ ] Step 1: tests RED.
-- [ ] Step 2: implement GREEN.
-- [ ] Step 3: full frontend gates; commit `feat(ui): add DAB+ broadcast layer`.
+- [x] Step 1: tests RED.
+- [x] Step 2: implement GREEN.
+- [x] Step 3: full frontend gates; commit `feat(ui): add DAB+ broadcast layer`.
 
 ---
 
@@ -133,3 +135,7 @@
 - Deploy migration 0034, API/frontend, `rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`). No secrets.
 - Post-deploy: ~99 sites / 17 networks; map/list data; UKE table counts unchanged.
 - Full gates; rebase/PR/CI/merge/deploy.
+
+- [x] Step 1: docs/restore-drill schema 34, source/licence/attribution, merge/cadence, out-of-scope sources.
+- [x] Step 2: full backend and frontend gates; fresh schema-34 schema/constraints/roles checks.
+- [x] Step 3: commit, push, PR #69, green CI; merge/deploy left to the maintainer.

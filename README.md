@@ -648,6 +648,16 @@ major PostgreSQL upgrade before restoring or migrating production.
   `(station_id, variable)`. C10a stores the overall `aqi` plus the
   `aqi_<pollutant>` sub-indices for each station. C10a has no history table, and
   API/MVT reads never join by station name or write the regulatory tables.
+- **`broadcast_networks`**, **`broadcast_multiplexes`**, **`broadcast_sites`**,
+  **`broadcast_transmitters`** — C11a UKE DAB+ permit view kept separate from
+  the regulatory `stations` tables. Networks group block-layer multiplexes
+  (MUXR3, seven local MUXRL layers, nine experimental layers), sites use the
+  UKE `identyfikator` as `external_id`, and current transmitters carry
+  ERP/antenna/polarization parameters and permit validity. The official
+  EId/SId/ONID/NID/TSID fields stay `NULL`; they are never inferred from
+  labels or frequencies.
+- **`broadcast_transmitter_history`** — append-only DAB+ transmitter changes,
+  keyed by the canonical `row_hash`; a repeat snapshot appends nothing.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1812,7 +1822,7 @@ attribution.
 | SatNOGS DB | Transponders, modes, and satellite metadata | **CC BY-SA 4.0** — attribute “SatNOGS DB contributors / Libre Space Foundation” and link https://db.satnogs.org/about/; share-alike applies to a redistributed derived database. |
 | NOAA SWPC | Space weather, geomagnetic indices, and HF absorption (`https://services.swpc.noaa.gov/`) | **Public domain** (US NWS; terms https://www.weather.gov/disclaimer) — attribute “Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.” D-RAP is HAF for 1 dB vertical absorption in MHz, not absorption dB. Do not imply NOAA/NWS endorsement and do not present modified products as official government material. |
 | GIOŚ EKOINFONET | Current air-quality stations (about 288), the 0–5 overall AQ index (0 best, 5 worst), and pollutant sub-indices (`https://api.gios.gov.pl/pjp-api/v1/rest/`) | **CC BY 4.0** (terms https://powietrze.gios.gov.pl/pjp/content/terms_of_service) — attribute “Źródło danych: GIOŚ - EKOINFONET”. Data are not fully verified and may change; show the observation/calculation time and note processed values. Do not exceed two requests per hour per resource; the hourly station-index sweep stays within that limit (one index request per station per hour, plus one station-list request per cycle). |
-| UKE DAB+ permits | DAB+ radio permit register: networks, block layers, sites, transmitters, ERP/antenna parameters, and permit validity (`https://dane.gov.pl/pl/dataset/723`) | **CC BY 4.0** (terms https://dane.gov.pl/pl/dataset/723) — attribute “Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform.” The permit register contains transmitter parameters only: do not infer EId/SId/ONID/NID/TSID/LCN, a MUXR3 block layer is not an ensemble, and a valid permit does not prove on-air status. Data stay in `broadcast_*` and never modify UKE `stations`/`network_sites`. |
+| UKE DAB+ permits | DAB+ radio permit register: networks, block layers, sites, transmitters, ERP/antenna parameters, and permit validity (`https://dane.gov.pl/pl/dataset/723`) | **CC BY 4.0** (terms https://dane.gov.pl/pl/dataset/723) — attribute “Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform.” The permit register contains transmitter parameters only: do not infer EId/SId/ONID/NID/TSID/LCN, a MUXR3 block layer is not an ensemble, and a valid permit does not prove on-air status. Data stay in `broadcast_*` and never modify UKE `stations`/`network_sites`. C11a uses only dane.gov.pl dataset 723: EmiMaps coverage, RDS PI/PS, and automated KRRiT enrichment are not used (EmiMaps/RDS are rejected for licensing; KRRiT stays manual-only pending written permission). |
 | IMGW | Weather/hydrology (**deferred, not enabled**) | No IMGW data are ingested in this release. The source has no seed, worker, API, or map layer; its CC BY-NC-ND legal review is still pending. Do not enable or deploy an IMGW worker until that review is approved and a separate plan lands. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
