@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/tabs'
 import { EMPTY_VALUE, formatCount, formatDate } from '@/lib/format'
 import { AirQualityList } from '@/features/environment/AirQualityList'
+import { DabList } from '@/features/broadcast/DabList'
 import type {
   Equipment,
   EquipmentStation,
@@ -1164,7 +1165,8 @@ export function OpenDataPage() {
           Rejestry UKE: operatorzy telekomunikacyjni, urządzenia
           niezlicencjonowane i tablice zagospodarowania numeracji, katalog
           satelitów i transponderów, bramki LoRaWAN (źródło oczekuje na zgodę
-          na ponowne wykorzystanie danych) oraz jakość powietrza GIOŚ.
+          na ponowne wykorzystanie danych) oraz jakość powietrza GIOŚ,
+          pozwolenia DAB+ UKE.
         </p>
       </div>
 
@@ -1188,6 +1190,9 @@ export function OpenDataPage() {
           <TabsTrigger value="air-quality" className="max-lg:min-h-11">
             Jakość powietrza
           </TabsTrigger>
+          <TabsTrigger value="dab" className="max-lg:min-h-11">
+            Radiofonia DAB+
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -1207,6 +1212,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="air-quality">
           <AirQualityList />
+        </TabsContent>
+        <TabsContent value="dab">
+          <DabList />
         </TabsContent>
       </Tabs>
     </section>

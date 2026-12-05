@@ -25,6 +25,13 @@ import {
   airQualityPopupHtml,
   fetchAirQualityStationDetail,
 } from '@/features/environment/airQuality'
+import {
+  DAB_ATTRIBUTION,
+  DAB_LAYER_LABEL,
+  DAB_SCOPE_LEGEND,
+  dabSitePopupHtml,
+  fetchDabSiteDetail,
+} from '@/features/broadcast/dab'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
   formatLorawanAltitude,
@@ -117,6 +124,7 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.lorawanGatewayCircles,
   LAYER_IDS.drapHaf,
   LAYER_IDS.airQualityCircles,
+  LAYER_IDS.broadcastSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -771,6 +779,35 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              const broadcastSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.broadcastSiteCircles,
+              )
+
+              if (broadcastSite) {
+                const properties = broadcastSite.properties ?? {}
+                const sequence = openPopup(dabSitePopupHtml(properties))
+                const siteId = featureProperty(broadcastSite, 'site_id')
+
+                // The tile carries the site summary only; fetch the current
+                // transmitters for frequency, polarization and validity.
+                if (siteId) {
+                  void fetchDabSiteDetail(siteId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        dabSitePopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows the site summary.
+                    })
+                }
+                return
+              }
+
               // A station marker wins over the area layers beneath it: a
               // station inside an airspace must open the station, not the
               // airspace popup.
@@ -1180,6 +1217,30 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         >
           {`${AIR_QUALITY_ATTRIBUTION} · ${AIR_QUALITY_LICENSE} · dane przetworzone i zagregowane`}
         </p>
+      ) : null}
+
+      {filters.showBroadcastSites && asOf === null ? (
+        <div
+          data-testid="dab-map-legend"
+          className="pointer-events-none absolute bottom-28 left-3 z-10 max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+        >
+          <p className="mb-1 font-semibold text-foreground">
+            {DAB_LAYER_LABEL}
+          </p>
+          <ul className="flex flex-wrap gap-x-3 gap-y-1">
+            {DAB_SCOPE_LEGEND.map((entry) => (
+              <li key={entry.scope} className="flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-2 rounded-full"
+                  style={{ backgroundColor: entry.color }}
+                />
+                {entry.label}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1">{DAB_ATTRIBUTION}</p>
+        </div>
       ) : null}
 
       {failed ? (

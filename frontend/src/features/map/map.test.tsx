@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +8,12 @@ import {
   AIR_QUALITY_COLORS,
   AIR_QUALITY_MISSING_COLOR,
 } from '@/features/environment/airQuality'
+import {
+  DAB_ATTRIBUTION,
+  DAB_LICENSE,
+  DAB_SCOPE_COLORS,
+  DAB_SCOPE_LEGEND,
+} from '@/features/broadcast/dab'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
 import { server } from '@/test/msw'
@@ -176,6 +182,7 @@ const EMPTY_FILTERS: MapFilters = {
   showLorawanGateways: true,
   showDrapHaf: true,
   showAirQuality: true,
+  showBroadcastSites: true,
   showLabels: true,
 }
 
@@ -194,6 +201,7 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.lorawanGatewayCircles,
   LAYER_IDS.drapHaf,
   LAYER_IDS.airQualityCircles,
+  LAYER_IDS.broadcastSiteCircles,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -365,6 +373,9 @@ describe('buildCurrentTileUrl', () => {
     expect(buildCurrentTileUrl('air_quality')).toBe(
       '/api/v1/map/tiles/air_quality/{z}/{x}/{y}.mvt',
     )
+    expect(buildCurrentTileUrl('broadcast_sites')).toBe(
+      '/api/v1/map/tiles/broadcast_sites/{z}/{x}/{y}.mvt',
+    )
   })
 })
 
@@ -391,6 +402,14 @@ describe('air-quality layer defaults', () => {
     const filters = useUiStore.getInitialState().filters
 
     expect(filters.showAirQuality).toBe(false)
+  })
+})
+
+describe('DAB+ layer defaults', () => {
+  it('keeps the current-only UKE DAB+ layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showBroadcastSites).toBe(false)
   })
 })
 
@@ -530,7 +549,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(21)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(22)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -667,6 +686,15 @@ describe('MapView', () => {
       }),
     )
     expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.broadcastSites,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('broadcast_sites')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
       OVERLAY_SOURCE_IDS.drapHaf,
       expect.objectContaining({ type: 'geojson' }),
     )
@@ -749,6 +777,14 @@ describe('MapView', () => {
         type: 'circle',
         source: SOURCE_IDS.airQuality,
         'source-layer': 'air_quality',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.broadcastSiteCircles,
+        type: 'circle',
+        source: SOURCE_IDS.broadcastSites,
+        'source-layer': 'broadcast_sites',
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -988,6 +1024,24 @@ describe('MapView', () => {
     expect(circleColor).toContain(AIR_QUALITY_MISSING_COLOR)
   })
 
+  it('colours DAB+ sites by scope from the joined network labels', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const broadcast = layers.find(
+      (layer) => layer.id === LAYER_IDS.broadcastSiteCircles,
+    )
+    const circleColor = JSON.stringify(broadcast?.paint?.['circle-color'])
+
+    for (const colour of Object.values(DAB_SCOPE_COLORS)) {
+      expect(circleColor).toContain(colour)
+    }
+    expect(circleColor).toContain('MUXR3')
+    expect(circleColor).toContain('MUXRL')
+    expect(circleColor).toContain('MUXR-EXP')
+  })
+
   it('shows the GIOŚ attribution only while the air-quality layer is on', async () => {
     const { rerender } = render(
       <MapView
@@ -1014,6 +1068,66 @@ describe('MapView', () => {
     expect(screen.getByTestId('air-quality-map-attribution')).toHaveTextContent(
       'CC BY 4.0',
     )
+  })
+
+  it('shows the DAB+ legend and exact attribution only while the layer is on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBroadcastSites: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('dab-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBroadcastSites: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('dab-map-legend')
+    for (const entry of DAB_SCOPE_LEGEND) {
+      expect(within(legend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(within(legend).getByText(DAB_ATTRIBUTION)).toBeInTheDocument()
+    expect(within(legend).getByText(/CC BY 4\.0/)).toBeInTheDocument()
+  })
+
+  it('toggles the DAB+ layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Radiofonia DAB+',
+    })
+    expect(toggle).not.toBeChecked()
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showBroadcastSites).toBe(true)
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: useUiStore.getState().filters,
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.broadcastSiteCircles,
+        'visibility',
+        'visible',
+      )
+    })
   })
 
   it('toggles the air-quality layer from the layer controls', async () => {
@@ -1160,6 +1274,104 @@ describe('MapView', () => {
     expect(html).toContain('Brak danych')
     expect(html).toContain(AIR_QUALITY_MISSING_COLOR)
     expect(html).not.toContain('>0<')
+  })
+
+  it('opens a DAB+ popup and enriches it with permit details', async () => {
+    server.use(
+      http.get('/api/v1/broadcast/dab/sites/42', () =>
+        HttpResponse.json({
+          site: {
+            id: 42,
+            source_key: 'UKE_DAB',
+            external_id: 'DAB-42',
+            name: 'RTCN Warszawa',
+            city: 'Warszawa',
+            address: 'ul. Testowa 1',
+            voivodeship: 'MAZOWIECKIE',
+            site_type: 'RTCN',
+            height_amsl_m: 300,
+            lat: 52.2,
+            lon: 21.0,
+            transmitter_count: 1,
+            networks: ['MUXR3'],
+            blocks: ['11A'],
+            license: DAB_LICENSE,
+            attribution: DAB_ATTRIBUTION,
+          },
+          transmitters: [
+            {
+              id: 1,
+              site_id: 42,
+              site_external_id: 'DAB-42',
+              site_name: 'RTCN Warszawa',
+              network: { id: 1, key: 'dab:muxr3', label: 'MUXR3' },
+              multiplex_id: 1,
+              multiplex_key: 'dab:muxr3:11a',
+              block: '11A',
+              frequency_hz: 201_072_000,
+              bandwidth_hz: 1_536_000,
+              decision_number: 'DC.WRT.1.2026',
+              decision_date: '2026-08-20',
+              permit_status: 'Pozwolenie',
+              is_experimental: false,
+              is_current: true,
+              erp_watts: 10_000,
+              erp_dbw: 40,
+              antenna_height_agl_m: 200,
+              site_height_amsl_m: 300,
+              polarization: 'V',
+              antenna_type: 'DAB-1A',
+              antenna_configuration: null,
+              radiation_pattern: null,
+              system: 'T-DAB',
+              valid_from: '2026-08-20',
+              valid_to: '2030-06-30',
+              first_seen: '2026-12-01T00:00:00Z',
+              last_seen: '2026-12-01T00:00:00Z',
+            },
+          ],
+        }),
+      ),
+    )
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          site_id: 42,
+          external_id: 'DAB-42',
+          name: 'RTCN Warszawa',
+          voivodeship: 'MAZOWIECKIE',
+          network: 'MUXR3',
+          block: '11A',
+          erp: 10_000,
+          transmitter_count: 1,
+        },
+        layer: { id: LAYER_IDS.broadcastSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const baseHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(baseHtml).toContain('RTCN Warszawa')
+    expect(baseHtml).toContain('DAB-42')
+    expect(baseHtml).toContain('MAZOWIECKIE')
+    expect(baseHtml).toContain('MUXR3')
+    expect(baseHtml).toContain('11A')
+    expect(baseHtml).toContain('10 kW')
+    expect(baseHtml).toContain(DAB_ATTRIBUTION)
+
+    await waitFor(() => {
+      const html = String(mocks.popup.setHTML.mock.calls.at(-1)?.[0])
+      expect(html).toContain('201,072 MHz')
+      expect(html).toContain('<dt>Polaryzacja</dt><dd>V</dd>')
+      expect(html).toContain('20.08.2026 – 30.06.2030')
+    })
   })
 
   it('colours LoRaWAN gateways by online state and clusters at low zoom', async () => {
@@ -2778,6 +2990,7 @@ describe('applyVisibility live layers', () => {
     ],
     ['showDrapHaf', [LAYER_IDS.drapHaf]],
     ['showAirQuality', [LAYER_IDS.airQualityCircles]],
+    ['showBroadcastSites', [LAYER_IDS.broadcastSiteCircles]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)

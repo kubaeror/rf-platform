@@ -961,6 +961,140 @@ export interface AirQualityStationsParams {
   offset?: number
 }
 
+/**
+ * UKE DAB+ source metadata. The broadcast API is current-only and derives
+ * `stale` from the latest snapshot plus the source's `stale_after_secs`.
+ */
+export interface BroadcastSource {
+  key: string
+  name: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  data_freshness: string
+  enabled: boolean
+  license_status: string
+  refresh_interval_secs: number | null
+  stale_after_secs: number | null
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_error: string | null
+  stale: boolean
+}
+
+/** Aggregate DAB network/multiplex/site and current-transmitter counts. */
+export interface BroadcastDabSummary {
+  source_key: string
+  generated_at: string
+  network_count: number
+  multiplex_count: number
+  site_count: number
+  transmitter_count: number
+  as_of: string | null
+  stale: boolean
+  source: BroadcastSource | null
+}
+
+/** One DAB network (multiplex brand) with current site/transmitter counts. */
+export interface BroadcastNetwork {
+  id: number
+  key: string
+  label: string
+  standard: string
+  scope: string
+  operator: string | null
+  is_experimental: boolean
+  multiplex_count: number
+  site_count: number
+  transmitter_count: number
+  first_seen: string
+  last_seen: string
+}
+
+export type BroadcastNetworksResponse = Page<BroadcastNetwork>
+
+/**
+ * One physical DAB site. `networks` and `blocks` are presentation summaries
+ * of the current transmitters; a MUXR3 block layer is not an ensemble.
+ */
+export interface BroadcastSite {
+  id: number
+  source_key: string
+  external_id: string
+  name: string
+  city: string | null
+  address: string | null
+  voivodeship: string | null
+  site_type: string | null
+  height_amsl_m: number | null
+  lat: number | null
+  lon: number | null
+  transmitter_count: number
+  networks: string[]
+  blocks: string[]
+  license: string | null
+  attribution: string | null
+}
+
+/** One current UKE transmitter permit, joined to its site/network/multiplex. */
+export interface BroadcastTransmitter {
+  id: number
+  site_id: number
+  site_external_id: string
+  site_name: string
+  network: {
+    id: number
+    key: string
+    label: string
+  }
+  multiplex_id: number
+  multiplex_key: string
+  block: string
+  frequency_hz: number
+  bandwidth_hz: number
+  decision_number: string
+  decision_date: string | null
+  permit_status: string
+  is_experimental: boolean
+  is_current: boolean
+  erp_watts: number | null
+  erp_dbw: number | null
+  antenna_height_agl_m: number | null
+  site_height_amsl_m: number | null
+  polarization: string | null
+  antenna_type: string | null
+  antenna_configuration: string | null
+  radiation_pattern: unknown
+  system: string
+  valid_from: string | null
+  valid_to: string | null
+  first_seen: string
+  last_seen: string
+}
+
+export interface BroadcastSiteDetail {
+  site: BroadcastSite
+  transmitters: BroadcastTransmitter[]
+}
+
+export type BroadcastSitesResponse = Page<BroadcastSite>
+
+export interface BroadcastSitesParams {
+  q?: string
+  bbox?: string
+  voivodeship?: string
+  network?: string
+  limit?: number
+  offset?: number
+}
+
+export interface BroadcastNetworksParams {
+  q?: string
+  scope?: string
+  limit?: number
+  offset?: number
+}
+
 /** One non-withdrawn SatNOGS transmitter, transceiver, or transponder. */
 export interface SatelliteTransponder {
   id: string
