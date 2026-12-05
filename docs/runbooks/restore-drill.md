@@ -245,6 +245,14 @@ Accept the restore only when:
 - `source_catalog` contains 40 sources including `UKE_DAB`, `UKE_DVB`, and the
   five amateur sources `PZK`, `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, `M17`, and
   `DVREF`; the five `broadcast_*` and five `amateur_*` tables are present.
+- The amateur counts are plausible for the dump date: PZK about 647 nodes (646
+  with a point), AllStar about 66 nodes, BrandMeister about 1,851 talkgroups,
+  and M17 about 234 reflectors (3 PL). `amateur_optouts` may be non-zero and
+  must be preserved; zero rows in `amateur_optouts` is not by itself a restore
+  failure.
+- `DVREF` is present with `enabled=false` and no `amateur_*` rows. Zero DVRef
+  rows are expected because the source is callsign-gated; do not "fix" the
+  restore by enabling it or inventing data.
 
 Do not copy production users, sessions, watchdog targets, community reports,
 or alert bodies into a shared record. The counts are enough.
