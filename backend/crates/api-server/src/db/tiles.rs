@@ -34,6 +34,7 @@ pub enum TileLayer {
     Airspaces,
     AirQuality,
     BroadcastSites,
+    BroadcastDvbSites,
 }
 
 impl TileLayer {
@@ -55,6 +56,7 @@ impl TileLayer {
             Self::Airspaces => "airspaces",
             Self::AirQuality => "air_quality",
             Self::BroadcastSites => "broadcast_sites",
+            Self::BroadcastDvbSites => "broadcast_dvb_sites",
         }
     }
 
@@ -84,6 +86,7 @@ impl TileLayer {
                     | Self::AirQuality
                     | Self::LorawanGateways
                     | Self::BroadcastSites
+                    | Self::BroadcastDvbSites
             )
     }
 
@@ -106,6 +109,7 @@ impl TileLayer {
             "airspaces" => Some(Self::Airspaces),
             "air_quality" => Some(Self::AirQuality),
             "broadcast_sites" => Some(Self::BroadcastSites),
+            "broadcast_dvb_sites" => Some(Self::BroadcastDvbSites),
             _ => None,
         }
     }
@@ -181,6 +185,7 @@ pub async fn tile(
         (TileLayer::Airspaces, false) => CURRENT_AIRSPACES_SQL,
         (TileLayer::AirQuality, false) => CURRENT_AIR_QUALITY_SQL,
         (TileLayer::BroadcastSites, false) => CURRENT_BROADCAST_SITES_SQL,
+        (TileLayer::BroadcastDvbSites, false) => CURRENT_BROADCAST_DVB_SITES_SQL,
         (
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
@@ -201,7 +206,8 @@ pub async fn tile(
             | TileLayer::Airspaces
             | TileLayer::AirQuality
             | TileLayer::LorawanGateways
-            | TileLayer::BroadcastSites,
+            | TileLayer::BroadcastSites
+            | TileLayer::BroadcastDvbSites,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -810,6 +816,47 @@ const CURRENT_BROADCAST_SITES_SQL: &str = tile_sql!(
         ORDER BY site_id \
     ) \
     SELECT ST_AsMVT(features.*, 'broadcast_sites', 4096, 'geom') FROM features"
+);
+
+// UKE DVB-T/T2 sites mirror the DAB tile contract and gate, but read
+// `UKE_DVB` and hide the stored 5G Broadcast experiment. The network predicate
+// removes 5G-only sites and keeps a shared site without its 5G transmitters in
+// the aggregate. `raw` is never selected.
+const CURRENT_BROADCAST_DVB_SITES_SQL: &str = tile_sql!(
+    "sites AS ( \
+        SELECT s.id AS site_id, s.external_id, s.name, s.voivodeship, \
+               catalog.license, catalog.attribution, \
+               count(t.id) AS transmitter_count, \
+               max(t.erp_watts)::float8 AS erp, \
+               string_agg(DISTINCT n.label, ', ' ORDER BY n.label) AS network, \
+               string_agg( \
+                   DISTINCT m.block_or_channel, ', ' ORDER BY m.block_or_channel \
+               ) AS block, \
+               s.location AS location \
+        FROM broadcast_sites s \
+        JOIN source_catalog catalog ON catalog.key = s.source_key \
+         AND catalog.enabled AND catalog.license_status = 'approved' \
+        JOIN broadcast_transmitters t ON t.site_id = s.id AND t.is_current \
+        JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
+        JOIN broadcast_networks n ON n.id = m.network_id \
+        CROSS JOIN bounds \
+        WHERE s.source_key = 'UKE_DVB' \
+          AND n.standard <> '5G_BROADCAST' \
+          AND s.location IS NOT NULL \
+          AND ST_DWithin(s.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        GROUP BY s.id, catalog.license, catalog.attribution \
+    ), \
+    features AS ( \
+        SELECT site_id, external_id, name, voivodeship, network, block, \
+               transmitter_count, erp, 'UKE_DVB' AS source, license, attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM sites, bounds \
+        ORDER BY site_id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'broadcast_dvb_sites', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

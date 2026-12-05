@@ -1,14 +1,16 @@
-//! Phase C11a UKE DAB+ broadcast read queries.
+//! Phase C11 UKE broadcast read queries.
 //!
-//! One source (`UKE_DAB`) feeds the `broadcast_*` tables. Rows are only visible
-//! while that source is enabled and licence-approved, matching the aviation,
-//! LoRaWAN, and air-quality pending gates. The internal `raw` column is never
-//! selected: it carries the source CSV row and tender metadata that must not
-//! reach the API or a map tile.
+//! Two sources feed the `broadcast_*` tables: `UKE_DAB` and `UKE_DVB`. Rows are
+//! only visible while the requested source is enabled and licence-approved,
+//! matching the aviation, LoRaWAN, and air-quality pending gates. The DVB
+//! surface additionally hides the stored `5G_BROADCAST` experiment without
+//! deleting it. The internal `raw` column is never selected: it carries the
+//! source CSV row and tender metadata that must not reach the API or a map
+//! tile.
 //!
-//! Official DAB identifiers (EId, SId, ONID/NID/TSID, LCN) are nullable and
-//! are never inferred here; UKE publishes transmitter permits only. A MUXR3
-//! block layer is not an ensemble. History stays in
+//! Official broadcast identifiers (EId, SId, ONID/NID/TSID, LCN) are nullable
+//! and are never inferred here; UKE publishes transmitter permits only. A
+//! DAB MUXR3 block layer is not an ensemble. History stays in
 //! `broadcast_transmitter_history` and is not exposed by this module.
 
 use std::collections::HashMap;
@@ -21,26 +23,68 @@ use super::like_pattern;
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
-    BroadcastDabSummary, BroadcastMultiplex, BroadcastNetwork, BroadcastNetworkDetail,
-    BroadcastSite, BroadcastSiteDetail, BroadcastSource, BroadcastTransmitter,
+    BroadcastMultiplex, BroadcastNetwork, BroadcastNetworkDetail, BroadcastSite,
+    BroadcastSiteDetail, BroadcastSource, BroadcastSummary, BroadcastTransmitter,
     BroadcastTransmitterNetwork, Page,
 };
 
-/// The only source this API reads.
-pub const SOURCE_KEY: &str = "UKE_DAB";
+/// A UKE broadcast service exposed under `/api/v1/broadcast/{service}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BroadcastService {
+    Dab,
+    Dvb,
+}
+
+impl BroadcastService {
+    /// The `source_catalog` key that owns the rows for this service.
+    pub const fn source_key(self) -> &'static str {
+        match self {
+            Self::Dab => "UKE_DAB",
+            Self::Dvb => "UKE_DVB",
+        }
+    }
+
+    /// The URL path segment that selects this service.
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Dab => "dab",
+            Self::Dvb => "dvb",
+        }
+    }
+
+    /// SQL fragment that hides the stored 5G experiment from the DVB surface.
+    ///
+    /// The fragment assumes a `broadcast_networks n` alias in scope. It is a
+    /// trusted constant, never user input, so it may be pushed into a
+    /// `QueryBuilder` verbatim. DAB keeps the empty fragment.
+    pub const fn exclude_5g_sql(self) -> &'static str {
+        match self {
+            Self::Dab => "",
+            Self::Dvb => "AND n.standard <> '5G_BROADCAST'",
+        }
+    }
+
+    pub fn from_path(value: &str) -> Option<Self> {
+        match value {
+            "dab" => Some(Self::Dab),
+            "dvb" => Some(Self::Dvb),
+            _ => None,
+        }
+    }
+}
 
 /// Fallback freshness window when the source row has no override: 60 days,
 /// enough for a monthly snapshot plus a missed refresh.
 const DEFAULT_STALE_AFTER_SECS: i64 = 5_184_000;
 
-/// Filters for `GET /api/v1/broadcast/dab/networks`.
+/// Filters for `GET /api/v1/broadcast/{service}/networks`.
 #[derive(Debug, Clone, Default)]
 pub struct BroadcastNetworkFilters {
     pub q: Option<String>,
     pub scope: Option<String>,
 }
 
-/// Filters for `GET /api/v1/broadcast/dab/sites`.
+/// Filters for `GET /api/v1/broadcast/{service}/sites`.
 #[derive(Debug, Clone, Default)]
 pub struct BroadcastSiteFilters {
     pub q: Option<String>,
@@ -49,28 +93,42 @@ pub struct BroadcastSiteFilters {
     pub network: Option<String>,
 }
 
-const SUMMARY_STATS: &str = "\
-    SELECT \
-        (SELECT count(*) FROM broadcast_networks n \
-         JOIN source_catalog sc ON sc.key = n.source_key \
-          AND sc.enabled AND sc.license_status = 'approved' \
-         WHERE n.source_key = 'UKE_DAB') AS network_count, \
-        (SELECT count(*) FROM broadcast_multiplexes m \
-         JOIN source_catalog sc ON sc.key = m.source_key \
-          AND sc.enabled AND sc.license_status = 'approved' \
-         WHERE m.source_key = 'UKE_DAB') AS multiplex_count, \
-        (SELECT count(*) FROM broadcast_sites s \
-         JOIN source_catalog sc ON sc.key = s.source_key \
-          AND sc.enabled AND sc.license_status = 'approved' \
-         WHERE s.source_key = 'UKE_DAB') AS site_count, \
-        (SELECT count(*) FROM broadcast_transmitters t \
-         JOIN source_catalog sc ON sc.key = t.source_key \
-          AND sc.enabled AND sc.license_status = 'approved' \
-         WHERE t.source_key = 'UKE_DAB' AND t.is_current) AS transmitter_count, \
-        (SELECT max(t.last_seen) FROM broadcast_transmitters t \
-         JOIN source_catalog sc ON sc.key = t.source_key \
-          AND sc.enabled AND sc.license_status = 'approved' \
-         WHERE t.source_key = 'UKE_DAB' AND t.is_current) AS as_of";
+/// Aggregate counts for one service. The visible-network CTE applies the source
+/// gate and the trusted 5G exclusion once; every count joins through it so the
+/// hidden experiment cannot leak into a site or transmitter total.
+fn summary_sql(service: BroadcastService) -> String {
+    format!(
+        "WITH visible_networks AS ( \
+             SELECT n.id \
+             FROM broadcast_networks n \
+             JOIN source_catalog sc ON sc.key = n.source_key \
+              AND sc.enabled AND sc.license_status = 'approved' \
+             WHERE n.source_key = $1 {exclude} \
+         ) \
+         SELECT \
+             (SELECT count(*) FROM visible_networks) AS network_count, \
+             (SELECT count(*) FROM broadcast_multiplexes m \
+              JOIN visible_networks n ON n.id = m.network_id \
+              WHERE m.source_key = $1) AS multiplex_count, \
+             (SELECT count(*) FROM broadcast_sites s \
+              WHERE s.source_key = $1 \
+                AND EXISTS ( \
+                    SELECT 1 FROM broadcast_transmitters t \
+                    JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
+                    JOIN visible_networks n ON n.id = m.network_id \
+                    WHERE t.site_id = s.id AND t.source_key = $1 \
+                )) AS site_count, \
+             (SELECT count(*) FROM broadcast_transmitters t \
+              JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
+              JOIN visible_networks n ON n.id = m.network_id \
+              WHERE t.source_key = $1 AND t.is_current) AS transmitter_count, \
+             (SELECT max(t.last_seen) FROM broadcast_transmitters t \
+              JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
+              JOIN visible_networks n ON n.id = m.network_id \
+              WHERE t.source_key = $1 AND t.is_current) AS as_of",
+        exclude = service.exclude_5g_sql()
+    )
+}
 
 const NETWORK_COLUMNS: &str = "\
     SELECT n.id, n.network_key AS key, n.label, n.standard, n.scope, n.operator, \
@@ -82,8 +140,7 @@ const NETWORK_COLUMNS: &str = "\
     JOIN source_catalog sc ON sc.key = n.source_key \
      AND sc.enabled AND sc.license_status = 'approved' \
     LEFT JOIN broadcast_multiplexes m ON m.network_id = n.id \
-    LEFT JOIN broadcast_transmitters t ON t.multiplex_id = m.id \
-    WHERE n.source_key = 'UKE_DAB'";
+    LEFT JOIN broadcast_transmitters t ON t.multiplex_id = m.id";
 
 const MULTIPLEX_COLUMNS: &str = "\
     SELECT m.id, m.mux_key AS key, m.block_or_channel AS block, m.frequency_hz, \
@@ -141,8 +198,7 @@ const SITE_COLUMNS: &str = "\
      AND catalog.enabled AND catalog.license_status = 'approved' \
     LEFT JOIN broadcast_transmitters t ON t.site_id = s.id AND t.is_current \
     LEFT JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
-    LEFT JOIN broadcast_networks n ON n.id = m.network_id \
-    WHERE s.source_key = 'UKE_DAB'";
+    LEFT JOIN broadcast_networks n ON n.id = m.network_id";
 
 #[derive(Debug, sqlx::FromRow)]
 struct SummaryStatsRow {
@@ -394,16 +450,24 @@ impl From<TransmitterRow> for BroadcastTransmitter {
 }
 
 /// Aggregate network, multiplex, site, and current-transmitter counts plus the
-/// source freshness window. A closed source gate yields zero counts.
-pub async fn summary(pool: &PgPool) -> Result<BroadcastDabSummary, ApiError> {
+/// source freshness window. A closed source gate yields zero counts, and the
+/// DVB service never counts the stored 5G experiment.
+pub async fn summary(
+    pool: &PgPool,
+    service: BroadcastService,
+) -> Result<BroadcastSummary, ApiError> {
     let now = Utc::now();
-    let source = load_source(pool).await?;
+    let source = load_source(pool, service).await?;
     let stale_after = source.as_ref().map_or(
         Duration::seconds(DEFAULT_STALE_AFTER_SECS),
         SourceRow::stale_after,
     );
 
-    let stats = sqlx::query_as::<_, SummaryStatsRow>(SUMMARY_STATS)
+    // The only dynamic fragment is `BroadcastService::exclude_5g_sql`, a
+    // trusted constant selected by the path enum; the source key stays bound.
+    let sql = sqlx::AssertSqlSafe(summary_sql(service));
+    let stats = sqlx::query_as::<_, SummaryStatsRow>(sql)
+        .bind(service.source_key())
         .fetch_one(pool)
         .await
         .map_err(|error| query_error("broadcast summary", error))?;
@@ -412,8 +476,9 @@ pub async fn summary(pool: &PgPool) -> Result<BroadcastDabSummary, ApiError> {
         .as_of
         .is_none_or(|as_of| now.signed_duration_since(as_of) > stale_after);
 
-    Ok(BroadcastDabSummary {
-        source_key: SOURCE_KEY.to_string(),
+    Ok(BroadcastSummary {
+        service: service.path().to_string(),
+        source_key: service.source_key().to_string(),
         generated_at: now,
         network_count: stats.network_count,
         multiplex_count: stats.multiplex_count,
@@ -428,10 +493,12 @@ pub async fn summary(pool: &PgPool) -> Result<BroadcastDabSummary, ApiError> {
 /// List visible networks ordered by label and id for stable pagination.
 pub async fn list_networks(
     pool: &PgPool,
+    service: BroadcastService,
     filters: &BroadcastNetworkFilters,
     page: Pagination,
 ) -> Result<Page<BroadcastNetwork>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(NETWORK_COLUMNS);
+    push_network_scope(&mut query, service);
     push_network_filters(&mut query, filters);
     query.push(" GROUP BY n.id ORDER BY n.label, n.id LIMIT ");
     query.push_bind(page.limit);
@@ -444,7 +511,7 @@ pub async fn list_networks(
         .await
         .map_err(|error| query_error("broadcast network list", error))?;
 
-    let total = network_count(pool, filters).await?;
+    let total = network_count(pool, service, filters).await?;
 
     Ok(Page {
         items: rows.into_iter().map(BroadcastNetwork::from).collect(),
@@ -461,9 +528,11 @@ pub async fn list_networks(
 /// detail view can still explain an expired experimental layer.
 pub async fn get_network(
     pool: &PgPool,
+    service: BroadcastService,
     key: &str,
 ) -> Result<Option<BroadcastNetworkDetail>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(NETWORK_COLUMNS);
+    push_network_scope(&mut query, service);
     query.push(" AND n.network_key = ");
     query.push_bind(key);
     query.push(" GROUP BY n.id");
@@ -487,6 +556,7 @@ pub async fn get_network(
     let mut transmitters = QueryBuilder::<Postgres>::new(TRANSMITTER_COLUMNS);
     transmitters.push(" WHERE n.id = ");
     transmitters.push_bind(network.id);
+    push_transmitter_scope(&mut transmitters, service);
     transmitters.push(" ORDER BY m.block_or_channel, lower(s.name), t.id");
 
     let rows = transmitters
@@ -522,11 +592,14 @@ pub async fn get_network(
 /// normal. The network filter only matches current transmitters.
 pub async fn list_sites(
     pool: &PgPool,
+    service: BroadcastService,
     filters: &BroadcastSiteFilters,
     page: Pagination,
 ) -> Result<Page<BroadcastSite>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(SITE_COLUMNS);
-    push_site_filters(&mut query, filters);
+    push_site_scope(&mut query, service);
+    push_site_visible_transmitters(&mut query, service);
+    push_site_filters(&mut query, service, filters);
     query.push(" GROUP BY s.id, catalog.license, catalog.attribution");
     query.push(" ORDER BY lower(s.name), s.id LIMIT ");
     query.push_bind(page.limit);
@@ -539,7 +612,7 @@ pub async fn list_sites(
         .await
         .map_err(|error| query_error("broadcast site list", error))?;
 
-    let total = site_count(pool, filters).await?;
+    let total = site_count(pool, service, filters).await?;
 
     Ok(Page {
         items: rows.into_iter().map(BroadcastSite::from).collect(),
@@ -550,8 +623,14 @@ pub async fn list_sites(
 }
 
 /// One visible site with its current transmitters.
-pub async fn get_site(pool: &PgPool, id: i64) -> Result<Option<BroadcastSiteDetail>, ApiError> {
+pub async fn get_site(
+    pool: &PgPool,
+    service: BroadcastService,
+    id: i64,
+) -> Result<Option<BroadcastSiteDetail>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(SITE_COLUMNS);
+    push_site_scope(&mut query, service);
+    push_site_visible_transmitters(&mut query, service);
     query.push(" AND s.id = ");
     query.push_bind(id);
     query.push(" GROUP BY s.id, catalog.license, catalog.attribution");
@@ -569,6 +648,7 @@ pub async fn get_site(pool: &PgPool, id: i64) -> Result<Option<BroadcastSiteDeta
     let mut transmitters = QueryBuilder::<Postgres>::new(TRANSMITTER_COLUMNS);
     transmitters.push(" WHERE t.site_id = ");
     transmitters.push_bind(id);
+    push_transmitter_scope(&mut transmitters, service);
     transmitters.push(" AND t.is_current ORDER BY m.block_or_channel, t.id");
 
     let rows = transmitters
@@ -583,7 +663,10 @@ pub async fn get_site(pool: &PgPool, id: i64) -> Result<Option<BroadcastSiteDeta
     }))
 }
 
-async fn load_source(pool: &PgPool) -> Result<Option<SourceRow>, ApiError> {
+async fn load_source(
+    pool: &PgPool,
+    service: BroadcastService,
+) -> Result<Option<SourceRow>, ApiError> {
     sqlx::query_as::<_, SourceRow>(
         "SELECT s.key, s.name, s.license, s.attribution, s.terms_url,
                 s.data_freshness, s.enabled, s.license_status,
@@ -593,19 +676,23 @@ async fn load_source(pool: &PgPool) -> Result<Option<SourceRow>, ApiError> {
          LEFT JOIN source_freshness f ON f.source_key = s.key
          WHERE s.key = $1",
     )
-    .bind(SOURCE_KEY)
+    .bind(service.source_key())
     .fetch_optional(pool)
     .await
     .map_err(|error| query_error("broadcast source", error))
 }
 
-async fn network_count(pool: &PgPool, filters: &BroadcastNetworkFilters) -> Result<i64, ApiError> {
+async fn network_count(
+    pool: &PgPool,
+    service: BroadcastService,
+    filters: &BroadcastNetworkFilters,
+) -> Result<i64, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(
         "SELECT count(*) FROM broadcast_networks n \
          JOIN source_catalog sc ON sc.key = n.source_key \
-          AND sc.enabled AND sc.license_status = 'approved' \
-         WHERE n.source_key = 'UKE_DAB'",
+          AND sc.enabled AND sc.license_status = 'approved'",
     );
+    push_network_scope(&mut query, service);
     push_network_filters(&mut query, filters);
     query
         .build_query_scalar::<i64>()
@@ -614,19 +701,69 @@ async fn network_count(pool: &PgPool, filters: &BroadcastNetworkFilters) -> Resu
         .map_err(|error| query_error("broadcast network count", error))
 }
 
-async fn site_count(pool: &PgPool, filters: &BroadcastSiteFilters) -> Result<i64, ApiError> {
+async fn site_count(
+    pool: &PgPool,
+    service: BroadcastService,
+    filters: &BroadcastSiteFilters,
+) -> Result<i64, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(
         "SELECT count(*) FROM broadcast_sites s \
          JOIN source_catalog catalog ON catalog.key = s.source_key \
-          AND catalog.enabled AND catalog.license_status = 'approved' \
-         WHERE s.source_key = 'UKE_DAB'",
+          AND catalog.enabled AND catalog.license_status = 'approved'",
     );
-    push_site_filters(&mut query, filters);
+    push_site_scope(&mut query, service);
+    push_site_filters(&mut query, service, filters);
     query
         .build_query_scalar::<i64>()
         .fetch_one(pool)
         .await
         .map_err(|error| query_error("broadcast site count", error))
+}
+
+fn push_network_scope(query: &mut QueryBuilder<Postgres>, service: BroadcastService) {
+    query.push(" WHERE n.source_key = ");
+    query.push_bind(service.source_key());
+    query.push(" ");
+    query.push(service.exclude_5g_sql());
+}
+
+fn push_transmitter_scope(query: &mut QueryBuilder<Postgres>, service: BroadcastService) {
+    query.push(" AND t.source_key = ");
+    query.push_bind(service.source_key());
+    query.push(" ");
+    query.push(service.exclude_5g_sql());
+}
+
+/// Scope sites to the requested source. DVB additionally keeps only sites that
+/// have at least one DVB transmitter, so a site owned solely by the stored 5G
+/// experiment cannot appear and a shared site stays visible without its 5G
+/// transmitters.
+fn push_site_scope(query: &mut QueryBuilder<Postgres>, service: BroadcastService) {
+    query.push(" WHERE s.source_key = ");
+    query.push_bind(service.source_key());
+
+    if service == BroadcastService::Dvb {
+        query.push(
+            " AND EXISTS ( \
+                 SELECT 1 FROM broadcast_transmitters st \
+                 JOIN broadcast_multiplexes sm ON sm.id = st.multiplex_id \
+                 JOIN broadcast_networks n ON n.id = sm.network_id \
+                 WHERE st.site_id = s.id AND st.source_key = ",
+        );
+        query.push_bind(service.source_key());
+        query.push(" ");
+        query.push(service.exclude_5g_sql());
+        query.push(")");
+    }
+}
+
+/// DVB site aggregates ignore current transmitters on the hidden 5G network.
+/// A site without any current transmitter keeps its null `t`/`n` columns and
+/// still renders with partial data.
+fn push_site_visible_transmitters(query: &mut QueryBuilder<Postgres>, service: BroadcastService) {
+    if service == BroadcastService::Dvb {
+        query.push(" AND (t.id IS NULL OR n.standard <> '5G_BROADCAST')");
+    }
 }
 
 fn push_network_filters(query: &mut QueryBuilder<Postgres>, filters: &BroadcastNetworkFilters) {
@@ -643,7 +780,11 @@ fn push_network_filters(query: &mut QueryBuilder<Postgres>, filters: &BroadcastN
     }
 }
 
-fn push_site_filters(query: &mut QueryBuilder<Postgres>, filters: &BroadcastSiteFilters) {
+fn push_site_filters(
+    query: &mut QueryBuilder<Postgres>,
+    service: BroadcastService,
+    filters: &BroadcastSiteFilters,
+) {
     if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
         query.push(" AND (s.name ILIKE ");
         query.push_bind(pattern.clone());
@@ -681,13 +822,16 @@ fn push_site_filters(query: &mut QueryBuilder<Postgres>, filters: &BroadcastSite
             " AND EXISTS ( \
                  SELECT 1 FROM broadcast_transmitters ft \
                  JOIN broadcast_multiplexes fm ON fm.id = ft.multiplex_id \
-                 JOIN broadcast_networks fn ON fn.id = fm.network_id \
+                 JOIN broadcast_networks n ON n.id = fm.network_id \
                  WHERE ft.site_id = s.id AND ft.is_current \
-                   AND ft.source_key = 'UKE_DAB' \
-                   AND (lower(fn.network_key) = lower(",
+                   AND ft.source_key = ",
         );
+        query.push_bind(service.source_key());
+        query.push(" ");
+        query.push(service.exclude_5g_sql());
+        query.push(" AND (lower(n.network_key) = lower(");
         query.push_bind(network);
-        query.push(") OR lower(fn.label) = lower(");
+        query.push(") OR lower(n.label) = lower(");
         query.push_bind(network);
         query.push(")))");
     }
@@ -696,7 +840,7 @@ fn push_site_filters(query: &mut QueryBuilder<Postgres>, filters: &BroadcastSite
 fn query_error(context: &'static str, error: sqlx::Error) -> ApiError {
     super::query_error(
         context,
-        "UKE DAB broadcast query failed",
+        "UKE broadcast query failed",
         "broadcast data unavailable",
         error,
     )
