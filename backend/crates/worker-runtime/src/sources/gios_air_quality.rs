@@ -554,6 +554,17 @@ struct StationList {
     sha256: String,
 }
 
+fn error_chain(error: &reqwest::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
+}
+
 async fn fetch_station_list(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -575,10 +586,7 @@ async fn fetch_station_list(
         {
             Ok(response) => response,
             Err(error) => {
-                let message = format!(
-                    "GIOŚ station-list request failed: {:#}",
-                    error.without_url()
-                );
+                let message = format!("GIOŚ station-list request failed: {}", error_chain(&error));
                 record_cache_error(
                     pool,
                     &url,
@@ -726,7 +734,7 @@ async fn fetch_index(
         .send()
         .await
         .map_err(|error| IndexFailure {
-            message: format!("request failed: {:#}", error.without_url()),
+            message: format!("request failed: {}", error_chain(&error)),
             rate_limited: false,
         })?;
     let status = response.status();
