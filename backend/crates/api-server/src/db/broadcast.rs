@@ -96,6 +96,10 @@ pub struct BroadcastSiteFilters {
 /// Aggregate counts for one service. The visible-network CTE applies the source
 /// gate and the trusted 5G exclusion once; every count joins through it so the
 /// hidden experiment cannot leak into a site or transmitter total.
+///
+/// The site count requires a visible (non-5G) transmitter. Worker-created DAB
+/// sites are always built from transmitter rows, so this preserves the C11a
+/// DAB site count; DVB needs the predicate to drop 5G-only sites.
 fn summary_sql(service: BroadcastService) -> String {
     format!(
         "WITH visible_networks AS ( \
@@ -175,6 +179,11 @@ const TRANSMITTER_COLUMNS: &str = "\
     JOIN source_catalog sc ON sc.key = t.source_key \
      AND sc.enabled AND sc.license_status = 'approved'";
 
+// The network join hides the stored 5G experiment while keeping the site row
+// null-extended. Filtering 5G in WHERE would drop a site whose only current
+// transmitters are 5G even when it also has an expired non-5G permit, making
+// the list disagree with the summary site count. DAB has no 5G rows, so the
+// join predicate leaves its sites unchanged.
 const SITE_COLUMNS: &str = "\
     SELECT s.id, s.source_key, s.external_id, s.name, s.city, s.address, \
            s.voivodeship, s.site_type, \
@@ -182,15 +191,15 @@ const SITE_COLUMNS: &str = "\
            ST_Y(s.location::geometry)::float8 AS lat, \
            ST_X(s.location::geometry)::float8 AS lon, \
            catalog.license, catalog.attribution, \
-           count(t.id) AS transmitter_count, \
+           count(t.id) FILTER (WHERE n.id IS NOT NULL) AS transmitter_count, \
            COALESCE( \
                array_agg(DISTINCT n.label ORDER BY n.label) \
-                   FILTER (WHERE t.id IS NOT NULL), \
+                   FILTER (WHERE t.id IS NOT NULL AND n.id IS NOT NULL), \
                '{}' \
            ) AS networks, \
            COALESCE( \
                array_agg(DISTINCT m.block_or_channel ORDER BY m.block_or_channel) \
-                   FILTER (WHERE t.id IS NOT NULL), \
+                   FILTER (WHERE t.id IS NOT NULL AND n.id IS NOT NULL), \
                '{}' \
            ) AS blocks \
     FROM broadcast_sites s \
@@ -198,7 +207,8 @@ const SITE_COLUMNS: &str = "\
      AND catalog.enabled AND catalog.license_status = 'approved' \
     LEFT JOIN broadcast_transmitters t ON t.site_id = s.id AND t.is_current \
     LEFT JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
-    LEFT JOIN broadcast_networks n ON n.id = m.network_id";
+    LEFT JOIN broadcast_networks n ON n.id = m.network_id \
+     AND n.standard <> '5G_BROADCAST'";
 
 #[derive(Debug, sqlx::FromRow)]
 struct SummaryStatsRow {
@@ -598,7 +608,6 @@ pub async fn list_sites(
 ) -> Result<Page<BroadcastSite>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(SITE_COLUMNS);
     push_site_scope(&mut query, service);
-    push_site_visible_transmitters(&mut query, service);
     push_site_filters(&mut query, service, filters);
     query.push(" GROUP BY s.id, catalog.license, catalog.attribution");
     query.push(" ORDER BY lower(s.name), s.id LIMIT ");
@@ -630,7 +639,6 @@ pub async fn get_site(
 ) -> Result<Option<BroadcastSiteDetail>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(SITE_COLUMNS);
     push_site_scope(&mut query, service);
-    push_site_visible_transmitters(&mut query, service);
     query.push(" AND s.id = ");
     query.push_bind(id);
     query.push(" GROUP BY s.id, catalog.license, catalog.attribution");
@@ -754,15 +762,6 @@ fn push_site_scope(query: &mut QueryBuilder<Postgres>, service: BroadcastService
         query.push(" ");
         query.push(service.exclude_5g_sql());
         query.push(")");
-    }
-}
-
-/// DVB site aggregates ignore current transmitters on the hidden 5G network.
-/// A site without any current transmitter keeps its null `t`/`n` columns and
-/// still renders with partial data.
-fn push_site_visible_transmitters(query: &mut QueryBuilder<Postgres>, service: BroadcastService) {
-    if service == BroadcastService::Dvb {
-        query.push(" AND (t.id IS NULL OR n.standard <> '5G_BROADCAST')");
     }
 }
 

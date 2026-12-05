@@ -1,4 +1,4 @@
-//! Phase C11a UKE DAB+ JSON API tests.
+//! Phase C11 UKE DAB+ and DVB-T/T2 JSON API tests.
 //!
 //! Run with a local PostGIS database and Redis:
 //! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
@@ -125,6 +125,17 @@ async fn dab_summary_reports_counts_freshness_and_licence(pool: PgPool) {
     assert_eq!(body["network_count"], 3);
     assert_eq!(body["multiplex_count"], 4);
     assert_eq!(body["site_count"], 3);
+
+    let stored_sites: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM broadcast_sites WHERE source_key = 'UKE_DAB'")
+            .fetch_one(&state.db)
+            .await
+            .expect("stored DAB sites");
+    assert_eq!(
+        body["site_count"], stored_sites,
+        "worker-created DAB sites are always transmitter-backed, so the generic site filter preserves the C11a count"
+    );
+
     assert_eq!(
         body["transmitter_count"], 3,
         "only current transmitters are counted"
@@ -603,7 +614,10 @@ async fn dvb_summary_reports_counts_and_excludes_stored_5g_rows(pool: PgPool) {
     assert_eq!(body["source_key"], "UKE_DVB");
     assert_eq!(body["network_count"], 4);
     assert_eq!(body["multiplex_count"], 5);
-    assert_eq!(body["site_count"], 4);
+    assert_eq!(
+        body["site_count"], 5,
+        "an expired-only site remains visible when its only current transmitter is 5G"
+    );
     assert_eq!(
         body["transmitter_count"], 6,
         "5G transmitters and expired permits are not counted"
@@ -643,7 +657,7 @@ async fn dvb_summary_reports_counts_and_excludes_stored_5g_rows(pool: PgPool) {
         .expect("stored DVB rows");
     assert_eq!(
         (networks, multiplexes, sites, transmitters, current),
-        (5, 6, 5, 9, 8),
+        (5, 6, 6, 11, 9),
         "the fixture keeps the 5G experiment in the database"
     );
 
@@ -679,7 +693,7 @@ async fn dvb_summary_reports_counts_and_excludes_stored_5g_rows(pool: PgPool) {
             five_g_sites,
             five_g_transmitters
         ),
-        (1, 1, 2, 2),
+        (1, 1, 3, 3),
         "the summary must count only the visible DVB rows"
     );
 }
@@ -869,7 +883,7 @@ async fn dvb_sites_list_filters_and_detail_exclude_5g(pool: PgPool) {
     let fixtures: DvbFixtures = broadcast::seed_dvb(&state.db).await;
 
     let list = body_json(get(&app, "/api/v1/broadcast/dvb/sites", &jar, IP_DVB_SITES).await).await;
-    assert_eq!(list["total"], 4);
+    assert_eq!(list["total"], 5);
     assert!(
         list["items"]
             .as_array()
@@ -914,6 +928,14 @@ async fn dvb_sites_list_filters_and_detail_exclude_5g(pool: PgPool) {
     assert_eq!(expired_site["networks"], serde_json::json!([]));
     assert_eq!(expired_site["blocks"], serde_json::json!([]));
 
+    let expired_plus_5g = item(&list, "external_id", "2006");
+    assert_eq!(
+        expired_plus_5g["transmitter_count"], 0,
+        "a current 5G transmitter must not hide the expired non-5G site"
+    );
+    assert_eq!(expired_plus_5g["networks"], serde_json::json!([]));
+    assert_eq!(expired_plus_5g["blocks"], serde_json::json!([]));
+
     for (query, expected) in [
         ("q=Katowice", 1),
         ("q=2003", 1),
@@ -949,7 +971,7 @@ async fn dvb_sites_list_filters_and_detail_exclude_5g(pool: PgPool) {
         .await,
     )
     .await;
-    assert_eq!(page["total"], 4);
+    assert_eq!(page["total"], 5);
     assert_eq!(page["limit"], 1);
     assert_eq!(page["offset"], 1);
     assert_eq!(page["items"].as_array().expect("items").len(), 1);
@@ -1025,6 +1047,34 @@ async fn dvb_sites_list_filters_and_detail_exclude_5g(pool: PgPool) {
         "detail returns current transmitters only"
     );
 
+    let expired_plus_5g_detail = body_json(
+        get(
+            &app,
+            &format!(
+                "/api/v1/broadcast/dvb/sites/{}",
+                fixtures.lodz_expired_5g_site_id
+            ),
+            &jar,
+            IP_DVB_SITES,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        expired_plus_5g_detail["site"]["external_id"], "2006",
+        "detail must keep an expired non-5G site alive next to a current 5G transmitter"
+    );
+    assert_eq!(expired_plus_5g_detail["site"]["transmitter_count"], 0);
+    assert_eq!(
+        expired_plus_5g_detail["transmitters"],
+        serde_json::json!([]),
+        "the current 5G transmitter is hidden from the DVB detail"
+    );
+    assert!(
+        !expired_plus_5g_detail.to_string().contains("5G Broadcast"),
+        "5G must not leak through the shared-site detail"
+    );
+
     let hidden = get(
         &app,
         &format!("/api/v1/broadcast/dvb/sites/{}", fixtures.gdansk_5g_site_id),
@@ -1084,6 +1134,37 @@ async fn dvb_detail_endpoints_are_scoped_to_the_service(pool: PgPool) {
         let response = get(&app, uri, &jar, IP_DVB_SCOPE).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
     }
+
+    for (uri, expected) in [
+        ("/api/v1/broadcast/dab/networks", 3),
+        ("/api/v1/broadcast/dvb/networks", 4),
+        ("/api/v1/broadcast/dab/sites", 3),
+        ("/api/v1/broadcast/dvb/sites", 5),
+    ] {
+        let body = body_json(get(&app, uri, &jar, IP_DVB_SCOPE).await).await;
+        assert_eq!(body["total"], expected, "list isolation for {uri}");
+    }
+
+    let dab_networks =
+        body_json(get(&app, "/api/v1/broadcast/dab/networks", &jar, IP_DVB_SCOPE).await).await;
+    assert!(
+        dab_networks["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .all(|item| !item["key"].as_str().unwrap_or_default().starts_with("dvb:")),
+        "DAB network list must not expose DVB keys"
+    );
+    let dvb_networks =
+        body_json(get(&app, "/api/v1/broadcast/dvb/networks", &jar, IP_DVB_SCOPE).await).await;
+    assert!(
+        dvb_networks["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .all(|item| !item["key"].as_str().unwrap_or_default().starts_with("dab:")),
+        "DVB network list must not expose DAB keys"
+    );
 }
 
 async fn assert_dvb_gate_hides_data(
@@ -1165,7 +1246,7 @@ async fn dvb_endpoints_hide_data_while_source_gate_is_closed(pool: PgPool) {
     broadcast::open_dvb_gate(&state.db).await;
     let reopened =
         body_json(get(&app, "/api/v1/broadcast/dvb/sites", &jar, IP_DVB_GATE).await).await;
-    assert_eq!(reopened["total"], 4);
+    assert_eq!(reopened["total"], 5);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

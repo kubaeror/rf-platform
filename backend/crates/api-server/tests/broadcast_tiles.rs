@@ -1,4 +1,4 @@
-//! Phase C11a UKE DAB+ MVT tile tests.
+//! Phase C11 UKE DAB+ and DVB-T/T2 MVT tile tests.
 //!
 //! Run with a local PostGIS database and Redis:
 //! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
@@ -261,6 +261,10 @@ async fn broadcast_dvb_site_tiles_render_only_current_dvb_sites(pool: PgPool) {
     assert!(
         !body_contains(&bytes, "Gdańsk"),
         "a site with only 5G transmitters must not render"
+    );
+    assert!(
+        !body_contains(&bytes, "Narutowicza"),
+        "a site with an expired DVB permit and only a current 5G transmitter must not render"
     );
     assert!(
         !body_contains(&bytes, "5G Broadcast"),

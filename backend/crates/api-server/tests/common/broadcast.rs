@@ -10,8 +10,9 @@
 //! - a national MUX3 DVB-T2 network with a current and an expired layer,
 //! - a national MUX8 DVB-T/T2 network on a 7 MHz VHF channel,
 //! - local MUXL1 and cross-border MUX Litwa networks,
-//! - one partial site with only an expired permit and one shared site where a
-//!   current DVB transmitter sits next to a 5G transmitter,
+//! - one partial site with only an expired permit, one shared site where a
+//!   current DVB transmitter sits next to a 5G transmitter, and one site whose
+//!   only current transmitter is 5G next to an expired DVB permit,
 //! - a stored 5G Broadcast experiment that must never leak into the DVB API or
 //!   MVT layer.
 //!
@@ -287,6 +288,7 @@ pub struct DvbFixtures {
     pub wroclaw_site_id: i64,
     pub gdansk_5g_site_id: i64,
     pub opole_shared_site_id: i64,
+    pub lodz_expired_5g_site_id: i64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -436,9 +438,9 @@ async fn dvb_transmitter(
 
 /// Seed a compact DVB-T/T2 fixture covering every DVB-only surface.
 ///
-/// Visible DVB rows: 4 networks, 5 multiplex layers, 4 sites, 6 current
+/// Visible DVB rows: 4 networks, 5 multiplex layers, 5 sites, 6 current
 /// transmitters. Stored but hidden 5G rows: 1 network, 1 multiplex layer,
-/// 2 sites, 2 current transmitters.
+/// 3 sites, 3 current transmitters.
 pub async fn seed_dvb(pool: &PgPool) -> DvbFixtures {
     sqlx::query(
         "UPDATE source_freshness
@@ -639,6 +641,18 @@ pub async fn seed_dvb(pool: &PgPool) -> DvbFixtures {
         "SLR",
     )
     .await;
+    let lodz_expired_5g_site_id = dvb_site(
+        pool,
+        "2006",
+        "Łódź, ul. Narutowicza 1",
+        19.458,
+        51.77,
+        "łódzkie",
+        "Łódź",
+        "ul. Narutowicza 1",
+        "RTON",
+    )
+    .await;
 
     dvb_transmitter(
         pool,
@@ -766,6 +780,34 @@ pub async fn seed_dvb(pool: &PgPool) -> DvbFixtures {
         '9',
     )
     .await;
+    dvb_transmitter(
+        pool,
+        mux3_43,
+        lodz_expired_5g_site_id,
+        "DC.WRT.DVB.8.2015",
+        "Wygasło",
+        false,
+        2_000,
+        "DVB-T",
+        "2015-01-01",
+        "2026-01-01",
+        'a',
+    )
+    .await;
+    dvb_transmitter(
+        pool,
+        five_g_21,
+        lodz_expired_5g_site_id,
+        "DC.WRT.5G.3.2024",
+        "Obowiązuje",
+        true,
+        1_500,
+        "5G Broadcast",
+        "2024-01-01",
+        "2030-12-31",
+        'b',
+    )
+    .await;
 
     DvbFixtures {
         warsaw_site_id,
@@ -773,6 +815,7 @@ pub async fn seed_dvb(pool: &PgPool) -> DvbFixtures {
         wroclaw_site_id,
         gdansk_5g_site_id,
         opole_shared_site_id,
+        lodz_expired_5g_site_id,
     }
 }
 
