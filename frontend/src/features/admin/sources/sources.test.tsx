@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { SOURCE_CATEGORIES } from '@/features/admin/sources/useSources'
 import { AdminSourcesPage } from '@/routes/AdminSourcesPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -117,6 +118,10 @@ async function selectOption(
   await user.click(screen.getByRole('combobox', { name: combobox }))
   await user.click(await screen.findByRole('option', { name: option }))
 }
+
+it('does not expose the worker-only BROADCAST category as a source filter', () => {
+  expect(SOURCE_CATEGORIES).not.toContain('BROADCAST')
+})
 
 describe('AdminSourcesPage', () => {
   it('renders seeded sources grouped by category', async () => {

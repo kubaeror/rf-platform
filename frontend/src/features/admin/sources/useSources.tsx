@@ -5,16 +5,28 @@ import { apiFetch, type ApiError } from '@/lib/api'
 import { formatCount } from '@/lib/format'
 import type { SortDirection, SourceSort, SourceStatus, SourcesResponse } from '@/types/api'
 
-import { WORKER_CATEGORY_ORDER } from '../workers/useWorkers'
-
 /** The admin source view always refreshes on this cadence. */
 export const SOURCES_REFETCH_INTERVAL_MS = 30_000
 
 /** Search input changes are only sent to the API after this pause. */
 export const SOURCES_SEARCH_DEBOUNCE_MS = 250
 
-/** Canonical category order, shared with the Workers page. */
-export const SOURCE_CATEGORIES = WORKER_CATEGORY_ORDER
+/**
+ * Canonical source-category order. This is deliberately separate from the
+ * worker category order: `BROADCAST` is a worker-only category and must never
+ * be sent as a source filter.
+ */
+export const SOURCE_CATEGORIES = [
+  'UKE_PL',
+  'UKE_OPEN_DATA',
+  'EXTERNAL_STATIC',
+  'LIVE_RF',
+  'MESH_LORA',
+  'DMR_NETWORKS',
+  'ENVIRONMENT',
+  'GEOSPATIAL',
+  'DERIVED',
+] as const
 
 /** Every auth mode accepted by the source catalog. */
 export const SOURCE_AUTH_MODES = [
@@ -64,7 +76,7 @@ export interface SourceCategoryGroup {
 /**
  * Group sources by category.
  *
- * Canonical categories are ordered as `WORKER_CATEGORY_ORDER`; `desc` reverses
+ * Canonical categories are ordered as `SOURCE_CATEGORIES`; `desc` reverses
  * only that canonical sequence. Unknown categories always stay last.
  */
 export function groupSourcesByCategory(

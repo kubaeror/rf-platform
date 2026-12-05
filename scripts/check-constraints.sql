@@ -767,6 +767,16 @@ BEGIN
     NULL;
   END;
 
+  BEGIN
+    INSERT INTO broadcast_networks (source_key, network_key, label, scope)
+    VALUES
+        ('MISSING_SOURCE', 'dab:check-constraints-missing-source',
+         'Missing source', 'national');
+    RAISE EXCEPTION 'unknown broadcast network source accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
   INSERT INTO broadcast_multiplexes
       (network_id, source_key, mux_key, block_or_channel, frequency_hz,
        region_label, valid_from, valid_to, status)
@@ -853,6 +863,17 @@ BEGIN
     NULL;
   END;
 
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz, status)
+    VALUES
+        (v_network_id, 'MISSING_SOURCE',
+         'dab:check-constraints-missing-source', '6B', 181936000, 'active');
+    RAISE EXCEPTION 'unknown multiplex source accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
   INSERT INTO broadcast_sites
       (source_key, external_id, name, location, voivodeship, city, address,
        site_type, height_amsl_m)
@@ -891,6 +912,16 @@ BEGIN
         ('UKE_DAB', '2958003', 'Bad height', -1001);
     RAISE EXCEPTION 'out-of-range broadcast site height accepted';
   EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_sites (source_key, external_id, name)
+    VALUES
+        ('MISSING_SOURCE', 'check-constraints-missing-source',
+         'Missing source');
+    RAISE EXCEPTION 'unknown broadcast site source accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
     NULL;
   END;
 
@@ -988,6 +1019,19 @@ BEGIN
         (999999999, v_site_id, 'UKE_DAB', 'missing-mux', 'Pozwolenie',
          'T-DAB', repeat('1', 64));
     RAISE EXCEPTION 'transmitter without a multiplex accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'MISSING_SOURCE',
+         'check-constraints-missing-source', 'Pozwolenie', 'T-DAB',
+         repeat('9', 64));
+    RAISE EXCEPTION 'unknown transmitter source accepted';
   EXCEPTION WHEN foreign_key_violation THEN
     NULL;
   END;

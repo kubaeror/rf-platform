@@ -219,6 +219,11 @@ UNION ALL SELECT 'station_channels', count(*) FROM station_channels
 UNION ALL SELECT 'ingest_runs', count(*) FROM ingest_runs
 UNION ALL SELECT 'env_stations', count(*) FROM env_stations
 UNION ALL SELECT 'env_current', count(*) FROM env_current
+UNION ALL SELECT 'broadcast_networks', count(*) FROM broadcast_networks
+UNION ALL SELECT 'broadcast_multiplexes', count(*) FROM broadcast_multiplexes
+UNION ALL SELECT 'broadcast_sites', count(*) FROM broadcast_sites
+UNION ALL SELECT 'broadcast_transmitters', count(*) FROM broadcast_transmitters
+UNION ALL SELECT 'broadcast_transmitter_history', count(*) FROM broadcast_transmitter_history
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```

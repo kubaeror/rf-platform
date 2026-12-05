@@ -5578,6 +5578,45 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1
         FROM pg_constraint
+        WHERE conname = 'broadcast_multiplexes_source_key_fkey'
+          AND conrelid = to_regclass('public.broadcast_multiplexes')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.source_catalog')
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (source_key) REFERENCES source_catalog(key)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key broadcast_multiplexes.source_key -> source_catalog.key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_sites_source_key_fkey'
+          AND conrelid = to_regclass('public.broadcast_sites')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.source_catalog')
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (source_key) REFERENCES source_catalog(key)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key broadcast_sites.source_key -> source_catalog.key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'broadcast_transmitters_source_key_fkey'
+          AND conrelid = to_regclass('public.broadcast_transmitters')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.source_catalog')
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (source_key) REFERENCES source_catalog(key)%'
+    ) THEN
+        RAISE EXCEPTION 'missing foreign key broadcast_transmitters.source_key -> source_catalog.key';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
         WHERE conname = 'broadcast_multiplexes_network_id_fkey'
           AND conrelid = to_regclass('public.broadcast_multiplexes')
           AND contype = 'f'
@@ -5706,12 +5745,23 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1
         FROM pg_constraint
+        WHERE conname = 'broadcast_networks_standard_chk'
+          AND conrelid = to_regclass('public.broadcast_networks')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) = $chk$CHECK ((standard = 'DAB'::text))$chk$
+    ) THEN
+        RAISE EXCEPTION 'broadcast_networks_standard_chk must pin standard to DAB';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
         WHERE conname = 'broadcast_transmitters_system_chk'
           AND conrelid = to_regclass('public.broadcast_transmitters')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) LIKE '%T-DAB%'
+          AND pg_get_constraintdef(oid) = $chk$CHECK ((system = 'T-DAB'::text))$chk$
     ) THEN
-        RAISE EXCEPTION 'broadcast_transmitters_system_chk must allow T-DAB';
+        RAISE EXCEPTION 'broadcast_transmitters_system_chk must pin system to T-DAB';
     END IF;
 END
 $$;
@@ -5762,6 +5812,18 @@ BEGIN
                 idx, tbl, method, first_col, second_col;
         END IF;
     END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        WHERE ic.relname = 'broadcast_transmitter_history_transmitter_observed_idx'
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'transmitter_id'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'observed_at'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%observed_at DESC%'
+    ) THEN
+        RAISE EXCEPTION 'broadcast_transmitter_history_transmitter_observed_idx must be (transmitter_id, observed_at DESC)';
+    END IF;
 END
 $$;
 

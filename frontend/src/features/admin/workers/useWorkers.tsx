@@ -33,6 +33,7 @@ export const WORKER_CATEGORY_ORDER = [
   'ENVIRONMENT',
   'GEOSPATIAL',
   'DERIVED',
+  'BROADCAST',
 ] as const
 
 /** Every category value accepted by `GET /api/v1/admin/workers?category=`. */

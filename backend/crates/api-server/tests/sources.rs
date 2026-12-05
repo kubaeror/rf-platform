@@ -184,6 +184,7 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
 
     for query in [
         "category=NOPE",
+        "category=BROADCAST",
         "auth_mode=NOPE",
         "acquisition_mode=NOPE",
         "sort=nope",

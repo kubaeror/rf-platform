@@ -178,7 +178,7 @@ const WORKER_RUNS_SQL: &str = "\
 ///
 /// `UNCATEGORIZED` is an API fallback for heartbeat-only rows, not a database
 /// catalog value.
-pub const WORKER_CATEGORIES: [&str; 10] = [
+pub const WORKER_CATEGORIES: [&str; 11] = [
     "UKE_PL",
     "UKE_OPEN_DATA",
     "EXTERNAL_STATIC",
@@ -188,6 +188,7 @@ pub const WORKER_CATEGORIES: [&str; 10] = [
     "ENVIRONMENT",
     "GEOSPATIAL",
     "DERIVED",
+    "BROADCAST",
     "UNCATEGORIZED",
 ];
 

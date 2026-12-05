@@ -1291,6 +1291,10 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         5
     );
     assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=BROADCAST").await,
+        vec!["uke-dab-worker"]
+    );
+    assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=UNCATEGORIZED").await,
         vec!["legacy-worker"]
     );
