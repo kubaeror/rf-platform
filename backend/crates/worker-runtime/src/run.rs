@@ -188,11 +188,15 @@ pub async fn run_once_at(
         error.as_deref(),
     )
     .await?;
+    // `now` is injectable so tests can pin validity/budget timestamps. The
+    // run duration must still use the real clock; otherwise production rows
+    // always record a zero-length run.
+    let finished_at = Utc::now().max(now);
     record_run(
         pool,
         source.worker_name(),
         started_at,
-        now,
+        finished_at,
         status,
         stats,
         error.as_deref(),

@@ -1,0 +1,6 @@
+# The UKE DAB+ fixture CSVs are deliberately CP1250 with CRLF line endings so
+# the parser is tested against the real producer format. Treat them as binary
+# for diff/whitespace purposes; do not normalize their encoding or line endings.
+backend/crates/worker-runtime/tests/fixtures/phase_c11/*.csv -text
+backend/crates/worker-runtime/tests/fixtures/phase_c11/**/*.csv -text
+backend/crates/worker-runtime/tests/fixtures/phase_c11/dab.zip binary

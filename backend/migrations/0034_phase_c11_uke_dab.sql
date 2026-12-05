@@ -272,9 +272,9 @@ ALTER TABLE worker_catalog ADD CONSTRAINT worker_catalog_category_chk CHECK (
 );
 
 -- Source and worker catalog seeds. UKE DAB+ data are CC BY 4.0, key-free, and
--- approved. The monthly resource list is polled daily by the worker, but the
--- catalog refresh interval and budget stay monthly-scale because the ZIP only
--- changes once a month.
+-- approved. The resource list is polled daily (`refresh_interval_secs=86400`),
+-- which is also the fetch-budget retry interval after failures. The worker
+-- loop itself stays monthly (`2592000s`) because the ZIP only changes monthly.
 INSERT INTO source_catalog
     (key, name, category, license, attribution, enabled, auth_mode, key_free,
      terms_url, license_status, privacy_review, data_freshness,

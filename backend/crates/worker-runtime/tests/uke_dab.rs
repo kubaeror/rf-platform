@@ -264,12 +264,14 @@ fn merges_regular_experimental_expired_pending_and_revoked_rows() {
             .all(|row| row.decision_number != "EDGE.WAW.EXP.2026"),
         "the exact experimental target must be revoked"
     );
-    assert!(
-        snapshot
-            .transmitters
-            .iter()
-            .all(|row| row.decision_number != "EDGE.WAW.REVOKE.2026")
-    );
+    let waw_rows: Vec<&TransmitterDraft> = snapshot
+        .transmitters
+        .iter()
+        .filter(|row| row.site_external_id == "9100008")
+        .collect();
+    assert_eq!(waw_rows.len(), 1);
+    assert_eq!(waw_rows[0].decision_number, "EDGE.WAW.REG.2022");
+    assert!(waw_rows[0].is_current);
 
     // `Uchylenie w części` is not a full revocation. The target decision stays
     // current and the partial event never becomes a transmitter.
