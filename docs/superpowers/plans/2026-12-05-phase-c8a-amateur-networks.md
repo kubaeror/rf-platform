@@ -185,5 +185,5 @@
 **Interfaces:**
 - Docs: source/licence/attribution, PZK private/non-commercial condition, DVRef callsign gate, PZK bbox/prefix, masks, AllStar no IPs, BrandMeister talkgroups only, counts.
 - Deploy: migration 0036, API/frontend, `rf-pzk-repeaters-worker`, `rf-brandmeister-talkgroups-worker`, `rf-allstar-nodes-worker`, `rf-m17-reflectors-worker`; no DVRef app.
-- Post-deploy: PZK ~646 nodes, BrandMeister 1,851 talkgroups, AllStar ~61 nodes, M17 234 reflectors/3 PL; UKE/C11 counts unchanged; DVRef absent.
+- Post-deploy: PZK ~646 nodes, BrandMeister 1,851 talkgroups, AllStar 66 nodes, M17 234 reflectors/3 PL; UKE/C11 counts unchanged; DVRef absent.
 - Full gates; PR/CI/merge; deploy migration/API/frontend/workers.

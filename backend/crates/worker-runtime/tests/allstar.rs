@@ -115,11 +115,10 @@ fn polish_prefix_must_be_followed_by_a_district_digit() {
 }
 
 #[test]
-fn malformed_short_and_long_rows_are_skipped_without_failing_the_snapshot() {
+fn short_rows_and_invalid_nodes_are_skipped_without_failing_the_snapshot() {
     let parsed = parse(&body(&[
         "1|SP9TT|ok|site",
         "2|SP9TT",
-        "3|SP9TT|too|many|columns",
         "not-numeric|SP9TT|bad|node",
         "0|SP9TT|zero|node",
         "4||missing callsign|site",
@@ -128,8 +127,33 @@ fn malformed_short_and_long_rows_are_skipped_without_failing_the_snapshot() {
 
     assert_eq!(parsed.nodes.len(), 1);
     assert_eq!(parsed.nodes[0].external_id, "1");
-    assert_eq!(parsed.source_rows, 6);
-    assert_eq!(parsed.skipped, 5);
+    assert_eq!(parsed.source_rows, 5);
+    assert_eq!(parsed.skipped, 4);
+}
+
+#[test]
+fn extra_pipes_are_kept_in_the_free_text_location() {
+    let parsed = parse(&body(&[
+        "41491|SP9TT|Node|Tarnowskie Gory | Poland",
+        "45136|SP0E|Radio|Warszawa | Mazowieckie | PL",
+    ]))
+    .unwrap();
+
+    assert_eq!(parsed.nodes.len(), 2);
+    assert_eq!(
+        parsed.nodes[0].location_text.as_deref(),
+        Some("Tarnowskie Gory | Poland")
+    );
+    assert_eq!(
+        parsed.nodes[1].location_text.as_deref(),
+        Some("Warszawa | Mazowieckie | PL")
+    );
+    assert_eq!(
+        parsed.nodes[1].raw["location"],
+        "Warszawa | Mazowieckie | PL"
+    );
+    assert_eq!(parsed.source_rows, 2);
+    assert_eq!(parsed.skipped, 0);
 }
 
 #[test]

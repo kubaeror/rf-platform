@@ -89,7 +89,11 @@ impl MockServer {
 }
 
 fn pl_line(id: u32) -> String {
-    format!("{id}|SP9T{id:03}|Node {id}|Site {id}")
+    if id == 1 {
+        format!("{id}|SP9T{id:03}|Node {id}|Site {id} | Main")
+    } else {
+        format!("{id}|SP9T{id:03}|Node {id}|Site {id}")
+    }
 }
 
 fn snapshot(ids: impl IntoIterator<Item = u32>) -> Vec<u8> {
@@ -100,7 +104,7 @@ fn snapshot(ids: impl IntoIterator<Item = u32>) -> Vec<u8> {
     lines.push("9004|OE1ABC|Austrian node|Vienna".to_string());
     lines.push("9005|SPARE|Spare placeholder|Falls City".to_string());
     lines.push("not-a-node|SP9BAD|Broken node|Nowhere".to_string());
-    lines.push("9006|SP9TOO|too|many|columns".to_string());
+    lines.push("9006|SP9TOO|too".to_string());
     lines.push(String::new());
     lines.push(";Generated at 2026-12-05 11:58:54 UTC by aws-east1a-portal0".to_string());
     lines.join("\n").into_bytes()
@@ -243,7 +247,11 @@ async fn full_run_upserts_polish_nodes_and_network_provenance(pool: PgPool) {
     assert_eq!(node.4, None, "no frequency is invented");
     assert_eq!(node.5, None, "no offset is invented");
     assert!(node.6, "AllStar nodes are not geocoded");
-    assert_eq!(node.7.as_deref(), Some("Site 1"));
+    assert_eq!(
+        node.7.as_deref(),
+        Some("Site 1 | Main"),
+        "extra pipes stay in the location"
+    );
     assert_eq!(node.8.as_deref(), Some("PL"));
     assert_eq!(node.9, None, "no status is invented");
     assert_eq!(node.10, "ALLSTAR");
@@ -257,7 +265,7 @@ async fn full_run_upserts_polish_nodes_and_network_provenance(pool: PgPool) {
             "node": "1",
             "callsign": "SP9T001",
             "description": "Node 1",
-            "location": "Site 1",
+            "location": "Site 1 | Main",
         })
     );
     let raw = node.15.as_object().unwrap();
@@ -604,6 +612,55 @@ async fn never_writes_uke_or_c11_tables(pool: PgPool) {
         let actual: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
         assert_eq!(actual, 0, "{table} remains untouched");
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn gennodes_override_is_rejected_before_fetch(pool: PgPool) {
+    let mock = MockServer::start(snapshot(1..=40)).await;
+    let updated = sqlx::query(
+        "UPDATE source_catalog
+         SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 10
+         WHERE key = 'ALLSTAR'",
+    )
+    .bind(format!("{}/gennodes.php?format=raw", mock.base_url))
+    .execute(&pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(updated, 1);
+
+    let error = run_allstar(&pool)
+        .await
+        .expect_err("gennodes.php must never be fetched");
+    assert!(
+        error.to_string().contains("gennodes.php"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        mock.requests().await.is_empty(),
+        "the gennodes guard runs before any HTTP request"
+    );
+
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM amateur_nodes WHERE network_id = 'ALLSTAR'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
+    let network_last_seen: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT last_seen FROM amateur_networks WHERE network_id = 'ALLSTAR'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(network_last_seen, None);
+    let last_success: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'ALLSTAR'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(last_success, None);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

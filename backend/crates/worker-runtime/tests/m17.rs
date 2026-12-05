@@ -151,12 +151,14 @@ fn fixture_uses_dns_for_the_reflector_that_has_no_ipv4_and_keeps_empty_modules()
 }
 
 #[test]
-fn accepts_the_cc_by_4_license_url_or_literal() {
+fn accepts_only_exact_cc_by_4_license_url_or_literal_forms() {
     for license in [
         "https://creativecommons.org/licenses/by/4.0/",
+        "https://creativecommons.org/licenses/by/4.0",
+        "http://creativecommons.org/licenses/by/4.0/",
         "CC BY 4.0",
-        "Licensed under CC BY 4.0",
         "cc-by-4.0",
+        "  CC BY 4.0  ",
     ] {
         let payload = one(metadata(json!({"license": license})), json!({}));
         parse(&payload).unwrap_or_else(|error| panic!("{license} must be accepted: {error}"));
@@ -169,10 +171,15 @@ fn rejects_missing_or_wrong_licenses() {
         json!(null),
         json!(""),
         json!("CC BY-SA 4.0"),
+        json!("CC BY-NC 4.0"),
+        json!("CC BY 4.0 NC"),
+        json!("CC BY 4.0 SA"),
+        json!("Not CC BY 4.0"),
+        json!("Licensed under CC BY 4.0"),
         json!("All rights reserved"),
     ] {
         let error = parse(&one(metadata(json!({"license": license})), json!({})))
-            .expect_err("licence must be CC BY 4.0");
+            .expect_err("licence must be an exact CC BY 4.0 form");
         assert!(
             error.to_string().contains("CC BY 4.0"),
             "unexpected error for {license}: {error}"
@@ -181,21 +188,39 @@ fn rejects_missing_or_wrong_licenses() {
 }
 
 #[test]
-fn requires_the_dvref_attribution() {
+fn requires_the_exact_dvref_attribution() {
     for attribution in [
         json!(null),
         json!(""),
         json!("Reflector data provided by M17 Project"),
+        json!("Reflector data NOT provided by DVRef"),
+        json!("Reflector data provided by DVRef — https://evil.example/"),
     ] {
         let error = parse(&one(
             metadata(json!({"attribution": attribution})),
             json!({}),
         ))
-        .expect_err("the DVRef attribution is required");
+        .expect_err("the exact DVRef attribution is required");
         assert!(
             error.to_string().contains("DVRef"),
             "unexpected error: {error}"
         );
+    }
+}
+
+#[test]
+fn accepts_the_explicit_dvref_attribution_allowlist() {
+    for attribution in [
+        "Reflector data provided by DVRef — https://dvref.com/",
+        "Reflector data provided by DVRef - https://dvref.com/",
+        "Reflector data provided by DVRef",
+        "Data provided by DVRef",
+    ] {
+        parse(&one(
+            metadata(json!({"attribution": attribution})),
+            json!({}),
+        ))
+        .unwrap_or_else(|error| panic!("{attribution} must be accepted: {error}"));
     }
 }
 

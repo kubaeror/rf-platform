@@ -93,13 +93,36 @@ fn text(object: &Map<String, Value>, key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-/// Accepts the licence URL used by the generated host file as well as the
-/// literal "CC BY 4.0" form used in the source catalog and documentation.
+/// Exact licence forms accepted from `_metadata.license`. The live host file
+/// publishes the Creative Commons URL; the literal forms are accepted for
+/// fixtures/documentation. Substrings, negations, and SA/NC variants are not.
+const CC_BY_4_LICENSES: &[&str] = &[
+    "cc by 4.0",
+    "cc-by-4.0",
+    "https://creativecommons.org/licenses/by/4.0",
+    "https://creativecommons.org/licenses/by/4.0/",
+    "http://creativecommons.org/licenses/by/4.0",
+    "http://creativecommons.org/licenses/by/4.0/",
+];
+
+/// Exact attribution forms accepted from `_metadata.attribution`. The live
+/// file uses the em-dash form; a hyphen and two short forms cover the same
+/// DVRef credit without accepting negations or arbitrary extra URLs.
+const DVREF_ATTRIBUTIONS: &[&str] = &[
+    "reflector data provided by dvref — https://dvref.com/",
+    "reflector data provided by dvref - https://dvref.com/",
+    "reflector data provided by dvref",
+    "data provided by dvref",
+];
+
 fn is_cc_by_4(license: &str) -> bool {
-    let license = license.to_ascii_lowercase();
-    license.contains("cc by 4.0")
-        || license.contains("cc-by-4.0")
-        || license.contains("creativecommons.org/licenses/by/4.0")
+    let license = license.trim().to_ascii_lowercase();
+    CC_BY_4_LICENSES.contains(&license.as_str())
+}
+
+fn is_dvref_attribution(attribution: &str) -> bool {
+    let attribution = attribution.trim().to_ascii_lowercase();
+    DVREF_ATTRIBUTIONS.contains(&attribution.as_str())
 }
 
 fn modules(value: Option<&Value>) -> Vec<String> {
@@ -198,8 +221,8 @@ pub fn parse(body: &[u8]) -> Result<M17Snapshot> {
     let attribution = text(metadata, "attribution").ok_or_else(|| {
         anyhow!("M17 host file has no _metadata.attribution (DVRef attribution required)")
     })?;
-    if !attribution.to_ascii_lowercase().contains("dvref") {
-        bail!("M17 host file attribution does not credit DVRef: {attribution:?}");
+    if !is_dvref_attribution(&attribution) {
+        bail!("M17 host file attribution is not the expected DVRef attribution: {attribution:?}");
     }
 
     let rows = object

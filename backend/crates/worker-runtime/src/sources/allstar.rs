@@ -29,8 +29,9 @@ pub const DEFAULT_ENDPOINT: &str = "https://allmondb.allstarlink.org/allmondb.ph
 pub const USER_AGENT_VALUE: &str = "rf-platform-allstar/0.1";
 
 /// The smallest Polish-node snapshot treated as complete. The live AllMon
-/// listing currently has 66 valid Polish nodes (70 two-letter prefix matches,
-/// four of which are non-callsign labels); anything below this floor is a
+/// sample has 76 case-insensitive two-letter prefix matches; ten are
+/// non-callsign labels (`SPOTNIK-ASL`, `SouthWest Hub`, and eight `SPARE`
+/// variants), leaving 66 valid Polish nodes. Anything below this floor is a
 /// truncated fetch or a format change, not a legitimate six-hour update.
 pub const MIN_POLISH_NODES: usize = 30;
 
@@ -65,6 +66,17 @@ fn optional(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+/// Splits an AllMon line into the four documented fields. Additional pipes
+/// belong to the free-text location, which is allowed to contain `|`.
+fn split_fields(line: &str) -> Option<(&str, &str, &str, &str)> {
+    let mut parts = line.splitn(4, '|');
+    let node = parts.next()?;
+    let callsign = parts.next()?;
+    let description = parts.next()?;
+    let location = parts.next()?;
+    Some((node, callsign, description, location))
+}
+
 /// A Polish callsign starts with one of the documented prefixes followed by a
 /// district digit (`SP9TT`, `SQ5FBI`, `SR5P`, `HF4ALL`, `3Z9TEST`). Requiring
 /// the digit rejects non-callsign labels such as `SPARE` and `SPOTNIK-ASL`
@@ -78,10 +90,11 @@ fn polish_callsign(callsign: &str) -> bool {
 }
 
 /// Parses the complete AllMon listing. Blank lines and the semicolon-prefixed
-/// generated footer are ignored. Every other line must have exactly four pipe
-/// fields, a positive integer node number, and a Polish callsign; invalid lines
-/// are counted in `skipped` instead of failing the snapshot. Duplicate node
-/// numbers collapse to the last line and also count as skipped.
+/// generated footer are ignored. Every other line must have at least four pipe
+/// fields, a positive integer node number, and a Polish callsign; extra pipes
+/// are kept as part of the free-text location. Invalid lines are counted in
+/// `skipped` instead of failing the snapshot. Duplicate node numbers collapse
+/// to the last line and also count as skipped.
 pub fn parse(body: &[u8]) -> Result<AllstarSnapshot> {
     let text = std::str::from_utf8(body).context("AllStar AllMon response is not valid UTF-8")?;
 
@@ -96,22 +109,16 @@ pub fn parse(body: &[u8]) -> Result<AllstarSnapshot> {
         }
         source_rows += 1;
 
-        let fields: Vec<&str> = line.split('|').collect();
-        if fields.len() != 4 {
-            skipped += 1;
-            continue;
-        }
-
-        let Some(node_number) = fields[0]
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .filter(|number| *number > 0)
-        else {
+        let Some((node, callsign, description, location)) = split_fields(line) else {
             skipped += 1;
             continue;
         };
-        let callsign = fields[1].trim();
+
+        let Some(node_number) = node.trim().parse::<u64>().ok().filter(|number| *number > 0) else {
+            skipped += 1;
+            continue;
+        };
+        let callsign = callsign.trim();
         if !polish_callsign(callsign) {
             skipped += 1;
             continue;
@@ -119,8 +126,8 @@ pub fn parse(body: &[u8]) -> Result<AllstarSnapshot> {
 
         let external_id = node_number.to_string();
         let callsign = callsign.to_ascii_uppercase();
-        let name = optional(fields[2]);
-        let location_text = optional(fields[3]);
+        let name = optional(description);
+        let location_text = optional(location);
         let raw = json!({
             "node": external_id,
             "callsign": callsign,
@@ -144,6 +151,19 @@ pub fn parse(body: &[u8]) -> Result<AllstarSnapshot> {
         source_rows,
         skipped,
     })
+}
+
+/// Rejects any configured endpoint whose path is `gennodes.php`. AllStar's
+/// `gennodes.php` exposes connection data and IP addresses; only `allmondb.php`
+/// may ever be fetched.
+fn is_gennodes_url(url: &str) -> bool {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    path.ends_with("gennodes.php")
 }
 
 /// Rejects a truncated or partial Polish snapshot before it can touch the
@@ -480,6 +500,9 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(DEFAULT_ENDPOINT);
+    if is_gennodes_url(url) {
+        bail!("AllStar gennodes.php is never fetched; configure allmondb.php");
+    }
 
     let now = Utc::now();
     let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
