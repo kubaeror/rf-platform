@@ -92,7 +92,9 @@ DECLARE
         'broadcast_networks', 'broadcast_multiplexes', 'broadcast_sites',
         'broadcast_transmitters', 'broadcast_transmitter_history',
         'amateur_networks', 'amateur_talkgroups', 'amateur_nodes',
-        'amateur_reflectors', 'amateur_optouts'
+        'amateur_reflectors', 'amateur_optouts',
+        'external_maritime_features', 'external_bathymetry_contours',
+        'external_seabed_habitats'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'

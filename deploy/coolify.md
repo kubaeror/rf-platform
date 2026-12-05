@@ -195,7 +195,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0036` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0037` first,
 then the API/frontend release, then the seventeen deployable apps (plus the
 gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
@@ -233,7 +233,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 36 for this release.
+report schema 37 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -245,7 +245,7 @@ stay `MISSING`, never 0, and the worker must respect the GIOŚ courtesy limit
 (no more than two requests per hour per resource; one station-index sweep per
 hour). Do not add retry storms or a second sweep.
 
-After migration `0036`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+After migration `0037`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
 enabled/approved and, after the worker's first run:
@@ -338,7 +338,7 @@ review. For NOAA SWPC, confirm after the worker's first run:
 
 ### Phase C8a amateur-network runbook
 
-Deploy migration `0036` and the API/frontend release first. Then create the
+Deploy migration `0037` and the API/frontend release first. Then create the
 four amateur worker apps (`rf-pzk-repeaters-worker`,
 `rf-brandmeister-talkgroups-worker`, `rf-allstar-nodes-worker`, and
 `rf-m17-reflectors-worker`) with the shared `DATABASE_URL`/`S3_*` environment,
@@ -922,7 +922,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 36), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 37), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1007,7 +1007,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0036`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0037`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1030,6 +1030,9 @@ plus the relaxed `broadcast_networks.standard` and
 `broadcast_transmitters.system` allowlists, and
 `0036_phase_c8a_amateur_networks.sql` for the PZK, BrandMeister talkgroup,
 AllStarLink, M17, and DVRef amateur tables, catalog category, and
+source/worker/freshness seeds, and
+`0037_phase_c12a_maritime.sql` for the SIPAM/EMODnet maritime external tables,
+the `MARITIME` and `SPECTRUM` catalog categories, and the six C12a
 source/worker/freshness seeds). The deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -2522,11 +2525,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 36). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 37). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0036_phase_c8a_amateur_networks.sql`.
+`0037_phase_c12a_maritime.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

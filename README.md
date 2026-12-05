@@ -148,7 +148,8 @@ rf-platform/
     │   ├── 0033_phase_c10_gios_air_quality.sql
     │   ├── 0034_phase_c11_uke_dab.sql
     │   ├── 0035_phase_c11b_uke_dvb.sql
-    │   └── 0036_phase_c8a_amateur_networks.sql
+    │   ├── 0036_phase_c8a_amateur_networks.sql
+    │   └── 0037_phase_c12a_maritime.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -622,9 +623,9 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0036` (`EXPECTED_SCHEMA_VERSION` 36).
-The seeded catalogs contain 40 `source_catalog` rows and 29 `worker_catalog`
-rows, and the `/admin/data-status` worker list has the same 29 rows; the
+The current schema is migration `0037` (`EXPECTED_SCHEMA_VERSION` 37).
+The seeded catalogs contain 46 `source_catalog` rows and 35 `worker_catalog`
+rows, and the `/admin/data-status` worker list has the same 35 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
 `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
@@ -632,7 +633,11 @@ rows, and the `/admin/data-status` worker list has the same 29 rows; the
 `enabled=false, license_status='approved'` with `auth_mode='FREE_APPROVAL'` and
 `api_key_env='DVREF_CALLSIGN'` until a licensed callsign is configured. PZK is
 enabled only under its private/non-commercial exception and must be disabled if
-the deployment becomes public or commercial. The `GIOS` source is seeded
+the deployment becomes public or commercial. The four C12a maritime sources
+`SIPAM`, `EMODNET_BATHY`, `EMODNET_HABITATS`, and `EMODNET_HA` are seeded
+`enabled=true, license_status='approved'` (key-free); `EFIS` and `GFW` stay
+`enabled=false, license_status='pending'` because their reuse licences are not
+confirmed. The `GIOS` source is seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free), and the
 `NOAA_SWPC` source is also seeded `enabled=true, license_status='approved'`
 (public domain, key-free), while the `LORAWAN` source is seeded
@@ -694,6 +699,23 @@ major PostgreSQL upgrade before restoring or migrating production.
   opt-outs are checked before every worker upsert. Rows store public callsigns
   and repeater/reflector metadata only: no owner names, emails, postal
   addresses, or IPs, and no public bulk export.
+- **`external_maritime_features`** — one generic PostGIS table for SIPAM
+  maritime zones, ports, wrecks, restricted zones, traffic routes, cables,
+  safety zones, and offshore wind farms and for selected EMODnet Human
+  Activities layers. Geometry is generic because the sources mix points, lines,
+  and polygons; `source` and `feature_type` separate the official SIPAM layers
+  from supplementary EMODnet data. `attributes` is factual data only: SIPAM
+  CC BY-NC-SA free-text descriptions, comments, notes, and
+  `additional_description` are never stored.
+- **`external_bathymetry_contours`** — EMODnet DTM 2024 depth contours in
+  EPSG:4326, one `LineString` per contour with integer `elevation_m`. The data
+  is CC BY 4.0 and **not for navigation**; API metadata, map popups, legends,
+  and docs must keep that warning visible.
+- **`external_seabed_habitats`** — modelled EUSeaMap 2025 EUNIS 2019 (800 m)
+  seabed-habitat `MultiPolygon`s clipped to the Polish Baltic bbox, including
+  the EUNIS code/description, level-2 class, substrate, biozone, energy,
+  salinity, oxygen, and MSFD broad-scale habitat fields. The HELCOM layer is
+  not used because its sampled geometry was null.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1154,7 +1176,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0036`
+secrets and must never be baked into the image or CI. Deploy migration `0037`
 first, then the API/frontend release, then the seventeen deployable Phase B/C
 worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,

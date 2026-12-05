@@ -96,7 +96,12 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "BROADCAST_TV",
         "CELESTRAK",
         "DVREF",
+        "EFIS",
+        "EMODNET_BATHY",
+        "EMODNET_HA",
+        "EMODNET_HABITATS",
         "FM_POLAND",
+        "GFW",
         "GIOS",
         "GSM",
         "KRRIT",
@@ -117,6 +122,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "REPEATERBOOK",
         "RRL",
         "SATNOGS",
+        "SIPAM",
         "SONDEHUB",
         "UKE_DAB",
         "UKE_DVB",
@@ -158,7 +164,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 29, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 35, "all deployed workers are seeded");
     let expected = [
         (
             "allstar-nodes",
@@ -233,6 +239,96 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             true,
             true,
             false,
+            None,
+        ),
+        (
+            "sipam-maritime",
+            "SIPAM",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            240,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "emodnet-bathymetry",
+            "EMODNET_BATHY",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            241,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "emodnet-seabed-habitats",
+            "EMODNET_HABITATS",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            242,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "emodnet-human-activities",
+            "EMODNET_HA",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            243,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "efis-spectrum",
+            "EFIS",
+            "SPECTRUM",
+            "SPECTRUM",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            244,
+            false,
+            true,
+            false,
+            None,
+        ),
+        (
+            "gfw-fishing",
+            "GFW",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_POST",
+            "service",
+            "interval",
+            245,
+            false,
+            true,
+            true,
             None,
         ),
         (
@@ -648,8 +744,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 40);
-    assert_eq!(worker_count, 29);
+    assert_eq!(source_count, 46);
+    assert_eq!(worker_count, 35);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -757,6 +853,42 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             false,
         ),
         (
+            "EFIS",
+            "SPECTRUM",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "MONTHLY",
+            false,
+        ),
+        (
+            "EMODNET_BATHY",
+            "MARITIME",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "QUARTERLY",
+            true,
+        ),
+        (
+            "EMODNET_HA",
+            "MARITIME",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "EMODNET_HABITATS",
+            "MARITIME",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "QUARTERLY",
+            true,
+        ),
+        (
             "FM_POLAND",
             "LIVE_RF",
             "FREE_NO_KEY",
@@ -764,6 +896,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "approved",
             "LIVE",
             true,
+        ),
+        (
+            "GFW",
+            "MARITIME",
+            "FREE_ACCOUNT",
+            false,
+            "pending",
+            "DAILY",
+            false,
         ),
         (
             "GIOS",
@@ -946,6 +1087,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "SIPAM",
+            "MARITIME",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "MONTHLY",
+            true,
+        ),
+        (
             "SONDEHUB",
             "LIVE_RF",
             "FREE_NO_KEY",
@@ -1028,7 +1178,11 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         ),
     ];
 
-    assert_eq!(rows.len(), expected.len(), "forty source rows are seeded");
+    assert_eq!(
+        rows.len(),
+        expected.len(),
+        "forty-six source rows are seeded"
+    );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
             (
@@ -1069,6 +1223,18 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("amateur source count");
     assert_eq!(amateur, 5, "five amateur sources are seeded");
+    let maritime: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'MARITIME'")
+            .fetch_one(&pool)
+            .await
+            .expect("maritime source count");
+    assert_eq!(maritime, 5, "five maritime sources are seeded");
+    let spectrum: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'SPECTRUM'")
+            .fetch_one(&pool)
+            .await
+            .expect("spectrum source count");
+    assert_eq!(spectrum, 1, "one spectrum source is seeded");
 
     #[allow(clippy::type_complexity)]
     let osm_source: (
@@ -1240,9 +1406,15 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "fm-poland",
             "sondehub",
             "web-sdr",
+            "sipam-maritime",
+            "emodnet-bathymetry",
+            "emodnet-seabed-habitats",
+            "emodnet-human-activities",
+            "gfw-fishing",
             "lorawan-gateways",
             "meshcore",
             "meshtastic",
+            "efis-spectrum",
             "uke-hotspots-worker",
             "uke-telecom-operators-worker",
             "uke-unlicensed-equipment-worker",
@@ -1476,6 +1648,30 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         ]
     );
     assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=MARITIME").await,
+        vec![
+            "sipam-maritime",
+            "emodnet-bathymetry",
+            "emodnet-seabed-habitats",
+            "emodnet-human-activities",
+            "gfw-fishing"
+        ]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=MARITIME").await,
+        vec![
+            "sipam-maritime",
+            "emodnet-bathymetry",
+            "emodnet-seabed-habitats",
+            "emodnet-human-activities",
+            "gfw-fishing"
+        ]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=SPECTRUM").await,
+        vec!["efis-spectrum"]
+    );
+    assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=UNCATEGORIZED").await,
         vec!["legacy-worker"]
     );
@@ -1522,9 +1718,15 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "fm-poland",
             "sondehub",
             "web-sdr",
+            "sipam-maritime",
+            "emodnet-bathymetry",
+            "emodnet-seabed-habitats",
+            "emodnet-human-activities",
+            "gfw-fishing",
             "lorawan-gateways",
             "meshcore",
             "meshtastic",
+            "efis-spectrum",
             "uke-hotspots-worker",
             "uke-telecom-operators-worker",
             "uke-unlicensed-equipment-worker",
@@ -1538,8 +1740,10 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "dvref-ysf",
             "openaip-worker",
             "aprs",
+            "gfw-fishing",
             "lorawan-gateways",
             "meshcore",
+            "efis-spectrum",
             "legacy-worker"
         ]
     );
@@ -1547,7 +1751,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        24
+        28
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

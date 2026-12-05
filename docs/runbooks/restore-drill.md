@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 36) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 37) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -230,6 +230,9 @@ UNION ALL SELECT 'amateur_talkgroups', count(*) FROM amateur_talkgroups
 UNION ALL SELECT 'amateur_nodes', count(*) FROM amateur_nodes
 UNION ALL SELECT 'amateur_reflectors', count(*) FROM amateur_reflectors
 UNION ALL SELECT 'amateur_optouts', count(*) FROM amateur_optouts
+UNION ALL SELECT 'external_maritime_features', count(*) FROM external_maritime_features
+UNION ALL SELECT 'external_bathymetry_contours', count(*) FROM external_bathymetry_contours
+UNION ALL SELECT 'external_seabed_habitats', count(*) FROM external_seabed_habitats
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
@@ -238,13 +241,15 @@ Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 36) and `success` is true;
+  (currently 37) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore;
-- `source_catalog` contains 40 sources including `UKE_DAB`, `UKE_DVB`, and the
+- `source_catalog` contains 46 sources including `UKE_DAB`, `UKE_DVB`, the
   five amateur sources `PZK`, `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, `M17`, and
-  `DVREF`; the five `broadcast_*` and five `amateur_*` tables are present.
+  `DVREF`, and the maritime/spectrum sources `SIPAM`, `EMODNET_BATHY`,
+  `EMODNET_HABITATS`, `EMODNET_HA`, `EFIS`, and `GFW`; the five `broadcast_*`,
+  five `amateur_*`, and three `external_*` maritime tables are present.
 - The amateur counts are plausible for the dump date: PZK about 647 nodes (646
   with a point), AllStar about 66 nodes, BrandMeister about 1,851 talkgroups,
   and M17 about 234 reflectors (3 PL). `amateur_optouts` may be non-zero and

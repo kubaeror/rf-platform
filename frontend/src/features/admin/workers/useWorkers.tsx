@@ -35,6 +35,8 @@ export const WORKER_CATEGORY_ORDER = [
   'DERIVED',
   'BROADCAST',
   'AMATEUR',
+  'MARITIME',
+  'SPECTRUM',
 ] as const
 
 /** Every category value accepted by `GET /api/v1/admin/workers?category=`. */
@@ -64,6 +66,8 @@ export const WORKER_DATA_CATEGORIES = [
   'BROADBAND',
   'NUMBERING',
   'AMATEUR',
+  'MARITIME',
+  'SPECTRUM',
   'UNCATEGORIZED',
 ] as const
 
