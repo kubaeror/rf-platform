@@ -481,19 +481,19 @@ fn selects_the_newest_matching_zip_resource_not_the_first_or_newest_any() {
         "data": [
             {"id": "1", "type": "resource", "attributes": {
                 "created": "2024-01-01T00:00:00Z",
-                "title": "Wykazy pozwoleń radiowych dla stacji telewizyjnych",
+                "title": "Wykaz pozwoleń radiowych dla stacji telewizyjnych",
                 "format": "zip",
                 "file_url": "https://example.test/old.zip"
             }},
             {"id": "2", "type": "resource", "attributes": {
                 "created": "2026-11-30T08:25:19Z",
-                "title": "Wykazy pozwoleń radiowych dla stacji telewizyjnych",
+                "title": "Wykaz pozwoleń radiowych dla stacji telewizyjnych",
                 "format": "zip",
                 "file_url": "https://example.test/new.zip"
             }},
             {"id": "3", "type": "resource", "attributes": {
                 "created": "2026-12-31T00:00:00Z",
-                "title": "Wykazy pozwoleń radiowych dla stacji telewizyjnych",
+                "title": "Wykaz pozwoleń radiowych dla stacji telewizyjnych",
                 "format": "csv",
                 "file_url": "https://example.test/new.csv"
             }},

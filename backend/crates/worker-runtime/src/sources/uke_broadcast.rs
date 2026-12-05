@@ -98,7 +98,9 @@ pub const DVB_PROFILE: BroadcastProfile = BroadcastProfile {
     resources_url: "https://api.dane.gov.pl/1.4/datasets/994/resources?per_page=100",
     user_agent: "rf-platform-uke-dvb/0.1",
     zip_prefix: "pozwolenia_ntc",
-    title_prefix: "wykazy pozwole",
+    // The DVB dataset title is singular: "Wykaz pozwoleń radiowych dla
+    // stacji telewizyjnych...", unlike the DAB "Wykazy pozwoleń...".
+    title_prefix: "wykaz pozwole",
     dataset_label: "UKE DVB-T/T2",
     default_bandwidth_hz: 8_000_000,
     kind: BroadcastKind::Dvb,
