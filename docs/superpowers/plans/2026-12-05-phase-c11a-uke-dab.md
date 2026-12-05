@@ -47,7 +47,7 @@
 - `broadcast_sites`: id, source_key, external_id, name, location geography(Point,4326), voivodeship, city, address, site_type, height_amsl_m numeric, first/last seen, raw; unique `(source_key, external_id)`, GiST location.
 - `broadcast_transmitters`: id, multiplex_id FK, site_id FK, source_key, decision_number, decision_date date, permit_status, is_experimental, is_current, erp_watts numeric, erp_dbw numeric, antenna_height_agl_m, site_height_amsl_m, polarization, antenna_type, antenna_configuration, radiation_pattern jsonb, system, valid_from/valid_to date, row_hash char(64), first/last seen, raw; unique `(source_key, row_hash)` and an index `(site_id, multiplex_id)`.
 - `broadcast_transmitter_history`: id, transmitter_id FK, observed_at, decision_number/date, valid_from/to, permit_status, erp_watts, antenna_height_agl_m, polarization, radiation_pattern, row_hash, raw; unique `(transmitter_id, row_hash)`.
-- Seed source `UKE_DAB` (category `EXTERNAL_STATIC`, data freshness `MONTHLY`, refresh 2592000, daily budget 4, stale 5184000, confidence HIGH, terms `https://dane.gov.pl/pl/dataset/723`, CC BY 4.0, attribution above).
+- Seed source `UKE_DAB` (category `EXTERNAL_STATIC`, data freshness `MONTHLY`, refresh 86400 so failures retry daily, daily budget 4, stale 5184000, confidence HIGH, terms `https://dane.gov.pl/pl/dataset/723`, CC BY 4.0, attribution above).
 - Seed worker `uke-dab-worker` (UKE_DAB, `BROADCAST`, `BROADCAST`, `FETCH_SYNC`, `HTTP_ZIP`, `service`/`interval`, endpoint resources API, `2592000s`, priority 50, enabled, network yes, secrets no, retention 3650).
 - Seed `source_freshness` (`UKE_DAB`, `MONTHLY`).
 - No explicit grants; `rf_api` loop/worker DSN pattern; no `rf_live`.

@@ -167,28 +167,23 @@ fn expired_experimental_permits_are_kept_but_not_current() {
 
 #[test]
 fn merges_regular_experimental_expired_pending_and_revoked_rows() {
-    let regular_rows = parse_csv(EDGE_R).expect("edge _r parses").rows;
-    let history_rows = parse_csv(EDGE_H).expect("edge _h parses").rows;
-    let mut rows = regular_rows;
-    rows.extend(history_rows);
-
     let snapshot = merge_reports(
         &[parse_csv(EDGE_R).unwrap(), parse_csv(EDGE_H).unwrap()],
         as_of(),
     )
     .unwrap();
-    assert_eq!(snapshot.source_rows, 11);
-    assert_eq!(snapshot.networks.len(), 4);
-    assert_eq!(snapshot.multiplexes.len(), 5);
-    assert_eq!(snapshot.sites.len(), 5);
-    assert_eq!(snapshot.transmitters.len(), 7);
+    assert_eq!(snapshot.source_rows, 16);
+    assert_eq!(snapshot.networks.len(), 5);
+    assert_eq!(snapshot.multiplexes.len(), 6);
+    assert_eq!(snapshot.sites.len(), 7);
+    assert_eq!(snapshot.transmitters.len(), 9);
     assert_eq!(
         snapshot
             .transmitters
             .iter()
             .filter(|row| row.is_current)
             .count(),
-        5
+        7
     );
 
     // Two active regular decisions: the latest one wins, and both of its
@@ -256,20 +251,53 @@ fn merges_regular_experimental_expired_pending_and_revoked_rows() {
             .all(|row| row.decision_number != "EDGE.REVOKE.2026")
     );
 
-    // An invalid DMS pair is skipped, never fabricated.
-    assert_eq!(snapshot.skipped_invalid, 1);
+    // A revocation whose own status is non-experimental can target an
+    // experimental decision at the same MUXRL Warszawa layer. The exact
+    // decision number wins over the revocation row's class.
+    let waw_regular = find_decision(&snapshot, "EDGE.WAW.REG.2022");
+    assert!(waw_regular.is_current);
+    assert!(!waw_regular.is_experimental);
     assert!(
         snapshot
             .transmitters
             .iter()
-            .all(|row| row.site_external_id != "9100006")
+            .all(|row| row.decision_number != "EDGE.WAW.EXP.2026"),
+        "the exact experimental target must be revoked"
     );
     assert!(
         snapshot
-            .sites
+            .transmitters
             .iter()
-            .all(|site| site.external_id != "9100006")
+            .all(|row| row.decision_number != "EDGE.WAW.REVOKE.2026")
     );
+
+    // `Uchylenie w części` is not a full revocation. The target decision stays
+    // current and the partial event never becomes a transmitter.
+    let partial_target = find_decision(&snapshot, "EDGE.PARTIAL.2022");
+    assert!(partial_target.is_current);
+    assert!(
+        snapshot
+            .transmitters
+            .iter()
+            .all(|row| row.decision_number != "EDGE.PARTIAL.REVOKE.2026")
+    );
+
+    // Invalid DMS pairs, including coordinates outside Poland, are skipped.
+    assert_eq!(snapshot.skipped_invalid, 2);
+    for site in ["9100006", "9100010"] {
+        assert!(
+            snapshot
+                .transmitters
+                .iter()
+                .all(|row| row.site_external_id != site)
+        );
+        assert!(
+            snapshot
+                .sites
+                .iter()
+                .all(|site_row| site_row.external_id != site)
+        );
+    }
 
     let nd = find_decision(&snapshot, "EDGE.ND.2024");
     assert!(nd.is_current);
@@ -300,14 +328,44 @@ fn merges_regular_experimental_expired_pending_and_revoked_rows() {
         .unwrap();
     assert_eq!(experimental.scope, "experimental");
     assert!(experimental.is_experimental);
+    let warszawa = snapshot
+        .networks
+        .iter()
+        .find(|network| network.key == "dab:muxrl-warszawa")
+        .unwrap();
+    assert_eq!(warszawa.scope, "local");
+    assert!(!warszawa.is_experimental);
 }
 
 #[test]
-fn ignores_a_leading_pole_legend_line() {
-    let report = parse_csv(EDGE_R).expect("the legend prefix is tolerated");
-    assert_eq!(report.rows_read, 9);
-    assert_eq!(report.rows.len(), 8, "one row has invalid coordinates");
-    assert_eq!(report.skipped_invalid, 1);
+fn ignores_a_leading_pole_legend_line_and_parses_sparse_revocations() {
+    let regular = parse_csv(EDGE_R).expect("the legend prefix is tolerated");
+    assert_eq!(regular.rows_read, 10);
+    assert_eq!(regular.rows.len(), 8, "two rows have invalid coordinates");
+    assert_eq!(regular.skipped_invalid, 2);
+
+    let history = parse_csv(EDGE_H).expect("sparse revocations parse");
+    let sparse = history
+        .rows
+        .iter()
+        .find(|row| row.decision_number == "EDGE.REVOKE.2026")
+        .expect("sparse revocation row");
+    assert!(sparse.is_revocation());
+    assert_eq!(sparse.external_id, "9100005");
+    assert_eq!(sparse.mux_label, "MUXR3");
+    assert_eq!(sparse.block, "11A");
+    assert_eq!(sparse.station_name, "");
+    assert_eq!(sparse.frequency_hz, 0);
+    assert_eq!(sparse.latitude, None);
+    assert_eq!(sparse.radiation_pattern, None);
+
+    let partial = history
+        .rows
+        .iter()
+        .find(|row| row.decision_number == "EDGE.PARTIAL.REVOKE.2026")
+        .expect("partial revocation row");
+    assert!(partial.is_revocation());
+    assert!(partial.is_partial_revocation());
 }
 
 #[test]

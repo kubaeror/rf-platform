@@ -9,13 +9,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use blob_store::ManualImportStore;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use worker_runtime::{WorkerSource, run_once};
+use worker_runtime::{RunStats, WorkerSource, run_once_at};
 
 const FULL_ZIP: &[u8] = include_bytes!("fixtures/phase_c11/dab.zip");
 const FULL_R: &[u8] = include_bytes!("fixtures/phase_c11/dab/pozwolenia_dab_r_2026-11-26.csv");
@@ -186,6 +186,26 @@ async fn set_source(pool: &PgPool, base_url: &str, daily_budget: i64) {
     .unwrap();
 }
 
+fn fixed_now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 5, 12, 0, 0).unwrap()
+}
+
+async fn run_fixed(pool: &PgPool, store: &ManualImportStore) -> anyhow::Result<Option<RunStats>> {
+    run_once_at(pool, store, WorkerSource::UkeDab, fixed_now()).await
+}
+
+async fn set_source_url(pool: &PgPool, base_url: &str) {
+    sqlx::query(
+        "UPDATE source_catalog
+         SET bulk_source_url = $1, enabled = true, license_status = 'approved'
+         WHERE key = 'UKE_DAB'",
+    )
+    .bind(format!("{base_url}/resources"))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn seed_uke_tables(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO stations (business_key, source_type, station_kind, row_hash)
@@ -294,10 +314,9 @@ async fn run_imports_the_full_snapshot_and_is_idempotent(pool: PgPool) {
     set_source(&pool, &server.base_url, 10).await;
     let store = ManualImportStore::in_memory();
 
-    let stats = run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    // Fixed clock 2026-12-05: the totals stay stable instead of depending on
+    // the wall-clock year and permits expiring during the suite's lifetime.
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(stats.seen, 150);
     assert_eq!(stats.changed, 105);
     assert!(!stats.skipped);
@@ -366,10 +385,7 @@ async fn run_imports_the_full_snapshot_and_is_idempotent(pool: PgPool) {
     assert!(requests[0].contains("/resources"));
     assert!(requests[1].contains("/dab.zip"));
 
-    let second = run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    let second = run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(second.seen, 150);
     assert_eq!(second.changed, 0, "a repeated snapshot changes no row hash");
     let after = counts(&pool).await;
@@ -389,16 +405,119 @@ async fn run_imports_the_full_snapshot_and_is_idempotent(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn row_drop_guard_ignores_retired_transmitters(pool: PgPool) {
+    let server = mock_server(ServerConfig::full()).await;
+    set_source(&pool, &server.base_url, 10).await;
+    let store = ManualImportStore::in_memory();
+
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 150);
+    assert_eq!(stats.changed, 105);
+    assert_eq!(counts(&pool).await.current, 102);
+
+    // Simulate two years of retired versions so the stored row count (305) is
+    // much larger than the current count (102). The guard must compare the
+    // selected snapshot (105) with the current rows, not with the retired
+    // history or the raw CSV row count (150).
+    for index in 0..200 {
+        let row_hash = format!("{:064x}", index + 1);
+        sqlx::query(
+            "INSERT INTO broadcast_transmitters
+                 (multiplex_id, site_id, source_key, decision_number, permit_status,
+                  is_experimental, is_current, system, row_hash, raw)
+             SELECT multiplex_id, site_id, 'UKE_DAB', $1, 'Pozwolenie',
+                    false, false, 'T-DAB', $2, '{}'::jsonb
+             FROM broadcast_transmitters
+             WHERE source_key = 'UKE_DAB' LIMIT 1",
+        )
+        .bind(format!("RETIRED-{index}"))
+        .bind(row_hash)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let seeded = counts(&pool).await;
+    assert_eq!(seeded.transmitters, 305);
+    assert_eq!(seeded.current, 102);
+
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
+    assert_eq!(stats.changed, 0);
+    let after = counts(&pool).await;
+    assert_eq!(after.transmitters, 305);
+    assert_eq!(after.current, 102);
+    assert_eq!(after.history, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn production_seed_allows_daily_retry_but_not_hourly(pool: PgPool) {
+    let server = mock_server(ServerConfig::mini(
+        mini_zip(1),
+        "3102403",
+        "2026-11-30T08:25:19Z",
+    ))
+    .await;
+    set_source_url(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+
+    let (refresh, budget, schedule): (i32, i32, String) = sqlx::query_as(
+        "SELECT (SELECT refresh_interval_secs FROM source_catalog WHERE key = 'UKE_DAB'),
+                (SELECT daily_budget FROM source_catalog WHERE key = 'UKE_DAB'),
+                (SELECT schedule FROM worker_catalog WHERE worker = 'uke-dab-worker')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refresh, 86_400, "the source retries daily");
+    assert_eq!(budget, 4);
+    assert_eq!(schedule, "2592000s", "the worker loop stays monthly");
+
+    let t0 = fixed_now();
+    let first = run_once_at(&pool, &store, WorkerSource::UkeDab, t0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!first.skipped);
+    assert_eq!(first.seen, 1);
+    assert_eq!(server.requests.lock().await.len(), 2);
+
+    let hourly = run_once_at(
+        &pool,
+        &store,
+        WorkerSource::UkeDab,
+        t0 + chrono::Duration::hours(1),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        hourly.skipped,
+        "the daily budget interval must block an hourly retry"
+    );
+    assert_eq!(server.requests.lock().await.len(), 2);
+
+    let daily = run_once_at(
+        &pool,
+        &store,
+        WorkerSource::UkeDab,
+        t0 + chrono::Duration::days(1),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!daily.skipped, "the 86,400 s retry must be allowed");
+    assert_eq!(server.requests.lock().await.len(), 4);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn history_is_appended_only_when_the_row_hash_changes(pool: PgPool) {
     let v1 = mini_zip(1);
     let first_server = mock_server(ServerConfig::mini(v1, "3102403", "2026-11-30T08:25:19Z")).await;
     set_source(&pool, &first_server.base_url, 10).await;
     let store = ManualImportStore::in_memory();
 
-    let stats = run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(stats.seen, 1);
     assert_eq!(stats.changed, 1);
     let (first_hash, first_valid_to): (String, Option<NaiveDate>) = sqlx::query_as(
@@ -423,10 +542,7 @@ async fn history_is_appended_only_when_the_row_hash_changes(pool: PgPool) {
         mock_server(ServerConfig::mini(v2, "3102404", "2026-12-30T08:25:19Z")).await;
     set_source(&pool, &second_server.base_url, 10).await;
 
-    let stats = run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(stats.seen, 1);
     assert_eq!(stats.changed, 1);
     let current = counts(&pool).await;
@@ -464,10 +580,7 @@ async fn history_is_appended_only_when_the_row_hash_changes(pool: PgPool) {
     ))
     .await;
     set_source(&pool, &third_server.base_url, 10).await;
-    let stats = run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(stats.changed, 0);
     assert_eq!(counts(&pool).await.history, 1);
 }
@@ -482,10 +595,7 @@ async fn resources_not_modified_is_a_successful_no_op(pool: PgPool) {
     set_source(&pool, &server.base_url, 10).await;
     let store = ManualImportStore::in_memory();
 
-    let stats = run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(stats, worker_runtime::RunStats::default());
     assert!(!stats.skipped);
     assert_eq!(server.requests.lock().await.len(), 1);
@@ -517,10 +627,7 @@ async fn resources_404_fails_and_keeps_the_previous_snapshot(pool: PgPool) {
     .await;
     set_source(&pool, &first_server.base_url, 10).await;
     let store = ManualImportStore::in_memory();
-    run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(counts(&pool).await.transmitters, 1);
 
     let mut config = ServerConfig::full();
@@ -529,7 +636,7 @@ async fn resources_404_fails_and_keeps_the_previous_snapshot(pool: PgPool) {
     let failing = mock_server(config).await;
     set_source(&pool, &failing.base_url, 10).await;
 
-    let error = run_once(&pool, &store, WorkerSource::UkeDab)
+    let error = run_fixed(&pool, &store)
         .await
         .expect_err("a 404 discovery response must fail the run");
     assert!(error.to_string().contains("404"), "{error}");
@@ -559,7 +666,7 @@ async fn resources_429_records_a_rate_limit(pool: PgPool) {
     set_source(&pool, &server.base_url, 10).await;
     let store = ManualImportStore::in_memory();
 
-    let error = run_once(&pool, &store, WorkerSource::UkeDab)
+    let error = run_fixed(&pool, &store)
         .await
         .expect_err("a 429 must fail the run");
     assert!(error.to_string().contains("429"), "{error}");
@@ -588,10 +695,7 @@ async fn missing_dab_files_aborts_before_writing(pool: PgPool) {
     .await;
     set_source(&pool, &first_server.base_url, 10).await;
     let store = ManualImportStore::in_memory();
-    run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(counts(&pool).await.transmitters, 1);
 
     let bad_zip = zip_with(&[("pozwolenia_ukf_r_2026-11-26.csv", FULL_R)]);
@@ -603,7 +707,7 @@ async fn missing_dab_files_aborts_before_writing(pool: PgPool) {
     .await;
     set_source(&pool, &bad_server.base_url, 10).await;
 
-    let error = run_once(&pool, &store, WorkerSource::UkeDab)
+    let error = run_fixed(&pool, &store)
         .await
         .expect_err("a ZIP without DAB CSVs must fail");
     let message = error.to_string();
@@ -622,10 +726,7 @@ async fn a_snapshot_drop_over_half_aborts_before_pruning(pool: PgPool) {
     .await;
     set_source(&pool, &first_server.base_url, 10).await;
     let store = ManualImportStore::in_memory();
-    run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(counts(&pool).await.transmitters, 4);
 
     let small_server = mock_server(ServerConfig::mini(
@@ -636,7 +737,7 @@ async fn a_snapshot_drop_over_half_aborts_before_pruning(pool: PgPool) {
     .await;
     set_source(&pool, &small_server.base_url, 10).await;
 
-    let error = run_once(&pool, &store, WorkerSource::UkeDab)
+    let error = run_fixed(&pool, &store)
         .await
         .expect_err("a 75% row drop must abort");
     assert!(error.to_string().contains("drop"), "{error}");
@@ -658,7 +759,7 @@ async fn disabled_or_unapproved_source_never_touches_the_network(pool: PgPool) {
         .unwrap();
     let store = ManualImportStore::in_memory();
 
-    let error = run_once(&pool, &store, WorkerSource::UkeDab)
+    let error = run_fixed(&pool, &store)
         .await
         .expect_err("a disabled source must fail before any request");
     assert!(error.to_string().contains("disabled"), "{error}");
@@ -671,7 +772,7 @@ async fn disabled_or_unapproved_source_never_touches_the_network(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let error = run_once(&pool, &store, WorkerSource::UkeDab)
+    let error = run_fixed(&pool, &store)
         .await
         .expect_err("an unapproved source must fail before any request");
     assert!(error.to_string().contains("not approved"), "{error}");
@@ -686,10 +787,7 @@ async fn exhausted_budget_skips_all_http_and_degrades(pool: PgPool) {
     set_source(&pool, &format!("http://{address}"), 0).await;
     let store = ManualImportStore::in_memory();
 
-    let stats = run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
     assert!(stats.skipped);
     assert_eq!(stats.seen, 0);
     assert!(
@@ -724,10 +822,7 @@ async fn raw_rows_carry_the_source_attribution_and_licence(pool: PgPool) {
     .await;
     set_source(&pool, &server.base_url, 10).await;
     let store = ManualImportStore::in_memory();
-    run_once(&pool, &store, WorkerSource::UkeDab)
-        .await
-        .unwrap()
-        .unwrap();
+    run_fixed(&pool, &store).await.unwrap().unwrap();
 
     let (license, attribution, enabled, approved): (String, String, bool, String) = sqlx::query_as(
         "SELECT license, attribution, enabled, license_status
@@ -749,4 +844,12 @@ async fn raw_rows_carry_the_source_attribution_and_licence(pool: PgPool) {
             .unwrap();
     assert_eq!(raw["Status"], json!("Eksperymentalnie"));
     assert_eq!(raw["identyfikator"], json!("2691585"));
+    assert_eq!(raw["_provenance"]["source_key"], json!("UKE_DAB"));
+    assert_eq!(raw["_provenance"]["license"], json!("CC BY 4.0"));
+    assert!(
+        raw["_provenance"]["attribution"]
+            .as_str()
+            .unwrap()
+            .contains("dane przetworzone przez RF Platform")
+    );
 }

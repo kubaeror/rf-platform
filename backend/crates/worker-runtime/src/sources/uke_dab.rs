@@ -14,6 +14,11 @@
 //!
 //! UKE publishes transmitter permits, not ensembles or services. EId, SId,
 //! ONID/NID/TSID and LCN are never inferred; they stay null.
+//!
+//! Every stored `raw` object carries a `_provenance` member with the source
+//! key, licence and attribution. The `broadcast_*` tables also link to
+//! `source_catalog`; the duplicated `raw` metadata keeps JSONB exports and
+//! cached rows attributable without a join.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Read};
@@ -46,6 +51,12 @@ const MAX_ZIP_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CSV_BYTES: u64 = 16 * 1024 * 1024;
 const DAB_BANDWIDTH_HZ: i32 = 1_536_000;
 const TITLE_PREFIX: &str = "wykazy pozwole";
+
+/// Poland's bounding box. Coordinates outside it are skipped, never stored.
+const MIN_LON: f64 = 13.5;
+const MAX_LON: f64 = 24.5;
+const MIN_LAT: f64 = 48.5;
+const MAX_LAT: f64 = 55.5;
 
 /// One parsed DAB permit row from `_r` or `_h`.
 #[derive(Debug, Clone)]
@@ -82,6 +93,14 @@ pub struct DabRow {
 impl DabRow {
     pub fn is_revocation(&self) -> bool {
         self.status.to_lowercase().contains("uchyl")
+    }
+
+    /// `Uchylenie w części` removes only part of a decision. Without a target
+    /// field the adapter cannot know which antenna/parameter was removed, so
+    /// it never treats a partial revocation as a full decision revocation.
+    pub fn is_partial_revocation(&self) -> bool {
+        let status = self.status.to_lowercase();
+        status.contains("uchyl") && (status.contains("w części") || status.contains("w czesci"))
     }
 
     pub fn is_experimental(&self) -> bool {
@@ -409,6 +428,73 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
         let mux_label = required(text(columns.mux_label), "Nazwa multipleksu")?;
         let block = required(text(columns.block), "Kanał/blok częstotliwościowy")?;
         let external_id = required(text(columns.external_id), "identyfikator")?;
+        let decision_date =
+            parse_optional_date(text(columns.decision_date)).context("invalid decision date")?;
+        let valid_from =
+            parse_optional_date(text(columns.valid_from)).context("invalid valid from")?;
+        let valid_to = parse_optional_date(text(columns.valid_to)).context("invalid valid to")?;
+        let coordinate = parse_coordinate(text(columns.latitude), text(columns.longitude));
+        let raw = raw_row(&raw_headers, &record);
+
+        // Revocations are decision events. They may be sparse: only the
+        // identity columns and the decision/validity dates are required.
+        // Everything else is parsed best-effort so a revocation can never
+        // fail the whole snapshot on a missing transmitter parameter.
+        if is_revocation {
+            let frequency_hz = optional_decimal(text(columns.frequency))
+                .ok()
+                .flatten()
+                .map(|mhz| (mhz * 1_000_000.0).round() as i64)
+                .filter(|hz| *hz > 0)
+                .unwrap_or(0);
+            let bandwidth_hz = optional_decimal(text(columns.bandwidth))
+                .ok()
+                .flatten()
+                .map(|mhz| (mhz * 1_000_000.0).round() as i32)
+                .filter(|hz| *hz > 0)
+                .unwrap_or(DAB_BANDWIDTH_HZ);
+            let (latitude, longitude) = match coordinate {
+                Some((latitude, longitude)) => (Some(latitude), Some(longitude)),
+                None => (None, None),
+            };
+            report.rows.push(DabRow {
+                status: status.to_string(),
+                decision_number: decision_number.to_string(),
+                decision_date,
+                valid_from,
+                valid_to,
+                applicant: optional(text(columns.applicant)),
+                mux_label: mux_label.to_string(),
+                block: block.to_string(),
+                frequency_hz,
+                bandwidth_hz,
+                station_name: text(columns.station_name).to_string(),
+                location_text: optional(text(columns.location_text)),
+                voivodeship: optional(text(columns.voivodeship)),
+                antenna_type: optional(text(columns.antenna_type)),
+                antenna_configuration: optional(text(columns.antenna_configuration)),
+                latitude,
+                longitude,
+                site_height_amsl_m: optional_decimal(text(columns.site_height)).ok().flatten(),
+                antenna_height_agl_m: optional_decimal(text(columns.antenna_height))
+                    .ok()
+                    .flatten(),
+                polarization: optional(text(columns.polarization))
+                    .map(|value| value.to_ascii_uppercase())
+                    .filter(|value| value == "H" || value == "V"),
+                system: "T-DAB".to_string(),
+                erp_dbw: optional_decimal(text(columns.erp_dbw)).ok().flatten(),
+                erp_watts: erp_watts(text(columns.erp_kw), text(columns.erp_dbw))
+                    .ok()
+                    .flatten(),
+                characteristic: optional(text(columns.characteristic)),
+                radiation_pattern: None,
+                external_id: external_id.to_string(),
+                raw,
+            });
+            continue;
+        }
+
         let station_name = required(text(columns.station_name), "Nazwa stacji")?;
         let system = required(text(columns.system), "System emisji")?;
         if !system.eq_ignore_ascii_case("T-DAB") {
@@ -435,14 +521,7 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
             (bandwidth_mhz * 1_000_000.0).round() as i32
         };
 
-        let decision_date =
-            parse_optional_date(text(columns.decision_date)).context("invalid decision date")?;
-        let valid_from =
-            parse_optional_date(text(columns.valid_from)).context("invalid valid from")?;
-        let valid_to = parse_optional_date(text(columns.valid_to)).context("invalid valid to")?;
-
-        let coordinate = parse_coordinate(text(columns.latitude), text(columns.longitude));
-        if coordinate.is_none() && !is_revocation {
+        let Some((latitude, longitude)) = coordinate else {
             report.skipped_invalid += 1;
             tracing::warn!(
                 external_id,
@@ -450,8 +529,7 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
                 "skipping UKE DAB row with missing or invalid coordinates"
             );
             continue;
-        }
-        let (latitude, longitude) = coordinate.unzip();
+        };
 
         let radiation_pattern =
             parse_pattern(text(columns.characteristic), &columns.directions, &record)?;
@@ -472,8 +550,8 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
             voivodeship: optional(text(columns.voivodeship)),
             antenna_type: optional(text(columns.antenna_type)),
             antenna_configuration: optional(text(columns.antenna_configuration)),
-            latitude,
-            longitude,
+            latitude: Some(latitude),
+            longitude: Some(longitude),
             site_height_amsl_m: optional_decimal(text(columns.site_height))
                 .context("invalid site height")?,
             antenna_height_agl_m: optional_decimal(text(columns.antenna_height))
@@ -487,7 +565,7 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
             characteristic: optional(text(columns.characteristic)),
             radiation_pattern,
             external_id: external_id.to_string(),
-            raw: raw_row(&raw_headers, &record),
+            raw,
         });
     }
 
@@ -586,10 +664,21 @@ pub fn merge_reports(reports: &[ParseReport], as_of: NaiveDate) -> Result<Merged
 fn revoked_decisions(rows: &[&DabRow]) -> BTreeSet<DecisionKey> {
     let mut revoked = BTreeSet::new();
     for revocation in rows.iter().filter(|row| row.is_revocation()) {
+        if revocation.is_partial_revocation() {
+            tracing::warn!(
+                external_id = revocation.external_id,
+                decision_number = revocation.decision_number,
+                "UKE DAB partial revocation is not applied to the whole decision"
+            );
+            continue;
+        }
         let revoked_at = revocation
             .decision_date
             .or(revocation.valid_from)
             .unwrap_or(NaiveDate::MIN);
+        // The revocation status does not carry a target class. Match the exact
+        // decision number across regular and experimental decisions first;
+        // only fall back to a dated target when the source row is not explicit.
         let candidates: Vec<&DabRow> = rows
             .iter()
             .copied()
@@ -598,7 +687,6 @@ fn revoked_decisions(rows: &[&DabRow]) -> BTreeSet<DecisionKey> {
                     && row.external_id == revocation.external_id
                     && row.mux_label == revocation.mux_label
                     && row.block == revocation.block
-                    && row.permit_class() == revocation.permit_class()
                     && !revoked.contains(&decision_key(row))
             })
             .collect();
@@ -616,18 +704,23 @@ fn revoked_decisions(rows: &[&DabRow]) -> BTreeSet<DecisionKey> {
             }
             continue;
         }
-        let before: Vec<&DabRow> = candidates
+
+        let dated: Vec<&DabRow> = candidates
             .iter()
             .copied()
             .filter(|row| row_date(row).is_none_or(|date| date <= revoked_at))
             .collect();
-        let target = if before.is_empty() {
-            candidates
-                .iter()
-                .copied()
+        let pool: Vec<&DabRow> = if dated.is_empty() { candidates } else { dated };
+        let same_class: Vec<&DabRow> = pool
+            .iter()
+            .copied()
+            .filter(|row| row.permit_class() == revocation.permit_class())
+            .collect();
+        let target = if same_class.is_empty() {
+            pool.into_iter()
                 .max_by(|left, right| decision_key_sort(left).cmp(&decision_key_sort(right)))
         } else {
-            before
+            same_class
                 .into_iter()
                 .max_by(|left, right| decision_key_sort(left).cmp(&decision_key_sort(right)))
         };
@@ -748,6 +841,7 @@ fn build_networks(transmitters: &[TransmitterDraft]) -> Vec<NetworkDraft> {
             let raw = json!({
                 "label": label,
                 "source_rows": rows.len(),
+                "_provenance": provenance(),
             });
             NetworkDraft {
                 key,
@@ -836,6 +930,7 @@ fn build_multiplexes(
                 "label": first.network_key,
                 "block": first.block,
                 "source_rows": rows.len(),
+                "_provenance": provenance(),
             });
             Ok(MultiplexDraft {
                 key,
@@ -1135,9 +1230,10 @@ fn parse_coordinate(latitude: &str, longitude: &str) -> Option<(f64, f64)> {
     if latitude.trim().is_empty() || longitude.trim().is_empty() {
         return None;
     }
-    parse_coordinate_dms(latitude, longitude)
-        .ok()
-        .map(|coordinate| (coordinate.lat(), coordinate.lon()))
+    let coordinate = parse_coordinate_dms(latitude, longitude).ok()?;
+    let (latitude, longitude) = (coordinate.lat(), coordinate.lon());
+    ((MIN_LAT..=MAX_LAT).contains(&latitude) && (MIN_LON..=MAX_LON).contains(&longitude))
+        .then_some((latitude, longitude))
 }
 
 fn parse_pattern(
@@ -1172,7 +1268,7 @@ fn parse_pattern(
 }
 
 fn raw_row(headers: &[String], record: &csv::StringRecord) -> Value {
-    let mut map = Map::with_capacity(headers.len());
+    let mut map = Map::with_capacity(headers.len() + 1);
     for (index, header) in headers.iter().enumerate() {
         let value = record.get(index).map(str::trim).unwrap_or("");
         map.insert(
@@ -1184,7 +1280,16 @@ fn raw_row(headers: &[String], record: &csv::StringRecord) -> Value {
             },
         );
     }
+    map.insert("_provenance".to_string(), provenance());
     Value::Object(map)
+}
+
+fn provenance() -> Value {
+    json!({
+        "source_key": SOURCE,
+        "license": LICENSE,
+        "attribution": ATTRIBUTION,
+    })
 }
 
 fn network_key(label: &str) -> String {
@@ -1250,15 +1355,17 @@ pub async fn sync(
     }
 
     let mut tx = pool.begin().await?;
-    let existing: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM broadcast_transmitters WHERE source_key = $1")
-            .bind(SOURCE)
-            .fetch_one(&mut *tx)
-            .await?;
-    if existing > 0 && (snapshot.source_rows as i64) * 2 < existing {
+    let existing_current: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM broadcast_transmitters
+         WHERE source_key = $1 AND is_current",
+    )
+    .bind(SOURCE)
+    .fetch_one(&mut *tx)
+    .await?;
+    let selected = snapshot.transmitters.len() as i64;
+    if existing_current > 0 && selected * 2 < existing_current {
         bail!(
-            "UKE DAB snapshot row count dropped over 50% ({} new vs {existing} stored); aborting before writes",
-            snapshot.source_rows
+            "UKE DAB transmitter count dropped over 50% (selected {selected} vs {existing_current} current rows); aborting before writes"
         );
     }
 
@@ -1675,6 +1782,16 @@ fn radiation_pattern(transmitter: &TransmitterDraft) -> Option<Value> {
 
 /// Discovers the latest DAB ZIP, parses it and syncs the broadcast tables.
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
+    run_at(pool, policy, Utc::now()).await
+}
+
+/// Testable worker entry point with an injected clock. Production calls
+/// [`run`]; tests pin the snapshot/validity and budget timestamps here.
+pub async fn run_at(
+    pool: &PgPool,
+    policy: &SourcePolicy,
+    now: DateTime<Utc>,
+) -> Result<Option<RunStats>> {
     let endpoint = policy
         .bulk_source_url
         .as_deref()
@@ -1682,7 +1799,6 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .filter(|value| !value.is_empty())
         .unwrap_or(RESOURCES_URL)
         .to_string();
-    let now = Utc::now();
     let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
     if !budget.allowed {
         tracing::info!(

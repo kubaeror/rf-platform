@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use blob_store::ManualImportStore;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::heartbeat::{HeartbeatStatus, RunStats, record_run, upsert_heartbeat};
@@ -150,8 +150,19 @@ pub async fn run_once(
     store: &ManualImportStore,
     source: WorkerSource,
 ) -> Result<Option<RunStats>> {
-    let started_at = Utc::now();
-    let result = run_inner(pool, store, source).await;
+    run_once_at(pool, store, source, Utc::now()).await
+}
+
+/// Runs one cycle with an injected clock. Tests pin the warehouse/validity and
+/// fetch-budget timestamps; production uses [`run_once`].
+pub async fn run_once_at(
+    pool: &PgPool,
+    store: &ManualImportStore,
+    source: WorkerSource,
+    now: DateTime<Utc>,
+) -> Result<Option<RunStats>> {
+    let started_at = now;
+    let result = run_inner(pool, store, source, now).await;
 
     let (status, stats, error) = match &result {
         Ok(Some(stats)) if stats.skipped => (
@@ -181,7 +192,7 @@ pub async fn run_once(
         pool,
         source.worker_name(),
         started_at,
-        Utc::now(),
+        now,
         status,
         stats,
         error.as_deref(),
@@ -201,6 +212,7 @@ async fn run_inner(
     pool: &PgPool,
     store: &ManualImportStore,
     source: WorkerSource,
+    now: DateTime<Utc>,
 ) -> Result<Option<RunStats>> {
     let policy = load_policy(pool, source.source_key()).await?;
     if !policy.enabled {
@@ -235,7 +247,7 @@ async fn run_inner(
             }
             WorkerSource::RadioId => crate::sources::radioid::run(pool, &policy).await,
             WorkerSource::UkeHotspots => crate::sources::uke_hotspots::run(pool, &policy).await,
-            WorkerSource::UkeDab => crate::sources::uke_dab::run(pool, &policy).await,
+            WorkerSource::UkeDab => crate::sources::uke_dab::run_at(pool, &policy, now).await,
             WorkerSource::OsmOverpass => crate::sources::osm_overpass::run(pool, &policy).await,
             WorkerSource::OurAirports => crate::sources::ourairports::run(pool, &policy).await,
             WorkerSource::OpenAip => crate::sources::openaip::run(pool, &policy).await,

@@ -5850,7 +5850,7 @@ BEGIN
            'https://dane.gov.pl/pl/dataset/723'
        OR uke_source.license_status <> 'approved'
        OR uke_source.data_freshness <> 'MONTHLY'
-       OR uke_source.refresh_interval_secs IS DISTINCT FROM 2592000
+       OR uke_source.refresh_interval_secs IS DISTINCT FROM 86400
        OR uke_source.daily_budget IS DISTINCT FROM 4
        OR uke_source.stale_after_secs IS DISTINCT FROM 5184000
        OR uke_source.confidence <> 'HIGH' THEN

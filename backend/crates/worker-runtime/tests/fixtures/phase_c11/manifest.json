@@ -1,6 +1,6 @@
 {
   "phase": "C11a",
-  "description": "UKE DAB+ test fixtures. dab/* and dab.zip are the full 2026-11-26 UKE snapshot; dab_edge_* are synthetic edge cases using the same header.",
+  "description": "UKE DAB+ test fixtures. dab/* and dab.zip are the full 2026-11-26 UKE snapshot; dab_edge_* add synthetic edge cases using the same header.",
   "source": {
     "dataset": "https://dane.gov.pl/pl/dataset/723",
     "resources_api": "https://api.dane.gov.pl/1.4/datasets/723/resources?per_page=100",
@@ -30,12 +30,12 @@
       "sha256": "932c26c259d4e15dd25e68bb74903180acd53a0f3fccc25b2081b6ce5f005ca9"
     },
     "dab_edge_r.csv": {
-      "bytes": 4086,
-      "sha256": "2a15674a69dc2b728b0c2130af8722b988d077912065469ff2bdadc4dbe773b2"
+      "bytes": 4407,
+      "sha256": "c943c25494c8c876996ea6aa35306ecffd2133e8580a1265768b63e4ca99fd8a"
     },
     "dab_edge_h.csv": {
-      "bytes": 2500,
-      "sha256": "8e6d1cc05ddeaf552560b3f3e63f1683f21d902f085cf869c7aeaed0979e65c3"
+      "bytes": 3618,
+      "sha256": "98a65412895110a2150fa1228a1f8be2be1e09f31f2ce634daad4495b5cac1d5"
     }
   }
 }

@@ -290,7 +290,7 @@ VALUES
         'https://dane.gov.pl/pl/dataset/723',
         'approved',
         'No personal data; public radio permit records.',
-        'MONTHLY', 2592000, 4, 5184000, 'HIGH'
+        'MONTHLY', 86400, 4, 5184000, 'HIGH'
     )
 ON CONFLICT (key) DO NOTHING;
 
