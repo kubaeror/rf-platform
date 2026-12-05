@@ -348,6 +348,20 @@ describe('AdminWorkersPage', () => {
     )
   })
 
+  it('offers the AMATEUR category in the worker category filter', async () => {
+    server.use(workersHandler(() => [makeWorker({ category: 'AMATEUR' })]))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+    await selectOption(user, 'Filtr kategorii', 'AMATEUR')
+
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('category')).toBe('AMATEUR'),
+    )
+  })
+
   it('sends the selected filters and the debounced search to the API', async () => {
     server.use(workersHandler(() => [makeWorker()]))
 

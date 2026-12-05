@@ -9,6 +9,10 @@ import { renderWithProviders } from '@/test/render'
 import type {
   AirQualityStation,
   AirQualitySummary,
+  AmateurNetwork,
+  AmateurNode,
+  AmateurReflector,
+  AmateurTalkgroup,
   BroadcastDabSummary,
   BroadcastSite,
   BroadcastSummary,
@@ -20,6 +24,11 @@ import type {
 } from '@/types/api'
 import { DAB_ATTRIBUTION } from '@/features/broadcast/dab'
 import { DVB_ATTRIBUTION } from '@/features/broadcast/dvb'
+import {
+  AMATEUR_BRANDMEISTER_ATTRIBUTION,
+  AMATEUR_DVREF_PENDING,
+  AMATEUR_M17_ATTRIBUTION,
+} from '@/features/amateur/amateur'
 
 const operatorRequests: URL[] = []
 const equipmentRequests: URL[] = []
@@ -352,6 +361,176 @@ function dvbNetworksHandler() {
   )
 }
 
+const amateurNetworks: AmateurNetwork[] = [
+  {
+    network_id: 'BRANDMEISTER',
+    name: 'BrandMeister',
+    mode: 'DMR',
+    operator: 'BrandMeister',
+    homepage: null,
+    source_key: 'BRANDMEISTER_TALKGROUPS',
+    license: null,
+    attribution: AMATEUR_BRANDMEISTER_ATTRIBUTION,
+    terms_url: null,
+    auth_mode: 'FREE_NO_KEY',
+    enabled: true,
+    license_status: 'approved',
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-12-01T04:00:00Z',
+    stale: false,
+    node_count: 0,
+    talkgroup_count: 1851,
+    reflector_count: 0,
+  },
+  {
+    network_id: 'PZK',
+    name: 'PZK repeater map',
+    mode: 'MULTI',
+    operator: 'PZK',
+    homepage: null,
+    source_key: 'PZK',
+    license: 'PZK database rights',
+    attribution: 'Dane: przemienniki.net / PZK',
+    terms_url: null,
+    auth_mode: 'FREE_NO_KEY',
+    enabled: true,
+    license_status: 'approved',
+    data_freshness: 'DAILY',
+    last_success_at: '2026-12-04T04:00:00Z',
+    stale: false,
+    node_count: 647,
+    talkgroup_count: 0,
+    reflector_count: 0,
+  },
+  {
+    network_id: 'M17',
+    name: 'M17 Project',
+    mode: 'M17',
+    operator: 'M17 Project',
+    homepage: null,
+    source_key: 'M17',
+    license: 'CC BY 4.0',
+    attribution: AMATEUR_M17_ATTRIBUTION,
+    terms_url: null,
+    auth_mode: 'FREE_NO_KEY',
+    enabled: true,
+    license_status: 'approved',
+    data_freshness: 'DAILY',
+    last_success_at: '2026-12-04T04:00:00Z',
+    stale: false,
+    node_count: 0,
+    talkgroup_count: 0,
+    reflector_count: 234,
+  },
+  {
+    network_id: 'DVREF',
+    name: 'DVRef YSF reflectors',
+    mode: 'YSF',
+    operator: 'DVRef',
+    homepage: null,
+    source_key: 'DVREF',
+    license: 'CC BY 4.0',
+    attribution: 'Reflector data provided by DVRef',
+    terms_url: null,
+    auth_mode: 'FREE_APPROVAL',
+    enabled: false,
+    license_status: 'approved',
+    data_freshness: 'HOURLY',
+    last_success_at: null,
+    stale: false,
+    node_count: 0,
+    talkgroup_count: 0,
+    reflector_count: 0,
+  },
+]
+
+function amateurNetworksHandler() {
+  return http.get('/api/v1/amateur/networks', () =>
+    HttpResponse.json(page(amateurNetworks)),
+  )
+}
+
+function amateurTalkgroupsHandler() {
+  const talkgroup: AmateurTalkgroup = {
+    id: 1,
+    network_id: 'BRANDMEISTER',
+    network_name: 'BrandMeister',
+    tgid: 260,
+    name: 'Poland',
+    description: null,
+    country_code: null,
+    language: 'pl',
+    timeslot: null,
+    bridge: null,
+    external_id: '260',
+    source_key: 'BRANDMEISTER_TALKGROUPS',
+    license: null,
+    attribution: AMATEUR_BRANDMEISTER_ATTRIBUTION,
+    fetched_at: '2026-12-01T04:00:00Z',
+  }
+
+  return http.get('/api/v1/amateur/talkgroups', () =>
+    HttpResponse.json(page([talkgroup])),
+  )
+}
+
+function amateurNodesHandler() {
+  const node: AmateurNode = {
+    id: 1,
+    network_id: 'PZK',
+    network_name: 'PZK repeater map',
+    external_id: '1906',
+    callsign: 'SR5PZK',
+    name: 'Warszawa Ursynów',
+    modes: ['DMR', 'FM'],
+    freq_hz: 439_400_000,
+    offset_hz: -7_600_000,
+    color_code: 1,
+    ran: null,
+    nac: null,
+    lat: 52.2,
+    lon: 21.0,
+    location_text: 'Warszawa Ursynów',
+    country_code: 'PL',
+    status: 'on_air',
+    last_seen_at: '2026-12-02T10:00:00Z',
+    source_key: 'PZK',
+    license: 'PZK database rights',
+    attribution: 'Dane: przemienniki.net / PZK',
+    confidence: 'HIGH',
+    fetched_at: '2026-12-02T10:05:00Z',
+  }
+
+  return http.get('/api/v1/amateur/nodes', () =>
+    HttpResponse.json(page([node])),
+  )
+}
+
+function amateurReflectorsHandler() {
+  const reflector: AmateurReflector = {
+    id: 1,
+    network_id: 'M17',
+    network_name: 'M17 Project',
+    external_id: 'M17-PL1',
+    designator: 'M17-PL1',
+    name: 'Warszawa',
+    modules: ['A', 'B'],
+    host: 'm17.example.test',
+    port: 17000,
+    country_code: 'PL',
+    sponsor: 'SP5ABC',
+    last_verified_at: '2026-12-01T04:00:00Z',
+    source_key: 'M17',
+    license: 'CC BY 4.0',
+    attribution: AMATEUR_M17_ATTRIBUTION,
+    fetched_at: '2026-12-04T04:00:00Z',
+  }
+
+  return http.get('/api/v1/amateur/reflectors', () =>
+    HttpResponse.json(page([reflector])),
+  )
+}
+
 function equipmentDetailHandler(
   equipment: Equipment,
   stations: EquipmentStation[],
@@ -513,6 +692,42 @@ describe('OpenDataPage', () => {
     )
     expect(screen.getByTestId('dvb-summary')).toHaveTextContent('Stacje: 629')
     expect(screen.queryByText(/5G/)).not.toBeInTheDocument()
+  })
+
+  it('opens the Sieci amatorskie tab with its three sections', async () => {
+    const user = userEvent.setup()
+    server.use(
+      amateurNetworksHandler(),
+      amateurTalkgroupsHandler(),
+      amateurNodesHandler(),
+      amateurReflectorsHandler(),
+    )
+
+    renderPage()
+
+    await user.click(
+      await screen.findByRole('tab', { name: 'Sieci amatorskie' }),
+    )
+
+    expect(
+      await screen.findByRole('button', { name: 'Talkgrupy' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByText('Poland')).toBeInTheDocument()
+    expect(screen.getByTestId('amateur-attribution')).toHaveTextContent(
+      AMATEUR_BRANDMEISTER_ATTRIBUTION,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Węzły' }))
+    expect(await screen.findByText('SR5PZK')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Reflektory' }))
+    expect(await screen.findByText('M17-PL1')).toBeInTheDocument()
+    expect(screen.getByTestId('amateur-attribution')).toHaveTextContent(
+      AMATEUR_M17_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('amateur-pending-networks')).toHaveTextContent(
+      AMATEUR_DVREF_PENDING,
+    )
   })
 
   it('sends the operator search as a debounced q parameter', async () => {

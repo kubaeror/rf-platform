@@ -80,6 +80,8 @@ export interface MapFilters {
   showBroadcastSites: boolean
   /** UKE DVB-T/T2 broadcast sites; default off and current-state only. */
   showBroadcastDvbSites: boolean
+  /** PZK community repeater sites; default off and current-state only. */
+  showAmateurNodes: boolean
   showLabels: boolean
 }
 
@@ -189,6 +191,7 @@ const initialUiState = {
     showAirQuality: false,
     showBroadcastSites: false,
     showBroadcastDvbSites: false,
+    showAmateurNodes: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

@@ -29,6 +29,7 @@ interface LayerToggle {
     | 'showAirQuality'
     | 'showBroadcastSites'
     | 'showBroadcastDvbSites'
+    | 'showAmateurNodes'
     | 'showLabels'
   >
   label: string
@@ -78,6 +79,11 @@ const LAYER_TOGGLES: LayerToggle[] = [
     key: 'showBroadcastDvbSites',
     label: 'Telewizja DVB-T',
     title: 'UKE — pozwolenia radiowe DVB-T/T2 (CC BY 4.0, dane przetworzone)',
+  },
+  {
+    key: 'showAmateurNodes',
+    label: 'Repeatery społecznościowe',
+    title: 'PZK — mapa przemienników (dane: przemienniki.net / PZK)',
   },
   { key: 'showLabels', label: 'Etykiety' },
 ]

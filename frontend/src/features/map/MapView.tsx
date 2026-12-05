@@ -39,6 +39,13 @@ import {
   dvbSitePopupHtml,
   fetchDvbSiteDetail,
 } from '@/features/broadcast/dvb'
+import {
+  AMATEUR_LAYER_LABEL,
+  AMATEUR_PZK_ATTRIBUTION,
+  AMATEUR_STATUS_LEGEND,
+  amateurNodePopupHtml,
+  fetchAmateurNodeDetail,
+} from '@/features/amateur/amateur'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
   formatLorawanAltitude,
@@ -133,6 +140,7 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.airQualityCircles,
   LAYER_IDS.broadcastSiteCircles,
   LAYER_IDS.broadcastDvbSiteCircles,
+  LAYER_IDS.amateurNodeCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -845,6 +853,35 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              const amateurNode = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.amateurNodeCircles,
+              )
+
+              if (amateurNode) {
+                const properties = amateurNode.properties ?? {}
+                const sequence = openPopup(amateurNodePopupHtml(properties))
+                const nodeId = featureProperty(amateurNode, 'node_id')
+
+                // The MVT carries the marker fields only; fetch the node detail
+                // for the network name, location, updated time and provenance.
+                if (nodeId) {
+                  void fetchAmateurNodeDetail('PZK', nodeId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        amateurNodePopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows callsign/modes/frequencies.
+                    })
+                }
+                return
+              }
+
               // A station marker wins over the area layers beneath it: a
               // station inside an airspace must open the station, not the
               // airspace popup.
@@ -1301,6 +1338,30 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             ))}
           </ul>
           <p className="mt-1">{DVB_ATTRIBUTION}</p>
+        </div>
+      ) : null}
+
+      {filters.showAmateurNodes && asOf === null ? (
+        <div
+          data-testid="amateur-map-legend"
+          className="pointer-events-none absolute bottom-72 left-3 z-10 max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+        >
+          <p className="mb-1 font-semibold text-foreground">
+            {AMATEUR_LAYER_LABEL}
+          </p>
+          <ul className="flex flex-wrap gap-x-3 gap-y-1">
+            {AMATEUR_STATUS_LEGEND.map((entry) => (
+              <li key={entry.status} className="flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-2 rounded-full"
+                  style={{ backgroundColor: entry.color }}
+                />
+                {entry.label}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1">{AMATEUR_PZK_ATTRIBUTION}</p>
         </div>
       ) : null}
 

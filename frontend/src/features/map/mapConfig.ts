@@ -41,4 +41,5 @@ export const SOURCE_IDS = {
   airQuality: 'air_quality',
   broadcastSites: 'broadcast_sites',
   broadcastDvbSites: 'broadcast_dvb_sites',
+  amateurNodes: 'amateur_nodes',
 } as const

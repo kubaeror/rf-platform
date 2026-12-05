@@ -153,6 +153,24 @@ describe('AdminSourcesPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('offers the AMATEUR category in the source category filter', async () => {
+    const user = userEvent.setup()
+    const sources = [
+      makeSource(),
+      makeSource({ key: 'PZK', name: 'PZK', category: 'AMATEUR' }),
+    ]
+    server.use(sourcesHandler(() => sources))
+
+    renderPage()
+    await screen.findByText('RRL')
+
+    await selectOption(user, 'Filtr kategorii', 'AMATEUR')
+
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('category')).toBe('AMATEUR')
+    })
+  })
+
   it('filters and sorts with validated query parameters', async () => {
     const user = userEvent.setup()
     const sources = [

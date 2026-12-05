@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/tabs'
 import { EMPTY_VALUE, formatCount, formatDate } from '@/lib/format'
 import { AirQualityList } from '@/features/environment/AirQualityList'
+import { AmateurPage } from '@/features/amateur/AmateurPage'
 import { DabList } from '@/features/broadcast/DabList'
 import { DvbList } from '@/features/broadcast/DvbList'
 import type {
@@ -1167,7 +1168,8 @@ export function OpenDataPage() {
           niezlicencjonowane i tablice zagospodarowania numeracji, katalog
           satelitów i transponderów, bramki LoRaWAN (źródło oczekuje na zgodę
           na ponowne wykorzystanie danych) oraz jakość powietrza GIOŚ,
-          pozwolenia radiowe DAB+ i DVB-T/T2 UKE.
+          pozwolenia radiowe DAB+ i DVB-T/T2 UKE oraz sieci amatorskie:
+          repeatery PZK, talkgrupy BrandMeister i reflektory M17.
         </p>
       </div>
 
@@ -1197,6 +1199,9 @@ export function OpenDataPage() {
           <TabsTrigger value="dvb" className="max-lg:min-h-11">
             Telewizja DVB-T
           </TabsTrigger>
+          <TabsTrigger value="amateur" className="max-lg:min-h-11">
+            Sieci amatorskie
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -1222,6 +1227,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="dvb">
           <DvbList />
+        </TabsContent>
+        <TabsContent value="amateur">
+          <AmateurPage />
         </TabsContent>
       </Tabs>
     </section>
