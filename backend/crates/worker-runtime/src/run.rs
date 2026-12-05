@@ -106,8 +106,8 @@ impl WorkerSource {
 
     /// Delay before the next attempt after a failed run. The archival B5
     /// source is fetched yearly on success, but transient failures must not
-    /// wait a year; OSM and LoRaWAN failures retry hourly, and every other
-    /// source keeps its normal interval.
+    /// wait a year; OSM, LoRaWAN, and PZK failures retry hourly, and every
+    /// other source keeps its normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
             Self::UkeSiibBroadband | Self::OsmOverpass | Self::LorawanGateways | Self::Pzk => {

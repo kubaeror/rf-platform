@@ -64,7 +64,33 @@ const STATUS_MASKS: [(u64, &str); 6] = [
     (32, "planned"),
 ];
 
-/// One parsed PZK repeater row.
+/// Only technical fields are persisted. PZK `notes` may contain contact
+/// email addresses, so it is never copied into `amateur_nodes.raw`.
+const RAW_KEYS: &[&str] = &[
+    "id",
+    "qra",
+    "status",
+    "qrg_tx",
+    "qrg_rx",
+    "mode",
+    "mode_txt",
+    "band_txt",
+    "qth",
+    "country",
+    "latitude",
+    "longitude",
+    "lat",
+    "lng",
+    "locator",
+    "updated_at",
+    "deleted",
+    "visible",
+    "hash",
+];
+
+/// One parsed PZK repeater row. `location` is `None` when neither the exact
+/// point nor the locator-derived point is usable; the row is still kept with
+/// `confidence = "LOW"` so the catalog does not silently lose repeaters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PzkRepeater {
     pub external_id: String,
@@ -74,8 +100,10 @@ pub struct PzkRepeater {
     pub status: Option<String>,
     pub freq_hz: Option<i64>,
     pub offset_hz: Option<i64>,
-    pub latitude: f64,
-    pub longitude: f64,
+    /// `(latitude, longitude)` after falling back from the exact point to
+    /// the locator-derived `lat`/`lng`.
+    pub location: Option<(f64, f64)>,
+    pub confidence: &'static str,
     pub location_text: Option<String>,
     pub country_code: &'static str,
     pub last_seen_at: Option<DateTime<Utc>>,
@@ -182,13 +210,44 @@ fn mhz_to_hz(mhz: f64) -> Option<i64> {
 
 fn timestamp(object: &Map<String, Value>, key: &str) -> Option<DateTime<Utc>> {
     let raw = text(object, key)?;
-    if let Ok(value) = DateTime::parse_from_rfc3339(&raw) {
+    let raw = raw.strip_suffix(" UTC").unwrap_or(&raw).trim();
+    if let Ok(value) = DateTime::parse_from_rfc3339(raw) {
         return Some(value.with_timezone(&Utc));
     }
-    let naive = NaiveDateTime::parse_from_str(&raw, "%Y-%m-%d %H:%M:%S")
-        .or_else(|_| NaiveDateTime::parse_from_str(&raw, "%Y-%m-%dT%H:%M:%S"))
+    let naive = NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S"))
         .ok()?;
     Some(naive.and_utc())
+}
+
+/// Returns a usable Poland point. Zero/missing/out-of-bbox values are not
+/// usable, which is exactly the condition that triggers the locator fallback.
+fn point(object: &Map<String, Value>, lat_key: &str, lon_key: &str) -> Option<(f64, f64)> {
+    let latitude = number(object, lat_key)?;
+    let longitude = number(object, lon_key)?;
+    within_poland_bbox(latitude, longitude).then_some((latitude, longitude))
+}
+
+/// Prefers the exact point (`HIGH`), falls back to the locator-derived point
+/// (`MEDIUM`), and otherwise keeps the row without a location (`LOW`).
+fn coordinates(object: &Map<String, Value>) -> (Option<(f64, f64)>, &'static str) {
+    if let Some(point) = point(object, "latitude", "longitude") {
+        return (Some(point), "HIGH");
+    }
+    if let Some(point) = point(object, "lat", "lng") {
+        return (Some(point), "MEDIUM");
+    }
+    (None, "LOW")
+}
+
+fn technical_raw(object: &Map<String, Value>) -> Value {
+    let mut raw = Map::new();
+    for key in RAW_KEYS {
+        if let Some(value) = object.get(*key) {
+            raw.insert((*key).to_string(), value.clone());
+        }
+    }
+    Value::Object(raw)
 }
 
 fn parse_row(object: &Map<String, Value>) -> Option<PzkRepeater> {
@@ -199,12 +258,6 @@ fn parse_row(object: &Map<String, Value>) -> Option<PzkRepeater> {
     let external_id = scalar(object, "id")?;
     let callsign = text(object, "qra")?;
     if !polish_callsign(&callsign) {
-        return None;
-    }
-
-    let latitude = number(object, "latitude")?;
-    let longitude = number(object, "longitude")?;
-    if !within_poland_bbox(latitude, longitude) {
         return None;
     }
 
@@ -220,6 +273,7 @@ fn parse_row(object: &Map<String, Value>) -> Option<PzkRepeater> {
     let name = text(object, "qth");
     let modes = decode_modes(mask(object, "mode"));
     let status = decode_status(mask(object, "status")).map(str::to_string);
+    let (location, confidence) = coordinates(object);
 
     Some(PzkRepeater {
         external_id,
@@ -229,18 +283,20 @@ fn parse_row(object: &Map<String, Value>) -> Option<PzkRepeater> {
         status,
         freq_hz,
         offset_hz,
-        latitude,
-        longitude,
+        location,
+        confidence,
         location_text: name,
         country_code: "PL",
         last_seen_at: timestamp(object, "updated_at"),
-        raw: Value::Object(object.clone()),
+        raw: technical_raw(object),
     })
 }
 
-/// Parses the complete PZK export. Rows that fail visibility, callsign, bbox,
-/// or identity checks are counted in `skipped`; envelope/schema errors fail the
-/// whole snapshot.
+/// Parses the complete PZK export. Rows that fail visibility, callsign, or
+/// identity checks are counted in `skipped`; duplicate IDs collapse to the last
+/// row and are counted as skipped. An unusable point does not drop a repeater:
+/// it is retained with no location and `confidence = "LOW"`. Envelope/schema
+/// errors fail the whole snapshot.
 pub fn parse(body: &[u8]) -> Result<PzkSnapshot> {
     let payload: Value = serde_json::from_slice(body).context("PZK response is not valid JSON")?;
     let object = payload
@@ -263,28 +319,27 @@ pub fn parse(body: &[u8]) -> Result<PzkSnapshot> {
         .and_then(Value::as_array)
         .ok_or_else(|| anyhow!("PZK response has no repeaters array"))?;
 
-    let mut repeaters = Vec::new();
+    let mut repeaters: BTreeMap<String, PzkRepeater> = BTreeMap::new();
     let mut skipped = 0_usize;
     for row in rows {
         match row.as_object().and_then(parse_row) {
-            Some(repeater) => repeaters.push(repeater),
+            Some(repeater) => {
+                if repeaters
+                    .insert(repeater.external_id.clone(), repeater)
+                    .is_some()
+                {
+                    skipped += 1;
+                }
+            }
             None => skipped += 1,
         }
     }
 
     Ok(PzkSnapshot {
         generated,
-        repeaters,
+        repeaters: repeaters.into_values().collect(),
         skipped,
     })
-}
-
-fn unique_by_id(repeaters: &[PzkRepeater]) -> Vec<&PzkRepeater> {
-    let mut unique: BTreeMap<&str, &PzkRepeater> = BTreeMap::new();
-    for repeater in repeaters {
-        unique.insert(repeater.external_id.as_str(), repeater);
-    }
-    unique.into_values().collect()
 }
 
 fn metadata(snapshot: &PzkSnapshot) -> Value {
@@ -293,6 +348,11 @@ fn metadata(snapshot: &PzkSnapshot) -> Value {
         "source_rows": snapshot.repeaters.len() + snapshot.skipped,
         "poland_rows": snapshot.repeaters.len(),
         "skipped_rows": snapshot.skipped,
+        "geolocated_rows": snapshot
+            .repeaters
+            .iter()
+            .filter(|repeater| repeater.location.is_some())
+            .count(),
     })
 }
 
@@ -349,20 +409,27 @@ async fn upsert_nodes(
                 .push_bind(&repeater.name)
                 .push_bind(&repeater.modes)
                 .push_bind(repeater.freq_hz)
-                .push_bind(repeater.offset_hz)
-                .push("ST_SetSRID(ST_MakePoint(")
-                .push_bind_unseparated(repeater.longitude)
-                .push_unseparated(", ")
-                .push_bind_unseparated(repeater.latitude)
-                .push_unseparated("), 4326)::geography")
-                .push_bind(&repeater.location_text)
+                .push_bind(repeater.offset_hz);
+            match repeater.location {
+                Some((latitude, longitude)) => {
+                    row.push("ST_SetSRID(ST_MakePoint(")
+                        .push_bind_unseparated(longitude)
+                        .push_unseparated(", ")
+                        .push_bind_unseparated(latitude)
+                        .push_unseparated("), 4326)::geography");
+                }
+                None => {
+                    row.push("NULL::geography");
+                }
+            }
+            row.push_bind(&repeater.location_text)
                 .push_bind(repeater.country_code)
                 .push_bind(&repeater.status)
                 .push_bind(repeater.last_seen_at)
                 .push_bind(SOURCE)
                 .push_bind(license)
                 .push_bind(attribution)
-                .push_bind("HIGH")
+                .push_bind(repeater.confidence)
                 .push_bind(now)
                 .push_bind(&repeater.raw);
         });
@@ -396,7 +463,7 @@ async fn sync_snapshot(
     license: &str,
     attribution: &str,
 ) -> Result<RunStats> {
-    let unique = unique_by_id(&snapshot.repeaters);
+    let node_count = snapshot.repeaters.len();
     let mut tx = pool.begin().await?;
 
     touch_network(&mut tx, now, snapshot, license, attribution).await?;
@@ -424,16 +491,15 @@ async fn sync_snapshot(
     }
 
     let opted_out: std::collections::HashSet<&str> = optouts.iter().map(String::as_str).collect();
-    let rows: Vec<&PzkRepeater> = unique
-        .into_iter()
+    let rows: Vec<&PzkRepeater> = snapshot
+        .repeaters
+        .iter()
         .filter(|repeater| !opted_out.contains(repeater.external_id.as_str()))
         .collect();
     upsert_nodes(&mut tx, &rows, now, license, attribution).await?;
 
     let written = rows.len() as i64;
-    if snapshot.repeaters.len() >= PRUNE_MIN_ROWS
-        && (current == 0 || snapshot.repeaters.len() as i64 * 2 >= current)
-    {
+    if node_count >= PRUNE_MIN_ROWS && (current == 0 || node_count as i64 * 2 >= current) {
         let pruned = sqlx::query(
             "DELETE FROM amateur_nodes
              WHERE network_id = $1 AND fetched_at < $2",
@@ -461,7 +527,7 @@ async fn sync_snapshot(
     tx.commit().await?;
 
     Ok(RunStats {
-        seen: snapshot.repeaters.len() as i64,
+        seen: node_count as i64,
         changed: written,
         skipped: false,
     })

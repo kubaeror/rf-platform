@@ -102,12 +102,14 @@ fn row(id: usize) -> Value {
         "country": "pl",
         "latitude": "52.0",
         "longitude": "21.0",
+        "lat": "52.0",
+        "lng": "21.0",
         "updated_at": "2026-12-01 10:00:00",
+        "notes": if id == 1 { "Kontakt: przemiennik@sr3sn.pl" } else { "" },
     })
 }
 
-fn snapshot(ids: impl IntoIterator<Item = usize>) -> Vec<u8> {
-    let repeaters: Vec<Value> = ids.into_iter().map(row).collect();
+fn snapshot_from_rows(repeaters: Vec<Value>) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "generated": "2026-12-05 00:49:01",
         "masks": {
@@ -121,6 +123,10 @@ fn snapshot(ids: impl IntoIterator<Item = usize>) -> Vec<u8> {
         "repeaters": repeaters,
     }))
     .unwrap()
+}
+
+fn snapshot(ids: impl IntoIterator<Item = usize>) -> Vec<u8> {
+    snapshot_from_rows(ids.into_iter().map(row).collect())
 }
 
 async fn configure_source(pool: &PgPool, base_url: &str) {
@@ -241,6 +247,29 @@ async fn full_run_upserts_pzk_nodes_and_network_provenance(pool: PgPool) {
     assert_eq!(node.13, "HIGH");
     assert!(node.14.is_some());
 
+    let stored: (Value, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT raw, name, location_text FROM amateur_nodes
+         WHERE network_id = 'PZK' AND external_id = '1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.1.as_deref(), Some("Site 1"));
+    assert_eq!(stored.2.as_deref(), Some("Site 1"));
+    let raw = stored.0.as_object().expect("raw is an object");
+    assert!(!raw.contains_key("notes"), "notes is never stored");
+    assert!(
+        !serde_json::to_string(&stored.0).unwrap().contains('@'),
+        "contact emails never reach raw"
+    );
+    assert!(
+        !serde_json::to_string(&stored.0)
+            .unwrap()
+            .contains("przemiennik@sr3sn.pl")
+    );
+    assert!(!stored.1.unwrap().contains('@'));
+    assert!(!stored.2.unwrap().contains('@'));
+
     let network: (Option<DateTime<Utc>>, Option<DateTime<Utc>>, Value) = sqlx::query_as(
         "SELECT last_seen, fetched_at, metadata FROM amateur_networks
          WHERE network_id = 'PZK'",
@@ -252,6 +281,9 @@ async fn full_run_upserts_pzk_nodes_and_network_provenance(pool: PgPool) {
     assert!(network.1.is_some());
     assert_eq!(network.2["generated"], "2026-12-05 00:49:01");
     assert_eq!(network.2["poland_rows"], 520);
+    assert_eq!(network.2["geolocated_rows"], 520);
+    assert_eq!(network.2["source_rows"], 520);
+    assert_eq!(network.2["skipped_rows"], 0);
 
     let node_count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM amateur_nodes WHERE network_id = 'PZK'")
@@ -469,6 +501,99 @@ async fn complete_snapshot_prunes_rows_missing_from_the_export(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(removed, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn coordinate_fallback_and_missing_point_are_persisted(pool: PgPool) {
+    let mut rows: Vec<Value> = (1..=520).map(row).collect();
+    rows[0]["latitude"] = json!("0.000000");
+    rows[0]["longitude"] = json!("0.000000");
+    rows[0]["lat"] = json!("53.520833");
+    rows[0]["lng"] = json!("19.791667");
+    rows[1]["latitude"] = json!("0.000000");
+    rows[1]["longitude"] = json!("0.000000");
+    rows[1]["lat"] = json!("0.000000");
+    rows[1]["lng"] = json!("0.000000");
+
+    let mock = MockServer::start(snapshot_from_rows(rows)).await;
+    configure_source(&pool, &mock.base_url).await;
+    let stats = run_pzk(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 520);
+    assert_eq!(stats.changed, 520);
+
+    let fallback: (String, Option<f64>, Option<f64>) = sqlx::query_as(
+        "SELECT confidence, ST_Y(location::geometry), ST_X(location::geometry)
+         FROM amateur_nodes WHERE network_id = 'PZK' AND external_id = '1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(fallback.0, "MEDIUM");
+    assert!((fallback.1.unwrap() - 53.520833).abs() < 1e-9);
+    assert!((fallback.2.unwrap() - 19.791667).abs() < 1e-9);
+
+    let missing: (String, Option<f64>, Option<f64>) = sqlx::query_as(
+        "SELECT confidence, ST_Y(location::geometry), ST_X(location::geometry)
+         FROM amateur_nodes WHERE network_id = 'PZK' AND external_id = '2'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(missing.0, "LOW");
+    assert_eq!(missing.1, None);
+    assert_eq!(missing.2, None, "a node with no point is retained");
+
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM amateur_nodes WHERE network_id = 'PZK'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 520, "unusable points do not drop rows");
+
+    let metadata: Value =
+        sqlx::query_scalar("SELECT metadata FROM amateur_networks WHERE network_id = 'PZK'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(metadata["geolocated_rows"], 519);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn deduplicated_node_count_drives_stats_and_prune_guard(pool: PgPool) {
+    let mock = MockServer::start(snapshot(1..=1_100)).await;
+    configure_source(&pool, &mock.base_url).await;
+    run_pzk(&pool).await.unwrap().unwrap();
+
+    let mut ids: Vec<usize> = (1..=520).collect();
+    ids.extend(1..=80);
+    assert_eq!(ids.len(), 600, "the raw snapshot has 600 rows");
+    mock.set_body(snapshot(ids)).await;
+
+    let stats = run_pzk(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 520, "seen counts deduplicated nodes");
+    assert_eq!(stats.changed, 520);
+
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM amateur_nodes WHERE network_id = 'PZK'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        count, 1_100,
+        "520 deduplicated rows are below half of 1,100; raw 600 must not prune"
+    );
+
+    let metadata: Value =
+        sqlx::query_scalar("SELECT metadata FROM amateur_networks WHERE network_id = 'PZK'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(metadata["poland_rows"], 520);
+    assert_eq!(metadata["source_rows"], 600);
+    assert_eq!(metadata["skipped_rows"], 80);
+    assert_eq!(metadata["geolocated_rows"], 520);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -1,12 +1,36 @@
-//! PZK `rpts.json` parser tests. The fixture is a five-row sample derived from
+//! PZK `rpts.json` parser tests. The fixture is a seven-row sample derived from
 //! the real export: PL DMR, PL D-STAR+C4FM, a German row, a PL row with null
-//! text fields, and a mislabeled foreign callsign with `country = "pl"`.
+//! text fields, a mislabeled foreign callsign with `country = "pl"`, a row
+//! whose exact point is zero but whose locator point is usable, and a row with
+//! no usable point at all.
 
 use chrono::{TimeZone, Utc};
 use serde_json::{Value, json};
 use worker_runtime::sources::pzk::{decode_modes, decode_status, parse, within_poland_bbox};
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/c8a/pzk_rpts.json");
+
+const RAW_KEYS: &[&str] = &[
+    "band_txt",
+    "country",
+    "deleted",
+    "hash",
+    "id",
+    "lat",
+    "latitude",
+    "lng",
+    "locator",
+    "longitude",
+    "mode",
+    "mode_txt",
+    "qra",
+    "qrg_rx",
+    "qrg_tx",
+    "qth",
+    "status",
+    "updated_at",
+    "visible",
+];
 
 fn row(overrides: Value) -> Value {
     let mut base = json!({
@@ -18,11 +42,19 @@ fn row(overrides: Value) -> Value {
         "qrg_tx": 438.5,
         "qrg_rx": 430.9,
         "mode": "4",
+        "mode_txt": "FM",
+        "band_txt": "70cm",
         "qth": "Test",
         "country": "pl",
         "latitude": "52.0",
         "longitude": "21.0",
+        "lat": "52.0",
+        "lng": "21.0",
+        "locator": "KO02AA",
         "updated_at": "2026-12-01 10:00:00",
+        "hash": "0123456789abcdef",
+        "notes": null,
+        "urls": null,
     });
     let object = base.as_object_mut().expect("base row is an object");
     for (key, value) in overrides.as_object().expect("overrides are an object") {
@@ -40,12 +72,23 @@ fn body(rows: Vec<Value>) -> Vec<u8> {
     .unwrap()
 }
 
+fn fixture_repeater<'a>(
+    snapshot: &'a worker_runtime::sources::pzk::PzkSnapshot,
+    callsign: &str,
+) -> &'a worker_runtime::sources::pzk::PzkRepeater {
+    snapshot
+        .repeaters
+        .iter()
+        .find(|repeater| repeater.callsign == callsign)
+        .unwrap_or_else(|| panic!("{callsign} is in the fixture"))
+}
+
 #[test]
-fn fixture_drops_foreign_and_mislabeled_rows_and_keeps_three_polish_repeaters() {
+fn fixture_drops_foreign_and_mislabeled_rows_and_keeps_five_polish_repeaters() {
     let snapshot = parse(FIXTURE).expect("the real PZK envelope parses");
 
     assert_eq!(snapshot.generated, "2026-12-05 00:49:01");
-    assert_eq!(snapshot.repeaters.len(), 3);
+    assert_eq!(snapshot.repeaters.len(), 5);
     assert_eq!(snapshot.skipped, 2);
 
     let callsigns: Vec<&str> = snapshot
@@ -53,7 +96,7 @@ fn fixture_drops_foreign_and_mislabeled_rows_and_keeps_three_polish_repeaters() 
         .iter()
         .map(|repeater| repeater.callsign.as_str())
         .collect();
-    assert_eq!(callsigns, ["SR0GOL", "SR1ASR", "SR3DKA"]);
+    assert_eq!(callsigns, ["SR0LU", "SR1ASR", "SR9RR", "SR0GOL", "SR3DKA"]);
     assert!(
         snapshot
             .repeaters
@@ -64,13 +107,9 @@ fn fixture_drops_foreign_and_mislabeled_rows_and_keeps_three_polish_repeaters() 
 }
 
 #[test]
-fn parses_a_polish_dmr_repeater() {
+fn parses_a_polish_dmr_repeater_with_an_exact_point() {
     let snapshot = parse(FIXTURE).unwrap();
-    let repeater = snapshot
-        .repeaters
-        .iter()
-        .find(|repeater| repeater.callsign == "SR1ASR")
-        .expect("SR1ASR is in the fixture");
+    let repeater = fixture_repeater(&snapshot, "SR1ASR");
 
     assert_eq!(repeater.external_id, "1906");
     assert_eq!(repeater.name.as_deref(), Some("Szczecin"));
@@ -80,22 +119,47 @@ fn parses_a_polish_dmr_repeater() {
     assert_eq!(repeater.status.as_deref(), Some("on_air"));
     assert_eq!(repeater.freq_hz, Some(438_625_000));
     assert_eq!(repeater.offset_hz, Some(-7_600_000));
+    assert_eq!(repeater.confidence, "HIGH");
     assert_eq!(
         repeater.last_seen_at,
         Some(Utc.with_ymd_and_hms(2026, 7, 6, 0, 31, 36).unwrap())
     );
-    assert!((repeater.latitude - 53.456806).abs() < 1e-9);
-    assert!((repeater.longitude - 14.547729).abs() < 1e-9);
+    let (latitude, longitude) = repeater.location.expect("exact point");
+    assert!((latitude - 53.456806).abs() < 1e-9);
+    assert!((longitude - 14.547729).abs() < 1e-9);
+}
+
+#[test]
+fn falls_back_to_locator_coordinates_when_exact_point_is_zero() {
+    let snapshot = parse(FIXTURE).unwrap();
+    let repeater = fixture_repeater(&snapshot, "SR0LU");
+
+    assert_eq!(repeater.external_id, "1902");
+    assert_eq!(repeater.name.as_deref(), Some("Lubawa"));
+    assert_eq!(repeater.confidence, "MEDIUM");
+    let (latitude, longitude) = repeater.location.expect("locator fallback point");
+    assert!((latitude - 53.520833).abs() < 1e-9);
+    assert!((longitude - 19.791667).abs() < 1e-9);
+    assert_eq!(repeater.status.as_deref(), Some("building"));
+}
+
+#[test]
+fn keeps_a_repeater_without_a_usable_point_as_low_confidence() {
+    let snapshot = parse(FIXTURE).unwrap();
+    let repeater = fixture_repeater(&snapshot, "SR9RR");
+
+    assert_eq!(repeater.external_id, "2418");
+    assert_eq!(repeater.name, None);
+    assert_eq!(repeater.location, None);
+    assert_eq!(repeater.confidence, "LOW");
+    assert_eq!(repeater.modes, ["FM", "DMR"]);
+    assert_eq!(repeater.status.as_deref(), Some("testing"));
 }
 
 #[test]
 fn parses_a_multimode_dstar_and_c4fm_repeater_in_mask_order() {
     let snapshot = parse(FIXTURE).unwrap();
-    let repeater = snapshot
-        .repeaters
-        .iter()
-        .find(|repeater| repeater.callsign == "SR3DKA")
-        .expect("SR3DKA is in the fixture");
+    let repeater = fixture_repeater(&snapshot, "SR3DKA");
 
     assert_eq!(repeater.modes, ["D-STAR", "C4FM"]);
     assert_eq!(repeater.freq_hz, Some(438_400_000));
@@ -105,17 +169,31 @@ fn parses_a_multimode_dstar_and_c4fm_repeater_in_mask_order() {
 #[test]
 fn keeps_a_polish_row_with_null_text_fields() {
     let snapshot = parse(FIXTURE).unwrap();
-    let repeater = snapshot
-        .repeaters
-        .iter()
-        .find(|repeater| repeater.callsign == "SR0GOL")
-        .expect("SR0GOL is in the fixture");
+    let repeater = fixture_repeater(&snapshot, "SR0GOL");
 
     assert_eq!(repeater.name, None);
     assert_eq!(repeater.location_text, None);
     assert_eq!(repeater.modes, ["FM"]);
     assert_eq!(repeater.status.as_deref(), Some("on_air"));
     assert!(repeater.freq_hz.is_some());
+    assert_eq!(repeater.confidence, "HIGH");
+}
+
+#[test]
+fn exact_coordinates_are_preferred_over_the_locator_fallback() {
+    let snapshot = parse(&body(vec![row(json!({
+        "latitude": "52.5",
+        "longitude": "20.5",
+        "lat": "50.0",
+        "lng": "19.0",
+    }))]))
+    .unwrap();
+
+    let repeater = &snapshot.repeaters[0];
+    assert_eq!(repeater.confidence, "HIGH");
+    let (latitude, longitude) = repeater.location.unwrap();
+    assert!((latitude - 52.5).abs() < 1e-9);
+    assert!((longitude - 20.5).abs() < 1e-9);
 }
 
 #[test]
@@ -159,16 +237,87 @@ fn unknown_mode_bits_are_ignored_and_a_zero_mask_has_no_modes() {
 }
 
 #[test]
-fn bbox_and_callsign_prefix_are_independent_filters() {
+fn a_zero_mode_row_is_retained_with_empty_modes() {
+    let snapshot = parse(&body(vec![row(json!({"mode": "0", "mode_txt": null}))])).unwrap();
+    assert_eq!(snapshot.repeaters.len(), 1);
+    assert!(snapshot.repeaters[0].modes.is_empty());
+    assert_eq!(snapshot.repeaters[0].status.as_deref(), Some("on_air"));
+}
+
+#[test]
+fn raw_is_a_technical_whitelist_and_never_contains_notes_emails() {
+    let email = "przemiennik@sr3sn.pl";
+    let snapshot = parse(&body(vec![row(json!({
+        "qth": "Bezpieczna nazwa",
+        "notes": format!("Kontakt: {email}"),
+        "urls": "https://example.test/contact",
+        "source_id": "sensitive",
+    }))]))
+    .unwrap();
+
+    let repeater = &snapshot.repeaters[0];
+    assert_eq!(repeater.name.as_deref(), Some("Bezpieczna nazwa"));
+    assert_eq!(repeater.location_text.as_deref(), Some("Bezpieczna nazwa"));
+    assert!(!repeater.name.as_deref().unwrap_or_default().contains('@'));
+    assert!(
+        !repeater
+            .location_text
+            .as_deref()
+            .unwrap_or_default()
+            .contains('@')
+    );
+
+    let raw = repeater.raw.as_object().expect("raw is an object");
+    assert!(!raw.contains_key("notes"));
+    assert!(!raw.contains_key("urls"));
+    assert!(!raw.contains_key("source_id"));
+    assert_eq!(raw["qra"], "SR9TST");
+    assert_eq!(raw["locator"], "KO02AA");
+    for key in raw.keys() {
+        assert!(RAW_KEYS.contains(&key.as_str()), "unexpected raw key {key}");
+    }
+    assert!(
+        !serde_json::to_string(&repeater.raw).unwrap().contains('@'),
+        "no email may survive into raw"
+    );
+    assert!(
+        !serde_json::to_string(&repeater.raw)
+            .unwrap()
+            .contains(email)
+    );
+}
+
+#[test]
+fn polish_prefix_filters_rows_while_unusable_points_are_kept_as_low_confidence() {
     let rows = vec![
-        row(json!({"id": "1", "qra": "SR1OUT", "latitude": "47.0"})),
+        row(json!({
+            "id": "1",
+            "qra": "SR1OUT",
+            "latitude": "47.0",
+            "longitude": "10.0",
+            "lat": null,
+            "lng": null,
+        })),
         row(json!({"id": "2", "qra": "DL1ABC"})),
         row(json!({"id": "3", "qra": "SR2OK"})),
     ];
     let snapshot = parse(&body(rows)).unwrap();
-    assert_eq!(snapshot.repeaters.len(), 1);
-    assert_eq!(snapshot.repeaters[0].external_id, "3");
-    assert_eq!(snapshot.skipped, 2);
+    assert_eq!(snapshot.repeaters.len(), 2);
+    assert_eq!(snapshot.skipped, 1);
+    let outside = snapshot
+        .repeaters
+        .iter()
+        .find(|repeater| repeater.external_id == "1")
+        .unwrap();
+    assert_eq!(outside.location, None);
+    assert_eq!(outside.confidence, "LOW");
+    let inside = snapshot
+        .repeaters
+        .iter()
+        .find(|repeater| repeater.external_id == "3")
+        .unwrap();
+    assert!(inside.location.is_some());
+    assert_eq!(inside.confidence, "HIGH");
 }
 
 #[test]
@@ -178,13 +327,50 @@ fn deleted_invisible_and_missing_identity_rows_are_skipped_without_failing_the_s
         row(json!({"id": "2", "visible": "0"})),
         row(json!({"id": null})),
         row(json!({"id": "4", "qra": null})),
-        row(json!({"id": "5", "latitude": null})),
+        row(json!({"id": "5", "latitude": null, "longitude": null})),
         row(json!({"id": "6", "qra": "3Z9TEST"})),
     ];
     let snapshot = parse(&body(rows)).unwrap();
+    assert_eq!(snapshot.repeaters.len(), 2);
+    assert_eq!(snapshot.skipped, 4);
+    let fallback = snapshot
+        .repeaters
+        .iter()
+        .find(|repeater| repeater.external_id == "5")
+        .unwrap();
+    assert_eq!(fallback.confidence, "MEDIUM", "missing exact uses lat/lng");
+    assert!(fallback.location.is_some());
+    assert!(
+        snapshot
+            .repeaters
+            .iter()
+            .any(|repeater| repeater.external_id == "6")
+    );
+}
+
+#[test]
+fn duplicate_ids_collapse_to_the_last_row_and_count_as_skipped() {
+    let snapshot = parse(&body(vec![
+        row(json!({"id": "7", "qth": "First"})),
+        row(json!({"id": "7", "qth": "Second"})),
+    ]))
+    .unwrap();
+
     assert_eq!(snapshot.repeaters.len(), 1);
-    assert_eq!(snapshot.repeaters[0].external_id, "6");
-    assert_eq!(snapshot.skipped, 5);
+    assert_eq!(snapshot.repeaters[0].name.as_deref(), Some("Second"));
+    assert_eq!(snapshot.skipped, 1);
+}
+
+#[test]
+fn timestamp_accepts_a_utc_suffix() {
+    let snapshot = parse(&body(vec![row(
+        json!({"updated_at": "2026-12-01 10:00:00 UTC"}),
+    )]))
+    .unwrap();
+    assert_eq!(
+        snapshot.repeaters[0].last_seen_at,
+        Some(Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap())
+    );
 }
 
 #[test]
