@@ -143,14 +143,19 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
 Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 `rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE,
 OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, UKE DVB-T/T2,
-or approved Packet Broker LoRaWAN source.
+an approved amateur source (PZK, BrandMeister talkgroups, AllStar, M17), or
+approved Packet Broker LoRaWAN source. Do not create a DVRef app in C8a.
+`AMATEUR` is both a pre-existing source key (the UKE Amateur service) and the
+new C8a source category. The admin category filter returns the five C8a
+sources, not the UKE source key; keep the two namespaces distinct in runbooks.
+
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,

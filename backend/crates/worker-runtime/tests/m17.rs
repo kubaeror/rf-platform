@@ -121,8 +121,8 @@ fn parses_designator_host_port_modules_country_sponsor_and_timestamp() {
     );
     assert_eq!(
         reflector.host.as_deref(),
-        Some("94.177.202.207"),
-        "dns is null, so ipv4 is the host"
+        None,
+        "an ipv4-only reflector has no stored host; raw IPs are never persisted"
     );
     assert_eq!(reflector.port, Some(17000));
     assert_eq!(reflector.modules, ["A"]);
@@ -247,7 +247,7 @@ fn requires_metadata_generated_and_a_reflectors_array() {
 }
 
 #[test]
-fn host_prefers_dns_and_falls_back_to_ipv4() {
+fn host_uses_only_dns_and_drops_ipv4() {
     let parsed = parse(&body(
         metadata(json!({})),
         json!([
@@ -266,12 +266,8 @@ fn host_prefers_dns_and_falls_back_to_ipv4() {
         .collect();
     assert_eq!(
         hosts,
-        [
-            Some("dns.example.org"),
-            Some("192.0.2.2"),
-            Some("192.0.2.3"),
-            None
-        ]
+        [Some("dns.example.org"), None, None, None],
+        "raw IPv4 hosts are never stored"
     );
 }
 

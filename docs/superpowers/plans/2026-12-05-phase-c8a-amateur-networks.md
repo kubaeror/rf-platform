@@ -121,7 +121,7 @@
 - `WorkerSource::Allstar` → `allstar-nodes`, source `ALLSTAR`, CLI `allstar-nodes`, interval 21600s, retry 3600s.
 - Parse `node|callsign|description|location`; filter Polish callsign prefixes; store `amateur_nodes` network `ALLSTAR`, `external_id=node`, `callsign`, `name=description`, `location_text=location`, `country_code='PL'`, `modes=['AllStar']`, no location. Never fetch `gennodes.php`.
 - `WorkerSource::M17` → `m17-reflectors`, source `M17`, CLI `m17-reflectors`, interval 86400s, retry 3600s.
-- Parse `_metadata` + `reflectors`; require CC BY 4.0 metadata/attribution; store all 234 reflectors in `amateur_reflectors` network `M17`, `external_id=designator`, `host=dns` or `ipv4`, `port`, `modules`, `country_code`, `sponsor`, `last_verified_at`; no coords.
+- Parse `_metadata` + `reflectors`; require CC BY 4.0 metadata/attribution; store all 234 reflectors in `amateur_reflectors` network `M17`, `external_id=designator`, `host=dns` only (raw IPv4 is never stored), `port`, `modules`, `country_code`, `sponsor`, `last_verified_at`; no coords.
 - Tests: pipe parsing/prefix filter/no IPs, M17 metadata/licence, missing fields, idempotence, count guards.
 
 - [ ] **Step 1: AllStar tests/worker GREEN.**

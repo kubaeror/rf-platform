@@ -62,8 +62,9 @@ pub struct M17Metadata {
     pub source_url: Option<String>,
 }
 
-/// One reflector parsed from the host file. `host` prefers `dns` and falls
-/// back to `ipv4`; coordinates are never part of the payload.
+/// One reflector parsed from the host file. `host` stores only the public DNS
+/// name; raw IPv4 addresses are never stored or served. Coordinates are never
+/// part of the payload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct M17Reflector {
     pub external_id: String,
@@ -180,7 +181,7 @@ fn technical_raw(object: &Map<String, Value>) -> Value {
 
 fn parse_reflector(object: &Map<String, Value>) -> Option<M17Reflector> {
     let designator = text(object, "designator")?;
-    let host = text(object, "dns").or_else(|| text(object, "ipv4"));
+    let host = text(object, "dns");
     let country_code = text(object, "country").map(|country| country.to_ascii_uppercase());
 
     Some(M17Reflector {
