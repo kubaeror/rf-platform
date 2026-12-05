@@ -1352,6 +1352,22 @@ BEGIN
     NULL;
   END;
 
+  BEGIN
+    INSERT INTO external_seabed_habitats
+        (dataset_version, external_id, eunis2019_code, geom, license,
+         attribution, source_url, confidence)
+    VALUES
+        ('EUSeaMap_2025', 'check-bad-habitat-confidence', 'MB33',
+         ST_Multi(ST_GeomFromText(
+             'POLYGON((18.0 54.0, 18.2 54.0, 18.2 54.2, 18.0 54.2, 18.0 54.0))',
+             4326)),
+         'CC BY 4.0', 'Check habitat attribution',
+         'https://example.test/habitats', 'CERTAIN');
+    RAISE EXCEPTION 'unknown seabed habitat confidence accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
   IF (SELECT count(*) FROM stations) <> v_stations_before THEN
     RAISE EXCEPTION 'maritime writes changed the UKE stations count';
   END IF;

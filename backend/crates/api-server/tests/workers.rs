@@ -1286,7 +1286,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     );
     assert_eq!(osm_worker.2.as_deref(), Some("604800s"));
 
-    let counts: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+    let counts: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT \
              (SELECT count(*) FROM external_sites), \
              (SELECT count(*) FROM external_site_channels), \
@@ -1296,7 +1296,10 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
              (SELECT count(*) FROM external_equipment), \
              (SELECT count(*) FROM external_equipment_stations), \
              (SELECT count(*) FROM numbering_plans), \
-             (SELECT count(*) FROM broadband_sites)",
+             (SELECT count(*) FROM broadband_sites), \
+             (SELECT count(*) FROM external_maritime_features), \
+             (SELECT count(*) FROM external_bathymetry_contours), \
+             (SELECT count(*) FROM external_seabed_habitats)",
     )
     .fetch_one(&pool)
     .await
@@ -1304,8 +1307,8 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
 
     assert_eq!(
         counts,
-        (0, 0, 0, 0, 0, 0, 0, 0, 0),
-        "Phase B external data tables and manual_imports must start empty after migrations"
+        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        "Phase B external data, manual_imports, and maritime tables must start empty after migrations"
     );
 
     let aviation_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
