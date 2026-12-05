@@ -21,7 +21,7 @@ use worker_runtime::{RunStats, WorkerSource, run_once_at};
 const FULL_ZIP: &[u8] = include_bytes!("fixtures/phase_c11b/dvb.zip");
 
 const TITLE: &str =
-    "Wykazy pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej";
+    "Wykaz pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej";
 
 #[derive(Clone)]
 struct ServerConfig {
