@@ -181,7 +181,7 @@ image or CI.
 
 Each app is a separate Docker-image application with one replica, restart
 always, `ports_exposes=8080`, and no domain. Deploy migration `0035` first,
-then the API/frontend release, then the fourteen deployable apps; deploy
+then the API/frontend release, then the thirteen deployable apps (plus the gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
 `rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
 `rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`), and
@@ -250,6 +250,9 @@ the worker's first run:
   MUXRL layers, and the experimental layers; `broadcast_transmitters` marks
   current regular and experimental rows, and `broadcast_transmitter_history`
   grows only when a canonical `row_hash` changes.
+- The first DAB run after the C11b shared-engine update may report about 105
+  changed and append a one-time history backfill as the canonical `row_hash`
+  becomes content-complete. This is a hash migration, not a source data change.
 - `official_ensemble_id`, `official_network_id`, and
   `official_transport_stream_id` remain `NULL`; do not backfill them from
   labels or frequencies.
@@ -269,12 +272,15 @@ after the worker's first run:
   stored and the DVB API summary lists 13 visible networks; the extra network
   is the stored-only 5G Broadcast experiment.
 - `SELECT count(*) FROM broadcast_sites WHERE source_key = 'UKE_DVB'` is about
-  629 and `SELECT count(*) FROM broadcast_transmitters WHERE source_key =
-  'UKE_DVB' AND is_current` is about 647 (record the actual monthly snapshot
-  counts).
-- `broadcast_multiplexes` contains MUX1–8 plus the local MUXL layers,
-  `MUX Litwa`, and `DVB-T2 eksperyment`; MUX8 is VHF 7 MHz `DVB-T/T2`, not
-  UHF 8 MHz; `MUX Litwa` is `scope='cross_border'`, `MUXL*` is local, and
+  632 stored (about 629 DVB-visible after the 5G exclusion) and `SELECT
+  count(*) FROM broadcast_transmitters WHERE source_key = 'UKE_DVB' AND
+  is_current` is about 650 stored (about 647 DVB-visible). Confirm the
+  `GET /api/v1/broadcast/dvb/summary` counts are 13/93/629/647 and record the
+  actual monthly snapshot counts.
+- `broadcast_multiplexes` contains MUX1–4, MUX6, and MUX8 (MUX5/7 are absent
+  from this snapshot), plus the local MUXL layers, `MUX Litwa`, and
+  `DVB-T2 eksperyment`; MUX8 is VHF 7 MHz `DVB-T/T2`, not UHF 8 MHz;
+  `MUX Litwa` is `scope='cross_border'`, `MUXL*` is local, and
   `DVB-T2 eksperyment` is experimental.
 - `standard='5G_BROADCAST'`/`system='5G Broadcast'` rows exist in the database
   but are absent from the DVB API, MVT layer, list, and map.

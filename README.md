@@ -661,7 +661,7 @@ major PostgreSQL upgrade before restoring or migrating production.
   **`broadcast_transmitters`** — C11a UKE DAB+ and C11b UKE DVB-T/T2 permit
   view kept separate from the regulatory `stations` tables. Networks group
   block-layer multiplexes (DAB: MUXR3, seven local MUXRL layers, nine
-  experimental layers; DVB: MUX1–8, local MUXL layers, `MUX Litwa`,
+  experimental layers; DVB: MUX1–4, MUX6, MUX8 (MUX5/7 absent), local MUXL layers, `MUX Litwa`,
   `DVB-T2 eksperyment`, and the stored-only 5G Broadcast experiment), sites use
   the UKE `identyfikator` as `external_id`, and current transmitters carry
   ERP/antenna/polarization parameters and permit validity. DVB MUX8 is VHF
@@ -1074,7 +1074,7 @@ regulatory `stations`/`network_sites` tables.
 | `uke-siib-broadband` | `UKE_SIIB_BROADBAND` | 365 days | SIIS 2020 broadband nodes, archival only. The first non-304 run downloads the 1.15 GB archive and imports only `2020/infrastructure_node_view.csv`. Failures retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `uke-numbering` | `UKE_NUMBERING` | 7 days | UKE numbering plans from 14 DataTables JSON categories; each run is all-or-nothing. |
 | `uke-dab` | `UKE_DAB` | 30 days (24-hour fetch retry) | UKE DAB+ permit snapshot from dane.gov.pl dataset 723 (`pozwolenia_dab_{r,h}`) into `broadcast_networks`/`broadcast_multiplexes`/`broadcast_sites`/`broadcast_transmitters` and append-only transmitter history. Merges `_r` and `_h` by validity, keeps regular and experimental rows, and never infers EId/SId/ONID/NID/TSID/LCN. CC BY 4.0, key-free; the worker checks the monthly resource list on its monthly run, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. Data stay in `broadcast_*` and never write UKE `stations`/`network_sites`. |
-| `uke-dvb` | `UKE_DVB` | 30 days (24-hour fetch retry) | UKE DVB-T/T2 permit snapshot from dane.gov.pl dataset 994 (`pozwolenia_ntc_{r,h}`) into the same `broadcast_*` tables and append-only transmitter history. Merges `_r` and `_h` by validity, keeps regular/local/cross-border/experimental decisions, stores MUX8 as VHF 7 MHz `DVB-T/T2`, and never infers ONID/NID/TSID/SID/LCN/EId. CC BY 4.0, key-free; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. 5G Broadcast rows are stored but excluded from the DVB API/MVT/UI; data stay in `broadcast_*` and never write UKE `stations`/`network_sites`. |
+| `uke-dvb` | `UKE_DVB` | 30 days (24-hour fetch retry) | UKE DVB-T/T2 permit snapshot from dane.gov.pl dataset 994 (`pozwolenia_ntc_{r,h}`) into the same `broadcast_*` tables and append-only transmitter history. Merges `_r` and `_h` by validity, keeps regular/local/cross-border/experimental decisions, stores MUX8 as VHF 7 MHz `DVB-T/T2`, and never infers ONID/NID/TSID/SID/LCN/EId. CC BY 4.0, key-free; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. 5G Broadcast rows are stored but excluded from the DVB API/MVT/UI; data stay in `broadcast_*` and never write UKE `stations`/`network_sites`. This is deliberately separate from the legacy `uke-ingestor` TV dataset 994 import into regulatory `stations`. |
 | `osm-overpass` | `OSM` | 7 days (1 h retry) | OpenStreetMap communication infrastructure from 16 voivodeship Overpass requests, clipped to Poland. Tries `overpass-api.de`, then the dresel Europe, VK Maps, and Private.coffee mirrors on 429/502/503/504 or network errors; `overpass.kumi.systems` is deliberately not used because it aliases the Private.coffee backend. Rows use `external_sites` categories `TOWER`/`ANTENNA`/`BTS`/`REPEATER`/`OTHER`, source `OSM`, ODbL 1.0 attribution, and never write `external_site_channels`. Failures retry hourly; success returns to the weekly cadence. |
 | `ourairports` | `OURAIRPORTS` | Daily | OurAirports public-domain airports, runways, navaids, and voice frequencies for Poland. One run fetches four CSVs, reserves one budget slot, converts feet/metres and kHz/MHz to metres/hertz, and only prunes complete snapshots. |
 | `celestrak` | `CELESTRAK` | 6 hours | CelesTrak GP CSV/OMM for the `active`, `amateur`, `weather`, and `stations` groups. One budget reservation covers four requests; TLE lines stay nullable because six-digit NORAD objects have no TLE representation. A repeat 403 “has not updated” is a skip, not a failure; 5xx pauses requests for at least 15 minutes. |
@@ -1122,7 +1122,7 @@ domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
 secrets and must never be baked into the image or CI. Deploy migration `0035`
-first, then the API/frontend release, then the fourteen deployable Phase B/C
+first, then the API/frontend release, then the thirteen deployable Phase B/C
 worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
 `rf-uke-dab-worker` with `WORKER_SOURCE=uke-dab`, and
@@ -1134,11 +1134,15 @@ and data in the environment API and the default-off `air_quality` map layer,
 and confirm the UKE `stations`/`network_sites` counts did not change. After the
 UKE DAB+ worker's first run, confirm about 99 `broadcast_sites` and 17
 `broadcast_networks` for `UKE_DAB`, current transmitters, and unchanged UKE
-`stations`/`network_sites` counts. After the UKE DVB-T/T2 worker's first run,
-confirm about 629 `broadcast_sites` and 13 visible `broadcast_networks` for
-`UKE_DVB` (14 stored including the 5G experiment), 647 current transmitters, no
-5G rows in the DVB API/MVT, and unchanged UKE `stations`/`network_sites`
-counts. The DAB API, DAB UI, and `UKE_DAB` counts must stay unchanged. IMGW
+`stations`/`network_sites` counts. The first DAB run after the C11b
+shared-engine update may report about 105 changed and append a one-time
+history backfill as the canonical row hash becomes content-complete; this is a
+hash migration, not a source data change. After the UKE DVB-T/T2 worker's first run,
+confirm about 632 stored `broadcast_sites` (629 DVB-visible after the 5G
+exclusion) and 13 visible `broadcast_networks` for `UKE_DVB` (14 stored
+including the 5G experiment), 650 stored current transmitters (647
+DVB-visible), no 5G rows in the DVB API/MVT, and unchanged UKE
+`stations`/`network_sites` counts. The DAB API, DAB UI, and `UKE_DAB` counts must stay unchanged. IMGW
 weather/hydrology is not part of this
 release and remains deferred pending its CC BY-NC-ND legal review. The image
 deploy workflow does not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
@@ -1639,9 +1643,10 @@ generated `int8range` columns; positions and map tiles are deferred to C4b.
 
 All broadcast routes require a session and are read-only. The `{service}`
 segment is `dab` (`UKE_DAB`, dataset 723) or `dvb` (`UKE_DVB`, dataset 994);
-any other value returns `404`. Both sources are CC BY 4.0 and key-free, and
-every summary/list/detail response carries the source licence and the exact
-attribution. A network or site ID from the other service also returns `404`.
+any other value returns `404`. Both sources are CC BY 4.0 and key-free. The
+summary carries the source licence and exact attribution, site rows repeat it,
+and every list/map surface renders it. A network or site ID from the other
+service also returns `404`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |

@@ -133,7 +133,7 @@ git commit -m "refactor(worker): share UKE broadcast adapter"
 - DVB `canonical_system`: case-insensitive `DVB-T2`, `DVB-T/T2`, `DVB-T`, `5G Broadcast`; anything else fails the row.
 - `standard_for_system`: `DVB-T2`→`DVB-T2`, `DVB-T/T2`→`DVB-T/T2`, `DVB-T`→`DVB-T`, `5G Broadcast`→`5G_BROADCAST`.
 - `WorkerSource::UkeDvb` → worker `uke-dvb-worker`, source `UKE_DVB`, CLI `uke-dvb`, interval `2592000s`, retry `86400s`.
-- Snapshot expectations at `as_of=2026-12-05` from the full fixture: 731 unique source rows, 14 networks, 632 sites, 662 selected transmitters, 650 current; 5G contributes 3 networks/rows and is excluded only at the API/UI layer. If the implementation's count differs, stop and reconcile the merge logic against the research, then pin the actual count in the report and tests.
+- Snapshot expectations at `as_of=2026-12-05` from the full fixture: 731 unique source rows, 14 networks, 632 sites, 654 selected transmitters, 650 current. The 654 is reconciled as 634 active decision groups + 4 expired-only groups + 16 extra antenna rows; the naive 662 included 8 superseded validity windows that are dropped per research §4.3. 5G contributes 1 network and 3 rows and is excluded only at the API/UI layer. If the implementation's count differs, stop and reconcile the merge logic against the research, then pin the actual count in the report and tests.
 
 - [ ] **Step 1: DVB parser/fixture tests RED.**
 
@@ -145,7 +145,7 @@ Add `uke_dvb.rs` with the C11a wrapper signatures. Ensure `build_networks` store
 
 - [ ] **Step 3: DB sync tests RED/GREEN.**
 
-Add ignored tests using a scratch DB: first ingest, idempotent re-run (`changed=0`), history on row change, >50% drop guard with the real 662/650 snapshot, production-seed budget (daily retry, monthly loop), no UKE regulatory writes, provenance in `raw`, and 5G/MUX8/MUX Litwa rows. Run `cargo test -p worker-runtime --test uke_dvb_run -- --ignored`.
+Add ignored tests using a scratch DB: first ingest, idempotent re-run (`changed=0`), history on row change, >50% drop guard with the real 654/650 snapshot, production-seed budget (daily retry, monthly loop), no UKE regulatory writes, provenance in `raw`, and 5G/MUX8/MUX Litwa rows. Run `cargo test -p worker-runtime --test uke_dvb_run -- --ignored`.
 
 - [ ] **Step 4: Wire the worker and run the full suite.**
 
