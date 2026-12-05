@@ -108,6 +108,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::chirp::router())
         .merge(routes::external::router())
         .merge(routes::aviation::router())
+        .merge(routes::broadcast::router())
         .merge(routes::lorawan::router())
         .merge(routes::satellites::router())
         .merge(routes::propagation::router())

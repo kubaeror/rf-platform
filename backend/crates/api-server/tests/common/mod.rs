@@ -7,6 +7,8 @@
 
 #![allow(dead_code)]
 
+pub mod broadcast;
+
 use std::collections::BTreeMap;
 
 use axum::Router;

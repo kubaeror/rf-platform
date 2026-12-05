@@ -1,5 +1,6 @@
 pub mod aprs;
 pub mod aviation;
+pub mod broadcast;
 pub mod chirp;
 pub mod data_status;
 pub mod environment;
