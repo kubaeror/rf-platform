@@ -3,6 +3,7 @@ pub mod admin_alerts;
 pub mod aprs;
 pub mod auth;
 pub mod aviation;
+pub mod broadcast;
 pub mod chirp;
 pub mod environment;
 pub mod external;

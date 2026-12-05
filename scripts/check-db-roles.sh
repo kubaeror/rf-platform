@@ -88,7 +88,9 @@ DECLARE
         'space_weather_observations', 'space_weather_scales',
         'space_weather_alerts', 'space_weather_grids',
         'space_weather_feed_state',
-        'env_stations', 'env_current'
+        'env_stations', 'env_current',
+        'broadcast_networks', 'broadcast_multiplexes', 'broadcast_sites',
+        'broadcast_transmitters', 'broadcast_transmitter_history'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'

@@ -4143,6 +4143,7 @@ dependencies = [
  "core-models",
  "csv",
  "dotenvy",
+ "encoding_rs",
  "fetch-runtime",
  "hex",
  "quick-xml 0.42.0",

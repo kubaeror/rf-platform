@@ -33,6 +33,7 @@ pub enum TileLayer {
     Navaids,
     Airspaces,
     AirQuality,
+    BroadcastSites,
 }
 
 impl TileLayer {
@@ -53,6 +54,7 @@ impl TileLayer {
             Self::Navaids => "navaids",
             Self::Airspaces => "airspaces",
             Self::AirQuality => "air_quality",
+            Self::BroadcastSites => "broadcast_sites",
         }
     }
 
@@ -81,6 +83,7 @@ impl TileLayer {
                     | Self::Airspaces
                     | Self::AirQuality
                     | Self::LorawanGateways
+                    | Self::BroadcastSites
             )
     }
 
@@ -102,6 +105,7 @@ impl TileLayer {
             "navaids" => Some(Self::Navaids),
             "airspaces" => Some(Self::Airspaces),
             "air_quality" => Some(Self::AirQuality),
+            "broadcast_sites" => Some(Self::BroadcastSites),
             _ => None,
         }
     }
@@ -176,6 +180,7 @@ pub async fn tile(
         (TileLayer::Navaids, false) => CURRENT_NAVAIDS_SQL,
         (TileLayer::Airspaces, false) => CURRENT_AIRSPACES_SQL,
         (TileLayer::AirQuality, false) => CURRENT_AIR_QUALITY_SQL,
+        (TileLayer::BroadcastSites, false) => CURRENT_BROADCAST_SITES_SQL,
         (
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
@@ -195,7 +200,8 @@ pub async fn tile(
             | TileLayer::Navaids
             | TileLayer::Airspaces
             | TileLayer::AirQuality
-            | TileLayer::LorawanGateways,
+            | TileLayer::LorawanGateways
+            | TileLayer::BroadcastSites,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -762,6 +768,48 @@ const CURRENT_AIR_QUALITY_SQL: &str = tile_sql!(
         ORDER BY s.id \
     ) \
     SELECT ST_AsMVT(features.*, 'air_quality', 4096, 'geom') FROM features"
+);
+
+// UKE DAB+ sites are current-only and share the JSON pending gate: no row
+// renders unless UKE_DAB is enabled and licence-approved. A site renders only
+// when it has at least one current transmitter; an expired-only site is
+// omitted. `network` and `block` are comma-joined presentation summaries for
+// the popup, not a claim that a block layer is an ensemble. `erp` is the
+// strongest current transmitter ERP at the site. `raw` is never selected.
+const CURRENT_BROADCAST_SITES_SQL: &str = tile_sql!(
+    "sites AS ( \
+        SELECT s.id AS site_id, s.external_id, s.name, s.voivodeship, \
+               catalog.license, catalog.attribution, \
+               count(t.id) AS transmitter_count, \
+               max(t.erp_watts)::float8 AS erp, \
+               string_agg(DISTINCT n.label, ', ' ORDER BY n.label) AS network, \
+               string_agg( \
+                   DISTINCT m.block_or_channel, ', ' ORDER BY m.block_or_channel \
+               ) AS block, \
+               s.location AS location \
+        FROM broadcast_sites s \
+        JOIN source_catalog catalog ON catalog.key = s.source_key \
+         AND catalog.enabled AND catalog.license_status = 'approved' \
+        JOIN broadcast_transmitters t ON t.site_id = s.id AND t.is_current \
+        JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
+        JOIN broadcast_networks n ON n.id = m.network_id \
+        CROSS JOIN bounds \
+        WHERE s.source_key = 'UKE_DAB' \
+          AND s.location IS NOT NULL \
+          AND ST_DWithin(s.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        GROUP BY s.id, catalog.license, catalog.attribution \
+    ), \
+    features AS ( \
+        SELECT site_id, external_id, name, voivodeship, network, block, \
+               transmitter_count, erp, 'UKE_DAB' AS source, license, attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM sites, bounds \
+        ORDER BY site_id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'broadcast_sites', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

@@ -76,6 +76,8 @@ export interface MapFilters {
   showDrapHaf: boolean
   /** GIOŚ air-quality stations; default off and current-state only. */
   showAirQuality: boolean
+  /** UKE DAB+ broadcast sites; default off and current-state only. */
+  showBroadcastSites: boolean
   showLabels: boolean
 }
 
@@ -183,6 +185,7 @@ const initialUiState = {
     showLorawanGateways: false,
     showDrapHaf: false,
     showAirQuality: false,
+    showBroadcastSites: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

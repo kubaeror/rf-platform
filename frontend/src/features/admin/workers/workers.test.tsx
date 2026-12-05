@@ -270,6 +270,7 @@ describe('AdminWorkersPage', () => {
       'DMR_NETWORKS',
       'MESH_LORA',
       'ENVIRONMENT',
+      'BROADCAST',
       'UNCATEGORIZED',
     ]
 
@@ -293,7 +294,7 @@ describe('AdminWorkersPage', () => {
         heading.getAttribute('data-category'),
       ),
     ).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
-    expect(screen.getAllByTestId('worker-row')).toHaveLength(10)
+    expect(screen.getAllByTestId('worker-row')).toHaveLength(11)
   })
 
   it('renders category groups in canonical order for asc and reversed for desc', async () => {

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use blob_store::ManualImportStore;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::heartbeat::{HeartbeatStatus, RunStats, record_run, upsert_heartbeat};
@@ -17,6 +17,7 @@ pub enum WorkerSource {
     RepeaterBook,
     RadioId,
     UkeHotspots,
+    UkeDab,
     OsmOverpass,
     OurAirports,
     OpenAip,
@@ -37,6 +38,7 @@ impl WorkerSource {
             Self::RepeaterBook => "repeaterbook",
             Self::RadioId => "radioid",
             Self::UkeHotspots => "uke-hotspots-worker",
+            Self::UkeDab => "uke-dab-worker",
             Self::OsmOverpass => "osm-overpass-worker",
             Self::OurAirports => "ourairports-worker",
             Self::OpenAip => "openaip-worker",
@@ -57,6 +59,7 @@ impl WorkerSource {
             Self::RepeaterBook => "REPEATERBOOK",
             Self::RadioId => "RADIOID",
             Self::UkeHotspots => "UKE_HOTSPOTS",
+            Self::UkeDab => "UKE_DAB",
             Self::OsmOverpass => "OSM",
             Self::OurAirports => "OURAIRPORTS",
             Self::OpenAip => "OPENAIP",
@@ -77,6 +80,7 @@ impl WorkerSource {
             Self::RepeaterBook => Duration::from_secs(300),
             Self::RadioId => Duration::from_secs(86_400),
             Self::UkeHotspots => Duration::from_secs(2_592_000),
+            Self::UkeDab => Duration::from_secs(2_592_000),
             Self::OsmOverpass => Duration::from_secs(604_800),
             Self::OurAirports => Duration::from_secs(86_400),
             Self::OpenAip => Duration::from_secs(86_400),
@@ -101,6 +105,7 @@ impl WorkerSource {
             Self::UkeSiibBroadband | Self::OsmOverpass | Self::LorawanGateways => {
                 Duration::from_secs(3_600)
             }
+            Self::UkeDab => Duration::from_secs(86_400),
             _ => self.interval(),
         }
     }
@@ -145,8 +150,19 @@ pub async fn run_once(
     store: &ManualImportStore,
     source: WorkerSource,
 ) -> Result<Option<RunStats>> {
-    let started_at = Utc::now();
-    let result = run_inner(pool, store, source).await;
+    run_once_at(pool, store, source, Utc::now()).await
+}
+
+/// Runs one cycle with an injected clock. Tests pin the warehouse/validity and
+/// fetch-budget timestamps; production uses [`run_once`].
+pub async fn run_once_at(
+    pool: &PgPool,
+    store: &ManualImportStore,
+    source: WorkerSource,
+    now: DateTime<Utc>,
+) -> Result<Option<RunStats>> {
+    let started_at = now;
+    let result = run_inner(pool, store, source, now).await;
 
     let (status, stats, error) = match &result {
         Ok(Some(stats)) if stats.skipped => (
@@ -172,11 +188,15 @@ pub async fn run_once(
         error.as_deref(),
     )
     .await?;
+    // `now` is injectable so tests can pin validity/budget timestamps. The
+    // run duration must still use the real clock; otherwise production rows
+    // always record a zero-length run.
+    let finished_at = Utc::now().max(now);
     record_run(
         pool,
         source.worker_name(),
         started_at,
-        Utc::now(),
+        finished_at,
         status,
         stats,
         error.as_deref(),
@@ -196,6 +216,7 @@ async fn run_inner(
     pool: &PgPool,
     store: &ManualImportStore,
     source: WorkerSource,
+    now: DateTime<Utc>,
 ) -> Result<Option<RunStats>> {
     let policy = load_policy(pool, source.source_key()).await?;
     if !policy.enabled {
@@ -230,6 +251,7 @@ async fn run_inner(
             }
             WorkerSource::RadioId => crate::sources::radioid::run(pool, &policy).await,
             WorkerSource::UkeHotspots => crate::sources::uke_hotspots::run(pool, &policy).await,
+            WorkerSource::UkeDab => crate::sources::uke_dab::run_at(pool, &policy, now).await,
             WorkerSource::OsmOverpass => crate::sources::osm_overpass::run(pool, &policy).await,
             WorkerSource::OurAirports => crate::sources::ourairports::run(pool, &policy).await,
             WorkerSource::OpenAip => crate::sources::openaip::run(pool, &policy).await,
@@ -474,6 +496,32 @@ mod tests {
         assert_eq!(
             WorkerSource::GiosAirQuality.wait_after(&success()),
             Duration::from_secs(3_600)
+        );
+    }
+
+    #[test]
+    fn uke_dab_maps_to_the_seeded_worker_and_retries_daily() {
+        assert_eq!(WorkerSource::UkeDab.worker_name(), "uke-dab-worker");
+        assert_eq!(WorkerSource::UkeDab.source_key(), "UKE_DAB");
+        assert_eq!(
+            WorkerSource::UkeDab.interval(),
+            Duration::from_secs(2_592_000)
+        );
+        assert_eq!(
+            WorkerSource::UkeDab.retry_interval(),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::UkeDab.wait_after(&skipped()),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::UkeDab.wait_after(&failure()),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::UkeDab.wait_after(&success()),
+            Duration::from_secs(2_592_000)
         );
     }
 

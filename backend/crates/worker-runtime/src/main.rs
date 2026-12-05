@@ -77,6 +77,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "repeaterbook" => Ok(WorkerSource::RepeaterBook),
         "radioid" => Ok(WorkerSource::RadioId),
         "uke-hotspots" => Ok(WorkerSource::UkeHotspots),
+        "uke-dab" => Ok(WorkerSource::UkeDab),
         "osm-overpass" => Ok(WorkerSource::OsmOverpass),
         "ourairports" => Ok(WorkerSource::OurAirports),
         "openaip" => Ok(WorkerSource::OpenAip),
@@ -103,6 +104,14 @@ mod tests {
         assert_eq!(source, WorkerSource::NoaaSwpc);
         assert_eq!(source.worker_name(), "noaa-swpc-worker");
         assert_eq!(source.source_key(), "NOAA_SWPC");
+    }
+
+    #[test]
+    fn uke_dab_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" UKE-DAB ").expect("uke-dab is a known source");
+        assert_eq!(source, WorkerSource::UkeDab);
+        assert_eq!(source.worker_name(), "uke-dab-worker");
+        assert_eq!(source.source_key(), "UKE_DAB");
     }
 
     #[test]

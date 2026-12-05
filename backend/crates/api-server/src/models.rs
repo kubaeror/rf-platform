@@ -2140,6 +2140,175 @@ pub struct AirQualityStationQuery {
     pub offset: Option<u32>,
 }
 
+/// UKE DAB+ source metadata and feed freshness.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastSource {
+    pub key: String,
+    pub name: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub data_freshness: String,
+    pub enabled: bool,
+    pub license_status: String,
+    pub refresh_interval_secs: Option<i32>,
+    pub stale_after_secs: Option<i32>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub stale: bool,
+}
+
+/// Aggregate DAB network/multiplex/site counts and current transmitter count.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastDabSummary {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub network_count: i64,
+    pub multiplex_count: i64,
+    pub site_count: i64,
+    pub transmitter_count: i64,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub source: Option<BroadcastSource>,
+}
+
+/// One DAB network with current site/transmitter counts.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastNetwork {
+    pub id: i64,
+    pub key: String,
+    pub label: String,
+    pub standard: String,
+    pub scope: String,
+    pub operator: Option<String>,
+    pub is_experimental: bool,
+    pub multiplex_count: i64,
+    pub site_count: i64,
+    pub transmitter_count: i64,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+}
+
+/// One block layer of a DAB network. A MUXR3 block layer is not an ensemble:
+/// one block can span several regions, and the official ensemble ID stays null.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastMultiplex {
+    pub id: i64,
+    pub key: String,
+    pub block: String,
+    pub frequency_hz: i64,
+    pub bandwidth_hz: i32,
+    pub region_label: Option<String>,
+    pub status: String,
+    pub official_ensemble_id: Option<i32>,
+    pub official_network_id: Option<i32>,
+    pub official_transport_stream_id: Option<i32>,
+    pub valid_from: Option<NaiveDate>,
+    pub valid_to: Option<NaiveDate>,
+    pub site_count: i64,
+    pub transmitter_count: i64,
+    pub transmitters: Vec<BroadcastTransmitter>,
+}
+
+/// One network with every block layer and transmitter permit.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastNetworkDetail {
+    pub network: BroadcastNetwork,
+    pub multiplexes: Vec<BroadcastMultiplex>,
+}
+
+/// One DAB site as exposed by the list and detail endpoints.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastSite {
+    pub id: i64,
+    pub source_key: String,
+    pub external_id: String,
+    pub name: String,
+    pub city: Option<String>,
+    pub address: Option<String>,
+    pub voivodeship: Option<String>,
+    pub site_type: Option<String>,
+    pub height_amsl_m: Option<f64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub transmitter_count: i64,
+    pub networks: Vec<String>,
+    pub blocks: Vec<String>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+}
+
+/// One site with its current transmitters.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastSiteDetail {
+    pub site: BroadcastSite,
+    pub transmitters: Vec<BroadcastTransmitter>,
+}
+
+/// One DAB transmitter permit row, joined to its site, multiplex, and network.
+///
+/// `radiation_pattern` is the source's 36-point horizontal pattern (or null
+/// for an omnidirectional antenna). Official EId/SId/ONID/NID/TSID values are
+/// never inferred and live on the multiplex as nullable fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastTransmitter {
+    pub id: i64,
+    pub site_id: i64,
+    pub site_external_id: String,
+    pub site_name: String,
+    pub network: BroadcastTransmitterNetwork,
+    pub multiplex_id: i64,
+    pub multiplex_key: String,
+    pub block: String,
+    pub frequency_hz: i64,
+    pub bandwidth_hz: i32,
+    pub decision_number: String,
+    pub decision_date: Option<NaiveDate>,
+    pub permit_status: String,
+    pub is_experimental: bool,
+    pub is_current: bool,
+    pub erp_watts: Option<f64>,
+    pub erp_dbw: Option<f64>,
+    pub antenna_height_agl_m: Option<f64>,
+    pub site_height_amsl_m: Option<f64>,
+    pub polarization: Option<String>,
+    pub antenna_type: Option<String>,
+    pub antenna_configuration: Option<String>,
+    pub radiation_pattern: Option<Value>,
+    pub system: String,
+    pub valid_from: Option<NaiveDate>,
+    pub valid_to: Option<NaiveDate>,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+}
+
+/// Network identity embedded in a transmitter row.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastTransmitterNetwork {
+    pub id: i64,
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BroadcastNetworkQuery {
+    pub q: Option<String>,
+    pub scope: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BroadcastSiteQuery {
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub voivodeship: Option<String>,
+    pub network: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

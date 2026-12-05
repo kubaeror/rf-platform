@@ -9,12 +9,15 @@ import { renderWithProviders } from '@/test/render'
 import type {
   AirQualityStation,
   AirQualitySummary,
+  BroadcastDabSummary,
+  BroadcastSite,
   Equipment,
   EquipmentStation,
   ExternalOperator,
   NumberingPlan,
   SatelliteSummary,
 } from '@/types/api'
+import { DAB_ATTRIBUTION } from '@/features/broadcast/dab'
 
 const operatorRequests: URL[] = []
 const equipmentRequests: URL[] = []
@@ -247,6 +250,55 @@ function airQualityHandler() {
   )
 }
 
+function dabSummaryHandler() {
+  const summary: BroadcastDabSummary = {
+    source_key: 'UKE_DAB',
+    generated_at: '2026-12-05T08:00:00Z',
+    network_count: 3,
+    multiplex_count: 5,
+    site_count: 99,
+    transmitter_count: 104,
+    as_of: '2026-11-30T08:00:00Z',
+    stale: false,
+    source: null,
+  }
+
+  return http.get('/api/v1/broadcast/dab/summary', () =>
+    HttpResponse.json(summary),
+  )
+}
+
+function dabSitesHandler() {
+  const site: BroadcastSite = {
+    id: 42,
+    source_key: 'UKE_DAB',
+    external_id: 'DAB-42',
+    name: 'RTCN Warszawa',
+    city: 'Warszawa',
+    address: 'ul. Testowa 1',
+    voivodeship: 'MAZOWIECKIE',
+    site_type: 'RTCN',
+    height_amsl_m: 300,
+    lat: 52.2,
+    lon: 21.0,
+    transmitter_count: 2,
+    networks: ['MUXR3'],
+    blocks: ['11A'],
+    license: 'CC BY 4.0',
+    attribution: DAB_ATTRIBUTION,
+  }
+
+  return http.get('/api/v1/broadcast/dab/sites', () =>
+    HttpResponse.json(page([site])),
+  )
+}
+
+function dabNetworksHandler() {
+  return http.get('/api/v1/broadcast/dab/networks', () =>
+    HttpResponse.json(page([])),
+  )
+}
+
 function equipmentDetailHandler(
   equipment: Equipment,
   stations: EquipmentStation[],
@@ -367,6 +419,25 @@ describe('OpenDataPage', () => {
     expect(screen.getByTestId('air-quality-provenance')).toHaveTextContent(
       'CC BY 4.0',
     )
+  })
+
+  it('opens the Radiofonia DAB+ tab with UKE sites and attribution', async () => {
+    const user = userEvent.setup()
+    server.use(dabSummaryHandler(), dabSitesHandler(), dabNetworksHandler())
+
+    renderPage()
+
+    await user.click(
+      await screen.findByRole('tab', { name: 'Radiofonia DAB+' }),
+    )
+
+    expect(await screen.findByTestId('open-data-dab')).toBeInTheDocument()
+    expect(await screen.findByText('RTCN Warszawa')).toBeInTheDocument()
+    expect(screen.getByText('DAB-42')).toBeInTheDocument()
+    expect(screen.getByTestId('dab-provenance')).toHaveTextContent(
+      DAB_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('dab-summary')).toHaveTextContent('Stacje: 99')
   })
 
   it('sends the operator search as a debounced q parameter', async () => {

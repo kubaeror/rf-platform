@@ -27,6 +27,7 @@ interface LayerToggle {
     | 'showLorawanGateways'
     | 'showDrapHaf'
     | 'showAirQuality'
+    | 'showBroadcastSites'
     | 'showLabels'
   >
   label: string
@@ -66,6 +67,11 @@ const LAYER_TOGGLES: LayerToggle[] = [
     key: 'showAirQuality',
     label: 'Jakość powietrza',
     title: 'GIOŚ - EKOINFONET — indeks AQI 0–5 (CC BY 4.0)',
+  },
+  {
+    key: 'showBroadcastSites',
+    label: 'Radiofonia DAB+',
+    title: 'UKE — pozwolenia radiowe DAB+ (CC BY 4.0, dane przetworzone)',
   },
   { key: 'showLabels', label: 'Etykiety' },
 ]
