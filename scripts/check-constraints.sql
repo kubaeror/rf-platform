@@ -699,7 +699,7 @@ BEGIN
   END IF;
 END $$;
 
--- UKE DAB+ broadcast tables: source/site identity, block-layer uniqueness,
+-- UKE broadcast tables: source/site identity, block-layer uniqueness,
 -- permit status, 36-value radiation patterns, history dedupe, and the no-write
 -- contract for the UKE regulatory tables.
 DO $$

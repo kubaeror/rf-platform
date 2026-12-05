@@ -236,7 +236,9 @@ Accept the restore only when:
   (currently 35) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
-  or a partial restore.
+  or a partial restore;
+- `source_catalog` contains 35 sources including `UKE_DAB` and `UKE_DVB`, and
+  the five `broadcast_*` tables are present.
 
 Do not copy production users, sessions, watchdog targets, community reports,
 or alert bodies into a shared record. The counts are enough.
