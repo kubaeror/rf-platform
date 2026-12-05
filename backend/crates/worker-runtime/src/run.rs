@@ -23,6 +23,7 @@ pub enum WorkerSource {
     OurAirports,
     OpenAip,
     Pzk,
+    BrandmeisterTalkgroups,
     Celestrak,
     Satnogs,
     UkeSiibBroadband,
@@ -46,6 +47,7 @@ impl WorkerSource {
             Self::OurAirports => "ourairports-worker",
             Self::OpenAip => "openaip-worker",
             Self::Pzk => "pzk-repeaters",
+            Self::BrandmeisterTalkgroups => "brandmeister-talkgroups",
             Self::Celestrak => "celestrak-worker",
             Self::Satnogs => "satnogs-worker",
             Self::UkeSiibBroadband => "uke-siib-broadband-worker",
@@ -69,6 +71,7 @@ impl WorkerSource {
             Self::OurAirports => "OURAIRPORTS",
             Self::OpenAip => "OPENAIP",
             Self::Pzk => "PZK",
+            Self::BrandmeisterTalkgroups => "BRANDMEISTER_TALKGROUPS",
             Self::Celestrak => "CELESTRAK",
             Self::Satnogs => "SATNOGS",
             Self::UkeSiibBroadband => "UKE_SIIB_BROADBAND",
@@ -92,6 +95,7 @@ impl WorkerSource {
             Self::OurAirports => Duration::from_secs(86_400),
             Self::OpenAip => Duration::from_secs(86_400),
             Self::Pzk => Duration::from_secs(86_400),
+            Self::BrandmeisterTalkgroups => Duration::from_secs(604_800),
             Self::Celestrak => Duration::from_secs(21_600),
             Self::Satnogs => Duration::from_secs(86_400),
             Self::UkeSiibBroadband => Duration::from_secs(31_536_000),
@@ -106,13 +110,15 @@ impl WorkerSource {
 
     /// Delay before the next attempt after a failed run. The archival B5
     /// source is fetched yearly on success, but transient failures must not
-    /// wait a year; OSM, LoRaWAN, and PZK failures retry hourly, and every
-    /// other source keeps its normal interval.
+    /// wait a year; OSM, LoRaWAN, PZK, and BrandMeister talkgroup failures
+    /// retry hourly, and every other source keeps its normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
-            Self::UkeSiibBroadband | Self::OsmOverpass | Self::LorawanGateways | Self::Pzk => {
-                Duration::from_secs(3_600)
-            }
+            Self::UkeSiibBroadband
+            | Self::OsmOverpass
+            | Self::LorawanGateways
+            | Self::Pzk
+            | Self::BrandmeisterTalkgroups => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
         }
@@ -265,6 +271,9 @@ async fn run_inner(
             WorkerSource::OurAirports => crate::sources::ourairports::run(pool, &policy).await,
             WorkerSource::OpenAip => crate::sources::openaip::run(pool, &policy).await,
             WorkerSource::Pzk => crate::sources::pzk::run(pool, &policy).await,
+            WorkerSource::BrandmeisterTalkgroups => {
+                crate::sources::brandmeister_talkgroups::run(pool, &policy).await
+            }
             WorkerSource::Celestrak => crate::sources::celestrak::run(pool, &policy).await,
             WorkerSource::Satnogs => crate::sources::satnogs::run(pool, &policy).await,
             WorkerSource::UkeSiibBroadband => {
@@ -448,6 +457,38 @@ mod tests {
         assert_eq!(
             WorkerSource::Pzk.wait_after(&success()),
             Duration::from_secs(86_400)
+        );
+    }
+
+    #[test]
+    fn brandmeister_talkgroups_map_to_the_seeded_worker_and_retry_hourly() {
+        assert_eq!(
+            WorkerSource::BrandmeisterTalkgroups.worker_name(),
+            "brandmeister-talkgroups"
+        );
+        assert_eq!(
+            WorkerSource::BrandmeisterTalkgroups.source_key(),
+            "BRANDMEISTER_TALKGROUPS"
+        );
+        assert_eq!(
+            WorkerSource::BrandmeisterTalkgroups.interval(),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::BrandmeisterTalkgroups.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::BrandmeisterTalkgroups.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::BrandmeisterTalkgroups.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::BrandmeisterTalkgroups.wait_after(&success()),
+            Duration::from_secs(604_800)
         );
     }
 

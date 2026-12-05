@@ -1,3 +1,4 @@
+pub mod brandmeister_talkgroups;
 pub mod celestrak;
 pub mod gios_air_quality;
 pub mod lorawan;
