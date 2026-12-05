@@ -1017,26 +1017,33 @@ fn transmitter_draft(
 }
 
 fn transmitter_row_hash(row: &PermitRow, network_key: &str) -> String {
-    sha256_hex(
-        [
-            row.external_id.as_str(),
-            network_key,
-            &row.block.to_ascii_lowercase(),
-            row.decision_number.as_str(),
-            &row.decision_date
-                .map(|date| date.format("%Y-%m-%d").to_string())
-                .unwrap_or_default(),
-            row.antenna_configuration.as_deref().unwrap_or(""),
-            &row.erp_watts.map(stable_number).unwrap_or_default(),
-            &row.valid_from
-                .map(|date| date.format("%Y-%m-%d").to_string())
-                .unwrap_or_default(),
-            &row.valid_to
-                .map(|date| date.format("%Y-%m-%d").to_string())
-                .unwrap_or_default(),
-        ]
-        .join("|"),
-    )
+    let date = |value: Option<NaiveDate>| value.map(|date| date.format("%Y-%m-%d").to_string());
+    // Every mutable source field participates in the canonical hash. Natural-
+    // key changes (site/mux/decision/version/antenna configuration) create a
+    // new row; changes here are updates that archive the previous state.
+    let payload = json!([
+        &row.external_id,
+        network_key,
+        &row.block,
+        &row.decision_number,
+        date(row.decision_date),
+        row.frequency_hz,
+        row.bandwidth_hz,
+        &row.status,
+        row.is_experimental(),
+        row.erp_watts,
+        row.erp_dbw,
+        row.antenna_height_agl_m,
+        row.site_height_amsl_m,
+        &row.polarization,
+        &row.antenna_type,
+        &row.antenna_configuration,
+        &row.radiation_pattern,
+        &row.system,
+        date(row.valid_from),
+        date(row.valid_to),
+    ]);
+    sha256_hex(payload.to_string())
 }
 
 fn build_networks(
@@ -1635,14 +1642,6 @@ fn slug(value: &str) -> String {
     slug
 }
 
-fn stable_number(value: f64) -> String {
-    let mut text = format!("{value:.6}");
-    if text.contains('.') {
-        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
-    }
-    text
-}
-
 fn sha256_hex(value: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(value.as_ref()))
 }
@@ -1659,6 +1658,23 @@ impl TransmitterDraft {
 // ---------------------------------------------------------------------------
 // Database sync
 // ---------------------------------------------------------------------------
+
+/// History-relevant columns of the currently stored transmitter version.
+#[derive(Debug, sqlx::FromRow)]
+struct StoredTransmitterVersion {
+    id: i64,
+    row_hash: String,
+    decision_number: String,
+    decision_date: Option<NaiveDate>,
+    valid_from: Option<NaiveDate>,
+    valid_to: Option<NaiveDate>,
+    permit_status: String,
+    erp_watts: Option<f64>,
+    antenna_height_agl_m: Option<f64>,
+    polarization: Option<String>,
+    radiation_pattern: Option<Value>,
+    raw: Value,
+}
 
 /// Upserts the merged snapshot. No row is deleted; transmitters missing from a
 /// complete snapshot are retained with `is_current = false`.
@@ -1817,15 +1833,17 @@ pub async fn sync(
             .get(transmitter.site_external_id.as_str())
             .ok_or_else(|| anyhow!("missing site {}", transmitter.site_external_id))?;
 
-        let existing_row: Option<(i64, String)> = sqlx::query_as(
-            "SELECT id, row_hash FROM broadcast_transmitters
+        let existing_row: Option<StoredTransmitterVersion> = sqlx::query_as(
+            "SELECT id, row_hash, decision_number, decision_date, valid_from,
+                    valid_to, permit_status, erp_watts::float8 AS erp_watts,
+                    antenna_height_agl_m::float8 AS antenna_height_agl_m,
+                    polarization, radiation_pattern, raw
+             FROM broadcast_transmitters
              WHERE source_key = $1 AND site_id = $2 AND multiplex_id = $3
                AND decision_number = $4
                AND decision_date IS NOT DISTINCT FROM $5
                AND antenna_configuration IS NOT DISTINCT FROM $6
-               AND antenna_type IS NOT DISTINCT FROM $7
-               AND erp_watts::float8 IS NOT DISTINCT FROM $8
-               AND is_experimental = $9
+               AND is_experimental = $7
              ORDER BY id LIMIT 1",
         )
         .bind(profile.source_key)
@@ -1834,40 +1852,49 @@ pub async fn sync(
         .bind(&transmitter.decision_number)
         .bind(transmitter.decision_date)
         .bind(&transmitter.antenna_configuration)
-        .bind(&transmitter.antenna_type)
-        .bind(transmitter.erp_watts)
         .bind(transmitter.is_experimental)
         .fetch_optional(&mut *tx)
         .await?;
 
         match existing_row {
-            Some((id, row_hash)) if row_hash == transmitter.row_hash => {
-                update_transmitter(&mut tx, id, multiplex_id, site_id, transmitter).await?;
+            Some(existing) if existing.row_hash == transmitter.row_hash => {
+                update_transmitter(&mut tx, existing.id, multiplex_id, site_id, transmitter)
+                    .await?;
             }
-            Some((id, _)) => {
+            Some(existing) => {
                 let conflict: Option<i64> = sqlx::query_scalar(
                     "SELECT id FROM broadcast_transmitters
                      WHERE source_key = $1 AND row_hash = $2 AND id <> $3",
                 )
                 .bind(profile.source_key)
                 .bind(&transmitter.row_hash)
-                .bind(id)
+                .bind(existing.id)
                 .fetch_optional(&mut *tx)
                 .await?;
                 if let Some(other) = conflict {
+                    insert_history(&mut tx, existing.id, &existing, run_start).await?;
                     update_transmitter(&mut tx, other, multiplex_id, site_id, transmitter).await?;
                     sqlx::query(
                         "UPDATE broadcast_transmitters
                          SET is_current = false, last_seen = $2 WHERE id = $1",
                     )
-                    .bind(id)
+                    .bind(existing.id)
                     .bind(run_start)
                     .execute(&mut *tx)
                     .await?;
                 } else {
-                    update_transmitter_with_hash(&mut tx, id, multiplex_id, site_id, transmitter)
-                        .await?;
-                    insert_history(&mut tx, id, transmitter, run_start).await?;
+                    // Archive the superseded state before replacing the
+                    // current row. The old row hash belongs to history; the
+                    // new hash belongs to the live transmitter.
+                    insert_history(&mut tx, existing.id, &existing, run_start).await?;
+                    update_transmitter_with_hash(
+                        &mut tx,
+                        existing.id,
+                        multiplex_id,
+                        site_id,
+                        transmitter,
+                    )
+                    .await?;
                 }
                 changed += 1;
             }
@@ -2063,7 +2090,7 @@ async fn update_transmitter_with_hash(
 async fn insert_history(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     transmitter_id: i64,
-    transmitter: &TransmitterDraft,
+    version: &StoredTransmitterVersion,
     observed_at: DateTime<Utc>,
 ) -> Result<()> {
     sqlx::query(
@@ -2076,17 +2103,17 @@ async fn insert_history(
     )
     .bind(transmitter_id)
     .bind(observed_at)
-    .bind(&transmitter.decision_number)
-    .bind(transmitter.decision_date)
-    .bind(transmitter.valid_from)
-    .bind(transmitter.valid_to)
-    .bind(&transmitter.permit_status)
-    .bind(transmitter.erp_watts)
-    .bind(transmitter.antenna_height_agl_m)
-    .bind(&transmitter.polarization)
-    .bind(radiation_pattern(transmitter))
-    .bind(&transmitter.row_hash)
-    .bind(&transmitter.raw)
+    .bind(&version.decision_number)
+    .bind(version.decision_date)
+    .bind(version.valid_from)
+    .bind(version.valid_to)
+    .bind(&version.permit_status)
+    .bind(version.erp_watts)
+    .bind(version.antenna_height_agl_m)
+    .bind(&version.polarization)
+    .bind(version.radiation_pattern.clone())
+    .bind(&version.row_hash)
+    .bind(&version.raw)
     .execute(&mut **tx)
     .await?;
     Ok(())

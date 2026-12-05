@@ -288,6 +288,16 @@ fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> 
     output
 }
 
+/// Replaces one text field without requiring equal byte lengths, then
+/// re-encodes the mini fixture as CP1250/CRLF.
+fn replace_text(haystack: &[u8], needle: &str, replacement: &str) -> Vec<u8> {
+    let text = encoding_rs::WINDOWS_1250.decode(haystack).0.into_owned();
+    assert!(text.contains(needle), "fixture does not contain {needle:?}");
+    let replaced = text.replacen(needle, replacement, 1);
+    let (bytes, _, _) = encoding_rs::WINDOWS_1250.encode(&replaced);
+    bytes.into_owned()
+}
+
 fn zip_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
@@ -305,6 +315,13 @@ fn mini_zip(rows: usize) -> Vec<u8> {
     zip_with(&[
         ("pozwolenia_ntc_r_2026-11-26.csv", &csv),
         ("pozwolenia_ntc_h_2026-11-26.csv", &csv),
+    ])
+}
+
+fn mini_zip_csv(csv: &[u8]) -> Vec<u8> {
+    zip_with(&[
+        ("pozwolenia_ntc_r_2026-11-26.csv", csv),
+        ("pozwolenia_ntc_h_2026-11-26.csv", csv),
     ])
 }
 
@@ -672,8 +689,11 @@ async fn history_is_appended_only_when_the_row_hash_changes(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(history_hash, second_hash);
-    assert_eq!(history_valid_to, second_valid_to);
+    assert_eq!(
+        history_hash, first_hash,
+        "history archives the superseded state, not the new state"
+    );
+    assert_eq!(history_valid_to, first_valid_to);
 
     let third_extended = replace_bytes(&mini_csv(1), b"16.03.2027", b"16.03.2028");
     let third_zip = zip_with(&[
@@ -690,6 +710,79 @@ async fn history_is_appended_only_when_the_row_hash_changes(pool: PgPool) {
     let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
     assert_eq!(stats.changed, 0);
     assert_eq!(counts(&pool).await.history, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn mutable_fields_update_in_place_and_archive_the_old_state(pool: PgPool) {
+    let first_server = mock_server(ServerConfig::mini(
+        mini_zip(1),
+        "3994777",
+        "2026-11-30T08:25:19Z",
+    ))
+    .await;
+    set_source(&pool, &first_server.base_url, 10).await;
+    let store = ManualImportStore::in_memory();
+    run_fixed(&pool, &store).await.unwrap().unwrap();
+
+    let mut previous_hash: String = sqlx::query_scalar(
+        "SELECT row_hash FROM broadcast_transmitters WHERE source_key = 'UKE_DVB'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Each variant changes exactly one mutable field while keeping the natural
+    // key (site, mux, decision, date, antenna configuration, experimental
+    // class) unchanged. The transmitter must update in place and archive the
+    // previous state, not insert a second row.
+    let variants = [
+        ("permit_status", ";Zmiana eksperym.;", ";Pozwolenie;"),
+        ("erp_watts", ";20;0,1;ND;", ";20;0,3;ND;"),
+        ("polarization", ";H;", ";V;"),
+        (
+            "antenna_type",
+            ";UTV-11/2/LP / (1x1);",
+            ";UTV-11/2/LP / (1x2);",
+        ),
+        ("frequency_hz", ";40;626;8;", ";40;627;8;"),
+        ("bandwidth_hz", ";40;626;8;", ";40;626;7;"),
+        ("radiation_pattern", ";ND;", ";D;"),
+    ];
+
+    for (index, (label, old, new)) in variants.iter().enumerate() {
+        let csv = replace_text(&mini_csv(1), old, new);
+        let zip = mini_zip_csv(&csv);
+        let server = mock_server(ServerConfig::mini(zip, "3994790", "2026-12-30T08:25:19Z")).await;
+        set_source(&pool, &server.base_url, 10).await;
+
+        let stats = run_fixed(&pool, &store).await.unwrap().unwrap();
+        assert_eq!(stats.changed, 1, "{label}");
+        let after = counts(&pool).await;
+        assert_eq!(after.transmitters, 1, "{label} must update in place");
+        assert_eq!(after.history, index as i64 + 1, "{label} history");
+
+        let current_hash: String = sqlx::query_scalar(
+            "SELECT row_hash FROM broadcast_transmitters WHERE source_key = 'UKE_DVB'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_ne!(current_hash, previous_hash, "{label}");
+        let history_hash: String = sqlx::query_scalar(
+            "SELECT row_hash FROM broadcast_transmitter_history ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            history_hash, previous_hash,
+            "{label} must archive the superseded state"
+        );
+        previous_hash = current_hash;
+    }
+
+    assert_eq!(counts(&pool).await.history, variants.len() as i64);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

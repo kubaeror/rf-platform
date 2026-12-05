@@ -43,6 +43,14 @@ fn zip_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+fn replace_text(haystack: &[u8], needle: &str, replacement: &str) -> Vec<u8> {
+    let text = encoding_rs::WINDOWS_1250.decode(haystack).0.into_owned();
+    assert!(text.contains(needle), "fixture does not contain {needle:?}");
+    let replaced = text.replacen(needle, replacement, 1);
+    let (bytes, _, _) = encoding_rs::WINDOWS_1250.encode(&replaced);
+    bytes.into_owned()
+}
+
 #[test]
 fn parses_cp1250_dms_and_the_full_snapshot_counts() {
     let snapshot = parse_zip(FULL_ZIP, as_of()).expect("the researched DVB ZIP must parse");
@@ -51,6 +59,11 @@ fn parses_cp1250_dms_and_the_full_snapshot_counts() {
     assert_eq!(snapshot.networks.len(), 14);
     assert_eq!(snapshot.multiplexes.len(), 94);
     assert_eq!(snapshot.sites.len(), 632);
+    // 634 active (site, mux, class) groups + 4 expired-only groups = 638
+    // groups; 16 antenna rows in active groups produce 654 selected
+    // transmitters, of which 650 are current. Excluding the 5G network gives
+    // the DVB-visible 13 networks / 629 sites / 647 current transmitters used
+    // by Task 4.
     assert_eq!(snapshot.transmitters.len(), 654);
     assert_eq!(
         snapshot
@@ -58,8 +71,7 @@ fn parses_cp1250_dms_and_the_full_snapshot_counts() {
             .iter()
             .filter(|row| row.is_current)
             .count(),
-        650,
-        "twelve permits expired or are pending before the snapshot date"
+        650
     );
     assert_eq!(snapshot.skipped_invalid, 0);
 
@@ -96,13 +108,27 @@ fn parses_cp1250_dms_and_the_full_snapshot_counts() {
     assert_eq!(mux8_network.standard, "DVB-T/T2");
     assert_eq!(mux8_network.scope, "national");
     assert!(!mux8_network.is_experimental);
-    assert!(
-        snapshot
-            .transmitters
+    let mux8_rows: Vec<&TransmitterDraft> = snapshot
+        .transmitters
+        .iter()
+        .filter(|row| row.network_key == "dvb:mux8")
+        .collect();
+    assert_eq!(mux8_rows.len(), 75);
+    assert_eq!(
+        mux8_rows
             .iter()
-            .filter(|row| row.network_key == "dvb:mux8")
-            .all(|row| row.bandwidth_hz == 7_000_000)
+            .filter(|row| row.system == "DVB-T/T2")
+            .count(),
+        74
     );
+    assert_eq!(
+        mux8_rows
+            .iter()
+            .filter(|row| row.system == "DVB-T2")
+            .count(),
+        1
+    );
+    assert!(mux8_rows.iter().all(|row| row.bandwidth_hz == 7_000_000));
 
     // UHF multiplexes stay on the 8 MHz raster.
     let mux3 = find_decision(&snapshot, "DC.WRT.5101.303.2024.2");
@@ -230,6 +256,38 @@ fn normalizes_voivodeship_variants_to_canonical_lower_case() {
         "unknown values are preserved, never invented"
     );
     assert_eq!(normalize_voivodeship("   "), None);
+}
+
+#[test]
+fn parses_erp_dbw_fallback_lowercase_system_and_empty_bandwidth() {
+    let dbw_only = replace_text(EDGE_R, ";DVB-T/T2;40;10;ND;", ";DVB-T/T2;30;;ND;");
+    let report = parse_csv(&dbw_only).unwrap();
+    let row = report
+        .rows
+        .iter()
+        .find(|row| row.external_id == "9200001")
+        .unwrap();
+    assert_eq!(row.erp_dbw, Some(30.0));
+    assert_eq!(row.erp_watts, Some(1_000.0));
+
+    let lowercase = replace_text(EDGE_R, ";DVB-T/T2;", "; dvb-t/t2 ;");
+    let report = parse_csv(&lowercase).unwrap();
+    let row = report
+        .rows
+        .iter()
+        .find(|row| row.external_id == "9200001")
+        .unwrap();
+    assert_eq!(row.system, "DVB-T/T2");
+
+    let empty_bandwidth = replace_text(EDGE_R, ";191,5;7;", ";191,5;;");
+    let report = parse_csv(&empty_bandwidth).unwrap();
+    let row = report
+        .rows
+        .iter()
+        .find(|row| row.external_id == "9200001")
+        .unwrap();
+    assert_eq!(row.bandwidth_hz, 8_000_000);
+    assert_eq!(row.frequency_hz, 191_500_000);
 }
 
 #[test]
