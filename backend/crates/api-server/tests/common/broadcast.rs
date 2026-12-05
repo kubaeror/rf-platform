@@ -251,28 +251,23 @@ pub async fn seed(pool: &PgPool) -> BroadcastFixtures {
     }
 }
 
-/// Close the UKE DAB source gate (disabled + pending licence).
-pub async fn close_gate(pool: &PgPool) {
+/// Set the UKE DAB source gate to an explicit enabled/licence state.
+pub async fn set_gate(pool: &PgPool, enabled: bool, license_status: &str) {
     sqlx::query(
         "UPDATE source_catalog
-         SET enabled = false, license_status = 'pending'
+         SET enabled = $1, license_status = $2
          WHERE key = 'UKE_DAB'",
     )
+    .bind(enabled)
+    .bind(license_status)
     .execute(pool)
     .await
-    .expect("close UKE_DAB gate");
+    .expect("set UKE_DAB gate");
 }
 
 /// Reopen the UKE DAB source gate (enabled + approved licence).
 pub async fn open_gate(pool: &PgPool) {
-    sqlx::query(
-        "UPDATE source_catalog
-         SET enabled = true, license_status = 'approved'
-         WHERE key = 'UKE_DAB'",
-    )
-    .execute(pool)
-    .await
-    .expect("open UKE_DAB gate");
+    set_gate(pool, true, "approved").await;
 }
 
 /// Counts of every UKE regulatory table the broadcast API must never write.

@@ -39,6 +39,43 @@ fn item<'a>(body: &'a Value, key: &str, value: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing item with {key}={value}: {body}"))
 }
 
+async fn assert_gate_hides_data(
+    app: &Router,
+    jar: &CookieJar,
+    ip: &str,
+    site_id: i64,
+    expected_enabled: bool,
+    expected_license: &str,
+) {
+    let summary = body_json(get(app, "/api/v1/broadcast/dab/summary", jar, ip).await).await;
+    assert_eq!(summary["network_count"], 0);
+    assert_eq!(summary["multiplex_count"], 0);
+    assert_eq!(summary["site_count"], 0);
+    assert_eq!(summary["transmitter_count"], 0);
+    assert_eq!(summary["as_of"], Value::Null);
+    assert_eq!(summary["stale"], true);
+    assert_eq!(summary["source"]["enabled"], expected_enabled);
+    assert_eq!(summary["source"]["license_status"], expected_license);
+
+    let networks = body_json(get(app, "/api/v1/broadcast/dab/networks", jar, ip).await).await;
+    assert_eq!(networks["total"], 0);
+
+    let sites = body_json(get(app, "/api/v1/broadcast/dab/sites", jar, ip).await).await;
+    assert_eq!(sites["total"], 0);
+
+    let network_detail = get(app, "/api/v1/broadcast/dab/networks/dab:muxr3", jar, ip).await;
+    assert_eq!(network_detail.status(), StatusCode::NOT_FOUND);
+
+    let site_detail = get(
+        app,
+        &format!("/api/v1/broadcast/dab/sites/{site_id}"),
+        jar,
+        ip,
+    )
+    .await;
+    assert_eq!(site_detail.status(), StatusCode::NOT_FOUND);
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn dab_api_requires_authentication(pool: PgPool) {
@@ -304,6 +341,7 @@ async fn dab_sites_list_filters_paginates_and_returns_partial_detail(pool: PgPoo
         ("voivodeship=mazowieckie", 1),
         ("voivodeship=Mazowieckie", 1),
         ("network=dab:muxr3", 2),
+        ("network=DAB:MUXR3", 2),
         ("network=MUXRL%20Warszawa", 1),
         ("network=dab:muxr-exp-wroclaw", 0),
         ("bbox=20.8,52.1,21.1,52.4", 1),
@@ -406,42 +444,28 @@ async fn dab_endpoints_hide_data_while_source_gate_is_closed(pool: PgPool) {
     )
     .await;
     let fixtures = broadcast::seed(&state.db).await;
-    broadcast::close_gate(&state.db).await;
 
-    let summary = body_json(get(&app, "/api/v1/broadcast/dab/summary", &jar, IP_GATE).await).await;
-    assert_eq!(summary["network_count"], 0);
-    assert_eq!(summary["multiplex_count"], 0);
-    assert_eq!(summary["site_count"], 0);
-    assert_eq!(summary["transmitter_count"], 0);
-    assert_eq!(summary["as_of"], Value::Null);
-    assert_eq!(summary["stale"], true);
-    assert_eq!(summary["source"]["enabled"], false);
-    assert_eq!(summary["source"]["license_status"], "pending");
-
-    let networks =
-        body_json(get(&app, "/api/v1/broadcast/dab/networks", &jar, IP_GATE).await).await;
-    assert_eq!(networks["total"], 0);
-
-    let sites = body_json(get(&app, "/api/v1/broadcast/dab/sites", &jar, IP_GATE).await).await;
-    assert_eq!(sites["total"], 0);
-
-    let network_detail = get(
+    broadcast::set_gate(&state.db, true, "pending").await;
+    assert_gate_hides_data(
         &app,
-        "/api/v1/broadcast/dab/networks/dab:muxr3",
         &jar,
         IP_GATE,
+        fixtures.warsaw_site_id,
+        true,
+        "pending",
     )
     .await;
-    assert_eq!(network_detail.status(), StatusCode::NOT_FOUND);
 
-    let site_detail = get(
+    broadcast::set_gate(&state.db, false, "approved").await;
+    assert_gate_hides_data(
         &app,
-        &format!("/api/v1/broadcast/dab/sites/{}", fixtures.warsaw_site_id),
         &jar,
         IP_GATE,
+        fixtures.warsaw_site_id,
+        false,
+        "approved",
     )
     .await;
-    assert_eq!(site_detail.status(), StatusCode::NOT_FOUND);
 
     broadcast::open_gate(&state.db).await;
     let reopened = body_json(get(&app, "/api/v1/broadcast/dab/sites", &jar, IP_GATE).await).await;

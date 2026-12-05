@@ -684,10 +684,10 @@ fn push_site_filters(query: &mut QueryBuilder<Postgres>, filters: &BroadcastSite
                  JOIN broadcast_networks fn ON fn.id = fm.network_id \
                  WHERE ft.site_id = s.id AND ft.is_current \
                    AND ft.source_key = 'UKE_DAB' \
-                   AND (fn.network_key = ",
+                   AND (lower(fn.network_key) = lower(",
         );
         query.push_bind(network);
-        query.push(" OR lower(fn.label) = lower(");
+        query.push(") OR lower(fn.label) = lower(");
         query.push_bind(network);
         query.push(")))");
     }

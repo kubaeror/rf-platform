@@ -773,17 +773,19 @@ const CURRENT_AIR_QUALITY_SQL: &str = tile_sql!(
 // UKE DAB+ sites are current-only and share the JSON pending gate: no row
 // renders unless UKE_DAB is enabled and licence-approved. A site renders only
 // when it has at least one current transmitter; an expired-only site is
-// omitted. `networks` and `blocks` are presentation summaries for the popup,
-// not a claim that a block layer is an ensemble. `raw` is never selected.
+// omitted. `network` and `block` are comma-joined presentation summaries for
+// the popup, not a claim that a block layer is an ensemble. `erp` is the
+// strongest current transmitter ERP at the site. `raw` is never selected.
 const CURRENT_BROADCAST_SITES_SQL: &str = tile_sql!(
     "sites AS ( \
         SELECT s.id AS site_id, s.external_id, s.name, s.voivodeship, \
                catalog.license, catalog.attribution, \
                count(t.id) AS transmitter_count, \
-               string_agg(DISTINCT n.label, ', ' ORDER BY n.label) AS networks, \
+               max(t.erp_watts)::float8 AS erp, \
+               string_agg(DISTINCT n.label, ', ' ORDER BY n.label) AS network, \
                string_agg( \
                    DISTINCT m.block_or_channel, ', ' ORDER BY m.block_or_channel \
-               ) AS blocks, \
+               ) AS block, \
                s.location AS location \
         FROM broadcast_sites s \
         JOIN source_catalog catalog ON catalog.key = s.source_key \
@@ -799,8 +801,8 @@ const CURRENT_BROADCAST_SITES_SQL: &str = tile_sql!(
         GROUP BY s.id, catalog.license, catalog.attribution \
     ), \
     features AS ( \
-        SELECT site_id, external_id, name, voivodeship, networks, blocks, \
-               transmitter_count, 'UKE_DAB' AS source, license, attribution, \
+        SELECT site_id, external_id, name, voivodeship, network, block, \
+               transmitter_count, erp, 'UKE_DAB' AS source, license, attribution, \
                ST_AsMVTGeom( \
                    ST_Transform(location::geometry, 3857), bounds.geom, 4096, 64, true \
                ) AS geom \

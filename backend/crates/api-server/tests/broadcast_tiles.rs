@@ -111,9 +111,10 @@ async fn broadcast_site_tiles_render_only_current_sites_from_an_approved_source(
         "external_id",
         "name",
         "voivodeship",
-        "networks",
-        "blocks",
+        "network",
+        "block",
         "transmitter_count",
+        "erp",
         "source",
         "license",
         "attribution",
@@ -127,12 +128,28 @@ async fn broadcast_site_tiles_render_only_current_sites_from_an_approved_source(
         );
     }
 
-    broadcast::close_gate(&state.db).await;
-    let empty = get(&app, TILE_URI, &jar, IP_RENDER, HeaderMap::new()).await;
-    assert_eq!(empty.status(), StatusCode::OK);
+    broadcast::set_gate(&state.db, true, "pending").await;
+    let pending = get(&app, TILE_URI, &jar, IP_RENDER, HeaderMap::new()).await;
+    assert_eq!(pending.status(), StatusCode::OK);
     assert!(
-        body_bytes(empty).await.is_empty(),
-        "a disabled or pending source renders an empty tile"
+        body_bytes(pending).await.is_empty(),
+        "an enabled source with a pending licence renders an empty tile"
+    );
+
+    broadcast::set_gate(&state.db, false, "approved").await;
+    let disabled = get(&app, TILE_URI, &jar, IP_RENDER, HeaderMap::new()).await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+    assert!(
+        body_bytes(disabled).await.is_empty(),
+        "a disabled but approved source renders an empty tile"
+    );
+
+    broadcast::open_gate(&state.db).await;
+    let reopened = get(&app, TILE_URI, &jar, IP_RENDER, HeaderMap::new()).await;
+    assert_eq!(reopened.status(), StatusCode::OK);
+    assert!(
+        !body_bytes(reopened).await.is_empty(),
+        "an enabled, approved source renders the layer again"
     );
 }
 
