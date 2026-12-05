@@ -143,14 +143,19 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
 Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 `rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE,
 OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, UKE DVB-T/T2,
-or approved Packet Broker LoRaWAN source.
+an approved amateur source (PZK, BrandMeister talkgroups, AllStar, M17), or
+approved Packet Broker LoRaWAN source. Do not create a DVRef app in C8a.
+`AMATEUR` is both a pre-existing source key (the UKE Amateur service) and the
+new C8a source category. The admin category filter returns the five C8a
+sources, not the UKE source key; keep the two namespaces distinct in runbooks.
+
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
@@ -169,6 +174,10 @@ image or CI.
 | `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
 | `rf-uke-dab-worker` | `uke-dab` | 30 days (24-hour fetch retry) | UKE DAB+ permit snapshot from dane.gov.pl dataset 723 (`pozwolenia_dab_{r,h}`) into `broadcast_*` networks, block layers, sites, current transmitters, and append-only history. Merges `_r` and `_h` by validity, keeps regular and experimental decisions, and never infers EId/SId/ONID/NID/TSID/LCN. CC BY 4.0, key-free with no source API secret; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. Never writes UKE `stations`/`network_sites`. |
 | `rf-uke-dvb-worker` | `uke-dvb` | 30 days (24-hour fetch retry) | UKE DVB-T/T2 permit snapshot from dane.gov.pl dataset 994 (`pozwolenia_ntc_{r,h}`) into `broadcast_*` networks, multiplexes, sites, current transmitters, and append-only history. Merges `_r` and `_h` by validity, keeps regular/local/cross-border/experimental decisions, stores MUX8 as VHF 7 MHz `DVB-T/T2`, and never infers ONID/NID/TSID/SID/LCN/EId. CC BY 4.0, key-free with no source API secret; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. The 5G Broadcast experiment is stored but excluded from the DVB API/MVT/UI. Never writes UKE `stations`/`network_sites`. |
+| `rf-pzk-repeaters-worker` | `pzk-repeaters` | Daily (1 h retry) | PZK all-mode Poland repeater snapshot into `amateur_nodes`/`amateur_networks`. Keeps only visible, non-deleted rows with a Polish callsign prefix (`SP`/`SQ`/`SR`/`SN`/`SO`/`HF`/`3Z`) inside the Poland bbox `48.9,14.0,55.0,24.3`; decodes the `mode`/`status` bitmasks, stores integer Hz and signed `rx - tx`, uses a locator fallback, and keeps a no-point row as `LOW`. `notes` (which may contain emails) are never copied into `raw`; opt-outs are checked. **Private/non-commercial only**: do not deploy while the deployment is public or commercial, and do not expose a bulk export. Never writes UKE `stations`/`network_sites` or C11 `broadcast_*`. |
+| `rf-brandmeister-talkgroups-worker` | `brandmeister-talkgroups` | 7 days | BrandMeister `/v2/talkgroup` object map into `amateur_talkgroups`; talkgroups only, never devices, hotspots, coordinates, or the live layer. Rejects a map below 1,000 unique talkgroups or half the stored catalog; about 1,851 talkgroups. Opt-outs are checked. Never writes UKE `stations`/`network_sites` or C11 `broadcast_*`. |
+| `rf-allstar-nodes-worker` | `allstar-nodes` | 6 hours (1 h retry) | AllStarLink **AllMon only** (`allmondb.php`) into `amateur_nodes`, filtered to Polish callsign prefixes. About 66 nodes; free-text location is text, never geocoded. **Never fetch `gennodes.php`; no IPs are stored** and no coordinates are invented. Rejects a snapshot below 30 Polish nodes or half the stored catalog; opt-outs are checked. Never writes UKE `stations`/`network_sites` or C11 `broadcast_*`. |
+| `rf-m17-reflectors-worker` | `m17-reflectors` | Daily (1 h retry) | M17 Project `M17Hosts.json` into `amateur_reflectors`, accepted only when `_metadata.license` is CC BY 4.0 and the attribution credits DVRef. About 234 reflectors (3 PL); public designator/name/modules/host/port/country/sponsor metadata only, no coordinates. Rejects a snapshot below 100 reflectors or half the stored catalog; opt-outs are checked. Never writes UKE `stations`/`network_sites` or C11 `broadcast_*`. |
 | `rf-osm-overpass-worker` | `osm-overpass` | 7 days (1 h retry) | 16 sequential voivodeship Overpass requests, clipped to Poland; `external_sites` source `OSM`, ODbL 1.0 attribution. Tries the primary endpoint, then dresel Europe, VK Maps, and Private.coffee on 429/502/503/504 or network errors; `overpass.kumi.systems` is deliberately not used because it aliases the Private.coffee backend. A failed or partial request keeps the previous snapshot; failures retry hourly. |
 | `rf-ourairports-worker` | `ourairports` | Daily | Four public-domain CSVs (airports, runways, navaids, airport frequencies) filtered to Poland. One budget reservation per run, conditional GET per file, feet/metres and kHz/MHz normalized to metres/hertz, prune only complete snapshots. **Do not deploy an OpenAIP app**: its CC BY-NC 4.0 licence is pending legal review and the source is seeded disabled. |
 | `rf-celestrak-worker` | `celestrak` | 6 hours | Four CelesTrak GP CSV/OMM groups (`active`, `amateur`, `weather`, `stations`), one budget reservation per run. Send the `rf-platform-celestrak/0.1` User-Agent; a repeat-download 403 “has not updated” is a skip, and a 5xx pauses requests for at least 15 minutes. Six-digit NORAD objects keep OMM but have no TLE. |
@@ -177,16 +186,30 @@ image or CI.
 | `rf-gios-air-quality-worker` | `gios-air-quality` | 1 hour | GIOŚ EKOINFONET active air-quality stations (about 288) and the current AQ index on the 0–5 scale plus per-pollutant sub-indices. CC BY 4.0, key-free; no secrets. Rows stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
+The `DVREF` source and `dvref-ysf` worker row are seeded `enabled=false`; no
+DVRef `WORKER_SOURCE` or app exists in C8a. Do not create one until a licensed
+`DVREF_CALLSIGN` and a DVRef contact are configured and the source is flipped to
+enabled. Never invent a callsign; DVRef rows and the `Reflector data provided by
+DVRef` attribution stay absent until then.
+
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0035` first,
-then the API/frontend release, then the thirteen deployable apps (plus the gated LoRaWAN row); deploy
+always, `ports_exposes=8080`, and no domain. Deploy migration `0036` first,
+then the API/frontend release, then the seventeen deployable apps (plus the
+gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
 `rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
 `rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`), and
 `rf-uke-dvb-worker` (`WORKER_SOURCE=uke-dvb`) after the API and frontend so the
-propagation, air-quality, and broadcast data can render.
+propagation, air-quality, and broadcast data can render. Deploy
+`rf-pzk-repeaters-worker` (`WORKER_SOURCE=pzk-repeaters`),
+`rf-brandmeister-talkgroups-worker`
+(`WORKER_SOURCE=brandmeister-talkgroups`),
+`rf-allstar-nodes-worker` (`WORKER_SOURCE=allstar-nodes`), and
+`rf-m17-reflectors-worker` (`WORKER_SOURCE=m17-reflectors`) after the
+API/frontend release; none needs a source API secret. Deploy PZK only while the
+deployment remains private/non-commercial, and do not deploy a DVRef app.
 The image deploy workflow does not patch their UUIDs, so deploy them manually
 and confirm each writes
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. The
@@ -210,7 +233,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 35 for this release.
+report schema 36 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -222,7 +245,7 @@ stay `MISSING`, never 0, and the worker must respect the GIOŚ courtesy limit
 (no more than two requests per hour per resource; one station-index sweep per
 hour). Do not add retry storms or a second sweep.
 
-After migration `0035`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+After migration `0036`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
 enabled/approved and, after the worker's first run:
@@ -312,6 +335,61 @@ review. For NOAA SWPC, confirm after the worker's first run:
 - The worker wrote only `space_weather_*`: compare `stations`,
   `station_channels`, and `network_sites` counts before and after the first
   run, and confirm they are unchanged.
+
+### Phase C8a amateur-network runbook
+
+Deploy migration `0036` and the API/frontend release first. Then create the
+four amateur worker apps (`rf-pzk-repeaters-worker`,
+`rf-brandmeister-talkgroups-worker`, `rf-allstar-nodes-worker`, and
+`rf-m17-reflectors-worker`) with the shared `DATABASE_URL`/`S3_*` environment,
+one replica, restart always, `ports_exposes=8080`, and no domain. They need no
+source API secret. **Deploy PZK only while this deployment is private and
+non-commercial**, with no public bulk export and no monetisation; if the
+deployment becomes public or commercial, disable the `PZK` source and remove
+its map layer until written permission is recorded. **Do not deploy a DVRef
+app**: `DVREF` is seeded `enabled=false` and requires a licensed
+`DVREF_CALLSIGN` plus a DVRef contact; never invent a callsign.
+
+The PZK worker filters to the Poland bbox `48.9,14.0,55.0,24.3` and Polish
+callsign prefixes (`SP`/`SQ`/`SR`/`SN`/`SO`/`HF`/`3Z`), decodes the `mode` and
+`status` bitmasks, stores integer Hz with a signed `rx - tx`, falls back to a
+locator, keeps a no-point row as `LOW`, scrubs `notes` emails from `raw`, and
+honors `amateur_optouts`. The AllStar worker uses AllMon only, never
+`gennodes.php`, and stores no IPs or coordinates. The BrandMeister worker
+stores talkgroups only and never devices/hotspots. The M17 worker accepts a
+snapshot only when `_metadata.license` is CC BY 4.0 and the attribution credits
+DVRef.
+
+After the first successful runs, confirm:
+
+```sql
+SELECT count(*) FROM amateur_nodes WHERE network_id = 'PZK'; -- about 647
+SELECT count(*) FROM amateur_nodes WHERE network_id = 'PZK'
+  AND location IS NOT NULL; -- about 646 (608 HIGH + 38 MEDIUM)
+SELECT count(*) FROM amateur_nodes WHERE network_id = 'ALLSTAR'; -- about 66
+SELECT count(*) FROM amateur_talkgroups WHERE network_id = 'BRANDMEISTER'; -- about 1851
+SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'; -- about 234
+SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'
+  AND country_code = 'PL'; -- about 3
+```
+
+- The one PZK row without a point stays in the API (`LOW`) and absent from the
+  `amateur_nodes` MVT layer; do not drop it or fabricate coordinates.
+- Authenticated `GET /api/v1/amateur/summary` defaults to Poland and reports
+  the four enabled networks and per-mode counts; `country=all` includes the
+  global catalogue. `GET /api/v1/amateur/nodes?country=all` and the PZK node
+  detail route return provenance but never `raw`.
+- The `amateur_nodes` MVT layer returns PZK points for a Polish bbox, rejects
+  `as_of`, and stays off by default in the map. The `/open-data` **Sieci
+  amatorskie** tab renders `Talkgrupy` / `Węzły` / `Reflektory` with the exact
+  attributions `Dane: przemienniki.net / PZK`, `Dane: BrandMeister`,
+  `Dane: AllStarLink (CC BY-SA 4.0)`, and
+  `M17 Project hostfiles (CC BY 4.0); data provided by DVRef`.
+- `DVREF` remains `enabled=false`; `amateur_reflectors` has no DVRef rows, and
+  no DVRef app or `Reflector data provided by DVRef` attribution appears.
+- `stations`, `station_channels`, `station_sources`, `station_history`,
+  `network_sites`, and every C11 `broadcast_*` count are unchanged from before
+  the first run.
 
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
@@ -463,7 +541,9 @@ happens before the first PATCH.
 The script does not manage `worker-runtime` apps. Deploy migration, API, and
 frontend first, then deploy each worker app manually. For C9a, deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`) only after the API/frontend
-release; it needs no source API key or other new secret.
+release; it needs no source API key or other new secret. For C8a, deploy the
+four amateur workers after the API/frontend release (PZK only while
+private/non-commercial) and do not deploy a DVRef app.
 
 ### Digest verification and recording
 
@@ -842,7 +922,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 35), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 36), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -927,7 +1007,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0035`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0036`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -947,7 +1027,10 @@ air-quality tables, source seed, and worker seed, and
 site/transmitter tables, source seed, and worker seed, and
 `0035_phase_c11b_uke_dvb.sql` for the UKE DVB-T/T2 source and worker seeds
 plus the relaxed `broadcast_networks.standard` and
-`broadcast_transmitters.system` allowlists). The deploy script
+`broadcast_transmitters.system` allowlists, and
+`0036_phase_c8a_amateur_networks.sql` for the PZK, BrandMeister talkgroup,
+AllStarLink, M17, and DVRef amateur tables, catalog category, and
+source/worker/freshness seeds). The deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2439,11 +2522,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 35). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 36). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0035_phase_c11b_uke_dvb.sql`.
+`0036_phase_c8a_amateur_networks.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
@@ -2469,6 +2552,13 @@ test -s /tmp/rf-tile.mvt
 # 200 with a paginated scan result.
 curl -fsS -b "$COOKIE_JAR" \
   'https://<host>/api/v1/scan?lat=52.2297&lon=21.0122&radius_km=10'
+
+# 200 with the amateur catalogue; DVRef stays pending with zero rows.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/amateur/summary
+
+# 200 with PZK points; may be empty before the first PZK run.
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-amateur-tile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/amateur_nodes/0/0/0.mvt
 
 # 200 with live counts by source/status.
 curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/live/summary

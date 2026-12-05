@@ -1099,6 +1099,135 @@ export interface BroadcastNetworksParams {
   offset?: number
 }
 
+/**
+ * Phase C8a amateur-network catalogue. `enabled` is the effective gate:
+ * network enabled AND source enabled AND licence approved. DVRef therefore
+ * appears as a pending, disabled network and never as data.
+ */
+export interface AmateurNetwork {
+  network_id: string
+  name: string
+  mode: string
+  operator: string | null
+  homepage: string | null
+  source_key: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  auth_mode: string
+  enabled: boolean
+  license_status: string
+  data_freshness: string
+  last_success_at: string | null
+  stale: boolean
+  node_count: number
+  talkgroup_count: number
+  reflector_count: number
+}
+
+/** One BrandMeister talkgroup; the internal `raw` payload is never exposed. */
+export interface AmateurTalkgroup {
+  id: number
+  network_id: string
+  network_name: string
+  tgid: number
+  name: string
+  description: string | null
+  country_code: string | null
+  language: string | null
+  timeslot: number | null
+  bridge: string | null
+  external_id: string
+  source_key: string
+  license: string | null
+  attribution: string | null
+  fetched_at: string
+}
+
+/** One PZK/AllStar node; AllStar publishes no coordinates or frequencies. */
+export interface AmateurNode {
+  id: number
+  network_id: string
+  network_name: string
+  external_id: string
+  callsign: string | null
+  name: string | null
+  modes: string[]
+  freq_hz: number | null
+  offset_hz: number | null
+  color_code: number | null
+  ran: number | null
+  nac: number | null
+  lat: number | null
+  lon: number | null
+  location_text: string | null
+  country_code: string | null
+  status: string | null
+  last_seen_at: string | null
+  source_key: string
+  license: string | null
+  attribution: string | null
+  confidence: string
+  fetched_at: string
+}
+
+export type AmateurTalkgroupsResponse = Page<AmateurTalkgroup>
+export type AmateurNodesResponse = Page<AmateurNode>
+export type AmateurReflectorsResponse = Page<AmateurReflector>
+export type AmateurNetworksResponse = Page<AmateurNetwork>
+
+export interface AmateurTalkgroupsParams {
+  network?: string
+  q?: string
+  limit?: number
+  offset?: number
+}
+
+export interface AmateurNodesParams {
+  network?: string
+  mode?: string
+  bbox?: string
+  q?: string
+  status?: string
+  country?: string
+  limit?: number
+  offset?: number
+}
+
+export interface AmateurReflectorsParams {
+  network?: string
+  q?: string
+  country?: string
+  limit?: number
+  offset?: number
+}
+
+export interface AmateurNetworksParams {
+  country?: string
+  limit?: number
+  offset?: number
+}
+
+/** One M17 reflector; the pending DVRef source returns no rows. */
+export interface AmateurReflector {
+  id: number
+  network_id: string
+  network_name: string
+  external_id: string
+  designator: string | null
+  name: string | null
+  modules: string[]
+  host: string | null
+  port: number | null
+  country_code: string | null
+  sponsor: string | null
+  last_verified_at: string | null
+  source_key: string
+  license: string | null
+  attribution: string | null
+  fetched_at: string
+}
+
 /** One non-withdrawn SatNOGS transmitter, transceiver, or transponder. */
 export interface SatelliteTransponder {
   id: string

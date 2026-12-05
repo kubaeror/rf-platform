@@ -1,10 +1,14 @@
+pub mod allstar;
+pub mod brandmeister_talkgroups;
 pub mod celestrak;
 pub mod gios_air_quality;
 pub mod lorawan;
+pub mod m17;
 pub mod noaa_swpc;
 pub mod openaip;
 pub mod osm_overpass;
 pub mod ourairports;
+pub mod pzk;
 pub mod radioid;
 pub mod repeaterbook;
 pub mod satnogs;

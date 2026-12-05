@@ -1,8 +1,8 @@
 \set ON_ERROR_STOP on
 
--- Behavioral checks for the station key-collision rules and the state-history
--- triggers. Runs inside a transaction that is always rolled back, so no test
--- rows remain.
+-- Behavioral checks for the station key-collision rules, the state-history
+-- triggers, and the amateur-network write-isolation contract. Runs inside a
+-- transaction that is always rolled back, so no test rows remain.
 
 BEGIN;
 
@@ -1103,6 +1103,138 @@ BEGIN
       WHERE transmitter_id = v_transmitter_id
   ) THEN
     RAISE EXCEPTION 'transmitter history must cascade with the transmitter';
+  END IF;
+END $$;
+
+-- Amateur catalog: identity, range checks, opt-outs, and isolation from the
+-- regulatory/broadcast tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_transmitters_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+
+  INSERT INTO amateur_talkgroups
+      (network_id, tgid, name, source_key, external_id)
+  VALUES
+      ('BRANDMEISTER', 260, 'Poland', 'BRANDMEISTER_TALKGROUPS', '260');
+
+  BEGIN
+    INSERT INTO amateur_talkgroups
+        (network_id, tgid, name, source_key, external_id)
+    VALUES
+        ('BRANDMEISTER', 260, 'Duplicate', 'BRANDMEISTER_TALKGROUPS', '260');
+    RAISE EXCEPTION 'duplicate amateur talkgroup accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_talkgroups
+        (network_id, tgid, name, source_key, external_id)
+    VALUES
+        ('BRANDMEISTER', 0, 'Bad TGID', 'BRANDMEISTER_TALKGROUPS', '0');
+    RAISE EXCEPTION 'non-positive amateur talkgroup ID accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_talkgroups
+        (network_id, tgid, name, source_key, external_id)
+    VALUES
+        ('MISSING_NETWORK', 2600, 'Missing network', 'BRANDMEISTER_TALKGROUPS',
+         '2600');
+    RAISE EXCEPTION 'amateur talkgroup without a network accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO amateur_nodes
+      (network_id, external_id, callsign, modes, source_key, confidence)
+  VALUES
+      ('PZK', 'check-node', 'SP0TEST', ARRAY['DMR'], 'PZK', 'HIGH');
+
+  BEGIN
+    INSERT INTO amateur_nodes
+        (network_id, external_id, callsign, modes, source_key, confidence)
+    VALUES
+        ('PZK', 'check-node', 'SP0TEST', ARRAY['DMR'], 'PZK', 'HIGH');
+    RAISE EXCEPTION 'duplicate amateur node accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_nodes
+        (network_id, external_id, status, source_key, confidence)
+    VALUES
+        ('PZK', 'check-bad-status', 'transmitting', 'PZK', 'HIGH');
+    RAISE EXCEPTION 'unknown amateur node status accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_nodes
+        (network_id, external_id, freq_hz, source_key, confidence)
+    VALUES
+        ('PZK', 'check-bad-freq', 0, 'PZK', 'HIGH');
+    RAISE EXCEPTION 'non-positive amateur node frequency accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_reflectors
+        (network_id, external_id, port, source_key)
+    VALUES
+        ('M17', 'M17-TEST', 70000, 'M17');
+    RAISE EXCEPTION 'invalid amateur reflector port accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_networks
+        (network_id, name, mode, source_key, auth_mode)
+    VALUES
+        ('CHECK_BAD_AUTH', 'Bad auth', 'M17', 'M17', 'NOPE');
+    RAISE EXCEPTION 'unknown amateur network auth mode accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO amateur_optouts (network_id, external_id, reason)
+  VALUES ('PZK', 'check-node', 'test opt-out');
+
+  BEGIN
+    INSERT INTO amateur_optouts (network_id, external_id, reason)
+    VALUES ('PZK', 'check-node', 'duplicate opt-out');
+    RAISE EXCEPTION 'duplicate amateur opt-out accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'amateur writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'amateur writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks) <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'amateur writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'amateur writes changed the broadcast_transmitters count';
   END IF;
 END $$;
 

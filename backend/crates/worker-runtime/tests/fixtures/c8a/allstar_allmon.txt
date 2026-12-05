@@ -1,0 +1,10 @@
+41491|SP9TT||Tarnowskie Gory
+45136|SP0E|145.375|Warszawa
+2000|WB6NIL|ASL Public Hub|aws-east2ls-ast0
+2010|WA6ZFT|446.880-|La Mesa, CA
+43603|SPOTNIK-ASL|DVswitch Server|ALLSTARLINK SYSTEM
+601120|SPARE|SPARE|Falls City, NE CH Backup Tower
+608720|ZS6KTS|** ZA-NET **|KARTS - Kempton Park | ZA-NET
+9999||Missing callsign|Somewhere
+
+;Generated at 2026-12-05 11:58:54 UTC by aws-east1a-portal0

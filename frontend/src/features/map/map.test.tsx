@@ -21,8 +21,14 @@ import {
   DVB_SCOPE_COLORS,
   DVB_SCOPE_LEGEND,
 } from '@/features/broadcast/dvb'
+import {
+  AMATEUR_PZK_ATTRIBUTION,
+  AMATEUR_STATUS_COLORS,
+  AMATEUR_STATUS_LEGEND,
+} from '@/features/amateur/amateur'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
+import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
 import { useUiStore, type MapFilters } from '@/stores/ui'
 import type {
@@ -191,6 +197,7 @@ const EMPTY_FILTERS: MapFilters = {
   showAirQuality: true,
   showBroadcastSites: true,
   showBroadcastDvbSites: true,
+  showAmateurNodes: true,
   showLabels: true,
 }
 
@@ -211,6 +218,7 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.airQualityCircles,
   LAYER_IDS.broadcastSiteCircles,
   LAYER_IDS.broadcastDvbSiteCircles,
+  LAYER_IDS.amateurNodeCircles,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -388,6 +396,9 @@ describe('buildCurrentTileUrl', () => {
     expect(buildCurrentTileUrl('broadcast_dvb_sites')).toBe(
       '/api/v1/map/tiles/broadcast_dvb_sites/{z}/{x}/{y}.mvt',
     )
+    expect(buildCurrentTileUrl('amateur_nodes')).toBe(
+      '/api/v1/map/tiles/amateur_nodes/{z}/{x}/{y}.mvt',
+    )
   })
 })
 
@@ -430,6 +441,14 @@ describe('DVB-T layer defaults', () => {
     const filters = useUiStore.getInitialState().filters
 
     expect(filters.showBroadcastDvbSites).toBe(false)
+  })
+})
+
+describe('amateur layer defaults', () => {
+  it('keeps the PZK repeater layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showAmateurNodes).toBe(false)
   })
 })
 
@@ -569,7 +588,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(23)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(24)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -724,6 +743,15 @@ describe('MapView', () => {
       }),
     )
     expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.amateurNodes,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('amateur_nodes')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
       OVERLAY_SOURCE_IDS.drapHaf,
       expect.objectContaining({ type: 'geojson' }),
     )
@@ -822,6 +850,14 @@ describe('MapView', () => {
         type: 'circle',
         source: SOURCE_IDS.broadcastDvbSites,
         'source-layer': 'broadcast_dvb_sites',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.amateurNodeCircles,
+        type: 'circle',
+        source: SOURCE_IDS.amateurNodes,
+        'source-layer': 'amateur_nodes',
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -1257,6 +1293,227 @@ describe('MapView', () => {
         'visible',
       )
     })
+  })
+
+  it('colours PZK repeaters by decoded status', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const amateur = layers.find(
+      (layer) => layer.id === LAYER_IDS.amateurNodeCircles,
+    )
+    const circleColor = JSON.stringify(amateur?.paint?.['circle-color'])
+
+    for (const colour of Object.values(AMATEUR_STATUS_COLORS)) {
+      expect(circleColor).toContain(colour)
+    }
+    expect(circleColor).toContain('on_air')
+    expect(circleColor).toContain('off_air')
+
+    const compiled = createExpression(
+      amateur?.paint?.['circle-color'],
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('shows the PZK legend and exact attribution only while the layer is on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAmateurNodes: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('amateur-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAmateurNodes: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('amateur-map-legend')
+    for (const entry of AMATEUR_STATUS_LEGEND) {
+      expect(within(legend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(within(legend).getByText(AMATEUR_PZK_ATTRIBUTION)).toBeInTheDocument()
+  })
+
+  it('stacks DVB and PZK legends in one column without shared bottom offsets', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showBroadcastDvbSites: true,
+            showAmateurNodes: true,
+          },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    const container = screen.getByTestId('map-bottom-legends')
+    const dvb = screen.getByTestId('dvb-map-legend')
+    const amateur = screen.getByTestId('amateur-map-legend')
+
+    expect(container.className).toContain('flex-col')
+    expect(container.className).toContain('gap-2')
+    expect(dvb.parentElement).toBe(container)
+    expect(amateur.parentElement).toBe(container)
+
+    // The legends no longer each pin themselves to a bottom offset; the
+    // shared flex column is what prevents overlap.
+    for (const legend of [dvb, amateur]) {
+      expect(legend.className).not.toContain('absolute')
+      expect(legend.className).not.toMatch(/\bbottom-(?:\d|\[)/)
+    }
+  })
+
+  it('toggles the PZK repeater layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Repeatery społecznościowe',
+    })
+    expect(toggle).not.toBeChecked()
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      AMATEUR_PZK_ATTRIBUTION,
+    )
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showAmateurNodes).toBe(true)
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: useUiStore.getState().filters,
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.amateurNodeCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('opens a PZK popup and enriches it with node detail', async () => {
+    server.use(
+      http.get('/api/v1/amateur/nodes/PZK/1906', () =>
+        HttpResponse.json({
+          id: 1,
+          network_id: 'PZK',
+          network_name: 'PZK repeater map',
+          external_id: '1906',
+          callsign: 'SR5PZK',
+          name: 'Warszawa Ursynów',
+          modes: ['DMR', 'FM'],
+          freq_hz: 439_400_000,
+          offset_hz: -7_600_000,
+          color_code: 1,
+          ran: null,
+          nac: null,
+          lat: 52.2,
+          lon: 21.0,
+          location_text: 'Warszawa Ursynów',
+          country_code: 'PL',
+          status: 'on_air',
+          last_seen_at: '2026-12-02T10:00:00Z',
+          source_key: 'PZK',
+          license: 'PZK database rights',
+          attribution: AMATEUR_PZK_ATTRIBUTION,
+          confidence: 'HIGH',
+          fetched_at: '2026-12-02T10:05:00Z',
+        }),
+      ),
+    )
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          node_id: '1906',
+          callsign: 'SR5PZK',
+          name: 'Warszawa Ursynów',
+          modes: 'DMR,FM',
+          status: 'on_air',
+          freq_hz: 439_400_000,
+          offset_hz: -7_600_000,
+        },
+        layer: { id: LAYER_IDS.amateurNodeCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([LAYER_IDS.amateurNodeCircles]),
+      },
+    )
+
+    const baseHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(baseHtml).toContain('SR5PZK')
+    expect(baseHtml).toContain('DMR, FM')
+    expect(baseHtml).toContain('<dt>TX</dt><dd>439,400 MHz</dd>')
+    expect(baseHtml).toContain('<dt>RX</dt><dd>431,800 MHz</dd>')
+    expect(baseHtml).toContain(AMATEUR_PZK_ATTRIBUTION)
+
+    await waitFor(() => {
+      const html = String(mocks.popup.setHTML.mock.calls.at(-1)?.[0])
+      expect(html).toContain('<dt>Sieć</dt><dd>PZK repeater map</dd>')
+      expect(html).toContain('<dt>Lokalizacja</dt><dd>Warszawa Ursynów</dd>')
+      expect(html).toContain(
+        `<dt>Aktualizacja</dt><dd>${formatDateTime('2026-12-02T10:00:00Z')}</dd>`,
+      )
+    })
+  })
+
+  it('opens an amateur popup with unknown modes when the mask is empty', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          node_id: null,
+          callsign: 'SP5ABC',
+          modes: '',
+          status: 'unknown',
+          freq_hz: null,
+          offset_hz: null,
+        },
+        layer: { id: LAYER_IDS.amateurNodeCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Tryby</dt><dd>Nieznane</dd>')
+    expect(html).toContain(AMATEUR_PZK_ATTRIBUTION)
   })
 
   it('toggles the air-quality layer from the layer controls', async () => {

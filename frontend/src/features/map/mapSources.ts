@@ -31,6 +31,7 @@ export type CurrentTileLayer =
   | 'air_quality'
   | 'broadcast_sites'
   | 'broadcast_dvb_sites'
+  | 'amateur_nodes'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -62,6 +63,7 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'air_quality',
   'broadcast_sites',
   'broadcast_dvb_sites',
+  'amateur_nodes',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -83,6 +85,7 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   air_quality: SOURCE_IDS.airQuality,
   broadcast_sites: SOURCE_IDS.broadcastSites,
   broadcast_dvb_sites: SOURCE_IDS.broadcastDvbSites,
+  amateur_nodes: SOURCE_IDS.amateurNodes,
 }
 
 /**

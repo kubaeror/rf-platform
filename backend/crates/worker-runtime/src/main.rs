@@ -82,6 +82,10 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "osm-overpass" => Ok(WorkerSource::OsmOverpass),
         "ourairports" => Ok(WorkerSource::OurAirports),
         "openaip" => Ok(WorkerSource::OpenAip),
+        "pzk-repeaters" => Ok(WorkerSource::Pzk),
+        "brandmeister-talkgroups" => Ok(WorkerSource::BrandmeisterTalkgroups),
+        "allstar-nodes" => Ok(WorkerSource::Allstar),
+        "m17-reflectors" => Ok(WorkerSource::M17),
         "celestrak" => Ok(WorkerSource::Celestrak),
         "satnogs" => Ok(WorkerSource::Satnogs),
         "uke-siib-broadband" => Ok(WorkerSource::UkeSiibBroadband),
@@ -121,6 +125,39 @@ mod tests {
         assert_eq!(source, WorkerSource::UkeDvb);
         assert_eq!(source.worker_name(), "uke-dvb-worker");
         assert_eq!(source.source_key(), "UKE_DVB");
+    }
+
+    #[test]
+    fn pzk_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" PZK-REPEATERS ").expect("pzk-repeaters is a known source");
+        assert_eq!(source, WorkerSource::Pzk);
+        assert_eq!(source.worker_name(), "pzk-repeaters");
+        assert_eq!(source.source_key(), "PZK");
+    }
+
+    #[test]
+    fn brandmeister_talkgroups_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" BRANDMEISTER-TALKGROUPS ")
+            .expect("brandmeister-talkgroups is a known source");
+        assert_eq!(source, WorkerSource::BrandmeisterTalkgroups);
+        assert_eq!(source.worker_name(), "brandmeister-talkgroups");
+        assert_eq!(source.source_key(), "BRANDMEISTER_TALKGROUPS");
+    }
+
+    #[test]
+    fn allstar_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" ALLSTAR-NODES ").expect("allstar-nodes is a known source");
+        assert_eq!(source, WorkerSource::Allstar);
+        assert_eq!(source.worker_name(), "allstar-nodes");
+        assert_eq!(source.source_key(), "ALLSTAR");
+    }
+
+    #[test]
+    fn m17_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" M17-REFLECTORS ").expect("m17-reflectors is a known source");
+        assert_eq!(source, WorkerSource::M17);
+        assert_eq!(source.worker_name(), "m17-reflectors");
+        assert_eq!(source.source_key(), "M17");
     }
 
     #[test]

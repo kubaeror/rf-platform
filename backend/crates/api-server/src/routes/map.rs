@@ -224,6 +224,14 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
             }
             Ok(None)
         }
+        TileLayer::AmateurNodes => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for amateur_nodes tiles",
+                ));
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }

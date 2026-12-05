@@ -2,6 +2,7 @@ import {
   LORAWAN_PENDING_TITLE,
   LORAWAN_SOURCE_PENDING,
 } from '@/lib/lorawan'
+import { AMATEUR_PZK_ATTRIBUTION } from '@/features/amateur/amateur'
 import type { MapFilters } from '@/stores/ui'
 import { useUiStore } from '@/stores/ui'
 
@@ -29,6 +30,7 @@ interface LayerToggle {
     | 'showAirQuality'
     | 'showBroadcastSites'
     | 'showBroadcastDvbSites'
+    | 'showAmateurNodes'
     | 'showLabels'
   >
   label: string
@@ -78,6 +80,11 @@ const LAYER_TOGGLES: LayerToggle[] = [
     key: 'showBroadcastDvbSites',
     label: 'Telewizja DVB-T',
     title: 'UKE — pozwolenia radiowe DVB-T/T2 (CC BY 4.0, dane przetworzone)',
+  },
+  {
+    key: 'showAmateurNodes',
+    label: 'Repeatery społecznościowe',
+    title: `PZK — mapa przemienników (${AMATEUR_PZK_ATTRIBUTION})`,
   },
   { key: 'showLabels', label: 'Etykiety' },
 ]

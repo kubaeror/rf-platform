@@ -271,6 +271,7 @@ describe('AdminWorkersPage', () => {
       'MESH_LORA',
       'ENVIRONMENT',
       'BROADCAST',
+      'AMATEUR',
       'UNCATEGORIZED',
     ]
 
@@ -294,7 +295,7 @@ describe('AdminWorkersPage', () => {
         heading.getAttribute('data-category'),
       ),
     ).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
-    expect(screen.getAllByTestId('worker-row')).toHaveLength(11)
+    expect(screen.getAllByTestId('worker-row')).toHaveLength(12)
   })
 
   it('renders category groups in canonical order for asc and reversed for desc', async () => {
@@ -344,6 +345,28 @@ describe('AdminWorkersPage', () => {
         ...[...WORKER_CATEGORY_ORDER].reverse(),
         'UNCATEGORIZED',
       ]),
+    )
+  })
+
+  it('offers the AMATEUR category in the worker category filter', async () => {
+    server.use(workersHandler(() => [makeWorker({ category: 'AMATEUR' })]))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+    await selectOption(user, 'Filtr kategorii', 'AMATEUR')
+
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('category')).toBe('AMATEUR'),
+    )
+
+    await selectOption(user, 'Filtr danych', 'AMATEUR')
+
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('data_category')).toBe(
+        'AMATEUR',
+      ),
     )
   })
 
