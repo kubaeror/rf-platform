@@ -95,6 +95,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "lorawan-gateways" => Ok(WorkerSource::LorawanGateways),
         "noaa-swpc" => Ok(WorkerSource::NoaaSwpc),
         "gios-air-quality" => Ok(WorkerSource::GiosAirQuality),
+        "sipam-maritime" => Ok(WorkerSource::Sipam),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }
@@ -158,6 +159,14 @@ mod tests {
         assert_eq!(source, WorkerSource::M17);
         assert_eq!(source.worker_name(), "m17-reflectors");
         assert_eq!(source.source_key(), "M17");
+    }
+
+    #[test]
+    fn sipam_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" SIPAM-MARITIME ").expect("sipam-maritime is a known source");
+        assert_eq!(source, WorkerSource::Sipam);
+        assert_eq!(source.worker_name(), "sipam-maritime");
+        assert_eq!(source.source_key(), "SIPAM");
     }
 
     #[test]

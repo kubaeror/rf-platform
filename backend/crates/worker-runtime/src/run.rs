@@ -35,6 +35,7 @@ pub enum WorkerSource {
     LorawanGateways,
     NoaaSwpc,
     GiosAirQuality,
+    Sipam,
 }
 
 impl WorkerSource {
@@ -61,6 +62,7 @@ impl WorkerSource {
             Self::LorawanGateways => "lorawan-gateways",
             Self::NoaaSwpc => "noaa-swpc-worker",
             Self::GiosAirQuality => "gios-air-quality",
+            Self::Sipam => "sipam-maritime",
         }
     }
 
@@ -87,6 +89,7 @@ impl WorkerSource {
             Self::LorawanGateways => "LORAWAN",
             Self::NoaaSwpc => "NOAA_SWPC",
             Self::GiosAirQuality => "GIOS",
+            Self::Sipam => "SIPAM",
         }
     }
 
@@ -113,6 +116,7 @@ impl WorkerSource {
             Self::LorawanGateways => Duration::from_secs(10_800),
             Self::NoaaSwpc => Duration::from_secs(300),
             Self::GiosAirQuality => Duration::from_secs(3_600),
+            Self::Sipam => Duration::from_secs(2_592_000),
         }
     }
 
@@ -129,7 +133,8 @@ impl WorkerSource {
             | Self::Pzk
             | Self::BrandmeisterTalkgroups
             | Self::Allstar
-            | Self::M17 => Duration::from_secs(3_600),
+            | Self::M17
+            | Self::Sipam => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
         }
@@ -304,6 +309,7 @@ async fn run_inner(
             WorkerSource::GiosAirQuality => {
                 crate::sources::gios_air_quality::run(pool, &policy).await
             }
+            WorkerSource::Sipam => crate::sources::sipam::run(pool, &policy).await,
         }
     })
     .await?;
@@ -551,6 +557,32 @@ mod tests {
         assert_eq!(
             WorkerSource::M17.wait_after(&success()),
             Duration::from_secs(86_400)
+        );
+    }
+
+    #[test]
+    fn sipam_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(WorkerSource::Sipam.worker_name(), "sipam-maritime");
+        assert_eq!(WorkerSource::Sipam.source_key(), "SIPAM");
+        assert_eq!(
+            WorkerSource::Sipam.interval(),
+            Duration::from_secs(2_592_000)
+        );
+        assert_eq!(
+            WorkerSource::Sipam.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Sipam.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Sipam.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Sipam.wait_after(&success()),
+            Duration::from_secs(2_592_000)
         );
     }
 
