@@ -17,6 +17,9 @@ RUN apt-get update \
         ca-certificates \
         curl \
         python3 \
+        libssl3t64 \
+        openssl \
+        openssl-provider-legacy \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /usr/local/bin/gosu
 
