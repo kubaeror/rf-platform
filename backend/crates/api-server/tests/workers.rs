@@ -114,6 +114,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "SATNOGS",
         "SONDEHUB",
         "UKE_DAB",
+        "UKE_DVB",
         "UKE_HOTSPOTS",
         "UKE_NUMBERING",
         "UKE_SIIB_BROADBAND",
@@ -152,7 +153,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 23, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 24, "all deployed workers are seeded");
     let expected = [
         (
             "aprs",
@@ -410,6 +411,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             Some(3650),
         ),
         (
+            "uke-dvb-worker",
+            "UKE_DVB",
+            "BROADCAST",
+            "BROADCAST",
+            "FETCH_SYNC",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            50,
+            true,
+            true,
+            false,
+            Some(3650),
+        ),
+        (
             "uke-hotspots-worker",
             "UKE_HOTSPOTS",
             "UKE_OPEN_DATA",
@@ -549,8 +565,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 34);
-    assert_eq!(worker_count, 23);
+    assert_eq!(source_count, 35);
+    assert_eq!(worker_count, 24);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -820,6 +836,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "UKE_DVB",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "MONTHLY",
+            true,
+        ),
+        (
             "UKE_HOTSPOTS",
             "UKE_OPEN_DATA",
             "FREE_NO_KEY",
@@ -1063,6 +1088,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
         names(&body),
         vec![
             "uke-dab-worker",
+            "uke-dvb-worker",
             "derived-a",
             "gios-air-quality",
             "noaa-swpc-worker",
@@ -1292,7 +1318,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=BROADCAST").await,
-        vec!["uke-dab-worker"]
+        vec!["uke-dab-worker", "uke-dvb-worker"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=UNCATEGORIZED").await,
@@ -1322,6 +1348,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "status=UNKNOWN").await,
         vec![
             "uke-dab-worker",
+            "uke-dvb-worker",
             "gios-air-quality",
             "noaa-swpc-worker",
             "radioid",
@@ -1359,7 +1386,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        19
+        20
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

@@ -361,7 +361,7 @@ async fn data_status_empty_database(pool: PgPool) {
     let workers = body["workers"].as_array().expect("workers");
     assert_eq!(
         workers.len(),
-        23,
+        24,
         "the seeded catalog workers appear before their first heartbeat"
     );
     assert!(
@@ -369,6 +369,12 @@ async fn data_status_empty_database(pool: PgPool) {
             .iter()
             .any(|worker| worker["worker"] == "uke-dab-worker"),
         "the UKE DAB+ worker seed is listed: {body}"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "uke-dvb-worker"),
+        "the UKE DVB-T/T2 worker seed is listed: {body}"
     );
     assert!(
         workers

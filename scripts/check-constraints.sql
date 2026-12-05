@@ -758,6 +758,17 @@ BEGIN
 
   BEGIN
     INSERT INTO broadcast_networks
+        (source_key, network_key, label, standard, scope)
+    VALUES
+        ('UKE_DVB', 'dvb:check-bad-standard', 'Bad standard', 'ATSC',
+         'national');
+    RAISE EXCEPTION 'unknown broadcast network standard accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks
         (source_key, network_key, label, scope, first_seen, last_seen)
     VALUES
         ('UKE_DAB', 'dab:check-time-travel', 'Time travel', 'national',
@@ -969,8 +980,8 @@ BEGIN
          system, row_hash)
     VALUES
         (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-system', 'Pozwolenie',
-         'DVB-T2', repeat('c', 64));
-    RAISE EXCEPTION 'non-DAB transmitter system accepted';
+         'ATSC', repeat('c', 64));
+    RAISE EXCEPTION 'unknown transmitter system accepted';
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;
