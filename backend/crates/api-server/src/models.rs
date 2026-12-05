@@ -2140,7 +2140,7 @@ pub struct AirQualityStationQuery {
     pub offset: Option<u32>,
 }
 
-/// UKE DAB+ source metadata and feed freshness.
+/// UKE broadcast source metadata and feed freshness.
 #[derive(Debug, Clone, Serialize)]
 pub struct BroadcastSource {
     pub key: String,
@@ -2159,9 +2159,11 @@ pub struct BroadcastSource {
     pub stale: bool,
 }
 
-/// Aggregate DAB network/multiplex/site counts and current transmitter count.
+/// Aggregate broadcast network/multiplex/site counts and current transmitter
+/// count for one service (`dab` or `dvb`).
 #[derive(Debug, Clone, Serialize)]
-pub struct BroadcastDabSummary {
+pub struct BroadcastSummary {
+    pub service: String,
     pub source_key: String,
     pub generated_at: DateTime<Utc>,
     pub network_count: i64,
@@ -2173,7 +2175,7 @@ pub struct BroadcastDabSummary {
     pub source: Option<BroadcastSource>,
 }
 
-/// One DAB network with current site/transmitter counts.
+/// One broadcast network with current site/transmitter counts.
 #[derive(Debug, Clone, Serialize)]
 pub struct BroadcastNetwork {
     pub id: i64,
@@ -2190,8 +2192,9 @@ pub struct BroadcastNetwork {
     pub last_seen: DateTime<Utc>,
 }
 
-/// One block layer of a DAB network. A MUXR3 block layer is not an ensemble:
-/// one block can span several regions, and the official ensemble ID stays null.
+/// One block layer of a broadcast network. A MUXR3 block layer is not an
+/// ensemble: one block can span several regions, and the official ensemble ID
+/// stays null.
 #[derive(Debug, Clone, Serialize)]
 pub struct BroadcastMultiplex {
     pub id: i64,
@@ -2218,7 +2221,7 @@ pub struct BroadcastNetworkDetail {
     pub multiplexes: Vec<BroadcastMultiplex>,
 }
 
-/// One DAB site as exposed by the list and detail endpoints.
+/// One broadcast site as exposed by the list and detail endpoints.
 #[derive(Debug, Clone, Serialize)]
 pub struct BroadcastSite {
     pub id: i64,
@@ -2246,7 +2249,8 @@ pub struct BroadcastSiteDetail {
     pub transmitters: Vec<BroadcastTransmitter>,
 }
 
-/// One DAB transmitter permit row, joined to its site, multiplex, and network.
+/// One broadcast transmitter permit row, joined to its site, multiplex, and
+/// network.
 ///
 /// `radiation_pattern` is the source's 36-point horizontal pattern (or null
 /// for an omnidirectional antenna). Official EId/SId/ONID/NID/TSID values are

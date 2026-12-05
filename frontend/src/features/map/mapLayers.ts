@@ -15,6 +15,7 @@ import type {
 import { circlePolygon } from '@/lib/geo'
 import { AIR_QUALITY_COLOR_EXPRESSION } from '@/features/environment/airQuality'
 import { DAB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dab'
+import { DVB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dvb'
 import {
   DRAP_HAF_COLOR,
   DRAP_LAYER_ID,
@@ -52,6 +53,7 @@ export const LAYER_IDS = {
   lorawanGatewayCircles: 'lorawan-gateways-circles',
   airQualityCircles: 'air-quality-circles',
   broadcastSiteCircles: 'broadcast-sites-circles',
+  broadcastDvbSiteCircles: 'broadcast-dvb-sites-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -103,6 +105,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.navaidLabels,
   LAYER_IDS.airQualityCircles,
   LAYER_IDS.broadcastSiteCircles,
+  LAYER_IDS.broadcastDvbSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -835,6 +838,27 @@ function broadcastSiteCircleLayer(): AddLayerObject {
   }
 }
 
+/**
+ * UKE DVB-T/T2 sites. The tile is current-only and excludes the stored 5G
+ * experiment; circles are coloured by multiplex scope (national/local/
+ * experimental/cross-border). A missing site ERP does not affect the marker.
+ */
+function broadcastDvbSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.broadcastDvbSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.broadcastDvbSites,
+    'source-layer': 'broadcast_dvb_sites',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
+      'circle-color': DVB_SCOPE_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -1185,6 +1209,8 @@ export function layersForTileLayer(
       return [LAYER_IDS.airQualityCircles]
     case 'broadcast_sites':
       return [LAYER_IDS.broadcastSiteCircles]
+    case 'broadcast_dvb_sites':
+      return [LAYER_IDS.broadcastDvbSiteCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -1251,6 +1277,9 @@ export function addLayerForTileLayer(
       return
     case 'broadcast_sites':
       map.addLayer(broadcastSiteCircleLayer())
+      return
+    case 'broadcast_dvb_sites':
+      map.addLayer(broadcastDvbSiteCircleLayer())
       return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
@@ -1344,6 +1373,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'navaids')
   addLayerForTileLayer(map, 'air_quality')
   addLayerForTileLayer(map, 'broadcast_sites')
+  addLayerForTileLayer(map, 'broadcast_dvb_sites')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   addLayerForTileLayer(map, 'live_aprs')
@@ -1529,6 +1559,11 @@ export function applyVisibility(
     map,
     LAYER_IDS.broadcastSiteCircles,
     currentVisible && filters.showBroadcastSites,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.broadcastDvbSiteCircles,
+    currentVisible && filters.showBroadcastDvbSites,
   )
   setLayerVisibility(
     map,

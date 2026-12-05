@@ -615,8 +615,11 @@ async fn history_is_appended_only_when_the_row_hash_changes(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(history_hash, second_hash);
-    assert_eq!(history_valid_to, second_valid_to);
+    assert_eq!(
+        history_hash, first_hash,
+        "history archives the superseded state, not the new state"
+    );
+    assert_eq!(history_valid_to, first_valid_to);
 
     let third_extended = replace_bytes(&mini_csv(1), b"20.08.2027", b"20.08.2028");
     let third_zip = zip_with(&[

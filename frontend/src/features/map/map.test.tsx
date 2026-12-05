@@ -15,6 +15,12 @@ import {
   DAB_SCOPE_COLORS,
   DAB_SCOPE_LEGEND,
 } from '@/features/broadcast/dab'
+import {
+  DVB_ATTRIBUTION,
+  DVB_LICENSE,
+  DVB_SCOPE_COLORS,
+  DVB_SCOPE_LEGEND,
+} from '@/features/broadcast/dvb'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
 import { server } from '@/test/msw'
@@ -184,6 +190,7 @@ const EMPTY_FILTERS: MapFilters = {
   showDrapHaf: true,
   showAirQuality: true,
   showBroadcastSites: true,
+  showBroadcastDvbSites: true,
   showLabels: true,
 }
 
@@ -203,6 +210,7 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.drapHaf,
   LAYER_IDS.airQualityCircles,
   LAYER_IDS.broadcastSiteCircles,
+  LAYER_IDS.broadcastDvbSiteCircles,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -377,6 +385,9 @@ describe('buildCurrentTileUrl', () => {
     expect(buildCurrentTileUrl('broadcast_sites')).toBe(
       '/api/v1/map/tiles/broadcast_sites/{z}/{x}/{y}.mvt',
     )
+    expect(buildCurrentTileUrl('broadcast_dvb_sites')).toBe(
+      '/api/v1/map/tiles/broadcast_dvb_sites/{z}/{x}/{y}.mvt',
+    )
   })
 })
 
@@ -411,6 +422,14 @@ describe('DAB+ layer defaults', () => {
     const filters = useUiStore.getInitialState().filters
 
     expect(filters.showBroadcastSites).toBe(false)
+  })
+})
+
+describe('DVB-T layer defaults', () => {
+  it('keeps the current-only UKE DVB-T layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showBroadcastDvbSites).toBe(false)
   })
 })
 
@@ -550,7 +569,7 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(22)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(23)
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -696,6 +715,15 @@ describe('MapView', () => {
       }),
     )
     expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.broadcastDvbSites,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('broadcast_dvb_sites')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
       OVERLAY_SOURCE_IDS.drapHaf,
       expect.objectContaining({ type: 'geojson' }),
     )
@@ -786,6 +814,14 @@ describe('MapView', () => {
         type: 'circle',
         source: SOURCE_IDS.broadcastSites,
         'source-layer': 'broadcast_sites',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.broadcastDvbSiteCircles,
+        type: 'circle',
+        source: SOURCE_IDS.broadcastDvbSites,
+        'source-layer': 'broadcast_dvb_sites',
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -1139,6 +1175,90 @@ describe('MapView', () => {
     })
   })
 
+  it('colours DVB-T sites by scope from the joined network labels', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const broadcast = layers.find(
+      (layer) => layer.id === LAYER_IDS.broadcastDvbSiteCircles,
+    )
+    const circleColor = JSON.stringify(broadcast?.paint?.['circle-color'])
+
+    for (const colour of Object.values(DVB_SCOPE_COLORS)) {
+      expect(circleColor).toContain(colour)
+    }
+    expect(circleColor).toContain('EKSPERYMENT')
+    expect(circleColor).toContain('MUX LITWA')
+    expect(circleColor).toContain('MUXL')
+
+    const compiled = createExpression(
+      broadcast?.paint?.['circle-color'],
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('shows the DVB-T legend and exact attribution only while the layer is on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBroadcastDvbSites: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('dvb-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBroadcastDvbSites: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('dvb-map-legend')
+    for (const entry of DVB_SCOPE_LEGEND) {
+      expect(within(legend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(within(legend).getByText(DVB_ATTRIBUTION)).toBeInTheDocument()
+    expect(within(legend).getByText(/CC BY 4\.0/)).toBeInTheDocument()
+  })
+
+  it('toggles the DVB-T layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Telewizja DVB-T',
+    })
+    expect(toggle).not.toBeChecked()
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showBroadcastDvbSites).toBe(true)
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: useUiStore.getState().filters,
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.broadcastDvbSiteCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
   it('toggles the air-quality layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
@@ -1382,6 +1502,120 @@ describe('MapView', () => {
       expect(html).toContain('20.08.2026 – 30.06.2030')
     })
   })
+
+  it('opens a DVB-T popup and enriches it with permit details', async () => {
+    server.use(
+      http.get('/api/v1/broadcast/dvb/sites/84', () =>
+        HttpResponse.json({
+          site: {
+            id: 84,
+            source_key: 'UKE_DVB',
+            external_id: 'TV-84',
+            name: 'RTCN Warszawa',
+            city: 'Warszawa',
+            address: 'ul. Testowa 1',
+            voivodeship: 'MAZOWIECKIE',
+            site_type: 'RTCN',
+            height_amsl_m: 300,
+            lat: 52.2,
+            lon: 21.0,
+            transmitter_count: 1,
+            networks: ['MUX3'],
+            blocks: ['33'],
+            license: DVB_LICENSE,
+            attribution: DVB_ATTRIBUTION,
+          },
+          transmitters: [
+            {
+              id: 1,
+              site_id: 84,
+              site_external_id: 'TV-84',
+              site_name: 'RTCN Warszawa',
+              network: { id: 1, key: 'dvb:mux3', label: 'MUX3' },
+              multiplex_id: 1,
+              multiplex_key: 'dvb:mux3:uhf-33',
+              block: '33',
+              frequency_hz: 570_000_000,
+              bandwidth_hz: 8_000_000,
+              decision_number: 'DC.WRT.1.2026',
+              decision_date: '2026-08-20',
+              permit_status: 'Pozwolenie',
+              is_experimental: false,
+              is_current: true,
+              erp_watts: 100_000,
+              erp_dbw: 50,
+              antenna_height_agl_m: 200,
+              site_height_amsl_m: 300,
+              polarization: 'H',
+              antenna_type: 'DVB-1',
+              antenna_configuration: null,
+              radiation_pattern: null,
+              system: 'DVB-T2',
+              valid_from: '2026-08-20',
+              valid_to: '2030-06-30',
+              first_seen: '2026-12-01T00:00:00Z',
+              last_seen: '2026-12-01T00:00:00Z',
+            },
+          ],
+        }),
+      ),
+    )
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          site_id: 84,
+          external_id: 'TV-84',
+          name: 'RTCN Warszawa',
+          voivodeship: 'MAZOWIECKIE',
+          network: 'MUX3',
+          block: '33',
+          erp: 100_000,
+          transmitter_count: 1,
+        },
+        layer: { id: LAYER_IDS.broadcastDvbSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    // The DVB branch can only run when the click query includes its layer:
+    // MapLibre filters the returned features by this array before we inspect
+    // the feature list.
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([
+          LAYER_IDS.broadcastSiteCircles,
+          LAYER_IDS.broadcastDvbSiteCircles,
+        ]),
+      },
+    )
+
+    const baseHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(baseHtml).toContain('RTCN Warszawa')
+    expect(baseHtml).toContain('TV-84')
+    expect(baseHtml).toContain('MAZOWIECKIE')
+    expect(baseHtml).toContain('MUX3')
+    expect(baseHtml).toContain('33')
+    expect(baseHtml).toContain('100 kW')
+    expect(baseHtml).toContain(DVB_ATTRIBUTION)
+
+    await waitFor(() => {
+      const html = String(mocks.popup.setHTML.mock.calls.at(-1)?.[0])
+      expect(html).toContain('570,000 MHz')
+      expect(html).toContain('<dt>System</dt><dd>DVB-T2</dd>')
+      expect(html).toContain('<dt>Szerokość</dt><dd>8 MHz</dd>')
+      expect(html).toContain('<dt>Polaryzacja</dt><dd>H</dd>')
+      expect(html).toContain('20.08.2026 – 30.06.2030')
+    })
+  })
+
 
   it('colours LoRaWAN gateways by online state and clusters at low zoom', async () => {
     render(<MapView {...makeProps()} />)
@@ -3000,6 +3234,7 @@ describe('applyVisibility live layers', () => {
     ['showDrapHaf', [LAYER_IDS.drapHaf]],
     ['showAirQuality', [LAYER_IDS.airQualityCircles]],
     ['showBroadcastSites', [LAYER_IDS.broadcastSiteCircles]],
+    ['showBroadcastDvbSites', [LAYER_IDS.broadcastDvbSiteCircles]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)

@@ -147,6 +147,7 @@ dependencies = [
  "url",
  "uuid",
  "watchdog-bot",
+ "worker-runtime",
 ]
 
 [[package]]

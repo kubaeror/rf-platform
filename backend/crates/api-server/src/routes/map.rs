@@ -216,6 +216,14 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
             }
             Ok(None)
         }
+        TileLayer::BroadcastDvbSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for broadcast_dvb_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }

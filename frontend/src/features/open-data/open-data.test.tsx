@@ -11,6 +11,7 @@ import type {
   AirQualitySummary,
   BroadcastDabSummary,
   BroadcastSite,
+  BroadcastSummary,
   Equipment,
   EquipmentStation,
   ExternalOperator,
@@ -18,6 +19,7 @@ import type {
   SatelliteSummary,
 } from '@/types/api'
 import { DAB_ATTRIBUTION } from '@/features/broadcast/dab'
+import { DVB_ATTRIBUTION } from '@/features/broadcast/dvb'
 
 const operatorRequests: URL[] = []
 const equipmentRequests: URL[] = []
@@ -253,6 +255,7 @@ function airQualityHandler() {
 function dabSummaryHandler() {
   const summary: BroadcastDabSummary = {
     source_key: 'UKE_DAB',
+    service: 'dab',
     generated_at: '2026-12-05T08:00:00Z',
     network_count: 3,
     multiplex_count: 5,
@@ -295,6 +298,56 @@ function dabSitesHandler() {
 
 function dabNetworksHandler() {
   return http.get('/api/v1/broadcast/dab/networks', () =>
+    HttpResponse.json(page([])),
+  )
+}
+
+function dvbSummaryHandler() {
+  const summary: BroadcastSummary = {
+    service: 'dvb',
+    source_key: 'UKE_DVB',
+    generated_at: '2026-12-05T08:00:00Z',
+    network_count: 13,
+    multiplex_count: 93,
+    site_count: 629,
+    transmitter_count: 647,
+    as_of: '2026-11-30T08:00:00Z',
+    stale: false,
+    source: null,
+  }
+
+  return http.get('/api/v1/broadcast/dvb/summary', () =>
+    HttpResponse.json(summary),
+  )
+}
+
+function dvbSitesHandler() {
+  const site: BroadcastSite = {
+    id: 84,
+    source_key: 'UKE_DVB',
+    external_id: 'TV-84',
+    name: 'RTCN Warszawa',
+    city: 'Warszawa',
+    address: 'ul. Testowa 1',
+    voivodeship: 'MAZOWIECKIE',
+    site_type: 'RTCN',
+    height_amsl_m: 300,
+    lat: 52.2,
+    lon: 21.0,
+    transmitter_count: 2,
+    networks: ['MUX3'],
+    blocks: ['33'],
+    license: 'CC BY 4.0',
+    attribution: DVB_ATTRIBUTION,
+  }
+
+  return http.get('/api/v1/broadcast/dvb/sites', () =>
+    HttpResponse.json(page([site])),
+  )
+}
+
+function dvbNetworksHandler() {
+  return http.get('/api/v1/broadcast/dvb/networks', () =>
     HttpResponse.json(page([])),
   )
 }
@@ -438,6 +491,28 @@ describe('OpenDataPage', () => {
       DAB_ATTRIBUTION,
     )
     expect(screen.getByTestId('dab-summary')).toHaveTextContent('Stacje: 99')
+  })
+
+  it('opens the Telewizja DVB-T tab with UKE sites and attribution', async () => {
+    const user = userEvent.setup()
+    server.use(dvbSummaryHandler(), dvbSitesHandler(), dvbNetworksHandler())
+
+    renderPage()
+
+    await user.click(
+      await screen.findByRole('tab', { name: 'Telewizja DVB-T' }),
+    )
+
+    expect(await screen.findByTestId('open-data-dvb')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('tab', { name: 'Telewizja DVB-T' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('TV-84')).toBeInTheDocument()
+    expect(screen.getByTestId('dvb-provenance')).toHaveTextContent(
+      DVB_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('dvb-summary')).toHaveTextContent('Stacje: 629')
+    expect(screen.queryByText(/5G/)).not.toBeInTheDocument()
   })
 
   it('sends the operator search as a debounced q parameter', async () => {

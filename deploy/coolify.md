@@ -143,14 +143,14 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
 Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 `rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE,
-OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, or approved
-Packet Broker LoRaWAN source.
+OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, UKE DVB-T/T2,
+or approved Packet Broker LoRaWAN source.
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
@@ -168,6 +168,7 @@ image or CI.
 | `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. Failures and budget skips retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
 | `rf-uke-dab-worker` | `uke-dab` | 30 days (24-hour fetch retry) | UKE DAB+ permit snapshot from dane.gov.pl dataset 723 (`pozwolenia_dab_{r,h}`) into `broadcast_*` networks, block layers, sites, current transmitters, and append-only history. Merges `_r` and `_h` by validity, keeps regular and experimental decisions, and never infers EId/SId/ONID/NID/TSID/LCN. CC BY 4.0, key-free with no source API secret; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. Never writes UKE `stations`/`network_sites`. |
+| `rf-uke-dvb-worker` | `uke-dvb` | 30 days (24-hour fetch retry) | UKE DVB-T/T2 permit snapshot from dane.gov.pl dataset 994 (`pozwolenia_ntc_{r,h}`) into `broadcast_*` networks, multiplexes, sites, current transmitters, and append-only history. Merges `_r` and `_h` by validity, keeps regular/local/cross-border/experimental decisions, stores MUX8 as VHF 7 MHz `DVB-T/T2`, and never infers ONID/NID/TSID/SID/LCN/EId. CC BY 4.0, key-free with no source API secret; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. The 5G Broadcast experiment is stored but excluded from the DVB API/MVT/UI. Never writes UKE `stations`/`network_sites`. |
 | `rf-osm-overpass-worker` | `osm-overpass` | 7 days (1 h retry) | 16 sequential voivodeship Overpass requests, clipped to Poland; `external_sites` source `OSM`, ODbL 1.0 attribution. Tries the primary endpoint, then dresel Europe, VK Maps, and Private.coffee on 429/502/503/504 or network errors; `overpass.kumi.systems` is deliberately not used because it aliases the Private.coffee backend. A failed or partial request keeps the previous snapshot; failures retry hourly. |
 | `rf-ourairports-worker` | `ourairports` | Daily | Four public-domain CSVs (airports, runways, navaids, airport frequencies) filtered to Poland. One budget reservation per run, conditional GET per file, feet/metres and kHz/MHz normalized to metres/hertz, prune only complete snapshots. **Do not deploy an OpenAIP app**: its CC BY-NC 4.0 licence is pending legal review and the source is seeded disabled. |
 | `rf-celestrak-worker` | `celestrak` | 6 hours | Four CelesTrak GP CSV/OMM groups (`active`, `amateur`, `weather`, `stations`), one budget reservation per run. Send the `rf-platform-celestrak/0.1` User-Agent; a repeat-download 403 “has not updated” is a skip, and a 5xx pauses requests for at least 15 minutes. Six-digit NORAD objects keep OMM but have no TLE. |
@@ -179,12 +180,13 @@ image or CI.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0034` first,
-then the API/frontend release, then the twelve deployable apps; deploy
+always, `ports_exposes=8080`, and no domain. Deploy migration `0035` first,
+then the API/frontend release, then the thirteen deployable apps (plus the gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
-`rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`), and
-`rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`) after the API and frontend so the
-propagation, air-quality, and DAB+ data can render.
+`rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
+`rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`), and
+`rf-uke-dvb-worker` (`WORKER_SOURCE=uke-dvb`) after the API and frontend so the
+propagation, air-quality, and broadcast data can render.
 The image deploy workflow does not patch their UUIDs, so deploy them manually
 and confirm each writes
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. The
@@ -208,7 +210,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 34 for this release.
+report schema 35 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -220,7 +222,7 @@ stay `MISSING`, never 0, and the worker must respect the GIOŚ courtesy limit
 (no more than two requests per hour per resource; one station-index sweep per
 hour). Do not add retry storms or a second sweep.
 
-After migration `0034`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+After migration `0035`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
 enabled/approved and, after the worker's first run:
@@ -241,13 +243,16 @@ enabled/approved and, after the worker's first run:
 For UKE DAB+, confirm the `UKE_DAB` source row is enabled/approved and, after
 the worker's first run:
 
-- `SELECT count(*) FROM broadcast_sites` is about 99 and
-  `SELECT count(*) FROM broadcast_networks` about 17 (record the actual
-  monthly snapshot counts).
+- `SELECT count(*) FROM broadcast_sites WHERE source_key = 'UKE_DAB'` is about
+  99 and `SELECT count(*) FROM broadcast_networks WHERE source_key =
+  'UKE_DAB'` about 17 (record the actual monthly snapshot counts).
 - `broadcast_multiplexes` contains the MUXR3 block layers, the seven local
   MUXRL layers, and the experimental layers; `broadcast_transmitters` marks
   current regular and experimental rows, and `broadcast_transmitter_history`
   grows only when a canonical `row_hash` changes.
+- The first DAB run after the C11b shared-engine update may report about 105
+  changed and append a one-time history backfill as the canonical `row_hash`
+  becomes content-complete. This is a hash migration, not a source data change.
 - `official_ensemble_id`, `official_network_id`, and
   `official_transport_stream_id` remain `NULL`; do not backfill them from
   labels or frequencies.
@@ -257,8 +262,39 @@ the worker's first run:
 UKE DAB+ uses only dane.gov.pl dataset 723 and needs no source API secret. Do
 not add EmiMaps coverage polygons, RDS PI/PS, or an automated KRRiT fetch to
 this release: EmiMaps and RDS have no acceptable reuse licence for this
-deployment, and KRRiT remains manual-only pending written permission. DVB-T/T2
-is a separate C11b source; do not point the DAB+ worker at dataset 994.
+deployment, and KRRiT remains manual-only pending written permission. Keep the
+DAB+ worker pointed at dataset 723; DVB-T/T2 is a separate source and worker.
+
+For UKE DVB-T/T2, confirm the `UKE_DVB` source row is enabled/approved and,
+after the worker's first run:
+
+- `SELECT count(*) FROM broadcast_networks WHERE source_key = 'UKE_DVB'` is 14
+  stored and the DVB API summary lists 13 visible networks; the extra network
+  is the stored-only 5G Broadcast experiment.
+- `SELECT count(*) FROM broadcast_sites WHERE source_key = 'UKE_DVB'` is about
+  632 stored (about 629 DVB-visible after the 5G exclusion) and `SELECT
+  count(*) FROM broadcast_transmitters WHERE source_key = 'UKE_DVB' AND
+  is_current` is about 650 stored (about 647 DVB-visible). Confirm the
+  `GET /api/v1/broadcast/dvb/summary` counts are 13/93/629/647 and record the
+  actual monthly snapshot counts.
+- `broadcast_multiplexes` contains MUX1–4, MUX6, and MUX8 (MUX5/7 are absent
+  from this snapshot), plus the local MUXL layers, `MUX Litwa`, and
+  `DVB-T2 eksperyment`; MUX8 is VHF 7 MHz `DVB-T/T2`, not UHF 8 MHz;
+  `MUX Litwa` is `scope='cross_border'`, `MUXL*` is local, and
+  `DVB-T2 eksperyment` is experimental.
+- `standard='5G_BROADCAST'`/`system='5G Broadcast'` rows exist in the database
+  but are absent from the DVB API, MVT layer, list, and map.
+- The DVB list, map popup, and attribution control show the exact CC BY 4.0
+  attribution `Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy
+  pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie
+  radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.`
+- The `UKE_DAB` counts, `broadcast_sites` DAB MVT layer, and the
+  Radiofonia DAB+ list are unchanged by the C11b deploy.
+- `official_ensemble_id`, `official_network_id`,
+  `official_transport_stream_id`, and any ONID/NID/TSID/SID/LCN columns remain
+  `NULL`; do not infer them from labels or frequencies.
+- `stations`, `station_channels`, `station_sources`, `station_history`, and
+  `network_sites` counts are unchanged from before the first run.
 
 No API or frontend deploy is required for the source data; the UI ships with the
 release, gated by the source row. IMGW weather/hydrology is not enabled: do not
@@ -806,7 +842,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 34), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 35), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -891,7 +927,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0034`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0035`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -908,7 +944,10 @@ disabled/pending Packet Broker Mapper LoRaWAN gateway source, and
 worker seed, and `0033_phase_c10_gios_air_quality.sql` for the GIOŚ
 air-quality tables, source seed, and worker seed, and
 `0034_phase_c11_uke_dab.sql` for the UKE DAB+ broadcast network/multiplex/
-site/transmitter tables, source seed, and worker seed). The deploy script
+site/transmitter tables, source seed, and worker seed, and
+`0035_phase_c11b_uke_dvb.sql` for the UKE DVB-T/T2 source and worker seeds
+plus the relaxed `broadcast_networks.standard` and
+`broadcast_transmitters.system` allowlists). The deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2400,11 +2439,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 34). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 35). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0034_phase_c11_uke_dab.sql`.
+`0035_phase_c11b_uke_dvb.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

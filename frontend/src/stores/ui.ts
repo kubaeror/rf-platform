@@ -78,6 +78,8 @@ export interface MapFilters {
   showAirQuality: boolean
   /** UKE DAB+ broadcast sites; default off and current-state only. */
   showBroadcastSites: boolean
+  /** UKE DVB-T/T2 broadcast sites; default off and current-state only. */
+  showBroadcastDvbSites: boolean
   showLabels: boolean
 }
 
@@ -186,6 +188,7 @@ const initialUiState = {
     showDrapHaf: false,
     showAirQuality: false,
     showBroadcastSites: false,
+    showBroadcastDvbSites: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

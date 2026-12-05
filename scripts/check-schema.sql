@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0034_phase_c11_uke_dab.sql.
+-- 0035_phase_c11b_uke_dvb.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -5748,9 +5748,9 @@ BEGIN
         WHERE conname = 'broadcast_networks_standard_chk'
           AND conrelid = to_regclass('public.broadcast_networks')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) = $chk$CHECK ((standard = 'DAB'::text))$chk$
+          AND pg_get_constraintdef(oid) = $chk$CHECK ((standard = ANY (ARRAY['DAB'::text, 'DVB-T2'::text, 'DVB-T'::text, 'DVB-T/T2'::text, '5G_BROADCAST'::text])))$chk$
     ) THEN
-        RAISE EXCEPTION 'broadcast_networks_standard_chk must pin standard to DAB';
+        RAISE EXCEPTION 'broadcast_networks_standard_chk must allow DAB, DVB-T2, DVB-T, DVB-T/T2, and 5G_BROADCAST only';
     END IF;
 
     IF NOT EXISTS (
@@ -5759,9 +5759,9 @@ BEGIN
         WHERE conname = 'broadcast_transmitters_system_chk'
           AND conrelid = to_regclass('public.broadcast_transmitters')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) = $chk$CHECK ((system = 'T-DAB'::text))$chk$
+          AND pg_get_constraintdef(oid) = $chk$CHECK ((system = ANY (ARRAY['T-DAB'::text, 'DVB-T2'::text, 'DVB-T'::text, 'DVB-T/T2'::text, '5G Broadcast'::text])))$chk$
     ) THEN
-        RAISE EXCEPTION 'broadcast_transmitters_system_chk must pin system to T-DAB';
+        RAISE EXCEPTION 'broadcast_transmitters_system_chk must allow T-DAB, DVB-T2, DVB-T, DVB-T/T2, and 5G Broadcast only';
     END IF;
 END
 $$;
@@ -5888,6 +5888,72 @@ BEGIN
           AND data_freshness = 'MONTHLY'
     ) THEN
         RAISE EXCEPTION 'missing UKE_DAB source_freshness seed';
+    END IF;
+END
+$$;
+
+-- 0035: UKE DVB-T/T2 source, worker, and freshness seeds.
+DO $$
+DECLARE
+    dvb_source record;
+    dvb_worker record;
+BEGIN
+    SELECT name, category, license, attribution, enabled, auth_mode, key_free,
+           terms_url, license_status, data_freshness, refresh_interval_secs,
+           daily_budget, stale_after_secs, confidence
+      INTO dvb_source
+      FROM source_catalog WHERE key = 'UKE_DVB';
+    IF NOT FOUND
+       OR dvb_source.name <> 'UKE DVB-T/T2 permits'
+       OR dvb_source.category <> 'EXTERNAL_STATIC'
+       OR dvb_source.license IS DISTINCT FROM 'CC BY 4.0'
+       OR dvb_source.attribution IS DISTINCT FROM
+           'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.'
+       OR NOT dvb_source.enabled
+       OR dvb_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT dvb_source.key_free
+       OR dvb_source.terms_url IS DISTINCT FROM
+           'https://dane.gov.pl/pl/dataset/994'
+       OR dvb_source.license_status <> 'approved'
+       OR dvb_source.data_freshness <> 'MONTHLY'
+       OR dvb_source.refresh_interval_secs IS DISTINCT FROM 86400
+       OR dvb_source.daily_budget IS DISTINCT FROM 4
+       OR dvb_source.stale_after_secs IS DISTINCT FROM 5184000
+       OR dvb_source.confidence <> 'HIGH' THEN
+        RAISE EXCEPTION 'UKE_DVB source seed is incomplete';
+    END IF;
+
+    SELECT source_key, category, data_category, worker_kind, fetch_mode,
+           deployment_kind, health_mode, endpoint, schedule, priority, enabled,
+           needs_network, needs_secrets, retention_days
+      INTO dvb_worker
+      FROM worker_catalog WHERE worker = 'uke-dvb-worker';
+    IF NOT FOUND
+       OR dvb_worker.source_key IS DISTINCT FROM 'UKE_DVB'
+       OR dvb_worker.category <> 'BROADCAST'
+       OR dvb_worker.data_category <> 'BROADCAST'
+       OR dvb_worker.worker_kind <> 'FETCH_SYNC'
+       OR dvb_worker.fetch_mode <> 'HTTP_ZIP'
+       OR dvb_worker.deployment_kind <> 'service'
+       OR dvb_worker.health_mode <> 'interval'
+       OR dvb_worker.endpoint IS DISTINCT FROM
+           'https://api.dane.gov.pl/1.4/datasets/994/resources?per_page=100'
+       OR dvb_worker.schedule IS DISTINCT FROM '2592000s'
+       OR dvb_worker.priority <> 50
+       OR NOT dvb_worker.enabled
+       OR NOT dvb_worker.needs_network
+       OR dvb_worker.needs_secrets
+       OR dvb_worker.retention_days IS DISTINCT FROM 3650 THEN
+        RAISE EXCEPTION 'uke-dvb-worker worker seed is incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_freshness
+        WHERE source_key = 'UKE_DVB'
+          AND data_freshness = 'MONTHLY'
+    ) THEN
+        RAISE EXCEPTION 'missing UKE_DVB source_freshness seed';
     END IF;
 END
 $$;

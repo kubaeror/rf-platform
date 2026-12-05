@@ -69,6 +69,7 @@ function makeSummary(
   overrides: Partial<BroadcastDabSummary> = {},
 ): BroadcastDabSummary {
   return {
+    service: 'dab',
     source_key: 'UKE_DAB',
     generated_at: '2026-12-05T08:00:00Z',
     network_count: 3,

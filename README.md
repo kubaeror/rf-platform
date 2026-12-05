@@ -146,7 +146,8 @@ rf-platform/
     │   ├── 0031_phase_c7_ttn.sql
     │   ├── 0032_phase_c9_space_weather.sql
     │   ├── 0033_phase_c10_gios_air_quality.sql
-    │   └── 0034_phase_c11_uke_dab.sql
+    │   ├── 0034_phase_c11_uke_dab.sql
+    │   └── 0035_phase_c11b_uke_dvb.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -442,6 +443,13 @@ Git and must never be committed.
   current stations and opens a popup with overall AQI, pollutant sub-indices,
   source time, and the same attribution. Both are current-only and never render
   historical `as_of` data.
+- The `/open-data` **Radiofonia DAB+** and **Telewizja DVB-T** tabs list current
+  UKE permit sites with search, voivodeship/network/scope filters, a stale
+  badge, and the exact UKE attribution. The default-off `broadcast_sites` and
+  `broadcast_dvb_sites` map layers show the same current sites and open a
+  popup with network/block/ERP plus, for DVB, frequency, system, bandwidth,
+  polarization, and permit validity. DVB never renders the stored 5G Broadcast
+  experiment; both views are current-only.
 - The map is MapLibre GL with the OpenFreeMap dark style from
   `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
   `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
@@ -606,10 +614,11 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0034` (`EXPECTED_SCHEMA_VERSION` 34).
-The seeded catalogs contain 34 `source_catalog` rows and 23 `worker_catalog`
-rows; the `UKE_DAB` source is seeded `enabled=true, license_status='approved'`
-(CC BY 4.0, key-free), the `GIOS` source is seeded
+The current schema is migration `0035` (`EXPECTED_SCHEMA_VERSION` 35).
+The seeded catalogs contain 35 `source_catalog` rows and 24 `worker_catalog`
+rows; the `UKE_DAB` and `UKE_DVB` sources are seeded
+`enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `GIOS`
+source is seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free), and the
 `NOAA_SWPC` source is also seeded `enabled=true, license_status='approved'`
 (public domain, key-free), while the `LORAWAN` source is seeded
@@ -649,15 +658,20 @@ major PostgreSQL upgrade before restoring or migrating production.
   `aqi_<pollutant>` sub-indices for each station. C10a has no history table, and
   API/MVT reads never join by station name or write the regulatory tables.
 - **`broadcast_networks`**, **`broadcast_multiplexes`**, **`broadcast_sites`**,
-  **`broadcast_transmitters`** — C11a UKE DAB+ permit view kept separate from
-  the regulatory `stations` tables. Networks group block-layer multiplexes
-  (MUXR3, seven local MUXRL layers, nine experimental layers), sites use the
-  UKE `identyfikator` as `external_id`, and current transmitters carry
-  ERP/antenna/polarization parameters and permit validity. The official
-  EId/SId/ONID/NID/TSID fields stay `NULL`; they are never inferred from
-  labels or frequencies.
-- **`broadcast_transmitter_history`** — append-only DAB+ transmitter changes,
-  keyed by the canonical `row_hash`; a repeat snapshot appends nothing.
+  **`broadcast_transmitters`** — C11a UKE DAB+ and C11b UKE DVB-T/T2 permit
+  view kept separate from the regulatory `stations` tables. Networks group
+  block-layer multiplexes (DAB: MUXR3, seven local MUXRL layers, nine
+  experimental layers; DVB: MUX1–4, MUX6, MUX8 (MUX5/7 absent), local MUXL layers, `MUX Litwa`,
+  `DVB-T2 eksperyment`, and the stored-only 5G Broadcast experiment), sites use
+  the UKE `identyfikator` as `external_id`, and current transmitters carry
+  ERP/antenna/polarization parameters and permit validity. DVB MUX8 is VHF
+  7 MHz; the UHF multiplexes are 8 MHz. The official
+  EId/SId/ONID/NID/TSID/LCN fields stay `NULL`; they are never inferred from
+  labels or frequencies. 5G Broadcast rows (`standard='5G_BROADCAST'`) stay in
+  the database but are excluded from the DVB API, MVT, and UI surface.
+- **`broadcast_transmitter_history`** — append-only DAB+ and DVB-T/T2
+  transmitter changes, keyed by the canonical `row_hash`; a repeat snapshot
+  appends nothing.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1059,7 +1073,8 @@ regulatory `stations`/`network_sites` tables.
 | `uke-unlicensed-equipment` | `UKE_UNLICENSED_EQUIPMENT` | 30 days | UKE unlicensed-equipment register; the ZIP is about 273 MB and contains base-station conditions, not a product catalogue. |
 | `uke-siib-broadband` | `UKE_SIIB_BROADBAND` | 365 days | SIIS 2020 broadband nodes, archival only. The first non-304 run downloads the 1.15 GB archive and imports only `2020/infrastructure_node_view.csv`. Failures retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `uke-numbering` | `UKE_NUMBERING` | 7 days | UKE numbering plans from 14 DataTables JSON categories; each run is all-or-nothing. |
-| `uke-dab` | `UKE_DAB` | 30 days (daily fetch retry) | UKE DAB+ permit snapshot from dane.gov.pl dataset 723 (`pozwolenia_dab_{r,h}`) into `broadcast_networks`/`broadcast_multiplexes`/`broadcast_sites`/`broadcast_transmitters` and append-only transmitter history. Merges `_r` and `_h` by validity, keeps regular and experimental rows, and never infers EId/SId/ONID/NID/TSID/LCN. CC BY 4.0, key-free; the worker checks the monthly resource list on its monthly run, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. Data stay in `broadcast_*` and never write UKE `stations`/`network_sites`. |
+| `uke-dab` | `UKE_DAB` | 30 days (24-hour fetch retry) | UKE DAB+ permit snapshot from dane.gov.pl dataset 723 (`pozwolenia_dab_{r,h}`) into `broadcast_networks`/`broadcast_multiplexes`/`broadcast_sites`/`broadcast_transmitters` and append-only transmitter history. Merges `_r` and `_h` by validity, keeps regular and experimental rows, and never infers EId/SId/ONID/NID/TSID/LCN. CC BY 4.0, key-free; the worker checks the monthly resource list on its monthly run, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. Data stay in `broadcast_*` and never write UKE `stations`/`network_sites`. |
+| `uke-dvb` | `UKE_DVB` | 30 days (24-hour fetch retry) | UKE DVB-T/T2 permit snapshot from dane.gov.pl dataset 994 (`pozwolenia_ntc_{r,h}`) into the same `broadcast_*` tables and append-only transmitter history. Merges `_r` and `_h` by validity, keeps regular/local/cross-border/experimental decisions, stores MUX8 as VHF 7 MHz `DVB-T/T2`, and never infers ONID/NID/TSID/SID/LCN/EId. CC BY 4.0, key-free; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. 5G Broadcast rows are stored but excluded from the DVB API/MVT/UI; data stay in `broadcast_*` and never write UKE `stations`/`network_sites`. This is deliberately separate from the legacy `uke-ingestor` TV dataset 994 import into regulatory `stations`. |
 | `osm-overpass` | `OSM` | 7 days (1 h retry) | OpenStreetMap communication infrastructure from 16 voivodeship Overpass requests, clipped to Poland. Tries `overpass-api.de`, then the dresel Europe, VK Maps, and Private.coffee mirrors on 429/502/503/504 or network errors; `overpass.kumi.systems` is deliberately not used because it aliases the Private.coffee backend. Rows use `external_sites` categories `TOWER`/`ANTENNA`/`BTS`/`REPEATER`/`OTHER`, source `OSM`, ODbL 1.0 attribution, and never write `external_site_channels`. Failures retry hourly; success returns to the weekly cadence. |
 | `ourairports` | `OURAIRPORTS` | Daily | OurAirports public-domain airports, runways, navaids, and voice frequencies for Poland. One run fetches four CSVs, reserves one budget slot, converts feet/metres and kHz/MHz to metres/hertz, and only prunes complete snapshots. |
 | `celestrak` | `CELESTRAK` | 6 hours | CelesTrak GP CSV/OMM for the `active`, `amateur`, `weather`, and `stations` groups. One budget reservation covers four requests; TLE lines stay nullable because six-digit NORAD objects have no TLE representation. A repeat 403 “has not updated” is a skip, not a failure; 5xx pauses requests for at least 15 minutes. |
@@ -1106,19 +1121,29 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0034`
-first, then the API/frontend release, then the twelve deployable Phase B/C worker
-apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
-`rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`, and
-`rf-uke-dab-worker` with `WORKER_SOURCE=uke-dab` after the API and frontend so
-the propagation, air-quality, and DAB+ data can render against a reachable
+secrets and must never be baked into the image or CI. Deploy migration `0035`
+first, then the API/frontend release, then the thirteen deployable Phase B/C
+worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
+`rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
+`rf-uke-dab-worker` with `WORKER_SOURCE=uke-dab`, and
+`rf-uke-dvb-worker` with `WORKER_SOURCE=uke-dvb` after the API and frontend so
+the propagation, air-quality, and broadcast data can render against a reachable
 source; none needs a source API secret. After the GIOŚ worker's first run,
 confirm about 288 rows in `env_stations`, current `aqi` rows in `env_current`,
 and data in the environment API and the default-off `air_quality` map layer,
 and confirm the UKE `stations`/`network_sites` counts did not change. After the
-UKE DAB+ worker's first run, confirm about 99 `broadcast_sites`, 17
-`broadcast_networks`, current transmitters, and unchanged UKE
-`stations`/`network_sites` counts. IMGW weather/hydrology is not part of this
+UKE DAB+ worker's first run, confirm about 99 `broadcast_sites` and 17
+`broadcast_networks` for `UKE_DAB`, current transmitters, and unchanged UKE
+`stations`/`network_sites` counts. The first DAB run after the C11b
+shared-engine update may report about 105 changed and append a one-time
+history backfill as the canonical row hash becomes content-complete; this is a
+hash migration, not a source data change. After the UKE DVB-T/T2 worker's first run,
+confirm about 632 stored `broadcast_sites` (629 DVB-visible after the 5G
+exclusion) and 13 visible `broadcast_networks` for `UKE_DVB` (14 stored
+including the 5G experiment), 650 stored current transmitters (647
+DVB-visible), no 5G rows in the DVB API/MVT, and unchanged UKE
+`stations`/`network_sites` counts. The DAB API, DAB UI, and `UKE_DAB` counts must stay unchanged. IMGW
+weather/hydrology is not part of this
 release and remains deferred pending its CC BY-NC-ND legal review. The image
 deploy workflow does not patch these app UUIDs. Do not deploy a `rf-lorawan-worker` app while
 `LORAWAN` is `enabled=false` and `license_status='pending'`; once written
@@ -1614,6 +1639,34 @@ returns `400`. Numbering values such as `01` and `12(5,7)` are returned verbatim
 Satellite frequency search uses active, non-withdrawn transponders and the
 generated `int8range` columns; positions and map tiles are deferred to C4b.
 
+### Broadcast permits (UKE DAB+ / DVB-T/T2)
+
+All broadcast routes require a session and are read-only. The `{service}`
+segment is `dab` (`UKE_DAB`, dataset 723) or `dvb` (`UKE_DVB`, dataset 994);
+any other value returns `404`. Both sources are CC BY 4.0 and key-free. The
+summary carries the source licence and exact attribution, site rows repeat it,
+and every list/map surface renders it. A network or site ID from the other
+service also returns `404`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/broadcast/{service}/summary` | Visible network/site/current-transmitter counts, `as_of`/`stale`, and the source licence/attribution metadata. `service` is echoed in the payload. |
+| `GET` | `/api/v1/broadcast/{service}/networks` | Networks for the service. Query: `q`, `scope` (`national`/`local`/`cross_border`/`experimental`), `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/broadcast/{service}/networks/{key}` | One network with its multiplex layers and sites; `404` when scoped to the other service. |
+| `GET` | `/api/v1/broadcast/{service}/sites` | Current sites. Query: `q`, `bbox`, `voivodeship`, `network`, `limit` (1–200), `offset`. |
+| `GET` | `/api/v1/broadcast/{service}/sites/{id}` | One site with current transmitters (frequency, system, bandwidth, polarization, validity, ERP); `404` when scoped to the other service. |
+
+Both services are current-only and never expose `raw` records. DVB stores the
+5G Broadcast experiment with `standard='5G_BROADCAST'` but excludes it from the
+summary, networks, sites, and MVT counts; MUX8 is VHF 7 MHz `DVB-T/T2`, `MUX
+Litwa` is cross-border, `MUXL*` is local, and `DVB-T2 eksperyment` is
+experimental. Official ONID/NID/TSID/SID/LCN/EId values stay `NULL` and are
+never inferred. The `/open-data` page has **Radiofonia DAB+** and **Telewizja
+DVB-T** tabs, and the map has default-off DAB+ and DVB-T layers
+(`broadcast_sites` and `broadcast_dvb_sites`); the DVB list and layer never show
+5G. The permit registers describe licensed transmitter parameters, not
+confirmed on-air status.
+
 ### Air quality (GIOŚ)
 
 All air-quality routes require a session and are read-only. The
@@ -1823,6 +1876,7 @@ attribution.
 | NOAA SWPC | Space weather, geomagnetic indices, and HF absorption (`https://services.swpc.noaa.gov/`) | **Public domain** (US NWS; terms https://www.weather.gov/disclaimer) — attribute “Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.” D-RAP is HAF for 1 dB vertical absorption in MHz, not absorption dB. Do not imply NOAA/NWS endorsement and do not present modified products as official government material. |
 | GIOŚ EKOINFONET | Current air-quality stations (about 288), the 0–5 overall AQ index (0 best, 5 worst), and pollutant sub-indices (`https://api.gios.gov.pl/pjp-api/v1/rest/`) | **CC BY 4.0** (terms https://powietrze.gios.gov.pl/pjp/content/terms_of_service) — attribute “Źródło danych: GIOŚ - EKOINFONET”. Data are not fully verified and may change; show the observation/calculation time and note processed values. Do not exceed two requests per hour per resource; the hourly station-index sweep stays within that limit (one index request per station per hour, plus one station-list request per cycle). |
 | UKE DAB+ permits | DAB+ radio permit register: networks, block layers, sites, transmitters, ERP/antenna parameters, and permit validity (`https://dane.gov.pl/pl/dataset/723`) | **CC BY 4.0** (terms https://dane.gov.pl/pl/dataset/723) — attribute “Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform.” The permit register contains transmitter parameters only: do not infer EId/SId/ONID/NID/TSID/LCN, a MUXR3 block layer is not an ensemble, and a valid permit does not prove on-air status. Data stay in `broadcast_*` and never modify UKE `stations`/`network_sites`. C11a uses only dane.gov.pl dataset 723: EmiMaps coverage, RDS PI/PS, and automated KRRiT enrichment are not used (EmiMaps/RDS are rejected for licensing; KRRiT stays manual-only pending written permission). |
+| UKE DVB-T/T2 permits | DVB-T/T2 television permit register: networks, multiplexes, sites, transmitters, ERP/antenna parameters, and permit validity (`https://dane.gov.pl/pl/dataset/994`) | **CC BY 4.0** (terms https://dane.gov.pl/pl/dataset/994) — attribute “Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.” The permit register contains transmitter parameters only: do not infer ONID/NID/TSID/SID/LCN/EId, and a valid permit does not prove on-air status. MUX8 is VHF 7 MHz, `MUX Litwa` is cross-border, `MUXL*` is local, and `DVB-T2 eksperyment` is experimental. The 5G Broadcast experiment is stored (`standard='5G_BROADCAST'`) but excluded from the DVB API/MVT/UI. Data stay in `broadcast_*` and never modify UKE `stations`/`network_sites`. C11b uses only dane.gov.pl dataset 994. |
 | IMGW | Weather/hydrology (**deferred, not enabled**) | No IMGW data are ingested in this release. The source has no seed, worker, API, or map layer; its CC BY-NC-ND legal review is still pending. Do not enable or deploy an IMGW worker until that review is approved and a separate plan lands. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |
 | OpenAIP | Airspace and aerodrome reference (**disabled/pending**) | **CC BY-NC 4.0** — non-commercial use only; attribute OpenAIP and keep “© OpenAIP” visible whenever an OpenAIP layer is shown. The source is seeded `enabled=false`, `license_status='pending'` until legal approval; no OpenAIP row is served while pending. |
