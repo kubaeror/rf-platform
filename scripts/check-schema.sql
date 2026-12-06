@@ -7206,7 +7206,7 @@ BEGIN
                 'CC BY-SA 4.0', expected_attribution,
                 true, 'FREE_ACCOUNT', false, 'OPENCELLID_API_KEY',
                 'https://opencellid.org/downloads.php',
-                'approved', 'DAILY', 86400, 2, 172800, 'MEDIUM'
+                'approved', 'DAILY', 3600, 2, 172800, 'MEDIUM'
             )
         ) AS e (
             key, name, category, license, attribution, enabled, auth_mode,

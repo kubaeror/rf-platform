@@ -102,7 +102,7 @@ VALUES
         'https://opencellid.org/downloads.php',
         'approved',
         'No personal data; community-observed cell identifiers and estimated positions only. Coordinates are estimates, never exact tower positions; expose range_m and the estimated-position caveat. The derived cell layer stays CC BY-SA 4.0 and ShareAlike applies.',
-        'DAILY', 86400, 2, 172800, 'MEDIUM'
+        'DAILY', 3600, 2, 172800, 'MEDIUM'
     )
 ON CONFLICT (key) DO NOTHING;
 
