@@ -37,6 +37,7 @@ import { AirQualityList } from '@/features/environment/AirQualityList'
 import { AmateurPage } from '@/features/amateur/AmateurPage'
 import { AtlasPage } from '@/features/atlas/AtlasPage'
 import { CellsPage } from '@/features/cells/CellsPage'
+import { ExternalSourcesPage } from '@/features/external/ExternalSourcesPage'
 import { DabList } from '@/features/broadcast/DabList'
 import { DvbList } from '@/features/broadcast/DvbList'
 import { MaritimePage } from '@/features/maritime/MaritimePage'
@@ -1218,6 +1219,9 @@ export function OpenDataPage() {
           <TabsTrigger value="cells" className="max-lg:min-h-11">
             Sieć komórkowa
           </TabsTrigger>
+          <TabsTrigger value="external" className="max-lg:min-h-11">
+            Link-outy
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -1255,6 +1259,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="cells">
           <CellsPage />
+        </TabsContent>
+        <TabsContent value="external">
+          <ExternalSourcesPage />
         </TabsContent>
       </Tabs>
     </section>
