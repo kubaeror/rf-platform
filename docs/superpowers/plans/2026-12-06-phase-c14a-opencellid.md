@@ -112,7 +112,7 @@
 **Interfaces:**
 - Open-data tab `Sieć komórkowa` with radio filter (GSM/UMTS/LTE/NR/CDMA), MNC filter, current map bbox (or Poland default) and pagination; empty/pending states; CC BY-SA attribution.
 - Map layer `Stacje bazowe (OpenCelliD)` default off; points at z>=10; popup radio/MCC/MNC/LAC/CID/range/samples, “estimated position” caveat, external OpenCelliD link, attribution.
-- No raw; missing coords rows stay in list but are not mapped.
+- No raw; null-location rows are detail-only (the bbox list cannot include them) and are never mapped.
 - Tests: tab/filters/attribution/layer toggle/popup/zoom note; no live network; existing tabs/layers unchanged.
 
 - [ ] **Step 1: Tests RED.**

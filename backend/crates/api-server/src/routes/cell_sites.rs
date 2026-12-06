@@ -42,6 +42,9 @@ pub async fn list_cell_sites(
 
     let bbox = parse_bbox(query.bbox.as_deref())?
         .ok_or_else(|| ApiError::bad_request("bbox is required"))?;
+    if bbox.min_lat <= -85.0 || bbox.max_lat >= 85.0 {
+        return Err(ApiError::bad_request("bbox latitude span is too large"));
+    }
     let radio = normalize(query.radio)
         .map(|value| {
             cell_sites::parse_radio(&value).ok_or_else(|| {

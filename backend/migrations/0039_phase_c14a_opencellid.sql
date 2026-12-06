@@ -86,7 +86,8 @@ CREATE INDEX cell_sites_active_idx
 -- OpenCelliD is enabled/approved for the free-account, token-gated Poland
 -- export. `refresh_interval_secs` is the shared fetch-budget minimum interval
 -- (fetch-runtime::reserve_budget) and the real cadence is the worker schedule
--- (`86400s`); keep it at 86400 so a failed daily sync may retry the next day.
+-- (`86400s`); the source interval is 3600 so a failed daily sync may retry after
+-- one hour, while `daily_budget=2` caps the attempts.
 INSERT INTO source_catalog
     (key, name, category, license, attribution, enabled, auth_mode, key_free,
      api_key_env, terms_url, license_status, privacy_review, data_freshness,

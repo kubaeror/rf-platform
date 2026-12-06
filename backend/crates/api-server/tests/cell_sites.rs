@@ -141,6 +141,7 @@ async fn cell_sites_list_requires_a_valid_bbox_and_filters(pool: PgPool) {
         list_uri("bbox=1,2,NaN,4"),
         list_uri("bbox=2,1,1,2"),
         list_uri("bbox=-181,1,1,2"),
+        list_uri("bbox=13,-90,25,90"),
         list_uri(&format!("bbox={BBOX}&radio=WIFI")),
         list_uri(&format!("bbox={BBOX}&mcc=1000")),
         list_uri(&format!("bbox={BBOX}&mnc=1000")),
