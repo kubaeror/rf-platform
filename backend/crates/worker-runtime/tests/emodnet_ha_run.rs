@@ -841,6 +841,63 @@ async fn a_below_minimum_layer_fails_closed_while_healthy_layers_still_sync(pool
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn duplicate_ids_fail_without_touching_existing_rows(pool: PgPool) {
+    let mock = MockWfs::start(fixture_layers()).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+    run_ha(&pool).await.unwrap().unwrap();
+    assert_eq!(counts(&pool).await, (26, 7, 17, 6));
+
+    // Duplicate GeoServer feature ids in the pipeline layer.
+    let mut pipeline_features =
+        fixture_features(include_bytes!("fixtures/c12/emodnet_ha_pipelines.json"));
+    pipeline_features[1]["id"] = pipeline_features[0]["id"].clone();
+    let pipeline_before = fetched_at(&pool, "pipelines").await;
+    mock.set_layer(PIPELINES, LayerReply::features(pipeline_features))
+        .await;
+    let error = run_ha(&pool)
+        .await
+        .expect_err("duplicate pipeline ids must fail closed");
+    assert!(
+        format!("{error:#}").contains("duplicate external ID"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(
+        fetched_at(&pool, "pipelines").await,
+        pipeline_before,
+        "the failed layer keeps its rows and timestamps untouched"
+    );
+    assert_eq!(counts(&pool).await, (26, 7, 17, 6));
+
+    // Duplicate port_id values in the port layer.
+    mock.set_layer(
+        PIPELINES,
+        LayerReply::features(fixture_features(include_bytes!(
+            "fixtures/c12/emodnet_ha_pipelines.json"
+        ))),
+    )
+    .await;
+    let mut port_features = fixture_features(include_bytes!("fixtures/c12/emodnet_ha_ports.json"));
+    port_features[1]["properties"]["port_id"] = port_features[0]["properties"]["port_id"].clone();
+    let port_before = fetched_at(&pool, "portlocations").await;
+    mock.set_layer(PORTS, LayerReply::features(port_features))
+        .await;
+    let error = run_ha(&pool)
+        .await
+        .expect_err("duplicate port_id values must fail closed");
+    assert!(
+        format!("{error:#}").contains("duplicate external ID"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(
+        fetched_at(&pool, "portlocations").await,
+        port_before,
+        "the failed layer keeps its rows and timestamps untouched"
+    );
+    assert_eq!(counts(&pool).await, (26, 7, 17, 6));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn every_layer_enforces_its_own_minimum_guard(pool: PgPool) {
     let mock = MockWfs::start(fixture_layers()).await;
     configure_source(&pool, &mock.base_url, 0).await;

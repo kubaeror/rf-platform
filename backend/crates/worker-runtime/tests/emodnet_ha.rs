@@ -269,7 +269,70 @@ fn port_fixture_uses_port_id_and_never_originator_fields() {
 }
 
 #[test]
-fn missing_ids_fall_back_to_the_layer_and_a_stable_geometry_hash() {
+fn non_polish_features_are_skipped_even_if_the_wfs_returns_them() {
+    let features = vec![
+        feature(
+            Some("windfarms.germany"),
+            json!({"country": "Germany", "name": "German project"}),
+            point(13.5, 54.5),
+        ),
+        feature(
+            Some("windfarms.denmark"),
+            json!({"country": "Denmark", "name": "Danish project"}),
+            point(12.5, 55.0),
+        ),
+        feature(
+            Some("windfarms.country-code"),
+            json!({"country": "DE", "name": "German code"}),
+            point(13.0, 54.0),
+        ),
+        feature(
+            Some("windfarms.country-co"),
+            json!({
+                "country": "Germany",
+                "country_co": "PL",
+                "name": "Polish country coordinate",
+            }),
+            point(18.0, 55.0),
+        ),
+        feature(
+            Some("windfarms.valid"),
+            json!({"country": "Poland", "name": "Polish project"}),
+            point(18.5, 55.0),
+        ),
+        feature(
+            Some("windfarms.lower"),
+            json!({"country": " poland ", "name": "Lowercase project"}),
+            point(18.6, 55.0),
+        ),
+    ];
+    let parsed = emodnet_ha::parse_features(layer("windfarms"), &features);
+    let ids: Vec<&str> = parsed
+        .features
+        .iter()
+        .map(|feature| feature.external_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "windfarms:windfarms.country-co",
+            "windfarms:windfarms.valid",
+            "windfarms:windfarms.lower",
+        ],
+        "only Poland/PL (or country_co='PL') rows are accepted"
+    );
+    assert_eq!(parsed.skipped.len(), 3);
+    for skip in &parsed.skipped {
+        assert!(
+            skip.reason.contains("not Poland/PL"),
+            "unexpected reason: {}",
+            skip.reason
+        );
+    }
+}
+
+#[test]
+fn missing_ids_fall_back_to_name_and_a_rounded_centroid() {
     let mut row: Value =
         serde_json::from_slice(include_bytes!("fixtures/c12/emodnet_ha_windfarms.json")).unwrap();
     row["features"][0].as_object_mut().unwrap().remove("id");
@@ -283,17 +346,68 @@ fn missing_ids_fall_back_to_the_layer_and_a_stable_geometry_hash() {
     };
 
     let first = parse(&row);
-    let prefix = "windfarms:";
-    assert!(first.starts_with(prefix), "unexpected id {first}");
-    let hash = &first[prefix.len()..];
-    assert_eq!(hash.len(), 64);
-    assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(first, "windfarms:Baltic Power:17.65000,55.05000");
     assert_eq!(first, parse(&row), "the fallback is deterministic");
 
     row["features"][0]["geometry"]["coordinates"][0] = json!(18.9);
     assert_ne!(first, parse(&row), "a moved feature changes the id");
 
-    // A port prefers port_id, then the GeoServer feature id, then the hash.
+    // The same name at a different location must not collapse to one row.
+    let moved_fixture = {
+        let mut row: Value =
+            serde_json::from_slice(include_bytes!("fixtures/c12/emodnet_ha_windfarms.json"))
+                .unwrap();
+        row["features"][0].as_object_mut().unwrap().remove("id");
+        row["features"][1]["properties"]["name"] = json!("Baltic Power");
+        row["features"][1].as_object_mut().unwrap().remove("id");
+        row
+    };
+    let collection: wfs::FeatureCollection = serde_json::from_value(moved_fixture).unwrap();
+    let parsed = emodnet_ha::parse_features(layer("windfarms"), &collection.features);
+    assert_ne!(
+        parsed.features[0].external_id, parsed.features[1].external_id,
+        "name plus rounded centroid keeps same-named projects distinct"
+    );
+
+    let unnamed = feature(None, json!({"country": "Poland"}), point(18.0, 55.0));
+    let parsed = emodnet_ha::parse_features(layer("windfarms"), &[unnamed]);
+    assert_eq!(
+        parsed.features[0].external_id,
+        "windfarms:unnamed:18.00000,55.00000"
+    );
+
+    // Pipelines keep the documented name + length_m + geometry hash fallback.
+    let mut pipeline: Value =
+        serde_json::from_slice(include_bytes!("fixtures/c12/emodnet_ha_pipelines.json")).unwrap();
+    pipeline["features"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("id");
+    let parse_pipeline = |row: &Value| {
+        let collection: wfs::FeatureCollection = serde_json::from_value(row.clone()).unwrap();
+        emodnet_ha::parse_features(layer("pipelines"), &collection.features)
+            .features
+            .remove(0)
+            .external_id
+    };
+    let pipeline_id = parse_pipeline(&pipeline);
+    assert_eq!(pipeline_id, parse_pipeline(&pipeline), "deterministic");
+    let rest = pipeline_id
+        .strip_prefix("pipelines:unnamed:")
+        .expect("the fallback starts with the layer and name");
+    let (length, hash) = rest.split_once(':').unwrap();
+    assert_eq!(length.parse::<f64>().unwrap(), 102.419998169);
+    assert_eq!(hash.len(), 64);
+    assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    pipeline["features"][0]["geometry"]["coordinates"][0][0][0] = json!(18.9);
+    assert_ne!(
+        pipeline_id,
+        parse_pipeline(&pipeline),
+        "a moved pipeline changes the hash"
+    );
+
+    // A port prefers port_id, then the GeoServer feature id, then name plus
+    // rounded centroid.
     let mut port: Value =
         serde_json::from_slice(include_bytes!("fixtures/c12/emodnet_ha_ports.json")).unwrap();
     port["features"][0]["properties"]
@@ -310,24 +424,23 @@ fn missing_ids_fall_back_to_the_layer_and_a_stable_geometry_hash() {
     port["features"][0].as_object_mut().unwrap().remove("id");
     let collection: wfs::FeatureCollection = serde_json::from_value(port).unwrap();
     let parsed = emodnet_ha::parse_features(layer("portlocations"), &collection.features);
-    assert!(
-        parsed.features[0].external_id.starts_with("portlocations:"),
-        "unexpected id {}",
-        parsed.features[0].external_id
-    );
     assert_eq!(
-        parsed.features[0].external_id.len(),
-        "portlocations:".len() + 64
+        parsed.features[0].external_id,
+        "portlocations:Gdańsk:18.65833,54.37390"
     );
 }
 
 #[test]
 fn null_empty_non_target_and_out_of_envelope_geometry_is_skipped() {
     let windfarms = vec![
-        feature(None, json!({"name": "null"}), Value::Null),
+        feature(
+            None,
+            json!({"country": "Poland", "name": "null"}),
+            Value::Null,
+        ),
         feature(
             Some("windfarms.polygon"),
-            json!({"name": "wrong type"}),
+            json!({"country": "Poland", "name": "wrong type"}),
             json!({
                 "type": "Polygon",
                 "coordinates": [[[18.0, 55.0], [18.1, 55.0], [18.1, 55.1],
@@ -336,27 +449,27 @@ fn null_empty_non_target_and_out_of_envelope_geometry_is_skipped() {
         ),
         feature(
             Some("windfarms.projected"),
-            json!({"name": "projected"}),
+            json!({"country": "Poland", "name": "projected"}),
             point(500_000.0, 700_000.0),
         ),
         feature(
             Some("windfarms.outside"),
-            json!({"name": "outside"}),
+            json!({"country": "Poland", "name": "outside"}),
             point(5.0, 45.0),
         ),
         feature(
             Some("windfarms.empty"),
-            json!({"name": "empty"}),
+            json!({"country": "Poland", "name": "empty"}),
             json!({"type": "Point", "coordinates": []}),
         ),
         feature(
             Some("windfarms.valid"),
-            json!({"name": "valid"}),
+            json!({"country": "Poland", "name": "valid"}),
             point(18.0, 55.0),
         ),
         feature(
             Some("windfarms.3d"),
-            json!({"name": "valid 3d"}),
+            json!({"country": "Poland", "name": "valid 3d"}),
             json!({"type": "Point", "coordinates": [18.5, 55.5, 4.0]}),
         ),
     ];
@@ -383,20 +496,24 @@ fn null_empty_non_target_and_out_of_envelope_geometry_is_skipped() {
     );
 
     let pipelines = vec![
-        feature(Some("pipelines.point"), json!({}), point(18.0, 55.0)),
+        feature(
+            Some("pipelines.point"),
+            json!({"country": "Poland"}),
+            point(18.0, 55.0),
+        ),
         feature(
             Some("pipelines.short"),
-            json!({}),
+            json!({"country": "Poland"}),
             json!({"type": "LineString", "coordinates": [[18.0, 55.0]]}),
         ),
         feature(
             Some("pipelines.empty"),
-            json!({}),
+            json!({"country": "Poland"}),
             json!({"type": "MultiLineString", "coordinates": []}),
         ),
         feature(
             Some("pipelines.line"),
-            json!({"length_m": 10.0}),
+            json!({"country": "Poland", "length_m": 10.0}),
             json!({"type": "LineString", "coordinates": [[18.0, 55.0], [18.1, 55.1]]}),
         ),
     ];
@@ -408,21 +525,25 @@ fn null_empty_non_target_and_out_of_envelope_geometry_is_skipped() {
     let polygons = vec![
         feature(
             Some("windfarmspoly.empty"),
-            json!({}),
+            json!({"country": "Poland"}),
             json!({"type": "MultiPolygon", "coordinates": []}),
         ),
         feature(
             Some("windfarmspoly.short-ring"),
-            json!({}),
+            json!({"country": "Poland"}),
             json!({
                 "type": "Polygon",
                 "coordinates": [[[18.0, 55.0], [18.1, 55.0], [18.0, 55.0]]],
             }),
         ),
-        feature(Some("windfarmspoly.point"), json!({}), point(18.0, 55.0)),
+        feature(
+            Some("windfarmspoly.point"),
+            json!({"country": "Poland"}),
+            point(18.0, 55.0),
+        ),
         feature(
             Some("windfarmspoly.valid"),
-            json!({}),
+            json!({"country": "Poland"}),
             json!({
                 "type": "Polygon",
                 "coordinates": [[[18.0, 55.0], [18.1, 55.0], [18.1, 55.1],

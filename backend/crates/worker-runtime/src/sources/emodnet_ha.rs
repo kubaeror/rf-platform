@@ -173,6 +173,15 @@ pub fn parse_features(layer: LayerSpec, features: &[wfs::Feature]) -> ParsedLaye
 }
 
 fn normalize_feature(layer: LayerSpec, feature: &wfs::Feature) -> Result<HaFeature, String> {
+    let country = text(&feature.properties, "country")
+        .or_else(|| text(&feature.properties, "country_co"))
+        .unwrap_or_else(|| "unknown".to_string());
+    if !is_polish(&feature.properties) {
+        return Err(format!(
+            "country {country:?} is not Poland/PL for the EMODnet Human Activities layer"
+        ));
+    }
+
     let geometry = feature
         .geometry
         .as_ref()
@@ -185,7 +194,7 @@ fn normalize_feature(layer: LayerSpec, feature: &wfs::Feature) -> Result<HaFeatu
         text(&feature.properties, "name")
     };
     let status = text(&feature.properties, "status");
-    let external_id = pick_external_id(layer, feature, geometry);
+    let external_id = pick_external_id(layer, feature, name.as_deref(), geometry);
 
     Ok(HaFeature {
         dataset: layer.dataset,
@@ -199,7 +208,18 @@ fn normalize_feature(layer: LayerSpec, feature: &wfs::Feature) -> Result<HaFeatu
     })
 }
 
-fn pick_external_id(layer: LayerSpec, feature: &wfs::Feature, geometry: &Value) -> String {
+fn is_polish(properties: &Map<String, Value>) -> bool {
+    text(properties, "country").is_some_and(|country| {
+        country.eq_ignore_ascii_case("Poland") || country.eq_ignore_ascii_case("PL")
+    }) || text(properties, "country_co").is_some_and(|code| code.eq_ignore_ascii_case("PL"))
+}
+
+fn pick_external_id(
+    layer: LayerSpec,
+    feature: &wfs::Feature,
+    name: Option<&str>,
+    geometry: &Value,
+) -> String {
     if layer.dataset == "portlocations"
         && let Some(port_id) = text(&feature.properties, "port_id")
     {
@@ -214,8 +234,64 @@ fn pick_external_id(layer: LayerSpec, feature: &wfs::Feature, geometry: &Value) 
         return format!("{}:{}", layer.dataset, id);
     }
     // A GeoServer feature id can disappear when the store is regenerated.
-    // Retain the §5.2 fallback shape: layer plus a stable geometry hash.
-    format!("{}:{}", layer.dataset, geometry_hash(geometry))
+    // Retain the §5.2 fallback shape: name plus a stable geometry anchor.
+    // Pipelines add the length because their sampled names are null and many
+    // short harbour lines share a location.
+    let name = name.unwrap_or("unnamed");
+    if layer.geometry == GeometryKind::Line {
+        return format!(
+            "{}:{}:{}:{}",
+            layer.dataset,
+            name,
+            length_m_text(&feature.properties),
+            geometry_hash(geometry)
+        );
+    }
+    let (lon, lat) = rounded_centroid(geometry).unwrap_or((0.0, 0.0));
+    format!("{}:{name}:{lon:.5},{lat:.5}", layer.dataset)
+}
+
+fn length_m_text(properties: &Map<String, Value>) -> String {
+    match properties.get("length_m") {
+        Some(Value::Number(value)) => value.to_string(),
+        Some(Value::String(value)) if !value.trim().is_empty() => value.trim().to_string(),
+        _ => "unknown".to_string(),
+    }
+}
+
+/// A stable, rounded arithmetic mean of every position. This is only an ID
+/// anchor for features whose GeoServer id vanished, not a geometric centroid
+/// used for display.
+fn rounded_centroid(geometry: &Value) -> Option<(f64, f64)> {
+    let mut positions = Vec::new();
+    collect_positions(geometry.get("coordinates")?, &mut positions);
+    if positions.is_empty() {
+        return None;
+    }
+    let count = positions.len() as f64;
+    let lon = positions.iter().map(|(lon, _)| lon).sum::<f64>() / count;
+    let lat = positions.iter().map(|(_, lat)| lat).sum::<f64>() / count;
+    Some((
+        (lon * 100_000.0).round() / 100_000.0,
+        (lat * 100_000.0).round() / 100_000.0,
+    ))
+}
+
+fn collect_positions(value: &Value, positions: &mut Vec<(f64, f64)>) {
+    let Some(array) = value.as_array() else {
+        return;
+    };
+    if array.len() >= 2
+        && array[0].is_number()
+        && array[1].is_number()
+        && let (Some(lon), Some(lat)) = (array[0].as_f64(), array[1].as_f64())
+    {
+        positions.push((lon, lat));
+        return;
+    }
+    for child in array {
+        collect_positions(child, positions);
+    }
 }
 
 fn text(properties: &Map<String, Value>, key: &str) -> Option<String> {
