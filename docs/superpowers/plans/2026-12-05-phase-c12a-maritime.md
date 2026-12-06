@@ -10,6 +10,9 @@
 
 **Spec:** `/home/ubuntu/.opencode/plan/2026-12-01-sorting-and-open-data.md` (C12), research `/tmp/opencode/research/phase-c/c12/REPORT.md`.
 
+**Status:** Implemented on `feat/c12a-maritime` (migration 0037, schema 37); PR
+and deploy are separate maintainer actions after CI is green.
+
 ## Global Constraints
 
 - Sources: `SIPAM` (CC BY 3.0 PL), `EMODNET_BATHY` (CC BY 4.0), `EMODNET_HABITATS` (CC BY 4.0), `EMODNET_HA` (CC BY 4.0); `EFIS` and `GFW` seeded disabled/pending only.
@@ -183,5 +186,8 @@
 **Interfaces:**
 - Docs: source/licence/attribution, SIPAM NC-SA free-text exclusion, EMODnet per-layer licence check, bathymetry not-for-navigation, EFIS/GFW disabled, cadences, counts.
 - Deploy: migration 0037, API/frontend, `rf-sipam-maritime-worker`, `rf-emodnet-bathymetry-worker`, `rf-emodnet-seabed-habitats-worker`, `rf-emodnet-human-activities-worker`; no EFIS/GFW apps.
-- Post-deploy: SIPAM ~2,500 features/14 layers, bathy 27 contours, habitats 410 polygons, HA 26+7+17+6; UKE/C11/amateur counts unchanged; EFIS/GFW absent.
+- Post-deploy: SIPAM about 1,944 features across 14 layers (2026-12-06 live
+  probe; the original ~2,500 estimate was high, allow for source growth), bathy
+  27 contours, habitats 410 polygons, HA 26+7+17+6; UKE/C11/amateur counts
+  unchanged; EFIS/GFW absent.
 - Full gates, PR/CI/merge/deploy.

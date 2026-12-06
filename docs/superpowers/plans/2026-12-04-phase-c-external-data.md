@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship Phase C's external data sources in order: C1 OSM, C3 OurAirports (OpenAIP pending), C4 satellite/transponder catalog, C5 APRS-IS + WebSDR policy, C6 Meshtastic/MeshCore, C7 Packet Broker Mapper LoRaWAN gateways (pending permission, not open data), C9a NOAA SWPC space weather (public domain, enabled), C10a GIOŚ air quality (CC BY 4.0, enabled), C11a UKE DAB+ permits (CC BY 4.0, enabled), C11b UKE DVB-T/T2 permits (CC BY 4.0, enabled), and C8a amateur networks (PZK private/non-commercial, BrandMeister talkgroups, AllStar CC BY-SA 4.0, M17 CC BY 4.0, DVRef pending callsign). IMGW weather/hydrology remains deferred pending its CC BY-NC-ND legal review.
+**Goal:** Ship Phase C's external data sources in order: C1 OSM, C3 OurAirports (OpenAIP pending), C4 satellite/transponder catalog, C5 APRS-IS + WebSDR policy, C6 Meshtastic/MeshCore, C7 Packet Broker Mapper LoRaWAN gateways (pending permission, not open data), C9a NOAA SWPC space weather (public domain, enabled), C10a GIOŚ air quality (CC BY 4.0, enabled), C11a UKE DAB+ permits (CC BY 4.0, enabled), C11b UKE DVB-T/T2 permits (CC BY 4.0, enabled), C8a amateur networks (PZK private/non-commercial, BrandMeister talkgroups, AllStar CC BY-SA 4.0, M17 CC BY 4.0, DVRef pending callsign), and C12a maritime open data (SIPAM CC BY 3.0 PL; EMODnet Bathymetry, Seabed Habitats, Human Activities CC BY 4.0; EFIS/GFW disabled/pending). IMGW weather/hydrology remains deferred pending its CC BY-NC-ND legal review.
 
-**Status ledger:** C1–C11b are implemented and merged on `Master`. C8a is
-implemented on `feat/c8a-amateur-networks` (migration 0036, schema 36) with its
-PR pending; it is the last required Phase C slice before the optional C4b
-positions. Do not deploy C8a from this plan alone: merge/deploy is a maintainer
-action after the PR is green.
+**Status ledger:** C1–C11b and C8a are implemented and merged on `Master`. C12a
+is implemented on `feat/c12a-maritime` (migration 0037, schema 37) with its PR
+pending; it adds the four maritime workers and no EFIS/GFW app. Do not deploy
+C12a from this plan alone: merge/deploy is a maintainer action after the PR is
+green.
 
 **Architecture:** Bulk/snapshot sources run in the shared `worker-runtime` image with one source per process. Live/current sources run in the existing `live-workers` service or a second instance of it. Each source gets its own migration, source/worker/freshness seed, API/MVT surface, UI, tests, docs, and deploy. The PRs are sequential; each starts from the then-current `Master` and is merged/deployed before the next.
 
@@ -23,7 +23,7 @@ action after the PR is green.
 - External data never overwrites UKE `stations`/`network_sites`.
 - Every row carries source, licence, attribution, confidence, fetched_at (or current-state equivalent).
 - Tests never call the live network; use local mock servers/fixtures.
-- Schema changes bump `EXPECTED_SCHEMA_VERSION` and `scripts/check-schema.sql`; migrations are sequential 0026→0036 (C7 extends the series with 0031, C9a with 0032, C10a with 0033, C11a with 0034, C11b with 0035, C8a with 0036).
+- Schema changes bump `EXPECTED_SCHEMA_VERSION` and `scripts/check-schema.sql`; migrations are sequential 0026→0037 (C7 extends the series with 0031, C9a with 0032, C10a with 0033, C11a with 0034, C11b with 0035, C8a with 0036, C12a with 0037).
 - Privacy: no APRS/mesh message contents; public node/position metadata only; mesh opt-outs honored.
 - ODbL (OSM): keep OSM rows separate and provenance-tagged; do not merge into canonical UKE records; show `© OpenStreetMap contributors`.
 - SatNOGS data is CC BY-SA 4.0; attribution and share-alike review before bulk re-export. CelesTrak/Space-Track usage policy: 6 h cadence, one fetch per 2-hour window, stop on non-200.
@@ -34,6 +34,7 @@ action after the PR is green.
 - C11a is UKE DAB+ only: CC BY 4.0, dataset 723, key-free, `broadcast_*` tables only, merge `_r` + `_h` by validity, never infer EId/SId/ONID/NID/TSID/LCN, and use a monthly snapshot with daily discovery/retry. Do not add EmiMaps coverage, RDS PI/PS, or automated KRRiT enrichment.
 - C11b is UKE DVB-T/T2 only: CC BY 4.0, dataset 994, key-free, the same `broadcast_*` tables and append-only history, merge `_r` + `_h` by validity, and never infer ONID/NID/TSID/SID/LCN/EId. The worker runs monthly with daily discovery and a 24-hour fetch retry. MUX8 is VHF 7 MHz `DVB-T/T2`; `MUX Litwa` is cross-border, `MUXL*` local, and `DVB-T2 eksperyment` experimental. The 5G Broadcast experiment is stored with `standard='5G_BROADCAST'` but excluded from the DVB API/MVT/UI. Do not add EmiMaps, RDS, or automated KRRiT enrichment.
 - C8a is amateur networks only: PZK (private/non-commercial conditional, Poland bbox `48.9,14.0,55.0,24.3`, Polish callsign prefixes, decoded `mode`/`status` masks, integer Hz, signed `rx - tx`, email-scrubbed `raw`), BrandMeister talkgroups only (`/v2/talkgroup` object map, about 1,851, never devices/hotspots), AllStar AllMon only (CC BY-SA 4.0, Polish prefixes, no `gennodes.php`, no IPs, no coordinates, about 66), and M17 host files (CC BY 4.0, licence/attribution metadata required, about 234 reflectors/3 PL). DVRef is CC BY 4.0 but stays disabled until `DVREF_CALLSIGN` and a DVRef contact are configured; no DVRef app or data in C8a. Opt-outs are checked before every upsert; no owner names, emails, postal addresses, or IPs. Schema 36, counts 40 sources / 29 workers / 29 data-status worker rows. Do not add source keys.
+- C12a is maritime open data only: `SIPAM` (CC BY 3.0 PL, 14 WFS layers, about 1,944 features, monthly), `EMODNET_BATHY` (CC BY 4.0, DTM 2024 contours, 27, quarterly, **not for navigation**), `EMODNET_HABITATS` (CC BY 4.0, EUSeaMap 2025 EUNIS 2019, 410 modelled polygons, quarterly, HELCOM layer excluded), and `EMODNET_HA` (CC BY 4.0, selected wind-farm/pipeline/port layers, 26+7+17+6, weekly). SIPAM `description`/`comments`/`notes`/`additional_description` are CC BY-NC-SA 3.0 PL and must never be stored or served. Check each EMODnet layer's metadata before enabling it; the general CC BY 4.0 applies “unless indicated otherwise”. EFIS (no reuse licence) and GFW (CC BY-NC 4.0) stay `enabled=false, license_status='pending'` with no worker, app, API, MVT, or UI data. Three external tables (`external_maritime_features`, `external_bathymetry_contours`, `external_seabed_habitats`), schema 37, counts 46 sources / 35 workers / 35 data-status worker rows. Do not add source keys.
 
 ## Review Focus
 
@@ -42,6 +43,7 @@ action after the PR is green.
 - C4: CelesTrak 2-hour download window and 6-digit NORAD/OMM; no TLE-only assumptions; SatNOGS `satellite__norad_cat_id` filter and CC BY-SA; no positions in C4.
 - C5: APRS sponsor callsign, bbox/rate validation, dedupe, retention; WebSDR no scraping and SSRF/privacy guards.
 - C6: Meshtastic `lat/lon ×1e7`, 8 h stale; MeshCore 58k+ nodes and no data licence → disabled; opt-out removal before launch.
+- C12a: SIPAM host trap (`ogc.sipam.gov.pl`, valid `FeatureCollection`, never the HTML alias), EPSG:4326 not 2180, `count`/`startIndex` pagination, NC-SA free text absent, `ST_MakeValid`/`ST_Multi`/`ST_Force2D`, per-layer prune only after a complete layer and above 50% of current. EMODnet bathymetry is not for navigation; habitats use only `eusm2025_eunis2019_800` (HELCOM geometry was null); Human Activities guards are 26/7/17/6 with per-layer licence metadata checks.
 - All: current-only layers reject `as_of`; stable pagination; provenance visible; feature flags default safe.
 
 ---
@@ -222,6 +224,11 @@ action after the PR is green.
     CC BY 4.0, DVRef disabled/pending; API/frontend first, then the four
     amateur workers; no DVRef app and no PZK layer if the deployment becomes
     public/commercial).
-12. Optional C4b: SGP4 positions + satellite MVT layer.
+12. C12a maritime open data → merge/deploy (migration 0037; SIPAM CC BY 3.0 PL,
+    EMODnet Bathymetry/Seabed Habitats/Human Activities CC BY 4.0, EFIS/GFW
+    disabled/pending; API/frontend first, then the four maritime workers; no
+    EFIS/GFW apps; bathymetry is not for navigation and SIPAM NC-SA free text
+    stays absent).
+13. Optional C4b: SGP4 positions + satellite MVT layer.
 
 Each PR: implement with SDD, run full verification, open PR, wait for green CI, merge, deploy migration + app/image, verify logs/freshness.

@@ -237,6 +237,37 @@ UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
 
+Verify the C12a licence exclusions with the same owner connection:
+
+```bash
+PGHOST='<staging-postgis-service>' PGPORT=5432 \
+PGDATABASE="$DRILL_DB" PGUSER=rf_owner \
+PGPASSFILE=/run/secrets/rf-owner.pgpass \
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+SELECT count(*) AS sipam_ncsa_rows
+FROM external_maritime_features
+WHERE source = 'SIPAM'
+  AND attributes ?| array['description', 'comments', 'notes', 'additional_description'];
+
+SELECT count(*) AS sipam_rows,
+       count(DISTINCT dataset) AS sipam_datasets
+FROM external_maritime_features
+WHERE source = 'SIPAM';
+
+SELECT count(*) AS bathymetry_not_for_navigation
+FROM external_bathymetry_contours
+WHERE attribution LIKE '%Not for navigation.%';
+
+SELECT key, enabled, license_status
+FROM source_catalog
+WHERE key IN ('EFIS', 'GFW')
+ORDER BY key;
+SQL
+```
+
+`sipam_ncsa_rows` must be `0` and `bathymetry_not_for_navigation` must equal the
+contour count.
+
 Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
@@ -255,6 +286,20 @@ Accept the restore only when:
   and M17 about 234 reflectors (3 PL). `amateur_optouts` may be non-zero and
   must be preserved; zero rows in `amateur_optouts` is not by itself a restore
   failure.
+- The C12a maritime counts are plausible for the dump date: SIPAM about 1,944
+  features across 14 datasets (allow for official source growth),
+  `external_bathymetry_contours` about 27, `external_seabed_habitats` about 410,
+  and `external_maritime_features` `source='EMODNET_HA'` about 56 rows (26
+  wind-farm points, 7 wind-farm polygons, 17 pipelines, 6 ports). A zero count
+  on every maritime table means the worker has not run, not necessarily a bad
+  restore; compare with the counts recorded before the drill.
+- SIPAM `attributes` contain no `description`, `comments`, `notes`, or
+  `additional_description` keys: C12a stores factual identifiers, names, codes,
+  dates, status, dimensions, and geometry only, never the CC BY-NC-SA free text
+  or a `raw` column. The bathymetry attribution contains `Not for navigation.`;
+  keep that warning in the restored API/UI. `EFIS` and `GFW` must be present
+  with `enabled=false` and `license_status='pending'`, with zero rows and no
+  worker app.
 - `DVREF` is present with `enabled=false` and no `amateur_*` rows. Zero DVRef
   rows are expected because the source is callsign-gated; do not "fix" the
   restore by enabling it or inventing data.

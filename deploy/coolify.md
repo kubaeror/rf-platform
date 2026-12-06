@@ -4,7 +4,8 @@ Production runs on a single Coolify instance with image-only deployments
 driven by CI and, for production, a manual environment approval. This guide
 covers the foundation stack and the map frontend:
 PostGIS, Redis, SeaweedFS, the migration job, the API, the scheduled ingestor,
-the live workers, the watchdog, and the frontend.
+the live workers, the worker-runtime open-data apps, the watchdog, and the
+frontend.
 
 ## Resources
 
@@ -143,15 +144,17 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, or an EFIS/GFW app at all: both C12a spectrum/fishing sources are disabled/pending and have no worker code. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
 Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 `rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE,
 OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, UKE DVB-T/T2,
-an approved amateur source (PZK, BrandMeister talkgroups, AllStar, M17), or
-approved Packet Broker LoRaWAN source. Do not create a DVRef app in C8a.
+an approved amateur source (PZK, BrandMeister talkgroups, AllStar, M17), an
+approved maritime source (SIPAM, EMODnet Bathymetry/Seabed Habitats/Human
+Activities), or approved Packet Broker LoRaWAN source. Do not create a DVRef,
+EFIS, GFW, or OpenAIP app while its licence is pending.
 `AMATEUR` is both a pre-existing source key (the UKE Amateur service) and the
 new C8a source category. The admin category filter returns the five C8a
 sources, not the UKE source key; keep the two namespaces distinct in runbooks.
@@ -184,6 +187,10 @@ image or CI.
 | `rf-satnogs-worker` | `satnogs` | Daily | Full SatNOGS satellite and transmitter snapshots (about 1.6 MB + 4.0 MB), joined by NORAD ID then `sat_id`. CC BY-SA 4.0 attribution is stored on every row. Transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog; one budget reservation covers both requests. |
 | `rf-noaa-swpc-worker` | `noaa-swpc` | 5 min | NOAA SWPC space weather: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain and key-free; no secrets. Rows stay in `space_weather_*` and never write UKE `stations`/`network_sites`. |
 | `rf-gios-air-quality-worker` | `gios-air-quality` | 1 hour | GIOŚ EKOINFONET active air-quality stations (about 288) and the current AQ index on the 0–5 scale plus per-pollutant sub-indices. CC BY 4.0, key-free; no secrets. Rows stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
+| `rf-sipam-maritime-worker` | `sipam-maritime` | 30 days (1 h retry) | Official SIPAM Polish maritime zones, ports/roadsteads/marinas, wrecks, restricted/traffic/safety zones, cable/pipeline permits, and offshore wind farms from 14 WFS layers (about 1,944 features in the 2026-12-06 probe) into `external_maritime_features`. CC BY 3.0 PL, key-free; requests EPSG:4326, rejects the `sipam.gov.pl` HTML host trap, and never stores the CC BY-NC-SA `description`/`comments`/`notes`/`additional_description` free text. Per-layer complete-snapshot 50% prune; a failed layer keeps its rows. Never writes UKE `stations`/`network_sites`, C11 `broadcast_*`, or C8a `amateur_*`. |
+| `rf-emodnet-bathymetry-worker` | `emodnet-bathymetry` | 90 days (1 h retry) | EMODnet DTM 2024 depth contours (`emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) into `external_bathymetry_contours`; about 27 `LineString`s with integer `elevation_m`. CC BY 4.0, key-free. The exact attribution includes **“Not for navigation.”**; never present the layer as a chart or use it for route planning. Needs at least 20 contours; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
+| `rf-emodnet-seabed-habitats-worker` | `emodnet-seabed-habitats` | 90 days (1 h retry) | EMODnet EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) into `external_seabed_habitats`; about 410 `MultiPolygon`s. CC BY 4.0, key-free, `MEDIUM` confidence. The HELCOM layer is never requested because its sampled geometry was null. Needs at least 300 polygons; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
+| `rf-emodnet-human-activities-worker` | `emodnet-human-activities` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers into `external_maritime_features` (`source='EMODNET_HA'`): wind-farm points 26, wind-farm polygons 7, pipelines 17, and ports 6. CC BY 4.0, key-free, `MEDIUM` confidence. **Check each layer's GeoNetwork metadata before enabling it**: the general CC BY 4.0 applies “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored; `notes` and place free text are dropped. Per-layer minimums and 50% guards; a failed layer keeps its rows. Never writes UKE/C11/C8a tables and never merges into SIPAM rows. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
 The `DVREF` source and `dvref-ysf` worker row are seeded `enabled=false`; no
@@ -196,7 +203,7 @@ DVRef` attribution stay absent until then.
 
 Each app is a separate Docker-image application with one replica, restart
 always, `ports_exposes=8080`, and no domain. Deploy migration `0037` first,
-then the API/frontend release, then the seventeen deployable apps (plus the
+then the API/frontend release, then the twenty-one deployable apps (plus the
 gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
 `rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
@@ -210,7 +217,14 @@ propagation, air-quality, and broadcast data can render. Deploy
 `rf-m17-reflectors-worker` (`WORKER_SOURCE=m17-reflectors`) after the
 API/frontend release; none needs a source API secret. Deploy PZK only while the
 deployment remains private/non-commercial, and do not deploy a DVRef app.
-The image deploy workflow does not patch their UUIDs, so deploy them manually
+Deploy the four C12a apps
+(`rf-sipam-maritime-worker`, `rf-emodnet-bathymetry-worker`,
+`rf-emodnet-seabed-habitats-worker`, and
+`rf-emodnet-human-activities-worker`) after the API/frontend release; all are
+key-free and need no source API secret. **Do not create EFIS or GFW apps**:
+`EFIS` and `GFW` stay `enabled=false, license_status='pending'`, and C12a has no
+worker code for them. The image deploy workflow does not patch their UUIDs, so
+deploy them manually
 and confirm each writes
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. The
 `rf-lorawan-worker` row in the table stays undeployed while `LORAWAN` is
@@ -391,6 +405,83 @@ SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'
   `network_sites`, and every C11 `broadcast_*` count are unchanged from before
   the first run.
 
+### Phase C12a maritime open-data runbook
+
+Deploy migration `0037` and the API/frontend release first. Then create the four
+maritime worker apps with the shared `DATABASE_URL`/`S3_*` environment, one
+replica, restart always, `ports_exposes=8080`, and no domain:
+
+| App | `WORKER_SOURCE` | Cadence | Scope |
+| --- | --- | --- | --- |
+| `rf-sipam-maritime-worker` | `sipam-maritime` | 30 days (1 h retry) | 14 SIPAM WFS layers into `external_maritime_features`; about 1,944 features in the 2026-12-06 probe. |
+| `rf-emodnet-bathymetry-worker` | `emodnet-bathymetry` | 90 days (1 h retry) | `emodnet:contours` DTM 2024 into `external_bathymetry_contours`; about 27 contours. |
+| `rf-emodnet-seabed-habitats-worker` | `emodnet-seabed-habitats` | 90 days (1 h retry) | EUSeaMap 2025 EUNIS 2019 into `external_seabed_habitats`; about 410 modelled polygons. |
+| `rf-emodnet-human-activities-worker` | `emodnet-human-activities` | 7 days (1 h retry) | Four selected layers into `external_maritime_features`; 26+7+17+6 = 56 features. |
+
+All four sources are key-free; no source API secret is required. **Do not create
+`rf-efis-spectrum-worker` or `rf-gfw-fishing-worker`.** EFIS has no reuse
+licence and GFW is CC BY-NC 4.0, so both sources stay
+`enabled=false, license_status='pending'`, the `efis-spectrum`/`gfw-fishing`
+catalog workers stay disabled, and no C12a API/MVT/UI row may appear for them.
+They are listed only as pending notes.
+
+After the first successful runs, confirm:
+
+```sql
+SELECT count(*) FROM external_maritime_features WHERE source = 'SIPAM'; -- about 1944
+SELECT count(DISTINCT dataset) FROM external_maritime_features WHERE source = 'SIPAM'; -- 14
+SELECT count(*) FROM external_bathymetry_contours; -- about 27
+SELECT count(*) FROM external_seabed_habitats; -- about 410
+SELECT count(*) FROM external_maritime_features WHERE source = 'EMODNET_HA'
+  AND feature_type = 'WIND_FARM_POINT'; -- about 26
+SELECT count(*) FROM external_maritime_features WHERE source = 'EMODNET_HA'
+  AND feature_type = 'WIND_FARM_AREA'; -- about 7
+SELECT count(*) FROM external_maritime_features WHERE source = 'EMODNET_HA'
+  AND feature_type = 'PIPELINE'; -- about 17
+SELECT count(*) FROM external_maritime_features WHERE source = 'EMODNET_HA'
+  AND feature_type = 'PORT_POINT'; -- about 6
+```
+
+The SIPAM total may grow with the official register; the 2026-12-06 live probe
+was 1,944 across 14 layers. Record the actual first-run counts rather than
+forcing the numbers above.
+
+- SIPAM rows store factual identifiers, names, codes, dates, status, dimensions,
+  and geometry only. Confirm none of `description`, `comments`, `notes`, or
+  `additional_description` appears in `attributes` or the API/MVT/UI:
+  `SELECT count(*) FROM external_maritime_features WHERE attributes ?| array['description','comments','notes','additional_description'];`
+  must be `0`.
+- EMODnet Bathymetry is **not for navigation**. The stored attribution contains
+  `Not for navigation.`, `GET /api/v1/maritime/bathymetry` returns
+  `not_for_navigation=true` and the notice `EMODnet Bathymetry is not for
+  navigation.`, and the Morze tab, map popup, and legend show **nie do
+  nawigacji**.
+- EMODnet Seabed Habitats is a modelled EUSeaMap product, not a survey. Confirm
+  the `MEDIUM` confidence and the modelled note stay visible, and that only
+  `emodnet_view:eusm2025_eunis2019_800` is requested (never the HELCOM layer).
+- EMODnet Human Activities is supplementary. Its rows keep `source='EMODNET_HA'`
+  and never merge into SIPAM. Before enabling any layer, read its GeoNetwork
+  metadata and record the metadata URL: EMODnet's general CC BY 4.0 applies
+  “unless indicated otherwise”, and a layer with a different originator licence
+  must be disabled individually. Only factual attributes are stored; `notes`
+  and place free text are absent.
+- Authenticated `GET /api/v1/maritime/{zones,ports,features,bathymetry,habitats,human-activities}`
+  return current data with `license`, `attribution`, `source_url`, `confidence`,
+  and `fetched_at`; `as_of` returns `400`. A disabled or pending source returns
+  no rows.
+- The six MVT layers `maritime_zones`, `maritime_ports`, `maritime_features`,
+  `bathymetry`, `seabed_habitats`, and `human_activities` return data for a
+  Polish Baltic bbox while their sources are enabled/approved. The **Morze**
+  map group is off by default. SIPAM and EMODNET_HA keep separate tile layers
+  even where features overlap.
+- The `/open-data` **Morze** tab renders **Strefy i porty**, **Bezpieczeństwo**,
+  **Infrastruktura**, **Dno morskie**, and **Aktywność człowieka** with the exact
+  SIPAM/EMODnet attributions and the EFIS/GFW pending note. Bathymetry shows
+  **nie do nawigacji**; habitats show the modelled label.
+- `stations`, `station_channels`, `station_sources`, `station_history`,
+  `network_sites`, every C11 `broadcast_*`, and every C8a `amateur_*` count are
+  unchanged from before the first run.
+
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
 environment variables, volumes, and start commands that must survive the
@@ -543,7 +634,9 @@ frontend first, then deploy each worker app manually. For C9a, deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`) only after the API/frontend
 release; it needs no source API key or other new secret. For C8a, deploy the
 four amateur workers after the API/frontend release (PZK only while
-private/non-commercial) and do not deploy a DVRef app.
+private/non-commercial) and do not deploy a DVRef app. For C12a, deploy the
+four SIPAM/EMODnet workers after the API/frontend release and do not create
+EFIS or GFW apps.
 
 ### Digest verification and recording
 
@@ -2563,6 +2656,16 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/amateur/summary
 curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-amateur-tile.mvt -w '%{http_code}\n' \
   https://<host>/api/v1/map/tiles/amateur_nodes/0/0/0.mvt
 
+# 200 with current maritime data; bathymetry carries the navigation warning.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/zones?limit=5
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/bathymetry?limit=5
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/habitats?limit=5
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/human-activities?limit=5
+
+# 200 with a maritime vector tile; may be an empty tile before ingestion.
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-maritime-tile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/maritime_zones/0/0/0.mvt
+
 # 200 with live counts by source/status.
 curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/live/summary
 
@@ -2580,6 +2683,8 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs/events
 
 Finally open `/admin/workers` and confirm the live worker heartbeats are
 recent, then `/map` → **Live** and confirm the four sections render. Open
+`/open-data` → **Morze**, confirm the five sections and the default-off map
+layers render, and check the bathymetry **nie do nawigacji** warning. Open
 `/watchdogs`, confirm the watchdog list and recent alerts render, and queue a
 test alert to a test channel; open `/admin/alerts` and confirm the outbox row
 appears. A `401` means the login failed or the cookie jar is stale; a `403` on a
