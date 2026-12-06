@@ -3,7 +3,7 @@
 # Build the static bundle with the pinned Node major version used in CI. The
 # digest pins the exact multi-arch index image; do not replace it with a
 # floating tag.
-FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
 
 WORKDIR /app
 
