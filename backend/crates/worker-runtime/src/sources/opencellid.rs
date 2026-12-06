@@ -468,6 +468,37 @@ async fn record_cache_error(
     }
 }
 
+/// OpenCelliD sometimes returns its rate-limit/auth errors as HTTP 200 JSON
+/// instead of a 4xx status. Detect the `{"status":"error","message":"..."}`
+/// envelope before treating the body as gzip/CSV.
+fn api_error_message(body: &[u8]) -> Option<String> {
+    let first = body.iter().position(|byte| !byte.is_ascii_whitespace())?;
+    if body[first] != b'{' {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&body[first..]).ok()?;
+    if value.get("status").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    Some(
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown API error")
+            .to_string(),
+    )
+}
+
+/// The download quota resets at UTC midnight; retry a few minutes later.
+fn next_utc_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
+    now.date_naive()
+        .succ_opt()
+        .unwrap_or(now.date_naive())
+        .and_hms_opt(0, 5, 0)
+        .expect("00:05 is a valid time")
+        .and_utc()
+}
+
 /// Fetches the gzip export with conditional headers. `Ok(None)` is a 304 and
 /// leaves the last snapshot untouched. 401/429 write a next-day budget gate;
 /// 5xx is retried up to [`MAX_ATTEMPTS`] total attempts with backoff.
@@ -597,6 +628,23 @@ async fn fetch_snapshot(
             )
             .await;
             bail!("OpenCelliD gzip response exceeds the 16 MiB limit");
+        }
+        if let Some(api_error) = api_error_message(&bytes) {
+            let rate_limited = api_error.contains("RATE_LIMITED");
+            let next_allowed_at = rate_limited.then(|| next_utc_midnight(now));
+            record_cache_error(
+                pool,
+                now,
+                if rate_limited {
+                    fetch_runtime::ErrorStatus::RateLimited
+                } else {
+                    fetch_runtime::ErrorStatus::Error
+                },
+                &format!("OpenCelliD API error: {api_error}"),
+                next_allowed_at,
+            )
+            .await;
+            bail!("OpenCelliD API error: {api_error}");
         }
         let sha256 = hex::encode(Sha256::digest(&bytes));
         return Ok(Some(FetchedSnapshot {
