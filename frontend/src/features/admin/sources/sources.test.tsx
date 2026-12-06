@@ -124,6 +124,7 @@ it('does not expose the worker-only BROADCAST category as a source filter', () =
   expect(SOURCE_CATEGORIES).toContain('AMATEUR')
   expect(SOURCE_CATEGORIES).toContain('MARITIME')
   expect(SOURCE_CATEGORIES).toContain('SPECTRUM')
+  expect(SOURCE_CATEGORIES).toContain('CELLULAR')
 })
 
 describe('AdminSourcesPage', () => {

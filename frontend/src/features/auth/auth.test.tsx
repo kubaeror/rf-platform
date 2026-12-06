@@ -458,6 +458,7 @@ describe('AuthProvider session cache', () => {
     showSeabedHabitats: false,
     showHumanActivities: false,
     showAtlasProbes: false,
+    showCellSites: false,
     showLabels: false,
   }
 
@@ -501,6 +502,7 @@ describe('AuthProvider session cache', () => {
     showSeabedHabitats: false,
     showHumanActivities: false,
     showAtlasProbes: false,
+    showCellSites: false,
     showLabels: true,
   }
 

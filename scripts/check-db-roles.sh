@@ -95,7 +95,8 @@ DECLARE
         'amateur_reflectors', 'amateur_optouts',
         'external_maritime_features', 'external_bathymetry_contours',
         'external_seabed_habitats',
-        'infra_atlas_probe'
+        'infra_atlas_probe',
+        'cell_sites'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'

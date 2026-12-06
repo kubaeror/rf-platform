@@ -1876,6 +1876,49 @@ export interface AtlasProbesParams {
 }
 
 /**
+ * Phase C14a OpenCelliD cell observation. `precision` is always `"estimated"`:
+ * the source publishes community-estimated positions, not exact tower
+ * coordinates. A row without a usable Polish coordinate keeps null
+ * `lat`/`lon`/`geometry`/`bbox` and is available by id only; the bbox list
+ * cannot return it. `raw` is never part of the payload.
+ */
+export interface CellSite {
+  id: number
+  source: string
+  external_id: string
+  radio: string
+  mcc: number
+  mnc: number | null
+  lac: number | null
+  cid: number | null
+  pci_psc: number | null
+  range_m: number | null
+  samples: number | null
+  first_seen_at: string | null
+  updated_at: string | null
+  fetched_at: string
+  precision: string
+  license: string
+  attribution: string
+  lat: number | null
+  lon: number | null
+  geometry: Geometry | null
+  bbox: BBox | null
+}
+
+export type CellSitesResponse = Page<CellSite>
+
+export interface CellSitesParams {
+  /** Required by the API: `minLon,minLat,maxLon,maxLat`. */
+  bbox: string
+  radio?: string
+  mcc?: number
+  mnc?: number
+  limit?: number
+  offset?: number
+}
+
+/**
  * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
  * disabled/pending with `record_count=0` and must stay a notice only.
  */

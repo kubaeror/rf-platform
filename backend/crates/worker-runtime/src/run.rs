@@ -40,6 +40,7 @@ pub enum WorkerSource {
     EmodnetHabitats,
     EmodnetHa,
     Atlas,
+    OpenCellId,
 }
 
 impl WorkerSource {
@@ -71,6 +72,7 @@ impl WorkerSource {
             Self::EmodnetHabitats => "emodnet-seabed-habitats",
             Self::EmodnetHa => "emodnet-human-activities",
             Self::Atlas => "c13-atlas",
+            Self::OpenCellId => "opencellid",
         }
     }
 
@@ -102,6 +104,7 @@ impl WorkerSource {
             Self::EmodnetHabitats => "EMODNET_HABITATS",
             Self::EmodnetHa => "EMODNET_HA",
             Self::Atlas => "RIPE_ATLAS",
+            Self::OpenCellId => "OPENCELLID",
         }
     }
 
@@ -132,14 +135,15 @@ impl WorkerSource {
             Self::EmodnetBathymetry | Self::EmodnetHabitats => Duration::from_secs(7_776_000),
             Self::EmodnetHa => Duration::from_secs(604_800),
             Self::Atlas => Duration::from_secs(86_400),
+            Self::OpenCellId => Duration::from_secs(86_400),
         }
     }
 
     /// Delay before the next attempt after a failed run. The archival B5
     /// source is fetched yearly on success, but transient failures must not
     /// wait a year; OSM, LoRaWAN, PZK, BrandMeister talkgroups, AllStar, M17,
-    /// SIPAM, the three EMODnet maritime sources, and RIPE Atlas retry hourly,
-    /// and every other source keeps its normal interval.
+    /// SIPAM, the three EMODnet maritime sources, RIPE Atlas, and OpenCelliD
+    /// retry hourly, and every other source keeps its normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
             Self::UkeSiibBroadband
@@ -153,7 +157,8 @@ impl WorkerSource {
             | Self::EmodnetBathymetry
             | Self::EmodnetHabitats
             | Self::EmodnetHa
-            | Self::Atlas => Duration::from_secs(3_600),
+            | Self::Atlas
+            | Self::OpenCellId => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
         }
@@ -337,6 +342,7 @@ async fn run_inner(
             }
             WorkerSource::EmodnetHa => crate::sources::emodnet_ha::run(pool, &policy).await,
             WorkerSource::Atlas => crate::sources::atlas::run(pool, &policy).await,
+            WorkerSource::OpenCellId => crate::sources::opencellid::run(pool, &policy).await,
         }
     })
     .await?;
@@ -696,6 +702,32 @@ mod tests {
         );
         assert_eq!(
             WorkerSource::Atlas.wait_after(&success()),
+            Duration::from_secs(86_400)
+        );
+    }
+
+    #[test]
+    fn opencellid_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(WorkerSource::OpenCellId.worker_name(), "opencellid");
+        assert_eq!(WorkerSource::OpenCellId.source_key(), "OPENCELLID");
+        assert_eq!(
+            WorkerSource::OpenCellId.interval(),
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(
+            WorkerSource::OpenCellId.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OpenCellId.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OpenCellId.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OpenCellId.wait_after(&success()),
             Duration::from_secs(86_400)
         );
     }

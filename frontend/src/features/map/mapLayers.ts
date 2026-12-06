@@ -18,6 +18,10 @@ import {
   AMATEUR_STATUS_COLOR_EXPRESSION,
 } from '@/features/amateur/amateur'
 import { ATLAS_STATUS_COLOR_EXPRESSION } from '@/features/atlas/atlas'
+import {
+  CELL_RADIO_COLOR_EXPRESSION,
+  CELLS_LAYER_MIN_ZOOM,
+} from '@/features/cells/cells'
 import { DAB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dab'
 import { DVB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dvb'
 import {
@@ -83,6 +87,7 @@ export const LAYER_IDS = {
   humanActivityPipelineLines: 'human-activities-pipeline-lines',
   humanActivityPointCircles: 'human-activities-point-circles',
   atlasProbeCircles: 'atlas-probes-circles',
+  cellSiteCircles: 'cell-sites-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -154,6 +159,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
   LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.cellSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -1246,6 +1252,39 @@ function atlasProbeCircleLayer(): AddLayerObject {
   }
 }
 
+/**
+ * Phase C14a OpenCelliD cells. The MVT endpoint only answers z >= 10, so the
+ * layer is hidden below that zoom instead of drawing overzoomed low-zoom
+ * markers. Colours follow the radio legend; the popup carries the estimated
+ * position caveat and the CC BY-SA attribution.
+ */
+function cellSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.cellSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.cellSites,
+    'source-layer': 'cell_sites',
+    minzoom: CELLS_LAYER_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        10,
+        3,
+        12,
+        5,
+        14,
+        7.5,
+      ],
+      'circle-color': CELL_RADIO_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -1629,6 +1668,8 @@ export function layersForTileLayer(
       ]
     case 'atlas_probes':
       return [LAYER_IDS.atlasProbeCircles]
+    case 'cell_sites':
+      return [LAYER_IDS.cellSiteCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -1734,6 +1775,9 @@ export function addLayerForTileLayer(
     case 'atlas_probes':
       map.addLayer(atlasProbeCircleLayer())
       return
+    case 'cell_sites':
+      map.addLayer(cellSiteCircleLayer())
+      return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
       map.addLayer(liveRepeaterLabelLayer())
@@ -1835,6 +1879,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'seabed_habitats')
   addLayerForTileLayer(map, 'human_activities')
   addLayerForTileLayer(map, 'atlas_probes')
+  addLayerForTileLayer(map, 'cell_sites')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   addLayerForTileLayer(map, 'live_aprs')
@@ -2100,6 +2145,11 @@ export function applyVisibility(
     map,
     LAYER_IDS.atlasProbeCircles,
     currentVisible && filters.showAtlasProbes,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.cellSiteCircles,
+    currentVisible && filters.showCellSites,
   )
   setLayerVisibility(
     map,

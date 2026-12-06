@@ -39,6 +39,7 @@ export type CurrentTileLayer =
   | 'seabed_habitats'
   | 'human_activities'
   | 'atlas_probes'
+  | 'cell_sites'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -78,6 +79,7 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'seabed_habitats',
   'human_activities',
   'atlas_probes',
+  'cell_sites',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -107,6 +109,7 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   seabed_habitats: SOURCE_IDS.seabedHabitats,
   human_activities: SOURCE_IDS.humanActivities,
   atlas_probes: SOURCE_IDS.atlasProbes,
+  cell_sites: SOURCE_IDS.cellSites,
 }
 
 /**

@@ -36,6 +36,7 @@ import { EMPTY_VALUE, formatCount, formatDate } from '@/lib/format'
 import { AirQualityList } from '@/features/environment/AirQualityList'
 import { AmateurPage } from '@/features/amateur/AmateurPage'
 import { AtlasPage } from '@/features/atlas/AtlasPage'
+import { CellsPage } from '@/features/cells/CellsPage'
 import { DabList } from '@/features/broadcast/DabList'
 import { DvbList } from '@/features/broadcast/DvbList'
 import { MaritimePage } from '@/features/maritime/MaritimePage'
@@ -1174,7 +1175,8 @@ export function OpenDataPage() {
           repeatery PZK i węzły AllStar, talkgrupy BrandMeister oraz reflektory
           M17, a także dane morskie SIPAM i EMODnet (strefy, porty,
           bezpieczeństwo, batymetria, siedliska i aktywność człowieka) oraz
-          próbniki RIPE Atlas z przybliżoną lokalizacją.
+          próbniki RIPE Atlas z przybliżoną lokalizacją i stacje bazowe
+          OpenCelliD dla MCC 260 (pozycje szacowane).
         </p>
       </div>
 
@@ -1213,6 +1215,9 @@ export function OpenDataPage() {
           <TabsTrigger value="atlas" className="max-lg:min-h-11">
             Infrastruktura sieci
           </TabsTrigger>
+          <TabsTrigger value="cells" className="max-lg:min-h-11">
+            Sieć komórkowa
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -1247,6 +1252,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="atlas">
           <AtlasPage />
+        </TabsContent>
+        <TabsContent value="cells">
+          <CellsPage />
         </TabsContent>
       </Tabs>
     </section>

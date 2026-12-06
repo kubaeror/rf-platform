@@ -253,6 +253,14 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
             }
             Ok(None)
         }
+        TileLayer::CellSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for cell_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }
@@ -283,6 +291,14 @@ fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String
             if source.is_some() {
                 return Err(ApiError::bad_request(
                     "source is not supported for atlas_probes tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::CellSites => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for cell_sites tiles",
                 ));
             }
             Ok(None)

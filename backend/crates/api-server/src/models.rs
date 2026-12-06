@@ -1065,6 +1065,55 @@ pub struct AtlasProbeQuery {
     pub offset: Option<u32>,
 }
 
+/// One current OpenCelliD cell observation.
+///
+/// OpenCelliD positions are community estimates, never exact tower
+/// coordinates. `precision` is always `"estimated"`; `range_m` and `samples`
+/// are the published upstream values, null when absent. A row the source
+/// published without a usable Polish coordinate keeps `lat`/`lon`/`geometry`/
+/// `bbox` null and is never mapped. `license`/`attribution` repeat the exact
+/// CC BY-SA 4.0 provenance on every row; `raw` is never exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellSite {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub radio: String,
+    pub mcc: i16,
+    pub mnc: Option<i16>,
+    pub lac: Option<i64>,
+    pub cid: Option<i64>,
+    pub pci_psc: Option<i32>,
+    pub range_m: Option<i32>,
+    pub samples: Option<i32>,
+    pub first_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub fetched_at: DateTime<Utc>,
+    pub precision: String,
+    pub license: String,
+    pub attribution: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub geometry: Option<Value>,
+    pub bbox: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CellSiteQuery {
+    pub bbox: Option<String>,
+    pub radio: Option<String>,
+    pub mcc: Option<i32>,
+    pub mnc: Option<i32>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CellSiteDetailQuery {
+    pub as_of: Option<String>,
+}
+
 /// How well a scanned channel reaches the receiver.
 ///
 /// This mirrors `rf_engine::propagation::Audibility` on the wire without
