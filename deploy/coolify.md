@@ -14,7 +14,7 @@ frontend.
 | PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots and manual imports. |
-| Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Runs schema migrations with the owner role, then the role bootstrap. |
+| Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/migrate:sha-<commit>` | Runs `sqlx migrate run` with the owner role. Rerun `scripts/bootstrap-db-roles.sh` separately after a migration that adds relations for the least-privilege service roles; the migration entrypoint does not run the bootstrap. |
 | API | Docker image application | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Axum HTTP API on port 8080. |
 | Ingestor image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
 | Backup image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/backup:sha-<commit>` | PostGIS dump and SeaweedFS archive; run by host systemd timers. |
