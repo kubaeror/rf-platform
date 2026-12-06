@@ -148,7 +148,8 @@ rf-platform/
     │   ├── 0033_phase_c10_gios_air_quality.sql
     │   ├── 0034_phase_c11_uke_dab.sql
     │   ├── 0035_phase_c11b_uke_dvb.sql
-    │   └── 0036_phase_c8a_amateur_networks.sql
+    │   ├── 0036_phase_c8a_amateur_networks.sql
+    │   └── 0037_phase_c12a_maritime.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -458,6 +459,17 @@ Git and must never be committed.
   PZK repeaters and opens a popup with callsign, modes, TX/RX, signed offset,
   status, location, update time, and PZK attribution. DVRef is listed as
   pending/disabled and never renders data.
+- The `/open-data` **Morze** tab groups current-only maritime data into
+  **Strefy i porty**, **Bezpieczeństwo**, **Infrastruktura**, **Dno morskie**,
+  and **Aktywność człowieka**, with search/type/status filters, bbox pagination
+  above 200 rows, and a source/licence/attribution block per section. SIPAM
+  rows are labelled official; EMODnet Human Activities rows are supplementary.
+  The map group **Morze** has six default-off sub-layers (`maritime_zones`,
+  `maritime_ports`, `maritime_features`, `bathymetry`, `seabed_habitats`, and
+  `human_activities`), keeps SIPAM and EMODNET_HA features in separate sources,
+  and shows the bathymetry warning **nie do nawigacji** in the popup, legend,
+  and attribution. EFIS/GFW are shown only as pending notes and never render
+  data.
 - The map is MapLibre GL with the OpenFreeMap dark style from
   `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
   `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
@@ -622,9 +634,9 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0036` (`EXPECTED_SCHEMA_VERSION` 36).
-The seeded catalogs contain 40 `source_catalog` rows and 29 `worker_catalog`
-rows, and the `/admin/data-status` worker list has the same 29 rows; the
+The current schema is migration `0037` (`EXPECTED_SCHEMA_VERSION` 37).
+The seeded catalogs contain 46 `source_catalog` rows and 35 `worker_catalog`
+rows, and the `/admin/data-status` worker list has the same 35 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
 `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
@@ -632,7 +644,18 @@ rows, and the `/admin/data-status` worker list has the same 29 rows; the
 `enabled=false, license_status='approved'` with `auth_mode='FREE_APPROVAL'` and
 `api_key_env='DVREF_CALLSIGN'` until a licensed callsign is configured. PZK is
 enabled only under its private/non-commercial exception and must be disabled if
-the deployment becomes public or commercial. The `GIOS` source is seeded
+the deployment becomes public or commercial. The four C12a maritime sources
+`SIPAM`, `EMODNET_BATHY`, `EMODNET_HABITATS`, and `EMODNET_HA` are seeded
+`enabled=true, license_status='approved'` (key-free); `EFIS` and `GFW` stay
+`enabled=false, license_status='pending'` because their reuse licences are not
+confirmed. The four enabled maritime sources use `refresh_interval_secs=3600`
+because the shared fetch-budget engine also uses it as the minimum retry
+interval, so a failed run may retry after one hour; their real cadence remains
+the worker `schedule` values: SIPAM monthly (`2592000s`), EMODnet Bathymetry and
+Seabed Habitats quarterly (`7776000s`), and Human Activities weekly (`604800s`).
+The shared fetch-budget engine reserves one unit per worker run, not per HTTP
+request: a SIPAM run makes 14 first-page requests plus pagination/retries but
+consumes one of its 30 daily budget units. The `GIOS` source is seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free), and the
 `NOAA_SWPC` source is also seeded `enabled=true, license_status='approved'`
 (public domain, key-free), while the `LORAWAN` source is seeded
@@ -694,6 +717,26 @@ major PostgreSQL upgrade before restoring or migrating production.
   opt-outs are checked before every worker upsert. Rows store public callsigns
   and repeater/reflector metadata only: no owner names, emails, postal
   addresses, or IPs, and no public bulk export.
+- **`external_maritime_features`** — one generic PostGIS table for SIPAM
+  maritime zones, ports, wrecks, restricted zones, traffic routes, cables,
+  safety zones, and offshore wind farms and for selected EMODnet Human
+  Activities layers. Geometry is generic because the sources mix points, lines,
+  and polygons; `source` and `feature_type` separate the official SIPAM layers
+  from supplementary EMODnet data. `attributes` is factual data only: SIPAM
+  CC BY-NC-SA free-text descriptions, comments, notes, and
+  `additional_description` are never stored. The SIPAM worker covers 14 layers
+  (about 1,944 features in the 2026-12-06 probe) and the Human Activities worker
+  covers four layers (26+7+17+6 = 56 features); both guard each layer separately
+  and prune only a complete snapshot above 50% of current.
+- **`external_bathymetry_contours`** — EMODnet DTM 2024 depth contours in
+  EPSG:4326, one `LineString` per contour with integer `elevation_m` (27 in the
+  probe). The data is CC BY 4.0 and **not for navigation**; API metadata, map
+  popups, legends, and docs must keep that warning visible.
+- **`external_seabed_habitats`** — modelled EUSeaMap 2025 EUNIS 2019 (800 m)
+  seabed-habitat `MultiPolygon`s clipped to the Polish Baltic bbox (410 in the
+  probe), including the EUNIS code/description, level-2 class, substrate,
+  biozone, energy, salinity, oxygen, and MSFD broad-scale habitat fields. The
+  HELCOM layer is not used because its sampled geometry was null.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1107,6 +1150,10 @@ regulatory `stations`/`network_sites` tables.
 | `satnogs` | `SATNOGS` | Daily | Full SatNOGS satellite and transmitter snapshots, joined by NORAD ID then `sat_id`. CC BY-SA 4.0 with attribution; transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog. |
 | `noaa-swpc` | `NOAA_SWPC` | 5 min | NOAA SWPC space-weather products from `https://services.swpc.noaa.gov/`: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain, key-free, no secrets; attribute NOAA SWPC (“Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.”). One budget unit per run (`daily_budget=350`). Data stay in `space_weather_*` tables and never write UKE `stations`/`network_sites`. |
 | `gios-air-quality` | `GIOS` | 1 hour | GIOŚ EKOINFONET active air-quality stations (about 288) and the current AQ index on the 0–5 scale (0 best, 5 worst) plus per-pollutant sub-indices. CC BY 4.0, key-free, no secrets; attribute “Źródło danych: GIOŚ - EKOINFONET”. The hourly sweep fetches the active station list and each station's index at most once per hour (`daily_budget=24`). Data stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
+| `sipam-maritime` | `SIPAM` | 30 days (1 h retry) | Official Polish maritime zones, ports/roadsteads/marinas, wrecks, restricted/traffic/safety zones, cable/pipeline permits, and offshore wind farms from the `ogc.sipam.gov.pl` WFS across 14 layers (about 1,944 features in the 2026-12-06 probe). CC BY 3.0 PL, key-free, `HIGH` confidence. Requests `srsName=EPSG:4326`, paginates with `count`/`startIndex`, rejects the HTML host trap, and stores factual identifiers, names, codes, dates, status, dimensions, and geometry only: SIPAM `description`, `comments`, `notes`, and `additional_description` are CC BY-NC-SA and are never stored or served. A failed layer leaves its rows and prune untouched; a complete layer is pruned only above 50% of current. Data stay in `external_maritime_features`. |
+| `emodnet-bathymetry` | `EMODNET_BATHY` | 90 days (1 h retry) | EMODnet DTM 2024 depth contours (`emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) as EPSG:4326 `LineString`s with integer `elevation_m`; 27 contours in the probe. CC BY 4.0, key-free. The stored attribution includes **“Not for navigation.”** and the API, popup, legend, and docs repeat it. A run needs at least 20 contours; prune only on a complete snapshot above 50% of current. Data stay in `external_bathymetry_contours`. |
+| `emodnet-seabed-habitats` | `EMODNET_HABITATS` | 90 days (1 h retry) | EMODnet Seabed Habitats EUSeaMap 2025 EUNIS 2019 (800 m), layer `emodnet_view:eusm2025_eunis2019_800`, Polish Baltic bbox `14.2,53.8,19.0,54.9`; 410 modelled `MultiPolygon`s in the probe. CC BY 4.0, key-free; `MEDIUM` confidence because the map is modelled, not surveyed. The HELCOM layer is never requested because its sampled geometry was null. A run needs at least 300 polygons; prune only on a complete snapshot above 50% of current. Data stay in `external_seabed_habitats`. |
+| `emodnet-human-activities` | `EMODNET_HA` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers: `windfarms` (26 Polish points), `windfarmspoly` (7 polygons), `pipelines` (17 lines), and `portlocations` (6 ports), each fetched completely with its own country CQL filter. CC BY 4.0, key-free, `MEDIUM` confidence. Before enabling a layer, read its GeoNetwork metadata: EMODnet general terms are CC BY 4.0 “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored (`name`, `status`, `power_mw`, `n_turbines`, `area_sqkm`, `length_m`, `year`, `dist_coast`, `operator`); `notes` and place free text are dropped. Per-layer minimums and 50% guards apply; a failed layer keeps its rows. Data stay in `external_maritime_features` with `source='EMODNET_HA'` and never merge into SIPAM rows. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
 | `lorawan-gateways` | `LORAWAN` | 3 hours (gated) | Packet Broker Mapper LoRaWAN gateways within a 500 km circle around central Poland, clipped to the national bbox. The worker scrubs `administrativeContact` and `technicalContact` before storing raw data and infers `frequency_plan='EU_863_870'` with source `inferred_pl` for rows inside the bbox; the upstream API publishes no frequency plan. The source is **disabled** and `license_status='pending'` because Packet Broker Mapper has no explicit data-reuse licence (its OpenAPI metadata is Apache-2.0 only). Written permission must be recorded from `ops@packetbroker.net` before flipping the row to enabled/approved. The worker exits before any network request while gated, and no API/MVT row is exposed. Do not deploy a LoRaWAN worker app while pending. |
 
@@ -1154,8 +1201,8 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0036`
-first, then the API/frontend release, then the seventeen deployable Phase B/C
+secrets and must never be baked into the image or CI. Deploy migration `0037`
+first, then the API/frontend release, then the twenty-one deployable Phase B/C
 worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
 `rf-uke-dab-worker` with `WORKER_SOURCE=uke-dab`, and
@@ -1169,6 +1216,23 @@ source; none needs a source API secret. Deploy
 `rf-m17-reflectors-worker` with `WORKER_SOURCE=m17-reflectors` only after the
 API and frontend release; none needs a source API secret. Deploy PZK only while
 this deployment remains private/non-commercial. Do not deploy a DVRef app.
+Deploy the four C12a maritime workers after the API/frontend release:
+`rf-sipam-maritime-worker` (`WORKER_SOURCE=sipam-maritime`),
+`rf-emodnet-bathymetry-worker` (`WORKER_SOURCE=emodnet-bathymetry`),
+`rf-emodnet-seabed-habitats-worker`
+(`WORKER_SOURCE=emodnet-seabed-habitats`), and
+`rf-emodnet-human-activities-worker`
+(`WORKER_SOURCE=emodnet-human-activities`). They are key-free and need no
+source API secret. **Do not deploy EFIS or GFW apps**: both sources stay
+`enabled=false, license_status='pending'`, and C12a has no `efis-spectrum` or
+`gfw-fishing` code path. After the maritime workers' first runs, confirm about
+1,944 SIPAM rows across 14 datasets, 27 `external_bathymetry_contours`, 410
+`external_seabed_habitats`, and 56 EMODNET_HA rows (26 wind-farm points, 7
+wind-farm polygons, 17 pipelines, 6 ports). Confirm the maritime API and six
+default-off map layers render, bathymetry shows **not for navigation**, SIPAM
+`attributes` contain none of `description`/`comments`/`notes`/
+`additional_description`, and UKE `stations`/`network_sites`, C11
+`broadcast_*`, and C8a `amateur_*` counts are unchanged.
 After the GIOŚ worker's first run,
 confirm about 288 rows in `env_stations`, current `aqi` rows in `env_current`,
 and data in the environment API and the default-off `air_quality` map layer,
@@ -1745,6 +1809,43 @@ attribution: `Dane: przemienniki.net / PZK`, `Dane: BrandMeister`,
 `Dane: AllStarLink (CC BY-SA 4.0)`, and
 `M17 Project hostfiles (CC BY 4.0); data provided by DVRef`.
 
+### Maritime open data (C12a)
+
+All maritime routes require a session and are read-only. SIPAM and EMODnet
+ingestion is owned by the four `worker-runtime` sources; these endpoints never
+write UKE `stations`/`network_sites`, C11 `broadcast_*`, or C8a `amateur_*`.
+Every response repeats `source`, `dataset`, `external_id`, `license`,
+`attribution`, `source_url`, `confidence`, and `fetched_at`, and exposes only a
+compact factual `properties` object plus GeoJSON `geometry`/`bbox`. SIPAM
+`description`, `comments`, `notes`, and `additional_description` are CC BY-NC-SA
+free text and never appear in the API, MVT, or UI. A source that is disabled or
+not licence-approved returns no rows; this is why EFIS and GFW remain absent.
+All maritime routes are current-only and reject `as_of` with `400`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/maritime/zones` | SIPAM EEZ, territorial sea, contiguous zone, and baseline. Query: `type` (`eez`/`territorial_sea`/`contiguous_zone`/`baseline`), `bbox`, `limit`, `offset`. |
+| `GET` | `/api/v1/maritime/ports` | SIPAM ports, roadsteads, and marinas. Query: `type` (`port`/`roadstead`/`marina`), `q`, `bbox`, `limit`, `offset`. |
+| `GET` | `/api/v1/maritime/features` | SIPAM wrecks, restricted zones, traffic routes, cables/pipelines, safety zones, and wind farms. Query: `type` (`wreck`/`restricted_zone`/`traffic_route`/`cable_pipeline`/`safety_zone`/`wind_farm`/`investment_permit`), `status`, `q`, `bbox`, `limit`, `offset`. The `investment_permit` filter is accepted for contract stability, but C12a does not ingest `a_view_investment_permit`, so it returns no rows. |
+| `GET` | `/api/v1/maritime/bathymetry` | EMODnet DTM 2024 contours. Query: `bbox`, `min_elevation_m`, `max_elevation_m`, `limit`, `offset`. The response includes `not_for_navigation=true` and the notice **EMODnet Bathymetry is not for navigation.** |
+| `GET` | `/api/v1/maritime/habitats` | EUSeaMap 2025 EUNIS habitats. Query: `bbox`, `eunis2019`, `substrate`, `biozone`, `limit`, `offset`. The map is modelled, not a survey. |
+| `GET` | `/api/v1/maritime/human-activities` | Selected EMODnet Human Activities layers. Query: `type` (`wind_farm`/`pipeline`/`port`), `status`, `q`, `bbox`, `limit`, `offset`. SIPAM features never appear here. |
+
+Exact attributions carried by the API and UI:
+
+- SIPAM: `Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)`
+- Bathymetry: `EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.`
+- Habitats: `Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.`
+- Human Activities: `This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer. CC BY 4.0.`
+
+The `/open-data` **Morze** tab and the default-off **Morze** map group render
+the same data. SIPAM is official; EMODnet Human Activities is supplementary, so
+the two sources keep separate map sources and tile layers even where features
+overlap. Bathymetry is a reference surface **not for navigation** and must never
+be presented as a chart or used for route planning. EFIS (no reuse licence) and
+GFW (CC BY-NC 4.0) are listed only as disabled/pending and have no app, worker,
+API, or MVT layer in C12a.
+
 ### Air quality (GIOŚ)
 
 All air-quality routes require a session and are read-only. The
@@ -1818,7 +1919,8 @@ with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `links`, `network_sites`, `external_sites`, `broadband_sites`, `airports`,
 `navaids`, `airspaces`, `live_repeaters`, `live_sondes`, `live_aprs`,
 `lorawan_gateways`, `air_quality`, `broadcast_sites`, `broadcast_dvb_sites`,
-`amateur_nodes`, and `web_sdrs`; `z` is
+`amateur_nodes`, `maritime_zones`, `maritime_ports`, `maritime_features`,
+`bathymetry`, `seabed_habitats`, `human_activities`, and `web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
@@ -1826,7 +1928,8 @@ map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
 airports, navaids, airspaces, external-site, broadband, LoRaWAN, air-quality,
-broadcast, and amateur layers are current-only and reject `as_of` with `400`.
+broadcast, amateur, and maritime layers are current-only and reject `as_of` with
+`400`.
 `amateur_nodes` is the PZK repeater layer, default off in the map; it returns
 only PZK nodes with a point and never exposes `raw`, contact fields, or the
 pending DVRef source.
@@ -1836,7 +1939,13 @@ and observation time; it is off by default in the map. `lorawan_gateways` is
 empty while
 `LORAWAN` is disabled/pending and returns one feature per physical gateway (EUI
 when present, otherwise the registration key), with the most recently updated
-registration as the representative. Tiles require the same session cookie
+registration as the representative. The C12a layers are `maritime_zones`,
+`maritime_ports`, and `maritime_features` from SIPAM (hard-coded source gate, no
+NC-SA free text), `bathymetry` from EMODNET_BATHY (`elevation_m`),
+`seabed_habitats` from EMODNET_HABITATS (`eunis2019_code`/`eunis_level2`), and
+`human_activities` from EMODNET_HA only. They are current-only, default off, and
+return no feature for a disabled or pending source. Tiles require the same
+session cookie
 as every other data route. Live tiles use `private, max-age=30` with ETag/304 and
 reject `as_of` with `400`.
 
@@ -1963,6 +2072,12 @@ attribution.
 | BrandMeister talkgroups | DMR talkgroup directory (`https://api.brandmeister.network/v2/talkgroup`) | Public BrandMeister talkgroup data; attribute `Dane: BrandMeister`. The endpoint is an object map `{tgid: name}`, not an array. C8a stores talkgroups only: BrandMeister devices and hotspots remain in the existing live-worker layer and are never duplicated here. A truncated map below 1,000 unique talkgroups or half the stored catalog is rejected; about 1,851 talkgroups. Opt-outs are honored. |
 | AllStarLink nodes | AllStarLink AllMon node directory (`https://allmondb.allstarlink.org/allmondb.php`) | **CC BY-SA 4.0** — attribute `Dane: AllStarLink (CC BY-SA 4.0)`. Use **AllMon only**; never fetch or parse `gennodes.php`, and store no IP addresses. The free-text location is kept as text and never geocoded, and no coordinates are invented. Filter to Polish callsign prefixes (`SP`/`SQ`/`SR`/`SN`/`SO`/`HF`/`3Z` plus a district digit); about 66 nodes. Opt-outs are honored. The AllStar content is CC BY-SA 4.0; share-alike applies to any bulk re-export of a derived database. |
 | M17 reflectors | M17 Project host-file reflector directory (`https://raw.githubusercontent.com/M17-Project/hostfiles/main/M17Hosts.json`) | **CC BY 4.0** — attribute `M17 Project hostfiles (CC BY 4.0); data provided by DVRef`. Accept a snapshot only when `_metadata.license` is CC BY 4.0 and the attribution credits DVRef. About 234 reflectors (3 PL); public designator/name/modules/port/country/sponsor metadata only, with the public DNS hostname when present; raw IPv4 addresses are never stored or served, and there are no coordinates. Opt-outs are honored. |
+| SIPAM | Official Polish maritime zones, ports/roadsteads/marinas, wrecks, restricted/traffic/safety zones, cable/pipeline permits, and offshore wind farms (`https://ogc.sipam.gov.pl/geoserver/SIPAM/ows`, 14 layers) | **CC BY 3.0 PL** — attribute `Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)`. Store factual identifiers, names, codes, dates, legal status, dimensions, and geometry only. SIPAM `description`, `comments`, `notes`, and `additional_description` are **CC BY-NC-SA 3.0 PL** and must never be stored, served, or shown; the worker and API drop those keys and `raw`. About 1,944 features in the 2026-12-06 live probe (allow for source growth). Monthly cadence with a one-hour retry; data stay in `external_maritime_features` and never write UKE/C11/C8a tables. |
+| EMODnet Bathymetry | DTM 2024 depth contours (`https://ows.emodnet-bathymetry.eu/wfs`, `emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) | **CC BY 4.0** — attribute `EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.` The DTM is **not for navigation**: never use it for route planning, safety-of-life, chart replacement, or engineering. About 27 contours in the probe. Quarterly cadence with a one-hour retry; data stay in `external_bathymetry_contours`. |
+| EMODnet Seabed Habitats | EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`https://ows.emodnet-seabedhabitats.eu/geoserver/emodnet_view/wfs`, `emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) | **CC BY 4.0** — attribute `Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.` The product is **modelled, not surveyed**; keep that label visible. About 410 polygons in the probe. Ingest only the named EUSeaMap layer and never the HELCOM layer, whose sampled geometry was null. Quarterly cadence with a one-hour retry; data stay in `external_seabed_habitats`. |
+| EMODnet Human Activities | Selected Polish layers: wind-farm points (26), wind-farm polygons (7), pipelines (17), and port points (6) (`https://ows.emodnet-humanactivities.eu/wfs`) | **CC BY 4.0** — attribute `This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer. CC BY 4.0.` EMODnet terms are CC BY 4.0 “unless indicated otherwise”, so before enabling each layer read its GeoNetwork metadata and record the metadata URL; a layer with a different originator licence must be disabled individually. Store factual attributes only (`name`, `status`, `power_mw`, `n_turbines`, `area_sqkm`, `length_m`, `year`, `dist_coast`, `operator`), never `notes` or place free text, and never merge into SIPAM rows. Weekly cadence with a one-hour retry; data stay in `external_maritime_features` with `source='EMODNET_HA'`. |
+| EFIS | ECO Frequency Information System Polish allocations/applications (**disabled/pending**) | **No reuse licence stated**; public availability is not permission to redistribute. The source is seeded `enabled=false`, `license_status='pending'`, and the `efis-spectrum` worker is disabled. C12a implements no EFIS worker, app, API, MVT, or UI data; keep it absent until ECO gives written terms. |
+| Global Fishing Watch | AIS-derived apparent fishing effort (**disabled/pending**) | **CC BY-NC 4.0**, non-commercial only, account/token required. The source is seeded `enabled=false`, `license_status='pending'`, and the `gfw-fishing` worker is disabled. C12a implements no GFW worker, app, API, MVT, or UI data; keep the token out of the browser and do not enable it without a non-commercial legal decision and an approved account. |
 | DVRef YSF reflectors | DVRef YSF reflector directory (**disabled/pending**) | **CC BY 4.0** — attribute `Reflector data provided by DVRef`. The source is seeded `enabled=false`, `auth_mode='FREE_APPROVAL'`, and `api_key_env='DVREF_CALLSIGN'`; it requires a licensed callsign and a DVRef contact, and no DVRef worker is implemented or deployed in C8a. No DVRef data is requested, stored, or shown until that gate is satisfied. Never invent a callsign. |
 | IMGW | Weather/hydrology (**deferred, not enabled**) | No IMGW data are ingested in this release. The source has no seed, worker, API, or map layer; its CC BY-NC-ND legal review is still pending. Do not enable or deploy an IMGW worker until that review is approved and a separate plan lands. |
 | GeoNames | City centroids for city-only stations | **CC BY 4.0** — attribute “GeoNames, CC BY 4.0”; pinned Poland dump (`PL.zip`, 2026-11-07, SHA-256 `3ce3f91f4779da6d3ea0c9c60e96d31ae1dd9c1dfbc0b359020c14050718c96b`), derived table `data/geonames-pl-cities.tsv`. |

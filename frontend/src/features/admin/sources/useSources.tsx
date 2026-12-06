@@ -27,6 +27,8 @@ export const SOURCE_CATEGORIES = [
   'GEOSPATIAL',
   'DERIVED',
   'AMATEUR',
+  'MARITIME',
+  'SPECTRUM',
 ] as const
 
 /** Every auth mode accepted by the source catalog. */

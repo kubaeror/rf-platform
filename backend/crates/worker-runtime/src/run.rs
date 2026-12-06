@@ -35,6 +35,10 @@ pub enum WorkerSource {
     LorawanGateways,
     NoaaSwpc,
     GiosAirQuality,
+    Sipam,
+    EmodnetBathymetry,
+    EmodnetHabitats,
+    EmodnetHa,
 }
 
 impl WorkerSource {
@@ -61,6 +65,10 @@ impl WorkerSource {
             Self::LorawanGateways => "lorawan-gateways",
             Self::NoaaSwpc => "noaa-swpc-worker",
             Self::GiosAirQuality => "gios-air-quality",
+            Self::Sipam => "sipam-maritime",
+            Self::EmodnetBathymetry => "emodnet-bathymetry",
+            Self::EmodnetHabitats => "emodnet-seabed-habitats",
+            Self::EmodnetHa => "emodnet-human-activities",
         }
     }
 
@@ -87,6 +95,10 @@ impl WorkerSource {
             Self::LorawanGateways => "LORAWAN",
             Self::NoaaSwpc => "NOAA_SWPC",
             Self::GiosAirQuality => "GIOS",
+            Self::Sipam => "SIPAM",
+            Self::EmodnetBathymetry => "EMODNET_BATHY",
+            Self::EmodnetHabitats => "EMODNET_HABITATS",
+            Self::EmodnetHa => "EMODNET_HA",
         }
     }
 
@@ -113,14 +125,17 @@ impl WorkerSource {
             Self::LorawanGateways => Duration::from_secs(10_800),
             Self::NoaaSwpc => Duration::from_secs(300),
             Self::GiosAirQuality => Duration::from_secs(3_600),
+            Self::Sipam => Duration::from_secs(2_592_000),
+            Self::EmodnetBathymetry | Self::EmodnetHabitats => Duration::from_secs(7_776_000),
+            Self::EmodnetHa => Duration::from_secs(604_800),
         }
     }
 
     /// Delay before the next attempt after a failed run. The archival B5
     /// source is fetched yearly on success, but transient failures must not
-    /// wait a year; OSM, LoRaWAN, PZK, BrandMeister talkgroups, AllStar, and
-    /// M17 failures retry hourly, and every other source keeps its normal
-    /// interval.
+    /// wait a year; OSM, LoRaWAN, PZK, BrandMeister talkgroups, AllStar, M17,
+    /// SIPAM, and the three EMODnet maritime sources retry hourly, and every
+    /// other source keeps its normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
             Self::UkeSiibBroadband
@@ -129,7 +144,11 @@ impl WorkerSource {
             | Self::Pzk
             | Self::BrandmeisterTalkgroups
             | Self::Allstar
-            | Self::M17 => Duration::from_secs(3_600),
+            | Self::M17
+            | Self::Sipam
+            | Self::EmodnetBathymetry
+            | Self::EmodnetHabitats
+            | Self::EmodnetHa => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
         }
@@ -304,6 +323,14 @@ async fn run_inner(
             WorkerSource::GiosAirQuality => {
                 crate::sources::gios_air_quality::run(pool, &policy).await
             }
+            WorkerSource::Sipam => crate::sources::sipam::run(pool, &policy).await,
+            WorkerSource::EmodnetBathymetry => {
+                crate::sources::emodnet_bathymetry::run(pool, &policy).await
+            }
+            WorkerSource::EmodnetHabitats => {
+                crate::sources::emodnet_habitats::run(pool, &policy).await
+            }
+            WorkerSource::EmodnetHa => crate::sources::emodnet_ha::run(pool, &policy).await,
         }
     })
     .await?;
@@ -551,6 +578,96 @@ mod tests {
         assert_eq!(
             WorkerSource::M17.wait_after(&success()),
             Duration::from_secs(86_400)
+        );
+    }
+
+    #[test]
+    fn sipam_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(WorkerSource::Sipam.worker_name(), "sipam-maritime");
+        assert_eq!(WorkerSource::Sipam.source_key(), "SIPAM");
+        assert_eq!(
+            WorkerSource::Sipam.interval(),
+            Duration::from_secs(2_592_000)
+        );
+        assert_eq!(
+            WorkerSource::Sipam.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Sipam.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Sipam.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::Sipam.wait_after(&success()),
+            Duration::from_secs(2_592_000)
+        );
+    }
+
+    #[test]
+    fn emodnet_bathymetry_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(
+            WorkerSource::EmodnetBathymetry.worker_name(),
+            "emodnet-bathymetry"
+        );
+        assert_eq!(
+            WorkerSource::EmodnetBathymetry.source_key(),
+            "EMODNET_BATHY"
+        );
+        assert_eq!(
+            WorkerSource::EmodnetBathymetry.interval(),
+            Duration::from_secs(7_776_000)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetBathymetry.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetBathymetry.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetBathymetry.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetBathymetry.wait_after(&success()),
+            Duration::from_secs(7_776_000)
+        );
+    }
+
+    #[test]
+    fn emodnet_habitats_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(
+            WorkerSource::EmodnetHabitats.worker_name(),
+            "emodnet-seabed-habitats"
+        );
+        assert_eq!(
+            WorkerSource::EmodnetHabitats.source_key(),
+            "EMODNET_HABITATS"
+        );
+        assert_eq!(
+            WorkerSource::EmodnetHabitats.interval(),
+            Duration::from_secs(7_776_000)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetHabitats.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetHabitats.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetHabitats.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetHabitats.wait_after(&success()),
+            Duration::from_secs(7_776_000)
         );
     }
 

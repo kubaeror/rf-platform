@@ -1,8 +1,8 @@
 \set ON_ERROR_STOP on
 
 -- Behavioral checks for the station key-collision rules, the state-history
--- triggers, and the amateur-network write-isolation contract. Runs inside a
--- transaction that is always rolled back, so no test rows remain.
+-- triggers, and the amateur-network/maritime write-isolation contract. Runs
+-- inside a transaction that is always rolled back, so no test rows remain.
 
 BEGIN;
 
@@ -1235,6 +1235,157 @@ BEGIN
   IF (SELECT count(*) FROM broadcast_transmitters)
      <> v_broadcast_transmitters_before THEN
     RAISE EXCEPTION 'amateur writes changed the broadcast_transmitters count';
+  END IF;
+END $$;
+
+-- Maritime catalog: identity, geometry typmods, provenance, and isolation from
+-- the UKE, C11, and C8a tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_transmitters_before bigint;
+  v_amateur_networks_before bigint;
+  v_amateur_nodes_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+  SELECT count(*) INTO v_amateur_networks_before FROM amateur_networks;
+  SELECT count(*) INTO v_amateur_nodes_before FROM amateur_nodes;
+
+  INSERT INTO external_maritime_features
+      (source, dataset, external_id, feature_type, name, geom, license,
+       attribution, source_url)
+  VALUES
+      ('SIPAM', 'a_view_port', 'check-port', 'PORT', 'Check port',
+       ST_SetSRID(ST_MakePoint(18.65, 54.35), 4326), 'CC BY 3.0 PL',
+       'Check attribution', 'https://example.test/sipam');
+
+  BEGIN
+    INSERT INTO external_maritime_features
+        (source, dataset, external_id, feature_type, license, attribution,
+         source_url)
+    VALUES
+        ('SIPAM', 'a_view_port', 'check-port', 'PORT', 'CC BY 3.0 PL',
+         'Check attribution', 'https://example.test/sipam');
+    RAISE EXCEPTION 'duplicate maritime feature accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO external_maritime_features
+        (source, dataset, external_id, feature_type, confidence, license,
+         attribution, source_url)
+    VALUES
+        ('SIPAM', 'a_view_port', 'check-bad-confidence', 'PORT', 'CERTAIN',
+         'CC BY 3.0 PL', 'Check attribution', 'https://example.test/sipam');
+    RAISE EXCEPTION 'unknown maritime confidence accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO external_bathymetry_contours
+      (dataset_version, external_id, elevation_m, geom, license, attribution,
+       source_url)
+  VALUES
+      ('DTM_2024', 'check-contour', 50,
+       ST_GeomFromText('LINESTRING(18.0 54.0, 18.1 54.1)', 4326),
+       'CC BY 4.0', 'Check bathymetry attribution',
+       'https://example.test/bathymetry');
+
+  BEGIN
+    INSERT INTO external_bathymetry_contours
+        (dataset_version, external_id, elevation_m, geom, license, attribution,
+         source_url)
+    VALUES
+        ('DTM_2024', 'check-contour', 50,
+         ST_GeomFromText('LINESTRING(18.0 54.0, 18.1 54.1)', 4326),
+         'CC BY 4.0', 'Check bathymetry attribution',
+         'https://example.test/bathymetry');
+    RAISE EXCEPTION 'duplicate bathymetry contour accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO external_bathymetry_contours
+        (dataset_version, external_id, elevation_m, geom, license, attribution,
+         source_url)
+    VALUES
+        ('DTM_2024', 'check-contour-point', 50,
+         ST_SetSRID(ST_MakePoint(18.0, 54.0), 4326),
+         'CC BY 4.0', 'Check bathymetry attribution',
+         'https://example.test/bathymetry');
+    RAISE EXCEPTION 'point bathymetry geometry accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+
+  INSERT INTO external_seabed_habitats
+      (dataset_version, external_id, eunis2019_code, geom, license, attribution,
+       source_url)
+  VALUES
+      ('EUSeaMap_2025', 'check-habitat', 'MB33',
+       ST_Multi(ST_GeomFromText(
+           'POLYGON((18.0 54.0, 18.2 54.0, 18.2 54.2, 18.0 54.2, 18.0 54.0))',
+           4326)),
+       'CC BY 4.0', 'Check habitat attribution', 'https://example.test/habitats');
+
+  BEGIN
+    INSERT INTO external_seabed_habitats
+        (dataset_version, external_id, eunis2019_code, geom, license,
+         attribution, source_url)
+    VALUES
+        ('EUSeaMap_2025', 'check-habitat', 'MB33',
+         ST_Multi(ST_GeomFromText(
+             'POLYGON((18.0 54.0, 18.2 54.0, 18.2 54.2, 18.0 54.2, 18.0 54.0))',
+             4326)),
+         'CC BY 4.0', 'Check habitat attribution',
+         'https://example.test/habitats');
+    RAISE EXCEPTION 'duplicate seabed habitat accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO external_seabed_habitats
+        (dataset_version, external_id, eunis2019_code, geom, license,
+         attribution, source_url, confidence)
+    VALUES
+        ('EUSeaMap_2025', 'check-bad-habitat-confidence', 'MB33',
+         ST_Multi(ST_GeomFromText(
+             'POLYGON((18.0 54.0, 18.2 54.0, 18.2 54.2, 18.0 54.2, 18.0 54.0))',
+             4326)),
+         'CC BY 4.0', 'Check habitat attribution',
+         'https://example.test/habitats', 'CERTAIN');
+    RAISE EXCEPTION 'unknown seabed habitat confidence accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'maritime writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'maritime writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks) <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'maritime writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'maritime writes changed the broadcast_transmitters count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_networks) <> v_amateur_networks_before THEN
+    RAISE EXCEPTION 'maritime writes changed the amateur_networks count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
+    RAISE EXCEPTION 'maritime writes changed the amateur_nodes count';
   END IF;
 END $$;
 

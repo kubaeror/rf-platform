@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0036_phase_c8a_amateur_networks.sql.
+-- 0037_phase_c12a_maritime.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2591,11 +2591,11 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,AMATEUR',
+        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,AMATEUR,MARITIME,SPECTRUM',
         'source_catalog:source_catalog_auth_mode_chk:FREE_NO_KEY,FREE_KEY,FREE_ACCOUNT,FREE_APPROVAL,RECIPROCITY,RESTRICTED,NO_API,PAID',
         'source_catalog:source_catalog_license_status_chk:pending,approved,rejected',
-        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST,AMATEUR',
-        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING,AMATEUR',
+        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST,AMATEUR,MARITIME,SPECTRUM',
+        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING,AMATEUR,MARITIME,SPECTRUM',
         'worker_catalog:worker_catalog_kind_chk:BATCH_INGEST,FETCH_SYNC,LIVE_STREAM,LIVE_POLL,DERIVED,EXPORT',
         'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
         'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
@@ -6368,6 +6368,364 @@ BEGIN
             ('DVREF', 'HOURLY')
         )) <> 5 THEN
         RAISE EXCEPTION 'one or more amateur source_freshness seeds are missing';
+    END IF;
+END
+$$;
+
+-- 0037: maritime open-data catalog tables, indexes, constraints, and seeds.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_maritime_features:id,source,dataset,external_id,feature_type,name,name_short,status,country,valid_from,valid_to,geom,attributes,license,attribution,source_url,confidence,fetched_at,updated_at,retired_at',
+        'external_bathymetry_contours:id,source,dataset_version,external_id,elevation_m,geom,license,attribution,source_url,fetched_at,retired_at',
+        'external_seabed_habitats:id,source,dataset_version,external_id,eunis2019_code,eunis2019_description,eunis_level2,substrate,biozone,energy_class,salinity,oxygen,msfd_bbht,geom,license,attribution,source_url,confidence,fetched_at,retired_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_maritime_features:GEOMETRY',
+        'external_bathymetry_contours:LINESTRING',
+        'external_seabed_habitats:MULTIPOLYGON'
+    ];
+    tbl text;
+    expected_type text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM geometry_columns
+            WHERE f_table_schema = 'public'
+              AND f_table_name = tbl
+              AND f_geometry_column = 'geom'
+              AND srid = 4326
+              AND upper(type) = expected_type
+        ) THEN
+            RAISE EXCEPTION 'missing geometry(%,4326) column public.%.geom',
+                expected_type, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_maritime_features:external_maritime_features_geom_idx:gist:geom',
+        'external_maritime_features:external_maritime_features_type_idx:btree:source, feature_type',
+        'external_bathymetry_contours:external_bathymetry_contours_geom_idx:gist:geom',
+        'external_seabed_habitats:external_seabed_habitats_geom_idx:gist:geom',
+        'external_seabed_habitats:external_seabed_habitats_eunis_idx:btree:eunis2019_code'
+    ];
+    tbl text;
+    idx text;
+    method text;
+    expected_cols text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        expected_cols := substr(spec, length(tbl) + length(idx) + length(method) + 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 0, true)
+                  LIKE '% USING ' || method || ' (' || expected_cols || ')'
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, expected_cols;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_maritime_features:external_maritime_features_uq:UNIQUE (source, dataset, external_id)',
+        'external_bathymetry_contours:external_bathymetry_contours_uq:UNIQUE (source, dataset_version, external_id)',
+        'external_seabed_habitats:external_seabed_habitats_uq:UNIQUE (source, dataset_version, external_id)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY ARRAY[
+        'external_maritime_features:external_maritime_features_confidence_chk',
+        'external_seabed_habitats:external_seabed_habitats_confidence_chk'
+    ] LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'missing CHECK constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE t.tgname = 'external_maritime_features_set_updated_at'
+          AND c.relname = 'external_maritime_features'
+          AND c.relnamespace = 'public'::regnamespace
+          AND NOT t.tgisinternal
+    ) THEN
+        RAISE EXCEPTION 'missing updated_at trigger on external_maritime_features';
+    END IF;
+END
+$$;
+
+-- The enabled maritime sources use refresh_interval_secs = 3600 because the
+-- shared fetch-budget engine treats it as the minimum retry interval. The
+-- worker_catalog.schedule values below keep the real monthly/quarterly/weekly
+-- cadence.
+DO $$
+DECLARE
+    seed record;
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'SIPAM', 'SIPAM maritime spatial data', 'MARITIME',
+                'CC BY 3.0 PL',
+                'Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)',
+                true, 'FREE_NO_KEY', true,
+                'https://sipam.gov.pl/informacje-prawne/zasady-udostepniania-danych/',
+                'approved', 'MONTHLY', 3600, 30, 3888000, 'HIGH'
+            ),
+            (
+                'EMODNET_BATHY', 'EMODnet Bathymetry (DTM 2024 contours)',
+                'MARITIME', 'CC BY 4.0',
+                'EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.',
+                true, 'FREE_NO_KEY', true,
+                'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+                'approved', 'QUARTERLY', 3600, 4, 15552000, 'HIGH'
+            ),
+            (
+                'EMODNET_HABITATS', 'EMODnet Seabed Habitats (EUSeaMap 2025)',
+                'MARITIME', 'CC BY 4.0',
+                'Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.',
+                true, 'FREE_NO_KEY', true,
+                'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+                'approved', 'QUARTERLY', 3600, 4, 31536000, 'MEDIUM'
+            ),
+            (
+                'EMODNET_HA', 'EMODnet Human Activities (selected layers)',
+                'MARITIME', 'CC BY 4.0',
+                'This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer. CC BY 4.0.',
+                true, 'FREE_NO_KEY', true,
+                'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+                'approved', 'WEEKLY', 3600, 20, 5184000, 'MEDIUM'
+            ),
+            (
+                'EFIS', 'ECO Frequency Information System (Poland)',
+                'SPECTRUM', 'Public EFIS API; reuse terms not stated',
+                'Source: ECO Frequency Information System (EFIS), https://efis.cept.org',
+                false, 'FREE_NO_KEY', true,
+                'https://efis.cept.org/sitecontent.jsp?sitecontent=background',
+                'pending', 'MONTHLY', 2592000, 4, 7776000, 'HIGH'
+            ),
+            (
+                'GFW', 'Global Fishing Watch apparent fishing effort',
+                'MARITIME', 'CC BY-NC 4.0',
+                'Powered by Global Fishing Watch; CC BY-NC 4.0',
+                false, 'FREE_ACCOUNT', false,
+                'https://globalfishingwatch.org/our-apis/documentation/docs/license-rate-limits',
+                'pending', 'DAILY', 86400, 10, 172800, 'MEDIUM'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, terms_url, license_status, data_freshness,
+            refresh_interval_secs, daily_budget, stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'maritime source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'SIPAM'
+          AND privacy_review ILIKE '%NC-SA%'
+          AND privacy_review ILIKE '%free-text%'
+    ) THEN
+        RAISE EXCEPTION 'SIPAM privacy review must exclude NC-SA free text';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'EMODNET_BATHY'
+          AND privacy_review ILIKE '%not for navigation%'
+    ) THEN
+        RAISE EXCEPTION 'bathymetry privacy review must say not for navigation';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE key IN (
+        'SIPAM', 'EMODNET_BATHY', 'EMODNET_HABITATS', 'EMODNET_HA',
+        'EFIS', 'GFW'
+    )) <> 6 THEN
+        RAISE EXCEPTION 'one or more maritime source seeds are missing';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('sipam-maritime', 'SIPAM', 'MARITIME', 'MARITIME', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval',
+             'https://ogc.sipam.gov.pl/geoserver/SIPAM/ows', '2592000s', 240,
+             true, true, false, NULL::text),
+            ('emodnet-bathymetry', 'EMODNET_BATHY', 'MARITIME', 'MARITIME',
+             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://ows.emodnet-bathymetry.eu/wfs', '7776000s', 241,
+             true, true, false, NULL::text),
+            ('emodnet-seabed-habitats', 'EMODNET_HABITATS', 'MARITIME',
+             'MARITIME', 'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://ows.emodnet-seabedhabitats.eu/geoserver/emodnet_view/wfs',
+             '7776000s', 242, true, true, false, NULL::text),
+            ('emodnet-human-activities', 'EMODNET_HA', 'MARITIME', 'MARITIME',
+             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://ows.emodnet-humanactivities.eu/wfs', '604800s', 243,
+             true, true, false, NULL::text),
+            ('efis-spectrum', 'EFIS', 'SPECTRUM', 'SPECTRUM', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval', 'https://efisapi.cept.org',
+             '2592000s', 244, false, true, false, NULL::text),
+            ('gfw-fishing', 'GFW', 'MARITIME', 'MARITIME', 'FETCH_SYNC',
+             'HTTP_POST', 'service', 'interval',
+             'https://gateway.api.globalfishingwatch.org/v3/4wings/report',
+             '86400s', 245, false, true, true, 'GFW_')
+        ) AS e (
+            worker, source_key, category, data_category, worker_kind,
+            fetch_mode, deployment_kind, health_mode, endpoint, schedule,
+            priority, enabled, needs_network, needs_secrets, secret_env_prefix
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM worker_catalog w
+            WHERE w.worker = seed.worker
+              AND w.source_key = seed.source_key
+              AND w.category = seed.category
+              AND w.data_category = seed.data_category
+              AND w.worker_kind = seed.worker_kind
+              AND w.fetch_mode = seed.fetch_mode
+              AND w.deployment_kind = seed.deployment_kind
+              AND w.health_mode = seed.health_mode
+              AND w.endpoint IS NOT DISTINCT FROM seed.endpoint
+              AND w.schedule IS NOT DISTINCT FROM seed.schedule
+              AND w.priority = seed.priority
+              AND w.enabled = seed.enabled
+              AND w.needs_network = seed.needs_network
+              AND w.needs_secrets = seed.needs_secrets
+              AND w.secret_env_prefix IS NOT DISTINCT FROM seed.secret_env_prefix
+              AND w.retention_days IS NULL
+        ) THEN
+            RAISE EXCEPTION 'maritime worker seed % is incomplete', seed.worker;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE worker IN (
+        'sipam-maritime', 'emodnet-bathymetry', 'emodnet-seabed-habitats',
+        'emodnet-human-activities', 'efis-spectrum', 'gfw-fishing'
+    )) <> 6 THEN
+        RAISE EXCEPTION 'one or more maritime worker seeds are missing';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (
+            ('SIPAM', 'MONTHLY'),
+            ('EMODNET_BATHY', 'QUARTERLY'),
+            ('EMODNET_HABITATS', 'QUARTERLY'),
+            ('EMODNET_HA', 'WEEKLY'),
+            ('EFIS', 'MONTHLY'),
+            ('GFW', 'DAILY')
+        )) <> 6 THEN
+        RAISE EXCEPTION 'one or more maritime source_freshness seeds are missing';
     END IF;
 END
 $$;

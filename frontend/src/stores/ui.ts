@@ -82,6 +82,13 @@ export interface MapFilters {
   showBroadcastDvbSites: boolean
   /** PZK community repeater sites; default off and current-state only. */
   showAmateurNodes: boolean
+  /** Phase C12a maritime layers; every sub-layer is default off. */
+  showMaritimeZones: boolean
+  showMaritimePorts: boolean
+  showMaritimeFeatures: boolean
+  showMaritimeBathymetry: boolean
+  showSeabedHabitats: boolean
+  showHumanActivities: boolean
   showLabels: boolean
 }
 
@@ -192,6 +199,12 @@ const initialUiState = {
     showBroadcastSites: false,
     showBroadcastDvbSites: false,
     showAmateurNodes: false,
+    showMaritimeZones: false,
+    showMaritimePorts: false,
+    showMaritimeFeatures: false,
+    showMaritimeBathymetry: false,
+    showSeabedHabitats: false,
+    showHumanActivities: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

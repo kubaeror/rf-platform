@@ -19,6 +19,9 @@ import type {
   Equipment,
   EquipmentStation,
   ExternalOperator,
+  MaritimeContour,
+  MaritimeFeature,
+  MaritimeHabitat,
   NumberingPlan,
   SatelliteSummary,
 } from '@/types/api'
@@ -29,6 +32,11 @@ import {
   AMATEUR_DVREF_PENDING,
   AMATEUR_M17_ATTRIBUTION,
 } from '@/features/amateur/amateur'
+import {
+  MARITIME_SIPAM_ATTRIBUTION,
+  MARITIME_BATHYMETRY_ATTRIBUTION,
+  MARITIME_HABITATS_ATTRIBUTION,
+} from '@/features/maritime/maritime'
 
 const operatorRequests: URL[] = []
 const equipmentRequests: URL[] = []
@@ -549,6 +557,137 @@ function equipmentDetailHandler(
   })
 }
 
+function makeMaritimeFeature(
+  overrides: Partial<MaritimeFeature> = {},
+): MaritimeFeature {
+  return {
+    id: '99999999-9999-4999-8999-999999999999',
+    source: 'SIPAM',
+    dataset: 'a_view_port',
+    external_id: 'port-1',
+    name: 'Port Gdańsk',
+    name_short: 'GDA',
+    feature_type: 'PORT',
+    status: 'obowiązujący',
+    country: 'PL',
+    valid_from: null,
+    valid_to: null,
+    license: 'CC BY 3.0 PL',
+    attribution: MARITIME_SIPAM_ATTRIBUTION,
+    source_url: 'https://sipam.gov.pl/',
+    confidence: 'HIGH',
+    fetched_at: '2026-12-05T10:00:00Z',
+    properties: { area_official: '500' },
+    geometry: null,
+    bbox: null,
+    ...overrides,
+  }
+}
+
+function maritimeZonesHandler() {
+  return http.get('/api/v1/maritime/zones', () =>
+    HttpResponse.json(
+      page([
+        makeMaritimeFeature({
+          dataset: 'a_view_eez',
+          external_id: 'eez-1',
+          name: 'Polska strefa ekonomiczna',
+          name_short: 'EEZ',
+          feature_type: 'EEZ',
+          properties: { area_official: '32000' },
+        }),
+      ]),
+    ),
+  )
+}
+
+function maritimePortsHandler() {
+  return http.get('/api/v1/maritime/ports', () =>
+    HttpResponse.json(page([makeMaritimeFeature()])),
+  )
+}
+
+function maritimeFeaturesHandler() {
+  const wreck = makeMaritimeFeature({
+    dataset: 'a_view_wreck',
+    external_id: 'wreck-1',
+    name: 'Wrak testowy',
+    feature_type: 'WRECK',
+    properties: { min_wreck_depth: '42.5' },
+  })
+
+  return http.get('/api/v1/maritime/features', ({ request }) => {
+    const type = new URL(request.url).searchParams.get('type')
+    return HttpResponse.json(page(type === 'wreck' ? [wreck] : []))
+  })
+}
+
+function maritimeBathymetryHandler() {
+  const contour: MaritimeContour = {
+    id: 1,
+    source: 'EMODNET_BATHY',
+    dataset: 'DTM_2024',
+    external_id: 'contours:1',
+    elevation_m: -50,
+    license: 'CC BY 4.0',
+    attribution: MARITIME_BATHYMETRY_ATTRIBUTION,
+    source_url: 'https://emodnet.ec.europa.eu/en/bathymetry',
+    fetched_at: '2026-12-05T10:00:00Z',
+    geometry: { type: 'LineString', coordinates: [[18, 54], [19, 55]] },
+    bbox: [18, 54, 19, 55],
+  }
+
+  return http.get('/api/v1/maritime/bathymetry', () =>
+    HttpResponse.json({
+      ...page([contour]),
+      source: 'EMODNET_BATHY',
+      not_for_navigation: true,
+      notice: 'Dane batymetryczne nie są przeznaczone do nawigacji.',
+    }),
+  )
+}
+
+function maritimeHabitatsHandler() {
+  const habitat: MaritimeHabitat = {
+    id: 1,
+    source: 'EMODNET_HABITATS',
+    dataset: 'EUSeaMap_2025',
+    external_id: 'EUSeaMap_2025:1',
+    eunis2019_code: 'MB33',
+    eunis2019_description: 'Baltic infralittoral coarse sediment',
+    eunis_level2: 'MB3: Infralittoral coarse sediment',
+    substrate: 'Coarse substrate',
+    biozone: 'Infralittoral',
+    energy_class: 'Moderate',
+    salinity: 'Brackish',
+    oxygen: 'Well oxygenated',
+    msfd_bbht: null,
+    license: 'CC BY 4.0',
+    attribution: MARITIME_HABITATS_ATTRIBUTION,
+    source_url: 'https://emodnet.ec.europa.eu/en/seabed-habitats',
+    confidence: 'MEDIUM',
+    fetched_at: '2026-12-05T10:00:00Z',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [18, 54],
+            [19, 54],
+            [19, 55],
+            [18, 54],
+          ],
+        ],
+      ],
+    },
+    bbox: [18, 54, 19, 55],
+  }
+
+  return http.get('/api/v1/maritime/habitats', () =>
+    HttpResponse.json(page([habitat])),
+  )
+}
+
 function renderPage() {
   return renderWithProviders(<OpenDataPage />, { route: '/open-data' })
 }
@@ -728,6 +867,44 @@ describe('OpenDataPage', () => {
     expect(screen.getByTestId('amateur-pending-networks')).toHaveTextContent(
       AMATEUR_DVREF_PENDING,
     )
+  })
+
+  it('opens the Morze tab with its sections, tables and attribution', async () => {
+    const user = userEvent.setup()
+    server.use(
+      maritimeZonesHandler(),
+      maritimePortsHandler(),
+      maritimeFeaturesHandler(),
+      maritimeBathymetryHandler(),
+      maritimeHabitatsHandler(),
+    )
+
+    renderPage()
+
+    await user.click(await screen.findByRole('tab', { name: 'Morze' }))
+
+    expect(await screen.findByTestId('open-data-maritime')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Strefy i porty' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      await screen.findByText('Polska strefa ekonomiczna'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Port Gdańsk')).toBeInTheDocument()
+    expect(screen.getByTestId('maritime-attribution')).toHaveTextContent(
+      MARITIME_SIPAM_ATTRIBUTION,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Bezpieczeństwo' }))
+    expect(await screen.findByText('Wrak testowy')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Dno morskie' }))
+    expect(
+      await screen.findByTestId('maritime-bathymetry-warning'),
+    ).toHaveTextContent('nie do nawigacji')
+    expect(
+      await screen.findByTestId('maritime-habitats-modelled'),
+    ).toHaveTextContent('modelowane')
   })
 
   it('sends the operator search as a debounced q parameter', async () => {

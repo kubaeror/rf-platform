@@ -2472,6 +2472,157 @@ pub struct AmateurReflectorQuery {
     pub offset: Option<u32>,
 }
 
+/// One current maritime feature from SIPAM or EMODnet Human Activities.
+///
+/// `properties` is the factual `attributes` object with the SIPAM CC BY-NC-SA
+/// free-text keys (`description`, `comments`, `notes`,
+/// `additional_description`) and any `raw` key removed. `geometry` is GeoJSON
+/// and `bbox` is `[min_lon, min_lat, max_lon, max_lat]`; both are null when the
+/// row has no geometry.
+#[derive(Debug, Clone, Serialize)]
+pub struct MaritimeFeature {
+    pub id: Uuid,
+    pub source: String,
+    pub dataset: String,
+    pub external_id: String,
+    pub name: Option<String>,
+    pub name_short: Option<String>,
+    pub feature_type: String,
+    pub status: Option<String>,
+    pub country: Option<String>,
+    pub valid_from: Option<DateTime<Utc>>,
+    pub valid_to: Option<DateTime<Utc>>,
+    pub license: String,
+    pub attribution: String,
+    pub source_url: String,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+    pub properties: Value,
+    pub geometry: Option<Value>,
+    pub bbox: Option<[f64; 4]>,
+}
+
+/// One current EMODnet bathymetry contour. The surface is not for navigation;
+/// the list response carries that warning in its metadata.
+#[derive(Debug, Clone, Serialize)]
+pub struct MaritimeContour {
+    pub id: i64,
+    pub source: String,
+    pub dataset: String,
+    pub external_id: String,
+    pub elevation_m: i32,
+    pub license: String,
+    pub attribution: String,
+    pub source_url: String,
+    pub fetched_at: DateTime<Utc>,
+    pub geometry: Value,
+    pub bbox: [f64; 4],
+}
+
+/// One current EUSeaMap seabed-habitat polygon. The map is modelled, not a
+/// survey.
+#[derive(Debug, Clone, Serialize)]
+pub struct MaritimeHabitat {
+    pub id: i64,
+    pub source: String,
+    pub dataset: String,
+    pub external_id: String,
+    pub eunis2019_code: Option<String>,
+    pub eunis2019_description: Option<String>,
+    pub eunis_level2: Option<String>,
+    pub substrate: Option<String>,
+    pub biozone: Option<String>,
+    pub energy_class: Option<String>,
+    pub salinity: Option<String>,
+    pub oxygen: Option<String>,
+    pub msfd_bbht: Option<String>,
+    pub license: String,
+    pub attribution: String,
+    pub source_url: String,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+    pub geometry: Value,
+    pub bbox: [f64; 4],
+}
+
+/// Bathymetry list response with the mandatory navigation warning.
+#[derive(Debug, Clone, Serialize)]
+pub struct MaritimeBathymetryPage {
+    pub items: Vec<MaritimeContour>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+    pub source: String,
+    pub not_for_navigation: bool,
+    pub notice: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeZoneQuery {
+    #[serde(rename = "type")]
+    pub feature_type: Option<String>,
+    pub bbox: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimePortQuery {
+    #[serde(rename = "type")]
+    pub feature_type: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeFeatureQuery {
+    #[serde(rename = "type")]
+    pub feature_type: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeBathymetryQuery {
+    pub bbox: Option<String>,
+    pub min_elevation_m: Option<i32>,
+    pub max_elevation_m: Option<i32>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeHabitatQuery {
+    pub bbox: Option<String>,
+    pub eunis2019: Option<String>,
+    pub substrate: Option<String>,
+    pub biozone: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeHumanActivityQuery {
+    #[serde(rename = "type")]
+    pub feature_type: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,7 +5,15 @@
  * them to camelCase without changing the backend contract.
  */
 
-import type { BBox, Feature, FeatureCollection, Polygon } from 'geojson'
+import type {
+  BBox,
+  Feature,
+  FeatureCollection,
+  Geometry,
+  MultiPolygon,
+  LineString,
+  Polygon,
+} from 'geojson'
 
 export type Role = 'admin' | 'user'
 
@@ -1687,4 +1695,131 @@ export interface PropagationSource {
 export interface PropagationSourcesResponse {
   generated_at: string
   sources: PropagationSource[]
+}
+
+/**
+ * Phase C12a maritime open data. Every item is current-only; SIPAM NC-SA
+ * free text (`description`, `comments`, `notes`, `additional_description`) is
+ * removed server-side and must never be rendered here.
+ */
+export interface MaritimeFeature {
+  id: string
+  source: string
+  dataset: string
+  external_id: string
+  name: string | null
+  name_short: string | null
+  feature_type: string
+  status: string | null
+  country: string | null
+  valid_from: string | null
+  valid_to: string | null
+  license: string
+  attribution: string
+  source_url: string
+  confidence: string
+  fetched_at: string
+  /** Factual attributes only; numeric values may arrive as strings. */
+  properties: Record<string, unknown>
+  geometry: Geometry | null
+  bbox: BBox | null
+}
+
+/** One EMODnet DTM 2024 contour; the surface is not for navigation. */
+export interface MaritimeContour {
+  id: number
+  source: string
+  dataset: string
+  external_id: string
+  elevation_m: number
+  license: string
+  attribution: string
+  source_url: string
+  fetched_at: string
+  geometry: LineString
+  bbox: BBox
+}
+
+/** One modelled EUSeaMap seabed-habitat polygon. */
+export interface MaritimeHabitat {
+  id: number
+  source: string
+  dataset: string
+  external_id: string
+  eunis2019_code: string | null
+  eunis2019_description: string | null
+  eunis_level2: string | null
+  substrate: string | null
+  biozone: string | null
+  energy_class: string | null
+  salinity: string | null
+  oxygen: string | null
+  msfd_bbht: string | null
+  license: string
+  attribution: string
+  source_url: string
+  confidence: string
+  fetched_at: string
+  geometry: MultiPolygon
+  bbox: BBox
+}
+
+export type MaritimeFeaturesResponse = Page<MaritimeFeature>
+export type MaritimeHabitatsResponse = Page<MaritimeHabitat>
+
+/** Bathymetry page plus the mandatory navigation warning metadata. */
+export interface MaritimeBathymetryResponse extends Page<MaritimeContour> {
+  source: string
+  not_for_navigation: boolean
+  notice: string
+}
+
+export interface MaritimeZonesParams {
+  type?: string
+  bbox?: string
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimePortsParams {
+  type?: string
+  q?: string
+  bbox?: string
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimeFeaturesParams {
+  type?: string
+  q?: string
+  bbox?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimeBathymetryParams {
+  bbox?: string
+  min_elevation_m?: number
+  max_elevation_m?: number
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimeHabitatsParams {
+  bbox?: string
+  eunis2019?: string
+  substrate?: string
+  biozone?: string
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimeHumanActivitiesParams {
+  type?: string
+  q?: string
+  bbox?: string
+  status?: string
+  limit?: number
+  offset?: number
 }

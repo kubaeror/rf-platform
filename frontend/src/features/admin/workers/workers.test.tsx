@@ -12,6 +12,7 @@ import {
   workerHealthLabel,
   workerKindBadgeLabel,
   WORKER_CATEGORY_ORDER,
+  WORKER_DATA_CATEGORIES,
 } from '@/features/admin/workers/useWorkers'
 import { AdminWorkersPage } from '@/routes/AdminWorkersPage'
 import { server } from '@/test/msw'
@@ -272,6 +273,8 @@ describe('AdminWorkersPage', () => {
       'ENVIRONMENT',
       'BROADCAST',
       'AMATEUR',
+      'MARITIME',
+      'SPECTRUM',
       'UNCATEGORIZED',
     ]
 
@@ -295,7 +298,7 @@ describe('AdminWorkersPage', () => {
         heading.getAttribute('data-category'),
       ),
     ).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
-    expect(screen.getAllByTestId('worker-row')).toHaveLength(12)
+    expect(screen.getAllByTestId('worker-row')).toHaveLength(14)
   })
 
   it('renders category groups in canonical order for asc and reversed for desc', async () => {
@@ -368,6 +371,13 @@ describe('AdminWorkersPage', () => {
         'AMATEUR',
       ),
     )
+  })
+
+  it('keeps MARITIME and SPECTRUM in the worker category lists', () => {
+    expect(WORKER_CATEGORY_ORDER).toContain('MARITIME')
+    expect(WORKER_CATEGORY_ORDER).toContain('SPECTRUM')
+    expect(WORKER_DATA_CATEGORIES).toContain('MARITIME')
+    expect(WORKER_DATA_CATEGORIES).toContain('SPECTRUM')
   })
 
   it('sends the selected filters and the debounced search to the API', async () => {
