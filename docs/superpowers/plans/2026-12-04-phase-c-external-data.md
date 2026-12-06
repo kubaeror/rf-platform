@@ -4,14 +4,14 @@
 
 **Goal:** Ship Phase C's external data sources in order: C1 OSM, C3 OurAirports (OpenAIP pending), C4 satellite/transponder catalog, C5 APRS-IS + WebSDR policy, C6 Meshtastic/MeshCore, C7 Packet Broker Mapper LoRaWAN gateways (pending permission, not open data), C9a NOAA SWPC space weather (public domain, enabled), C10a GIOŚ air quality (CC BY 4.0, enabled), C11a UKE DAB+ permits (CC BY 4.0, enabled), C11b UKE DVB-T/T2 permits (CC BY 4.0, enabled), C8a amateur networks (PZK private/non-commercial, BrandMeister talkgroups, AllStar CC BY-SA 4.0, M17 CC BY 4.0, DVRef pending callsign), C12a maritime open data (SIPAM CC BY 3.0 PL; EMODnet Bathymetry, Seabed Habitats, Human Activities CC BY 4.0; EFIS/GFW disabled/pending), C13a RIPE Atlas probes (research/non-commercial, attribution `RIPE Atlas, RIPE NCC`, probes only; PeeringDB disabled/pending), and C14a OpenCelliD cell sites (CC BY-SA 4.0, Poland MCC 260, token only in the worker app environment, estimated positions). IMGW weather/hydrology remains deferred pending its CC BY-NC-ND legal review.
 
-**Status ledger:** C1–C13a are implemented and merged on `Master`. C14a
-OpenCelliD is implemented on `feat/c14a-opencellid` (migration 0039, schema 39,
-counts 49 sources / 38 workers / 38 data-status worker rows) with its PR
-pending; it adds one `opencellid` worker and the source-isolated `cell_sites`
-table. Do not deploy C14a from this plan alone: merge/deploy is a maintainer
-action after the PR is green, and `rf-opencellid-worker` is created only after
-merge with the already-provisioned `OPENCELLID_API_KEY` in the
-`rf-opencellid-worker` app environment.
+**Status ledger:** C1–C14a are implemented and merged on `Master`. C14a
+OpenCelliD (migration 0039, schema 39, counts 49 sources / 38 workers / 38
+data-status worker rows) added the `opencellid` worker and the source-isolated
+`cell_sites` table; it is deployed with `rf-opencellid-worker`, and the first
+live Poland export count is recorded after the upstream download quota resets.
+The token lives only in the `rf-opencellid-worker` app environment. C15 adds a
+static `Link-outy` tab for sources that stay pending, deferred, or rejected; it
+creates no table, worker, or API.
 
 **Architecture:** Bulk/snapshot sources run in the shared `worker-runtime` image with one source per process. Live/current sources run in the existing `live-workers` service or a second instance of it. Each source gets its own migration, source/worker/freshness seed, API/MVT surface, UI, tests, docs, and deploy. The PRs are sequential; each starts from the then-current `Master` and is merged/deployed before the next.
 
@@ -245,6 +245,11 @@ merge with the already-provisioned `OPENCELLID_API_KEY` in the
     environment;
     API/frontend first, then `rf-opencellid-worker` with `OPENCELLID_API_KEY`;
     never deploy before merge).
-15. Optional C4b: SGP4 positions + satellite MVT layer.
+15. C15 link-outs → `/open-data` `Link-outy` tab only (GPSJam, SOTA, POTA,
+    IOTA, HamQTH, PeeringDB, OpenAIP, BeaconDB, IMGW, WWFF, QRZ). No table,
+    worker, API, MVT, or ingestion; statuses and licence positions stay
+    visible, and a source moves to ingestion only after a separate approved
+    plan and written permission.
+16. Optional C4b: SGP4 positions + satellite MVT layer.
 
 Each PR: implement with SDD, run full verification, open PR, wait for green CI, merge, deploy migration + app/image, verify logs/freshness.

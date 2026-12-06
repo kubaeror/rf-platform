@@ -2253,6 +2253,27 @@ attribution.
 | WebSDR operators | Admin-curated live receivers | Attribute the receiver operator and link to the receiver's own URL. Kiwi directory reuse requires permission; no directory scraping. |
 | Community sources | Amateur and listener observations | Cached locally with attribution and a link to the origin; respect each source's terms. |
 
+### Link-out only sources
+
+These sources are deliberately **not ingested**. The `/open-data` tab
+`Link-outy` only links to the original service and shows why the source is
+pending, deferred, or rejected; there is no table, worker, API, or MVT layer
+for any of them.
+
+| Source | Scope | Status / licence position |
+| --- | --- | --- |
+| GPSJam | GNSS interference | Pending written permission; no data licence. Link-out only. |
+| SOTA | Summits on the Air | Pending agreement with SOTA MT; private API, non-commercial/aggregation restrictions. |
+| POTA | Parks on the Air | Pending agreement; no official data licence or stable API for third parties. |
+| IOTA | Islands on the Air | Pending RSGB/IOTA permission; catalogue is personal, non-commercial use only. |
+| HamQTH | Amateur callbook | Pending permission and data-minimisation review; registered-amateur audience only. |
+| PeeringDB | IXP/facility catalogue | Pending prior permission under the PeeringDB AUP; bulk pass-on forbidden. |
+| OpenAIP | Airspace/aerodrome reference | Pending legal review of CC BY-NC 4.0; no OpenAIP row is served while pending. |
+| BeaconDB | Community Wi-Fi/Bluetooth/cell observations | Deferred; public exports are not ready and Wi-Fi data can reveal private locations. |
+| IMGW | Weather/hydrology | Deferred pending the CC BY-NC-ND legal review; no seed, worker, or API. |
+| WWFF | World Wide Flora & Fauna | Rejected; the rules forbid reproduction/storage/transmission without prior consent. |
+| QRZ | Amateur callbook | Rejected; no free path, personal-use only, bots and redistribution prohibited. |
+
 Do not strip attribution from cached raw records or from the map. If a source
 changes its license, update this table and `station_sources` together.
 
