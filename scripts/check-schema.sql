@@ -6539,6 +6539,10 @@ BEGIN
 END
 $$;
 
+-- The enabled maritime sources use refresh_interval_secs = 3600 because the
+-- shared fetch-budget engine treats it as the minimum retry interval. The
+-- worker_catalog.schedule values below keep the real monthly/quarterly/weekly
+-- cadence.
 DO $$
 DECLARE
     seed record;
@@ -6552,7 +6556,7 @@ BEGIN
                 'Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)',
                 true, 'FREE_NO_KEY', true,
                 'https://sipam.gov.pl/informacje-prawne/zasady-udostepniania-danych/',
-                'approved', 'MONTHLY', 2592000, 30, 3888000, 'HIGH'
+                'approved', 'MONTHLY', 3600, 30, 3888000, 'HIGH'
             ),
             (
                 'EMODNET_BATHY', 'EMODnet Bathymetry (DTM 2024 contours)',
@@ -6560,7 +6564,7 @@ BEGIN
                 'EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.',
                 true, 'FREE_NO_KEY', true,
                 'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
-                'approved', 'QUARTERLY', 7776000, 4, 15552000, 'HIGH'
+                'approved', 'QUARTERLY', 3600, 4, 15552000, 'HIGH'
             ),
             (
                 'EMODNET_HABITATS', 'EMODnet Seabed Habitats (EUSeaMap 2025)',
@@ -6568,7 +6572,7 @@ BEGIN
                 'Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.',
                 true, 'FREE_NO_KEY', true,
                 'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
-                'approved', 'QUARTERLY', 7776000, 4, 31536000, 'MEDIUM'
+                'approved', 'QUARTERLY', 3600, 4, 31536000, 'MEDIUM'
             ),
             (
                 'EMODNET_HA', 'EMODnet Human Activities (selected layers)',
@@ -6576,7 +6580,7 @@ BEGIN
                 'This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer. CC BY 4.0.',
                 true, 'FREE_NO_KEY', true,
                 'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
-                'approved', 'WEEKLY', 604800, 20, 5184000, 'MEDIUM'
+                'approved', 'WEEKLY', 3600, 20, 5184000, 'MEDIUM'
             ),
             (
                 'EFIS', 'ECO Frequency Information System (Poland)',

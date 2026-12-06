@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
+use worker_runtime::sources::sipam;
 use worker_runtime::{WorkerSource, run_once};
 
 const ALL_LAYERS: [(&str, &str); 14] = [
@@ -323,6 +324,10 @@ fn default_layers() -> BTreeMap<String, LayerReply> {
 }
 
 fn port_feature(port_id: &str, name: &str) -> Value {
+    port_feature_optional_name(port_id, Some(name))
+}
+
+fn port_feature_optional_name(port_id: &str, name: Option<&str>) -> Value {
     feature(
         json!({
             "port_id": port_id,
@@ -362,10 +367,22 @@ async fn run_sipam(pool: &PgPool) -> anyhow::Result<Option<worker_runtime::RunSt
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn sipam_source_and_worker_are_seeded_enabled_and_approved(pool: PgPool) {
-    let source: (bool, String, String, i32, i32, i32, String, String, String) = sqlx::query_as(
+    let source: (
+        bool,
+        String,
+        String,
+        i32,
+        i32,
+        i32,
+        String,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
         "SELECT enabled, license_status, auth_mode, refresh_interval_secs,
-                daily_budget, stale_after_secs, category, license, attribution
-         FROM source_catalog WHERE key = 'SIPAM'",
+                    daily_budget, stale_after_secs, category, license, attribution,
+                    data_freshness
+             FROM source_catalog WHERE key = 'SIPAM'",
     )
     .fetch_one(&pool)
     .await
@@ -373,7 +390,10 @@ async fn sipam_source_and_worker_are_seeded_enabled_and_approved(pool: PgPool) {
     assert!(source.0, "SIPAM is enabled");
     assert_eq!(source.1, "approved");
     assert_eq!(source.2, "FREE_NO_KEY");
-    assert_eq!(source.3, 2_592_000, "monthly cadence");
+    assert_eq!(
+        source.3, 3_600,
+        "the shared fetch-budget min interval allows an hourly retry"
+    );
     assert_eq!(source.4, 30, "daily fetch budget");
     assert_eq!(source.5, 3_888_000, "45-day stale window");
     assert_eq!(source.6, "MARITIME");
@@ -381,6 +401,10 @@ async fn sipam_source_and_worker_are_seeded_enabled_and_approved(pool: PgPool) {
     assert_eq!(
         source.8,
         "Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)"
+    );
+    assert_eq!(
+        source.9, "MONTHLY",
+        "the data-freshness label stays monthly"
     );
 
     let worker: (bool, String, String, String, bool, bool) = sqlx::query_as(
@@ -392,7 +416,7 @@ async fn sipam_source_and_worker_are_seeded_enabled_and_approved(pool: PgPool) {
     .expect("sipam-maritime worker row");
     assert!(worker.0);
     assert_eq!(worker.1, "HTTP_JSON");
-    assert_eq!(worker.2, "2592000s");
+    assert_eq!(worker.2, "2592000s", "the worker loop stays monthly");
     assert_eq!(worker.3, "https://ogc.sipam.gov.pl/geoserver/SIPAM/ows");
     assert!(worker.4);
     assert!(!worker.5, "SIPAM needs no secrets");
@@ -574,10 +598,17 @@ async fn full_run_upserts_all_fourteen_layers_with_factual_attributes(pool: PgPo
             query_param(request, "request").as_deref(),
             Some("GetFeature")
         );
+        let type_name = query_param(request, "typeName").unwrap();
+        let dataset = type_name.strip_prefix("SIPAM:").unwrap();
+        let expected_sort = sipam::LAYERS
+            .iter()
+            .find(|layer| layer.dataset == dataset)
+            .unwrap()
+            .sort_by;
         assert_eq!(
             query_param(request, "sortBy").as_deref(),
-            Some("full_name"),
-            "GeoServer needs a manual sort for startIndex on views without a primary key"
+            Some(expected_sort),
+            "GeoServer needs the per-layer unique sort for startIndex"
         );
     }
 }
@@ -629,8 +660,109 @@ async fn pagination_fetches_every_page_for_a_layer(pool: PgPool) {
         Some("2")
     );
     for request in &port_requests {
-        assert_eq!(query_param(request, "sortBy").as_deref(), Some("full_name"));
+        assert_eq!(
+            query_param(request, "sortBy").as_deref(),
+            Some("full_name,port_id")
+        );
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn pagination_is_lossless_with_duplicate_and_null_full_names(pool: PgPool) {
+    let mut layers = default_layers();
+    layers.insert(
+        "a_view_port".to_string(),
+        LayerReply {
+            page_size: Some(2),
+            ..LayerReply::features(vec![
+                port_feature_optional_name("mgm.por.1", None),
+                port_feature("mgm.por.2", "Same name"),
+                port_feature("mgm.por.3", "Same name"),
+                port_feature("mgm.por.4", "Same name"),
+            ])
+        },
+    );
+    let mock = MockSipam::start(layers).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+
+    run_sipam(&pool).await.unwrap().unwrap();
+    let ports: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT external_id, name FROM external_maritime_features
+         WHERE dataset = 'a_view_port' ORDER BY external_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        ports,
+        vec![
+            ("mgm.por.1".to_string(), None),
+            ("mgm.por.2".to_string(), Some("Same name".to_string())),
+            ("mgm.por.3".to_string(), Some("Same name".to_string())),
+            ("mgm.por.4".to_string(), Some("Same name".to_string())),
+        ],
+        "duplicate/null full names do not lose rows because port_id completes the sort"
+    );
+
+    let port_requests: Vec<String> = mock
+        .requests()
+        .await
+        .into_iter()
+        .filter(|request| query_param(request, "typeName").as_deref() == Some("SIPAM:a_view_port"))
+        .collect();
+    assert_eq!(port_requests.len(), 2);
+    for request in &port_requests {
+        assert_eq!(
+            query_param(request, "sortBy").as_deref(),
+            Some("full_name,port_id")
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn duplicate_external_ids_fail_the_layer_without_pruning(pool: PgPool) {
+    let mock = MockSipam::start(default_layers()).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+    run_sipam(&pool).await.unwrap().unwrap();
+
+    let before: (i64, String, DateTime<Utc>) = sqlx::query_as(
+        "SELECT count(*), max(name), max(fetched_at)
+         FROM external_maritime_features WHERE dataset = 'a_view_port'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    mock.set_layer(
+        "a_view_port",
+        LayerReply::features(vec![
+            port_feature("mgm.por.test", "Duplicate A"),
+            port_feature("mgm.por.test", "Duplicate B"),
+        ]),
+    )
+    .await;
+    let error = run_sipam(&pool)
+        .await
+        .expect_err("duplicate external IDs must fail closed");
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("duplicate external ID") && text.contains("mgm.por.test"),
+        "unexpected error: {text}"
+    );
+
+    let after: (i64, String, DateTime<Utc>) = sqlx::query_as(
+        "SELECT count(*), max(name), max(fetched_at)
+         FROM external_maritime_features WHERE dataset = 'a_view_port'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after, before,
+        "the failed layer is neither updated nor pruned"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -987,6 +1119,36 @@ async fn a_self_intersecting_polygon_is_made_valid_and_multi(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn three_dimensional_geometry_is_forced_to_two_d(pool: PgPool) {
+    let mut layers = default_layers();
+    layers.insert(
+        "a_view_port".to_string(),
+        LayerReply::features(vec![feature(
+            json!({
+                "port_id": "mgm.por.3d",
+                "full_name": "3D port",
+                "legal_status": "legal_force",
+            }),
+            json!({"type": "Point", "coordinates": [18.5, 54.5, 123.4]}),
+        )]),
+    );
+    let mock = MockSipam::start(layers).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+    run_sipam(&pool).await.unwrap().unwrap();
+
+    let (ndims, z): (i32, Option<f64>) = sqlx::query_as(
+        "SELECT ST_NDims(geom)::int, ST_Z(geom)
+         FROM external_maritime_features WHERE dataset = 'a_view_port'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ndims, 2, "ST_Force2D removes the source Z ordinate");
+    assert_eq!(z, None);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn never_writes_uke_c11_or_amateur_tables(pool: PgPool) {
     sqlx::raw_sql(
         "CREATE FUNCTION reject_maritime_write() RETURNS trigger
@@ -1073,6 +1235,87 @@ async fn disabled_and_pending_sources_refuse_before_any_request(pool: PgPool) {
         "unexpected error: {error}"
     );
     assert!(mock.requests().await.is_empty(), "no request is attempted");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn failed_run_can_retry_after_one_hour_while_the_worker_schedule_stays_monthly(pool: PgPool) {
+    let mut layers = default_layers();
+    layers.insert(
+        "a_view_port".to_string(),
+        LayerReply::status("500 Internal Server Error"),
+    );
+    let mock = MockSipam::start(layers).await;
+    configure_source(&pool, &mock.base_url, 3_600).await;
+
+    let error = run_sipam(&pool)
+        .await
+        .expect_err("the permanently failing port layer fails the run");
+    assert!(
+        format!("{error:#}").contains("a_view_port"),
+        "unexpected error: {error:#}"
+    );
+
+    let (source_interval, schedule, retry_secs, budget_interval, budget_seconds): (
+        i32,
+        String,
+        i64,
+        i32,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT (SELECT refresh_interval_secs FROM source_catalog WHERE key = 'SIPAM'),
+                (SELECT schedule FROM worker_catalog WHERE worker = 'sipam-maritime'),
+                $1::bigint,
+                (SELECT min_interval_secs FROM fetch_budget WHERE source_key = 'SIPAM'),
+                (SELECT EXTRACT(EPOCH FROM (next_allowed_at - last_request_at))::bigint
+                 FROM fetch_budget WHERE source_key = 'SIPAM')",
+    )
+    .bind(WorkerSource::Sipam.retry_interval().as_secs() as i64)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source_interval, 3_600);
+    assert_eq!(schedule, "2592000s", "the worker loop remains monthly");
+    assert_eq!(retry_secs, 3_600, "the worker retries hourly");
+    assert_eq!(
+        budget_interval, 3_600,
+        "the budget min interval allows a 1h retry"
+    );
+    assert_eq!(
+        budget_seconds,
+        Some(3_600),
+        "the next attempt is exactly one hour after the last request"
+    );
+
+    // Simulate the one hour having elapsed; the same run is then allowed.
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET last_request_at = now() - interval '1 hour 1 second',
+             next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'SIPAM'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    mock.set_layer(
+        "a_view_port",
+        default_layers().remove("a_view_port").unwrap(),
+    )
+    .await;
+
+    let requests_before = mock.requests().await.len();
+    let stats = run_sipam(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 14);
+    assert!(
+        mock.requests().await.len() > requests_before,
+        "the run after the simulated hour is not skipped"
+    );
+    let used_today: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'SIPAM'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used_today, 2, "both runs fit in the daily budget");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

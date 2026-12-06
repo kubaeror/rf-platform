@@ -40,23 +40,22 @@ pub const ATTRIBUTION: &str =
     "Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)";
 pub const CONFIDENCE: &str = "HIGH";
 
-/// GeoServer refuses `startIndex` on a view without a primary key unless the
-/// request also names a manual sort. Every SIPAM layer exposes `full_name`, so
-/// it is the stable, universal sort key for pagination.
-pub const SORT_BY: &str = "full_name";
-
 /// Inclusive Poland/Baltic envelope: `(min_lon, min_lat, max_lon, max_lat)`.
 pub const ENVELOPE: (f64, f64, f64, f64) = (13.0, 48.5, 25.0, 56.5);
 
 /// Stable domain-ID fallbacks in their fixed preference order. `sys_uuid` is
-/// always tried first.
-pub const DOMAIN_ID_KEYS: [&str; 7] = [
+/// always tried first. `baseline_id` and `coastline_id` are listed before
+/// `document_id` because those two layers have no `sys_uuid` and a document
+/// can cover more than one geometry.
+pub const DOMAIN_ID_KEYS: [&str; 9] = [
     "eez_id",
     "port_id",
     "wreck_id",
     "restricted_zone_id",
     "traffic_route_id",
     "owf_id",
+    "baseline_id",
+    "coastline_id",
     "document_id",
 ];
 
@@ -74,65 +73,83 @@ const COLUMN_KEYS: [&str; 5] = [
 pub struct LayerSpec {
     pub dataset: &'static str,
     pub feature_type: &'static str,
+    /// Unique GeoServer sort expression used with `startIndex`. The first
+    /// component is the human name and the second is the layer's stable ID.
+    pub sort_by: &'static str,
 }
 
-/// The fourteen C12a SIPAM layers and their database feature types.
+/// The fourteen C12a SIPAM layers, their database feature types, and their
+/// unique pagination sort expressions.
 pub const LAYERS: [LayerSpec; 14] = [
     LayerSpec {
         dataset: "a_view_eez",
         feature_type: "EEZ",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_territorial_sea",
         feature_type: "TERRITORIAL_SEA",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_contiguous_zone",
         feature_type: "CONTIGUOUS_ZONE",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_baseline",
         feature_type: "BASELINE",
+        sort_by: "full_name,baseline_id",
     },
     LayerSpec {
         dataset: "a_view_coastline",
         feature_type: "COASTLINE",
+        sort_by: "full_name,coastline_id",
     },
     LayerSpec {
         dataset: "a_view_port",
         feature_type: "PORT",
+        sort_by: "full_name,port_id",
     },
     LayerSpec {
         dataset: "a_view_roadstead",
         feature_type: "ROADSTEAD",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_marina",
         feature_type: "MARINA",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_restricted_zone",
         feature_type: "RESTRICTED_ZONE",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_traffic_route",
         feature_type: "TRAFFIC_ROUTE",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_wreck",
         feature_type: "WRECK",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_cable_pipeline_permit",
         feature_type: "CABLE_PIPELINE",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "a_view_construction_safety_zone",
         feature_type: "SAFETY_ZONE",
+        sort_by: "full_name,sys_uuid",
     },
     LayerSpec {
         dataset: "Morskie_farmy_wiatrowe",
         feature_type: "WIND_FARM",
+        sort_by: "full_name,sys_uuid",
     },
 ];
 
@@ -426,13 +443,14 @@ fn multipolygon(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds a SIPAM page URL with the manual sort GeoServer requires when
-/// `startIndex` is present on a view without a primary key.
+/// Builds a SIPAM page URL with the per-layer unique sort expression
+/// GeoServer requires when `startIndex` is present on a view without a
+/// primary key.
 fn layer_page_url(endpoint: &str, layer: LayerSpec, start_index: usize) -> Result<String> {
     let type_name = format!("SIPAM:{}", layer.dataset);
     let mut url = reqwest::Url::parse(&wfs::layer_url(endpoint, &type_name, start_index)?)
         .context("invalid SIPAM layer URL")?;
-    url.query_pairs_mut().append_pair("sortBy", SORT_BY);
+    url.query_pairs_mut().append_pair("sortBy", layer.sort_by);
     Ok(url.into())
 }
 
@@ -501,6 +519,9 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     validate_endpoint(endpoint)?;
 
     let now = Utc::now();
+    // `reserve_budget` is one reservation per run, not per HTTP request. A
+    // run still issues 14 first-page requests (plus pagination/retries), which
+    // fits the source daily_budget=30; the budget gates runs, not requests.
     let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
     if !budget.allowed {
         tracing::info!(
@@ -636,17 +657,24 @@ async fn upsert_layer(
     source_url: &str,
 ) -> Result<(i64, i64)> {
     let mut by_id: BTreeMap<&str, &SipamFeature> = BTreeMap::new();
+    let mut duplicate_ids: Vec<&str> = Vec::new();
     for feature in features {
-        by_id.insert(&feature.external_id, feature);
+        if by_id.insert(&feature.external_id, feature).is_some() {
+            duplicate_ids.push(&feature.external_id);
+        }
     }
-    let unique: Vec<&SipamFeature> = by_id.into_values().collect();
-    if unique.len() < features.len() {
-        tracing::warn!(
-            dataset = layer.dataset,
-            duplicates = features.len() - unique.len(),
-            "SIPAM duplicate external IDs collapsed"
+    if !duplicate_ids.is_empty() {
+        duplicate_ids.sort_unstable();
+        duplicate_ids.dedup();
+        bail!(
+            "SIPAM layer {} produced {} duplicate external ID(s): {}; \
+             refusing to collapse rows",
+            layer.dataset,
+            duplicate_ids.len(),
+            duplicate_ids.join(", ")
         );
     }
+    let unique: Vec<&SipamFeature> = by_id.into_values().collect();
     let mut rows = Vec::with_capacity(unique.len());
     for feature in &unique {
         let is_polygon = matches!(

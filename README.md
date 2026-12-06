@@ -637,7 +637,13 @@ the deployment becomes public or commercial. The four C12a maritime sources
 `SIPAM`, `EMODNET_BATHY`, `EMODNET_HABITATS`, and `EMODNET_HA` are seeded
 `enabled=true, license_status='approved'` (key-free); `EFIS` and `GFW` stay
 `enabled=false, license_status='pending'` because their reuse licences are not
-confirmed. The `GIOS` source is seeded
+confirmed. The four enabled maritime sources use `refresh_interval_secs=3600`
+because the shared fetch-budget engine also uses it as the minimum retry
+interval, so a failed run may retry after one hour; their real cadence remains
+the worker `schedule` values `2592000s`, `7776000s`, `7776000s`, and `604800s`.
+The shared fetch-budget engine reserves one unit per worker run, not per HTTP
+request: a SIPAM run makes 14 first-page requests plus pagination/retries but
+consumes one of its 30 daily budget units. The `GIOS` source is seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free), and the
 `NOAA_SWPC` source is also seeded `enabled=true, license_status='approved'`
 (public domain, key-free), while the `LORAWAN` source is seeded

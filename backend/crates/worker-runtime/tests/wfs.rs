@@ -4,6 +4,7 @@
 //! contacted. The checked-in fixtures are trimmed SIPAM responses.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,6 +18,8 @@ const USER_AGENT: &str = "rf-platform-sipam-test/0.1";
 struct MockReply {
     status: &'static str,
     body: Vec<u8>,
+    headers: Vec<(&'static str, &'static str)>,
+    delay: Duration,
 }
 
 impl MockReply {
@@ -24,6 +27,15 @@ impl MockReply {
         Self {
             status: "200 OK",
             body,
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    fn delayed_ok(body: Vec<u8>, delay: Duration) -> Self {
+        Self {
+            delay,
+            ..Self::ok(body)
         }
     }
 
@@ -31,6 +43,17 @@ impl MockReply {
         Self {
             status,
             body: Vec::new(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    fn retry_after(status: &'static str, retry_after: &'static str) -> Self {
+        Self {
+            status,
+            body: Vec::new(),
+            headers: vec![("Retry-After", retry_after)],
+            delay: Duration::ZERO,
         }
     }
 }
@@ -76,11 +99,18 @@ impl MockWfs {
                             replies.remove(0)
                         }
                     };
-                    let head = format!(
-                        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    if !reply.delay.is_zero() {
+                        tokio::time::sleep(reply.delay).await;
+                    }
+                    let mut head = format!(
+                        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
                         reply.status,
                         reply.body.len()
                     );
+                    for (name, value) in &reply.headers {
+                        head.push_str(&format!("{name}: {value}\r\n"));
+                    }
+                    head.push_str("\r\n");
                     let _ = stream.write_all(head.as_bytes()).await;
                     let _ = stream.write_all(&reply.body).await;
                     let _ = stream.shutdown().await;
@@ -317,7 +347,7 @@ async fn paginates_with_start_index_and_hashes_every_body() {
 }
 
 #[tokio::test]
-async fn a_failed_second_page_aborts_the_whole_layer() {
+async fn a_failed_second_page_retries_then_aborts_the_whole_layer() {
     let first = collection(vec![point_feature(18.0, 55.0)], 2);
     let mock = MockWfs::start(vec![
         MockReply::ok(first),
@@ -328,11 +358,114 @@ async fn a_failed_second_page_aborts_the_whole_layer() {
     let error = fetch(&mock, "SIPAM:a_view_port")
         .await
         .expect_err("a failed page must not yield a partial collection");
+    let text = format!("{error:#}");
+    assert!(text.contains("500"), "unexpected error: {text}");
     assert!(
-        format!("{error:#}").contains("500"),
+        text.contains("after 3 attempts"),
+        "two retries are exhausted before aborting: {text}"
+    );
+    assert_eq!(
+        mock.requests().await.len(),
+        4,
+        "one first page plus three attempts at the failed second page"
+    );
+}
+
+#[tokio::test]
+async fn retries_a_5xx_response_then_succeeds() {
+    let mock = MockWfs::start(vec![
+        MockReply::status("500 Internal Server Error"),
+        MockReply::ok(include_bytes!("fixtures/c12/sipam_eez.json").to_vec()),
+    ])
+    .await;
+
+    let collection = fetch(&mock, "SIPAM:a_view_eez").await.unwrap();
+    assert_eq!(collection.features.len(), 1);
+    assert_eq!(mock.requests().await.len(), 2);
+}
+
+#[tokio::test]
+async fn gives_up_after_two_retries_on_5xx() {
+    let mock = MockWfs::start(vec![
+        MockReply::status("500 Internal Server Error"),
+        MockReply::status("502 Bad Gateway"),
+        MockReply::status("503 Service Unavailable"),
+    ])
+    .await;
+
+    let error = fetch(&mock, "SIPAM:a_view_eez")
+        .await
+        .expect_err("three server errors exhaust the attempts");
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("after 3 attempts"),
+        "unexpected error: {text}"
+    );
+    assert_eq!(mock.requests().await.len(), 3);
+}
+
+#[tokio::test]
+async fn retries_a_timeout_then_succeeds() {
+    let fixture = include_bytes!("fixtures/c12/sipam_eez.json").to_vec();
+    let mock = MockWfs::start(vec![
+        MockReply::delayed_ok(fixture.clone(), Duration::from_millis(100)),
+        MockReply::ok(fixture),
+    ])
+    .await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(30))
+        .build()
+        .unwrap();
+    let url = wfs::layer_url(&mock.base_url, "SIPAM:a_view_eez", 0).unwrap();
+
+    let collection = wfs::fetch_features(&client, &url, USER_AGENT)
+        .await
+        .unwrap();
+    assert_eq!(collection.features.len(), 1);
+    assert_eq!(mock.requests().await.len(), 2);
+}
+
+#[tokio::test]
+async fn honors_a_short_retry_after_on_429() {
+    let mock = MockWfs::start(vec![
+        MockReply::retry_after("429 Too Many Requests", "0"),
+        MockReply::ok(include_bytes!("fixtures/c12/sipam_eez.json").to_vec()),
+    ])
+    .await;
+
+    let collection = fetch(&mock, "SIPAM:a_view_eez").await.unwrap();
+    assert_eq!(collection.features.len(), 1);
+    assert_eq!(mock.requests().await.len(), 2);
+}
+
+#[tokio::test]
+async fn does_not_hammer_a_long_retry_after_on_429() {
+    let mock = MockWfs::start(vec![MockReply::retry_after("429 Too Many Requests", "120")]).await;
+
+    let error = fetch(&mock, "SIPAM:a_view_eez")
+        .await
+        .expect_err("a long Retry-After is honored by failing to the outer retry");
+    let text = format!("{error:#}");
+    assert!(text.contains("retry after"), "unexpected error: {text}");
+    assert_eq!(
+        mock.requests().await.len(),
+        1,
+        "no immediate request is sent before the Retry-After window"
+    );
+}
+
+#[tokio::test]
+async fn does_not_retry_other_4xx_responses() {
+    let mock = MockWfs::start(vec![MockReply::status("400 Bad Request")]).await;
+
+    let error = fetch(&mock, "SIPAM:a_view_eez")
+        .await
+        .expect_err("a 400 is a permanent request error");
+    assert!(
+        format!("{error:#}").contains("400"),
         "unexpected error: {error:#}"
     );
-    assert_eq!(mock.requests().await.len(), 2);
+    assert_eq!(mock.requests().await.len(), 1);
 }
 
 #[tokio::test]

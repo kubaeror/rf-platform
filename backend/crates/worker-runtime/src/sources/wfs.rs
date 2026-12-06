@@ -14,13 +14,23 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use reqwest::header::{ACCEPT, USER_AGENT};
+use chrono::Utc;
+use reqwest::header::{ACCEPT, RETRY_AFTER, USER_AGENT};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// WFS 2.0 page size used by the maritime workers.
 pub const PAGE_SIZE: usize = 500;
+
+/// One initial request plus two retries for transient failures.
+pub const MAX_ATTEMPTS: u32 = 3;
+
+const BACKOFF_BASE: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(10);
+/// A short `Retry-After` is slept and retried; a longer one fails the request
+/// immediately so the worker-level one-hour retry is the outer safety.
+const MAX_RETRY_AFTER_SLEEP: Duration = Duration::from_secs(5);
 
 /// Upper bound on pages for one layer. SIPAM's largest layers are below 1,000
 /// features, so 40 pages leaves a wide safety margin while still refusing a
@@ -200,35 +210,137 @@ pub async fn fetch_features(
     })
 }
 
+enum FetchFailure {
+    Retryable {
+        message: String,
+        retry_after: Option<Duration>,
+    },
+    Fatal(String),
+}
+
 async fn fetch_page(client: &reqwest::Client, url: &str, user_agent: &str) -> Result<FetchedPage> {
+    let mut last_error = String::new();
+
+    for attempt in 0..MAX_ATTEMPTS {
+        match fetch_page_once(client, url, user_agent).await {
+            Ok(page) => return Ok(page),
+            Err(FetchFailure::Fatal(message)) => return Err(anyhow!("{message}")),
+            Err(FetchFailure::Retryable {
+                message,
+                retry_after,
+            }) => {
+                last_error = message;
+                if attempt + 1 >= MAX_ATTEMPTS {
+                    break;
+                }
+                let delay = if let Some(retry_after) = retry_after {
+                    if retry_after > MAX_RETRY_AFTER_SLEEP {
+                        return Err(anyhow!(
+                            "{last_error} (retry after {}s; worker retries hourly)",
+                            retry_after.as_secs()
+                        ));
+                    }
+                    retry_after
+                } else {
+                    retry_delay(url, attempt)
+                };
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+    }
+
+    Err(anyhow!(
+        "WFS request failed after {MAX_ATTEMPTS} attempts: {last_error}"
+    ))
+}
+
+async fn fetch_page_once(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+) -> std::result::Result<FetchedPage, FetchFailure> {
     let response = client
         .get(url)
         .header(ACCEPT, "application/json")
         .header(USER_AGENT, user_agent)
         .send()
         .await
-        .map_err(|error| anyhow!("WFS request failed: {}", error_chain(&error)))?;
+        .map_err(|error| FetchFailure::Retryable {
+            message: format!("WFS request failed: {}", error_chain(&error)),
+            retry_after: None,
+        })?;
 
     let status = response.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| fetch_runtime::policy::parse_retry_after(Some(value), Utc::now()))
+            .and_then(|at| (at - Utc::now()).to_std().ok());
+        return Err(FetchFailure::Retryable {
+            message: format!("WFS rate limited: HTTP {status}"),
+            retry_after,
+        });
+    }
+    if status.is_server_error() {
+        return Err(FetchFailure::Retryable {
+            message: format!("WFS request failed: HTTP {status}"),
+            retry_after: None,
+        });
+    }
     if !status.is_success() {
-        bail!("WFS request failed: HTTP {status}");
+        return Err(FetchFailure::Fatal(format!(
+            "WFS request failed: HTTP {status}"
+        )));
     }
     if response
         .content_length()
         .is_some_and(|length| length > MAX_BODY_BYTES)
     {
-        bail!("WFS response exceeds the 32 MiB page limit");
+        return Err(FetchFailure::Fatal(
+            "WFS response exceeds the 32 MiB page limit".to_string(),
+        ));
     }
     let bytes = response
         .bytes()
         .await
-        .map_err(|error| anyhow!("WFS body read failed: {}", error.without_url()))?;
+        .map_err(|error| FetchFailure::Retryable {
+            message: format!("WFS body read failed: {}", error.without_url()),
+            retry_after: None,
+        })?;
     if bytes.len() as u64 > MAX_BODY_BYTES {
-        bail!("WFS response exceeds the 32 MiB page limit");
+        return Err(FetchFailure::Fatal(
+            "WFS response exceeds the 32 MiB page limit".to_string(),
+        ));
     }
     let body = bytes.to_vec();
-    let collection = parse_page(&body)?;
+    let collection = parse_page(&body).map_err(|error| FetchFailure::Fatal(error.to_string()))?;
     Ok(FetchedPage { collection, body })
+}
+
+fn retry_delay(url: &str, attempt: u32) -> Duration {
+    if is_loopback_endpoint(url) {
+        return Duration::ZERO;
+    }
+    let delay = fetch_runtime::policy::backoff_delay(
+        attempt,
+        chrono::Duration::from_std(BACKOFF_BASE).unwrap_or_default(),
+        chrono::Duration::from_std(BACKOFF_MAX).unwrap_or_default(),
+    );
+    delay.to_std().unwrap_or(BACKOFF_MAX)
+}
+
+fn is_loopback_endpoint(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
 }
 
 fn error_chain(error: &reqwest::Error) -> String {

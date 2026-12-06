@@ -30,27 +30,52 @@ fn point(lon: f64, lat: f64) -> Value {
 }
 
 #[test]
-fn layer_catalog_is_the_fixed_fourteen_with_exact_feature_types() {
+fn layer_catalog_is_the_fixed_fourteen_with_exact_feature_types_and_sort_keys() {
     let expected = [
-        ("a_view_eez", "EEZ"),
-        ("a_view_territorial_sea", "TERRITORIAL_SEA"),
-        ("a_view_contiguous_zone", "CONTIGUOUS_ZONE"),
-        ("a_view_baseline", "BASELINE"),
-        ("a_view_coastline", "COASTLINE"),
-        ("a_view_port", "PORT"),
-        ("a_view_roadstead", "ROADSTEAD"),
-        ("a_view_marina", "MARINA"),
-        ("a_view_restricted_zone", "RESTRICTED_ZONE"),
-        ("a_view_traffic_route", "TRAFFIC_ROUTE"),
-        ("a_view_wreck", "WRECK"),
-        ("a_view_cable_pipeline_permit", "CABLE_PIPELINE"),
-        ("a_view_construction_safety_zone", "SAFETY_ZONE"),
-        ("Morskie_farmy_wiatrowe", "WIND_FARM"),
+        ("a_view_eez", "EEZ", "full_name,sys_uuid"),
+        (
+            "a_view_territorial_sea",
+            "TERRITORIAL_SEA",
+            "full_name,sys_uuid",
+        ),
+        (
+            "a_view_contiguous_zone",
+            "CONTIGUOUS_ZONE",
+            "full_name,sys_uuid",
+        ),
+        ("a_view_baseline", "BASELINE", "full_name,baseline_id"),
+        ("a_view_coastline", "COASTLINE", "full_name,coastline_id"),
+        ("a_view_port", "PORT", "full_name,port_id"),
+        ("a_view_roadstead", "ROADSTEAD", "full_name,sys_uuid"),
+        ("a_view_marina", "MARINA", "full_name,sys_uuid"),
+        (
+            "a_view_restricted_zone",
+            "RESTRICTED_ZONE",
+            "full_name,sys_uuid",
+        ),
+        (
+            "a_view_traffic_route",
+            "TRAFFIC_ROUTE",
+            "full_name,sys_uuid",
+        ),
+        ("a_view_wreck", "WRECK", "full_name,sys_uuid"),
+        (
+            "a_view_cable_pipeline_permit",
+            "CABLE_PIPELINE",
+            "full_name,sys_uuid",
+        ),
+        (
+            "a_view_construction_safety_zone",
+            "SAFETY_ZONE",
+            "full_name,sys_uuid",
+        ),
+        ("Morskie_farmy_wiatrowe", "WIND_FARM", "full_name,sys_uuid"),
     ];
     assert_eq!(sipam::LAYERS.len(), expected.len());
-    for (layer, (dataset, feature_type)) in sipam::LAYERS.iter().zip(expected) {
+    for (layer, (dataset, feature_type, sort_by)) in sipam::LAYERS.iter().zip(expected) {
         assert_eq!(layer.dataset, dataset);
         assert_eq!(layer.feature_type, feature_type);
+        assert_eq!(layer.sort_by, sort_by, "sort key for {dataset}");
     }
 }
 
@@ -143,8 +168,17 @@ fn wreck_point_drops_nc_sa_free_text() {
     assert_eq!(feature.geometry["type"], "Point");
 
     let attributes = feature.attributes.to_string();
-    assert!(!attributes.contains("wrak drewniany"));
-    assert!(!attributes.contains("1063"));
+    for marker in [
+        "NC-SA-MARKER-DESCRIPTION",
+        "NC-SA-MARKER-COMMENTS",
+        "NC-SA-MARKER-NOTES",
+        "NC-SA-MARKER-ADDITIONAL-DESCRIPTION",
+    ] {
+        assert!(
+            !attributes.contains(marker),
+            "NC-SA marker {marker} must never reach attributes"
+        );
+    }
     assert!(!attributes.contains("\"notes\""));
     assert!(!attributes.contains("\"description\""));
     assert!(!attributes.contains("\"comments\""));
@@ -186,6 +220,33 @@ fn domain_id_fallbacks_follow_the_fixed_order() {
     assert_eq!(parse(properties.clone()), "mgm.wre.1");
     properties.as_object_mut().unwrap().remove("wreck_id");
     assert_eq!(parse(properties), "mgm.doc.1");
+}
+
+#[test]
+fn baseline_and_coastline_ids_win_over_a_shared_document_id() {
+    let baseline = sipam::parse_features(
+        layer("a_view_baseline"),
+        &[feature(
+            json!({
+                "baseline_id": "mgm.bli.1",
+                "document_id": "mgm.doc.shared",
+            }),
+            point(18.5, 55.0),
+        )],
+    );
+    assert_eq!(baseline.features[0].external_id, "mgm.bli.1");
+
+    let coastline = sipam::parse_features(
+        layer("a_view_coastline"),
+        &[feature(
+            json!({
+                "coastline_id": "ums.coa.1",
+                "document_id": "ums.doc.shared",
+            }),
+            point(18.5, 55.0),
+        )],
+    );
+    assert_eq!(coastline.features[0].external_id, "ums.coa.1");
 }
 
 #[test]
