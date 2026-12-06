@@ -8,6 +8,10 @@
 //! The worker writes only `infra_atlas_probe`. It never touches UKE
 //! `stations`/`network_sites`, C11 `broadcast_*`, C8a `amateur_*`, or C12a
 //! `external_*`/maritime tables.
+//!
+//! `infra_atlas_probe.description` is intentionally never populated. It is
+//! owner-supplied free text and can contain a person's name, so the column is
+//! retained only for schema compatibility and is cleared on every upsert.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -70,7 +74,6 @@ pub struct AtlasProbe {
     pub asn_v6: Option<i64>,
     pub is_anchor: Option<bool>,
     pub is_public: Option<bool>,
-    pub description: Option<String>,
     pub tags: Option<Vec<AtlasTag>>,
     pub prefix_v4: Option<String>,
     pub prefix_v6: Option<String>,
@@ -215,7 +218,6 @@ fn parse_probe(row: &Value) -> Result<AtlasProbe> {
         asn_v6: integer(object, "asn_v6"),
         is_anchor: object.get("is_anchor").and_then(Value::as_bool),
         is_public: object.get("is_public").and_then(Value::as_bool),
-        description: text(object, "description"),
         tags: parse_tags(object)?,
         prefix_v4: text(object, "prefix_v4"),
         prefix_v6: text(object, "prefix_v6"),
@@ -480,7 +482,7 @@ async fn sync_snapshot(
         let mut query = QueryBuilder::<Postgres>::new(
             "INSERT INTO infra_atlas_probe
                  (probe_id, status_id, status_name, country_code, asn_v4, asn_v6,
-                  is_anchor, is_public, description, tags_json, prefix_v4, prefix_v6,
+                  is_anchor, is_public, tags_json, prefix_v4, prefix_v6,
                   first_connected, last_connected, total_uptime, geom, precision,
                   fetched_at, last_seen_at, active)
              ",
@@ -494,7 +496,6 @@ async fn sync_snapshot(
                 .push_bind(probe.asn_v6)
                 .push_bind(probe.is_anchor)
                 .push_bind(probe.is_public)
-                .push_bind(&probe.description)
                 .push_bind(
                     probe
                         .tags
@@ -532,7 +533,7 @@ async fn sync_snapshot(
                  asn_v6 = EXCLUDED.asn_v6,
                  is_anchor = EXCLUDED.is_anchor,
                  is_public = EXCLUDED.is_public,
-                 description = EXCLUDED.description,
+                 description = NULL,
                  tags_json = EXCLUDED.tags_json,
                  prefix_v4 = EXCLUDED.prefix_v4,
                  prefix_v6 = EXCLUDED.prefix_v6,
@@ -616,6 +617,14 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let page1_url = page_url(endpoint, 1)?;
     let page2_url = page_url(endpoint, 2)?;
     let page1 = fetch_page(&client, &page1_url, "page 1").await?;
+    let two_page_capacity = (2 * PAGE_SIZE) as u64;
+    if page1.count > two_page_capacity {
+        bail!(
+            "Atlas count {} exceeds the two-page capacity of {two_page_capacity}; \
+             a third page is not supported",
+            page1.count
+        );
+    }
     let page2 = fetch_page(&client, &page2_url, "page 2").await?;
 
     if page1.count != page2.count {

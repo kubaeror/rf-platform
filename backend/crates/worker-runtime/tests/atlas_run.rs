@@ -24,6 +24,7 @@ const PAGE_SIZE: usize = 500;
 struct MockReply {
     status: &'static str,
     body: Vec<u8>,
+    retry_after: Option<&'static str>,
 }
 
 impl MockReply {
@@ -31,6 +32,7 @@ impl MockReply {
         Self {
             status: "200 OK",
             body,
+            retry_after: None,
         }
     }
 
@@ -38,6 +40,15 @@ impl MockReply {
         Self {
             status,
             body: Vec::new(),
+            retry_after: None,
+        }
+    }
+
+    fn status_with_retry_after(status: &'static str, retry_after: &'static str) -> Self {
+        Self {
+            status,
+            body: Vec::new(),
+            retry_after: Some(retry_after),
         }
     }
 }
@@ -88,8 +99,12 @@ impl MockAtlas {
                     } else {
                         shared_page1.lock().await.clone()
                     };
+                    let retry_after = reply
+                        .retry_after
+                        .map(|value| format!("Retry-After: {value}\r\n"))
+                        .unwrap_or_default();
                     let head = format!(
-                        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {}\r\nContent-Type: application/json\r\n{retry_after}Content-Length: {}\r\nConnection: close\r\n\r\n",
                         reply.status,
                         reply.body.len()
                     );
@@ -440,10 +455,9 @@ async fn full_two_page_run_upserts_every_probe_with_status_geometry_and_tags(poo
         bool,
         String,
         String,
-        String,
     ) = sqlx::query_as(
         "SELECT status_id, status_name, country_code, asn_v4, asn_v6,
-                    is_anchor, is_public, description, prefix_v4, prefix_v6
+                    is_anchor, is_public, prefix_v4, prefix_v6
              FROM infra_atlas_probe WHERE probe_id = 1",
     )
     .fetch_one(&pool)
@@ -456,9 +470,18 @@ async fn full_two_page_run_upserts_every_probe_with_status_geometry_and_tags(poo
     assert_eq!(core.4, Some(200_001));
     assert!(!core.5);
     assert!(core.6);
-    assert_eq!(core.7, "Probe 1");
-    assert_eq!(core.8, "192.0.1.0/24");
-    assert_eq!(core.9, "2001:db8:1::/48");
+    assert_eq!(core.7, "192.0.1.0/24");
+    assert_eq!(core.8, "2001:db8:1::/48");
+
+    let described: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM infra_atlas_probe WHERE description IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        described, 0,
+        "owner-supplied description free text is never stored"
+    );
 
     let tags: Value =
         sqlx::query_scalar("SELECT tags_json FROM infra_atlas_probe WHERE probe_id = 1")
@@ -555,6 +578,115 @@ async fn full_two_page_run_upserts_every_probe_with_status_geometry_and_tags(poo
             .await
             .unwrap();
     assert_eq!(heartbeat, "OK");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn odd_831_snapshot_paginates_as_500_plus_331(pool: PgPool) {
+    let (page1, page2) = snapshot(831, &[]);
+    let second: Value = serde_json::from_slice(&page2).unwrap();
+    assert_eq!(
+        second["results"].as_array().unwrap().len(),
+        331,
+        "the second page holds the odd remainder"
+    );
+    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
+    configure_source(&pool, &mock.base_url).await;
+
+    let stats = run_atlas(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 831);
+    assert_eq!(stats.changed, 831);
+    assert_eq!(counts(&pool).await, (831, 831));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn more_than_two_pages_is_rejected_before_page_two(pool: PgPool) {
+    let rows: Vec<Value> = (1..=500).map(probe_row).collect();
+    let page1 = page_body(1_001, &rows, 1);
+    let page2 = page_body(1_001, &rows, 2);
+    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
+    configure_source(&pool, &mock.base_url).await;
+
+    let error = run_atlas(&pool)
+        .await
+        .expect_err("a third page is unsupported");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("capacity") && message.contains("1000"),
+        "unexpected error: {message}"
+    );
+    assert_eq!(counts(&pool).await, (0, 0));
+    assert_eq!(
+        mock.requests().await.len(),
+        1,
+        "the guard fires before requesting page 2"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn page_count_change_between_pages_aborts_without_writes(pool: PgPool) {
+    let rows1: Vec<Value> = (1..=500).map(probe_row).collect();
+    let rows2: Vec<Value> = (501..=830).map(probe_row).collect();
+    let page1 = page_body(831, &rows1, 1);
+    let page2 = page_body(830, &rows2, 2);
+    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
+    configure_source(&pool, &mock.base_url).await;
+
+    let error = run_atlas(&pool)
+        .await
+        .expect_err("831 -> 830 is a changing snapshot");
+    assert!(
+        format!("{error:#}").contains("count changed"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(counts(&pool).await, (0, 0));
+    assert_eq!(mock.requests().await.len(), 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn declared_count_not_matched_by_results_aborts_without_writes(pool: PgPool) {
+    let rows1: Vec<Value> = (1..=500).map(probe_row).collect();
+    let rows2: Vec<Value> = (501..=831).map(probe_row).collect();
+    let page1 = page_body(832, &rows1, 1);
+    let page2 = page_body(832, &rows2, 2);
+    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
+    configure_source(&pool, &mock.base_url).await;
+
+    let error = run_atlas(&pool)
+        .await
+        .expect_err("831 rows cannot satisfy count 832");
+    assert!(
+        format!("{error:#}").contains("incomplete"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(counts(&pool).await, (0, 0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn duplicate_ids_across_pages_abort_without_writes(pool: PgPool) {
+    let (page1, page2) = snapshot(SNAPSHOT, &[]);
+    let mut second: Value = serde_json::from_slice(&page2).unwrap();
+    let results = second["results"].as_array_mut().unwrap();
+    let last = results.len() - 1;
+    results[last] = probe_row(1);
+    let page2 = serde_json::to_vec(&second).unwrap();
+
+    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
+    configure_source(&pool, &mock.base_url).await;
+
+    let error = run_atlas(&pool)
+        .await
+        .expect_err("duplicate ids across pages are drift");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("duplicate") && message.contains('1'),
+        "unexpected error: {message}"
+    );
+    assert_eq!(counts(&pool).await, (0, 0));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -656,8 +788,8 @@ async fn rate_limit_on_page_two_retries_three_times_without_partial_writes(pool:
     assert_eq!(request_start, 2);
 
     mock.set_page2(MockReply {
-        status: "429 Too Many Requests",
         body: include_bytes!("fixtures/c13/atlas/probes-429.json").to_vec(),
+        ..MockReply::status("429 Too Many Requests")
     })
     .await;
     let error = run_atlas(&pool)
@@ -709,6 +841,61 @@ async fn rate_limit_on_page_two_retries_three_times_without_partial_writes(pool:
             .as_deref()
             .is_some_and(|error| error.contains("429"))
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn long_retry_after_defers_to_the_hourly_worker_retry(pool: PgPool) {
+    let (page1, page2) = snapshot(SNAPSHOT, &[]);
+    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
+    configure_source(&pool, &mock.base_url).await;
+    run_atlas(&pool).await.unwrap().unwrap();
+    let before = state(&pool).await;
+    let request_start = mock.requests().await.len();
+
+    mock.set_page2(MockReply::status_with_retry_after(
+        "429 Too Many Requests",
+        "120",
+    ))
+    .await;
+    let error = run_atlas(&pool)
+        .await
+        .expect_err("a long Retry-After is not slept in-process");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("Retry-After") && message.contains("hourly"),
+        "unexpected error: {message}"
+    );
+    assert_eq!(
+        state(&pool).await,
+        before,
+        "no partial write reaches the table"
+    );
+    let requests = mock.requests().await;
+    assert_eq!(
+        requests[request_start..]
+            .iter()
+            .filter(|request| query_param(request, "page").as_deref() == Some("2"))
+            .count(),
+        1,
+        "a long Retry-After makes one page-2 attempt, then defers to the hourly retry"
+    );
+
+    // `source_freshness`/heartbeats are authoritative on failure; the last
+    // successful snapshot stays marked OK in `fetch_cache`.
+    let (last_error, cache_status): (Option<String>, String) = sqlx::query_as(
+        "SELECT (SELECT last_error FROM source_freshness WHERE source_key = 'RIPE_ATLAS'),
+                (SELECT status FROM fetch_cache WHERE source_key = 'RIPE_ATLAS')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("Retry-After"))
+    );
+    assert_eq!(cache_status, "OK");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -837,16 +1024,38 @@ async fn never_writes_uke_c11_c8_or_c12_tables(pool: PgPool) {
              ON broadcast_transmitters FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
          CREATE TRIGGER reject_broadcast_multiplexes_write BEFORE INSERT OR UPDATE OR DELETE
              ON broadcast_multiplexes FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_broadcast_transmitter_history_write BEFORE INSERT OR UPDATE OR DELETE
+             ON broadcast_transmitter_history FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
          CREATE TRIGGER reject_amateur_nodes_write BEFORE INSERT OR UPDATE OR DELETE
              ON amateur_nodes FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
          CREATE TRIGGER reject_amateur_talkgroups_write BEFORE INSERT OR UPDATE OR DELETE
              ON amateur_talkgroups FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
          CREATE TRIGGER reject_amateur_reflectors_write BEFORE INSERT OR UPDATE OR DELETE
              ON amateur_reflectors FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_amateur_networks_write BEFORE INSERT OR UPDATE OR DELETE
+             ON amateur_networks FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_amateur_optouts_write BEFORE INSERT OR UPDATE OR DELETE
+             ON amateur_optouts FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
          CREATE TRIGGER reject_external_sites_write BEFORE INSERT OR UPDATE OR DELETE
              ON external_sites FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
          CREATE TRIGGER reject_external_site_channels_write BEFORE INSERT OR UPDATE OR DELETE
              ON external_site_channels FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_external_airports_write BEFORE INSERT OR UPDATE OR DELETE
+             ON external_airports FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_external_airport_frequencies_write BEFORE INSERT OR UPDATE OR DELETE
+             ON external_airport_frequencies FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_external_airspaces_write BEFORE INSERT OR UPDATE OR DELETE
+             ON external_airspaces FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_external_equipment_write BEFORE INSERT OR UPDATE OR DELETE
+             ON external_equipment FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_external_equipment_stations_write BEFORE INSERT OR UPDATE OR DELETE
+             ON external_equipment_stations FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_external_navaids_write BEFORE INSERT OR UPDATE OR DELETE
+             ON external_navaids FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_external_operators_write BEFORE INSERT OR UPDATE OR DELETE
+             ON external_operators FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
+         CREATE TRIGGER reject_external_runways_write BEFORE INSERT OR UPDATE OR DELETE
+             ON external_runways FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();
          CREATE TRIGGER reject_external_maritime_write BEFORE INSERT OR UPDATE OR DELETE
              ON external_maritime_features FOR EACH ROW EXECUTE FUNCTION reject_atlas_write();",
     )
@@ -854,15 +1063,7 @@ async fn never_writes_uke_c11_c8_or_c12_tables(pool: PgPool) {
     .await
     .unwrap();
 
-    let (page1, page2) = snapshot(SNAPSHOT, &[]);
-    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
-    configure_source(&pool, &mock.base_url).await;
-    run_atlas(&pool)
-        .await
-        .expect("the Atlas worker must not touch UKE, C11, C8a, or C12a tables")
-        .expect("a run returns stats");
-
-    for (table, sql) in [
+    let tables = [
         ("stations", "SELECT count(*) FROM stations"),
         ("network_sites", "SELECT count(*) FROM network_sites"),
         (
@@ -878,6 +1079,10 @@ async fn never_writes_uke_c11_c8_or_c12_tables(pool: PgPool) {
             "broadcast_multiplexes",
             "SELECT count(*) FROM broadcast_multiplexes",
         ),
+        (
+            "broadcast_transmitter_history",
+            "SELECT count(*) FROM broadcast_transmitter_history",
+        ),
         ("amateur_nodes", "SELECT count(*) FROM amateur_nodes"),
         (
             "amateur_talkgroups",
@@ -887,18 +1092,65 @@ async fn never_writes_uke_c11_c8_or_c12_tables(pool: PgPool) {
             "amateur_reflectors",
             "SELECT count(*) FROM amateur_reflectors",
         ),
+        ("amateur_networks", "SELECT count(*) FROM amateur_networks"),
+        ("amateur_optouts", "SELECT count(*) FROM amateur_optouts"),
         ("external_sites", "SELECT count(*) FROM external_sites"),
         (
             "external_site_channels",
             "SELECT count(*) FROM external_site_channels",
         ),
         (
+            "external_airports",
+            "SELECT count(*) FROM external_airports",
+        ),
+        (
+            "external_airport_frequencies",
+            "SELECT count(*) FROM external_airport_frequencies",
+        ),
+        (
+            "external_airspaces",
+            "SELECT count(*) FROM external_airspaces",
+        ),
+        (
+            "external_equipment",
+            "SELECT count(*) FROM external_equipment",
+        ),
+        (
+            "external_equipment_stations",
+            "SELECT count(*) FROM external_equipment_stations",
+        ),
+        ("external_navaids", "SELECT count(*) FROM external_navaids"),
+        (
+            "external_operators",
+            "SELECT count(*) FROM external_operators",
+        ),
+        ("external_runways", "SELECT count(*) FROM external_runways"),
+        (
             "external_maritime_features",
             "SELECT count(*) FROM external_maritime_features",
         ),
-    ] {
+    ];
+    let mut before = Vec::with_capacity(tables.len());
+    for (_, sql) in tables {
+        before.push(
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+        );
+    }
+
+    let (page1, page2) = snapshot(SNAPSHOT, &[]);
+    let mock = MockAtlas::start(MockReply::ok(page1), MockReply::ok(page2)).await;
+    configure_source(&pool, &mock.base_url).await;
+    run_atlas(&pool)
+        .await
+        .expect("the Atlas worker must not touch UKE, C11, C8a, or C12a tables")
+        .expect("a run returns stats");
+
+    for ((table, sql), expected) in tables.into_iter().zip(before) {
         let actual: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
-        assert_eq!(actual, 0, "{table} remains untouched");
+        assert_eq!(actual, expected, "{table} remains untouched");
     }
     assert_eq!(counts(&pool).await, (SNAPSHOT as i64, SNAPSHOT as i64));
 }

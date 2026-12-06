@@ -52,7 +52,6 @@ fn page_one_fixture_parses_connected_disconnected_and_abandoned_probes() {
     assert_eq!(connected.asn_v6, None);
     assert_eq!(connected.is_anchor, Some(false));
     assert_eq!(connected.is_public, Some(false));
-    assert_eq!(connected.description.as_deref(), Some("orz"));
     assert_eq!(connected.prefix_v4.as_deref(), Some("193.200.46.0/23"));
     assert_eq!(connected.prefix_v6, None);
     assert_eq!(connected.total_uptime, Some(189_099_056));
@@ -278,7 +277,6 @@ fn optional_field_types_degrade_to_null_instead_of_writing_junk() {
     assert_eq!(probe.asn_v6, None);
     assert_eq!(probe.is_anchor, None);
     assert_eq!(probe.is_public, None);
-    assert_eq!(probe.description, None);
     assert_eq!(probe.prefix_v4, None);
     assert_eq!(probe.prefix_v6, None);
     assert_eq!(probe.first_connected, None);
