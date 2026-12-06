@@ -31,6 +31,8 @@ describe('Atlas status helpers', () => {
     expect(atlasStatusLabel('Connected')).toBe('Połączony')
     expect(atlasStatusLabel('Disconnected')).toBe('Rozłączony')
     expect(atlasStatusLabel('Abandoned')).toBe('Porzucony')
+    expect(atlasStatusLabel('Never Connected')).toBe('Nigdy niepołączony')
+    expect(atlasStatusLabel('Written Off')).toBe('Wycofany')
     expect(atlasStatusLabel(null)).toBe('Inny')
     expect(atlasStatusVariant('connected')).toBe('success')
     expect(atlasStatusVariant('disconnected')).toBe('secondary')
@@ -42,11 +44,13 @@ describe('Atlas status helpers', () => {
       'abandoned',
       'connected',
       'disconnected',
+      'never_connected',
       'other',
+      'written_off',
     ])
-    expect(new Set(Object.values(ATLAS_STATUS_COLORS)).size).toBe(4)
+    expect(new Set(Object.values(ATLAS_STATUS_COLORS)).size).toBe(6)
     expect(new Set(ATLAS_STATUS_LEGEND.map((entry) => entry.status)).size).toBe(
-      4,
+      6,
     )
     for (const entry of ATLAS_STATUS_LEGEND) {
       expect(entry.color).toBe(ATLAS_STATUS_COLORS[entry.status])
@@ -109,7 +113,7 @@ describe('atlasProbePopupHtml', () => {
 
     expect(html).toContain('<dt>ID</dt><dd>1001</dd>')
     expect(html).toContain('<dt>Status</dt><dd>Połączony</dd>')
-    expect(html).toContain('<dt>ASN (IPv4)</dt><dd>5617</dd>')
+    expect(html).toContain('<dt>ASN</dt><dd>5617</dd>')
     expect(html).toContain('<dt>Anchor</dt><dd>Tak</dd>')
     expect(html).toContain('<dt>Tagi</dt><dd>Anchor, IPv4</dd>')
     expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')
@@ -166,7 +170,7 @@ describe('atlasProbePopupHtml', () => {
     })
 
     expect(html).toContain('<dt>ID</dt><dd>1004</dd>')
-    expect(html).toContain('<dt>ASN (IPv4)</dt><dd>5617</dd>')
+    expect(html).toContain('<dt>ASN</dt><dd>5617</dd>')
     expect(html).not.toContain('<dt>Status')
     expect(html).not.toContain('Inny')
     expect(html).toContain('RIPE Atlas, RIPE NCC')

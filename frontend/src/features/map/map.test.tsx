@@ -4261,7 +4261,7 @@ describe('atlas layer', () => {
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('<dt>ID</dt><dd>1001</dd>')
     expect(html).toContain('<dt>Status</dt><dd>Połączony</dd>')
-    expect(html).toContain('<dt>ASN (IPv4)</dt><dd>5617</dd>')
+    expect(html).toContain('<dt>ASN</dt><dd>5617</dd>')
     expect(html).toContain('<dt>Anchor</dt><dd>Tak</dd>')
     expect(html).toContain('<dt>Tagi</dt><dd>Anchor, IPv4</dd>')
     expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')

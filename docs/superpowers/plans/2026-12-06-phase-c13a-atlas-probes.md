@@ -78,7 +78,7 @@ deploy are separate maintainer actions after CI is green.
 - Parse: `id`, `status.id/name`, `geometry` Point (may be null), `country_code`, `asn_v4/v6`, `is_anchor`, `is_public`, `tags[].name/slug`, `prefix_v4/v6`, `first_connected`, `last_connected`, `total_uptime`; never parse/store `description` or address fields.
 - Upsert by `probe_id`, set `fetched_at`, `last_seen_at`, `active=true`, `precision='obfuscated'`; after a complete run mark absent probes `active=false` (no delete). Null geometry stays null; never fabricate/derive coordinates.
 - Guard: require 500+ results and 50% of current; abort on short/empty/schema drift.
-- Tests: pagination 830, connected/disconnected/abandoned, null geometry kept, disappearance inactive, idempotence, 429/5xx no partial, no UKE/C11/C8/C12 writes.
+- Tests: pagination 831 (500+331), connected/disconnected/abandoned/never connected/written off, null geometry kept, disappearance inactive, idempotence, 429/5xx no partial, no UKE/C11/C8/C12 writes.
 
 - [ ] **Step 1: Parser tests RED/GREEN.**
 - [ ] **Step 2: DB sync tests, wire source/CLI.**
@@ -132,5 +132,5 @@ deploy are separate maintainer actions after CI is green.
 **Interfaces:**
 - Docs: RIPE Atlas terms/non-commercial notice, attribution, probes only (no measurements), obfuscated geometry, PeeringDB disabled/pending, counts 48/37/37.
 - Deploy: migration 0038, API/frontend, `rf-c13-atlas-worker`; no PeeringDB app.
-- Post-deploy: about 830 probe records / 285 connected / 44 disconnected / 14 connected anchors (pin the actual snapshot in the report); map/list; UKE/C11/C8/C12 counts unchanged.
+- Post-deploy: about 831 probe records / 285 connected / 45 disconnected / 14 connected anchors (pin the actual snapshot in the report); map/list; UKE/C11/C8/C12 counts unchanged.
 - Full gates; PR/CI/merge/deploy.

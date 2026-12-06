@@ -190,6 +190,7 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
             "probe_id",
             "status",
             "asn_v4",
+            "asn",
             "is_anchor",
             "country_code",
             "first_connected",
@@ -220,6 +221,7 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
             "probe_id",
             "status",
             "asn_v4",
+            "asn",
             "is_anchor",
             "country_code",
             "first_connected",
@@ -238,6 +240,11 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
     assert_eq!(
         value(&abandoned, "status").and_then(MvtValue::as_str),
         Some("Abandoned")
+    );
+    assert_eq!(
+        value(&abandoned, "asn").and_then(MvtValue::as_i64),
+        Some(2_000_000_000_i64),
+        "the coalesced ASN covers IPv6-only probes"
     );
 
     // Optional popup metadata is omitted when the source did not provide it.
@@ -259,6 +266,7 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
             "probe_id",
             "status",
             "asn_v4",
+            "asn",
             "is_anchor",
             "country_code",
             "tags",

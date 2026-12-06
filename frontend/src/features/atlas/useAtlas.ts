@@ -12,6 +12,8 @@ export const ATLAS_PROBE_STATUSES = [
   'connected',
   'disconnected',
   'abandoned',
+  'never_connected',
+  'written_off',
   'all',
 ] as const
 

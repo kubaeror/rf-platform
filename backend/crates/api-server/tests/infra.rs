@@ -162,6 +162,31 @@ async fn infra_sources_report_atlas_licence_and_peeringdb_pending_without_data(p
 
     // The Atlas source is first so the UI renders the working source first.
     assert_eq!(body["sources"][0]["key"], "RIPE_ATLAS");
+
+    sqlx::query(
+        "UPDATE source_freshness
+         SET last_success_at = now() - interval '4 days'
+         WHERE source_key = 'RIPE_ATLAS'",
+    )
+    .execute(&state.db)
+    .await
+    .expect("age Atlas freshness");
+
+    let aged = get_json(&app, SOURCES, &jar, IP_SOURCES).await;
+    assert_eq!(
+        source(&aged, "RIPE_ATLAS")["stale"],
+        true,
+        "a source older than stale_after_secs is stale even when the stored flag is false"
+    );
+
+    let as_of = get(
+        &app,
+        &format!("{SOURCES}?as_of=2026-01-01T00:00:00Z"),
+        &jar,
+        IP_SOURCES,
+    )
+    .await;
+    assert_eq!(as_of.status(), StatusCode::BAD_REQUEST);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

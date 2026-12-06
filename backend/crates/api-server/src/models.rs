@@ -1050,6 +1050,11 @@ pub struct InfraSourcesResponse {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AtlasSourcesQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct AtlasProbeQuery {
     pub status: Option<String>,
     pub country: Option<String>,

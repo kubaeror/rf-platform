@@ -1861,7 +1861,13 @@ export interface AtlasProbe {
 export type AtlasProbesResponse = Page<AtlasProbe>
 
 export interface AtlasProbesParams {
-  status?: 'connected' | 'disconnected' | 'abandoned' | 'all'
+  status?:
+    | 'connected'
+    | 'disconnected'
+    | 'abandoned'
+    | 'never_connected'
+    | 'written_off'
+    | 'all'
   country?: string
   bbox?: string
   q?: string

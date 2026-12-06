@@ -36,7 +36,7 @@ pub const LICENSE: &str = "RIPE Atlas Service Terms v3.5";
 pub const ATTRIBUTION: &str = "RIPE Atlas, RIPE NCC";
 
 /// The hard floor for one complete Poland snapshot. The researched snapshot
-/// has 830 probes; anything below this is a truncated response or a filter
+/// has 831 probes; anything below this is a truncated response or a filter
 /// change, never a legitimate daily update.
 pub const MIN_RESULTS: usize = 500;
 pub const PAGE_SIZE: usize = 500;

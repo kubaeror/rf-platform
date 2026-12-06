@@ -1114,14 +1114,15 @@ const CURRENT_HUMAN_ACTIVITIES_SQL: &str = tile_sql!(
 // RIPE_ATLAS enabled + approved. Every active Polish probe with a non-null
 // geometry renders, not just connected ones: the UI colours circles by
 // `status`. `description` is never selected (reserved owner free text), and the
-// exact property set is probe_id/status/asn_v4/is_anchor/country_code/
+// exact property set is probe_id/status/asn_v4/asn/is_anchor/country_code/
 // first_connected/last_connected/total_uptime/tags. The timestamp and uptime
 // columns are text for the popup and stay NULL (omitted by ST_AsMVT) when the
 // source did not provide them. Tags are the public name (slug fallback)
 // comma-joined because MVT cannot encode a JSON array.
 const CURRENT_ATLAS_PROBES_SQL: &str = tile_sql!(
     "features AS ( \
-        SELECT p.probe_id, p.status_name AS status, p.asn_v4, p.is_anchor, \
+        SELECT p.probe_id, p.status_name AS status, p.asn_v4, \
+               COALESCE(p.asn_v4, p.asn_v6) AS asn, p.is_anchor, \
                p.country_code::text AS country_code, \
                to_char( \
                    p.first_connected AT TIME ZONE 'UTC', \

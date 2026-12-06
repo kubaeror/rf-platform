@@ -1905,7 +1905,7 @@ current-only and reject `as_of` with `400`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/infra/v1/sources` | Lists `RIPE_ATLAS` (enabled/approved, record count, last success/attempt, stale flag, licence/attribution/terms) and the `PEERINGDB` seed (disabled/pending, zero records, no data). |
-| `GET` | `/api/infra/v1/probes` | Current probes ordered by `probe_id`. Query: `status` (`connected`/`disconnected`/`abandoned`/`all`, default `connected`), `country` (two-letter code, default `PL`), `bbox`, `q` (probe ID, ASN v4/v6, prefix v4/v6, or tag name/slug), `limit` (1–200, default 50), `offset`. A disabled or pending source returns an empty page. |
+| `GET` | `/api/infra/v1/probes` | Current probes ordered by `probe_id`. Query: `status` (`connected`/`disconnected`/`abandoned`/`never_connected`/`written_off`/`all`, default `connected`), `country` (two-letter code, default `PL`), `bbox`, `q` (probe ID, ASN v4/v6, prefix v4/v6, or tag name/slug), `limit` (1–200, default 50), `offset`. A disabled or pending source returns an empty page. |
 
 Each probe row returns `id`, `status`/`status_id`, `country_code`, `asn` (IPv4
 when present, otherwise IPv6), `asn_v4`/`asn_v6`, `is_anchor`, `is_public`,
@@ -2018,11 +2018,12 @@ NC-SA free text), `bathymetry` from EMODNET_BATHY (`elevation_m`),
 return no feature for a disabled or pending source.
 `atlas_probes` is the C13a RIPE Atlas layer: PL-only, current-only, source-gated
 on `RIPE_ATLAS` enabled/approved, and default off. It intentionally renders
-every active status (connected, disconnected, abandoned) so the map does not go
-blank when a probe drops; the JSON list still defaults to connected. The tile
-omits probes without geometry and carries exactly nine properties: `probe_id`,
-`status`, `asn_v4`, `is_anchor`, `country_code`, `first_connected`,
-`last_connected`, `total_uptime`, and comma-joined `tags` (name, slug fallback).
+every active status (connected, disconnected, abandoned, never connected,
+written off) so the map does not go blank when a probe drops; the JSON list
+still defaults to connected. The tile omits probes without geometry and carries
+exactly ten properties: `probe_id`, `status`, `asn_v4`, coalesced `asn`,
+`is_anchor`, `country_code`, `first_connected`, `last_connected`,
+`total_uptime`, and comma-joined `tags` (name, slug fallback).
 Timestamps and uptime are text and are omitted when absent. `category` and
 `source` are rejected with `400`, and the popup labels every point as an
 approximate location with `RIPE Atlas, RIPE NCC` attribution. Tiles require the

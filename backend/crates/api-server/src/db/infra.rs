@@ -38,12 +38,15 @@ pub enum ProbeStatus {
     Connected,
     Disconnected,
     Abandoned,
+    NeverConnected,
+    WrittenOff,
     All,
 }
 
 impl ProbeStatus {
     /// The accepted `status` values, in the order shown to clients.
-    pub const VALUES: &'static str = "connected, disconnected, abandoned, all";
+    pub const VALUES: &'static str =
+        "connected, disconnected, abandoned, never_connected, written_off, all";
 
     /// Parses a status value case-insensitively. An empty value is the
     /// caller's default, not a valid status.
@@ -53,6 +56,8 @@ impl ProbeStatus {
             "connected" => Some(Self::Connected),
             "disconnected" => Some(Self::Disconnected),
             "abandoned" => Some(Self::Abandoned),
+            "never_connected" => Some(Self::NeverConnected),
+            "written_off" => Some(Self::WrittenOff),
             "all" => Some(Self::All),
             _ => None,
         }
@@ -64,6 +69,8 @@ impl ProbeStatus {
             Self::Connected => Some("connected"),
             Self::Disconnected => Some("disconnected"),
             Self::Abandoned => Some("abandoned"),
+            Self::NeverConnected => Some("never connected"),
+            Self::WrittenOff => Some("written off"),
             Self::All => None,
         }
     }
@@ -168,7 +175,11 @@ const SOURCE_SELECT: &str = "\
     SELECT s.key, s.name, s.license, s.attribution, s.terms_url, s.enabled,
            s.license_status, s.data_freshness,
            f.last_success_at, f.last_attempt_at,
-           COALESCE(f.stale, false) AS stale,
+           COALESCE(f.stale, false)
+             OR f.last_success_at IS NULL
+             OR f.last_success_at < now() - make_interval(
+                  secs => COALESCE(s.stale_after_secs, 86400)::double precision
+                ) AS stale,
            CASE WHEN s.key = 'RIPE_ATLAS'
                 THEN (SELECT count(*) FROM infra_atlas_probe p WHERE p.active)
                 ELSE 0 END AS record_count
@@ -385,5 +396,29 @@ fn push_probe_filters(query: &mut QueryBuilder<Postgres>, filters: &ProbeFilters
         query.push(" ESCAPE '\\' OR COALESCE(tag->>'slug', '') ILIKE ");
         query.push_bind(pattern);
         query.push(" ESCAPE '\\'))");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProbeStatus;
+
+    #[test]
+    fn extended_probe_statuses_parse_and_filter() {
+        assert_eq!(
+            ProbeStatus::from_str("never_connected"),
+            Some(ProbeStatus::NeverConnected)
+        );
+        assert_eq!(
+            ProbeStatus::from_str("written_off"),
+            Some(ProbeStatus::WrittenOff)
+        );
+        assert_eq!(
+            ProbeStatus::NeverConnected.filter_name(),
+            Some("never connected")
+        );
+        assert_eq!(ProbeStatus::WrittenOff.filter_name(), Some("written off"));
+        assert_eq!(ProbeStatus::All.filter_name(), None);
+        assert_eq!(ProbeStatus::from_str("bogus"), None);
     }
 }

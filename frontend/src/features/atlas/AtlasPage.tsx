@@ -52,6 +52,8 @@ const STATUS_OPTIONS: readonly {
   { value: 'connected', label: 'Połączone' },
   { value: 'disconnected', label: 'Rozłączone' },
   { value: 'abandoned', label: 'Porzucone' },
+  { value: 'never_connected', label: 'Nigdy niepołączone' },
+  { value: 'written_off', label: 'Wycofane' },
   { value: 'all', label: 'Wszystkie statusy' },
 ]
 

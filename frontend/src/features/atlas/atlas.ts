@@ -24,6 +24,8 @@ export const ATLAS_STATUS_COLORS = {
   connected: '#22c55e',
   disconnected: '#f59e0b',
   abandoned: '#94a3b8',
+  never_connected: '#ef4444',
+  written_off: '#a855f7',
   other: '#64748b',
 } as const
 
@@ -33,6 +35,8 @@ const ATLAS_STATUS_LABELS: Record<AtlasStatus, string> = {
   connected: 'Połączony',
   disconnected: 'Rozłączony',
   abandoned: 'Porzucony',
+  never_connected: 'Nigdy niepołączony',
+  written_off: 'Wycofany',
   other: 'Inny',
 }
 
@@ -55,6 +59,12 @@ export function normalizeAtlasStatus(value: unknown): AtlasStatus {
       return 'disconnected'
     case 'abandoned':
       return 'abandoned'
+    case 'never connected':
+    case 'never_connected':
+      return 'never_connected'
+    case 'written off':
+    case 'written_off':
+      return 'written_off'
     default:
       return 'other'
   }
@@ -91,6 +101,10 @@ export const ATLAS_STATUS_COLOR_EXPRESSION: ExpressionSpecification = [
   ATLAS_STATUS_COLORS.disconnected,
   'abandoned',
   ATLAS_STATUS_COLORS.abandoned,
+  'never connected',
+  ATLAS_STATUS_COLORS.never_connected,
+  'written off',
+  ATLAS_STATUS_COLORS.written_off,
   ATLAS_STATUS_COLORS.other,
 ] as unknown as ExpressionSpecification
 
@@ -270,7 +284,8 @@ export function atlasProbePopupHtml(
   const rows: [string, string][] = []
   const probeId = text(properties.probe_id)
   const status = text(properties.status)
-  const asn = numberOrNull(properties.asn_v4)
+  const asn =
+    numberOrNull(properties.asn) ?? numberOrNull(properties.asn_v4) ?? numberOrNull(properties.asn_v6)
   const anchor = booleanOrNull(properties.is_anchor)
   const tags = formatAtlasTags(properties.tags)
   const country = text(properties.country_code)?.toUpperCase() ?? null
@@ -288,7 +303,7 @@ export function atlasProbePopupHtml(
     rows.push(['Status', atlasStatusLabel(status)])
   }
   if (asn !== null) {
-    rows.push(['ASN (IPv4)', String(asn)])
+    rows.push(['ASN', String(asn)])
   }
   if (anchor !== null) {
     rows.push(['Anchor', anchor ? 'Tak' : 'Nie'])

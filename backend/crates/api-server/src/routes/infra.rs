@@ -15,7 +15,7 @@ use axum::routing::get;
 use crate::AppState;
 use crate::db::infra::{self, ProbeFilters, ProbeStatus};
 use crate::error::ApiError;
-use crate::models::{AtlasProbe, AtlasProbeQuery, InfraSourcesResponse, Page};
+use crate::models::{AtlasProbe, AtlasProbeQuery, AtlasSourcesQuery, InfraSourcesResponse, Page};
 use crate::routes::{normalize, pagination};
 
 use super::live::parse_bbox;
@@ -29,7 +29,14 @@ pub fn router() -> Router<AppState> {
 /// RIPE Atlas (enabled/approved) and the pending PeeringDB seed.
 pub async fn list_sources(
     State(state): State<AppState>,
+    Query(query): Query<AtlasSourcesQuery>,
 ) -> Result<Json<InfraSourcesResponse>, ApiError> {
+    if query.as_of.is_some() {
+        return Err(ApiError::bad_request(
+            "as_of is not supported for current data",
+        ));
+    }
+
     Ok(Json(infra::list_sources(&state.db).await?))
 }
 

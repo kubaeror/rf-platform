@@ -490,8 +490,12 @@ forcing the numbers above.
 
 ### Phase C13a RIPE Atlas probe runbook
 
-Deploy migration `0038` and the API/frontend release first. Then create one
-worker app, `rf-c13-atlas-worker`, with `WORKER_SOURCE=c13-atlas`, the shared
+Deploy migration `0038` and the API/frontend release first. If the deployment
+uses the least-privilege database roles, rerun `scripts/bootstrap-db-roles.sh`
+after the migration so `rf_api` receives DML on `infra_atlas_probe`; the
+current production connection uses `rf_owner`, which already has access. Then
+create one worker app, `rf-c13-atlas-worker`, with `WORKER_SOURCE=c13-atlas`,
+the shared
 `DATABASE_URL`/`S3_*` environment, one replica, restart always,
 `ports_exposes=8080`, and no domain. It is key-free and needs no source API
 secret. **Do not create a PeeringDB app**: `PEERINGDB` is a disabled/pending
