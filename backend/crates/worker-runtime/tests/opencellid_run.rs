@@ -861,6 +861,50 @@ async fn rate_limit_stops_until_next_day_without_repeating_the_request(pool: PgP
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn http_200_json_rate_limit_is_detected_without_parsing(pool: PgPool) {
+    let body = br#"{"status":"error","message":"RATE_LIMITED","help":"only allow 2 downloads per file, per day"}"#.to_vec();
+    let mock = MockOpenCellId::start(MockReply {
+        status: "200 OK",
+        body,
+        etag: None,
+        last_modified: None,
+    })
+    .await;
+    configure_source(&pool, &mock.base_url).await;
+
+    let error = run_worker(&pool)
+        .await
+        .expect_err("a JSON rate-limit body must fail the run");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("RATE_LIMITED"),
+        "unexpected error: {message}"
+    );
+    assert!(!message.contains(TEST_TOKEN));
+
+    let cache_status: String =
+        sqlx::query_scalar("SELECT status FROM fetch_cache WHERE source_key = $1")
+            .bind(opencellid::SOURCE)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache_status, "RATE_LIMITED");
+
+    let next: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT next_allowed_at FROM fetch_cache WHERE source_key = $1")
+            .bind(opencellid::SOURCE)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let next = next.expect("rate limit writes a next-midnight gate");
+    assert!(next > Utc::now() + Duration::minutes(30));
+
+    assert_eq!(counts(&pool).await, (0, 0));
+    assert_eq!(mock.requests().await.len(), 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn server_errors_retry_three_times_then_fail_without_partial_writes(pool: PgPool) {
     let mock = MockOpenCellId::start(MockReply::status("503 Service Unavailable")).await;
     configure_source(&pool, &mock.base_url).await;
