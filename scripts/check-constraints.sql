@@ -1,8 +1,8 @@
 \set ON_ERROR_STOP on
 
 -- Behavioral checks for the station key-collision rules, the state-history
--- triggers, and the amateur-network/maritime write-isolation contract. Runs
--- inside a transaction that is always rolled back, so no test rows remain.
+-- triggers, and the amateur-network/maritime/Atlas write-isolation contract.
+-- Runs inside a transaction that is always rolled back, so no test rows remain.
 
 BEGIN;
 
@@ -1386,6 +1386,163 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
     RAISE EXCEPTION 'maritime writes changed the amateur_nodes count';
+  END IF;
+END $$;
+
+-- Atlas probe catalog: identity, obfuscated precision, geometry typmod, and
+-- isolation from the UKE, C11, C8a, and C12a tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_multiplexes_before bigint;
+  v_broadcast_sites_before bigint;
+  v_broadcast_transmitters_before bigint;
+  v_amateur_networks_before bigint;
+  v_amateur_talkgroups_before bigint;
+  v_amateur_nodes_before bigint;
+  v_amateur_reflectors_before bigint;
+  v_external_maritime_features_before bigint;
+  v_external_bathymetry_contours_before bigint;
+  v_external_seabed_habitats_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_multiplexes_before FROM broadcast_multiplexes;
+  SELECT count(*) INTO v_broadcast_sites_before FROM broadcast_sites;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+  SELECT count(*) INTO v_amateur_networks_before FROM amateur_networks;
+  SELECT count(*) INTO v_amateur_talkgroups_before FROM amateur_talkgroups;
+  SELECT count(*) INTO v_amateur_nodes_before FROM amateur_nodes;
+  SELECT count(*) INTO v_amateur_reflectors_before FROM amateur_reflectors;
+  SELECT count(*) INTO v_external_maritime_features_before
+  FROM external_maritime_features;
+  SELECT count(*) INTO v_external_bathymetry_contours_before
+  FROM external_bathymetry_contours;
+  SELECT count(*) INTO v_external_seabed_habitats_before
+  FROM external_seabed_habitats;
+
+  INSERT INTO infra_atlas_probe
+      (probe_id, status_id, status_name, country_code, asn_v4, asn_v6,
+       is_anchor, is_public, description, tags_json, prefix_v4,
+       prefix_v6, first_connected, last_connected, total_uptime, geom,
+       fetched_at, last_seen_at)
+  VALUES
+      (9000000001, 1, 'connected', 'PL', 42643, NULL, true, true,
+       'Check probe',
+       '[{"name":"system-ipv4-works","slug":"system-ipv4-works"}]'::jsonb,
+       '192.0.2.0/24', NULL,
+       '2020-01-01T00:00:00Z', '2026-12-05T03:17:00Z', 123456789,
+       ST_SetSRID(ST_MakePoint(20.0085, 50.0775), 4326),
+       now(), now());
+
+  IF (SELECT precision FROM infra_atlas_probe
+      WHERE probe_id = 9000000001) <> 'obfuscated' THEN
+    RAISE EXCEPTION 'Atlas probe precision did not default to obfuscated';
+  END IF;
+
+  IF NOT (SELECT active FROM infra_atlas_probe
+      WHERE probe_id = 9000000001) THEN
+    RAISE EXCEPTION 'Atlas probe active did not default to true';
+  END IF;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, geom)
+    VALUES
+        (9000000001, 'duplicate', ST_SetSRID(ST_MakePoint(20.0, 50.0), 4326));
+    RAISE EXCEPTION 'duplicate Atlas probe id accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, geom)
+    VALUES
+        (9000000002, 'line', ST_GeomFromText(
+            'LINESTRING(20.0 50.0, 20.1 50.1)', 4326));
+    RAISE EXCEPTION 'non-point Atlas probe geometry accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, precision, geom)
+    VALUES
+        (9000000003, 'exact', 'exact',
+         ST_SetSRID(ST_MakePoint(20.0, 50.0), 4326));
+    RAISE EXCEPTION 'non-obfuscated Atlas probe precision accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- A probe without a usable point stays in the table and is never mapped.
+  INSERT INTO infra_atlas_probe
+      (probe_id, status_name, active)
+  VALUES
+      (9000000004, 'disconnected', false);
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM infra_atlas_probe
+      WHERE probe_id = 9000000004
+        AND geom IS NULL
+        AND NOT active
+  ) THEN
+    RAISE EXCEPTION 'Atlas probe without geometry was not kept';
+  END IF;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks)
+     <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_multiplexes)
+     <> v_broadcast_multiplexes_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_multiplexes count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_sites) <> v_broadcast_sites_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_transmitters count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_networks) <> v_amateur_networks_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_networks count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_talkgroups)
+     <> v_amateur_talkgroups_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_talkgroups count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_nodes count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_reflectors)
+     <> v_amateur_reflectors_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_reflectors count';
+  END IF;
+  IF (SELECT count(*) FROM external_maritime_features)
+     <> v_external_maritime_features_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_maritime_features count';
+  END IF;
+  IF (SELECT count(*) FROM external_bathymetry_contours)
+     <> v_external_bathymetry_contours_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_bathymetry_contours count';
+  END IF;
+  IF (SELECT count(*) FROM external_seabed_habitats)
+     <> v_external_seabed_habitats_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_seabed_habitats count';
   END IF;
 END $$;
 

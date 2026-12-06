@@ -89,6 +89,8 @@ export interface MapFilters {
   showMaritimeBathymetry: boolean
   showSeabedHabitats: boolean
   showHumanActivities: boolean
+  /** RIPE Atlas probes; default off, current-state only, PL-only tile. */
+  showAtlasProbes: boolean
   showLabels: boolean
 }
 
@@ -205,6 +207,7 @@ const initialUiState = {
     showMaritimeBathymetry: false,
     showSeabedHabitats: false,
     showHumanActivities: false,
+    showAtlasProbes: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

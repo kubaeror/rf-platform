@@ -35,6 +35,7 @@ import {
 import { EMPTY_VALUE, formatCount, formatDate } from '@/lib/format'
 import { AirQualityList } from '@/features/environment/AirQualityList'
 import { AmateurPage } from '@/features/amateur/AmateurPage'
+import { AtlasPage } from '@/features/atlas/AtlasPage'
 import { DabList } from '@/features/broadcast/DabList'
 import { DvbList } from '@/features/broadcast/DvbList'
 import { MaritimePage } from '@/features/maritime/MaritimePage'
@@ -1172,7 +1173,8 @@ export function OpenDataPage() {
           pozwolenia radiowe DAB+ i DVB-T/T2 UKE, sieci amatorskie:
           repeatery PZK i węzły AllStar, talkgrupy BrandMeister oraz reflektory
           M17, a także dane morskie SIPAM i EMODnet (strefy, porty,
-          bezpieczeństwo, batymetria, siedliska i aktywność człowieka).
+          bezpieczeństwo, batymetria, siedliska i aktywność człowieka) oraz
+          próbniki RIPE Atlas z przybliżoną lokalizacją.
         </p>
       </div>
 
@@ -1208,6 +1210,9 @@ export function OpenDataPage() {
           <TabsTrigger value="maritime" className="max-lg:min-h-11">
             Morze
           </TabsTrigger>
+          <TabsTrigger value="atlas" className="max-lg:min-h-11">
+            Infrastruktura sieci
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -1239,6 +1244,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="maritime">
           <MaritimePage />
+        </TabsContent>
+        <TabsContent value="atlas">
+          <AtlasPage />
         </TabsContent>
       </Tabs>
     </section>

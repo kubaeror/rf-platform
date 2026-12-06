@@ -361,7 +361,7 @@ async fn data_status_empty_database(pool: PgPool) {
     let workers = body["workers"].as_array().expect("workers");
     assert_eq!(
         workers.len(),
-        35,
+        37,
         "the seeded catalog workers appear before their first heartbeat"
     );
     assert!(
@@ -409,6 +409,16 @@ async fn data_status_empty_database(pool: PgPool) {
             .iter()
             .any(|worker| worker["worker"] == "efis-spectrum"),
         "the disabled EFIS spectrum worker seed is listed: {body}"
+    );
+    assert!(
+        workers.iter().any(|worker| worker["worker"] == "c13-atlas"),
+        "the RIPE Atlas probe worker seed is listed: {body}"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "c13-peeringdb"),
+        "the disabled PeeringDB worker seed is listed: {body}"
     );
     for worker in workers {
         assert_eq!(worker["status"], "UNKNOWN");

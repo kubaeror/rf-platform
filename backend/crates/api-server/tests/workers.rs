@@ -113,6 +113,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "OPENAIP",
         "OSM",
         "OURAIRPORTS",
+        "PEERINGDB",
         "PKP",
         "PWP",
         "PZK",
@@ -120,6 +121,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "RADIOLINK",
         "REGISTRY",
         "REPEATERBOOK",
+        "RIPE_ATLAS",
         "RRL",
         "SATNOGS",
         "SIPAM",
@@ -164,7 +166,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 35, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 37, "all deployed workers are seeded");
     let expected = [
         (
             "allstar-nodes",
@@ -237,6 +239,36 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             "interval",
             90,
             true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "c13-atlas",
+            "RIPE_ATLAS",
+            "GEOSPATIAL",
+            "GEOSPATIAL",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            50,
+            true,
+            true,
+            false,
+            Some(3650),
+        ),
+        (
+            "c13-peeringdb",
+            "PEERINGDB",
+            "GEOSPATIAL",
+            "GEOSPATIAL",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            51,
+            false,
             true,
             false,
             None,
@@ -744,8 +776,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 46);
-    assert_eq!(worker_count, 35);
+    assert_eq!(source_count, 48);
+    assert_eq!(worker_count, 37);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -1006,6 +1038,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "PEERINGDB",
+            "GEOSPATIAL",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "DAILY",
+            false,
+        ),
+        (
             "PKP",
             "UKE_PL",
             "FREE_NO_KEY",
@@ -1066,6 +1107,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
             "approved",
             "MANUAL",
+            true,
+        ),
+        (
+            "RIPE_ATLAS",
+            "GEOSPATIAL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
             true,
         ),
         (
@@ -1181,7 +1231,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "forty-six source rows are seeded"
+        "forty-eight source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -1216,7 +1266,10 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .fetch_one(&pool)
             .await
             .expect("geospatial source count");
-    assert_eq!(geospatial, 1, "one geospatial OSM source is seeded");
+    assert_eq!(
+        geospatial, 3,
+        "the OSM, RIPE Atlas, and pending PeeringDB geospatial sources are seeded"
+    );
     let amateur: i64 =
         sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'AMATEUR'")
             .fetch_one(&pool)
@@ -1309,6 +1362,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         counts,
         (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         "Phase B external data, manual_imports, and maritime tables must start empty after migrations"
+    );
+
+    let atlas_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM infra_atlas_probe")
+        .fetch_one(&pool)
+        .await
+        .expect("Atlas probe count");
+    assert_eq!(
+        atlas_rows, 0,
+        "the Atlas probe table must start empty after migrations"
     );
 
     let aviation_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
@@ -1404,6 +1466,8 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "satnogs-worker",
             "future-b",
             "osm-overpass-worker",
+            "c13-atlas",
+            "c13-peeringdb",
             "aprs",
             "brandmeister",
             "fm-poland",
@@ -1717,6 +1781,8 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "celestrak-worker",
             "satnogs-worker",
             "osm-overpass-worker",
+            "c13-atlas",
+            "c13-peeringdb",
             "aprs",
             "fm-poland",
             "sondehub",
@@ -1742,6 +1808,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec![
             "dvref-ysf",
             "openaip-worker",
+            "c13-peeringdb",
             "aprs",
             "gfw-fishing",
             "lorawan-gateways",
@@ -1754,7 +1821,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        28
+        29
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

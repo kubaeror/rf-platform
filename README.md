@@ -149,7 +149,8 @@ rf-platform/
     │   ├── 0034_phase_c11_uke_dab.sql
     │   ├── 0035_phase_c11b_uke_dvb.sql
     │   ├── 0036_phase_c8a_amateur_networks.sql
-    │   └── 0037_phase_c12a_maritime.sql
+    │   ├── 0037_phase_c12a_maritime.sql
+    │   └── 0038_phase_c13a_atlas_probes.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -470,6 +471,16 @@ Git and must never be committed.
   and shows the bathymetry warning **nie do nawigacji** in the popup, legend,
   and attribution. EFIS/GFW are shown only as pending notes and never render
   data.
+- The `/open-data` **Infrastruktura sieci** tab lists current RIPE Atlas Poland
+  probes with status (`connected` by default) and search filters, 50-row
+  pagination, the exact `RIPE Atlas, RIPE NCC` attribution, a terms link, and
+  the research/non-commercial notice. Every row is labelled **Lokalizacja
+  przybliżona**; a probe without coordinates stays in the table with its
+  country only and is never given a fabricated point. PeeringDB is shown as a
+  disabled/pending notice and never renders data. The default-off **RIPE Atlas
+  probes** layer in the map group **Infrastruktura sieci** colours probes by
+  status, opens the enriched popup with the approximate-location note, and is
+  hidden in historical mode.
 - The map is MapLibre GL with the OpenFreeMap dark style from
   `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
   `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.
@@ -634,9 +645,9 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0037` (`EXPECTED_SCHEMA_VERSION` 37).
-The seeded catalogs contain 46 `source_catalog` rows and 35 `worker_catalog`
-rows, and the `/admin/data-status` worker list has the same 35 rows; the
+The current schema is migration `0038` (`EXPECTED_SCHEMA_VERSION` 38).
+The seeded catalogs contain 48 `source_catalog` rows and 37 `worker_catalog`
+rows, and the `/admin/data-status` worker list has the same 37 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
 `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
@@ -653,10 +664,16 @@ because the shared fetch-budget engine also uses it as the minimum retry
 interval, so a failed run may retry after one hour; their real cadence remains
 the worker `schedule` values: SIPAM monthly (`2592000s`), EMODnet Bathymetry and
 Seabed Habitats quarterly (`7776000s`), and Human Activities weekly (`604800s`).
-The shared fetch-budget engine reserves one unit per worker run, not per HTTP
-request: a SIPAM run makes 14 first-page requests plus pagination/retries but
-consumes one of its 30 daily budget units. The `GIOS` source is seeded
-`enabled=true, license_status='approved'` (CC BY 4.0, key-free), and the
+The C13a `RIPE_ATLAS` source is seeded enabled/approved (key-free, daily,
+attribution `RIPE Atlas, RIPE NCC`) for research/non-commercial use; commercial
+use needs prior RIPE NCC permission. Probes are stored in `infra_atlas_probe` with
+approximate/obfuscated coordinates, while `PEERINGDB` stays `enabled=false`,
+`license_status='pending'` until written permission is on file and has no
+data, worker app, API, MVT, or UI layer. The shared fetch-budget engine
+reserves one unit per worker run, not per HTTP request: a SIPAM run makes 14
+first-page requests plus pagination/retries but consumes one of its 30 daily
+budget units. The `GIOS` source is seeded `enabled=true,
+license_status='approved'` (CC BY 4.0, key-free), and the
 `NOAA_SWPC` source is also seeded `enabled=true, license_status='approved'`
 (public domain, key-free), while the `LORAWAN` source is seeded
 `enabled=false, license_status='pending'`
@@ -737,6 +754,13 @@ major PostgreSQL upgrade before restoring or migrating production.
   probe), including the EUNIS code/description, level-2 class, substrate,
   biozone, energy, salinity, oxygen, and MSFD broad-scale habitat fields. The
   HELCOM layer is not used because its sampled geometry was null.
+- **`infra_atlas_probe`** — C13a RIPE Atlas probes, one row per `probe_id`,
+  kept separate from the UKE `stations`/`network_sites` and every other source
+  table. It stores status, ASN v4/v6, prefixes, anchor/public flags, tags,
+  first/last connected, uptime, and an optional approximate `Point` marked
+  `precision='obfuscated'`. A null geometry is kept but never mapped; probes
+  that disappear from the API are marked `active=false`, not deleted.
+  PeeringDB is seeded disabled/pending and has no table or data in C13a.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1154,6 +1178,7 @@ regulatory `stations`/`network_sites` tables.
 | `emodnet-bathymetry` | `EMODNET_BATHY` | 90 days (1 h retry) | EMODnet DTM 2024 depth contours (`emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) as EPSG:4326 `LineString`s with integer `elevation_m`; 27 contours in the probe. CC BY 4.0, key-free. The stored attribution includes **“Not for navigation.”** and the API, popup, legend, and docs repeat it. A run needs at least 20 contours; prune only on a complete snapshot above 50% of current. Data stay in `external_bathymetry_contours`. |
 | `emodnet-seabed-habitats` | `EMODNET_HABITATS` | 90 days (1 h retry) | EMODnet Seabed Habitats EUSeaMap 2025 EUNIS 2019 (800 m), layer `emodnet_view:eusm2025_eunis2019_800`, Polish Baltic bbox `14.2,53.8,19.0,54.9`; 410 modelled `MultiPolygon`s in the probe. CC BY 4.0, key-free; `MEDIUM` confidence because the map is modelled, not surveyed. The HELCOM layer is never requested because its sampled geometry was null. A run needs at least 300 polygons; prune only on a complete snapshot above 50% of current. Data stay in `external_seabed_habitats`. |
 | `emodnet-human-activities` | `EMODNET_HA` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers: `windfarms` (26 Polish points), `windfarmspoly` (7 polygons), `pipelines` (17 lines), and `portlocations` (6 ports), each fetched completely with its own country CQL filter. CC BY 4.0, key-free, `MEDIUM` confidence. Before enabling a layer, read its GeoNetwork metadata: EMODnet general terms are CC BY 4.0 “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored (`name`, `status`, `power_mw`, `n_turbines`, `area_sqkm`, `length_m`, `year`, `dist_coast`, `operator`); `notes` and place free text are dropped. Per-layer minimums and 50% guards apply; a failed layer keeps its rows. Data stay in `external_maritime_features` with `source='EMODNET_HA'` and never merge into SIPAM rows. |
+| `c13-atlas` | `RIPE_ATLAS` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`. The 2026-12-06 snapshot had 831 probes: 285 connected, 45 disconnected, 398 abandoned, 80 written off, and 23 never connected, with 14 connected anchors. The worker validates `count`/`results` and every positive `id`, rejects more than two pages (1,000 rows), requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times with backoff. Coordinates are the published approximate/obfuscated points stored with `precision='obfuscated'`; null geometry stays NULL and is never mapped or derived. Absent probes are marked `active=false`, never deleted. Owner `description` and address text are never parsed or stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements or results. Data stay in `infra_atlas_probe` and never write UKE/C11/C8a/C12a tables. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
 | `lorawan-gateways` | `LORAWAN` | 3 hours (gated) | Packet Broker Mapper LoRaWAN gateways within a 500 km circle around central Poland, clipped to the national bbox. The worker scrubs `administrativeContact` and `technicalContact` before storing raw data and infers `frequency_plan='EU_863_870'` with source `inferred_pl` for rows inside the bbox; the upstream API publishes no frequency plan. The source is **disabled** and `license_status='pending'` because Packet Broker Mapper has no explicit data-reuse licence (its OpenAPI metadata is Apache-2.0 only). Written permission must be recorded from `ops@packetbroker.net` before flipping the row to enabled/approved. The worker exits before any network request while gated, and no API/MVT row is exposed. Do not deploy a LoRaWAN worker app while pending. |
 
@@ -1201,8 +1226,8 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0037`
-first, then the API/frontend release, then the twenty-one deployable Phase B/C
+secrets and must never be baked into the image or CI. Deploy migration `0038`
+first, then the API/frontend release, then the twenty-two deployable Phase B/C
 worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
 `rf-uke-dab-worker` with `WORKER_SOURCE=uke-dab`, and
@@ -1233,6 +1258,20 @@ default-off map layers render, bathymetry shows **not for navigation**, SIPAM
 `attributes` contain none of `description`/`comments`/`notes`/
 `additional_description`, and UKE `stations`/`network_sites`, C11
 `broadcast_*`, and C8a `amateur_*` counts are unchanged.
+Deploy `rf-c13-atlas-worker` with `WORKER_SOURCE=c13-atlas` after the
+API/frontend release; it is key-free and needs no source API secret. **Do not
+create a PeeringDB app**: `PEERINGDB` stays `enabled=false,
+license_status='pending'`, and C13a has no `c13-peeringdb` worker code or data
+surface. After the first Atlas run, confirm 831 `infra_atlas_probe` rows (285
+connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected,
+14 connected anchors) and `active=831` with `precision='obfuscated'`. The
+2026-12-06 live snapshot had geometry for every probe, but null geometry is
+valid and must stay unmapped. Confirm `/api/infra/v1/sources` lists
+`RIPE_ATLAS` enabled/approved with `RIPE Atlas, RIPE NCC` and `PEERINGDB`
+disabled/pending with zero rows, the JSON list defaults to connected/PL, the
+default-off `atlas_probes` MVT and **RIPE Atlas probes** layer render, and UKE
+`stations`/`network_sites`, C11 `broadcast_*`, C8a `amateur_*`, and C12a
+maritime counts unchanged.
 After the GIOŚ worker's first run,
 confirm about 288 rows in `env_stations`, current `aqi` rows in `env_current`,
 and data in the environment API and the default-off `air_quality` map layer,
@@ -1846,6 +1885,37 @@ be presented as a chart or used for route planning. EFIS (no reuse licence) and
 GFW (CC BY-NC 4.0) are listed only as disabled/pending and have no app, worker,
 API, or MVT layer in C12a.
 
+### Network infrastructure (C13a)
+
+Both infrastructure routes require a session and are read-only. RIPE Atlas
+ingestion is owned by the `c13-atlas` worker; these endpoints never write UKE
+`stations`/`network_sites`, C11 `broadcast_*`, C8a `amateur_*`, or C12a
+`external_*` tables. They expose public probe metadata only: the reserved
+owner-supplied `description` and address fields are never selected or returned.
+Coordinates are the published approximate/obfuscated points; a probe without a
+point keeps `lat`, `lon`, `geometry`, and `bbox` as `null` and is never mapped.
+The exact attribution is `RIPE Atlas, RIPE NCC`, the licence is `RIPE Atlas
+Service Terms v3.5`, and the terms URL is
+`https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/`.
+RIPE Atlas data are for research/non-commercial use; if the deployment becomes
+commercial, obtain prior RIPE NCC permission. Only probes are ingested: no
+measurements, measurement results, or probe results. Both routes are
+current-only and reject `as_of` with `400`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/infra/v1/sources` | Lists `RIPE_ATLAS` (enabled/approved, record count, last success/attempt, stale flag, licence/attribution/terms) and the `PEERINGDB` seed (disabled/pending, zero records, no data). |
+| `GET` | `/api/infra/v1/probes` | Current probes ordered by `probe_id`. Query: `status` (`connected`/`disconnected`/`abandoned`/`never_connected`/`written_off`/`all`, default `connected`), `country` (two-letter code, default `PL`), `bbox`, `q` (probe ID, ASN v4/v6, prefix v4/v6, or tag name/slug), `limit` (1–200, default 50), `offset`. A disabled or pending source returns an empty page. |
+
+Each probe row returns `id`, `status`/`status_id`, `country_code`, `asn` (IPv4
+when present, otherwise IPv6), `asn_v4`/`asn_v6`, `is_anchor`, `is_public`,
+public tag names (slug fallback), `prefix_v4`/`prefix_v6`, `first_connected`,
+`last_connected`, `total_uptime`, optional `lat`/`lon`, `precision`, `source`,
+`license`, `attribution`, the public `external_url`
+(`https://atlas.ripe.net/probes/{id}/`), GeoJSON `geometry`, and `bbox`.
+PeeringDB is only a source-catalogue row: C13a adds no PeeringDB data, worker
+app, API route, MVT layer, or UI data until written permission is on file.
+
 ### Air quality (GIOŚ)
 
 All air-quality routes require a session and are read-only. The
@@ -1920,7 +1990,8 @@ with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `navaids`, `airspaces`, `live_repeaters`, `live_sondes`, `live_aprs`,
 `lorawan_gateways`, `air_quality`, `broadcast_sites`, `broadcast_dvb_sites`,
 `amateur_nodes`, `maritime_zones`, `maritime_ports`, `maritime_features`,
-`bathymetry`, `seabed_habitats`, `human_activities`, and `web_sdrs`; `z` is
+`bathymetry`, `seabed_habitats`, `human_activities`, `atlas_probes`, and
+`web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
@@ -1928,8 +1999,8 @@ map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
 airports, navaids, airspaces, external-site, broadband, LoRaWAN, air-quality,
-broadcast, amateur, and maritime layers are current-only and reject `as_of` with
-`400`.
+broadcast, amateur, maritime, and Atlas layers are current-only and reject
+`as_of` with `400`.
 `amateur_nodes` is the PZK repeater layer, default off in the map; it returns
 only PZK nodes with a point and never exposes `raw`, contact fields, or the
 pending DVRef source.
@@ -1944,8 +2015,19 @@ registration as the representative. The C12a layers are `maritime_zones`,
 NC-SA free text), `bathymetry` from EMODNET_BATHY (`elevation_m`),
 `seabed_habitats` from EMODNET_HABITATS (`eunis2019_code`/`eunis_level2`), and
 `human_activities` from EMODNET_HA only. They are current-only, default off, and
-return no feature for a disabled or pending source. Tiles require the same
-session cookie
+return no feature for a disabled or pending source.
+`atlas_probes` is the C13a RIPE Atlas layer: PL-only, current-only, source-gated
+on `RIPE_ATLAS` enabled/approved, and default off. It intentionally renders
+every active status (connected, disconnected, abandoned, never connected,
+written off) so the map does not go blank when a probe drops; the JSON list
+still defaults to connected. The tile omits probes without geometry and carries
+exactly ten properties: `probe_id`, `status`, `asn_v4`, coalesced `asn`,
+`is_anchor`, `country_code`, `first_connected`, `last_connected`,
+`total_uptime`, and comma-joined `tags` (name, slug fallback).
+Timestamps and uptime are text and are omitted when absent. `category` and
+`source` are rejected with `400`, and the popup labels every point as an
+approximate location with `RIPE Atlas, RIPE NCC` attribution. Tiles require the
+same session cookie
 as every other data route. Live tiles use `private, max-age=30` with ETag/304 and
 reject `as_of` with `400`.
 
@@ -2072,6 +2154,8 @@ attribution.
 | BrandMeister talkgroups | DMR talkgroup directory (`https://api.brandmeister.network/v2/talkgroup`) | Public BrandMeister talkgroup data; attribute `Dane: BrandMeister`. The endpoint is an object map `{tgid: name}`, not an array. C8a stores talkgroups only: BrandMeister devices and hotspots remain in the existing live-worker layer and are never duplicated here. A truncated map below 1,000 unique talkgroups or half the stored catalog is rejected; about 1,851 talkgroups. Opt-outs are honored. |
 | AllStarLink nodes | AllStarLink AllMon node directory (`https://allmondb.allstarlink.org/allmondb.php`) | **CC BY-SA 4.0** — attribute `Dane: AllStarLink (CC BY-SA 4.0)`. Use **AllMon only**; never fetch or parse `gennodes.php`, and store no IP addresses. The free-text location is kept as text and never geocoded, and no coordinates are invented. Filter to Polish callsign prefixes (`SP`/`SQ`/`SR`/`SN`/`SO`/`HF`/`3Z` plus a district digit); about 66 nodes. Opt-outs are honored. The AllStar content is CC BY-SA 4.0; share-alike applies to any bulk re-export of a derived database. |
 | M17 reflectors | M17 Project host-file reflector directory (`https://raw.githubusercontent.com/M17-Project/hostfiles/main/M17Hosts.json`) | **CC BY 4.0** — attribute `M17 Project hostfiles (CC BY 4.0); data provided by DVRef`. Accept a snapshot only when `_metadata.license` is CC BY 4.0 and the attribution credits DVRef. About 234 reflectors (3 PL); public designator/name/modules/port/country/sponsor metadata only, with the public DNS hostname when present; raw IPv4 addresses are never stored or served, and there are no coordinates. Opt-outs are honored. |
+| RIPE Atlas probes | Poland probe directory (`https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500`) | **RIPE Atlas Service Terms v3.5** (https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/) — anonymous read; **research/non-commercial use only**, and commercial use requires prior permission from the RIPE NCC. Attribute `RIPE Atlas, RIPE NCC` wherever probes appear. C13a stores probes only: no measurements, measurement results, or probe results. Probe coordinates are approximate/obfuscated and stored with `precision='obfuscated'`; a null geometry is kept but never mapped, and coordinates are never fabricated. The owner-supplied `description` and address fields are never stored. The 2026-12-06 snapshot had 831 probes (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Daily cadence with a one-hour retry; data stay in `infra_atlas_probe` and never write UKE/C11/C8a/C12a tables. |
+| PeeringDB | Infrastructure catalog (**disabled/pending**) | **PeeringDB AUP** (https://www.peeringdb.com/aup) — prior permission is required for reproduction/transmission and bulk pass-on is forbidden. The source is seeded `enabled=false`, `license_status='pending'`, and the `c13-peeringdb` worker row is disabled. C13a implements no PeeringDB worker, app, API, MVT, or UI data and no PeeringDB table; keep it absent until written permission is on file. C13a also stores no PeeringDB contact emails or phone numbers. |
 | SIPAM | Official Polish maritime zones, ports/roadsteads/marinas, wrecks, restricted/traffic/safety zones, cable/pipeline permits, and offshore wind farms (`https://ogc.sipam.gov.pl/geoserver/SIPAM/ows`, 14 layers) | **CC BY 3.0 PL** — attribute `Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)`. Store factual identifiers, names, codes, dates, legal status, dimensions, and geometry only. SIPAM `description`, `comments`, `notes`, and `additional_description` are **CC BY-NC-SA 3.0 PL** and must never be stored, served, or shown; the worker and API drop those keys and `raw`. About 1,944 features in the 2026-12-06 live probe (allow for source growth). Monthly cadence with a one-hour retry; data stay in `external_maritime_features` and never write UKE/C11/C8a tables. |
 | EMODnet Bathymetry | DTM 2024 depth contours (`https://ows.emodnet-bathymetry.eu/wfs`, `emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) | **CC BY 4.0** — attribute `EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.` The DTM is **not for navigation**: never use it for route planning, safety-of-life, chart replacement, or engineering. About 27 contours in the probe. Quarterly cadence with a one-hour retry; data stay in `external_bathymetry_contours`. |
 | EMODnet Seabed Habitats | EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`https://ows.emodnet-seabedhabitats.eu/geoserver/emodnet_view/wfs`, `emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) | **CC BY 4.0** — attribute `Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.` The product is **modelled, not surveyed**; keep that label visible. About 410 polygons in the probe. Ingest only the named EUSeaMap layer and never the HELCOM layer, whose sampled geometry was null. Quarterly cadence with a one-hour retry; data stay in `external_seabed_habitats`. |
@@ -2105,6 +2189,9 @@ The platform follows RODO (GDPR) data minimisation:
   PZK `notes` are never stored, AllStar rows have no IPs and no coordinates,
   M17 stores only a public DNS hostname (never a raw IPv4), and every amateur
   worker checks `amateur_optouts` before writing.
+- C13a stores public RIPE Atlas probe metadata only. The owner-supplied
+  `description` and address fields are never parsed or stored, and coordinates
+  are the published approximate/obfuscated points, never derived or refined.
 - Raw community submissions are cached for provenance only, are not exposed
   publicly, and are removed on request.
 - Account data (`users`, `sessions`) is limited to what authentication needs

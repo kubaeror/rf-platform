@@ -42,6 +42,7 @@ pub enum TileLayer {
     Bathymetry,
     SeabedHabitats,
     HumanActivities,
+    AtlasProbes,
 }
 
 impl TileLayer {
@@ -71,6 +72,7 @@ impl TileLayer {
             Self::Bathymetry => "bathymetry",
             Self::SeabedHabitats => "seabed_habitats",
             Self::HumanActivities => "human_activities",
+            Self::AtlasProbes => "atlas_probes",
         }
     }
 
@@ -108,6 +110,7 @@ impl TileLayer {
                     | Self::Bathymetry
                     | Self::SeabedHabitats
                     | Self::HumanActivities
+                    | Self::AtlasProbes
             )
     }
 
@@ -138,6 +141,7 @@ impl TileLayer {
             "bathymetry" => Some(Self::Bathymetry),
             "seabed_habitats" => Some(Self::SeabedHabitats),
             "human_activities" => Some(Self::HumanActivities),
+            "atlas_probes" => Some(Self::AtlasProbes),
             _ => None,
         }
     }
@@ -221,6 +225,7 @@ pub async fn tile(
         (TileLayer::Bathymetry, false) => CURRENT_BATHYMETRY_SQL,
         (TileLayer::SeabedHabitats, false) => CURRENT_SEABED_HABITATS_SQL,
         (TileLayer::HumanActivities, false) => CURRENT_HUMAN_ACTIVITIES_SQL,
+        (TileLayer::AtlasProbes, false) => CURRENT_ATLAS_PROBES_SQL,
         (
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
@@ -249,7 +254,8 @@ pub async fn tile(
             | TileLayer::MaritimeFeatures
             | TileLayer::Bathymetry
             | TileLayer::SeabedHabitats
-            | TileLayer::HumanActivities,
+            | TileLayer::HumanActivities
+            | TileLayer::AtlasProbes,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -1102,6 +1108,62 @@ const CURRENT_HUMAN_ACTIVITIES_SQL: &str = tile_sql!(
         ORDER BY f.external_id, f.id \
     ) \
     SELECT ST_AsMVT(features.*, 'human_activities', 4096, 'geom') FROM features"
+);
+
+// Phase C13a RIPE Atlas probes are current-only, PL-only, and source-gated on
+// RIPE_ATLAS enabled + approved. Every active Polish probe with a non-null
+// geometry renders, not just connected ones: the UI colours circles by
+// `status`. `description` is never selected (reserved owner free text), and the
+// exact property set is probe_id/status/asn_v4/asn/is_anchor/country_code/
+// first_connected/last_connected/total_uptime/tags. The timestamp and uptime
+// columns are text for the popup and stay NULL (omitted by ST_AsMVT) when the
+// source did not provide them. Tags are the public name (slug fallback)
+// comma-joined because MVT cannot encode a JSON array.
+const CURRENT_ATLAS_PROBES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT p.probe_id, p.status_name AS status, p.asn_v4, \
+               COALESCE(p.asn_v4, p.asn_v6) AS asn, p.is_anchor, \
+               p.country_code::text AS country_code, \
+               to_char( \
+                   p.first_connected AT TIME ZONE 'UTC', \
+                   'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"' \
+               ) AS first_connected, \
+               to_char( \
+                   p.last_connected AT TIME ZONE 'UTC', \
+                   'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"' \
+               ) AS last_connected, \
+               p.total_uptime::text AS total_uptime, \
+               COALESCE(( \
+                   SELECT string_agg( \
+                       DISTINCT COALESCE( \
+                           NULLIF(btrim(tag->>'name'), ''), \
+                           NULLIF(btrim(tag->>'slug'), '') \
+                       ), ',' \
+                       ORDER BY COALESCE( \
+                           NULLIF(btrim(tag->>'name'), ''), \
+                           NULLIF(btrim(tag->>'slug'), '') \
+                       ) \
+                   ) \
+                   FROM jsonb_array_elements(COALESCE(p.tags_json, '[]'::jsonb)) AS tag \
+                   WHERE COALESCE( \
+                       NULLIF(btrim(tag->>'name'), ''), \
+                       NULLIF(btrim(tag->>'slug'), '') \
+                   ) IS NOT NULL \
+               ), '') AS tags, \
+               ST_AsMVTGeom( \
+                   ST_Transform(p.geom, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM infra_atlas_probe p \
+        JOIN source_catalog sc ON sc.key = 'RIPE_ATLAS' \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE p.active \
+          AND p.country_code = 'PL' \
+          AND p.geom IS NOT NULL \
+          AND ST_Intersects(p.geom, bounds.geom4326) \
+        ORDER BY p.probe_id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'atlas_probes', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

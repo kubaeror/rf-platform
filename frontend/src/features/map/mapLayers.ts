@@ -17,6 +17,7 @@ import { AIR_QUALITY_COLOR_EXPRESSION } from '@/features/environment/airQuality'
 import {
   AMATEUR_STATUS_COLOR_EXPRESSION,
 } from '@/features/amateur/amateur'
+import { ATLAS_STATUS_COLOR_EXPRESSION } from '@/features/atlas/atlas'
 import { DAB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dab'
 import { DVB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dvb'
 import {
@@ -81,6 +82,7 @@ export const LAYER_IDS = {
   humanActivityAreaLines: 'human-activities-area-lines',
   humanActivityPipelineLines: 'human-activities-pipeline-lines',
   humanActivityPointCircles: 'human-activities-point-circles',
+  atlasProbeCircles: 'atlas-probes-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -151,6 +153,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.humanActivityAreaLines,
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
+  LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -1221,6 +1224,28 @@ function humanActivityPointCircleLayer(): AddLayerObject {
   }
 }
 
+/**
+ * Phase C13a RIPE Atlas probes. The tile is current-only, PL-only, and renders
+ * every active status so the layer still shows probes after a disconnect; the
+ * circle colour carries the status and the popup carries the approximate
+ * location warning.
+ */
+function atlasProbeCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.atlasProbeCircles,
+    type: 'circle',
+    source: SOURCE_IDS.atlasProbes,
+    'source-layer': 'atlas_probes',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
+      'circle-color': ATLAS_STATUS_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -1602,6 +1627,8 @@ export function layersForTileLayer(
         LAYER_IDS.humanActivityPipelineLines,
         LAYER_IDS.humanActivityPointCircles,
       ]
+    case 'atlas_probes':
+      return [LAYER_IDS.atlasProbeCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -1704,6 +1731,9 @@ export function addLayerForTileLayer(
       map.addLayer(humanActivityPipelineLineLayer())
       map.addLayer(humanActivityPointCircleLayer())
       return
+    case 'atlas_probes':
+      map.addLayer(atlasProbeCircleLayer())
+      return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
       map.addLayer(liveRepeaterLabelLayer())
@@ -1804,6 +1834,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'bathymetry')
   addLayerForTileLayer(map, 'seabed_habitats')
   addLayerForTileLayer(map, 'human_activities')
+  addLayerForTileLayer(map, 'atlas_probes')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   addLayerForTileLayer(map, 'live_aprs')
@@ -2065,6 +2096,11 @@ export function applyVisibility(
       currentVisible && filters.showHumanActivities,
     )
   }
+  setLayerVisibility(
+    map,
+    LAYER_IDS.atlasProbeCircles,
+    currentVisible && filters.showAtlasProbes,
+  )
   setLayerVisibility(
     map,
     LAYER_IDS.drapHaf,

@@ -13,12 +13,14 @@ import type {
   AmateurNode,
   AmateurReflector,
   AmateurTalkgroup,
+  AtlasProbe,
   BroadcastDabSummary,
   BroadcastSite,
   BroadcastSummary,
   Equipment,
   EquipmentStation,
   ExternalOperator,
+  InfraSource,
   MaritimeContour,
   MaritimeFeature,
   MaritimeHabitat,
@@ -33,6 +35,10 @@ import {
   AMATEUR_M17_ATTRIBUTION,
 } from '@/features/amateur/amateur'
 import {
+  ATLAS_ATTRIBUTION,
+  ATLAS_PEERINGDB_PENDING,
+} from '@/features/atlas/atlas'
+import {
   MARITIME_SIPAM_ATTRIBUTION,
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_HABITATS_ATTRIBUTION,
@@ -43,6 +49,7 @@ const equipmentRequests: URL[] = []
 const numberingRequests: URL[] = []
 const satelliteRequests: URL[] = []
 const detailRequests: URL[] = []
+const atlasProbeRequests: URL[] = []
 
 beforeAll(() => {
   // Radix Dialog, Sheet, and Select use pointer-capture and scroll APIs that
@@ -59,6 +66,7 @@ beforeEach(() => {
   numberingRequests.length = 0
   satelliteRequests.length = 0
   detailRequests.length = 0
+  atlasProbeRequests.length = 0
 })
 
 afterEach(() => {
@@ -688,6 +696,80 @@ function maritimeHabitatsHandler() {
   )
 }
 
+function atlasSourcesHandler() {
+  const sources: InfraSource[] = [
+    {
+      key: 'RIPE_ATLAS',
+      name: 'RIPE Atlas probes',
+      license: 'RIPE Atlas Service Terms v3.5',
+      attribution: ATLAS_ATTRIBUTION,
+      terms_url:
+        'https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/',
+      enabled: true,
+      license_status: 'approved',
+      data_freshness: 'DAILY',
+      last_success_at: '2026-12-05T03:00:00Z',
+      last_attempt_at: '2026-12-05T03:00:00Z',
+      stale: false,
+      record_count: 831,
+      data_available: true,
+    },
+    {
+      key: 'PEERINGDB',
+      name: 'PeeringDB infrastructure (pending permission)',
+      license: 'PeeringDB AUP',
+      attribution: 'PeeringDB',
+      terms_url: 'https://www.peeringdb.com/aup',
+      enabled: false,
+      license_status: 'pending',
+      data_freshness: 'DAILY',
+      last_success_at: null,
+      last_attempt_at: null,
+      stale: true,
+      record_count: 0,
+      data_available: false,
+    },
+  ]
+
+  return http.get('/api/infra/v1/sources', () =>
+    HttpResponse.json({ sources }),
+  )
+}
+
+function atlasProbesHandler() {
+  const probe: AtlasProbe = {
+    id: 1001,
+    status: 'Connected',
+    status_id: 1,
+    country_code: 'PL',
+    asn: 5617,
+    asn_v4: 5617,
+    asn_v6: null,
+    is_anchor: true,
+    is_public: true,
+    tags: ['Anchor', 'IPv4'],
+    prefix_v4: '192.0.2.0/24',
+    prefix_v6: null,
+    first_connected: '2015-01-01T00:00:00Z',
+    last_connected: '2026-12-01T00:00:00Z',
+    total_uptime: 100_000,
+    lat: 52.2297,
+    lon: 21.0122,
+    precision: 'obfuscated',
+    source: 'RIPE_ATLAS',
+    license: 'RIPE Atlas Service Terms v3.5',
+    attribution: ATLAS_ATTRIBUTION,
+    external_url: 'https://atlas.ripe.net/probes/1001/',
+    geometry: { type: 'Point', coordinates: [21.0122, 52.2297] },
+    bbox: [21.0122, 52.2297, 21.0122, 52.2297],
+  }
+
+  return http.get('/api/infra/v1/probes', ({ request }) => {
+    atlasProbeRequests.push(new URL(request.url))
+    return HttpResponse.json(page([probe]))
+  })
+}
+
 function renderPage() {
   return renderWithProviders(<OpenDataPage />, { route: '/open-data' })
 }
@@ -867,6 +949,33 @@ describe('OpenDataPage', () => {
     expect(screen.getByTestId('amateur-pending-networks')).toHaveTextContent(
       AMATEUR_DVREF_PENDING,
     )
+  })
+
+  it('opens the Infrastruktura sieci tab with Atlas probes and the pending PeeringDB note', async () => {
+    const user = userEvent.setup()
+    server.use(atlasSourcesHandler(), atlasProbesHandler())
+
+    renderPage()
+
+    await user.click(
+      await screen.findByRole('tab', { name: 'Infrastruktura sieci' }),
+    )
+
+    expect(await screen.findByTestId('open-data-atlas')).toBeInTheDocument()
+    expect(await screen.findByTestId('atlas-probes-table')).toBeInTheDocument()
+    expect(screen.getByText('1001')).toBeInTheDocument()
+    expect(screen.getByText('Połączony')).toBeInTheDocument()
+    expect(screen.getByText('5617')).toBeInTheDocument()
+    expect(screen.getByTestId('atlas-attribution')).toHaveTextContent(
+      ATLAS_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('atlas-pending-sources')).toHaveTextContent(
+      ATLAS_PEERINGDB_PENDING,
+    )
+    expect(atlasProbeRequests.at(-1)?.searchParams.get('status')).toBe(
+      'connected',
+    )
+    expect(atlasProbeRequests.at(-1)?.searchParams.get('country')).toBe('PL')
   })
 
   it('opens the Morze tab with its sections, tables and attribution', async () => {
