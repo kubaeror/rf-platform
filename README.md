@@ -150,7 +150,8 @@ rf-platform/
     │   ├── 0035_phase_c11b_uke_dvb.sql
     │   ├── 0036_phase_c8a_amateur_networks.sql
     │   ├── 0037_phase_c12a_maritime.sql
-    │   └── 0038_phase_c13a_atlas_probes.sql
+    │   ├── 0038_phase_c13a_atlas_probes.sql
+    │   └── 0039_phase_c14a_opencellid.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -645,9 +646,9 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0038` (`EXPECTED_SCHEMA_VERSION` 38).
-The seeded catalogs contain 48 `source_catalog` rows and 37 `worker_catalog`
-rows, and the `/admin/data-status` worker list has the same 37 rows; the
+The current schema is migration `0039` (`EXPECTED_SCHEMA_VERSION` 39).
+The seeded catalogs contain 49 `source_catalog` rows and 38 `worker_catalog`
+rows, and the `/admin/data-status` worker list has the same 38 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
 `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
@@ -669,7 +670,14 @@ attribution `RIPE Atlas, RIPE NCC`) for research/non-commercial use; commercial
 use needs prior RIPE NCC permission. Probes are stored in `infra_atlas_probe` with
 approximate/obfuscated coordinates, while `PEERINGDB` stays `enabled=false`,
 `license_status='pending'` until written permission is on file and has no
-data, worker app, API, MVT, or UI layer. The shared fetch-budget engine
+data, worker app, API, MVT, or UI layer. The C14a `OPENCELLID` source is
+seeded enabled/approved as `CELLULAR`, `auth_mode='FREE_ACCOUNT'`,
+`key_free=false`, `api_key_env='OPENCELLID_API_KEY'`, CC BY-SA 4.0, daily,
+`daily_budget=2`, `stale_after_secs=172800`, `confidence='MEDIUM'`; the token
+stays in the Coolify runtime environment and is never stored in the repository,
+database, `fetch_cache`, `raw`, or logs. Its `opencellid` worker is seeded
+enabled as `BATCH_INGEST`/`HTTP_ZIP` with the Poland MCC 260 export and 730-day
+retention. The shared fetch-budget engine
 reserves one unit per worker run, not per HTTP request: a SIPAM run makes 14
 first-page requests plus pagination/retries but consumes one of its 30 daily
 budget units. The `GIOS` source is seeded `enabled=true,
@@ -761,6 +769,15 @@ major PostgreSQL upgrade before restoring or migrating production.
   `precision='obfuscated'`. A null geometry is kept but never mapped; probes
   that disappear from the API are marked `active=false`, not deleted.
   PeeringDB is seeded disabled/pending and has no table or data in C13a.
+- **`cell_sites`** — C14a OpenCelliD community-observed cell/BTS rows for
+  Poland (MCC 260), one row per `source_key + external_id`
+  (`radio:mcc:mnc:lac:cid[:unit]`). It stores `radio`, MCC/MNC/LAC/CID,
+  PSC/PCI, an optional estimated `Point`, `range_m`, `samples`, first-seen and
+  upstream update times, `fetched_at`, `active`, per-row `license`/
+  `attribution`, and `raw`. A row with an unusable coordinate keeps
+  `location=NULL` and is never mapped or derived. Absent cells are marked
+  `active=false`, never deleted. Data stay in `cell_sites` and never write
+  UKE/C11/C8a/C12a/C13a tables.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1226,7 +1243,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0038`
+secrets and must never be baked into the image or CI. Deploy migration `0039`
 first, then the API/frontend release, then the twenty-two deployable Phase B/C
 worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
@@ -2156,6 +2173,7 @@ attribution.
 | M17 reflectors | M17 Project host-file reflector directory (`https://raw.githubusercontent.com/M17-Project/hostfiles/main/M17Hosts.json`) | **CC BY 4.0** — attribute `M17 Project hostfiles (CC BY 4.0); data provided by DVRef`. Accept a snapshot only when `_metadata.license` is CC BY 4.0 and the attribution credits DVRef. About 234 reflectors (3 PL); public designator/name/modules/port/country/sponsor metadata only, with the public DNS hostname when present; raw IPv4 addresses are never stored or served, and there are no coordinates. Opt-outs are honored. |
 | RIPE Atlas probes | Poland probe directory (`https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500`) | **RIPE Atlas Service Terms v3.5** (https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/) — anonymous read; **research/non-commercial use only**, and commercial use requires prior permission from the RIPE NCC. Attribute `RIPE Atlas, RIPE NCC` wherever probes appear. C13a stores probes only: no measurements, measurement results, or probe results. Probe coordinates are approximate/obfuscated and stored with `precision='obfuscated'`; a null geometry is kept but never mapped, and coordinates are never fabricated. The owner-supplied `description` and address fields are never stored. The 2026-12-06 snapshot had 831 probes (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Daily cadence with a one-hour retry; data stay in `infra_atlas_probe` and never write UKE/C11/C8a/C12a tables. |
 | PeeringDB | Infrastructure catalog (**disabled/pending**) | **PeeringDB AUP** (https://www.peeringdb.com/aup) — prior permission is required for reproduction/transmission and bulk pass-on is forbidden. The source is seeded `enabled=false`, `license_status='pending'`, and the `c13-peeringdb` worker row is disabled. C13a implements no PeeringDB worker, app, API, MVT, or UI data and no PeeringDB table; keep it absent until written permission is on file. C13a also stores no PeeringDB contact emails or phone numbers. |
+| OpenCelliD | Poland cell/BTS observations (MCC 260), country export (`https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated) | **CC BY-SA 4.0** — exact attribution: `Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.` Cell positions are **estimated**, not exact tower coordinates; expose `range_m` and the estimated-position caveat, and keep invalid coordinates as `location=NULL`. ShareAlike applies to the derived cell layer. The API token lives only in the Coolify runtime environment as `OPENCELLID_API_KEY`; never store it in the repository, database, `fetch_cache`, `raw`, or logs. C14a stores data only in `cell_sites` and never writes UKE/C11/C8a/C12a/C13a tables. |
 | SIPAM | Official Polish maritime zones, ports/roadsteads/marinas, wrecks, restricted/traffic/safety zones, cable/pipeline permits, and offshore wind farms (`https://ogc.sipam.gov.pl/geoserver/SIPAM/ows`, 14 layers) | **CC BY 3.0 PL** — attribute `Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)`. Store factual identifiers, names, codes, dates, legal status, dimensions, and geometry only. SIPAM `description`, `comments`, `notes`, and `additional_description` are **CC BY-NC-SA 3.0 PL** and must never be stored, served, or shown; the worker and API drop those keys and `raw`. About 1,944 features in the 2026-12-06 live probe (allow for source growth). Monthly cadence with a one-hour retry; data stay in `external_maritime_features` and never write UKE/C11/C8a tables. |
 | EMODnet Bathymetry | DTM 2024 depth contours (`https://ows.emodnet-bathymetry.eu/wfs`, `emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) | **CC BY 4.0** — attribute `EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.` The DTM is **not for navigation**: never use it for route planning, safety-of-life, chart replacement, or engineering. About 27 contours in the probe. Quarterly cadence with a one-hour retry; data stay in `external_bathymetry_contours`. |
 | EMODnet Seabed Habitats | EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`https://ows.emodnet-seabedhabitats.eu/geoserver/emodnet_view/wfs`, `emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) | **CC BY 4.0** — attribute `Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.` The product is **modelled, not surveyed**; keep that label visible. About 410 polygons in the probe. Ingest only the named EUSeaMap layer and never the HELCOM layer, whose sampled geometry was null. Quarterly cadence with a one-hour retry; data stay in `external_seabed_habitats`. |

@@ -1546,4 +1546,154 @@ BEGIN
   END IF;
 END $$;
 
+-- OpenCelliD cell-site catalog: identity, defaults, geography typmod, null
+-- location retention, and isolation from the UKE, C11, C8a, C12a, and C13a
+-- tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_multiplexes_before bigint;
+  v_broadcast_sites_before bigint;
+  v_broadcast_transmitters_before bigint;
+  v_amateur_networks_before bigint;
+  v_amateur_talkgroups_before bigint;
+  v_amateur_nodes_before bigint;
+  v_amateur_reflectors_before bigint;
+  v_external_maritime_features_before bigint;
+  v_external_bathymetry_contours_before bigint;
+  v_external_seabed_habitats_before bigint;
+  v_infra_atlas_probe_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_multiplexes_before FROM broadcast_multiplexes;
+  SELECT count(*) INTO v_broadcast_sites_before FROM broadcast_sites;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+  SELECT count(*) INTO v_amateur_networks_before FROM amateur_networks;
+  SELECT count(*) INTO v_amateur_talkgroups_before FROM amateur_talkgroups;
+  SELECT count(*) INTO v_amateur_nodes_before FROM amateur_nodes;
+  SELECT count(*) INTO v_amateur_reflectors_before FROM amateur_reflectors;
+  SELECT count(*) INTO v_external_maritime_features_before
+  FROM external_maritime_features;
+  SELECT count(*) INTO v_external_bathymetry_contours_before
+  FROM external_bathymetry_contours;
+  SELECT count(*) INTO v_external_seabed_habitats_before
+  FROM external_seabed_habitats;
+  SELECT count(*) INTO v_infra_atlas_probe_before FROM infra_atlas_probe;
+
+  INSERT INTO cell_sites
+      (source_key, external_id, radio, mcc, mnc, lac, cid, pci_psc,
+       location, range_m, samples, first_seen_at, updated_at, fetched_at,
+       license, attribution, raw)
+  VALUES
+      ('OPENCELLID', 'LTE:260:1:100:200:1', 'LTE', 260, 1, 100, 200, 1,
+       ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography,
+       1500, 42, '2025-01-01T00:00:00Z', '2026-12-05T03:15:00Z', now(),
+       'CC BY-SA 4.0',
+       'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.',
+       '{"radio":"LTE"}'::jsonb);
+
+  IF NOT (SELECT active FROM cell_sites
+      WHERE external_id = 'LTE:260:1:100:200:1') THEN
+    RAISE EXCEPTION 'cell-site active did not default to true';
+  END IF;
+
+  INSERT INTO cell_sites
+      (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+  VALUES
+      ('OPENCELLID', 'GSM:260:2:300:400', 'GSM', 260, now(),
+       'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM cell_sites
+      WHERE external_id = 'GSM:260:2:300:400'
+        AND location IS NULL
+        AND raw = '{}'::jsonb
+        AND active
+  ) THEN
+    RAISE EXCEPTION 'cell site without geometry was not kept with defaults';
+  END IF;
+
+  BEGIN
+    INSERT INTO cell_sites
+        (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+    VALUES
+        ('OPENCELLID', 'LTE:260:1:100:200:1', 'LTE', 260, now(),
+         'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+    RAISE EXCEPTION 'duplicate cell-site source/external id accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO cell_sites
+        (source_key, external_id, radio, mcc, location, fetched_at, license,
+         attribution)
+    VALUES
+        ('OPENCELLID', 'LTE:260:1:100:200:2', 'LTE', 260,
+         ST_GeomFromText('LINESTRING(20.0 50.0, 20.1 50.1)', 4326)::geography,
+         now(), 'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+    RAISE EXCEPTION 'non-point cell-site geography accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks)
+     <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_multiplexes)
+     <> v_broadcast_multiplexes_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_multiplexes count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_sites) <> v_broadcast_sites_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_transmitters count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_networks) <> v_amateur_networks_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_networks count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_talkgroups)
+     <> v_amateur_talkgroups_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_talkgroups count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_nodes count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_reflectors)
+     <> v_amateur_reflectors_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_reflectors count';
+  END IF;
+  IF (SELECT count(*) FROM external_maritime_features)
+     <> v_external_maritime_features_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_maritime_features count';
+  END IF;
+  IF (SELECT count(*) FROM external_bathymetry_contours)
+     <> v_external_bathymetry_contours_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_bathymetry_contours count';
+  END IF;
+  IF (SELECT count(*) FROM external_seabed_habitats)
+     <> v_external_seabed_habitats_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_seabed_habitats count';
+  END IF;
+  IF (SELECT count(*) FROM infra_atlas_probe)
+     <> v_infra_atlas_probe_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the infra_atlas_probe count';
+  END IF;
+END $$;
+
 ROLLBACK;

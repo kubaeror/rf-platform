@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 38) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 39) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -292,17 +292,17 @@ Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 38) and `success` is true;
+  (currently 39) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore;
-- `source_catalog` contains 48 sources including `UKE_DAB`, `UKE_DVB`, the
+- `source_catalog` contains 49 sources including `UKE_DAB`, `UKE_DVB`, the
   five amateur sources `PZK`, `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, `M17`, and
   `DVREF`, the maritime/spectrum sources `SIPAM`, `EMODNET_BATHY`,
-  `EMODNET_HABITATS`, `EMODNET_HA`, `EFIS`, and `GFW`, and the geospatial
-  sources `RIPE_ATLAS` and `PEERINGDB`; the five `broadcast_*`, five
-  `amateur_*`, three `external_*` maritime, and `infra_atlas_probe` tables are
-  present.
+  `EMODNET_HABITATS`, `EMODNET_HA`, `EFIS`, and `GFW`, the geospatial
+  sources `RIPE_ATLAS` and `PEERINGDB`, and the cellular source `OPENCELLID`;
+  the five `broadcast_*`, five `amateur_*`, three `external_*` maritime,
+  `infra_atlas_probe`, and `cell_sites` tables are present.
 - The amateur counts are plausible for the dump date: PZK about 647 nodes (646
   with a point), AllStar about 66 nodes, BrandMeister about 1,851 talkgroups,
   and M17 about 234 reflectors (3 PL). `amateur_optouts` may be non-zero and
@@ -325,6 +325,16 @@ Accept the restore only when:
   worker app. Keep the `RIPE Atlas, RIPE NCC` attribution and the
   research/non-commercial notice (commercial use requires prior RIPE NCC
   permission) visible after the restore.
+- The C14a OpenCelliD count is plausible for the dump date. `OPENCELLID` is
+  present with `enabled=true`, `license_status='approved'`,
+  `category='CELLULAR'`, `auth_mode='FREE_ACCOUNT'`, and
+  `api_key_env='OPENCELLID_API_KEY'`; the token itself is never in the dump,
+  repository, or logs. `cell_sites` rows (Poland MCC 260) keep their exact
+  CC BY-SA 4.0 attribution, estimated `range_m`/`samples`, and `active` flag;
+  null locations are valid and must stay unmapped. The `opencellid` worker is
+  enabled with `data_category='CELL_SITES'` and 730-day retention. If the
+  worker has not run yet, zero `cell_sites` rows are expected; do not fabricate
+  cells to make the restore look populated.
 - SIPAM `attributes` contain no `description`, `comments`, `notes`, or
   `additional_description` keys: C12a stores factual identifiers, names, codes,
   dates, status, dimensions, and geometry only, never the CC BY-NC-SA free text

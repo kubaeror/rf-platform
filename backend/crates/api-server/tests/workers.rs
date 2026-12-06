@@ -111,6 +111,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "MESHTASTIC",
         "NOAA_SWPC",
         "OPENAIP",
+        "OPENCELLID",
         "OSM",
         "OURAIRPORTS",
         "PEERINGDB",
@@ -166,7 +167,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 37, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 38, "all deployed workers are seeded");
     let expected = [
         (
             "allstar-nodes",
@@ -514,6 +515,21 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             None,
         ),
         (
+            "opencellid",
+            "OPENCELLID",
+            "CELLULAR",
+            "CELL_SITES",
+            "BATCH_INGEST",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            50,
+            true,
+            true,
+            true,
+            Some(730),
+        ),
+        (
             "osm-overpass-worker",
             "OSM",
             "GEOSPATIAL",
@@ -776,8 +792,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 48);
-    assert_eq!(worker_count, 37);
+    assert_eq!(source_count, 49);
+    assert_eq!(worker_count, 38);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -1020,6 +1036,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             false,
         ),
         (
+            "OPENCELLID",
+            "CELLULAR",
+            "FREE_ACCOUNT",
+            false,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
             "OSM",
             "GEOSPATIAL",
             "FREE_NO_KEY",
@@ -1231,7 +1256,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "forty-eight source rows are seeded"
+        "forty-nine source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -1288,6 +1313,12 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("spectrum source count");
     assert_eq!(spectrum, 1, "one spectrum source is seeded");
+    let cellular: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'CELLULAR'")
+            .fetch_one(&pool)
+            .await
+            .expect("cellular source count");
+    assert_eq!(cellular, 1, "one cellular source is seeded");
 
     #[allow(clippy::type_complexity)]
     let osm_source: (
@@ -1373,6 +1404,68 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         "the Atlas probe table must start empty after migrations"
     );
 
+    let cell_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cell_sites")
+        .fetch_one(&pool)
+        .await
+        .expect("cell-site count");
+    assert_eq!(
+        cell_rows, 0,
+        "the OpenCelliD cell-site table must start empty after migrations"
+    );
+
+    #[allow(clippy::type_complexity)]
+    let opencellid_source: (
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        String,
+    ) = sqlx::query_as(
+        "SELECT category, license, attribution, auth_mode, enabled, key_free,
+                api_key_env, refresh_interval_secs, daily_budget,
+                stale_after_secs, confidence
+         FROM source_catalog WHERE key = 'OPENCELLID'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("OpenCelliD source metadata");
+    assert_eq!(opencellid_source.0, "CELLULAR");
+    assert_eq!(opencellid_source.1, "CC BY-SA 4.0");
+    assert_eq!(
+        opencellid_source.2,
+        "Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID."
+    );
+    assert_eq!(opencellid_source.3, "FREE_ACCOUNT");
+    assert!(opencellid_source.4);
+    assert!(!opencellid_source.5);
+    assert_eq!(opencellid_source.6.as_deref(), Some("OPENCELLID_API_KEY"));
+    assert_eq!(opencellid_source.7, Some(86_400));
+    assert_eq!(opencellid_source.8, Some(2));
+    assert_eq!(opencellid_source.9, Some(172_800));
+    assert_eq!(opencellid_source.10, "MEDIUM");
+
+    let opencellid_worker: (String, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT source_key, endpoint, schedule, secret_env_prefix
+             FROM worker_catalog WHERE worker = 'opencellid'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("OpenCelliD worker metadata");
+    assert_eq!(opencellid_worker.0, "OPENCELLID");
+    assert_eq!(
+        opencellid_worker.1.as_deref(),
+        Some("https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz")
+    );
+    assert_eq!(opencellid_worker.2.as_deref(), Some("86400s"));
+    assert_eq!(opencellid_worker.3.as_deref(), Some("OPENCELLID_"));
+
     let aviation_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT \
              (SELECT count(*) FROM external_airports), \
@@ -1455,6 +1548,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "pzk-repeaters",
             "uke-dab-worker",
             "uke-dvb-worker",
+            "opencellid",
             "derived-a",
             "gios-air-quality",
             "noaa-swpc-worker",
@@ -1739,6 +1833,14 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec!["efis-spectrum"]
     );
     assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=CELLULAR").await,
+        vec!["opencellid"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=CELL_SITES").await,
+        vec!["opencellid"]
+    );
+    assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=UNCATEGORIZED").await,
         vec!["legacy-worker"]
     );
@@ -1772,6 +1874,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "pzk-repeaters",
             "uke-dab-worker",
             "uke-dvb-worker",
+            "opencellid",
             "gios-air-quality",
             "noaa-swpc-worker",
             "radioid",
@@ -1821,7 +1924,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        29
+        30
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,
