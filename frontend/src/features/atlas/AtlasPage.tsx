@@ -208,6 +208,7 @@ function ProbesTable({ probes }: { probes: AtlasProbe[] }) {
             <TableHead>Status</TableHead>
             <TableHead>ASN</TableHead>
             <TableHead>Anchor</TableHead>
+            <TableHead>Publiczny</TableHead>
             <TableHead>Tagi</TableHead>
             <TableHead>Pierwsze połączenie</TableHead>
             <TableHead>Ostatnie połączenie</TableHead>
@@ -232,6 +233,13 @@ function ProbesTable({ probes }: { probes: AtlasProbe[] }) {
                 {probe.is_anchor === null
                   ? EMPTY_VALUE
                   : probe.is_anchor
+                    ? 'Tak'
+                    : 'Nie'}
+              </TableCell>
+              <TableCell>
+                {probe.is_public === null
+                  ? EMPTY_VALUE
+                  : probe.is_public
                     ? 'Tak'
                     : 'Nie'}
               </TableCell>

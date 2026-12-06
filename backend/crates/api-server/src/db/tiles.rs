@@ -976,7 +976,7 @@ const CURRENT_MARITIME_ZONES_SQL: &str = tile_sql!(
          AND sc.enabled AND sc.license_status = 'approved' \
         CROSS JOIN bounds \
         WHERE f.source = 'SIPAM' \
-          AND f.feature_type IN ('EEZ', 'TERRITORIAL_SEA', 'CONTIGUOUS_ZONE', 'BASELINE') \
+          AND f.feature_type IN ('EEZ', 'TERRITORIAL_SEA', 'CONTIGUOUS_ZONE', 'BASELINE', 'COASTLINE') \
           AND f.retired_at IS NULL \
           AND f.geom IS NOT NULL \
           AND ST_Intersects(f.geom, bounds.geom4326) \

@@ -286,6 +286,25 @@ async fn configure_source(pool: &PgPool, base_url: &str) {
     assert_eq!(updated, 1, "the OPENCELLID source row must exist");
 }
 
+async fn configure_worker_endpoint(pool: &PgPool, endpoint: &str) {
+    let updated =
+        sqlx::query("UPDATE worker_catalog SET endpoint = $1 WHERE worker = 'opencellid'")
+            .bind(endpoint)
+            .execute(pool)
+            .await
+            .unwrap()
+            .rows_affected();
+    assert_eq!(updated, 1, "the opencellid worker row must exist");
+    sqlx::query(
+        "UPDATE source_catalog
+         SET bulk_source_url = NULL, refresh_interval_secs = 0, daily_budget = 20
+         WHERE key = 'OPENCELLID'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn run_worker(pool: &PgPool) -> anyhow::Result<Option<worker_runtime::RunStats>> {
     let policy = load_policy(pool, opencellid::SOURCE).await?;
     opencellid::run_with_key(pool, &policy, TEST_TOKEN).await
@@ -493,6 +512,29 @@ async fn opencellid_source_and_worker_are_seeded_enabled_and_approved(pool: PgPo
     assert_eq!(
         WorkerSource::OpenCellId.retry_interval(),
         std::time::Duration::from_secs(3_600)
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_catalog_endpoint_is_used_when_the_source_override_is_null(pool: PgPool) {
+    let mock = MockOpenCellId::start(MockReply::gzip(
+        gzip(&snapshot(50_000, None)),
+        ETAG,
+        LAST_MODIFIED,
+    ))
+    .await;
+    configure_worker_endpoint(&pool, &mock.base_url).await;
+
+    let stats = run_worker(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 50_000);
+    assert_eq!(counts(&pool).await, (50_000, 50_000));
+
+    let requests = mock.requests().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        query_param(&requests[0], "token").as_deref(),
+        Some(TEST_TOKEN)
     );
 }
 
