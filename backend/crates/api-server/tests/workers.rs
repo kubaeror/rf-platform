@@ -270,7 +270,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             51,
             false,
             true,
-            true,
+            false,
             None,
         ),
         (

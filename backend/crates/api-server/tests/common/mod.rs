@@ -9,6 +9,7 @@
 
 pub mod amateur;
 pub mod broadcast;
+pub mod infra;
 pub mod maritime;
 
 use std::collections::BTreeMap;

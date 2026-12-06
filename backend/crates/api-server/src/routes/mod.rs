@@ -8,6 +8,7 @@ pub mod broadcast;
 pub mod chirp;
 pub mod environment;
 pub mod external;
+pub mod infra;
 pub mod live;
 pub mod live_admin;
 pub mod lorawan;

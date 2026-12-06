@@ -111,6 +111,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::broadcast::router())
         .merge(routes::amateur::router())
         .merge(routes::maritime::router())
+        .merge(routes::infra::router())
         .merge(routes::lorawan::router())
         .merge(routes::satellites::router())
         .merge(routes::propagation::router())
