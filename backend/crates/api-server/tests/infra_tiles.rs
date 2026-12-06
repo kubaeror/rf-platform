@@ -6,11 +6,12 @@
 //!     cargo test -p api-server --test infra_tiles -- --ignored`
 //!
 //! The `atlas_probes` layer is current-only and gated on RIPE_ATLAS being
-//! enabled with an approved licence. It renders every active probe with a
-//! non-null geometry (list defaults are connected-only, but the map keeps all
+//! enabled with an approved licence. It renders every active Polish probe with
+//! a non-null geometry (list defaults are connected-only, but the map keeps all
 //! statuses so the UI can colour them). The exact property set is
-//! `probe_id`, `status`, `asn_v4`, `is_anchor`, and comma-joined `tags`; owner
-//! text and null geometry never reach a tile. No live network is used.
+//! `probe_id`, `status`, `asn_v4`, `is_anchor`, comma-joined `tags`,
+//! `country_code`, `first_connected`, `last_connected`, and `total_uptime`;
+//! owner text and null geometry never reach a tile. No live network is used.
 
 mod common;
 
