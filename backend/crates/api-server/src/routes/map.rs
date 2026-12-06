@@ -232,6 +232,19 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
             }
             Ok(None)
         }
+        TileLayer::MaritimeZones
+        | TileLayer::MaritimePorts
+        | TileLayer::MaritimeFeatures
+        | TileLayer::Bathymetry
+        | TileLayer::SeabedHabitats
+        | TileLayer::HumanActivities => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for maritime tiles",
+                ));
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }

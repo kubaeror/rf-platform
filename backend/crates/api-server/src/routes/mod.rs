@@ -14,6 +14,7 @@ pub mod lorawan;
 pub mod los;
 pub mod manual_imports;
 pub mod map;
+pub mod maritime;
 pub mod mesh;
 pub mod propagation;
 pub mod satellites;

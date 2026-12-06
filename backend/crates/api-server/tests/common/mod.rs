@@ -9,6 +9,7 @@
 
 pub mod amateur;
 pub mod broadcast;
+pub mod maritime;
 
 use std::collections::BTreeMap;
 
@@ -156,6 +157,16 @@ pub async fn body_text(response: Response) -> String {
         .expect("collect body")
         .to_bytes();
     String::from_utf8_lossy(&bytes).to_string()
+}
+
+pub async fn body_bytes(response: Response) -> Vec<u8> {
+    response
+        .into_body()
+        .collect()
+        .await
+        .expect("collect body")
+        .to_bytes()
+        .to_vec()
 }
 
 pub async fn seed_user(
