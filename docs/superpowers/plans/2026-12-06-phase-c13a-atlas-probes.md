@@ -29,7 +29,7 @@
 - **Status:** connected (1), disconnected (2), abandoned (3?) — use the API `status.name`; default map/list connected, allow disconnected/abandoned filter.
 - **Null geometry:** keep the probe row (`active`/`last_seen_at`) but omit it from MVT and map; never fabricate coordinates.
 - **Disappearance:** absent probes are marked `active=false`/last_seen, never hard-deleted.
-- **Tags/prefix/ASN:** store tags JSON, ASN v4/v6, prefixes, anchor/public flags, first/last connected, uptime; no personal data.
+- **Tags/prefix/ASN:** store tags JSON, ASN v4/v6, prefixes, anchor/public flags, first/last connected, uptime; `description` is never stored (owner free text could contain a name); no personal data.
 - **PeeringDB:** pending seed only; no data, no layer, no worker app.
 - **Attribution:** RIPE Atlas, RIPE NCC visible in list, popup, and sources endpoint; approximate-location note.
 - **No cross-source merge:** probes are measurement vantage points, not UKE radio sites.
@@ -45,7 +45,7 @@
 - Modify: `README.md`, `deploy/coolify.md`, `docs/runbooks/restore-drill.md`
 
 **Interfaces:**
-- `infra_atlas_probe(probe_id bigint PK, status_id smallint, status_name text, country_code char(2), asn_v4 bigint, asn_v6 bigint, is_anchor boolean, is_public boolean, description text, tags_json jsonb, prefix_v4 text, prefix_v6 text, first_connected timestamptz, last_connected timestamptz, total_uptime bigint, geom geometry(Point,4326), precision text not null default 'obfuscated', fetched_at timestamptz, last_seen_at timestamptz, active boolean not null default true)`.
+- `infra_atlas_probe(probe_id bigint PK, status_id smallint, status_name text, country_code char(2), asn_v4 bigint, asn_v6 bigint, is_anchor boolean, is_public boolean, description text, tags_json jsonb, prefix_v4 text, prefix_v6 text, first_connected timestamptz, last_connected timestamptz, total_uptime bigint, geom geometry(Point,4326), precision text not null default 'obfuscated', fetched_at timestamptz, last_seen_at timestamptz, active boolean not null default true)`. The `description` column is reserved and always `NULL`; the worker never stores owner free text.
 - Indexes: GiST `geom`, `(status_name)`, `(active)`, `(asn_v4)`.
 - Seed source `RIPE_ATLAS` (`GEOSPATIAL`, `RIPE Atlas Service Terms v3.5`, attribution, enabled, FREE_NO_KEY, approved, DAILY, refresh 3600, daily_budget 4, stale 259200, HIGH) and `PEERINGDB` (disabled/pending, AUP, daily 20, stale 604800, notes “prior permission required”).
 - Seed worker `c13-atlas` (RIPE_ATLAS, GEOSPATIAL/GEOSPATIAL, FETCH_SYNC, HTTP_JSON, service/interval, endpoint, `86400s`, priority 50, enabled, network yes, secrets no, retention 3650) and `c13-peeringdb` (disabled, needs_secrets true, prefix `PEERINGDB_`).
@@ -69,7 +69,7 @@
 **Interfaces:**
 - `WorkerSource::Atlas` → `c13-atlas`, source `RIPE_ATLAS`, CLI `c13-atlas`, interval 86400s, retry 3600s.
 - Fetch `https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500` page 1 and `&page=2`; UA `rf-platform-atlas/0.1`; validate `count`, `results`, each `id`; require at least 500 results; 30 s timeout; 3 retries on 429/5xx with backoff; no partial writes.
-- Parse: `id`, `status.id/name`, `geometry` Point (may be null), `country_code`, `asn_v4/v6`, `is_anchor`, `is_public`, `description`, `tags[].name/slug`, `prefix_v4/v6`, `first_connected`, `last_connected`, `total_uptime`; ignore other fields.
+- Parse: `id`, `status.id/name`, `geometry` Point (may be null), `country_code`, `asn_v4/v6`, `is_anchor`, `is_public`, `tags[].name/slug`, `prefix_v4/v6`, `first_connected`, `last_connected`, `total_uptime`; never parse/store `description` or address fields.
 - Upsert by `probe_id`, set `fetched_at`, `last_seen_at`, `active=true`, `precision='obfuscated'`; after a complete run mark absent probes `active=false` (no delete). Null geometry stays null; never fabricate/derive coordinates.
 - Guard: require 500+ results and 50% of current; abort on short/empty/schema drift.
 - Tests: pagination 830, connected/disconnected/abandoned, null geometry kept, disappearance inactive, idempotence, 429/5xx no partial, no UKE/C11/C8/C12 writes.
