@@ -104,6 +104,7 @@ fn normalize_feature(feature: &wfs::Feature) -> Result<Habitat, String> {
         .as_ref()
         .ok_or_else(|| "geometry is null".to_string())?;
     validate_geometry(geometry)?;
+    let eunis2019_code = text(&feature.properties, "eunis2019c");
     let external_id = match feature
         .id
         .as_deref()
@@ -112,12 +113,16 @@ fn normalize_feature(feature: &wfs::Feature) -> Result<Habitat, String> {
     {
         Some(id) => format!("{DATASET_VERSION}:{id}"),
         // A GeoServer row id is not a durable product id. When it is missing,
-        // retain the `habitats:` shape with a stable geometry hash.
-        None => format!("habitats:{}", geometry_hash(geometry)),
+        // retain the §5.2 fallback shape: EUNIS code plus a stable geometry hash.
+        None => format!(
+            "eunis2019_code:{}:{}",
+            eunis2019_code.as_deref().unwrap_or("unknown"),
+            geometry_hash(geometry)
+        ),
     };
     Ok(Habitat {
         external_id,
-        eunis2019_code: text(&feature.properties, "eunis2019c"),
+        eunis2019_code,
         eunis2019_description: text(&feature.properties, "eunis2019d")
             .or_else(|| text(&feature.properties, "all2019d")),
         eunis_level2: text(&feature.properties, "all2019dl2"),
@@ -272,7 +277,84 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 // Run
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
+struct GeometrySkip {
+    index: usize,
+    external_id: String,
+    reason: String,
+}
+
+/// PostGIS is the authority on what survives `ST_MakeValid`. Normalize every
+/// parsed habitat with `ST_CollectionExtract(..., 3)` and return the rows whose
+/// result is empty or not a polygon. A collapsed or spiked polygon is logged
+/// and skipped instead of aborting the snapshot with a cast failure.
+async fn filter_degenerate_geometry(
+    pool: &PgPool,
+    features: Vec<Habitat>,
+) -> Result<(Vec<Habitat>, Vec<GeometrySkip>)> {
+    if features.is_empty() {
+        return Ok((features, Vec::new()));
+    }
+    let indices: Vec<i64> = (0..features.len() as i64).collect();
+    let geojson: Vec<String> = features
+        .iter()
+        .map(|feature| serde_json::to_string(&feature.geometry))
+        .collect::<std::result::Result<_, _>>()?;
+    let bad: Vec<(i64, String, bool)> = sqlx::query_as(
+        "SELECT v.idx,
+                coalesce(GeometryType(v.geom), 'unknown') AS kind,
+                v.geom IS NULL OR ST_IsEmpty(v.geom) AS empty
+         FROM (
+             SELECT u.idx,
+                    ST_CollectionExtract(
+                        ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(u.geojson), 4326)),
+                        3
+                    ) AS geom
+             FROM unnest($1::bigint[], $2::text[]) AS u(idx, geojson)
+         ) v
+         WHERE v.geom IS NULL
+            OR ST_IsEmpty(v.geom)
+            OR GeometryType(v.geom) NOT IN ('POLYGON', 'MULTIPOLYGON')",
+    )
+    .bind(&indices)
+    .bind(&geojson)
+    .fetch_all(pool)
+    .await?;
+
+    let bad: BTreeMap<usize, String> = bad
+        .into_iter()
+        .map(|(index, kind, empty)| {
+            let reason = if empty {
+                "geometry became empty after ST_MakeValid".to_string()
+            } else {
+                format!("geometry became {kind} after ST_MakeValid; expected Polygon/MultiPolygon")
+            };
+            (index as usize, reason)
+        })
+        .collect();
+
+    let mut usable = Vec::with_capacity(features.len().saturating_sub(bad.len()));
+    let mut skipped = Vec::with_capacity(bad.len());
+    for (index, feature) in features.into_iter().enumerate() {
+        match bad.get(&index) {
+            Some(reason) => skipped.push(GeometrySkip {
+                index,
+                external_id: feature.external_id,
+                reason: reason.clone(),
+            }),
+            None => usable.push(feature),
+        }
+    }
+    Ok((usable, skipped))
+}
+
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
+    run_inner(pool, policy)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
     if !policy.enabled {
         bail!("source EMODNET_HABITATS is disabled");
     }
@@ -320,17 +402,28 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             "EMODnet seabed-habitat feature skipped"
         );
     }
-    if parsed.features.len() < MIN_FEATURES {
+    let parsed_skipped = parsed.skipped.len();
+    let (features, geometry_skips) = filter_degenerate_geometry(pool, parsed.features).await?;
+    for skip in &geometry_skips {
+        tracing::warn!(
+            index = skip.index,
+            external_id = %skip.external_id,
+            reason = %skip.reason,
+            "EMODnet seabed-habitat feature skipped after geometry normalization"
+        );
+    }
+    if features.len() < MIN_FEATURES {
         bail!(
             "EMODnet seabed-habitats layer returned {} usable polygon(s); at least \
-             {MIN_FEATURES} are required ({} skipped)",
-            parsed.features.len(),
-            parsed.skipped.len()
+             {MIN_FEATURES} are required ({} skipped, {} degenerate geometry)",
+            features.len(),
+            parsed_skipped,
+            geometry_skips.len()
         );
     }
 
     let (changed, pruned) =
-        upsert_habitats(pool, &parsed.features, now, license, attribution, &url).await?;
+        upsert_habitats(pool, &features, now, license, attribution, &url).await?;
 
     fetch_runtime::record_success(
         pool,
@@ -419,9 +512,11 @@ async fn upsert_habitats(
                 .push_bind(habitat.salinity.as_deref())
                 .push_bind(habitat.oxygen.as_deref())
                 .push_bind(habitat.msfd_bbht.as_deref())
-                .push("ST_Multi(ST_Force2D(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(")
+                .push(
+                    "ST_Multi(ST_Force2D(ST_CollectionExtract(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(",
+                )
                 .push_bind_unseparated(geometry.as_str())
-                .push_unseparated("), 4326))))")
+                .push_unseparated("), 4326)), 3)))")
                 .push_bind(license)
                 .push_bind(attribution)
                 .push_bind(source_url)

@@ -717,6 +717,61 @@ async fn prune_needs_three_hundred_rows_and_half_of_current(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn collapsed_and_spiked_polygons_are_skipped_while_good_habitats_import(pool: PgPool) {
+    let mut features = habitats(410);
+    features[0]["geometry"] = json!({
+        "type": "Polygon",
+        "coordinates": [[
+            [17.0, 54.0],
+            [17.0, 54.0],
+            [17.0, 54.0],
+            [17.0, 54.0]
+        ]],
+    });
+    features[1]["geometry"] = json!({
+        "type": "Polygon",
+        "coordinates": [[
+            [17.0, 54.0],
+            [17.2, 54.0],
+            [17.2, 54.2],
+            [17.2, 54.0],
+            [17.0, 54.0]
+        ]],
+    });
+    let mock = MockWfs::start(LayerReply::features(features)).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+
+    let stats = run_habitats(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 410, "the returned features are still counted");
+    assert_eq!(
+        stats.changed, 408,
+        "the collapsed and spiked polygons are skipped"
+    );
+    assert_eq!(row_count(&pool).await, 408);
+
+    let bad: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM external_seabed_habitats
+         WHERE external_id IN (
+             'EUSeaMap_2025:eusm2025_eunis2019_800.2000000',
+             'EUSeaMap_2025:eusm2025_eunis2019_800.2000001'
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(bad, 0, "degenerate polygons are not stored");
+    let good: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM external_seabed_habitats
+         WHERE external_id = 'EUSeaMap_2025:eusm2025_eunis2019_800.2000002'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(good, 1, "the remaining habitats still import");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn self_intersecting_polygons_are_made_valid_multi_and_two_d(pool: PgPool) {
     let mut features = habitats(300);
     features[0]["geometry"] = json!({
@@ -896,6 +951,17 @@ async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_quarterly(
     assert!(
         format!("{error:#}").contains("500"),
         "unexpected error: {error:#}"
+    );
+    let last_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM source_freshness WHERE source_key = 'EMODNET_HABITATS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let last_error = last_error.expect("a failed run records last_error");
+    assert!(
+        last_error.contains("500") && last_error.contains("fetch failed"),
+        "source_freshness keeps the full error chain: {last_error}"
     );
 
     let (source_interval, schedule, retry_secs, budget_interval, budget_seconds): (

@@ -81,12 +81,20 @@ fn fixture_contours_use_the_feature_id_and_integer_elevation() {
     assert!(first.geometry["coordinates"].as_array().unwrap().len() >= 2);
 
     let second = &parsed.features[1];
-    assert_eq!(second.external_id, "DTM_2024:contours.36951");
+    assert_eq!(second.external_id, "DTM_2024:contours.19108");
     assert_eq!(second.elevation_m, 50);
+    assert_ne!(
+        first.geometry, second.geometry,
+        "the two fixture contours must be distinct geometries"
+    );
+    assert_ne!(
+        first.geometry["coordinates"], second.geometry["coordinates"],
+        "the second fixture row is the distinct contours.19108 source geometry"
+    );
 }
 
 #[test]
-fn a_feature_without_an_id_falls_back_to_a_stable_contours_hash() {
+fn a_feature_without_an_id_falls_back_to_elevation_and_a_stable_hash() {
     let mut row: Value =
         serde_json::from_slice(include_bytes!("fixtures/c12/emodnet_bathy.json")).unwrap();
     row["features"][0].as_object_mut().unwrap().remove("id");
@@ -100,7 +108,7 @@ fn a_feature_without_an_id_falls_back_to_a_stable_contours_hash() {
     };
 
     let first = parse(&row);
-    let prefix = "contours:";
+    let prefix = "elevation_m:50:";
     assert!(first.starts_with(prefix), "unexpected id {first}");
     let hash = &first[prefix.len()..];
     assert_eq!(hash.len(), 64);
@@ -109,6 +117,18 @@ fn a_feature_without_an_id_falls_back_to_a_stable_contours_hash() {
 
     row["features"][0]["geometry"]["coordinates"][0][0] = json!(19.0);
     assert_ne!(first, parse(&row), "a moved contour changes the id");
+
+    row["features"][0]["geometry"]["coordinates"][0][0] = json!(15.2986);
+    row["features"][0]["properties"]["elevation"] = json!(25);
+    let changed_elevation = parse(&row);
+    assert!(
+        changed_elevation.starts_with("elevation_m:25:"),
+        "the fallback includes elevation_m: {changed_elevation}"
+    );
+    assert_ne!(
+        first, changed_elevation,
+        "a different elevation changes the fallback id"
+    );
 }
 
 #[test]
@@ -196,6 +216,26 @@ fn invalid_geometry_is_skipped_with_a_reason() {
             .any(|skip| skip.reason.contains("LineString")),
         "the table only accepts LineStrings: {:?}",
         parsed.skipped
+    );
+}
+
+#[test]
+fn a_line_with_two_identical_positions_is_skipped() {
+    let features = vec![feature(
+        Some("contours.degenerate"),
+        json!({"elevation": 50}),
+        json!({
+            "type": "LineString",
+            "coordinates": [[15.0, 55.0], [15.0, 55.0]],
+        }),
+    )];
+    let parsed = emodnet_bathymetry::parse_features(&features);
+    assert!(parsed.features.is_empty());
+    assert_eq!(parsed.skipped.len(), 1);
+    assert!(
+        parsed.skipped[0].reason.contains("distinct"),
+        "unexpected reason: {}",
+        parsed.skipped[0].reason
     );
 }
 

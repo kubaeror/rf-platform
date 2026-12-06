@@ -624,6 +624,40 @@ async fn prune_needs_twenty_rows_and_half_of_current(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn degenerate_lines_are_skipped_while_good_contours_import(pool: PgPool) {
+    let mut features = contours(27);
+    features[0]["geometry"] = json!({
+        "type": "LineString",
+        "coordinates": [[15.0, 55.0], [15.0, 55.0]],
+    });
+    let mock = MockWfs::start(LayerReply::features(features)).await;
+    configure_source(&pool, &mock.base_url, 0).await;
+
+    let stats = run_bathymetry(&pool).await.unwrap().unwrap();
+    assert_eq!(stats.seen, 27, "the returned feature is still counted");
+    assert_eq!(stats.changed, 26, "the degenerate line is skipped");
+    assert_eq!(row_count(&pool).await, 26);
+
+    let bad: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM external_bathymetry_contours
+         WHERE external_id = 'DTM_2024:contours.10000'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(bad, 0, "the two-identical-point line is not stored");
+    let good: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM external_bathymetry_contours
+         WHERE external_id = 'DTM_2024:contours.10001'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(good, 1, "the remaining contours still import");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn three_dimensional_contours_are_forced_to_two_d(pool: PgPool) {
     let mut features = contours(27);
     features[0]["geometry"] = json!({
@@ -795,6 +829,17 @@ async fn failed_run_can_retry_after_one_hour_while_the_schedule_stays_quarterly(
     assert!(
         format!("{error:#}").contains("500"),
         "unexpected error: {error:#}"
+    );
+    let last_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM source_freshness WHERE source_key = 'EMODNET_BATHY'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let last_error = last_error.expect("a failed run records last_error");
+    assert!(
+        last_error.contains("500") && last_error.contains("contour fetch failed"),
+        "source_freshness keeps the full error chain: {last_error}"
     );
 
     let (source_interval, schedule, retry_secs, budget_interval, budget_seconds): (

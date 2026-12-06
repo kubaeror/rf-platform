@@ -102,8 +102,8 @@ fn normalize_feature(feature: &wfs::Feature) -> Result<Contour, String> {
     {
         Some(id) => format!("{DATASET_VERSION}:{id}"),
         // A GeoServer row id is not a durable product id. When it is missing,
-        // retain the `contours:` shape with a stable geometry hash.
-        None => format!("contours:{}", geometry_hash(geometry)),
+        // retain the §5.2 fallback shape: elevation plus a stable geometry hash.
+        None => format!("elevation_m:{elevation_m}:{}", geometry_hash(geometry)),
     };
     Ok(Contour {
         external_id,
@@ -156,13 +156,23 @@ fn validate_geometry(geometry: &Value) -> Result<(), String> {
             coordinates.len()
         ));
     }
+    let mut origin: Option<(f64, f64)> = None;
+    let mut distinct = false;
     for position in coordinates {
-        validate_position(position)?;
+        let point = validate_position(position)?;
+        match origin {
+            Some(origin) if origin != point => distinct = true,
+            None => origin = Some(point),
+            _ => {}
+        }
+    }
+    if !distinct {
+        return Err("geometry needs at least 2 distinct positions".to_string());
     }
     Ok(())
 }
 
-fn validate_position(value: &Value) -> Result<(), String> {
+fn validate_position(value: &Value) -> Result<(f64, f64), String> {
     let array = value
         .as_array()
         .ok_or_else(|| "geometry position is not an array".to_string())?;
@@ -183,7 +193,7 @@ fn validate_position(value: &Value) -> Result<(), String> {
             "coordinate ({lon}, {lat}) outside the EMODnet Baltic envelope"
         ));
     }
-    Ok(())
+    Ok((lon, lat))
 }
 
 /// Builds the single contour request URL with the fixed Polish bbox.
@@ -228,7 +238,84 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 // Run
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
+struct GeometrySkip {
+    index: usize,
+    external_id: String,
+    reason: String,
+}
+
+/// PostGIS is the authority on what survives `ST_MakeValid`. Normalize every
+/// parsed contour with `ST_CollectionExtract(..., 2)` and return the rows whose
+/// result is an empty or non-LineString geometry. Those rows are logged and
+/// skipped instead of aborting the whole snapshot with a cast failure.
+async fn filter_degenerate_geometry(
+    pool: &PgPool,
+    features: Vec<Contour>,
+) -> Result<(Vec<Contour>, Vec<GeometrySkip>)> {
+    if features.is_empty() {
+        return Ok((features, Vec::new()));
+    }
+    let indices: Vec<i64> = (0..features.len() as i64).collect();
+    let geojson: Vec<String> = features
+        .iter()
+        .map(|feature| serde_json::to_string(&feature.geometry))
+        .collect::<std::result::Result<_, _>>()?;
+    let bad: Vec<(i64, String, bool)> = sqlx::query_as(
+        "SELECT v.idx,
+                coalesce(GeometryType(v.geom), 'unknown') AS kind,
+                v.geom IS NULL OR ST_IsEmpty(v.geom) AS empty
+         FROM (
+             SELECT u.idx,
+                    ST_CollectionExtract(
+                        ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(u.geojson), 4326)),
+                        2
+                    ) AS geom
+             FROM unnest($1::bigint[], $2::text[]) AS u(idx, geojson)
+         ) v
+         WHERE v.geom IS NULL
+            OR ST_IsEmpty(v.geom)
+            OR GeometryType(v.geom) <> 'LINESTRING'",
+    )
+    .bind(&indices)
+    .bind(&geojson)
+    .fetch_all(pool)
+    .await?;
+
+    let bad: BTreeMap<usize, String> = bad
+        .into_iter()
+        .map(|(index, kind, empty)| {
+            let reason = if empty {
+                "geometry became empty after ST_MakeValid".to_string()
+            } else {
+                format!("geometry became {kind} after ST_MakeValid; expected LineString")
+            };
+            (index as usize, reason)
+        })
+        .collect();
+
+    let mut usable = Vec::with_capacity(features.len().saturating_sub(bad.len()));
+    let mut skipped = Vec::with_capacity(bad.len());
+    for (index, feature) in features.into_iter().enumerate() {
+        match bad.get(&index) {
+            Some(reason) => skipped.push(GeometrySkip {
+                index,
+                external_id: feature.external_id,
+                reason: reason.clone(),
+            }),
+            None => usable.push(feature),
+        }
+    }
+    Ok((usable, skipped))
+}
+
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
+    run_inner(pool, policy)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+async fn run_inner(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
     if !policy.enabled {
         bail!("source EMODNET_BATHY is disabled");
     }
@@ -276,17 +363,28 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             "EMODnet bathymetry contour skipped"
         );
     }
-    if parsed.features.len() < MIN_FEATURES {
+    let parsed_skipped = parsed.skipped.len();
+    let (features, geometry_skips) = filter_degenerate_geometry(pool, parsed.features).await?;
+    for skip in &geometry_skips {
+        tracing::warn!(
+            index = skip.index,
+            external_id = %skip.external_id,
+            reason = %skip.reason,
+            "EMODnet bathymetry contour skipped after geometry normalization"
+        );
+    }
+    if features.len() < MIN_FEATURES {
         bail!(
             "EMODnet bathymetry layer returned {} usable contour(s); at least {MIN_FEATURES} \
-             are required ({} skipped)",
-            parsed.features.len(),
-            parsed.skipped.len()
+             are required ({} skipped, {} degenerate geometry)",
+            features.len(),
+            parsed_skipped,
+            geometry_skips.len()
         );
     }
 
     let (changed, pruned) =
-        upsert_contours(pool, &parsed.features, now, license, attribution, &url).await?;
+        upsert_contours(pool, &features, now, license, attribution, &url).await?;
 
     fetch_runtime::record_success(
         pool,
@@ -365,9 +463,9 @@ async fn upsert_contours(
                 .push_bind(DATASET_VERSION)
                 .push_bind(&contour.external_id)
                 .push_bind(contour.elevation_m)
-                .push("ST_Force2D(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(")
+                .push("ST_Force2D(ST_CollectionExtract(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(")
                 .push_bind_unseparated(geometry.as_str())
-                .push_unseparated("), 4326)))")
+                .push_unseparated("), 4326)), 2))")
                 .push_bind(license)
                 .push_bind(attribution)
                 .push_bind(source_url)

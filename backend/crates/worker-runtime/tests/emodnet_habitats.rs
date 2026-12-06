@@ -158,7 +158,7 @@ fn optional_text_fields_are_trimmed_and_msfd_is_mapped_when_present() {
 }
 
 #[test]
-fn a_feature_without_an_id_falls_back_to_a_stable_habitats_hash() {
+fn a_feature_without_an_id_falls_back_to_eunis_and_a_stable_hash() {
     let mut row: Value =
         serde_json::from_slice(include_bytes!("fixtures/c12/emodnet_habitats.json")).unwrap();
     row["features"][0].as_object_mut().unwrap().remove("id");
@@ -172,7 +172,7 @@ fn a_feature_without_an_id_falls_back_to_a_stable_habitats_hash() {
     };
 
     let first = parse(&row);
-    let prefix = "habitats:";
+    let prefix = "eunis2019_code:MB33:";
     assert!(first.starts_with(prefix), "unexpected id {first}");
     let hash = &first[prefix.len()..];
     assert_eq!(hash.len(), 64);
@@ -181,6 +181,13 @@ fn a_feature_without_an_id_falls_back_to_a_stable_habitats_hash() {
 
     row["features"][0]["geometry"]["coordinates"][0][0][0][0] = json!(18.9);
     assert_ne!(first, parse(&row), "a moved polygon changes the id");
+
+    row["features"][0]["properties"]["eunis2019c"] = json!("  ");
+    let no_code = parse(&row);
+    assert!(
+        no_code.starts_with("eunis2019_code:unknown:"),
+        "a missing EUNIS code still yields a stable fallback: {no_code}"
+    );
 }
 
 #[test]
