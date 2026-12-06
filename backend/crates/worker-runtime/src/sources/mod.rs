@@ -10,6 +10,7 @@ pub mod lorawan;
 pub mod m17;
 pub mod noaa_swpc;
 pub mod openaip;
+pub mod opencellid;
 pub mod osm_overpass;
 pub mod ourairports;
 pub mod pzk;
