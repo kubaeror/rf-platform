@@ -155,8 +155,14 @@ describe('AtlasPage', () => {
     expect(screen.getByTestId('atlas-attribution')).toHaveTextContent(
       ATLAS_ATTRIBUTION,
     )
+    expect(screen.getByTestId('atlas-attribution')).toHaveTextContent(
+      'RIPE Atlas, RIPE NCC',
+    )
     expect(screen.getByTestId('atlas-approximate-note')).toHaveTextContent(
       ATLAS_APPROXIMATE_NOTE,
+    )
+    expect(screen.getByTestId('atlas-approximate-note')).toHaveTextContent(
+      'Lokalizacja przybliżona',
     )
     expect(screen.getByTestId('atlas-pending-sources')).toHaveTextContent(
       ATLAS_PEERINGDB_PENDING,
@@ -266,6 +272,71 @@ describe('AtlasPage', () => {
     expect(screen.getByText('PL')).toBeInTheDocument()
     expect(screen.queryByText(/NaN/)).not.toBeInTheDocument()
     expect(screen.queryByText(/null/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the probe table and fallback attribution when the sources request fails', async () => {
+    server.use(
+      http.get(
+        '/api/infra/v1/sources',
+        () => new HttpResponse('boom', { status: 500 }),
+      ),
+      probesHandler(),
+    )
+
+    renderPage()
+
+    expect(await screen.findByTestId('atlas-probes-table')).toBeInTheDocument()
+    expect(screen.getByText('1001')).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        /Nie udało się pobrać katalogu źródeł infrastruktury/,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('atlas-attribution')).toHaveTextContent(
+      'RIPE Atlas, RIPE NCC',
+    )
+    expect(screen.queryByTestId('atlas-sources-summary')).not.toBeInTheDocument()
+  })
+
+  it('does not mark an unsynced source as current', async () => {
+    server.use(
+      sourcesHandler([
+        {
+          ...atlasSource,
+          stale: false,
+          last_success_at: null,
+          data_available: true,
+        },
+        peeringdbSource,
+      ]),
+      probesHandler(),
+    )
+
+    renderPage()
+
+    const summary = await screen.findByTestId('atlas-sources-summary')
+    expect(summary).toHaveTextContent('Brak synchronizacji')
+    expect(summary).not.toHaveTextContent('Dane aktualne')
+  })
+
+  it('does not mark a source without available data as current', async () => {
+    server.use(
+      sourcesHandler([
+        {
+          ...atlasSource,
+          stale: false,
+          data_available: false,
+        },
+        peeringdbSource,
+      ]),
+      probesHandler(),
+    )
+
+    renderPage()
+
+    const summary = await screen.findByTestId('atlas-sources-summary')
+    expect(summary).toHaveTextContent('Dane nieaktualne')
+    expect(summary).not.toHaveTextContent('Dane aktualne')
   })
 
   it('shows a retry state when the probe request fails', async () => {

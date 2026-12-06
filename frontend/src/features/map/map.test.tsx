@@ -4219,7 +4219,9 @@ describe('atlas layer', () => {
       expect(within(legend).getByText(entry.label)).toBeInTheDocument()
     }
     expect(legend).toHaveTextContent(ATLAS_ATTRIBUTION)
+    expect(legend).toHaveTextContent('RIPE Atlas, RIPE NCC')
     expect(legend).toHaveTextContent('przybliżona')
+    expect(legend).toHaveTextContent('Lokalizacja przybliżona')
     expect(legend).toHaveTextContent('RIPE Atlas probes')
   })
 
@@ -4276,7 +4278,9 @@ describe('atlas layer', () => {
     expect(html).toContain('<dt>Czas działania</dt><dd>1 d 3 h 46 min</dd>')
     expect(html).toContain('href="https://atlas.ripe.net/probes/1001/"')
     expect(html).toContain(ATLAS_APPROXIMATE_NOTE)
+    expect(html).toContain('Lokalizacja przybliżona')
     expect(html).toContain(ATLAS_ATTRIBUTION)
+    expect(html).toContain('RIPE Atlas, RIPE NCC')
   })
 
   it('hides absent Atlas enriched values in the popup', async () => {

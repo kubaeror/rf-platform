@@ -159,6 +159,19 @@ describe('atlasProbePopupHtml', () => {
     expect(html).toContain(ATLAS_APPROXIMATE_NOTE)
   })
 
+  it('omits the status row when the tile has no status', () => {
+    const html = atlasProbePopupHtml({
+      probe_id: 1004,
+      asn_v4: 5617,
+    })
+
+    expect(html).toContain('<dt>ID</dt><dd>1004</dd>')
+    expect(html).toContain('<dt>ASN (IPv4)</dt><dd>5617</dd>')
+    expect(html).not.toContain('<dt>Status')
+    expect(html).not.toContain('Inny')
+    expect(html).toContain('RIPE Atlas, RIPE NCC')
+  })
+
   it('escapes tile values before interpolating them into HTML', () => {
     const html = atlasProbePopupHtml({
       probe_id: 1003,

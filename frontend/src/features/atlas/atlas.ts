@@ -269,6 +269,7 @@ export function atlasProbePopupHtml(
 ): string {
   const rows: [string, string][] = []
   const probeId = text(properties.probe_id)
+  const status = text(properties.status)
   const asn = numberOrNull(properties.asn_v4)
   const anchor = booleanOrNull(properties.is_anchor)
   const tags = formatAtlasTags(properties.tags)
@@ -283,7 +284,9 @@ export function atlasProbePopupHtml(
   if (probeId !== null) {
     rows.push(['ID', probeId])
   }
-  rows.push(['Status', atlasStatusLabel(properties.status)])
+  if (status !== null) {
+    rows.push(['Status', atlasStatusLabel(status)])
+  }
   if (asn !== null) {
     rows.push(['ASN (IPv4)', String(asn)])
   }

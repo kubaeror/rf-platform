@@ -120,7 +120,11 @@ function AtlasSourceSummary() {
   const sources = data?.sources ?? []
   const atlas = sources.find((source) => source.key === 'RIPE_ATLAS')
   const termsUrl = safeExternalUrl(atlas?.terms_url) ?? ATLAS_TERMS_URL
-  const stale = atlas?.stale === true
+  const hasSuccessfulSync = atlas?.last_success_at != null
+  const current =
+    atlas?.data_available === true &&
+    hasSuccessfulSync &&
+    atlas?.stale !== true
 
   return (
     <div className="flex flex-col gap-2">
@@ -165,10 +169,12 @@ function AtlasSourceSummary() {
           <span className="text-muted-foreground">
             {`Ostatnia synchronizacja: ${formatDateTime(atlas.last_success_at)}`}
           </span>
-          {stale ? (
-            <Badge variant="destructive">Dane nieaktualne</Badge>
-          ) : (
+          {!hasSuccessfulSync ? (
+            <Badge variant="secondary">Brak synchronizacji</Badge>
+          ) : current ? (
             <Badge variant="success">Dane aktualne</Badge>
+          ) : (
+            <Badge variant="destructive">Dane nieaktualne</Badge>
           )}
         </div>
       ) : null}
