@@ -20,6 +20,7 @@ import {
 import { ATLAS_STATUS_COLOR_EXPRESSION } from '@/features/atlas/atlas'
 import {
   CELL_RADIO_COLOR_EXPRESSION,
+  CELL_RADIO_RADIUS_EXPRESSION,
   CELLS_LAYER_MIN_ZOOM,
 } from '@/features/cells/cells'
 import { DAB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dab'
@@ -1271,12 +1272,12 @@ function cellSiteCircleLayer(): AddLayerObject {
         ['linear'],
         ['zoom'],
         10,
-        3,
+        ['*', 3, CELL_RADIO_RADIUS_EXPRESSION],
         12,
-        5,
+        ['*', 5, CELL_RADIO_RADIUS_EXPRESSION],
         14,
-        7.5,
-      ],
+        ['*', 7.5, CELL_RADIO_RADIUS_EXPRESSION],
+      ] as unknown as ExpressionSpecification,
       'circle-color': CELL_RADIO_COLOR_EXPRESSION,
       'circle-stroke-width': 1.5,
       'circle-stroke-color': '#0f172a',

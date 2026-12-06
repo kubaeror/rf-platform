@@ -8,6 +8,7 @@ import {
   CELLS_ATTRIBUTION,
   CELLS_DEFAULT_BBOX,
   CELLS_EMPTY_AREA,
+  CELLS_EMPTY_POLAND,
   CELLS_EXTERNAL_URL,
   CELLS_LAYER_LABEL,
   CELLS_LAYER_MIN_ZOOM,
@@ -18,6 +19,7 @@ import {
   CELL_RADIO_COLORS,
   CELL_RADIO_COLOR_EXPRESSION,
   CELL_RADIO_LEGEND,
+  CELL_RADIO_RADIUS_EXPRESSION,
   cellRadioLabel,
   cellSitePopupHtml,
   cellsBboxOrDefault,
@@ -55,13 +57,23 @@ describe('OpenCelliD constants', () => {
 
   it('distinguishes an empty visible area from a worker that never ran', () => {
     expect(emptyCellsMessage(false, CELLS_DEFAULT_BBOX)).toBe(
-      'Brak danych — worker nie uruchomił się jeszcze.',
+      CELLS_EMPTY_POLAND,
     )
     expect(emptyCellsMessage(true, '')).toBe(
       'Brak wyników spełniających wybrane filtry.',
     )
     expect(emptyCellsMessage(false, '20,40,21,41')).toBe(CELLS_EMPTY_AREA)
     expect(emptyCellsMessage(true, '20,40,21,41')).toBe(CELLS_EMPTY_AREA)
+  })
+
+  it('varies the radius by radio to avoid colour-only encoding', () => {
+    const radius = JSON.stringify(CELL_RADIO_RADIUS_EXPRESSION)
+    expect(radius).toContain('"match"')
+    expect(radius).toContain('"radio"')
+    for (const radio of CELLS_RADIOS) {
+      expect(radius).toContain(radio)
+    }
+    expect(radius).toContain('1.6')
   })
 })
 

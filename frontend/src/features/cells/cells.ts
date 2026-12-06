@@ -33,6 +33,10 @@ export const CELLS_ZOOM_NOTE =
 /** Empty-list copy: an empty area is distinct from a worker that never ran. */
 export const CELLS_EMPTY_AREA = 'Brak danych w tym obszarze.'
 
+/** Default Poland bbox: say the area is empty, not that the worker never ran. */
+export const CELLS_EMPTY_POLAND =
+  'Brak danych w obszarze Polski — eksport mógł nie zostać jeszcze pobrany.'
+
 export function emptyCellsMessage(
   hasActiveFilters: boolean,
   bbox: string | null | undefined,
@@ -43,7 +47,7 @@ export function emptyCellsMessage(
 
   return hasActiveFilters
     ? 'Brak wyników spełniających wybrane filtry.'
-    : 'Brak danych — worker nie uruchomił się jeszcze.'
+    : CELLS_EMPTY_POLAND
 }
 
 /** Radio values accepted by `GET /api/v1/cell-sites?radio=`. */
@@ -94,6 +98,26 @@ export const CELL_RADIO_COLOR_EXPRESSION: ExpressionSpecification = [
   'CDMA',
   CELL_RADIO_COLORS.CDMA,
   CELL_RADIO_COLORS.other,
+] as unknown as ExpressionSpecification
+
+/**
+ * Radio also changes the circle size, so the layer is not colour-only for
+ * colour-blind users. The value multiplies the zoom-based base radius.
+ */
+export const CELL_RADIO_RADIUS_EXPRESSION: ExpressionSpecification = [
+  'match',
+  ['get', 'radio'],
+  'GSM',
+  1,
+  'UMTS',
+  1.15,
+  'LTE',
+  1.35,
+  'NR',
+  1.6,
+  'CDMA',
+  1.1,
+  1,
 ] as unknown as ExpressionSpecification
 
 function text(value: unknown): string | null {

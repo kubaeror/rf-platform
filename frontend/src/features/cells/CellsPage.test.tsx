@@ -13,6 +13,7 @@ import {
   CELLS_ATTRIBUTION,
   CELLS_DEFAULT_BBOX,
   CELLS_EMPTY_AREA,
+  CELLS_EMPTY_POLAND,
   CELLS_SCOPE_NOTE,
 } from './cells'
 import { CellsPage } from './CellsPage'
@@ -258,7 +259,7 @@ describe('CellsPage', () => {
     renderPage()
 
     expect(
-      await screen.findByText('Brak danych — worker nie uruchomił się jeszcze.'),
+      await screen.findByText(CELLS_EMPTY_POLAND),
     ).toBeInTheDocument()
 
     await selectOption(user, 'Filtr radio stacji bazowych', 'GSM')
@@ -281,7 +282,7 @@ describe('CellsPage', () => {
 
     expect(await screen.findByText(CELLS_EMPTY_AREA)).toBeInTheDocument()
     expect(
-      screen.queryByText('Brak danych — worker nie uruchomił się jeszcze.'),
+      screen.queryByText(CELLS_EMPTY_POLAND),
     ).not.toBeInTheDocument()
   })
 

@@ -2,6 +2,8 @@ import type { Map as MapLibreMap, VectorTileSource } from 'maplibre-gl'
 
 import type { MapFilters } from '@/stores/ui'
 
+import { CELLS_LAYER_MIN_ZOOM } from '@/features/cells/cells'
+
 import { MAX_ZOOM, SOURCE_IDS, TILE_SIZE } from './mapConfig'
 import {
   addLayerForTileLayer,
@@ -151,17 +153,19 @@ export function buildCurrentTileUrl(layer: CurrentTileLayer): string {
   return path
 }
 
-function vectorSourceSpecification(url: string): {
+function vectorSourceSpecification(url: string, minzoom?: number): {
   type: 'vector'
   tiles: string[]
   tileSize: number
   maxzoom: number
+  minzoom?: number
 } {
   return {
     type: 'vector',
     tiles: [url],
     tileSize: TILE_SIZE,
     maxzoom: MAX_ZOOM,
+    ...(minzoom === undefined ? {} : { minzoom }),
   }
 }
 
@@ -191,7 +195,10 @@ export function addDataSources(
   for (const layer of CURRENT_TILE_LAYERS) {
     map.addSource(
       CURRENT_SOURCE_IDS[layer],
-      vectorSourceSpecification(buildCurrentTileUrl(layer)),
+      vectorSourceSpecification(
+        buildCurrentTileUrl(layer),
+        layer === 'cell_sites' ? CELLS_LAYER_MIN_ZOOM : undefined,
+      ),
     )
   }
 }
