@@ -1,6 +1,8 @@
 pub mod allstar;
 pub mod brandmeister_talkgroups;
 pub mod celestrak;
+pub mod emodnet_bathymetry;
+pub mod emodnet_habitats;
 pub mod gios_air_quality;
 pub mod lorawan;
 pub mod m17;

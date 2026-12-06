@@ -96,6 +96,8 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "noaa-swpc" => Ok(WorkerSource::NoaaSwpc),
         "gios-air-quality" => Ok(WorkerSource::GiosAirQuality),
         "sipam-maritime" => Ok(WorkerSource::Sipam),
+        "emodnet-bathymetry" => Ok(WorkerSource::EmodnetBathymetry),
+        "emodnet-seabed-habitats" => Ok(WorkerSource::EmodnetHabitats),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
 }
@@ -167,6 +169,24 @@ mod tests {
         assert_eq!(source, WorkerSource::Sipam);
         assert_eq!(source.worker_name(), "sipam-maritime");
         assert_eq!(source.source_key(), "SIPAM");
+    }
+
+    #[test]
+    fn emodnet_bathymetry_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" EMODNET-BATHYMETRY ").expect("emodnet-bathymetry is a known source");
+        assert_eq!(source, WorkerSource::EmodnetBathymetry);
+        assert_eq!(source.worker_name(), "emodnet-bathymetry");
+        assert_eq!(source.source_key(), "EMODNET_BATHY");
+    }
+
+    #[test]
+    fn emodnet_habitats_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" EMODNET-SEABED-HABITATS ")
+            .expect("emodnet-seabed-habitats is a known source");
+        assert_eq!(source, WorkerSource::EmodnetHabitats);
+        assert_eq!(source.worker_name(), "emodnet-seabed-habitats");
+        assert_eq!(source.source_key(), "EMODNET_HABITATS");
     }
 
     #[test]
