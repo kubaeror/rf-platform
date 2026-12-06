@@ -38,6 +38,7 @@ pub enum WorkerSource {
     Sipam,
     EmodnetBathymetry,
     EmodnetHabitats,
+    EmodnetHa,
 }
 
 impl WorkerSource {
@@ -67,6 +68,7 @@ impl WorkerSource {
             Self::Sipam => "sipam-maritime",
             Self::EmodnetBathymetry => "emodnet-bathymetry",
             Self::EmodnetHabitats => "emodnet-seabed-habitats",
+            Self::EmodnetHa => "emodnet-human-activities",
         }
     }
 
@@ -96,6 +98,7 @@ impl WorkerSource {
             Self::Sipam => "SIPAM",
             Self::EmodnetBathymetry => "EMODNET_BATHY",
             Self::EmodnetHabitats => "EMODNET_HABITATS",
+            Self::EmodnetHa => "EMODNET_HA",
         }
     }
 
@@ -124,13 +127,14 @@ impl WorkerSource {
             Self::GiosAirQuality => Duration::from_secs(3_600),
             Self::Sipam => Duration::from_secs(2_592_000),
             Self::EmodnetBathymetry | Self::EmodnetHabitats => Duration::from_secs(7_776_000),
+            Self::EmodnetHa => Duration::from_secs(604_800),
         }
     }
 
     /// Delay before the next attempt after a failed run. The archival B5
     /// source is fetched yearly on success, but transient failures must not
     /// wait a year; OSM, LoRaWAN, PZK, BrandMeister talkgroups, AllStar, M17,
-    /// SIPAM, and the two EMODnet maritime sources retry hourly, and every
+    /// SIPAM, and the three EMODnet maritime sources retry hourly, and every
     /// other source keeps its normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
@@ -143,7 +147,8 @@ impl WorkerSource {
             | Self::M17
             | Self::Sipam
             | Self::EmodnetBathymetry
-            | Self::EmodnetHabitats => Duration::from_secs(3_600),
+            | Self::EmodnetHabitats
+            | Self::EmodnetHa => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
         }
@@ -325,6 +330,7 @@ async fn run_inner(
             WorkerSource::EmodnetHabitats => {
                 crate::sources::emodnet_habitats::run(pool, &policy).await
             }
+            WorkerSource::EmodnetHa => crate::sources::emodnet_ha::run(pool, &policy).await,
         }
     })
     .await?;
