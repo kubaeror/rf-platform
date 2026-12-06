@@ -49,4 +49,5 @@ export const SOURCE_IDS = {
   seabedHabitats: 'seabed_habitats',
   humanActivities: 'human_activities',
   atlasProbes: 'atlas_probes',
+  cellSites: 'cell_sites',
 } as const

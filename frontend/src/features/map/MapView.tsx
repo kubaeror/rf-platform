@@ -54,6 +54,15 @@ import {
   atlasProbePopupHtml,
 } from '@/features/atlas/atlas'
 import {
+  CELLS_APPROXIMATE_NOTE,
+  CELLS_ATTRIBUTION,
+  CELLS_LAYER_LABEL,
+  CELLS_SCOPE_NOTE,
+  CELLS_ZOOM_NOTE,
+  CELL_RADIO_LEGEND,
+  cellSitePopupHtml,
+} from '@/features/cells/cells'
+import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_BATHYMETRY_WARNING,
   MARITIME_DEPTH_LEGEND,
@@ -181,6 +190,7 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
   LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.cellSiteCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -994,6 +1004,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              const cellSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.cellSiteCircles,
+              )
+
+              if (cellSite) {
+                openPopup(cellSitePopupHtml(cellSite.properties ?? {}))
+                return
+              }
+
               const maritimeFeature = features.find((feature) =>
                 MARITIME_FEATURE_LAYERS.has(feature.layer?.id ?? ''),
               )
@@ -1555,6 +1575,33 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             </ul>
             <p className="mt-1">{ATLAS_APPROXIMATE_NOTE}</p>
             <p>{ATLAS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showCellSites && asOf === null ? (
+          <div
+            data-testid="cells-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {CELLS_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {CELL_RADIO_LEGEND.map((entry) => (
+                <li key={entry.radio} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{CELLS_ZOOM_NOTE}</p>
+            <p>{CELLS_APPROXIMATE_NOTE}</p>
+            <p>{CELLS_SCOPE_NOTE}</p>
+            <p>{CELLS_ATTRIBUTION}</p>
           </div>
         ) : null}
 

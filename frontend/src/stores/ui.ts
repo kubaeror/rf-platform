@@ -91,6 +91,8 @@ export interface MapFilters {
   showHumanActivities: boolean
   /** RIPE Atlas probes; default off, current-state only, PL-only tile. */
   showAtlasProbes: boolean
+  /** OpenCelliD cells; default off, current-state only, z >= 10. */
+  showCellSites: boolean
   showLabels: boolean
 }
 
@@ -208,6 +210,7 @@ const initialUiState = {
     showSeabedHabitats: false,
     showHumanActivities: false,
     showAtlasProbes: false,
+    showCellSites: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

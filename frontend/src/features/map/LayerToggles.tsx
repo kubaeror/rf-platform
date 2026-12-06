@@ -4,6 +4,11 @@ import {
 } from '@/lib/lorawan'
 import { AMATEUR_PZK_ATTRIBUTION } from '@/features/amateur/amateur'
 import { ATLAS_ATTRIBUTION } from '@/features/atlas/atlas'
+import {
+  CELLS_ATTRIBUTION,
+  CELLS_LAYER_LABEL,
+  CELLS_LAYER_MIN_ZOOM,
+} from '@/features/cells/cells'
 import type { MapFilters } from '@/stores/ui'
 import { useUiStore } from '@/stores/ui'
 
@@ -39,6 +44,7 @@ interface LayerToggle {
     | 'showSeabedHabitats'
     | 'showHumanActivities'
     | 'showAtlasProbes'
+    | 'showCellSites'
     | 'showLabels'
   >
   label: string
@@ -131,12 +137,17 @@ const MARITIME_LAYER_TOGGLES: LayerToggle[] = [
   },
 ]
 
-/** Phase C13a network-infrastructure layers; the Atlas probe layer defaults off. */
+/** Phase C13a/C14a network-infrastructure layers; both default off. */
 const NETWORK_LAYER_TOGGLES: LayerToggle[] = [
   {
     key: 'showAtlasProbes',
     label: 'RIPE Atlas probes',
     title: `${ATLAS_ATTRIBUTION} — lokalizacje przybliżone`,
+  },
+  {
+    key: 'showCellSites',
+    label: CELLS_LAYER_LABEL,
+    title: `${CELLS_ATTRIBUTION} — pozycje szacowane, widoczne od poziomu zbliżenia ${CELLS_LAYER_MIN_ZOOM}`,
   },
 ]
 
