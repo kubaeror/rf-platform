@@ -1,4 +1,5 @@
 pub mod allstar;
+pub mod atlas;
 pub mod brandmeister_talkgroups;
 pub mod celestrak;
 pub mod emodnet_bathymetry;
