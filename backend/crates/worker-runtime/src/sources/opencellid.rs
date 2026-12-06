@@ -1,9 +1,10 @@
 //! OpenCelliD Poland country export (Phase C14a).
 //!
 //! The token-gated `GET /ocid/downloads?type=mcc&file=260.csv.gz` export is
-//! downloaded once per run, decompressed in memory, parsed with the exact CSV
-//! headers, filtered to MCC 260, and batch-upserted into the source-isolated
-//! `cell_sites` table.
+//! downloaded once per run, decompressed in memory, parsed with an optional
+//! exact CSV header, filtered to MCC 260, and batch-upserted into the
+//! source-isolated `cell_sites` table. The real country export is headerless;
+//! the first record is normally a data row.
 //!
 //! The API token is read only from `OPENCELLID_API_KEY`. It is never logged,
 //! stored, or used in `fetch_cache`: conditional requests use the redacted
@@ -25,7 +26,7 @@ use chrono::{DateTime, Utc};
 use flate2::read::GzDecoder;
 use reqwest::Url;
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, USER_AGENT};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
@@ -49,7 +50,9 @@ pub const POLAND_ENVELOPE: (f64, f64, f64, f64) = (13.0, 48.5, 25.0, 56.5);
 
 /// A complete Poland export is far above this floor. A shorter snapshot is a
 /// truncated download or an upstream filter change, not a legitimate update.
-pub const MIN_ROWS: usize = 100_000;
+/// The export covers only 18 months: an observed 2024 Poland export was
+/// ~96,348 rows, so 50,000 is the conservative floor.
+pub const MIN_ROWS: usize = 50_000;
 
 pub const MAX_GZIP_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_CSV_BYTES: u64 = 256 * 1024 * 1024;
@@ -98,13 +101,14 @@ pub struct CellSite {
     pub samples: Option<i32>,
     pub first_seen_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
-    /// The sanitized CSV record. It contains no download token.
+    /// The sanitized CSV record, compactly stored as one JSON string. It
+    /// contains no download token.
     pub raw: Value,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ParseReport {
-    /// Number of CSV data records read after the header.
+    /// Number of CSV data records; a leading header, if present, is excluded.
     pub rows: usize,
     pub non_mcc: usize,
     pub invalid_radio: usize,
@@ -202,13 +206,14 @@ fn parse_record(record: &csv::StringRecord) -> Result<CellSite, Skipped> {
         None => format!("{radio}:{mcc}:{mnc}:{lac}:{cid}"),
     };
 
-    let mut raw = Map::with_capacity(CSV_HEADERS.len());
-    for (index, header) in CSV_HEADERS.iter().enumerate() {
-        raw.insert(
-            (*header).to_string(),
-            Value::String(record.get(index).unwrap_or("").to_string()),
-        );
+    let mut raw = Vec::with_capacity(CSV_HEADERS.len());
+    for index in 0..CSV_HEADERS.len() {
+        raw.extend_from_slice(record.get(index).unwrap_or("").as_bytes());
+        if index + 1 < CSV_HEADERS.len() {
+            raw.push(b',');
+        }
     }
+    let raw = Value::String(String::from_utf8_lossy(&raw).into_owned());
 
     Ok(CellSite {
         external_id,
@@ -223,13 +228,33 @@ fn parse_record(record: &csv::StringRecord) -> Result<CellSite, Skipped> {
         samples: parse_range(field(record, 9)),
         first_seen_at: parse_timestamp(field(record, 11)),
         updated_at: parse_timestamp(field(record, 12)),
-        raw: Value::Object(raw),
+        raw,
     })
 }
 
-/// Parses a decompressed OpenCelliD CSV. The header must match
-/// [`CSV_HEADER`] exactly; malformed rows are counted and skipped, and
-/// duplicate composite IDs are collapsed last-wins.
+fn ingest_record(
+    record: &csv::StringRecord,
+    report: &mut ParseReport,
+    by_id: &mut BTreeMap<String, CellSite>,
+) {
+    report.rows += 1;
+    match parse_record(record) {
+        Ok(cell) => {
+            if by_id.insert(cell.external_id.clone(), cell).is_some() {
+                report.duplicates += 1;
+            }
+        }
+        Err(Skipped::NonMcc) => report.non_mcc += 1,
+        Err(Skipped::InvalidRadio) => report.invalid_radio += 1,
+        Err(Skipped::Malformed) => report.malformed += 1,
+    }
+}
+
+/// Parses a decompressed OpenCelliD CSV. The country export is headerless; if
+/// the first record matches [`CSV_HEADER`] exactly it is skipped, and a
+/// header-like first record that differs is a fatal schema drift. Malformed
+/// rows are counted and skipped, and duplicate composite IDs are collapsed
+/// last-wins.
 pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
@@ -237,30 +262,30 @@ pub fn parse_csv(bytes: &[u8]) -> Result<ParseReport> {
         .from_reader(bytes);
 
     let mut records = reader.records();
-    let header = records
+    let first = records
         .next()
         .ok_or_else(|| anyhow!("OpenCelliD CSV is empty"))?
-        .context("OpenCelliD CSV header could not be read")?;
-    let header: Vec<&str> = header.iter().map(str::trim).collect();
-    if header != CSV_HEADERS {
+        .context("OpenCelliD CSV row could not be parsed")?;
+    let first_fields: Vec<&str> = first.iter().map(str::trim).collect();
+    let exact_header = first_fields == CSV_HEADERS;
+    let header_like = first_fields.iter().any(|field| {
+        CSV_HEADERS
+            .iter()
+            .any(|header| field.eq_ignore_ascii_case(header))
+    });
+
+    if header_like && !exact_header {
         bail!("OpenCelliD CSV header does not match the expected schema: expected {CSV_HEADER:?}");
     }
 
     let mut report = ParseReport::default();
     let mut by_id: BTreeMap<String, CellSite> = BTreeMap::new();
+    if !exact_header {
+        ingest_record(&first, &mut report, &mut by_id);
+    }
     for record in records {
         let record = record.context("OpenCelliD CSV row could not be parsed")?;
-        report.rows += 1;
-        match parse_record(&record) {
-            Ok(cell) => {
-                if by_id.insert(cell.external_id.clone(), cell).is_some() {
-                    report.duplicates += 1;
-                }
-            }
-            Err(Skipped::NonMcc) => report.non_mcc += 1,
-            Err(Skipped::InvalidRadio) => report.invalid_radio += 1,
-            Err(Skipped::Malformed) => report.malformed += 1,
-        }
+        ingest_record(&record, &mut report, &mut by_id);
     }
     report.cells = by_id.into_values().collect();
     Ok(report)
@@ -446,6 +471,9 @@ async fn record_cache_error(
 /// Fetches the gzip export with conditional headers. `Ok(None)` is a 304 and
 /// leaves the last snapshot untouched. 401/429 write a next-day budget gate;
 /// 5xx is retried up to [`MAX_ATTEMPTS`] total attempts with backoff.
+///
+/// A 304 still consumed the daily budget reservation made by [`run_inner`].
+/// This conservative tradeoff keeps the shared budget accounting simple.
 async fn fetch_snapshot(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -484,6 +512,8 @@ async fn fetch_snapshot(
         let last_modified = header_value(&response, LAST_MODIFIED);
 
         if status == reqwest::StatusCode::NOT_MODIFIED {
+            // The daily budget reservation was already spent before this
+            // conditional request; a 304 intentionally does not refund it.
             fetch_runtime::record_not_modified(pool, SOURCE, CACHE_REQUEST_KEY, now).await?;
             return Ok(None);
         }

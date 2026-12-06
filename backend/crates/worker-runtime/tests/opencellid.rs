@@ -37,7 +37,7 @@ fn constants_match_the_c14a_contract() {
          (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as \
          published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID."
     );
-    assert_eq!(opencellid::MIN_ROWS, 100_000);
+    assert_eq!(opencellid::MIN_ROWS, 50_000);
     assert_eq!(opencellid::MAX_GZIP_BYTES, 16 * 1024 * 1024);
     assert_eq!(opencellid::MAX_CSV_BYTES, 256 * 1024 * 1024);
     assert_eq!(opencellid::POLAND_ENVELOPE, (13.0, 48.5, 25.0, 56.5));
@@ -134,33 +134,40 @@ fn csv_columns_map_to_mcc_mnc_lac_cid_unit_range_samples_and_epochs() {
 }
 
 #[test]
-fn raw_is_the_sanitized_csv_row_with_all_fourteen_columns() {
+fn raw_is_the_compact_sanitized_csv_row() {
     let report = fixture_report();
     let gsm = cell(&report, "GSM:260:1:12345:6789");
-    let raw = gsm.raw.as_object().expect("raw is a JSON object");
-    assert_eq!(raw.len(), 14);
-    for (index, header) in opencellid::CSV_HEADERS.iter().enumerate() {
-        assert!(
-            raw.contains_key(*header),
-            "raw is missing column {header} ({index})"
-        );
-    }
-    assert_eq!(raw["radio"], "GSM");
-    assert_eq!(raw["net"], "1");
-    assert_eq!(raw["area"], "12345");
-    assert_eq!(raw["cell"], "6789");
+    let raw = gsm.raw.as_str().expect("raw is a compact JSON string");
+    let fields: Vec<&str> = raw.split(',').collect();
+    assert_eq!(fields.len(), 14, "all fourteen CSV fields are retained");
+    assert_eq!(fields[0], "GSM");
+    assert_eq!(fields[1], "260");
+    assert_eq!(fields[2], "1");
+    assert_eq!(fields[3], "12345");
+    assert_eq!(fields[4], "6789");
     assert!(
-        !gsm.raw.to_string().to_ascii_lowercase().contains("token"),
+        !raw.to_ascii_lowercase().contains("token"),
         "raw carries the CSV row only, never the download token"
     );
 }
 
 #[test]
-fn exact_headers_are_required() {
+fn header_present_export_is_accepted_and_the_header_is_skipped() {
     let csv = opencellid::decode_payload(FIXTURE).unwrap();
-    let text = String::from_utf8(csv).unwrap();
-    let drifted = text.replacen("radio,mcc", "radio_type,mcc", 1);
-    let error = opencellid::parse_csv(drifted.as_bytes()).expect_err("header drift is fatal");
+    let with_header = [opencellid::CSV_HEADER.as_bytes(), b"\n", &csv].concat();
+    let report = opencellid::parse_csv(&with_header).unwrap();
+    assert_eq!(report.rows, 10, "the header is not counted as a data row");
+    assert_eq!(report.non_mcc, 1);
+    assert_eq!(report.duplicates, 1);
+    assert_eq!(report.cells.len(), 8);
+}
+
+#[test]
+fn exact_headers_are_required_when_a_header_is_present() {
+    let csv = opencellid::decode_payload(FIXTURE).unwrap();
+    let drifted_header = opencellid::CSV_HEADER.replacen("radio,mcc", "radio_type,mcc", 1);
+    let drifted = [drifted_header.as_bytes(), b"\n", &csv].concat();
+    let error = opencellid::parse_csv(&drifted).expect_err("header drift is fatal");
     let message = format!("{error:#}");
     assert!(
         message.to_ascii_lowercase().contains("header"),
@@ -272,16 +279,40 @@ fn endpoint_validation_only_allows_opencellid_or_loopback() {
 }
 
 #[test]
-fn snapshot_guard_requires_one_hundred_thousand_rows_and_half_of_active() {
-    let short = opencellid::ensure_complete(99_999, 0).expect_err("99,999 is below the floor");
-    assert!(format!("{short:#}").contains("100000"));
+fn snapshot_guard_requires_fifty_thousand_rows_and_half_of_active() {
+    let short = opencellid::ensure_complete(49_999, 0).expect_err("49,999 is below the floor");
+    assert!(format!("{short:#}").contains("50000"));
 
-    assert!(opencellid::ensure_complete(100_000, 0).is_ok());
-    assert!(opencellid::ensure_complete(100_000, 200_000).is_ok());
+    assert!(opencellid::ensure_complete(50_000, 0).is_ok());
+    assert!(opencellid::ensure_complete(50_000, 100_000).is_ok());
 
     let collapsed =
-        opencellid::ensure_complete(100_000, 200_001).expect_err("below half of active fails");
+        opencellid::ensure_complete(50_000, 100_001).expect_err("below half of active fails");
     assert!(format!("{collapsed:#}").contains("half"));
+}
+
+#[test]
+fn corrupt_and_truncated_gzip_payloads_are_rejected() {
+    let mut truncated = FIXTURE.to_vec();
+    truncated.truncate(FIXTURE.len() / 2);
+    let error = opencellid::decode_payload(&truncated).expect_err("truncated gzip must fail");
+    assert!(
+        format!("{error:#}")
+            .to_ascii_lowercase()
+            .contains("decompress"),
+        "unexpected error: {error:#}"
+    );
+
+    let mut corrupt = FIXTURE.to_vec();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0xff;
+    let error = opencellid::decode_payload(&corrupt).expect_err("corrupt gzip must fail");
+    assert!(
+        format!("{error:#}")
+            .to_ascii_lowercase()
+            .contains("decompress"),
+        "unexpected error: {error:#}"
+    );
 }
 
 #[test]

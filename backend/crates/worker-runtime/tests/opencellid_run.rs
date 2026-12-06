@@ -186,8 +186,8 @@ fn header_value(request: &str, name: &str) -> Option<String> {
 
 // ---------------------------------------------------------------------------
 // Generated snapshot (the checked-in 10-row fixture is used by the parser
-// tests; the guard requires at least 100,000 valid rows, so DB tests generate
-// a complete synthetic Poland export)
+// tests; the guard requires at least 50,000 valid rows, so DB tests generate
+// a complete synthetic headerless Poland export)
 // ---------------------------------------------------------------------------
 
 fn radio_for(index: usize) -> &'static str {
@@ -250,9 +250,8 @@ fn csv_row(index: usize) -> String {
 }
 
 fn snapshot(count: usize, exclude: Option<usize>) -> String {
+    // The real country export is headerless: the first record is a data row.
     let mut csv = String::with_capacity(count * 100);
-    csv.push_str(opencellid::CSV_HEADER);
-    csv.push('\n');
     for index in 0..count {
         if exclude == Some(index) {
             continue;
@@ -504,7 +503,7 @@ async fn full_snapshot_retries_then_upserts_every_cell_and_leaves_other_tables_u
 ) {
     install_write_guards(&pool).await;
     let mock = MockOpenCellId::start(MockReply::gzip(
-        gzip(&snapshot(100_000, None)),
+        gzip(&snapshot(50_000, None)),
         ETAG,
         LAST_MODIFIED,
     ))
@@ -514,11 +513,11 @@ async fn full_snapshot_retries_then_upserts_every_cell_and_leaves_other_tables_u
         .await;
 
     let stats = run_worker(&pool).await.unwrap().unwrap();
-    assert_eq!(stats.seen, 100_000);
-    assert_eq!(stats.changed, 100_000);
+    assert_eq!(stats.seen, 50_000);
+    assert_eq!(stats.changed, 50_000);
     assert!(!stats.skipped);
 
-    assert_eq!(counts(&pool).await, (100_000, 100_000));
+    assert_eq!(counts(&pool).await, (50_000, 50_000));
 
     let sample = cell_row(&pool, &external_id(3)).await;
     assert_eq!(sample.radio, "NR");
@@ -543,9 +542,10 @@ async fn full_snapshot_retries_then_upserts_every_cell_and_leaves_other_tables_u
     assert!(sample.active);
     assert_eq!(sample.license, opencellid::LICENSE);
     assert_eq!(sample.attribution, opencellid::ATTRIBUTION);
-    assert_eq!(sample.raw["radio"], "NR");
-    assert_eq!(sample.raw["cell"], "100003");
-    assert!(!sample.raw.to_string().contains(TEST_TOKEN));
+    let raw = sample.raw.as_str().expect("raw is a compact JSON string");
+    assert_eq!(raw.split(',').count(), 14, "all CSV fields are retained");
+    assert!(raw.starts_with("NR,260,1,10000,100003,103,"));
+    assert!(!raw.contains(TEST_TOKEN));
 
     let no_location = cell_row(&pool, &external_id(0)).await;
     assert_eq!(no_location.radio, "GSM");
@@ -574,12 +574,15 @@ async fn full_snapshot_retries_then_upserts_every_cell_and_leaves_other_tables_u
             .await
             .unwrap();
     assert_eq!(leaked_rows, 0, "the token never reaches raw");
-    let token_keyed: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM cell_sites WHERE raw ? 'token'")
+    let non_string_raw: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cell_sites WHERE jsonb_typeof(raw) <> 'string'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(token_keyed, 0);
+    assert_eq!(
+        non_string_raw, 0,
+        "raw stays compact instead of a 14-key map"
+    );
 
     let requests = mock.requests().await;
     assert_eq!(requests.len(), 2, "one 503, then one successful retry");
@@ -656,9 +659,9 @@ async fn full_snapshot_retries_then_upserts_every_cell_and_leaves_other_tables_u
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn snapshot_below_one_hundred_thousand_rows_is_rejected_without_writes(pool: PgPool) {
+async fn snapshot_below_fifty_thousand_rows_is_rejected_without_writes(pool: PgPool) {
     let mock = MockOpenCellId::start(MockReply::gzip(
-        gzip(&snapshot(99_999, None)),
+        gzip(&snapshot(49_999, None)),
         ETAG,
         LAST_MODIFIED,
     ))
@@ -667,9 +670,9 @@ async fn snapshot_below_one_hundred_thousand_rows_is_rejected_without_writes(poo
 
     let error = run_worker(&pool)
         .await
-        .expect_err("99,999 rows is below the snapshot floor");
+        .expect_err("49,999 rows is below the snapshot floor");
     let message = format!("{error:#}");
-    assert!(message.contains("100000"), "unexpected error: {message}");
+    assert!(message.contains("50000"), "unexpected error: {message}");
     assert_eq!(counts(&pool).await, (0, 0));
     assert_eq!(mock.requests().await.len(), 1);
 }
@@ -682,14 +685,14 @@ async fn snapshot_below_half_of_current_active_cells_is_rejected_without_writes(
              (source_key, external_id, radio, mcc, fetched_at, license, attribution)
          SELECT 'OPENCELLID', 'seed:' || value, 'GSM', 260,
                 '2026-01-01T00:00:00Z'::timestamptz, 'seed', 'seed'
-         FROM generate_series(1, 200001) AS value",
+         FROM generate_series(1, 100001) AS value",
     )
     .execute(&pool)
     .await
     .unwrap();
 
     let mock = MockOpenCellId::start(MockReply::gzip(
-        gzip(&snapshot(100_000, None)),
+        gzip(&snapshot(50_000, None)),
         ETAG,
         LAST_MODIFIED,
     ))
@@ -698,12 +701,12 @@ async fn snapshot_below_half_of_current_active_cells_is_rejected_without_writes(
 
     let error = run_worker(&pool)
         .await
-        .expect_err("100,000 is below half of 200,001");
+        .expect_err("50,000 is below half of 100,001");
     assert!(
         format!("{error:#}").contains("half"),
         "unexpected error: {error:#}"
     );
-    assert_eq!(counts(&pool).await, (200_001, 200_001));
+    assert_eq!(counts(&pool).await, (100_001, 100_001));
     let newest: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT max(fetched_at) FROM cell_sites")
             .fetch_one(&pool)
@@ -907,7 +910,7 @@ async fn network_failure_never_leaks_the_token_or_url(pool: PgPool) {
 #[ignore]
 async fn absent_cell_is_deactivated_and_reactivated_without_deletion(pool: PgPool) {
     let mock = MockOpenCellId::start(MockReply::gzip(
-        gzip(&snapshot(100_000, None)),
+        gzip(&snapshot(50_000, None)),
         ETAG,
         LAST_MODIFIED,
     ))
@@ -915,21 +918,21 @@ async fn absent_cell_is_deactivated_and_reactivated_without_deletion(pool: PgPoo
     configure_source(&pool, &mock.base_url).await;
 
     run_worker(&pool).await.unwrap().unwrap();
-    assert_eq!(counts(&pool).await, (100_000, 100_000));
+    assert_eq!(counts(&pool).await, (50_000, 50_000));
     let before = cell_row(&pool, &external_id(42)).await;
     assert!(before.active);
 
-    // Swap cell 42 for cell 100000: exactly 100,000 valid rows remain, so the
-    // 100,000-row floor and the half-of-current guard both pass.
+    // Swap cell 42 for cell 50000: exactly 50,000 valid rows remain, so the
+    // 50,000-row floor and the half-of-current guard both pass.
     mock.set_default(MockReply::gzip(
-        gzip(&snapshot(100_001, Some(42))),
+        gzip(&snapshot(50_001, Some(42))),
         ETAG,
         LAST_MODIFIED,
     ))
     .await;
     let second = run_worker(&pool).await.unwrap().unwrap();
-    assert_eq!(second.seen, 100_000);
-    assert_eq!(counts(&pool).await, (100_001, 100_000));
+    assert_eq!(second.seen, 50_000);
+    assert_eq!(counts(&pool).await, (50_001, 50_000));
 
     let removed = cell_row(&pool, &external_id(42)).await;
     assert!(
@@ -940,23 +943,23 @@ async fn absent_cell_is_deactivated_and_reactivated_without_deletion(pool: PgPoo
         removed.fetched_at, before.fetched_at,
         "the last fetched timestamp is retained"
     );
-    let added = cell_row(&pool, &external_id(100_000)).await;
+    let added = cell_row(&pool, &external_id(50_000)).await;
     assert!(added.active);
 
     mock.set_default(MockReply::gzip(
-        gzip(&snapshot(100_000, None)),
+        gzip(&snapshot(50_000, None)),
         ETAG,
         LAST_MODIFIED,
     ))
     .await;
     run_worker(&pool).await.unwrap().unwrap();
-    assert_eq!(counts(&pool).await, (100_001, 100_000));
+    assert_eq!(counts(&pool).await, (50_001, 50_000));
     assert!(
         cell_row(&pool, &external_id(42)).await.active,
         "a returning cell is active again"
     );
     assert!(
-        !cell_row(&pool, &external_id(100_000)).await.active,
+        !cell_row(&pool, &external_id(50_000)).await.active,
         "the other absent cell is now inactive"
     );
 }
