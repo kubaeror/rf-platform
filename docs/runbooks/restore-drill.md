@@ -327,14 +327,20 @@ Accept the restore only when:
   permission) visible after the restore.
 - The C14a OpenCelliD count is plausible for the dump date. `OPENCELLID` is
   present with `enabled=true`, `license_status='approved'`,
-  `category='CELLULAR'`, `auth_mode='FREE_ACCOUNT'`, and
-  `api_key_env='OPENCELLID_API_KEY'`; the token itself is never in the dump,
-  repository, or logs. `cell_sites` rows (Poland MCC 260) keep their exact
-  CC BY-SA 4.0 attribution, estimated `range_m`/`samples`, and `active` flag;
-  null locations are valid and must stay unmapped. The `opencellid` worker is
+  `category='CELLULAR'`, `auth_mode='FREE_ACCOUNT'`,
+  `api_key_env='OPENCELLID_API_KEY'`, and a daily budget of two; the token
+  itself is never in the dump, repository, or logs. `cell_sites` rows (Poland
+  MCC 260) keep their exact CC BY-SA 4.0 attribution, estimated
+  `range_m`/`samples`, and `active` flag; null locations are valid, are
+  detail-only, and must stay unmapped. The export covers only 18 months: about
+  1.6M logical cells exist all-time, an observed 2024 Poland export was about
+  96,348 rows, and the worker requires at least 50,000 valid rows and 50% of
+  the current active count before replacing the last good snapshot. Absent
+  cells stay `active=false`; do not delete them. The `opencellid` worker is
   enabled with `data_category='CELL_SITES'` and 730-day retention. If the
   worker has not run yet, zero `cell_sites` rows are expected; do not fabricate
-  cells to make the restore look populated.
+  cells to make the restore look populated. `cell_sites` is separate from the
+  UKE/C11/C8a/C12a/C13a tables, whose counts must remain unchanged.
 - SIPAM `attributes` contain no `description`, `comments`, `notes`, or
   `additional_description` keys: C12a stores factual identifiers, names, codes,
   dates, status, dimensions, and geometry only, never the CC BY-NC-SA free text

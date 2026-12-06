@@ -8,6 +8,11 @@
 
 **Tech Stack:** Rust 1.100, SQLx/PostgreSQL/PostGIS, reqwest, csv, flate2, Tokio, React/TypeScript, MapLibre.
 
+**Status:** Tasks 1–4 are implemented on `feat/c14a-opencellid` with clean
+per-task reviews; Task 5 runs the full gates, opens the PR, and documents the
+merge/deploy steps. Nothing is merged or deployed from this branch. Migration
+0039, schema 39, counts 49 sources / 38 workers / 38 data-status worker rows.
+
 **Spec:** `/home/ubuntu/.opencode/plan/2026-12-01-sorting-and-open-data.md` (C14), research `/tmp/opencode/research/phase-c/c14/REPORT.md`.
 
 ## Global Constraints
@@ -53,10 +58,10 @@
 - Counts: sources 49, workers 38, data_status 38. No grants/`rf_live`.
 - Admin filters: add CELLULAR to backend source/worker lists and frontend source/worker lists; keep source and worker lists separate.
 
-- [ ] **Step 1: Migration/table/seeds/category checks/filters.**
-- [ ] **Step 2: Schema/constraint/role/count/docs contracts.**
-- [ ] **Step 3: Fresh schema-39 check-schema/constraints/roles/counts/admin tests.**
-- [ ] **Step 4: Commit `feat(db): add OpenCelliD cell-site catalog`.**
+- [x] **Step 1: Migration/table/seeds/category checks/filters.**
+- [x] **Step 2: Schema/constraint/role/count/docs contracts.**
+- [x] **Step 3: Fresh schema-39 check-schema/constraints/roles/counts/admin tests.**
+- [x] **Step 4: Commit `feat(db): add OpenCelliD cell-site catalog`.**
 
 ---
 
@@ -76,10 +81,10 @@
 - Bulk upsert in batches (UNNEST/QueryBuilder or equivalent), set active=true/fetched_at; after complete run mark absent `active=false`; guard >=50,000 valid rows and 50% of current active; no partial writes.
 - Tests: missing key, gzip/CSV, composite IDs, non-260, invalid coords, duplicates, guard, 304/401/429/5xx, no UKE/C11/C8/C12/C13 writes, no live network.
 
-- [ ] **Step 1: Parser/gzip tests RED/GREEN.**
-- [ ] **Step 2: DB batch upsert tests, wire source/CLI.**
-- [ ] **Step 3: Full worker suite, ignored DB, fmt/clippy.**
-- [ ] **Step 4: Commit `feat(worker): add OpenCelliD sync`.**
+- [x] **Step 1: Parser/gzip tests RED/GREEN.**
+- [x] **Step 2: DB batch upsert tests, wire source/CLI.**
+- [x] **Step 3: Full worker suite, ignored DB, fmt/clippy.**
+- [x] **Step 4: Commit `feat(worker): add OpenCelliD sync`.**
 
 ---
 
@@ -96,9 +101,9 @@
 - No UKE/C11/C8/C12/C13 writes; no live network.
 - Tests: bbox required, radio/MNC filters, cap, detail, gate, zoom gate/empty low zoom, exact MVT properties, no raw/writes.
 
-- [ ] **Step 1: API/MVT tests RED.**
-- [ ] **Step 2: db/routes/models/tiles GREEN.**
-- [ ] **Step 3: Full api-server, ignored DB, fmt/clippy; commit `feat(api): add OpenCelliD endpoints`.**
+- [x] **Step 1: API/MVT tests RED.**
+- [x] **Step 2: db/routes/models/tiles GREEN.**
+- [x] **Step 3: Full api-server, ignored DB, fmt/clippy; commit `feat(api): add OpenCelliD endpoints`.**
 
 ---
 
@@ -115,9 +120,9 @@
 - No raw; null-location rows are detail-only (the bbox list cannot include them) and are never mapped.
 - Tests: tab/filters/attribution/layer toggle/popup/zoom note; no live network; existing tabs/layers unchanged.
 
-- [ ] **Step 1: Tests RED.**
-- [ ] **Step 2: Implement GREEN.**
-- [ ] **Step 3: Full frontend suite/typecheck/lint/build/size; commit `feat(ui): add OpenCelliD cell layer`.**
+- [x] **Step 1: Tests RED.**
+- [x] **Step 2: Implement GREEN.**
+- [x] **Step 3: Full frontend suite/typecheck/lint/build/size; commit `feat(ui): add OpenCelliD cell layer`.**
 
 ---
 
