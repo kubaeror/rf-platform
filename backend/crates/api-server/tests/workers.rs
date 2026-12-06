@@ -1445,7 +1445,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert!(opencellid_source.4);
     assert!(!opencellid_source.5);
     assert_eq!(opencellid_source.6.as_deref(), Some("OPENCELLID_API_KEY"));
-    assert_eq!(opencellid_source.7, Some(86_400));
+    assert_eq!(opencellid_source.7, Some(3_600));
     assert_eq!(opencellid_source.8, Some(2));
     assert_eq!(opencellid_source.9, Some(172_800));
     assert_eq!(opencellid_source.10, "MEDIUM");
