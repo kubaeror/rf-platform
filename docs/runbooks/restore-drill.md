@@ -269,6 +269,25 @@ SQL
 `sipam_ncsa_rows` must be `0` and `bathymetry_not_for_navigation` must equal the
 contour count.
 
+Verify the C13a Atlas licence/privacy guard with the same owner connection:
+
+```sql
+SELECT key, enabled, license_status, attribution, terms_url
+FROM source_catalog
+WHERE key IN ('RIPE_ATLAS', 'PEERINGDB')
+ORDER BY key;
+
+SELECT count(*) FILTER (WHERE description IS NOT NULL) AS descriptions,
+       count(*) FILTER (WHERE precision <> 'obfuscated') AS bad_precision,
+       count(*) FILTER (WHERE geom IS NULL) AS null_geometry
+FROM infra_atlas_probe;
+```
+
+`descriptions` and `bad_precision` must be `0`; `null_geometry` may be non-zero
+and those rows must remain unmapped. Keep the `RIPE Atlas, RIPE NCC` attribution
+and the research/non-commercial notice visible after the restore (commercial use
+requires prior RIPE NCC permission); probes are not measurements or results.
+
 Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
@@ -296,11 +315,16 @@ Accept the restore only when:
   wind-farm points, 7 wind-farm polygons, 17 pipelines, 6 ports). A zero count
   on every maritime table means the worker has not run, not necessarily a bad
   restore; compare with the counts recorded before the drill.
-- The C13a Atlas count is plausible for the dump date: `infra_atlas_probe`
-  about 830 probe rows, about 285 connected, with approximate/obfuscated
-  points; null geometry is allowed and must be preserved. `PEERINGDB` is
-  present with `enabled=false` and `license_status='pending'`, and has no data
-  table, rows, API/MVT layer, or worker app.
+- The C13a Atlas count is plausible for the dump date: the 2026-12-06 snapshot
+  had 831 `infra_atlas_probe` rows (285 connected, 45 disconnected, 398
+  abandoned, 80 written off, 23 never connected; 14 connected anchors), all
+  marked `precision='obfuscated'`, with approximate points; null geometry is
+  allowed and must be preserved. The reserved `description` column is always
+  `NULL`. `PEERINGDB` is present with `enabled=false` and
+  `license_status='pending'`, and has no data table, rows, API/MVT layer, or
+  worker app. Keep the `RIPE Atlas, RIPE NCC` attribution and the
+  research/non-commercial notice (commercial use requires prior RIPE NCC
+  permission) visible after the restore.
 - SIPAM `attributes` contain no `description`, `comments`, `notes`, or
   `additional_description` keys: C12a stores factual identifiers, names, codes,
   dates, status, dimensions, and geometry only, never the CC BY-NC-SA free text

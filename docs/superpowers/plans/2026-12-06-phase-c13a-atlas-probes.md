@@ -10,6 +10,11 @@
 
 **Spec:** `/home/ubuntu/.opencode/plan/2026-12-01-sorting-and-open-data.md` (C13), research `/tmp/opencode/research/phase-c/c13/REPORT.md`.
 
+**Status:** Implemented on `feat/c13a-atlas-probes` (migration 0038, schema 38);
+the 2026-12-06 live probe had 831 probes (285 connected, 45 disconnected, 398
+abandoned, 80 written off, 23 never connected; 14 connected anchors). PR and
+deploy are separate maintainer actions after CI is green.
+
 ## Global Constraints
 
 - Source `RIPE_ATLAS`, worker `c13-atlas`, enabled/approved; CLI `c13-atlas`; worker schedule `86400s`, retry `3600s`.

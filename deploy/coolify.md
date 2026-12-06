@@ -144,7 +144,7 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, or an EFIS/GFW app at all: both C12a spectrum/fishing sources are disabled/pending and have no worker code. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), or a PeeringDB app (C13a seeds only a disabled/pending `c13-peeringdb` catalog row). Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
@@ -153,8 +153,9 @@ Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, UKE DVB-T/T2,
 an approved amateur source (PZK, BrandMeister talkgroups, AllStar, M17), an
 approved maritime source (SIPAM, EMODnet Bathymetry/Seabed Habitats/Human
-Activities), or approved Packet Broker LoRaWAN source. Do not create a DVRef,
-EFIS, GFW, or OpenAIP app while its licence is pending.
+Activities), the approved RIPE Atlas probe source, or approved Packet Broker
+LoRaWAN source. Do not create a DVRef, EFIS, GFW, OpenAIP, or PeeringDB app
+while its licence is pending.
 `AMATEUR` is both a pre-existing source key (the UKE Amateur service) and the
 new C8a source category. The admin category filter returns the five C8a
 sources, not the UKE source key; keep the two namespaces distinct in runbooks.
@@ -162,8 +163,8 @@ sources, not the UKE source key; keep the two namespaces distinct in runbooks.
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
-SatNOGS, NOAA SWPC, GIOŚ, and Packet Broker endpoints are key-free, so no source
-API key is needed. `S3_*` is a runtime
+SatNOGS, NOAA SWPC, GIOŚ, RIPE Atlas, and Packet Broker endpoints are key-free,
+so no source API key is needed. `S3_*` is a runtime
 secret: the worker apps use the API's manual-import bucket/credentials unless a
 dedicated worker credential is provisioned, and it must never be baked into the
 image or CI.
@@ -191,6 +192,7 @@ image or CI.
 | `rf-emodnet-bathymetry-worker` | `emodnet-bathymetry` | 90 days (1 h retry) | EMODnet DTM 2024 depth contours (`emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) into `external_bathymetry_contours`; about 27 `LineString`s with integer `elevation_m`. CC BY 4.0, key-free. The exact attribution includes **“Not for navigation.”**; never present the layer as a chart or use it for route planning. Needs at least 20 contours; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
 | `rf-emodnet-seabed-habitats-worker` | `emodnet-seabed-habitats` | 90 days (1 h retry) | EMODnet EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) into `external_seabed_habitats`; about 410 `MultiPolygon`s. CC BY 4.0, key-free, `MEDIUM` confidence. The HELCOM layer is never requested because its sampled geometry was null. Needs at least 300 polygons; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
 | `rf-emodnet-human-activities-worker` | `emodnet-human-activities` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers into `external_maritime_features` (`source='EMODNET_HA'`): wind-farm points 26, wind-farm polygons 7, pipelines 17, and ports 6. CC BY 4.0, key-free, `MEDIUM` confidence. **Check each layer's GeoNetwork metadata before enabling it**: the general CC BY 4.0 applies “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored; `notes` and place free text are dropped. Per-layer minimums and 50% guards; a failed layer keeps its rows. Never writes UKE/C11/C8a tables and never merges into SIPAM rows. |
+| `rf-c13-atlas-worker` | `c13-atlas` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`; 831 probes in the 2026-12-06 snapshot (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Validates `count`/`results` and every positive `id`, rejects more than 1,000 rows, requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times. Coordinates are approximate/obfuscated (`precision='obfuscated'`); null geometry stays NULL and is never mapped. Absent probes are marked `active=false`, never deleted. Owner `description`/address text is never stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements/results. Never writes UKE/C11/C8a/C12a tables. **Do not create a PeeringDB app**: C13a has only a disabled/pending `c13-peeringdb` catalog row. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
 The `DVREF` source and `dvref-ysf` worker row are seeded `enabled=false`; no
@@ -203,7 +205,7 @@ DVRef` attribution stay absent until then.
 
 Each app is a separate Docker-image application with one replica, restart
 always, `ports_exposes=8080`, and no domain. Deploy migration `0038` first,
-then the API/frontend release, then the twenty-one deployable apps (plus the
+then the API/frontend release, then the twenty-two deployable apps (plus the
 gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
 `rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
@@ -223,7 +225,11 @@ Deploy the four C12a apps
 `rf-emodnet-human-activities-worker`) after the API/frontend release; all are
 key-free and need no source API secret. **Do not create EFIS or GFW apps**:
 `EFIS` and `GFW` stay `enabled=false, license_status='pending'`, and C12a has no
-worker code for them. The image deploy workflow does not patch their UUIDs, so
+worker code for them. Deploy `rf-c13-atlas-worker` (`WORKER_SOURCE=c13-atlas`)
+after the API/frontend release; it is key-free and needs no source API secret.
+**Do not create a PeeringDB app**: `PEERINGDB` stays `enabled=false,
+license_status='pending'`, and C13a has no `c13-peeringdb` worker code or data
+surface. The image deploy workflow does not patch their UUIDs, so
 deploy them manually
 and confirm each writes
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. The
@@ -481,6 +487,64 @@ forcing the numbers above.
 - `stations`, `station_channels`, `station_sources`, `station_history`,
   `network_sites`, every C11 `broadcast_*`, and every C8a `amateur_*` count are
   unchanged from before the first run.
+
+### Phase C13a RIPE Atlas probe runbook
+
+Deploy migration `0038` and the API/frontend release first. Then create one
+worker app, `rf-c13-atlas-worker`, with `WORKER_SOURCE=c13-atlas`, the shared
+`DATABASE_URL`/`S3_*` environment, one replica, restart always,
+`ports_exposes=8080`, and no domain. It is key-free and needs no source API
+secret. **Do not create a PeeringDB app**: `PEERINGDB` is a disabled/pending
+catalogue seed only, and C13a has no `c13-peeringdb` worker code, table, API,
+MVT, or UI data.
+
+After the first successful run, confirm the snapshot:
+
+```sql
+SELECT count(*) FROM infra_atlas_probe; -- about 831
+SELECT count(*) FROM infra_atlas_probe WHERE active; -- about 831
+SELECT count(*) FROM infra_atlas_probe WHERE status_name = 'Connected'; -- about 285
+SELECT count(*) FROM infra_atlas_probe WHERE status_name = 'Disconnected'; -- about 45
+SELECT count(*) FROM infra_atlas_probe WHERE status_name = 'Abandoned'; -- about 398
+SELECT count(*) FROM infra_atlas_probe
+  WHERE status_name = 'Connected' AND is_anchor; -- about 14
+SELECT count(*) FROM infra_atlas_probe WHERE description IS NOT NULL; -- must be 0
+SELECT count(*) FROM infra_atlas_probe
+  WHERE precision <> 'obfuscated'; -- must be 0
+SELECT count(*) FROM infra_atlas_probe WHERE geom IS NULL; -- 0 in the 2026-12-06 probe; may be > 0
+```
+
+The 2026-12-06 live snapshot had 831 probes: 285 connected, 45 disconnected,
+398 abandoned, 80 written off, and 23 never connected, with 14 connected
+anchors. The directory can gain or lose probes; record the actual first-run
+counts rather than forcing the numbers above. A probe with null geometry is a
+valid row and must stay unmapped; never fabricate coordinates.
+
+- `GET /api/infra/v1/sources` lists `RIPE_ATLAS` enabled/approved with
+  `RIPE Atlas, RIPE NCC`, the `RIPE Atlas Service Terms v3.5` licence, and the
+  terms URL, plus `PEERINGDB` disabled/pending with `record_count=0` and
+  `data_available=false`.
+- The exact attribution `RIPE Atlas, RIPE NCC` and the research/non-commercial
+  notice stay visible in the `/open-data` **Infrastruktura sieci** tab, map
+  legend, and popup. Commercial use requires prior RIPE NCC permission; if the
+  deployment becomes commercial, obtain it before keeping the source enabled.
+- Probes only: C13a stores no measurements, measurement results, probe
+  results, or PeeringDB IX/facility rows. The reserved `description` and address
+  fields stay absent from the API and UI because the worker never stores them.
+- `GET /api/infra/v1/probes` defaults to `status=connected&country=PL`, accepts
+  `status`, `country`, `bbox`, `q`, `limit`, `offset`, and rejects `as_of` with
+  `400`. A probe with null geometry returns null `lat`/`lon`/`geometry`/`bbox`.
+- The MVT layer `atlas_probes` returns active PL probes with non-null geometry
+  for a Polish bbox while `RIPE_ATLAS` is enabled/approved, rejects `category`
+  and `source`, renders every status (connected/disconnected/abandoned), and
+  carries `probe_id`, `status`, `asn_v4`, `is_anchor`, `country_code`,
+  `first_connected`, `last_connected`, `total_uptime`, and `tags`.
+- The map group **Infrastruktura sieci** / **RIPE Atlas probes** is off by
+  default and hidden in historical mode. Its popup labels every point as an
+  approximate/obfuscated location and links the public Atlas profile.
+- `stations`, `station_channels`, `station_sources`, `station_history`,
+  `network_sites`, every C11 `broadcast_*`, every C8a `amateur_*`, and every
+  C12a maritime table count are unchanged from before the first run.
 
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
@@ -2668,6 +2732,14 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/human-activities?limit
 curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-maritime-tile.mvt -w '%{http_code}\n' \
   https://<host>/api/v1/map/tiles/maritime_zones/0/0/0.mvt
 
+# 200 with the Atlas/PeeringDB source catalogue and the connected PL probe page.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/infra/v1/sources
+curl -fsS -b "$COOKIE_JAR" 'https://<host>/api/infra/v1/probes?limit=5'
+
+# 200 with an Atlas vector tile; may be an empty tile before ingestion.
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-atlas-tile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/atlas_probes/0/0/0.mvt
+
 # 200 with live counts by source/status.
 curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/live/summary
 
@@ -2687,6 +2759,10 @@ Finally open `/admin/workers` and confirm the live worker heartbeats are
 recent, then `/map` → **Live** and confirm the four sections render. Open
 `/open-data` → **Morze**, confirm the five sections and the default-off map
 layers render, and check the bathymetry **nie do nawigacji** warning. Open
+`/open-data` → **Infrastruktura sieci**, confirm the Atlas table, the `RIPE
+Atlas, RIPE NCC` attribution, the terms/non-commercial and approximate-location
+notes, and the PeeringDB pending note; turn on **RIPE Atlas probes** and confirm
+the status-coloured points and popup. Open
 `/watchdogs`, confirm the watchdog list and recent alerts render, and queue a
 test alert to a test channel; open `/admin/alerts` and confirm the outbox row
 appears. A `401` means the login failed or the cookie jar is stale; a `403` on a
