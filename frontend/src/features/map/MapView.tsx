@@ -47,6 +47,13 @@ import {
   fetchAmateurNodeDetail,
 } from '@/features/amateur/amateur'
 import {
+  ATLAS_APPROXIMATE_NOTE,
+  ATLAS_ATTRIBUTION,
+  ATLAS_LAYER_LABEL,
+  ATLAS_STATUS_LEGEND,
+  atlasProbePopupHtml,
+} from '@/features/atlas/atlas'
+import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_BATHYMETRY_WARNING,
   MARITIME_DEPTH_LEGEND,
@@ -173,6 +180,7 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.humanActivityAreaLines,
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
+  LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -976,6 +984,16 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 }
               }
 
+              const atlasProbe = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.atlasProbeCircles,
+              )
+
+              if (atlasProbe) {
+                openPopup(atlasProbePopupHtml(atlasProbe.properties ?? {}))
+                return
+              }
+
               const maritimeFeature = features.find((feature) =>
                 MARITIME_FEATURE_LAYERS.has(feature.layer?.id ?? ''),
               )
@@ -1512,6 +1530,31 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               ))}
             </ul>
             <p className="mt-1">{AMATEUR_PZK_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showAtlasProbes && asOf === null ? (
+          <div
+            data-testid="atlas-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {ATLAS_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {ATLAS_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{ATLAS_APPROXIMATE_NOTE}</p>
+            <p>{ATLAS_ATTRIBUTION}</p>
           </div>
         ) : null}
 

@@ -27,6 +27,12 @@ import {
   AMATEUR_STATUS_LEGEND,
 } from '@/features/amateur/amateur'
 import {
+  ATLAS_APPROXIMATE_NOTE,
+  ATLAS_ATTRIBUTION,
+  ATLAS_STATUS_COLORS,
+  ATLAS_STATUS_LEGEND,
+} from '@/features/atlas/atlas'
+import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_DEPTH_LEGEND,
   MARITIME_EUNIS_LEVEL2_LEGEND,
@@ -214,6 +220,7 @@ const EMPTY_FILTERS: MapFilters = {
   showMaritimeBathymetry: true,
   showSeabedHabitats: true,
   showHumanActivities: true,
+  showAtlasProbes: true,
   showLabels: true,
 }
 
@@ -256,6 +263,7 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.broadcastDvbSiteCircles,
   LAYER_IDS.amateurNodeCircles,
   ...MARITIME_LAYER_IDS,
+  LAYER_IDS.atlasProbeCircles,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -486,6 +494,14 @@ describe('amateur layer defaults', () => {
     const filters = useUiStore.getInitialState().filters
 
     expect(filters.showAmateurNodes).toBe(false)
+  })
+})
+
+describe('Atlas layer defaults', () => {
+  it('keeps the RIPE Atlas probe layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showAtlasProbes).toBe(false)
   })
 })
 
@@ -3986,6 +4002,7 @@ describe('applyVisibility live layers', () => {
     ['showAirQuality', [LAYER_IDS.airQualityCircles]],
     ['showBroadcastSites', [LAYER_IDS.broadcastSiteCircles]],
     ['showBroadcastDvbSites', [LAYER_IDS.broadcastDvbSiteCircles]],
+    ['showAtlasProbes', [LAYER_IDS.atlasProbeCircles]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)
@@ -4058,5 +4075,247 @@ describe('applyVisibility live layers', () => {
         hidden.has(layerId) ? 'none' : 'visible',
       )
     }
+  })
+})
+
+describe('atlas layer', () => {
+  it('adds the current-only Atlas source and circle layer', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.atlasProbes,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('atlas_probes')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(buildCurrentTileUrl('atlas_probes')).toBe(
+      '/api/v1/map/tiles/atlas_probes/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('atlas_probes')).not.toContain('as_of')
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.atlasProbeCircles,
+        type: 'circle',
+        source: SOURCE_IDS.atlasProbes,
+        'source-layer': 'atlas_probes',
+      }),
+    )
+  })
+
+  it('colours probes by every Atlas status and keeps unknown values grey', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const atlas = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.atlasProbeCircles,
+    )
+    const circleColor = JSON.stringify(atlas?.paint?.['circle-color'])
+
+    for (const colour of Object.values(ATLAS_STATUS_COLORS)) {
+      expect(circleColor).toContain(colour)
+    }
+    for (const status of ['connected', 'disconnected', 'abandoned']) {
+      expect(circleColor).toContain(status)
+    }
+    expect(circleColor).toContain('status')
+
+    const compiled = createExpression(
+      atlas?.paint?.['circle-color'],
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('hides the Atlas layer when its toggle is off and shows it when on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAtlasProbes: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.atlasProbeCircles,
+      'visibility',
+      'none',
+    )
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAtlasProbes: true },
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.atlasProbeCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('toggles the RIPE Atlas probes layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'RIPE Atlas probes',
+    })
+    expect(toggle).not.toBeChecked()
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      ATLAS_ATTRIBUTION,
+    )
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showAtlasProbes).toBe(true)
+    })
+
+    rerender(
+      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.atlasProbeCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('shows the Atlas status legend, attribution and approximate note only while on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAtlasProbes: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('atlas-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAtlasProbes: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('atlas-map-legend')
+    for (const entry of ATLAS_STATUS_LEGEND) {
+      expect(within(legend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(legend).toHaveTextContent(ATLAS_ATTRIBUTION)
+    expect(legend).toHaveTextContent('przybliżona')
+    expect(legend).toHaveTextContent('RIPE Atlas probes')
+  })
+
+  it('opens an Atlas popup from the enriched MVT fields', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          probe_id: 1001,
+          status: 'Connected',
+          asn_v4: 5617,
+          is_anchor: true,
+          tags: 'Anchor,IPv4',
+          country_code: 'PL',
+          first_connected: '2015-01-01T00:00:00Z',
+          last_connected: '2026-12-01T00:00:00Z',
+          total_uptime: '100000',
+        },
+        layer: { id: LAYER_IDS.atlasProbeCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([LAYER_IDS.atlasProbeCircles]),
+      },
+    )
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>ID</dt><dd>1001</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Połączony</dd>')
+    expect(html).toContain('<dt>ASN (IPv4)</dt><dd>5617</dd>')
+    expect(html).toContain('<dt>Anchor</dt><dd>Tak</dd>')
+    expect(html).toContain('<dt>Tagi</dt><dd>Anchor, IPv4</dd>')
+    expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')
+    expect(html).toContain(
+      `<dt>Pierwsze połączenie</dt><dd>${formatDateTime(
+        '2015-01-01T00:00:00Z',
+      )}</dd>`,
+    )
+    expect(html).toContain(
+      `<dt>Ostatnie połączenie</dt><dd>${formatDateTime(
+        '2026-12-01T00:00:00Z',
+      )}</dd>`,
+    )
+    expect(html).toContain('<dt>Czas działania</dt><dd>1 d 3 h 46 min</dd>')
+    expect(html).toContain('href="https://atlas.ripe.net/probes/1001/"')
+    expect(html).toContain(ATLAS_APPROXIMATE_NOTE)
+    expect(html).toContain(ATLAS_ATTRIBUTION)
+  })
+
+  it('hides absent Atlas enriched values in the popup', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          probe_id: 1002,
+          status: 'Abandoned',
+          asn_v4: null,
+          is_anchor: null,
+          tags: '',
+          country_code: null,
+          first_connected: null,
+          last_connected: null,
+          total_uptime: null,
+        },
+        layer: { id: LAYER_IDS.atlasProbeCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>ID</dt><dd>1002</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Porzucony</dd>')
+    expect(html).not.toContain('<dt>ASN')
+    expect(html).not.toContain('<dt>Anchor')
+    expect(html).not.toContain('<dt>Tagi')
+    expect(html).not.toContain('<dt>Kraj')
+    expect(html).not.toContain('<dt>Pierwsze połączenie')
+    expect(html).not.toContain('<dt>Ostatnie połączenie')
+    expect(html).not.toContain('<dt>Czas działania')
+    expect(html).toContain(ATLAS_ATTRIBUTION)
+    expect(html).toContain(ATLAS_APPROXIMATE_NOTE)
   })
 })

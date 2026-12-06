@@ -3,6 +3,7 @@ import {
   LORAWAN_SOURCE_PENDING,
 } from '@/lib/lorawan'
 import { AMATEUR_PZK_ATTRIBUTION } from '@/features/amateur/amateur'
+import { ATLAS_ATTRIBUTION } from '@/features/atlas/atlas'
 import type { MapFilters } from '@/stores/ui'
 import { useUiStore } from '@/stores/ui'
 
@@ -37,6 +38,7 @@ interface LayerToggle {
     | 'showMaritimeBathymetry'
     | 'showSeabedHabitats'
     | 'showHumanActivities'
+    | 'showAtlasProbes'
     | 'showLabels'
   >
   label: string
@@ -129,6 +131,15 @@ const MARITIME_LAYER_TOGGLES: LayerToggle[] = [
   },
 ]
 
+/** Phase C13a network-infrastructure layers; the Atlas probe layer defaults off. */
+const NETWORK_LAYER_TOGGLES: LayerToggle[] = [
+  {
+    key: 'showAtlasProbes',
+    label: 'RIPE Atlas probes',
+    title: `${ATLAS_ATTRIBUTION} — lokalizacje przybliżone`,
+  },
+]
+
 /** Accessible visibility toggles for the map layers. */
 export function LayerToggles() {
   return (
@@ -152,6 +163,17 @@ export function LayerToggles() {
         </legend>
         <div className="mt-1 flex flex-col gap-1.5">
           {MARITIME_LAYER_TOGGLES.map((toggle) => (
+            <ToggleRow key={toggle.key} toggle={toggle} />
+          ))}
+        </div>
+      </fieldset>
+
+      <fieldset className="mt-2 border-t border-border/60 pt-2">
+        <legend className="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          Infrastruktura sieci
+        </legend>
+        <div className="mt-1 flex flex-col gap-1.5">
+          {NETWORK_LAYER_TOGGLES.map((toggle) => (
             <ToggleRow key={toggle.key} toggle={toggle} />
           ))}
         </div>
