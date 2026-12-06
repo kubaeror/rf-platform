@@ -1043,6 +1043,38 @@ describe('OpenDataPage', () => {
     expect(params?.get('offset')).toBe('0')
   })
 
+  it('opens the Link-outy tab without fetching any external source', async () => {
+    const user = userEvent.setup()
+    const requests = [
+      operatorRequests,
+      equipmentRequests,
+      numberingRequests,
+      satelliteRequests,
+      detailRequests,
+      atlasProbeRequests,
+      cellSiteRequests,
+    ]
+    const before = requests.map((list) => list.length)
+
+    renderPage()
+
+    await user.click(await screen.findByRole('tab', { name: 'Link-outy' }))
+
+    expect(
+      await screen.findByRole('heading', { name: 'Link-outy do źródeł' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Otwórz GPSJam w nowej karcie' }),
+    ).toHaveAttribute('href', 'https://gpsjam.org')
+    expect(
+      screen.getByRole('link', { name: 'Otwórz SOTA w nowej karcie' }),
+    ).toHaveAttribute('href', 'https://www.sota.org.uk')
+
+    expect(requests.map((list) => list.length)).toEqual(
+      requests.map((_, index) => before[index]),
+    )
+  })
+
   it('opens the Morze tab with its sections, tables and attribution', async () => {
     const user = userEvent.setup()
     server.use(
