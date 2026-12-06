@@ -46,6 +46,21 @@ import {
   amateurNodePopupHtml,
   fetchAmateurNodeDetail,
 } from '@/features/amateur/amateur'
+import {
+  MARITIME_BATHYMETRY_ATTRIBUTION,
+  MARITIME_BATHYMETRY_WARNING,
+  MARITIME_DEPTH_LEGEND,
+  MARITIME_EUNIS_LEVEL2_LEGEND,
+  MARITIME_HABITATS_ATTRIBUTION,
+  MARITIME_HABITATS_MODELLED,
+  MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_RESTRICTION_LEGEND,
+  MARITIME_SIPAM_ATTRIBUTION,
+  MARITIME_WIND_STATUS_LEGEND,
+  bathymetryPopupHtml,
+  habitatPopupHtml,
+  maritimeFeaturePopupHtml,
+} from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
   formatLorawanAltitude,
@@ -141,6 +156,23 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.broadcastSiteCircles,
   LAYER_IDS.broadcastDvbSiteCircles,
   LAYER_IDS.amateurNodeCircles,
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.bathymetryLines,
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -191,6 +223,32 @@ const MESH_NODE_LAYERS = new Set<string>([
 const LIVE_WEBSDR_LAYERS = new Set<string>([
   LAYER_IDS.webSdrCircles,
   LAYER_IDS.webSdrLabels,
+])
+
+const MARITIME_FEATURE_LAYERS = new Set<string>([
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+])
+
+const MARITIME_BATHYMETRY_LAYERS = new Set<string>([
+  LAYER_IDS.bathymetryLines,
+])
+
+const MARITIME_HABITAT_LAYERS = new Set<string>([
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
 ])
 
 const HOVER_THROTTLE_MS = 50
@@ -897,6 +955,37 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              const maritimeFeature = features.find((feature) =>
+                MARITIME_FEATURE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeFeature) {
+                openPopup(
+                  maritimeFeaturePopupHtml(maritimeFeature.properties ?? {}),
+                )
+                return
+              }
+
+              const maritimeBathymetry = features.find((feature) =>
+                MARITIME_BATHYMETRY_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeBathymetry) {
+                openPopup(
+                  bathymetryPopupHtml(maritimeBathymetry.properties ?? {}),
+                )
+                return
+              }
+
+              const maritimeHabitat = features.find((feature) =>
+                MARITIME_HABITAT_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeHabitat) {
+                openPopup(habitatPopupHtml(maritimeHabitat.properties ?? {}))
+                return
+              }
+
               const airport = features.find(
                 (feature) =>
                   feature.layer?.id === LAYER_IDS.airportCircles ||
@@ -1279,6 +1368,126 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         data-testid="map-bottom-legends"
         className="pointer-events-none absolute bottom-12 left-3 z-10 flex max-w-sm flex-col gap-2"
       >
+        {asOf === null &&
+        (filters.showMaritimeZones ||
+          filters.showMaritimePorts ||
+          filters.showMaritimeFeatures ||
+          filters.showMaritimeBathymetry ||
+          filters.showSeabedHabitats ||
+          filters.showHumanActivities) ? (
+          <div
+            data-testid="maritime-map-attribution"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            {filters.showMaritimeZones ||
+            filters.showMaritimePorts ||
+            filters.showMaritimeFeatures ? (
+              <p>{MARITIME_SIPAM_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showMaritimeBathymetry ? (
+              <p>{MARITIME_BATHYMETRY_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showSeabedHabitats ? (
+              <p>{MARITIME_HABITATS_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showHumanActivities ? (
+              <p>{MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION}</p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {filters.showMaritimeBathymetry && asOf === null ? (
+          <div
+            data-testid="maritime-bathymetry-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">Batymetria</p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_DEPTH_LEGEND.map((entry) => (
+                <li key={entry.key} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-0.5 w-4"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{MARITIME_BATHYMETRY_WARNING}</p>
+          </div>
+        ) : null}
+
+        {filters.showSeabedHabitats && asOf === null ? (
+          <div
+            data-testid="maritime-habitats-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Siedliska denne (EUNIS)
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => (
+                <li key={entry.code} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-sm"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{MARITIME_HABITATS_MODELLED}</p>
+          </div>
+        ) : null}
+
+        {filters.showMaritimeFeatures && asOf === null ? (
+          <div
+            data-testid="maritime-restrictions-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Bezpieczeństwo i infrastruktura
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_RESTRICTION_LEGEND.map((entry) => (
+                <li key={entry.type} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {filters.showHumanActivities && asOf === null ? (
+          <div
+            data-testid="maritime-wind-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Aktywność człowieka (EMODnet)
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_WIND_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
         {filters.showAmateurNodes && asOf === null ? (
           <div
             data-testid="amateur-map-legend"

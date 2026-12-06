@@ -451,6 +451,12 @@ describe('AuthProvider session cache', () => {
     showBroadcastSites: false,
     showBroadcastDvbSites: false,
     showAmateurNodes: false,
+    showMaritimeZones: false,
+    showMaritimePorts: false,
+    showMaritimeFeatures: false,
+    showMaritimeBathymetry: false,
+    showSeabedHabitats: false,
+    showHumanActivities: false,
     showLabels: false,
   }
 
@@ -487,6 +493,12 @@ describe('AuthProvider session cache', () => {
     showBroadcastSites: false,
     showBroadcastDvbSites: false,
     showAmateurNodes: false,
+    showMaritimeZones: false,
+    showMaritimePorts: false,
+    showMaritimeFeatures: false,
+    showMaritimeBathymetry: false,
+    showSeabedHabitats: false,
+    showHumanActivities: false,
     showLabels: true,
   }
 

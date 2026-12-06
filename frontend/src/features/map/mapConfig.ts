@@ -42,4 +42,10 @@ export const SOURCE_IDS = {
   broadcastSites: 'broadcast_sites',
   broadcastDvbSites: 'broadcast_dvb_sites',
   amateurNodes: 'amateur_nodes',
+  maritimeZones: 'maritime_zones',
+  maritimePorts: 'maritime_ports',
+  maritimeFeatures: 'maritime_features',
+  bathymetry: 'bathymetry',
+  seabedHabitats: 'seabed_habitats',
+  humanActivities: 'human_activities',
 } as const

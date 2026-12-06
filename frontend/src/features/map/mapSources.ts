@@ -32,6 +32,12 @@ export type CurrentTileLayer =
   | 'broadcast_sites'
   | 'broadcast_dvb_sites'
   | 'amateur_nodes'
+  | 'maritime_zones'
+  | 'maritime_ports'
+  | 'maritime_features'
+  | 'bathymetry'
+  | 'seabed_habitats'
+  | 'human_activities'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -64,6 +70,12 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'broadcast_sites',
   'broadcast_dvb_sites',
   'amateur_nodes',
+  'maritime_zones',
+  'maritime_ports',
+  'maritime_features',
+  'bathymetry',
+  'seabed_habitats',
+  'human_activities',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -86,6 +98,12 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   broadcast_sites: SOURCE_IDS.broadcastSites,
   broadcast_dvb_sites: SOURCE_IDS.broadcastDvbSites,
   amateur_nodes: SOURCE_IDS.amateurNodes,
+  maritime_zones: SOURCE_IDS.maritimeZones,
+  maritime_ports: SOURCE_IDS.maritimePorts,
+  maritime_features: SOURCE_IDS.maritimeFeatures,
+  bathymetry: SOURCE_IDS.bathymetry,
+  seabed_habitats: SOURCE_IDS.seabedHabitats,
+  human_activities: SOURCE_IDS.humanActivities,
 }
 
 /**

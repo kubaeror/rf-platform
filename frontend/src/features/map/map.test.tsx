@@ -26,6 +26,16 @@ import {
   AMATEUR_STATUS_COLORS,
   AMATEUR_STATUS_LEGEND,
 } from '@/features/amateur/amateur'
+import {
+  MARITIME_BATHYMETRY_ATTRIBUTION,
+  MARITIME_DEPTH_LEGEND,
+  MARITIME_EUNIS_LEVEL2_LEGEND,
+  MARITIME_HABITATS_ATTRIBUTION,
+  MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_RESTRICTION_LEGEND,
+  MARITIME_SIPAM_ATTRIBUTION,
+  MARITIME_WIND_STATUS_LEGEND,
+} from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
@@ -198,8 +208,34 @@ const EMPTY_FILTERS: MapFilters = {
   showBroadcastSites: true,
   showBroadcastDvbSites: true,
   showAmateurNodes: true,
+  showMaritimeZones: true,
+  showMaritimePorts: true,
+  showMaritimeFeatures: true,
+  showMaritimeBathymetry: true,
+  showSeabedHabitats: true,
+  showHumanActivities: true,
   showLabels: true,
 }
+
+const MARITIME_LAYER_IDS = [
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.bathymetryLines,
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+]
 
 const CURRENT_LAYER_IDS = [
   LAYER_IDS.externalSiteCircles,
@@ -219,6 +255,7 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.broadcastSiteCircles,
   LAYER_IDS.broadcastDvbSiteCircles,
   LAYER_IDS.amateurNodeCircles,
+  ...MARITIME_LAYER_IDS,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -588,7 +625,9 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(24)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(
+        Object.keys(SOURCE_IDS).length + 5,
+      )
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -3165,6 +3204,422 @@ describe('MapView', () => {
         zoom: 11,
       })
     })
+  })
+})
+
+describe('maritime layers', () => {
+  const MARITIME_SOURCE_PAIRS = [
+    ['maritime_zones', SOURCE_IDS.maritimeZones],
+    ['maritime_ports', SOURCE_IDS.maritimePorts],
+    ['maritime_features', SOURCE_IDS.maritimeFeatures],
+    ['bathymetry', SOURCE_IDS.bathymetry],
+    ['seabed_habitats', SOURCE_IDS.seabedHabitats],
+    ['human_activities', SOURCE_IDS.humanActivities],
+  ] as const
+
+  const MARITIME_LAYER_SOURCES = [
+    [LAYER_IDS.maritimeZoneFill, SOURCE_IDS.maritimeZones, 'maritime_zones'],
+    [LAYER_IDS.maritimeZoneLines, SOURCE_IDS.maritimeZones, 'maritime_zones'],
+    [LAYER_IDS.maritimePortFill, SOURCE_IDS.maritimePorts, 'maritime_ports'],
+    [LAYER_IDS.maritimePortLines, SOURCE_IDS.maritimePorts, 'maritime_ports'],
+    [LAYER_IDS.maritimePortCircles, SOURCE_IDS.maritimePorts, 'maritime_ports'],
+    [
+      LAYER_IDS.maritimeFeatureAreaFill,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [
+      LAYER_IDS.maritimeFeatureAreaLines,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [
+      LAYER_IDS.maritimeFeatureRouteLines,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [
+      LAYER_IDS.maritimeFeatureCableLines,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [
+      LAYER_IDS.maritimeFeatureWreckCircles,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [LAYER_IDS.bathymetryLines, SOURCE_IDS.bathymetry, 'bathymetry'],
+    [
+      LAYER_IDS.seabedHabitatFill,
+      SOURCE_IDS.seabedHabitats,
+      'seabed_habitats',
+    ],
+    [
+      LAYER_IDS.seabedHabitatLines,
+      SOURCE_IDS.seabedHabitats,
+      'seabed_habitats',
+    ],
+    [
+      LAYER_IDS.humanActivityAreaFill,
+      SOURCE_IDS.humanActivities,
+      'human_activities',
+    ],
+    [
+      LAYER_IDS.humanActivityAreaLines,
+      SOURCE_IDS.humanActivities,
+      'human_activities',
+    ],
+    [
+      LAYER_IDS.humanActivityPipelineLines,
+      SOURCE_IDS.humanActivities,
+      'human_activities',
+    ],
+    [
+      LAYER_IDS.humanActivityPointCircles,
+      SOURCE_IDS.humanActivities,
+      'human_activities',
+    ],
+  ] as const
+
+  it('keeps every maritime layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    for (const key of [
+      'showMaritimeZones',
+      'showMaritimePorts',
+      'showMaritimeFeatures',
+      'showMaritimeBathymetry',
+      'showSeabedHabitats',
+      'showHumanActivities',
+    ] as const) {
+      expect(filters[key]).toBe(false)
+    }
+  })
+
+  it('adds the six current-only maritime sources and their layers', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    for (const [layer, sourceId] of MARITIME_SOURCE_PAIRS) {
+      expect(mocks.map.addSource).toHaveBeenCalledWith(
+        sourceId,
+        expect.objectContaining({
+          type: 'vector',
+          tiles: [buildCurrentTileUrl(layer)],
+          tileSize: 512,
+          maxzoom: 14,
+        }),
+      )
+    }
+
+    for (const [layerId, sourceId, sourceLayer] of MARITIME_LAYER_SOURCES) {
+      expect(mocks.map.addLayer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: layerId,
+          source: sourceId,
+          'source-layer': sourceLayer,
+        }),
+      )
+    }
+
+    for (const [layer] of MARITIME_SOURCE_PAIRS) {
+      expect(buildCurrentTileUrl(layer)).not.toContain('as_of')
+    }
+  })
+
+  it('colours bathymetry contours by depth interval', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const bathymetry = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.bathymetryLines,
+    )
+    const lineColor = JSON.stringify(bathymetry?.paint?.['line-color'])
+
+    for (const entry of MARITIME_DEPTH_LEGEND) {
+      expect(lineColor).toContain(entry.color)
+    }
+    const compiled = createExpression(
+      bathymetry?.paint?.['line-color'],
+      'line-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('colours seabed habitats by EUNIS level 2', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const habitats = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.seabedHabitatFill,
+    )
+    const fillColor = JSON.stringify(habitats?.paint?.['fill-color'])
+
+    for (const entry of MARITIME_EUNIS_LEVEL2_LEGEND) {
+      expect(fillColor).toContain(entry.color)
+    }
+    expect(fillColor).toContain('eunis_level2')
+    const compiled = createExpression(
+      habitats?.paint?.['fill-color'],
+      'fill-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('shows maritime legends and exact attribution only while layers are on', async () => {
+    const hidden = {
+      ...EMPTY_FILTERS,
+      showMaritimeZones: false,
+      showMaritimePorts: false,
+      showMaritimeFeatures: false,
+      showMaritimeBathymetry: false,
+      showSeabedHabitats: false,
+      showHumanActivities: false,
+    }
+    const { rerender } = render(<MapView {...makeProps({ filters: hidden })} />)
+    await waitForMap()
+
+    expect(screen.queryByTestId('maritime-map-attribution')).toBeNull()
+    expect(screen.queryByTestId('maritime-bathymetry-legend')).toBeNull()
+    expect(screen.queryByTestId('maritime-habitats-legend')).toBeNull()
+
+    rerender(<MapView {...makeProps({ filters: EMPTY_FILTERS })} />)
+
+    expect(await screen.findByTestId('maritime-map-attribution')).toHaveTextContent(
+      MARITIME_SIPAM_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('maritime-map-attribution')).toHaveTextContent(
+      MARITIME_BATHYMETRY_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('maritime-map-attribution')).toHaveTextContent(
+      MARITIME_HABITATS_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('maritime-map-attribution')).toHaveTextContent(
+      MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+    )
+
+    const depthLegend = screen.getByTestId('maritime-bathymetry-legend')
+    for (const entry of MARITIME_DEPTH_LEGEND) {
+      expect(within(depthLegend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(depthLegend).toHaveTextContent('nie do nawigacji')
+
+    const habitatsLegend = screen.getByTestId('maritime-habitats-legend')
+    for (const entry of MARITIME_EUNIS_LEVEL2_LEGEND) {
+      expect(within(habitatsLegend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(habitatsLegend).toHaveTextContent('modelowane')
+
+    const restrictionsLegend = screen.getByTestId('maritime-restrictions-legend')
+    for (const entry of MARITIME_RESTRICTION_LEGEND) {
+      expect(
+        within(restrictionsLegend).getByText(entry.label),
+      ).toBeInTheDocument()
+    }
+
+    const windLegend = screen.getByTestId('maritime-wind-legend')
+    for (const entry of MARITIME_WIND_STATUS_LEGEND) {
+      expect(within(windLegend).getByText(entry.label)).toBeInTheDocument()
+    }
+  })
+
+  it('opens a SIPAM wreck popup with the tile string dimensions', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          name: 'Wrak testowy',
+          feature_type: 'WRECK',
+          min_wreck_depth: '42.5',
+          length_m: '120',
+          source: 'SIPAM',
+          license: 'CC BY 3.0 PL',
+        },
+        layer: { id: LAYER_IDS.maritimeFeatureWreckCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 54.5, lng: 18.5 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Nazwa</dt><dd>Wrak testowy</dd>')
+    expect(html).toContain('<dt>Typ</dt><dd>Wrak</dd>')
+    expect(html).toContain('<dt>Głębokość</dt><dd>42,5 m</dd>')
+    expect(html).toContain('<dt>Długość</dt><dd>120 m</dd>')
+    expect(html).toContain(MARITIME_SIPAM_ATTRIBUTION)
+  })
+
+  it('opens a bathymetry popup with the not-for-navigation warning', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          elevation_m: -75,
+          source: 'EMODNET_BATHY',
+          license: 'CC BY 4.0',
+          attribution: MARITIME_BATHYMETRY_ATTRIBUTION,
+        },
+        layer: { id: LAYER_IDS.bathymetryLines },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 55, lng: 18.5 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Wysokość</dt><dd>-75 m</dd>')
+    expect(html).toContain('nie do nawigacji')
+    expect(html).toContain(MARITIME_BATHYMETRY_ATTRIBUTION)
+  })
+
+  it('opens a modelled habitat popup with EUNIS level-2 fields', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          eunis2019_code: 'MB33',
+          eunis_level2: 'MB3: Infralittoral coarse sediment',
+          substrate: 'Coarse substrate',
+          source: 'EMODNET_HABITATS',
+          license: 'CC BY 4.0',
+          attribution: MARITIME_HABITATS_ATTRIBUTION,
+        },
+        layer: { id: LAYER_IDS.seabedHabitatFill },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 54.5, lng: 18.5 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
+    expect(html).toContain('modelowane')
+    expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
+  it('renders the six maritime sub-toggles in a Morze group, default off', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const group = screen.getByRole('group', { name: 'Morze' })
+    const zones = within(group).getByRole('checkbox', {
+      name: 'Strefy morskie',
+    })
+    const ports = within(group).getByRole('checkbox', {
+      name: 'Porty i przystanie',
+    })
+    const features = within(group).getByRole('checkbox', {
+      name: 'Bezpieczeństwo i infrastruktura',
+    })
+    const bathymetry = within(group).getByRole('checkbox', {
+      name: 'Batymetria (EMODnet)',
+    })
+    const habitats = within(group).getByRole('checkbox', {
+      name: 'Siedliska denne (EMODnet)',
+    })
+    const activities = within(group).getByRole('checkbox', {
+      name: 'Aktywność człowieka (EMODnet)',
+    })
+
+    for (const toggle of [
+      zones,
+      ports,
+      features,
+      bathymetry,
+      habitats,
+      activities,
+    ]) {
+      expect(toggle).not.toBeChecked()
+    }
+
+    bathymetry.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showMaritimeBathymetry).toBe(true)
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({ filters: useUiStore.getState().filters })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.bathymetryLines,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it.each([
+    [
+      'showMaritimeZones',
+      [LAYER_IDS.maritimeZoneFill, LAYER_IDS.maritimeZoneLines],
+    ],
+    [
+      'showMaritimePorts',
+      [
+        LAYER_IDS.maritimePortFill,
+        LAYER_IDS.maritimePortLines,
+        LAYER_IDS.maritimePortCircles,
+      ],
+    ],
+    [
+      'showMaritimeFeatures',
+      [
+        LAYER_IDS.maritimeFeatureAreaFill,
+        LAYER_IDS.maritimeFeatureAreaLines,
+        LAYER_IDS.maritimeFeatureRouteLines,
+        LAYER_IDS.maritimeFeatureCableLines,
+        LAYER_IDS.maritimeFeatureWreckCircles,
+      ],
+    ],
+    ['showMaritimeBathymetry', [LAYER_IDS.bathymetryLines]],
+    [
+      'showSeabedHabitats',
+      [LAYER_IDS.seabedHabitatFill, LAYER_IDS.seabedHabitatLines],
+    ],
+    [
+      'showHumanActivities',
+      [
+        LAYER_IDS.humanActivityAreaFill,
+        LAYER_IDS.humanActivityAreaLines,
+        LAYER_IDS.humanActivityPipelineLines,
+        LAYER_IDS.humanActivityPointCircles,
+      ],
+    ],
+  ] as const)('hides only the %s maritime layers', (toggle, hiddenLayers) => {
+    const map = { setLayoutProperty: vi.fn() }
+    const hidden = new Set<string>(hiddenLayers)
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      { ...EMPTY_FILTERS, [toggle]: false },
+      null,
+    )
+
+    for (const layerId of MARITIME_LAYER_IDS) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        hidden.has(layerId) ? 'none' : 'visible',
+      )
+    }
   })
 })
 

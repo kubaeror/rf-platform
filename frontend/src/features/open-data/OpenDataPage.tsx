@@ -37,6 +37,7 @@ import { AirQualityList } from '@/features/environment/AirQualityList'
 import { AmateurPage } from '@/features/amateur/AmateurPage'
 import { DabList } from '@/features/broadcast/DabList'
 import { DvbList } from '@/features/broadcast/DvbList'
+import { MaritimePage } from '@/features/maritime/MaritimePage'
 import type {
   Equipment,
   EquipmentStation,
@@ -1168,9 +1169,10 @@ export function OpenDataPage() {
           niezlicencjonowane i tablice zagospodarowania numeracji, katalog
           satelitów i transponderów, bramki LoRaWAN (źródło oczekuje na zgodę
           na ponowne wykorzystanie danych) oraz jakość powietrza GIOŚ,
-          pozwolenia radiowe DAB+ i DVB-T/T2 UKE oraz sieci amatorskie:
+          pozwolenia radiowe DAB+ i DVB-T/T2 UKE, sieci amatorskie:
           repeatery PZK i węzły AllStar, talkgrupy BrandMeister oraz reflektory
-          M17.
+          M17, a także dane morskie SIPAM i EMODnet (strefy, porty,
+          bezpieczeństwo, batymetria, siedliska i aktywność człowieka).
         </p>
       </div>
 
@@ -1203,6 +1205,9 @@ export function OpenDataPage() {
           <TabsTrigger value="amateur" className="max-lg:min-h-11">
             Sieci amatorskie
           </TabsTrigger>
+          <TabsTrigger value="maritime" className="max-lg:min-h-11">
+            Morze
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="operators">
@@ -1231,6 +1236,9 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="amateur">
           <AmateurPage />
+        </TabsContent>
+        <TabsContent value="maritime">
+          <MaritimePage />
         </TabsContent>
       </Tabs>
     </section>
