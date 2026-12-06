@@ -327,7 +327,9 @@ async fn maritime_features_filter_by_type_status_search_bbox_and_hide_nc_sa(pool
     assert_eq!(wreck["name_short"], "BRK");
     assert_eq!(wreck["properties"]["wreck_id"], "mgm.wre.0000260");
     assert_eq!(wreck["properties"]["depth_m"], 12.5);
-    assert_eq!(wreck["properties"]["length_m"], 45);
+    assert_eq!(wreck["properties"]["length"], 45);
+    assert_eq!(wreck["properties"]["width"], 12);
+    assert_eq!(wreck["properties"]["height"], 8);
     for forbidden in [
         "description",
         "comments",

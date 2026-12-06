@@ -994,15 +994,19 @@ const CURRENT_MARITIME_FEATURES_SQL: &str = tile_sql!(
         SELECT f.id::text AS id, f.name, f.name_short, f.feature_type, f.status, \
                f.attributes->>'min_wreck_depth' AS min_wreck_depth, \
                f.attributes->>'depth_m' AS depth_m, \
-               f.attributes->>'length_m' AS length_m, \
-               f.attributes->>'width_m' AS width_m, \
-               f.attributes->>'height_m' AS height_m, \
+               COALESCE(f.attributes->>'length_m', f.attributes->>'length') AS length_m, \
+               COALESCE(f.attributes->>'width_m', f.attributes->>'width') AS width_m, \
+               COALESCE(f.attributes->>'height_m', f.attributes->>'height') AS height_m, \
                f.attributes->>'area_official' AS area_official, \
                f.attributes->>'area_calculated' AS area_calculated, \
-               f.attributes->>'target_mw' AS target_mw, \
-               f.attributes->>'n_turbines' AS n_turbines, \
-               f.attributes->>'power_mw' AS power_mw, \
-               f.attributes->>'area_sqkm' AS area_sqkm, \
+               COALESCE(f.attributes->>'target_mw', f.attributes->>'power_mw') AS target_mw, \
+               COALESCE( \
+                   f.attributes->>'n_turbines', \
+                   f.attributes->>'turbine_count', \
+                   f.attributes->>'number_of_turbines' \
+               ) AS n_turbines, \
+               COALESCE(f.attributes->>'power_mw', f.attributes->>'target_mw') AS power_mw, \
+               COALESCE(f.attributes->>'area_sqkm', f.attributes->>'area') AS area_sqkm, \
                f.source, f.license, f.attribution, \
                ST_AsMVTGeom( \
                    ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \
@@ -1046,7 +1050,8 @@ const CURRENT_BATHYMETRY_SQL: &str = tile_sql!(
 const CURRENT_SEABED_HABITATS_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT h.id, h.external_id, h.eunis2019_code, h.eunis_level2, \
-               h.substrate, h.biozone, h.source, h.license, h.attribution, \
+               h.substrate, h.biozone, h.energy_class, h.salinity, h.oxygen, \
+               h.msfd_bbht, h.source, h.license, h.attribution, \
                h.confidence, \
                ST_AsMVTGeom( \
                    ST_Transform(h.geom, 3857), bounds.geom, 4096, 64, true \

@@ -331,8 +331,16 @@ async fn maritime_feature_tile_is_isolated_from_human_activities(pool: PgPool) {
         Some("900")
     );
     assert_eq!(
+        value(&sipam_wind, "power_mw").and_then(MvtValue::as_str),
+        Some("900")
+    );
+    assert_eq!(
         value(&sipam_wind, "n_turbines").and_then(MvtValue::as_str),
         Some("60")
+    );
+    assert_eq!(
+        value(&sipam_wind, "area_sqkm").and_then(MvtValue::as_str),
+        Some("12.5")
     );
     assert_property_keys(
         features_layer,
@@ -344,7 +352,9 @@ async fn maritime_feature_tile_is_isolated_from_human_activities(pool: PgPool) {
             "feature_type",
             "status",
             "target_mw",
+            "power_mw",
             "n_turbines",
+            "area_sqkm",
             "source",
             "license",
             "attribution",
@@ -440,10 +450,26 @@ async fn bathymetry_and_habitat_tiles_expose_expected_properties(pool: PgPool) {
     let habitats_layer = layer(&habitats, "seabed_habitats");
     assert_eq!(habitats_layer.features.len() as i64, fixtures.habitat_rows);
 
-    let (_, mb33) = feature_with(habitats_layer, "eunis2019_code", "MB33");
+    let (mb33_tags, mb33) = feature_with(habitats_layer, "eunis2019_code", "MB33");
     assert_eq!(
         value(&mb33, "eunis_level2").and_then(MvtValue::as_str),
         Some("MB3: Infralittoral coarse sediment")
+    );
+    assert_eq!(
+        value(&mb33, "energy_class").and_then(MvtValue::as_str),
+        Some("Moderate")
+    );
+    assert_eq!(
+        value(&mb33, "salinity").and_then(MvtValue::as_str),
+        Some("Euhaline")
+    );
+    assert_eq!(
+        value(&mb33, "oxygen").and_then(MvtValue::as_str),
+        Some("Well oxygenated")
+    );
+    assert_eq!(
+        value(&mb33, "msfd_bbht").and_then(MvtValue::as_str),
+        Some("MB6")
     );
     assert_eq!(
         value(&mb33, "source").and_then(MvtValue::as_str),
@@ -452,6 +478,26 @@ async fn bathymetry_and_habitat_tiles_expose_expected_properties(pool: PgPool) {
     assert_eq!(
         value(&mb33, "confidence").and_then(MvtValue::as_str),
         Some("MEDIUM")
+    );
+    assert_property_keys(
+        habitats_layer,
+        mb33_tags,
+        &[
+            "id",
+            "external_id",
+            "eunis2019_code",
+            "eunis_level2",
+            "substrate",
+            "biozone",
+            "energy_class",
+            "salinity",
+            "oxygen",
+            "msfd_bbht",
+            "source",
+            "license",
+            "attribution",
+            "confidence",
+        ],
     );
 }
 

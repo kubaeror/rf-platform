@@ -149,9 +149,9 @@ pub async fn seed(pool: &PgPool) -> MaritimeFixtures {
             "wreck_id": "mgm.wre.0000260",
             "min_wreck_depth": 14.2,
             "depth_m": 12.5,
-            "length_m": 45,
-            "width_m": 12,
-            "height_m": 8,
+            "length": 45,
+            "width": 12,
+            "height": 8,
             "area_official": 900,
             "area_calculated": 880.5,
             "draft_m": 6,
@@ -225,7 +225,11 @@ pub async fn seed(pool: &PgPool) -> MaritimeFixtures {
         Some("MFW"),
         Some("planned"),
         "MULTIPOLYGON(((17.2 54.9,17.4 54.9,17.4 55.0,17.2 55.0,17.2 54.9)))",
-        json!({"target_mw": 900, "n_turbines": 60}),
+        json!({
+            "target_mw": 900,
+            "turbine_count": 60,
+            "area": 12.5
+        }),
     )
     .await;
     insert_feature(
