@@ -249,13 +249,28 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
     }
 }
 
-/// The optional source filter for the external-site layer. Other layers ignore
-/// it, and an empty value is treated as absent.
+/// The optional source filter for the external-site layer. Maritime layers are
+/// source-specific by name, so they reject `source` instead of silently
+/// ignoring a filter that cannot change the result. Other layers ignore it, and
+/// an empty value is treated as absent.
 fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String>, ApiError> {
     let source = normalize(value);
 
     match layer {
         TileLayer::ExternalSites => Ok(source.map(|value| value.to_ascii_uppercase())),
+        TileLayer::MaritimeZones
+        | TileLayer::MaritimePorts
+        | TileLayer::MaritimeFeatures
+        | TileLayer::Bathymetry
+        | TileLayer::SeabedHabitats
+        | TileLayer::HumanActivities => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for maritime tiles; each layer has a fixed source",
+                ));
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }

@@ -56,6 +56,17 @@ fn value<'a>(properties: &'a [(&'a str, &'a MvtValue)], key: &str) -> Option<&'a
         .map(|(_, value)| *value)
 }
 
+fn assert_property_keys(layer: &MvtLayer, tags: &[u32], expected: &[&str]) {
+    let mut keys: Vec<&str> = properties(layer, tags)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    keys.sort_unstable();
+    let mut expected = expected.to_vec();
+    expected.sort_unstable();
+    assert_eq!(keys, expected, "exact MVT property set");
+}
+
 fn feature_with<'a>(
     layer: &'a MvtLayer,
     key: &str,
@@ -137,10 +148,14 @@ async fn maritime_zone_and_port_tiles_render_sipam_with_provenance(pool: PgPool)
         "all four SIPAM zones render"
     );
 
-    let (_, eez) = feature_with(zones_layer, "feature_type", "EEZ");
+    let (eez_tags, eez) = feature_with(zones_layer, "feature_type", "EEZ");
     assert_eq!(
         value(&eez, "name").and_then(MvtValue::as_str),
         Some("Polska Wyłączna Strefa Ekonomiczna")
+    );
+    assert_eq!(
+        value(&eez, "area_calculated").and_then(MvtValue::as_str),
+        Some("12345.6")
     );
     assert_eq!(
         value(&eez, "source").and_then(MvtValue::as_str),
@@ -155,6 +170,19 @@ async fn maritime_zone_and_port_tiles_render_sipam_with_provenance(pool: PgPool)
             .and_then(MvtValue::as_str)
             .is_some_and(|attribution| attribution.contains("SIPAM"))
     );
+    assert_property_keys(
+        zones_layer,
+        eez_tags,
+        &[
+            "id",
+            "name",
+            "feature_type",
+            "source",
+            "license",
+            "attribution",
+            "area_calculated",
+        ],
+    );
 
     let ports_response = get(&app, &tile_uri("maritime_ports"), &jar, IP_RENDER).await;
     assert_eq!(ports_response.status(), StatusCode::OK);
@@ -164,14 +192,47 @@ async fn maritime_zone_and_port_tiles_render_sipam_with_provenance(pool: PgPool)
     let ports_layer = layer(&ports, "maritime_ports");
     assert_eq!(ports_layer.features.len() as i64, fixtures.port_rows);
 
-    let (_, port) = feature_with(ports_layer, "feature_type", "PORT");
+    let (port_tags, port) = feature_with(ports_layer, "feature_type", "PORT");
     assert_eq!(
         value(&port, "name").and_then(MvtValue::as_str),
         Some("Port Morski w Gdańsku")
     );
     assert_eq!(
+        value(&port, "name_short").and_then(MvtValue::as_str),
+        Some("Port Gdańsk")
+    );
+    assert_eq!(
+        value(&port, "port_type_code").and_then(MvtValue::as_str),
+        Some("P")
+    );
+    assert_eq!(
+        value(&port, "area_official").and_then(MvtValue::as_str),
+        Some("1.2")
+    );
+    assert_eq!(
+        value(&port, "area_calculated").and_then(MvtValue::as_str),
+        Some("1.1")
+    );
+    assert_eq!(
         value(&port, "source").and_then(MvtValue::as_str),
         Some("SIPAM")
+    );
+    assert_property_keys(
+        ports_layer,
+        port_tags,
+        &[
+            "id",
+            "name",
+            "name_short",
+            "feature_type",
+            "status",
+            "port_type_code",
+            "area_official",
+            "area_calculated",
+            "source",
+            "license",
+            "attribution",
+        ],
     );
 }
 
@@ -202,10 +263,92 @@ async fn maritime_feature_tile_is_isolated_from_human_activities(pool: PgPool) {
         fixtures.feature_rows,
         "the SIPAM layer excludes retired, EFIS/GFW, and EMODNET_HA rows"
     );
-    let (_, wreck) = feature_with(features_layer, "feature_type", "WRECK");
+    let (wreck_tags, wreck) = feature_with(features_layer, "feature_type", "WRECK");
     assert_eq!(
         value(&wreck, "name").and_then(MvtValue::as_str),
         Some("BROK")
+    );
+    assert_eq!(
+        value(&wreck, "min_wreck_depth").and_then(MvtValue::as_str),
+        Some("14.2")
+    );
+    assert_eq!(
+        value(&wreck, "depth_m").and_then(MvtValue::as_str),
+        Some("12.5")
+    );
+    assert_eq!(
+        value(&wreck, "length_m").and_then(MvtValue::as_str),
+        Some("45")
+    );
+    assert_eq!(
+        value(&wreck, "width_m").and_then(MvtValue::as_str),
+        Some("12")
+    );
+    assert_eq!(
+        value(&wreck, "height_m").and_then(MvtValue::as_str),
+        Some("8")
+    );
+    assert_eq!(
+        value(&wreck, "area_official").and_then(MvtValue::as_str),
+        Some("900")
+    );
+    assert_eq!(
+        value(&wreck, "area_calculated").and_then(MvtValue::as_str),
+        Some("880.5")
+    );
+    assert_property_keys(
+        features_layer,
+        wreck_tags,
+        &[
+            "id",
+            "name",
+            "name_short",
+            "feature_type",
+            "min_wreck_depth",
+            "depth_m",
+            "length_m",
+            "width_m",
+            "height_m",
+            "area_official",
+            "area_calculated",
+            "source",
+            "license",
+            "attribution",
+        ],
+    );
+
+    let (wind_tags, sipam_wind) = feature_with(features_layer, "feature_type", "WIND_FARM");
+    assert_eq!(
+        value(&sipam_wind, "name").and_then(MvtValue::as_str),
+        Some("Morska Farma Wiatrowa")
+    );
+    assert_eq!(
+        value(&sipam_wind, "name_short").and_then(MvtValue::as_str),
+        Some("MFW")
+    );
+    assert_eq!(
+        value(&sipam_wind, "target_mw").and_then(MvtValue::as_str),
+        Some("900")
+    );
+    assert_eq!(
+        value(&sipam_wind, "n_turbines").and_then(MvtValue::as_str),
+        Some("60")
+    );
+    assert_property_keys(
+        features_layer,
+        wind_tags,
+        &[
+            "id",
+            "name",
+            "name_short",
+            "feature_type",
+            "status",
+            "target_mw",
+            "n_turbines",
+            "source",
+            "license",
+            "attribution",
+        ],
     );
     let features_text = String::from_utf8_lossy(&features_bytes);
     assert!(!features_text.contains("Baltic Power"));
@@ -360,6 +503,19 @@ async fn maritime_tiles_are_current_only_and_source_gated(pool: PgPool) {
             category.status(),
             StatusCode::BAD_REQUEST,
             "{layer_name} has no category dimension"
+        );
+
+        let source = get(
+            &app,
+            &format!("/api/v1/map/tiles/{layer_name}/0/0/0.mvt?source=SIPAM"),
+            &jar,
+            IP_GATES,
+        )
+        .await;
+        assert_eq!(
+            source.status(),
+            StatusCode::BAD_REQUEST,
+            "{layer_name} is source-specific and rejects a source filter"
         );
     }
 

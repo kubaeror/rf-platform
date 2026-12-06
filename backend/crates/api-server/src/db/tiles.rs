@@ -938,9 +938,15 @@ const CURRENT_AMATEUR_NODES_SQL: &str = tile_sql!(
 // EMODNET_HA share `external_maritime_features`, so each layer hard-codes its
 // source and feature types: the official SIPAM features never bleed into the
 // supplementary EMODnet Human Activities layer. `retired_at` rows stay hidden.
+// SIPAM popup dimensions come from `attributes->>` as text; absent factual
+// keys are NULL and therefore omitted from the tile. No CC BY-NC-SA free text
+// is ever selected.
 const CURRENT_MARITIME_ZONES_SQL: &str = tile_sql!(
     "features AS ( \
-        SELECT f.id::text AS id, f.name, f.feature_type, f.status, \
+        SELECT f.id::text AS id, f.name, f.name_short, f.feature_type, f.status, \
+               f.attributes->>'port_type_code' AS port_type_code, \
+               f.attributes->>'area_official' AS area_official, \
+               f.attributes->>'area_calculated' AS area_calculated, \
                f.source, f.license, f.attribution, \
                ST_AsMVTGeom( \
                    ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \
@@ -962,6 +968,9 @@ const CURRENT_MARITIME_ZONES_SQL: &str = tile_sql!(
 const CURRENT_MARITIME_PORTS_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT f.id::text AS id, f.name, f.name_short, f.feature_type, f.status, \
+               f.attributes->>'port_type_code' AS port_type_code, \
+               f.attributes->>'area_official' AS area_official, \
+               f.attributes->>'area_calculated' AS area_calculated, \
                f.source, f.license, f.attribution, \
                ST_AsMVTGeom( \
                    ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \
@@ -983,6 +992,17 @@ const CURRENT_MARITIME_PORTS_SQL: &str = tile_sql!(
 const CURRENT_MARITIME_FEATURES_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT f.id::text AS id, f.name, f.name_short, f.feature_type, f.status, \
+               f.attributes->>'min_wreck_depth' AS min_wreck_depth, \
+               f.attributes->>'depth_m' AS depth_m, \
+               f.attributes->>'length_m' AS length_m, \
+               f.attributes->>'width_m' AS width_m, \
+               f.attributes->>'height_m' AS height_m, \
+               f.attributes->>'area_official' AS area_official, \
+               f.attributes->>'area_calculated' AS area_calculated, \
+               f.attributes->>'target_mw' AS target_mw, \
+               f.attributes->>'n_turbines' AS n_turbines, \
+               f.attributes->>'power_mw' AS power_mw, \
+               f.attributes->>'area_sqkm' AS area_sqkm, \
                f.source, f.license, f.attribution, \
                ST_AsMVTGeom( \
                    ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \

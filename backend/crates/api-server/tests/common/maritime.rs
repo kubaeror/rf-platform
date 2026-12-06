@@ -98,7 +98,12 @@ pub async fn seed(pool: &PgPool) -> MaritimeFixtures {
         Some("Port Gdańsk"),
         Some("legal_force"),
         "MULTIPOLYGON(((18.63 54.36,18.68 54.36,18.68 54.40,18.63 54.40,18.63 54.36)))",
-        json!({"port_id": "mgm.por.0000058", "area_official": 1.2}),
+        json!({
+            "port_id": "mgm.por.0000058",
+            "port_type_code": "P",
+            "area_official": 1.2,
+            "area_calculated": 1.1
+        }),
     )
     .await;
     insert_feature(
@@ -142,8 +147,13 @@ pub async fn seed(pool: &PgPool) -> MaritimeFixtures {
         "POINT(18.55 54.6)",
         json!({
             "wreck_id": "mgm.wre.0000260",
+            "min_wreck_depth": 14.2,
             "depth_m": 12.5,
             "length_m": 45,
+            "width_m": 12,
+            "height_m": 8,
+            "area_official": 900,
+            "area_calculated": 880.5,
             "draft_m": 6,
             "description": NC_SA_SENTINEL,
             "comments": NC_SA_SENTINEL,
@@ -212,7 +222,7 @@ pub async fn seed(pool: &PgPool) -> MaritimeFixtures {
         "windfarm-test-1",
         "WIND_FARM",
         Some("Morska Farma Wiatrowa"),
-        None,
+        Some("MFW"),
         Some("planned"),
         "MULTIPOLYGON(((17.2 54.9,17.4 54.9,17.4 55.0,17.2 55.0,17.2 54.9)))",
         json!({"target_mw": 900, "n_turbines": 60}),
