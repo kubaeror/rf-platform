@@ -992,7 +992,11 @@ const CURRENT_MARITIME_PORTS_SQL: &str = tile_sql!(
 const CURRENT_MARITIME_FEATURES_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT f.id::text AS id, f.name, f.name_short, f.feature_type, f.status, \
-               f.attributes->>'min_wreck_depth' AS min_wreck_depth, \
+               COALESCE( \
+                   NULLIF(f.attributes->>'min_wreck_depth', '-9999'), \
+                   f.attributes->>'surrounding_depth', \
+                   f.attributes->>'depth_m' \
+               ) AS min_wreck_depth, \
                f.attributes->>'depth_m' AS depth_m, \
                COALESCE(f.attributes->>'length_m', f.attributes->>'length') AS length_m, \
                COALESCE(f.attributes->>'width_m', f.attributes->>'width') AS width_m, \
@@ -1006,7 +1010,12 @@ const CURRENT_MARITIME_FEATURES_SQL: &str = tile_sql!(
                    f.attributes->>'number_of_turbines' \
                ) AS n_turbines, \
                COALESCE(f.attributes->>'power_mw', f.attributes->>'target_mw') AS power_mw, \
-               COALESCE(f.attributes->>'area_sqkm', f.attributes->>'area') AS area_sqkm, \
+               COALESCE( \
+                   f.attributes->>'area_sqkm', \
+                   f.attributes->>'area', \
+                   f.attributes->>'area_official', \
+                   f.attributes->>'area_calculated' \
+               ) AS area_sqkm, \
                f.source, f.license, f.attribution, \
                ST_AsMVTGeom( \
                    ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \

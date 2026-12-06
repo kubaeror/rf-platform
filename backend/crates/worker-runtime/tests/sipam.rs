@@ -411,3 +411,27 @@ fn endpoint_validation_requires_the_canonical_host() {
         "unexpected error: {error}"
     );
 }
+
+#[test]
+fn drops_sipam_minus_9999_numeric_null_sentinels() {
+    let features = vec![feature(
+        json!({
+            "wreck_id": "mgm.wre.sentinel",
+            "min_wreck_depth": -9999,
+            "length": -9999,
+            "width": -9999,
+            "height": -9999,
+            "surrounding_depth": 42.0,
+            "short_name": "Sentinel wreck",
+        }),
+        point(18.5, 55.0),
+    )];
+    let parsed = sipam::parse_features(layer("a_view_wreck"), &features);
+    let attributes = parsed.features[0].attributes.as_object().unwrap();
+
+    assert!(!attributes.contains_key("min_wreck_depth"));
+    assert!(!attributes.contains_key("length"));
+    assert!(!attributes.contains_key("width"));
+    assert!(!attributes.contains_key("height"));
+    assert_eq!(attributes["surrounding_depth"], json!(42.0));
+}

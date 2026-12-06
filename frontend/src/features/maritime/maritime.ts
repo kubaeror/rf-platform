@@ -236,7 +236,10 @@ export function maritimeDimensionsSummary(
       properties.turbines,
   )
   const area = parseMaritimeNumber(
-    properties.area_sqkm ?? properties.area,
+    properties.area_sqkm ??
+      properties.area ??
+      properties.area_official ??
+      properties.area_calculated,
   )
 
   if (depth !== null) {
@@ -340,7 +343,7 @@ export function maritimeFeaturePopupHtml(
       'Powierzchnia',
       formatMaritimeMetric(
         properties.area_official ?? properties.area_calculated,
-        'm²',
+        'km²',
       ),
     ],
     [

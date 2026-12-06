@@ -311,6 +311,7 @@ async fn maritime_feature_tile_is_isolated_from_human_activities(pool: PgPool) {
             "height_m",
             "area_official",
             "area_calculated",
+            "area_sqkm",
             "source",
             "license",
             "attribution",

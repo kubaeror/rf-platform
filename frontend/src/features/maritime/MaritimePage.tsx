@@ -203,7 +203,7 @@ function ZonesTable({ zones }: { zones: MaritimeFeature[] }) {
               <TableCell>{maritimeFeatureTypeLabel(zone.feature_type)}</TableCell>
               <TableCell>{zone.status ?? EMPTY_VALUE}</TableCell>
               <TableCell className="text-right">
-                {metricCell(zone.properties.area_official, 'm²')}
+                {metricCell(zone.properties.area_official, 'km²')}
               </TableCell>
               <TableCell>{zone.source}</TableCell>
             </TableRow>

@@ -176,7 +176,7 @@ describe('maritime popups', () => {
     expect(html).toContain('<dt>Szerokość</dt><dd>15 m</dd>')
     expect(html).toContain('<dt>Wysokość</dt><dd>8 m</dd>')
     expect(html).toContain('<dt>Powierzchnia</dt><dd>')
-    expect(html).toContain('m²')
+    expect(html).toContain('km²')
     expect(html).toContain('<dt>Źródło</dt><dd>SIPAM</dd>')
     expect(html).toContain('<dt>Licencja</dt><dd>CC BY 3.0 PL</dd>')
     expect(html).toContain(MARITIME_SIPAM_ATTRIBUTION)

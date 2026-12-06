@@ -653,9 +653,6 @@ because the shared fetch-budget engine also uses it as the minimum retry
 interval, so a failed run may retry after one hour; their real cadence remains
 the worker `schedule` values: SIPAM monthly (`2592000s`), EMODnet Bathymetry and
 Seabed Habitats quarterly (`7776000s`), and Human Activities weekly (`604800s`).
-EFIS and GFW stay `enabled=false, license_status='pending'` because EFIS has no
-reuse licence and GFW is CC BY-NC 4.0; neither has a worker app or data surface
-in C12a.
 The shared fetch-budget engine reserves one unit per worker run, not per HTTP
 request: a SIPAM run makes 14 first-page requests plus pagination/retries but
 consumes one of its 30 daily budget units. The `GIOS` source is seeded

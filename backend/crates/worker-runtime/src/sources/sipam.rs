@@ -269,6 +269,13 @@ fn timestamp(properties: &Map<String, Value>, key: &str) -> Option<DateTime<Utc>
 fn factual_attributes(properties: &Map<String, Value>) -> Value {
     let mut attributes = Map::new();
     for (key, value) in properties {
+        if let Value::Number(number) = value
+            && number.as_f64() == Some(-9999.0)
+        {
+            // SIPAM uses -9999 as its numeric null sentinel for unknown wreck
+            // depth/dimensions. Never store it as a real measurement.
+            continue;
+        }
         if is_factual_key(key)
             && matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
         {
