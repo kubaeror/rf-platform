@@ -92,7 +92,8 @@ VALUES
 ON CONFLICT (key) DO NOTHING;
 
 -- Worker seeds. `c13-atlas` is the only C13a app; `c13-peeringdb` is a catalog
--- placeholder and stays disabled with the `PEERINGDB_` secret prefix reserved.
+-- placeholder and stays disabled. PeeringDB anonymous read is sufficient at its
+-- 20/min limit, so no secret prefix is reserved until a key is actually needed.
 INSERT INTO worker_catalog
     (worker, source_key, category, data_category, worker_kind, fetch_mode,
      deployment_kind, health_mode, endpoint, schedule, priority, enabled,
@@ -108,7 +109,7 @@ VALUES
         'c13-peeringdb', 'PEERINGDB', 'GEOSPATIAL', 'GEOSPATIAL', 'FETCH_SYNC',
         'HTTP_JSON', 'service', 'interval',
         'https://www.peeringdb.com/api/ix?country=PL', '86400s', 51, false,
-        true, true, 'PEERINGDB_', NULL
+        true, false, NULL, NULL
     )
 ON CONFLICT (worker) DO NOTHING;
 

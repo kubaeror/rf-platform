@@ -6968,7 +6968,7 @@ BEGIN
             ('c13-peeringdb', 'PEERINGDB', 'GEOSPATIAL', 'GEOSPATIAL',
              'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
              'https://www.peeringdb.com/api/ix?country=PL', '86400s', 51,
-             false, true, true, 'PEERINGDB_', NULL::int)
+             false, true, false, NULL::text, NULL::int)
         ) AS e (
             worker, source_key, category, data_category, worker_kind,
             fetch_mode, deployment_kind, health_mode, endpoint, schedule,
