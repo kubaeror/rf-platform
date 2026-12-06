@@ -339,7 +339,6 @@ const FEATURE_QUERY_VALUES: Record<string, string> = {
   SAFETY_ZONE: 'safety_zone',
   CABLE_PIPELINE: 'cable_pipeline',
   WIND_FARM: 'wind_farm',
-  INVESTMENT_PERMIT: 'investment_permit',
 }
 
 const FEATURE_QUERY_TYPES: MaritimeFeatureQueryType[] = Object.entries(
@@ -409,29 +408,51 @@ function FeaturePanel({
 }) {
   const [type, setType] = useState(ALL)
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(0)
   const query = useDebouncedValue(search).trim()
-  const queries = useMaritimeFeatureGroups(featureQueryTypes(allowedTypes), {
+  const groups = useMaritimeFeatureGroups(featureQueryTypes(allowedTypes), {
     selectedType: type === ALL ? undefined : type,
     q: query || undefined,
+    page,
   })
 
-  const items = queries.flatMap((result) => result.data?.items ?? [])
-  const total = queries.reduce(
-    (sum, result) => sum + (result.data?.total ?? 0),
+  // Deduplicate by id in case a page boundary overlaps while offset paging is
+  // running; the server total is taken only from each type's first page.
+  const items = Array.from(
+    new Map(
+      groups
+        .flatMap((group) => group.pages.flatMap((result) => result.data?.items ?? []))
+        .map((item) => [item.id, item]),
+    ).values(),
+  )
+  const total = groups.reduce(
+    (sum, group) => sum + (group.pages[0]?.data?.total ?? 0),
     0,
   )
-  const isPending = queries.some((result) => result.isPending)
-  const isError = queries.some((result) => result.isError)
-  const isFetching = queries.some((result) => result.isFetching)
+  const isPending =
+    groups.length > 0 &&
+    groups.every((group) => group.pages.every((result) => result.isPending))
+  const isError = groups.some((group) =>
+    group.pages.some((result) => result.isError),
+  )
+  const isFetching = groups.some((group) =>
+    group.pages.some((result) => result.isFetching),
+  )
   const hasActiveFilters = type !== ALL || search.trim() !== ''
+  const hasMore = items.length < total
 
   function clearFilters() {
     setType(ALL)
     setSearch('')
+    setPage(0)
   }
 
   function refetch() {
-    void Promise.all(queries.map((result) => result.refetch()))
+    void Promise.all(
+      groups.flatMap((group) =>
+        group.pages.map((result) => result.refetch()),
+      ),
+    )
   }
 
   return (
@@ -442,6 +463,7 @@ function FeaturePanel({
           placeholder="nazwa obiektu"
           value={search}
           onChange={(value) => {
+            setPage(0)
             setSearch(value)
           }}
         />
@@ -450,6 +472,7 @@ function FeaturePanel({
           ariaLabel={typeAriaLabel}
           value={type}
           onChange={(value) => {
+            setPage(0)
             setType(value)
           }}
         >
@@ -479,9 +502,20 @@ function FeaturePanel({
 
       {items.length > 0 ? <FeaturesTable features={items} /> : null}
 
-      <p className="text-xs text-muted-foreground">
-        {isFetching ? 'Ładowanie…' : `Łącznie: ${formatCount(total)}`}
-      </p>
+      <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+        <span>{`Wyświetlono ${formatCount(items.length)} z ${formatCount(total)}`}</span>
+        {hasMore ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isFetching}
+            onClick={() => setPage((current) => current + 1)}
+          >
+            {isFetching ? 'Ładowanie…' : 'Pokaż więcej'}
+          </Button>
+        ) : null}
+      </div>
     </div>
   )
 }
@@ -876,6 +910,7 @@ function HumanActivityPanel() {
           <SelectItem value="Construction">W budowie</SelectItem>
           <SelectItem value="Planned">Planowana</SelectItem>
           <SelectItem value="Approved">Zatwierdzona</SelectItem>
+          <SelectItem value="Active">Aktywna</SelectItem>
         </FilterSelect>
         {hasActiveFilters ? (
           <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>

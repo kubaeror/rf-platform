@@ -3430,7 +3430,7 @@ describe('maritime layers', () => {
           name: 'Wrak testowy',
           feature_type: 'WRECK',
           min_wreck_depth: '42.5',
-          length_m: '120',
+          length: '120',
           source: 'SIPAM',
           license: 'CC BY 3.0 PL',
         },
@@ -3488,6 +3488,10 @@ describe('maritime layers', () => {
           eunis2019_code: 'MB33',
           eunis_level2: 'MB3: Infralittoral coarse sediment',
           substrate: 'Coarse substrate',
+          biozone: 'Infralittoral',
+          energy_class: 'Moderate',
+          salinity: 'Brackish',
+          oxygen: 'Well oxygenated',
           source: 'EMODNET_HABITATS',
           license: 'CC BY 4.0',
           attribution: MARITIME_HABITATS_ATTRIBUTION,
@@ -3506,8 +3510,43 @@ describe('maritime layers', () => {
 
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
+    expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
+    expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
+    expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
     expect(html).toContain('modelowane')
     expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
+  it('lets live markers win a mixed click over maritime layers', async () => {
+    const onSelectLive = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          name: 'Wrak testowy',
+          feature_type: 'WRECK',
+          source: 'SIPAM',
+        },
+        layer: { id: LAYER_IDS.maritimeFeatureWreckCircles },
+      },
+      {
+        properties: { id: 'repeater-1' },
+        layer: { id: LAYER_IDS.liveRepeaterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectLive })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 54.5, lng: 18.5 },
+    })
+
+    expect(onSelectLive).toHaveBeenCalledWith({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+    expect(mocks.popup.setHTML).not.toHaveBeenCalled()
   })
 
   it('renders the six maritime sub-toggles in a Morze group, default off', async () => {

@@ -955,6 +955,27 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              // Live and mesh markers are rendered above the maritime layers
+              // in LAYER_ORDER; they must win a mixed click even if a
+              // maritime feature comes first in queryRenderedFeatures.
+              const meshNode = features.find((feature) =>
+                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (meshNode) {
+                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
+                return
+              }
+
+              for (const feature of features) {
+                const selection = liveSelectionFromFeature(feature)
+
+                if (selection) {
+                  callbacksRef.current.onSelectLive(selection)
+                  return
+                }
+              }
+
               const maritimeFeature = features.find((feature) =>
                 MARITIME_FEATURE_LAYERS.has(feature.layer?.id ?? ''),
               )
@@ -1028,24 +1049,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               if (lorawanGateway) {
                 openPopup(lorawanPopupHtml(lorawanGateway.properties ?? {}))
                 return
-              }
-
-              const meshNode = features.find((feature) =>
-                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
-              )
-
-              if (meshNode) {
-                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
-                return
-              }
-
-              for (const feature of features) {
-                const selection = liveSelectionFromFeature(feature)
-
-                if (selection) {
-                  callbacksRef.current.onSelectLive(selection)
-                  return
-                }
               }
 
               // D-RAP is a background fill: every point or area layer wins.

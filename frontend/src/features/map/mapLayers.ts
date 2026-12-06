@@ -1028,7 +1028,7 @@ function maritimePortCircleLayer(): AddLayerObject {
 const FEATURE_AREA_FILTER: FilterSpecification = [
   'in',
   ['get', 'feature_type'],
-  ['literal', ['RESTRICTED_ZONE', 'SAFETY_ZONE', 'WIND_FARM', 'INVESTMENT_PERMIT']],
+  ['literal', ['RESTRICTED_ZONE', 'SAFETY_ZONE', 'WIND_FARM']],
 ]
 
 function maritimeFeatureAreaFillLayer(): AddLayerObject {

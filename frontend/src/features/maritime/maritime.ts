@@ -70,10 +70,13 @@ export const MARITIME_SAFETY_TYPES = [
   'SAFETY_ZONE',
 ] as const
 
+/**
+ * SIPAM worker coverage only. `a_view_investment_permit` is not ingested in
+ * C12a, so no dead investment-permit filter or legend entry is exposed.
+ */
 export const MARITIME_INFRASTRUCTURE_TYPES = [
   'CABLE_PIPELINE',
   'WIND_FARM',
-  'INVESTMENT_PERMIT',
 ] as const
 
 export const MARITIME_HUMAN_ACTIVITY_TYPES = [
@@ -220,10 +223,21 @@ export function maritimeDimensionsSummary(
   const depth = parseMaritimeNumber(
     properties.min_wreck_depth ?? properties.depth_m,
   )
-  const length = parseMaritimeNumber(properties.length_m)
-  const power = parseMaritimeNumber(properties.power_mw ?? properties.target_mw)
-  const turbines = parseMaritimeNumber(properties.n_turbines)
-  const area = parseMaritimeNumber(properties.area_sqkm)
+  // The worker stores bare keys (`length`, `width`, …); the MVT coalesces some
+  // of them to `_m`/`_mw` names. Read both so old and new tiles render alike.
+  const length = parseMaritimeNumber(properties.length_m ?? properties.length)
+  const power = parseMaritimeNumber(
+    properties.power_mw ?? properties.target_mw,
+  )
+  const turbines = parseMaritimeNumber(
+    properties.n_turbines ??
+      properties.turbine_count ??
+      properties.number_of_turbines ??
+      properties.turbines,
+  )
+  const area = parseMaritimeNumber(
+    properties.area_sqkm ?? properties.area,
+  )
 
   if (depth !== null) {
     parts.push(`gł. ${formatMaritimeNumber(depth)} m`)
@@ -310,9 +324,18 @@ export function maritimeFeaturePopupHtml(
         'm',
       ),
     ],
-    ['Długość', formatMaritimeMetric(properties.length_m, 'm')],
-    ['Szerokość', formatMaritimeMetric(properties.width_m, 'm')],
-    ['Wysokość', formatMaritimeMetric(properties.height_m, 'm')],
+    [
+      'Długość',
+      formatMaritimeMetric(properties.length_m ?? properties.length, 'm'),
+    ],
+    [
+      'Szerokość',
+      formatMaritimeMetric(properties.width_m ?? properties.width, 'm'),
+    ],
+    [
+      'Wysokość',
+      formatMaritimeMetric(properties.height_m ?? properties.height, 'm'),
+    ],
     [
       'Powierzchnia',
       formatMaritimeMetric(
@@ -320,12 +343,24 @@ export function maritimeFeaturePopupHtml(
         'm²',
       ),
     ],
-    ['Powierzchnia (km²)', formatMaritimeMetric(properties.area_sqkm, 'km²')],
+    [
+      'Powierzchnia (km²)',
+      formatMaritimeMetric(properties.area_sqkm ?? properties.area, 'km²'),
+    ],
     [
       'Moc',
       formatMaritimeMetric(properties.power_mw ?? properties.target_mw, 'MW'),
     ],
-    ['Turbiny', formatMaritimeNumber(properties.n_turbines, 0)],
+    [
+      'Turbiny',
+      formatMaritimeNumber(
+        properties.n_turbines ??
+          properties.turbine_count ??
+          properties.number_of_turbines ??
+          properties.turbines,
+        0,
+      ),
+    ],
     ...sourceRows(properties),
   ]
 
@@ -451,11 +486,6 @@ export const MARITIME_RESTRICTION_LEGEND: readonly {
   { type: 'WRECK', label: 'Wrak', color: '#f472b6' },
   { type: 'CABLE_PIPELINE', label: 'Kabel/rurociąg', color: '#eab308' },
   { type: 'WIND_FARM', label: 'Morska farma wiatrowa', color: '#a78bfa' },
-  {
-    type: 'INVESTMENT_PERMIT',
-    label: 'Pozwolenie inwestycyjne',
-    color: '#2dd4bf',
-  },
 ]
 
 export const MARITIME_RESTRICTION_COLOR_EXPRESSION: ExpressionSpecification = [

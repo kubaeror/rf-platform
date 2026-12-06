@@ -101,9 +101,9 @@ function makeFeature(
     feature_type: 'WRECK',
     properties: {
       min_wreck_depth: '42.5',
-      length_m: '120',
-      width_m: '15',
-      height_m: '8',
+      length: '120',
+      width: '15',
+      height: '8',
     },
     ...overrides,
   })
@@ -364,7 +364,7 @@ describe('MaritimePage', () => {
       external_id: 'cable-1',
       name: 'Kabel podmorski',
       feature_type: 'CABLE_PIPELINE',
-      properties: { length_m: '1250' },
+      properties: { length: '1250' },
     })
     const wreck = makeFeature()
     server.use(featuresHandler([cable, wreck]))
@@ -379,6 +379,68 @@ describe('MaritimePage', () => {
     expect(screen.getByText('Kabel/rurociąg')).toBeInTheDocument()
     expect(screen.getByText('dł. 1250 m')).toBeInTheDocument()
     expect(screen.queryByText('Wrak testowy')).not.toBeInTheDocument()
+  })
+
+  it('loads the next 200-row page instead of truncating a large type', async () => {
+    const user = userEvent.setup()
+    const wreck = (index: number) =>
+      makeFeature({
+        id: `99999999-9999-4999-8999-99999999999${index}`,
+        external_id: `wreck-${index}`,
+        name: `Wrak ${index}`,
+        feature_type: 'WRECK',
+      })
+
+    server.use(
+      http.get('/api/v1/maritime/features', ({ request }) => {
+        const url = new URL(request.url)
+        requests.features.push(url)
+
+        if (url.searchParams.get('type') !== 'wreck') {
+          return HttpResponse.json(page([], 0))
+        }
+
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const items =
+          offset === 0
+            ? [wreck(1), wreck(2)]
+            : offset === 200
+              ? [wreck(3)]
+              : []
+
+        return HttpResponse.json({
+          items,
+          total: 598,
+          limit: 200,
+          offset,
+        })
+      }),
+    )
+
+    renderPage()
+    await user.click(
+      await screen.findByRole('button', { name: 'Bezpieczeństwo' }),
+    )
+
+    expect(await screen.findByText('Wrak 1')).toBeInTheDocument()
+    expect(screen.getByText('Wyświetlono 2 z 598')).toBeInTheDocument()
+
+    requests.features.length = 0
+    await user.click(screen.getByRole('button', { name: 'Pokaż więcej' }))
+
+    await waitFor(() => {
+      expect(
+        requests.features.some(
+          (url) =>
+            url.searchParams.get('type') === 'wreck' &&
+            url.searchParams.get('offset') === '200',
+        ),
+      ).toBe(true)
+    })
+
+    expect(await screen.findByText('Wrak 3')).toBeInTheDocument()
+    expect(screen.getByText('Wyświetlono 3 z 598')).toBeInTheDocument()
+    expect(screen.getByText('Wrak 1')).toBeInTheDocument()
   })
 
   it('renders bathymetry with the not-for-navigation warning and habitat filters', async () => {
@@ -488,6 +550,19 @@ describe('MaritimePage', () => {
       expect(
         requests.humanActivities.at(-1)?.searchParams.get('type'),
       ).toBe('pipeline')
+    })
+
+    requests.humanActivities.length = 0
+    await selectOption(
+      user,
+      'Filtr statusu aktywności człowieka',
+      'Aktywna',
+    )
+
+    await waitFor(() => {
+      expect(
+        requests.humanActivities.at(-1)?.searchParams.get('status'),
+      ).toBe('Active')
     })
   })
 

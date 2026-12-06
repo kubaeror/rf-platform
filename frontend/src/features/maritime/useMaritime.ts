@@ -2,13 +2,13 @@ import {
   keepPreviousData,
   useQueries,
   useQuery,
+  type UseQueryResult,
 } from '@tanstack/react-query'
 
 import { apiFetch } from '@/lib/api'
 import type {
   MaritimeBathymetryParams,
   MaritimeBathymetryResponse,
-  MaritimeFeaturesParams,
   MaritimeFeaturesResponse,
   MaritimeHabitatsParams,
   MaritimeHabitatsResponse,
@@ -43,19 +43,6 @@ export function useMaritimePorts(params: MaritimePortsParams) {
   })
 }
 
-/** SIPAM safety and infrastructure features (current-only). */
-export function useMaritimeFeatures(params: MaritimeFeaturesParams) {
-  return useQuery<MaritimeFeaturesResponse>({
-    queryKey: ['maritime-features', params],
-    queryFn: ({ signal }) =>
-      apiFetch<MaritimeFeaturesResponse>('/api/v1/maritime/features', {
-        query: params,
-        signal,
-      }),
-    placeholderData: keepPreviousData,
-  })
-}
-
 export interface MaritimeFeatureQueryType {
   /** Stored feature-type code, e.g. `WRECK`. */
   stored: string
@@ -63,35 +50,64 @@ export interface MaritimeFeatureQueryType {
   query: string
 }
 
+/** The API clamps `limit` to this maximum; load-more advances `offset`. */
+export const MARITIME_FEATURE_PAGE_SIZE = 200
+
+export interface MaritimeFeatureGroup {
+  type: MaritimeFeatureQueryType
+  /** Page results in offset order; `pages[0]` carries the server total. */
+  pages: UseQueryResult<MaritimeFeaturesResponse, Error>[]
+}
+
 /**
  * Fetch one SIPAM feature group per allowed type. The API accepts a single
  * `type` filter, so this keeps a safety/infrastructure table from mixing or
  * paging through unrelated feature types. When the user selects one type only
- * that query runs.
+ * that query runs. `page` is zero-based and each page requests the next
+ * `MARITIME_FEATURE_PAGE_SIZE` rows for every active type, so a large type is
+ * never silently truncated.
  */
 export function useMaritimeFeatureGroups(
   types: readonly MaritimeFeatureQueryType[],
-  params: { selectedType?: string; q?: string },
-) {
+  params: { selectedType?: string; q?: string; page?: number },
+): MaritimeFeatureGroup[] {
   const active = params.selectedType
     ? types.filter((type) => type.stored === params.selectedType)
     : types
-
-  return useQueries({
-    queries: active.map((type) => ({
-      queryKey: ['maritime-features', { type: type.query, q: params.q ?? null }],
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        apiFetch<MaritimeFeaturesResponse>('/api/v1/maritime/features', {
-          query: {
+  const pageCount = Math.max(0, params.page ?? 0) + 1
+  const queries = useQueries({
+    queries: active.flatMap((type) =>
+      Array.from({ length: pageCount }, (_, pageIndex) => ({
+        queryKey: [
+          'maritime-features',
+          {
             type: type.query,
-            q: params.q,
-            limit: 200,
+            q: params.q ?? null,
+            offset: pageIndex * MARITIME_FEATURE_PAGE_SIZE,
           },
-          signal,
-        }),
-      placeholderData: keepPreviousData,
-    })),
+        ],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          apiFetch<MaritimeFeaturesResponse>('/api/v1/maritime/features', {
+            query: {
+              type: type.query,
+              q: params.q,
+              limit: MARITIME_FEATURE_PAGE_SIZE,
+              offset: pageIndex * MARITIME_FEATURE_PAGE_SIZE,
+            },
+            signal,
+          }),
+        placeholderData: keepPreviousData,
+      })),
+    ),
   })
+
+  return active.map((type, index) => ({
+    type,
+    pages: queries.slice(
+      index * pageCount,
+      (index + 1) * pageCount,
+    ) as MaritimeFeatureGroup['pages'],
+  }))
 }
 
 /** EMODnet DTM 2024 bathymetry contours plus the navigation warning. */

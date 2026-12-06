@@ -8,6 +8,7 @@ import {
   MARITIME_EUNIS_LEVEL2_LEGEND,
   MARITIME_HABITATS_ATTRIBUTION,
   MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_INFRASTRUCTURE_TYPES,
   MARITIME_PENDING_NOTE,
   MARITIME_RESTRICTION_LEGEND,
   MARITIME_SECTIONS,
@@ -106,18 +107,39 @@ describe('maritime feature formatting', () => {
     expect(
       maritimeDimensionsSummary({
         min_wreck_depth: '42.5',
-        length_m: '120',
-        width_m: '15',
+        length: '120',
+        width: '15',
       }),
     ).toBe('gł. 42,5 m · dł. 120 m')
 
+    // The MVT coalesces to `_m`/`_mw`; both spellings must work.
     expect(
       maritimeDimensionsSummary({
+        length_m: '90',
         power_mw: '21',
         n_turbines: '7',
         area_sqkm: '3.5',
       }),
-    ).toBe('21 MW · turbin: 7 · 3,5 km²')
+    ).toBe('dł. 90 m · 21 MW · turbin: 7 · 3,5 km²')
+
+    // Real SIPAM/EMODnet worker keys.
+    expect(
+      maritimeDimensionsSummary({
+        length: '120',
+        target_mw: '100',
+        turbine_count: '8',
+        area: '4.25',
+      }),
+    ).toBe('dł. 120 m · 100 MW · turbin: 8 · 4,25 km²')
+
+    expect(
+      maritimeDimensionsSummary({
+        length: '120',
+        target_mw: '100',
+        number_of_turbines: '9',
+        area: '4.5',
+      }),
+    ).toBe('dł. 120 m · 100 MW · turbin: 9 · 4,5 km²')
 
     expect(maritimeDimensionsSummary({})).toBe('—')
   })
@@ -132,9 +154,9 @@ describe('maritime popups', () => {
     status: 'obowiązujący',
     min_wreck_depth: '42.5',
     depth_m: '30',
-    length_m: '120',
-    width_m: '15',
-    height_m: '8',
+    length: '120',
+    width: '15',
+    height: '8',
     area_official: '1000',
     source: 'SIPAM',
     license: 'CC BY 3.0 PL',
@@ -168,8 +190,8 @@ describe('maritime popups', () => {
       feature_type: 'WIND_FARM_POINT',
       status: 'Operational',
       power_mw: '21',
-      n_turbines: '7',
-      area_sqkm: '3.5',
+      number_of_turbines: '7',
+      area: '3.5',
       source: 'EMODNET_HA',
       license: 'CC BY 4.0',
       attribution: MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
@@ -216,6 +238,10 @@ describe('maritime popups', () => {
       eunis_level2: 'MB3: Infralittoral coarse sediment',
       substrate: 'Coarse substrate',
       biozone: 'Infralittoral',
+      energy_class: 'Moderate',
+      salinity: 'Brackish',
+      oxygen: 'Well oxygenated',
+      msfd_bbht: 'Infralittoral coarse sediment',
       confidence: 'MEDIUM',
       source: 'EMODNET_HABITATS',
       license: 'CC BY 4.0',
@@ -227,6 +253,13 @@ describe('maritime popups', () => {
       '<dt>Poziom 2</dt><dd>MB3: Infralittoral coarse sediment</dd>',
     )
     expect(html).toContain('<dt>Substrat</dt><dd>Coarse substrate</dd>')
+    expect(html).toContain('<dt>Biozona</dt><dd>Infralittoral</dd>')
+    expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
+    expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
+    expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
+    expect(html).toContain(
+      '<dt>MSFD BBHT</dt><dd>Infralittoral coarse sediment</dd>',
+    )
     expect(html).toContain('<dt>Pewność</dt><dd>MEDIUM</dd>')
     expect(html).toContain('modelowane')
     expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
@@ -276,5 +309,12 @@ describe('maritime legends', () => {
       'Approved',
       'unknown',
     ])
+  })
+
+  it('never exposes the un-ingested investment-permit option', () => {
+    expect(MARITIME_INFRASTRUCTURE_TYPES).not.toContain('INVESTMENT_PERMIT')
+    expect(MARITIME_RESTRICTION_LEGEND.map((entry) => entry.type)).not.toContain(
+      'INVESTMENT_PERMIT',
+    )
   })
 })
