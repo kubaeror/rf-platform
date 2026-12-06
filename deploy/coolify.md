@@ -144,7 +144,7 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), or a PeeringDB app (C13a seeds only a disabled/pending `c13-peeringdb` catalog row). `rf-opencellid-worker` is the only Phase C worker with a source API secret: it reads `OPENCELLID_API_KEY` from the Coolify shared environment and never from CI, the repository, an image layer, or a log line. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), or a PeeringDB app (C13a seeds only a disabled/pending `c13-peeringdb` catalog row). `rf-opencellid-worker` is the only Phase C worker with a source API secret: it reads `OPENCELLID_API_KEY` from its app environment and never from CI, the repository, an image layer, or a log line. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
@@ -166,6 +166,8 @@ the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
 SatNOGS, NOAA SWPC, GIOŚ, RIPE Atlas, and Packet Broker endpoints are key-free,
 so no source API key is needed. OpenCelliD is the exception: its country export
 is token-gated, and only `rf-opencellid-worker` reads `OPENCELLID_API_KEY`.
+The worker endpoint comes from its `worker_catalog` row; the source-catalog
+`bulk_source_url` is only a test/ops override.
 `S3_*` is a runtime
 secret: the worker apps use the API's manual-import bucket/credentials unless a
 dedicated worker credential is provisioned, and it must never be baked into the
@@ -195,7 +197,7 @@ image or CI.
 | `rf-emodnet-seabed-habitats-worker` | `emodnet-seabed-habitats` | 90 days (1 h retry) | EMODnet EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) into `external_seabed_habitats`; about 410 `MultiPolygon`s. CC BY 4.0, key-free, `MEDIUM` confidence. The HELCOM layer is never requested because its sampled geometry was null. Needs at least 300 polygons; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
 | `rf-emodnet-human-activities-worker` | `emodnet-human-activities` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers into `external_maritime_features` (`source='EMODNET_HA'`): wind-farm points 26, wind-farm polygons 7, pipelines 17, and ports 6. CC BY 4.0, key-free, `MEDIUM` confidence. **Check each layer's GeoNetwork metadata before enabling it**: the general CC BY 4.0 applies “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored; `notes` and place free text are dropped. Per-layer minimums and 50% guards; a failed layer keeps its rows. Never writes UKE/C11/C8a tables and never merges into SIPAM rows. |
 | `rf-c13-atlas-worker` | `c13-atlas` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`; 831 probes in the 2026-12-06 snapshot (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Validates `count`/`results` and every positive `id`, rejects more than 1,000 rows, requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times. Coordinates are approximate/obfuscated (`precision='obfuscated'`); null geometry stays NULL and is never mapped. Absent probes are marked `active=false`, never deleted. Owner `description`/address text is never stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements/results. Never writes UKE/C11/C8a/C12a tables. **Do not create a PeeringDB app**: C13a has only a disabled/pending `c13-peeringdb` catalog row. |
-| `rf-opencellid-worker` | `opencellid` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated with `OPENCELLID_API_KEY`) into `cell_sites`; at most two downloads per day. The production gzip is headerless; the worker accepts an optional exact header and rejects a header-like mismatch, filters MCC 260, and stores radio/MCC/MNC/LAC/CID, PSC/PCI, estimated coordinates, `range_m`/`samples`, and upstream first/updated times. Coordinates outside the Poland envelope keep `location=NULL`; they are detail-only and never mapped or derived. Requires at least 50,000 valid rows and 50% of current active, upserts in one transaction, marks absent rows `active=false`, and retries 401/429 only on the next day; 5xx retries three times. A 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 exact attribution on every row. Never writes UKE/C11/C8a/C12a/C13a tables, stores the token, or logs the token URL. |
+| `rf-opencellid-worker` | `opencellid` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated with `OPENCELLID_API_KEY`) into `cell_sites`; at most two downloads per day. The production gzip is headerless; the worker accepts an optional exact header and rejects a header-like mismatch, filters MCC 260, and stores radio/MCC/MNC/LAC/CID, PSC/PCI, estimated coordinates, `range_m`/`samples`, and upstream first/updated times. The worker reads the endpoint from its `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. Coordinates outside the Poland envelope keep `location=NULL`; they are detail-only and never mapped or derived. Requires at least 50,000 valid rows and 50% of current active, upserts in one transaction, marks absent rows `active=false`, and retries 401/429 only on the next day; 5xx retries three times. A 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 exact attribution on every row. Never writes UKE/C11/C8a/C12a/C13a tables, stores the token, or logs the token URL. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
 The `DVREF` source and `dvref-ysf` worker row are seeded `enabled=false`; no
@@ -234,9 +236,9 @@ after the API/frontend release; it is key-free and needs no source API secret.
 license_status='pending'`, and C13a has no `c13-peeringdb` worker code or data
 surface. Create `rf-opencellid-worker` (`WORKER_SOURCE=opencellid`) only after
 this branch is merged and the API/frontend release is live; it reads
-`OPENCELLID_API_KEY`, which is already present in the Coolify environment
-shared env. Do not add the token to CI, the repository, the image, the worker
-catalog, `fetch_cache`, `raw`, or logs. The image deploy workflow does not
+`OPENCELLID_API_KEY` from its own app environment. Do not add the token to CI,
+the repository, the image, a shared environment, the worker catalog,
+`fetch_cache`, `raw`, or logs. The image deploy workflow does not
 patch their UUIDs, so
 deploy them manually
 and confirm each writes
@@ -566,9 +568,9 @@ after the migration so `rf_api` receives DML on `cell_sites`; the current
 production connection uses `rf_owner`, which already has access. Create one
 worker app, `rf-opencellid-worker`, with `WORKER_SOURCE=opencellid`, the shared
 `DATABASE_URL`/`S3_*` environment, one replica, restart always,
-`ports_exposes=8080`, and no domain. It also needs `OPENCELLID_API_KEY`, which
-is already in the Coolify environment shared env; do not create it again in a
-committed file, CI, or the worker catalog. The token-gated URL must never
+`ports_exposes=8080`, and no domain. It also needs `OPENCELLID_API_KEY` in its
+app environment; do not create it again in a committed file, CI, a shared
+environment, or the worker catalog. The token-gated URL must never
 appear in logs, errors, `fetch_cache.request_key` (the worker uses the redacted
 key `opencellid:mcc:260`), or `raw`.
 
@@ -1198,12 +1200,12 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
 
-`OPENCELLID_API_KEY` is a worker-only runtime secret. It is already present in
-the Coolify environment shared env; only `rf-opencellid-worker`
+`OPENCELLID_API_KEY` is a worker-only runtime secret. It belongs in the
+`rf-opencellid-worker` app environment; only that app
 (`WORKER_SOURCE=opencellid`) needs it. Do not add it to the API, frontend,
-migration job, CI variables/secrets, the repository, an image layer, the
-worker catalog, `fetch_cache`, or logs. The worker redacts the token-bearing
-download URL and stores no token in `raw`.
+migration job, a shared environment, CI variables/secrets, the repository, an
+image layer, the worker catalog, `fetch_cache`, or logs. The worker redacts the
+token-bearing download URL and stores no token in `raw`.
 
 The API uses S3 only for manual imports: in production it requires the five
 `S3_*` variables for the `rf-raw` bucket, and the manual-import store falls back

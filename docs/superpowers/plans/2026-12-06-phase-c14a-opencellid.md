@@ -19,7 +19,7 @@ merge/deploy steps. Nothing is merged or deployed from this branch. Migration
 
 - Source `OPENCELLID`, worker `opencellid`, enabled/approved; CLI `opencellid`; worker schedule `86400s`, retry `3600s`.
 - CC BY-SA 4.0. Exact attribution: `Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.` Show it in the API metadata, map attribution, and detail panel. ShareAlike applies to the derived cell layer.
-- Token: `OPENCELLID_API_KEY` only in Coolify runtime env (already added as an environment shared variable). Never commit, test against, log, or store the token in `fetch_cache`/`raw`. The worker URL is redacted in logs/errors.
+- Token: `OPENCELLID_API_KEY` only in the `rf-opencellid-worker` app environment. Never commit, test against, log, or store the token in `fetch_cache`/`raw`. The worker URL is redacted in logs/errors.
 - Download only `https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz` with the token; Poland MCC 260 only. Use ETag/Last-Modified with a redacted cache key. Max 2 file downloads/day; one run per day.
 - Table `cell_sites` is source-isolated. Never write UKE `stations`/`network_sites`, C11 `broadcast_*`, C8a `amateur_*`, C12a `external_*`, or C13a `infra_atlas_probe`.
 - Estimated positions: expose `range_m` and the “estimated position” caveat; never imply exact tower coordinates. Invalid coordinates keep the row with `location=NULL`.
@@ -132,7 +132,7 @@ merge/deploy steps. Nothing is merged or deployed from this branch. Migration
 - Modify: `README.md`, `deploy/coolify.md`, `docs/runbooks/restore-drill.md`, Phase C plan/ledger.
 
 **Interfaces:**
-- Docs: CC BY-SA 4.0/ShareAlike, exact attribution, token only in Coolify shared env, Poland MCC 260 export, estimated positions/range, 2 downloads/day, row counts (about 1.6M logical all-time; actual export count from first run), no UKE writes.
-- Deploy: migration 0039, API/frontend, `rf-opencellid-worker` (`WORKER_SOURCE=opencellid`) with shared env `OPENCELLID_API_KEY`; verify first run row count/last-modified; no token in CI.
+- Docs: CC BY-SA 4.0/ShareAlike, exact attribution, token only in the worker app environment, Poland MCC 260 export, estimated positions/range, 2 downloads/day, row counts (about 1.6M logical all-time; actual export count from first run), no UKE writes.
+- Deploy: migration 0039, API/frontend, `rf-opencellid-worker` (`WORKER_SOURCE=opencellid`) with `OPENCELLID_API_KEY` in its app environment; verify first run row count/last-modified; no token in CI.
 - Post-deploy: row count, radio/MNC distribution, map/list, attribution, UKE/C11/C8/C12/C13 counts unchanged.
 - Full gates; PR/CI/merge/deploy.

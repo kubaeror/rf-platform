@@ -797,11 +797,25 @@ async fn run_inner(
         bail!("{API_KEY_ENV} is not set");
     }
 
+    // The admin-visible worker_catalog endpoint is the operational source of
+    // truth. `source_catalog.bulk_source_url` stays a test/ops override for
+    // loopback mocks; production leaves it NULL.
+    let catalog_endpoint: Option<String> =
+        sqlx::query_scalar("SELECT endpoint FROM worker_catalog WHERE worker = 'opencellid'")
+            .fetch_optional(pool)
+            .await
+            .context("failed to load the OpenCelliD worker endpoint")?;
     let endpoint = policy
         .bulk_source_url
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
+        .or_else(|| {
+            catalog_endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
         .unwrap_or(DEFAULT_ENDPOINT);
     validate_endpoint(endpoint)?;
 
