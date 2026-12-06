@@ -149,7 +149,8 @@ rf-platform/
     │   ├── 0034_phase_c11_uke_dab.sql
     │   ├── 0035_phase_c11b_uke_dvb.sql
     │   ├── 0036_phase_c8a_amateur_networks.sql
-    │   └── 0037_phase_c12a_maritime.sql
+    │   ├── 0037_phase_c12a_maritime.sql
+    │   └── 0038_phase_c13a_atlas_probes.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -634,9 +635,9 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0037` (`EXPECTED_SCHEMA_VERSION` 37).
-The seeded catalogs contain 46 `source_catalog` rows and 35 `worker_catalog`
-rows, and the `/admin/data-status` worker list has the same 35 rows; the
+The current schema is migration `0038` (`EXPECTED_SCHEMA_VERSION` 38).
+The seeded catalogs contain 48 `source_catalog` rows and 37 `worker_catalog`
+rows, and the `/admin/data-status` worker list has the same 37 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
 `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
@@ -653,10 +654,16 @@ because the shared fetch-budget engine also uses it as the minimum retry
 interval, so a failed run may retry after one hour; their real cadence remains
 the worker `schedule` values: SIPAM monthly (`2592000s`), EMODnet Bathymetry and
 Seabed Habitats quarterly (`7776000s`), and Human Activities weekly (`604800s`).
-The shared fetch-budget engine reserves one unit per worker run, not per HTTP
-request: a SIPAM run makes 14 first-page requests plus pagination/retries but
-consumes one of its 30 daily budget units. The `GIOS` source is seeded
-`enabled=true, license_status='approved'` (CC BY 4.0, key-free), and the
+The C13a `RIPE_ATLAS` source is seeded enabled/approved (key-free, daily,
+attribution `RIPE Atlas, RIPE NCC`) for research/non-commercial use; commercial
+use needs prior RIPE NCC permission. Probes are stored in `infra_atlas_probe` with
+approximate/obfuscated coordinates, while `PEERINGDB` stays `enabled=false`,
+`license_status='pending'` until written permission is on file and has no
+data, worker app, API, MVT, or UI layer. The shared fetch-budget engine
+reserves one unit per worker run, not per HTTP request: a SIPAM run makes 14
+first-page requests plus pagination/retries but consumes one of its 30 daily
+budget units. The `GIOS` source is seeded `enabled=true,
+license_status='approved'` (CC BY 4.0, key-free), and the
 `NOAA_SWPC` source is also seeded `enabled=true, license_status='approved'`
 (public domain, key-free), while the `LORAWAN` source is seeded
 `enabled=false, license_status='pending'`
@@ -737,6 +744,13 @@ major PostgreSQL upgrade before restoring or migrating production.
   probe), including the EUNIS code/description, level-2 class, substrate,
   biozone, energy, salinity, oxygen, and MSFD broad-scale habitat fields. The
   HELCOM layer is not used because its sampled geometry was null.
+- **`infra_atlas_probe`** — C13a RIPE Atlas probes, one row per `probe_id`,
+  kept separate from the UKE `stations`/`network_sites` and every other source
+  table. It stores status, ASN v4/v6, prefixes, anchor/public flags, tags,
+  first/last connected, uptime, and an optional approximate `Point` marked
+  `precision='obfuscated'`. A null geometry is kept but never mapped; probes
+  that disappear from the API are marked `active=false`, not deleted.
+  PeeringDB is seeded disabled/pending and has no table or data in C13a.
 
 Reference data lives in `network_sites`, `registry_entries`,
 `reference_channels`, `reference_sectors`, `pkp_lines`, and
@@ -1201,7 +1215,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0037`
+secrets and must never be baked into the image or CI. Deploy migration `0038`
 first, then the API/frontend release, then the twenty-one deployable Phase B/C
 worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
