@@ -4361,6 +4361,7 @@ describe('OpenCelliD cell layer', () => {
         tiles: [buildCurrentTileUrl('cell_sites')],
         tileSize: 512,
         maxzoom: 14,
+        minzoom: CELLS_LAYER_MIN_ZOOM,
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -4390,6 +4391,10 @@ describe('OpenCelliD cell layer', () => {
       expect(circleColor).toContain(radio)
     }
     expect(circleColor).toContain('radio')
+
+    const circleRadius = JSON.stringify(cells?.paint?.['circle-radius'])
+    expect(circleRadius).toContain('radio')
+    expect(circleRadius).toContain('match')
 
     const compiled = createExpression(
       cells?.paint?.['circle-color'],
