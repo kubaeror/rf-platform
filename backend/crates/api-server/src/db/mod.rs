@@ -2,6 +2,7 @@ pub mod amateur;
 pub mod aprs;
 pub mod aviation;
 pub mod broadcast;
+pub mod cell_sites;
 pub mod chirp;
 pub mod data_status;
 pub mod environment;

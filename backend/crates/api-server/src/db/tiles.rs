@@ -15,6 +15,10 @@ use sqlx::PgPool;
 
 use crate::error::ApiError;
 
+/// The `cell_sites` layer is intentionally hidden below this zoom so a
+/// country-wide request never attempts to render every observed cell.
+pub const CELL_SITES_MIN_ZOOM: u32 = 10;
+
 /// A supported vector-tile layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileLayer {
@@ -43,6 +47,7 @@ pub enum TileLayer {
     SeabedHabitats,
     HumanActivities,
     AtlasProbes,
+    CellSites,
 }
 
 impl TileLayer {
@@ -73,6 +78,7 @@ impl TileLayer {
             Self::SeabedHabitats => "seabed_habitats",
             Self::HumanActivities => "human_activities",
             Self::AtlasProbes => "atlas_probes",
+            Self::CellSites => "cell_sites",
         }
     }
 
@@ -111,6 +117,7 @@ impl TileLayer {
                     | Self::SeabedHabitats
                     | Self::HumanActivities
                     | Self::AtlasProbes
+                    | Self::CellSites
             )
     }
 
@@ -142,6 +149,7 @@ impl TileLayer {
             "seabed_habitats" => Some(Self::SeabedHabitats),
             "human_activities" => Some(Self::HumanActivities),
             "atlas_probes" => Some(Self::AtlasProbes),
+            "cell_sites" => Some(Self::CellSites),
             _ => None,
         }
     }
@@ -226,6 +234,7 @@ pub async fn tile(
         (TileLayer::SeabedHabitats, false) => CURRENT_SEABED_HABITATS_SQL,
         (TileLayer::HumanActivities, false) => CURRENT_HUMAN_ACTIVITIES_SQL,
         (TileLayer::AtlasProbes, false) => CURRENT_ATLAS_PROBES_SQL,
+        (TileLayer::CellSites, false) => CURRENT_CELL_SITES_SQL,
         (
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
@@ -255,7 +264,8 @@ pub async fn tile(
             | TileLayer::Bathymetry
             | TileLayer::SeabedHabitats
             | TileLayer::HumanActivities
-            | TileLayer::AtlasProbes,
+            | TileLayer::AtlasProbes
+            | TileLayer::CellSites,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -263,6 +273,10 @@ pub async fn tile(
             ));
         }
     };
+
+    if layer == TileLayer::CellSites && coords.z < CELL_SITES_MIN_ZOOM {
+        return Ok(Vec::new());
+    }
 
     let mut query = sqlx::query_scalar::<_, Option<Vec<u8>>>(sql)
         .bind(coords.z as i32)
@@ -1164,6 +1178,35 @@ const CURRENT_ATLAS_PROBES_SQL: &str = tile_sql!(
         ORDER BY p.probe_id \
     ) \
     SELECT ST_AsMVT(features.*, 'atlas_probes', 4096, 'geom') FROM features"
+);
+
+// Phase C14a OpenCelliD cells are current-only, zoom-gated, and source-gated
+// on OPENCELLID enabled + approved. Only active rows with a published
+// coordinate render; the coordinate is an estimate, never an exact tower
+// position. The property set is exactly cell_id/external_id/radio/mcc/mnc/
+// lac/range_m/samples: `raw` is never selected, and `pci_psc`, timestamps, and
+// provenance stay on the JSON surfaces. Missing mnc/lac/range/samples are NULL
+// and therefore omitted by ST_AsMVT. LIMIT 5000 bounds a dense z=10 tile.
+const CURRENT_CELL_SITES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT c.cid AS cell_id, c.external_id, c.radio, c.mcc, c.mnc, c.lac, \
+               c.range_m, c.samples, \
+               ST_AsMVTGeom( \
+                   ST_Transform(c.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM cell_sites c \
+        JOIN source_catalog sc ON sc.key = c.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE c.source_key = 'OPENCELLID' \
+          AND c.active \
+          AND c.location IS NOT NULL \
+          AND ST_DWithin(c.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(c.location::geometry, bounds.geom4326) \
+        ORDER BY c.id \
+        LIMIT 5000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'cell_sites', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {
