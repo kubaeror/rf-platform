@@ -90,3 +90,29 @@ test('admin can log in, inspect the map, scan, and export CHIRP', async ({
 
   expect(download.suggestedFilename()).toMatch(/^rf-chirp-\d{8}\.csv$/)
 })
+
+test('open-data shows the static Link-outy inventory', async ({ page }) => {
+  const credentials = readAdminCredentials()
+
+  await page.goto('/login')
+  await expect(page.getByTestId('login-page')).toBeVisible()
+  await page.getByLabel('Nazwa użytkownika').fill(credentials.username)
+  await page.getByLabel('Hasło', { exact: true }).fill(credentials.password)
+  await page.getByRole('button', { name: 'Zaloguj się' }).click()
+  await expect(page).toHaveURL(/\/map$/)
+
+  await page.goto('/open-data')
+  await page.getByRole('tab', { name: 'Link-outy' }).click()
+
+  await expect(
+    page.getByRole('heading', { name: 'Link-outy do źródeł' }),
+  ).toBeVisible()
+  await expect(page.getByTestId('external-source-card')).toHaveCount(11)
+
+  const gpsJam = page.getByRole('link', {
+    name: 'Otwórz GPSJam w nowej karcie',
+  })
+  await expect(gpsJam).toHaveAttribute('href', 'https://gpsjam.org')
+  await expect(gpsJam).toHaveAttribute('target', '_blank')
+  await expect(gpsJam).toHaveAttribute('rel', 'noopener noreferrer')
+})

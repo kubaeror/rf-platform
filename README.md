@@ -2277,6 +2277,12 @@ for any of them.
 Do not strip attribution from cached raw records or from the map. If a source
 changes its license, update this table and `station_sources` together.
 
+**OpenCelliD attribution note.** The mandated CC BY-SA 4.0 string is
+reproduced verbatim. In storage, an unusable coordinate becomes
+`location=NULL` (it is never moved, rounded into range, or invented), and the
+dedupe key is `radio:mcc:mnc:lac:cid[:unit]`, so PSC/PCI participates when
+present.
+
 ## RODO
 
 The platform follows RODO (GDPR) data minimisation:

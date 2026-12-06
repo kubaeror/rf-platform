@@ -609,7 +609,10 @@ the file at most twice per day, with a one-hour retry gate between attempts.
   `Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.`
   and the **estimated position** caveat stay visible in the `/open-data`
   **Sieć komórkowa** tab, map legend, and popup. ShareAlike applies to the
-  derived cell layer.
+  derived cell layer. The string is reproduced verbatim; operationally, an
+  unusable coordinate becomes `location=NULL` (never moved or invented), and
+  the dedupe key is `radio:mcc:mnc:lac:cid[:unit]`, so PSC/PCI participates
+  when present.
 - `GET /api/v1/cell-sites` requires `bbox`, accepts `radio`, `mcc`, `mnc`,
   `limit` (max 5,000), and `offset`, and rejects `as_of` with `400`. A disabled
   or pending source returns an empty page. Rows without a coordinate are
