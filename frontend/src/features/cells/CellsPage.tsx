@@ -34,6 +34,7 @@ import {
   CELL_RADIO_COLORS,
   cellRadioLabel,
   cellsBboxOrDefault,
+  emptyCellsMessage,
   formatCellCoordinates,
   formatCellNumber,
   type CellRadio,
@@ -45,7 +46,10 @@ const ALL = 'ALL'
 function CellSitesTable({ cells }: { cells: CellSite[] }) {
   return (
     <div className="rounded-lg border border-border">
-      <Table data-testid="cells-table">
+      <Table
+        data-testid="cells-table"
+        aria-label="Stacje bazowe OpenCelliD"
+      >
         <TableHeader>
           <TableRow>
             <TableHead>Radio</TableHead>
@@ -107,14 +111,14 @@ function PanelFeedback({
   isError,
   isFetching,
   hasRows,
-  hasActiveFilters,
+  emptyMessage,
   onRetry,
 }: {
   isPending: boolean
   isError: boolean
   isFetching: boolean
   hasRows: boolean
-  hasActiveFilters: boolean
+  emptyMessage: string
   onRetry: () => void
 }) {
   if (isError) {
@@ -150,9 +154,7 @@ function PanelFeedback({
   if (!isFetching && !hasRows) {
     return (
       <p role="status" className="text-sm text-muted-foreground">
-        {hasActiveFilters
-          ? 'Brak wyników spełniających wybrane filtry.'
-          : 'Brak danych — worker nie uruchomił się jeszcze.'}
+        {emptyMessage}
       </p>
     )
   }
@@ -172,14 +174,22 @@ export function CellsPage() {
   const bbox = cellsBboxOrDefault(mapBbox)
   const [radio, setRadio] = useState<CellRadio | typeof ALL>(ALL)
   const [mnc, setMnc] = useState('')
+  const trimmedMnc = mnc.trim()
+  const parsedMnc = /^\d+$/.test(trimmedMnc) ? Number(trimmedMnc) : null
+  const mncError =
+    trimmedMnc !== '' && (parsedMnc === null || parsedMnc > 999)
+  const mncValid = !mncError
   const debouncedMnc = useDebouncedValue(mnc)
-  const parsedMnc = Number(debouncedMnc.trim())
+  const debouncedTrimmed = debouncedMnc.trim()
+  const debouncedParsed = /^\d+$/.test(debouncedTrimmed)
+    ? Number(debouncedTrimmed)
+    : null
   const mncFilter =
-    debouncedMnc.trim() !== '' &&
-    Number.isInteger(parsedMnc) &&
-    parsedMnc >= 0 &&
-    parsedMnc <= 999
-      ? parsedMnc
+    mncValid &&
+    debouncedParsed !== null &&
+    debouncedParsed >= 0 &&
+    debouncedParsed <= 999
+      ? debouncedParsed
       : undefined
 
   const filterKey = JSON.stringify({
@@ -200,10 +210,13 @@ export function CellsPage() {
     [bbox, mncFilter, offset, radio],
   )
 
-  const { data, isPending, isError, isFetching, refetch } =
-    useCellSites(params)
+  const { data, isPending, isError, isFetching, refetch } = useCellSites(
+    params,
+    { enabled: mncValid },
+  )
   const cells = data?.items ?? []
-  const hasActiveFilters = radio !== ALL || mnc.trim() !== ''
+  const hasActiveFilters = radio !== ALL || trimmedMnc !== ''
+  const emptyMessage = emptyCellsMessage(hasActiveFilters, bbox)
 
   function clearFilters() {
     setRadio(ALL)
@@ -234,17 +247,26 @@ export function CellsPage() {
         <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">MNC</span>
           <Input
-            type="number"
-            min={0}
-            max={999}
-            step={1}
+            type="text"
             inputMode="numeric"
+            pattern="[0-9]*"
             aria-label="Filtr MNC stacji bazowych"
+            aria-invalid={mncError}
+            aria-describedby={mncError ? 'cells-mnc-error' : undefined}
             placeholder="np. 6"
             value={mnc}
             onChange={(event) => setMnc(event.target.value)}
             className="w-40"
           />
+          {mncError ? (
+            <span
+              id="cells-mnc-error"
+              role="alert"
+              className="text-xs text-destructive"
+            >
+              MNC musi być liczbą całkowitą z zakresu 0–999.
+            </span>
+          ) : null}
         </div>
 
         {hasActiveFilters ? (
@@ -306,23 +328,29 @@ export function CellsPage() {
         {CELLS_APPROXIMATE_NOTE}
       </p>
 
-      <PanelFeedback
-        isPending={isPending}
-        isError={isError}
-        isFetching={isFetching}
-        hasRows={cells.length > 0}
-        hasActiveFilters={hasActiveFilters}
-        onRetry={() => void refetch()}
-      />
+      {mncValid ? (
+        <PanelFeedback
+          isPending={isPending}
+          isError={isError}
+          isFetching={isFetching}
+          hasRows={cells.length > 0}
+          emptyMessage={emptyMessage}
+          onRetry={() => void refetch()}
+        />
+      ) : null}
 
-      {cells.length > 0 ? <CellSitesTable cells={cells} /> : null}
+      {mncValid && cells.length > 0 ? (
+        <CellSitesTable cells={cells} />
+      ) : null}
 
-      <Pagination
-        total={data?.total ?? 0}
-        offset={offset}
-        isFetching={isFetching}
-        onOffsetChange={setOffset}
-      />
+      {mncValid ? (
+        <Pagination
+          total={data?.total ?? 0}
+          offset={offset}
+          isFetching={isFetching}
+          onOffsetChange={setOffset}
+        />
+      ) : null}
     </div>
   )
 }

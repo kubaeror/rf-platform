@@ -5,7 +5,10 @@ import { apiFetch } from '@/lib/api'
 import type { CellSitesParams, CellSitesResponse } from '@/types/api'
 
 /** Paginated active OpenCelliD cells inside the required bbox. */
-export function useCellSites(params: CellSitesParams) {
+export function useCellSites(
+  params: CellSitesParams,
+  options: { enabled?: boolean } = {},
+) {
   return useQuery<CellSitesResponse>({
     queryKey: ['cell-sites', params],
     queryFn: ({ signal }) =>
@@ -14,6 +17,7 @@ export function useCellSites(params: CellSitesParams) {
         signal,
       }),
     placeholderData: keepPreviousData,
+    enabled: options.enabled ?? true,
   })
 }
 

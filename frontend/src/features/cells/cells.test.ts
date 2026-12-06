@@ -7,6 +7,7 @@ import {
   CELLS_APPROXIMATE_NOTE,
   CELLS_ATTRIBUTION,
   CELLS_DEFAULT_BBOX,
+  CELLS_EMPTY_AREA,
   CELLS_EXTERNAL_URL,
   CELLS_LAYER_LABEL,
   CELLS_LAYER_MIN_ZOOM,
@@ -20,6 +21,7 @@ import {
   cellRadioLabel,
   cellSitePopupHtml,
   cellsBboxOrDefault,
+  emptyCellsMessage,
   formatCellCoordinates,
   formatCellNumber,
 } from './cells'
@@ -35,7 +37,7 @@ describe('OpenCelliD constants', () => {
     expect(CELLS_LAYER_LABEL).toBe('Stacje bazowe (OpenCelliD)')
     expect(CELLS_LAYER_MIN_ZOOM).toBe(10)
     expect(CELLS_EXTERNAL_URL).toBe('https://opencellid.org/')
-    expect(CELLS_ZOOM_NOTE).toContain('10')
+    expect(CELLS_ZOOM_NOTE).toContain(`poziomu zbliżenia ${CELLS_LAYER_MIN_ZOOM}`)
     expect(CELLS_SCOPE_NOTE).toContain('MCC 260')
     expect(CELLS_SCOPE_NOTE).toContain('nie jest pełnym globalnym inwentarzem')
     expect(CELLS_APPROXIMATE_NOTE).toContain('Pozycja szacowana')
@@ -49,6 +51,17 @@ describe('OpenCelliD constants', () => {
     expect(cellsBboxOrDefault(' 19.8,50,20.1,50.1 ')).toBe(
       '19.8,50,20.1,50.1',
     )
+  })
+
+  it('distinguishes an empty visible area from a worker that never ran', () => {
+    expect(emptyCellsMessage(false, CELLS_DEFAULT_BBOX)).toBe(
+      'Brak danych — worker nie uruchomił się jeszcze.',
+    )
+    expect(emptyCellsMessage(true, '')).toBe(
+      'Brak wyników spełniających wybrane filtry.',
+    )
+    expect(emptyCellsMessage(false, '20,40,21,41')).toBe(CELLS_EMPTY_AREA)
+    expect(emptyCellsMessage(true, '20,40,21,41')).toBe(CELLS_EMPTY_AREA)
   })
 })
 

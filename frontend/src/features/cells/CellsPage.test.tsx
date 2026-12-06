@@ -12,6 +12,7 @@ import {
   CELLS_APPROXIMATE_NOTE,
   CELLS_ATTRIBUTION,
   CELLS_DEFAULT_BBOX,
+  CELLS_EMPTY_AREA,
   CELLS_SCOPE_NOTE,
 } from './cells'
 import { CellsPage } from './CellsPage'
@@ -98,6 +99,9 @@ describe('CellsPage', () => {
     renderPage()
 
     expect(await screen.findByTestId('cells-table')).toBeInTheDocument()
+    expect(
+      screen.getByRole('table', { name: 'Stacje bazowe OpenCelliD' }),
+    ).toBeInTheDocument()
     const row = screen.getByTestId('cell-site-row')
     expect(within(row).getByText('LTE')).toBeInTheDocument()
     expect(within(row).getByText('260')).toBeInTheDocument()
@@ -171,7 +175,7 @@ describe('CellsPage', () => {
       '5G NR',
     )
     await user.type(
-      screen.getByRole('spinbutton', { name: 'Filtr MNC stacji bazowych' }),
+      screen.getByRole('textbox', { name: 'Filtr MNC stacji bazowych' }),
       '6',
     )
 
@@ -182,6 +186,38 @@ describe('CellsPage', () => {
       expect(params?.get('offset')).toBe('0')
     })
   })
+
+  it.each(['1000', 'abc'])(
+    'rejects invalid MNC %s without querying and marks the input invalid',
+    async (invalidMnc) => {
+      const user = userEvent.setup()
+      server.use(cellsHandler())
+
+      renderPage()
+      await screen.findByTestId('cells-table')
+
+      const input = screen.getByRole('textbox', {
+        name: 'Filtr MNC stacji bazowych',
+      })
+      const requestsBefore = requests.length
+
+      await user.type(input, invalidMnc)
+
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('MNC musi być liczbą całkowitą')
+      expect(alert).toHaveTextContent('0–999')
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(input).toHaveAttribute('aria-describedby', 'cells-mnc-error')
+      expect(screen.queryByTestId('cells-table')).not.toBeInTheDocument()
+
+      await new Promise((resolve) => setTimeout(resolve, 350))
+
+      expect(requests).toHaveLength(requestsBefore)
+      expect(
+        requests.some((url) => url.searchParams.get('mnc') === invalidMnc),
+      ).toBe(false)
+    },
+  )
 
   it('pages through cells with offset pagination', async () => {
     const user = userEvent.setup()
@@ -230,6 +266,23 @@ describe('CellsPage', () => {
     expect(
       await screen.findByText('Brak wyników spełniających wybrane filtry.'),
     ).toBeInTheDocument()
+  })
+
+  it('says the visible area is empty when the map is outside Poland', async () => {
+    useUiStore.getState().setMapView({
+      lat: 40.5,
+      lon: 20.5,
+      zoom: 10,
+      bbox: '20,40,21,41',
+    })
+    server.use(cellsHandler(() => []))
+
+    renderPage()
+
+    expect(await screen.findByText(CELLS_EMPTY_AREA)).toBeInTheDocument()
+    expect(
+      screen.queryByText('Brak danych — worker nie uruchomił się jeszcze.'),
+    ).not.toBeInTheDocument()
   })
 
   it('shows a retry state when the cell request fails', async () => {

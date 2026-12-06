@@ -28,7 +28,23 @@ export const CELLS_APPROXIMATE_NOTE =
   'Pozycja szacowana — OpenCelliD publikuje przybliżone współrzędne obserwowanych komórek, a nie dokładną lokalizację masztu. Zasięg jest wartością deklarowaną przez społeczność.'
 
 export const CELLS_ZOOM_NOTE =
-  'Warstwa widoczna od poziomu zbliżenia 10; przy mniejszym zbliżeniu punkty są celowo ukryte.'
+  `Warstwa widoczna od poziomu zbliżenia ${CELLS_LAYER_MIN_ZOOM}; przy mniejszym zbliżeniu punkty są celowo ukryte.`
+
+/** Empty-list copy: an empty area is distinct from a worker that never ran. */
+export const CELLS_EMPTY_AREA = 'Brak danych w tym obszarze.'
+
+export function emptyCellsMessage(
+  hasActiveFilters: boolean,
+  bbox: string | null | undefined,
+): string {
+  if (cellsBboxOrDefault(bbox) !== CELLS_DEFAULT_BBOX) {
+    return CELLS_EMPTY_AREA
+  }
+
+  return hasActiveFilters
+    ? 'Brak wyników spełniających wybrane filtry.'
+    : 'Brak danych — worker nie uruchomił się jeszcze.'
+}
 
 /** Radio values accepted by `GET /api/v1/cell-sites?radio=`. */
 export const CELLS_RADIOS = ['GSM', 'UMTS', 'LTE', 'NR', 'CDMA'] as const
