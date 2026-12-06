@@ -24,7 +24,8 @@ use api_server::app;
 
 use common::infra::{
     self, ABANDONED_ID, CONNECTED_ANCHOR_ID, CONNECTED_SLUG_TAG_ID, DESCRIPTION_SENTINEL,
-    DISCONNECTED_ID, FOREIGN_ID, INACTIVE_ID, NULL_GEOMETRY_ID, TAG_SENTINEL,
+    DISCONNECTED_ID, DISCONNECTED_OTHER_ID, FOREIGN_ID, INACTIVE_ID, NULL_GEOMETRY_ID,
+    TAG_SENTINEL,
 };
 use common::{CookieJar, body_bytes, login_as_admin, request, send, state};
 
@@ -116,6 +117,18 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
     .await;
     let fixtures = infra::seed(&state.db).await;
 
+    // One mapped probe deliberately lacks optional popup metadata; those
+    // properties must be omitted from the tile rather than rendered empty.
+    sqlx::query(
+        "UPDATE infra_atlas_probe
+         SET first_connected = NULL, last_connected = NULL, total_uptime = NULL
+         WHERE probe_id = $1",
+    )
+    .bind(DISCONNECTED_OTHER_ID)
+    .execute(&state.db)
+    .await
+    .expect("clear optional metadata");
+
     let response = get(&app, TILE, &jar, IP_RENDER).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -133,7 +146,7 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
     assert_eq!(
         atlas.features.len() as i64,
         fixtures.mapped_rows,
-        "all active probes with geometry render, including disconnected/abandoned"
+        "all active Polish probes with geometry render, including disconnected/abandoned"
     );
 
     let (anchor_tags, anchor) = feature_by_probe(atlas, CONNECTED_ANCHOR_ID);
@@ -150,13 +163,39 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
         Some(true)
     );
     assert_eq!(
+        value(&anchor, "country_code").and_then(MvtValue::as_str),
+        Some("PL")
+    );
+    assert_eq!(
+        value(&anchor, "first_connected").and_then(MvtValue::as_str),
+        Some("2015-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        value(&anchor, "last_connected").and_then(MvtValue::as_str),
+        Some("2026-12-01T00:00:00Z")
+    );
+    assert_eq!(
+        value(&anchor, "total_uptime").and_then(MvtValue::as_str),
+        Some("100000")
+    );
+    assert_eq!(
         value(&anchor, "tags").and_then(MvtValue::as_str),
         Some("Anchor,IPv4")
     );
     assert_property_keys(
         atlas,
         anchor_tags,
-        &["probe_id", "status", "asn_v4", "is_anchor", "tags"],
+        &[
+            "probe_id",
+            "status",
+            "asn_v4",
+            "is_anchor",
+            "country_code",
+            "first_connected",
+            "last_connected",
+            "total_uptime",
+            "tags",
+        ],
     );
 
     let (slug_tags, slug) = feature_by_probe(atlas, CONNECTED_SLUG_TAG_ID);
@@ -166,8 +205,8 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
     );
     assert_eq!(
         value(&slug, "tags").and_then(MvtValue::as_str),
-        Some("Anycast,slug-only"),
-        "a slug-only tag falls back to the slug and extra members are dropped"
+        Some("Anycast,blank-name,slug-only"),
+        "slug-only and blank/whitespace names fall back to the slug; extra members are dropped"
     );
     assert_eq!(
         value(&slug, "is_anchor").and_then(MvtValue::as_bool),
@@ -176,7 +215,17 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
     assert_property_keys(
         atlas,
         slug_tags,
-        &["probe_id", "status", "asn_v4", "is_anchor", "tags"],
+        &[
+            "probe_id",
+            "status",
+            "asn_v4",
+            "is_anchor",
+            "country_code",
+            "first_connected",
+            "last_connected",
+            "total_uptime",
+            "tags",
+        ],
     );
 
     let (_, disconnected) = feature_by_probe(atlas, DISCONNECTED_ID);
@@ -189,14 +238,34 @@ async fn atlas_probe_tile_renders_active_mapped_probes_with_exact_properties(poo
         value(&abandoned, "status").and_then(MvtValue::as_str),
         Some("Abandoned")
     );
-    let (_, foreign) = feature_by_probe(atlas, FOREIGN_ID);
+
+    // Optional popup metadata is omitted when the source did not provide it.
+    let (partial_tags, partial) = feature_by_probe(atlas, DISCONNECTED_OTHER_ID);
     assert_eq!(
-        value(&foreign, "status").and_then(MvtValue::as_str),
-        Some("Connected")
+        value(&partial, "country_code").and_then(MvtValue::as_str),
+        Some("PL")
+    );
+    for key in ["first_connected", "last_connected", "total_uptime"] {
+        assert!(
+            value(&partial, key).is_none(),
+            "{key} must be omitted when absent"
+        );
+    }
+    assert_property_keys(
+        atlas,
+        partial_tags,
+        &[
+            "probe_id",
+            "status",
+            "asn_v4",
+            "is_anchor",
+            "country_code",
+            "tags",
+        ],
     );
 
-    // Inactive rows and probes without geometry are never mapped.
-    for probe_id in [INACTIVE_ID, NULL_GEOMETRY_ID] {
+    // Inactive, foreign-country, and null-geometry rows are never mapped.
+    for probe_id in [INACTIVE_ID, NULL_GEOMETRY_ID, FOREIGN_ID] {
         assert!(
             !atlas
                 .features

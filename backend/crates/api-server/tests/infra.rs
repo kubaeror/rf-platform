@@ -228,9 +228,13 @@ async fn infra_probes_default_to_connected_poland_and_expose_provenance(pool: Pg
         assert!(approx(value, expected), "bbox: {anchor}");
     }
 
-    // A slug-only tag falls back to the slug; extra owner members never leak.
+    // A slug-only tag and a blank-name tag fall back to the slug; extra owner
+    // members never leak.
     let slug_tag = probe(&body, CONNECTED_SLUG_TAG_ID);
-    assert_eq!(slug_tag["tags"], json!(["Anycast", "slug-only"]));
+    assert_eq!(
+        slug_tag["tags"],
+        json!(["Anycast", "slug-only", "blank-name"])
+    );
 
     // Null geometry is kept on the row/list surface, never fabricated.
     let no_geometry = probe(&body, NULL_GEOMETRY_ID);

@@ -26,11 +26,12 @@
 ## Review Focus
 
 - **Pagination:** two pages of `page_size=500`; validate `count`/`results`/`id`; abort without partial writes on any page failure.
-- **Status:** connected (1), disconnected (2), abandoned (3?) — use the API `status.name`; default map/list connected, allow disconnected/abandoned filter.
+- **Status:** connected (1), disconnected (2), abandoned (3?) — use the API `status.name`; default list connected, allow disconnected/abandoned filter.
+- **Map scope:** `atlas_probes` is PL-only and intentionally renders all active statuses (connected, disconnected, abandoned) with status colours so the map is not visually empty when a probe drops; the JSON list still defaults to connected.
 - **Null geometry:** keep the probe row (`active`/`last_seen_at`) but omit it from MVT and map; never fabricate coordinates.
 - **Disappearance:** absent probes are marked `active=false`/last_seen, never hard-deleted.
 - **Tags/prefix/ASN:** store tags JSON, ASN v4/v6, prefixes, anchor/public flags, first/last connected, uptime; `description` is never stored (owner free text could contain a name); no personal data.
-- **PeeringDB:** pending seed only; no data, no layer, no worker app.
+- **PeeringDB:** pending seed only; no data, no layer, no worker app; key-free with `needs_secrets=false` and no secret prefix.
 - **Attribution:** RIPE Atlas, RIPE NCC visible in list, popup, and sources endpoint; approximate-location note.
 - **No cross-source merge:** probes are measurement vantage points, not UKE radio sites.
 
@@ -48,7 +49,7 @@
 - `infra_atlas_probe(probe_id bigint PK, status_id smallint, status_name text, country_code char(2), asn_v4 bigint, asn_v6 bigint, is_anchor boolean, is_public boolean, description text, tags_json jsonb, prefix_v4 text, prefix_v6 text, first_connected timestamptz, last_connected timestamptz, total_uptime bigint, geom geometry(Point,4326), precision text not null default 'obfuscated', fetched_at timestamptz, last_seen_at timestamptz, active boolean not null default true)`. The `description` column is reserved and always `NULL`; the worker never stores owner free text.
 - Indexes: GiST `geom`, `(status_name)`, `(active)`, `(asn_v4)`.
 - Seed source `RIPE_ATLAS` (`GEOSPATIAL`, `RIPE Atlas Service Terms v3.5`, attribution, enabled, FREE_NO_KEY, approved, DAILY, refresh 3600, daily_budget 4, stale 259200, HIGH) and `PEERINGDB` (disabled/pending, AUP, daily 20, stale 604800, notes “prior permission required”).
-- Seed worker `c13-atlas` (RIPE_ATLAS, GEOSPATIAL/GEOSPATIAL, FETCH_SYNC, HTTP_JSON, service/interval, endpoint, `86400s`, priority 50, enabled, network yes, secrets no, retention 3650) and `c13-peeringdb` (disabled, needs_secrets true, prefix `PEERINGDB_`).
+- Seed worker `c13-atlas` (RIPE_ATLAS, GEOSPATIAL/GEOSPATIAL, FETCH_SYNC, HTTP_JSON, service/interval, endpoint, `86400s`, priority 50, enabled, network yes, secrets no, retention 3650) and `c13-peeringdb` (disabled, key-free, `needs_secrets=false`, no secret prefix).
 - Counts: sources 48, workers 37, data_status 37. No new category; use existing `GEOSPATIAL`. No grants/`rf_live`.
 - Docs/restore-drill/check contracts.
 
@@ -90,7 +91,7 @@
 **Interfaces:**
 - `GET /api/infra/v1/sources` — Atlas enabled/approved with licence/attribution/terms/last sync/stale; PeeringDB listed pending/disabled (no data).
 - `GET /api/infra/v1/probes?status=connected|disconnected|abandoned|all&country=PL&bbox=&q=&limit=&offset=` — Page of probes (default connected, country PL); fields id, status, ASN, anchor/public, tags, prefixes, first/last connected, uptime, lat/lon, precision, source/licence/attribution.
-- MVT `atlas_probes` at `/api/v1/map/tiles/atlas_probes/{z}/{x}/{y}.mvt` — active probes with non-null geometry; connected only by default? Include `status_name`; source gate RIPE_ATLAS enabled+approved; current-only; reject `as_of`/`category`; properties `probe_id`, `status`, `asn_v4`, `is_anchor`, `tags` (comma-joined).
+- MVT `atlas_probes` at `/api/v1/map/tiles/atlas_probes/{z}/{x}/{y}.mvt` — active PL probes with non-null geometry; intentionally renders all statuses (connected/disconnected/abandoned) with `status` for colouring, while the JSON list stays connected-by-default; source gate RIPE_ATLAS enabled+approved; current-only; reject `as_of`/`category`; properties `probe_id`, `status`, `asn_v4`, `is_anchor`, `country_code`, `first_connected`, `last_connected`, `total_uptime`, `tags` (timestamps/uptime as text, NULL/omitted when absent; tags comma-joined with blank-name→slug fallback).
 - No raw; no UKE/C11/C8/C12 writes; no live network.
 
 - [ ] **Step 1: API/MVT tests RED.**
@@ -108,7 +109,7 @@
 
 **Interfaces:**
 - Open-data tab `Infrastruktura sieci` with Atlas probes table: ID, status, ASN, anchor, tags, first/last connected, approximate location; filters status (connected default), search, pagination.
-- Map layer `RIPE Atlas probes` default off; circle color by status; popup ID/status/ASN/tags/anchor/first-last/uptime/external Atlas link; “approximate location” note; attribution `RIPE Atlas, RIPE NCC`.
+- Map layer `RIPE Atlas probes` default off; circle color by status; popup ID/status/ASN/tags/anchor/country/first-last/uptime/external Atlas link, reading the enriched MVT fields (`country_code`, `first_connected`, `last_connected`, `total_uptime`; absent values hidden); “approximate location” note; attribution `RIPE Atlas, RIPE NCC`.
 - PeeringDB pending note only; no layer/data.
 - Tests: tab/table/filters/attribution/layer toggle/popup/default off; no live network; existing tabs/layers unchanged.
 

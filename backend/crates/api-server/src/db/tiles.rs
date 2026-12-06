@@ -1110,22 +1110,44 @@ const CURRENT_HUMAN_ACTIVITIES_SQL: &str = tile_sql!(
     SELECT ST_AsMVT(features.*, 'human_activities', 4096, 'geom') FROM features"
 );
 
-// Phase C13a RIPE Atlas probes are current-only and source-gated on
-// RIPE_ATLAS enabled + approved. Every active probe with a non-null geometry
-// renders, not just connected ones: the UI colours circles by `status`.
-// `description` is never selected (reserved owner free text), and the exact
-// property set is probe_id/status/asn_v4/is_anchor/tags. Tags are the public
-// name (slug fallback) comma-joined because MVT cannot encode a JSON array.
+// Phase C13a RIPE Atlas probes are current-only, PL-only, and source-gated on
+// RIPE_ATLAS enabled + approved. Every active Polish probe with a non-null
+// geometry renders, not just connected ones: the UI colours circles by
+// `status`. `description` is never selected (reserved owner free text), and the
+// exact property set is probe_id/status/asn_v4/is_anchor/country_code/
+// first_connected/last_connected/total_uptime/tags. The timestamp and uptime
+// columns are text for the popup and stay NULL (omitted by ST_AsMVT) when the
+// source did not provide them. Tags are the public name (slug fallback)
+// comma-joined because MVT cannot encode a JSON array.
 const CURRENT_ATLAS_PROBES_SQL: &str = tile_sql!(
     "features AS ( \
         SELECT p.probe_id, p.status_name AS status, p.asn_v4, p.is_anchor, \
+               p.country_code::text AS country_code, \
+               to_char( \
+                   p.first_connected AT TIME ZONE 'UTC', \
+                   'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"' \
+               ) AS first_connected, \
+               to_char( \
+                   p.last_connected AT TIME ZONE 'UTC', \
+                   'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"' \
+               ) AS last_connected, \
+               p.total_uptime::text AS total_uptime, \
                COALESCE(( \
                    SELECT string_agg( \
-                       DISTINCT COALESCE(tag->>'name', tag->>'slug'), ',' \
-                       ORDER BY COALESCE(tag->>'name', tag->>'slug') \
+                       DISTINCT COALESCE( \
+                           NULLIF(btrim(tag->>'name'), ''), \
+                           NULLIF(btrim(tag->>'slug'), '') \
+                       ), ',' \
+                       ORDER BY COALESCE( \
+                           NULLIF(btrim(tag->>'name'), ''), \
+                           NULLIF(btrim(tag->>'slug'), '') \
+                       ) \
                    ) \
                    FROM jsonb_array_elements(COALESCE(p.tags_json, '[]'::jsonb)) AS tag \
-                   WHERE COALESCE(tag->>'name', tag->>'slug') <> '' \
+                   WHERE COALESCE( \
+                       NULLIF(btrim(tag->>'name'), ''), \
+                       NULLIF(btrim(tag->>'slug'), '') \
+                   ) IS NOT NULL \
                ), '') AS tags, \
                ST_AsMVTGeom( \
                    ST_Transform(p.geom, 3857), bounds.geom, 4096, 64, true \
@@ -1135,6 +1157,7 @@ const CURRENT_ATLAS_PROBES_SQL: &str = tile_sql!(
          AND sc.enabled AND sc.license_status = 'approved' \
         CROSS JOIN bounds \
         WHERE p.active \
+          AND p.country_code = 'PL' \
           AND p.geom IS NOT NULL \
           AND ST_Intersects(p.geom, bounds.geom4326) \
         ORDER BY p.probe_id \

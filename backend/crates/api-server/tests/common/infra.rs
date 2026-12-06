@@ -43,13 +43,14 @@ pub struct AtlasFixtures {
 /// - 1001 connected PL, anchor, full metadata, geometry;
 /// - 1002 disconnected PL, geometry;
 /// - 1003 abandoned PL, geometry;
-/// - 1004 connected DE, geometry (never returned by the default PL filter);
+/// - 1004 connected DE, geometry (list only when `country=DE`; never mapped);
 /// - 1005 connected PL but `active=false` (never returned);
-/// - 1006 connected PL with a slug-only tag and an extra tag member;
+/// - 1006 connected PL with slug-only and blank-name tags and an extra tag member;
 /// - 1007 disconnected PL;
 /// - 1008 connected PL without geometry (list keeps it, MVT omits it).
 ///
-/// Seven rows are active, six have non-null geometry, and six are Polish.
+/// Seven rows are active, five active Polish probes have non-null geometry,
+/// and six active probes are Polish.
 pub async fn seed(pool: &PgPool) -> AtlasFixtures {
     insert_probe(
         pool,
@@ -151,7 +152,8 @@ pub async fn seed(pool: &PgPool) -> AtlasFixtures {
         Some(true),
         json!([
             {"name": "Anycast", "slug": "anycast"},
-            {"slug": "slug-only", "note": TAG_SENTINEL, "address": "PRIVATE_ADDRESS"}
+            {"slug": "slug-only", "note": TAG_SENTINEL, "address": "PRIVATE_ADDRESS"},
+            {"name": "   ", "slug": "blank-name", "note": TAG_SENTINEL}
         ]),
         Some("192.0.2.128/25"),
         None,
@@ -222,7 +224,7 @@ pub async fn seed(pool: &PgPool) -> AtlasFixtures {
         disconnected_pl: 2,
         abandoned_pl: 1,
         all_pl: 6,
-        mapped_rows: 6,
+        mapped_rows: 5,
     }
 }
 
