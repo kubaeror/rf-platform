@@ -19,7 +19,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
@@ -31,7 +31,7 @@ services:
       retries: 20
 
   seaweedfs:
-    image: chrislusf/seaweedfs@sha256:c2658820e763294a9e9de7b36c81e59b879e3459148351aee4e31a126ca64860
+    image: chrislusf/seaweedfs@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
     command: mini -dir=/data
     environment:
       AWS_ACCESS_KEY_ID: admin
