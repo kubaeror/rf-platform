@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 37) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 39) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -233,6 +233,7 @@ UNION ALL SELECT 'amateur_optouts', count(*) FROM amateur_optouts
 UNION ALL SELECT 'external_maritime_features', count(*) FROM external_maritime_features
 UNION ALL SELECT 'external_bathymetry_contours', count(*) FROM external_bathymetry_contours
 UNION ALL SELECT 'external_seabed_habitats', count(*) FROM external_seabed_habitats
+UNION ALL SELECT 'infra_atlas_probe', count(*) FROM infra_atlas_probe
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
@@ -268,19 +269,40 @@ SQL
 `sipam_ncsa_rows` must be `0` and `bathymetry_not_for_navigation` must equal the
 contour count.
 
+Verify the C13a Atlas licence/privacy guard with the same owner connection:
+
+```sql
+SELECT key, enabled, license_status, attribution, terms_url
+FROM source_catalog
+WHERE key IN ('RIPE_ATLAS', 'PEERINGDB')
+ORDER BY key;
+
+SELECT count(*) FILTER (WHERE description IS NOT NULL) AS descriptions,
+       count(*) FILTER (WHERE precision <> 'obfuscated') AS bad_precision,
+       count(*) FILTER (WHERE geom IS NULL) AS null_geometry
+FROM infra_atlas_probe;
+```
+
+`descriptions` and `bad_precision` must be `0`; `null_geometry` may be non-zero
+and those rows must remain unmapped. Keep the `RIPE Atlas, RIPE NCC` attribution
+and the research/non-commercial notice visible after the restore (commercial use
+requires prior RIPE NCC permission); probes are not measurements or results.
+
 Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 37) and `success` is true;
+  (currently 39) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore;
-- `source_catalog` contains 46 sources including `UKE_DAB`, `UKE_DVB`, the
+- `source_catalog` contains 49 sources including `UKE_DAB`, `UKE_DVB`, the
   five amateur sources `PZK`, `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, `M17`, and
-  `DVREF`, and the maritime/spectrum sources `SIPAM`, `EMODNET_BATHY`,
-  `EMODNET_HABITATS`, `EMODNET_HA`, `EFIS`, and `GFW`; the five `broadcast_*`,
-  five `amateur_*`, and three `external_*` maritime tables are present.
+  `DVREF`, the maritime/spectrum sources `SIPAM`, `EMODNET_BATHY`,
+  `EMODNET_HABITATS`, `EMODNET_HA`, `EFIS`, and `GFW`, the geospatial
+  sources `RIPE_ATLAS` and `PEERINGDB`, and the cellular source `OPENCELLID`;
+  the five `broadcast_*`, five `amateur_*`, three `external_*` maritime,
+  `infra_atlas_probe`, and `cell_sites` tables are present.
 - The amateur counts are plausible for the dump date: PZK about 647 nodes (646
   with a point), AllStar about 66 nodes, BrandMeister about 1,851 talkgroups,
   and M17 about 234 reflectors (3 PL). `amateur_optouts` may be non-zero and
@@ -293,6 +315,32 @@ Accept the restore only when:
   wind-farm points, 7 wind-farm polygons, 17 pipelines, 6 ports). A zero count
   on every maritime table means the worker has not run, not necessarily a bad
   restore; compare with the counts recorded before the drill.
+- The C13a Atlas count is plausible for the dump date: the 2026-12-06 snapshot
+  had 831 `infra_atlas_probe` rows (285 connected, 45 disconnected, 398
+  abandoned, 80 written off, 23 never connected; 14 connected anchors), all
+  marked `precision='obfuscated'`, with approximate points; null geometry is
+  allowed and must be preserved. The reserved `description` column is always
+  `NULL`. `PEERINGDB` is present with `enabled=false` and
+  `license_status='pending'`, and has no data table, rows, API/MVT layer, or
+  worker app. Keep the `RIPE Atlas, RIPE NCC` attribution and the
+  research/non-commercial notice (commercial use requires prior RIPE NCC
+  permission) visible after the restore.
+- The C14a OpenCelliD count is plausible for the dump date. `OPENCELLID` is
+  present with `enabled=true`, `license_status='approved'`,
+  `category='CELLULAR'`, `auth_mode='FREE_ACCOUNT'`,
+  `api_key_env='OPENCELLID_API_KEY'`, and a daily budget of two; the token
+  itself is never in the dump, repository, or logs. `cell_sites` rows (Poland
+  MCC 260) keep their exact CC BY-SA 4.0 attribution, estimated
+  `range_m`/`samples`, and `active` flag; null locations are valid, are
+  detail-only, and must stay unmapped. The export covers only 18 months: about
+  1.6M logical cells exist all-time, an observed 2024 Poland export was about
+  96,348 rows, and the worker requires at least 50,000 valid rows and 50% of
+  the current active count before replacing the last good snapshot. Absent
+  cells stay `active=false`; do not delete them. The `opencellid` worker is
+  enabled with `data_category='CELL_SITES'` and 730-day retention. If the
+  worker has not run yet, zero `cell_sites` rows are expected; do not fabricate
+  cells to make the restore look populated. `cell_sites` is separate from the
+  UKE/C11/C8a/C12a/C13a tables, whose counts must remain unchanged.
 - SIPAM `attributes` contain no `description`, `comments`, `notes`, or
   `additional_description` keys: C12a stores factual identifiers, names, codes,
   dates, status, dimensions, and geometry only, never the CC BY-NC-SA free text

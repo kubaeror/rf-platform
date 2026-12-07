@@ -89,6 +89,12 @@ export interface MapFilters {
   showMaritimeBathymetry: boolean
   showSeabedHabitats: boolean
   showHumanActivities: boolean
+  /** RIPE Atlas probes; default off, current-state only, PL-only tile. */
+  showAtlasProbes: boolean
+  /** OpenCelliD cells; default off, current-state only, z >= 10. */
+  showCellSites: boolean
+  /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
+  showSatellitePositions: boolean
   showLabels: boolean
 }
 
@@ -205,6 +211,9 @@ const initialUiState = {
     showMaritimeBathymetry: false,
     showSeabedHabitats: false,
     showHumanActivities: false,
+    showAtlasProbes: false,
+    showCellSites: false,
+    showSatellitePositions: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

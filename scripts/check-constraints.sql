@@ -1,8 +1,8 @@
 \set ON_ERROR_STOP on
 
 -- Behavioral checks for the station key-collision rules, the state-history
--- triggers, and the amateur-network/maritime write-isolation contract. Runs
--- inside a transaction that is always rolled back, so no test rows remain.
+-- triggers, and the amateur-network/maritime/Atlas write-isolation contract.
+-- Runs inside a transaction that is always rolled back, so no test rows remain.
 
 BEGIN;
 
@@ -1386,6 +1386,313 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
     RAISE EXCEPTION 'maritime writes changed the amateur_nodes count';
+  END IF;
+END $$;
+
+-- Atlas probe catalog: identity, obfuscated precision, geometry typmod, and
+-- isolation from the UKE, C11, C8a, and C12a tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_multiplexes_before bigint;
+  v_broadcast_sites_before bigint;
+  v_broadcast_transmitters_before bigint;
+  v_amateur_networks_before bigint;
+  v_amateur_talkgroups_before bigint;
+  v_amateur_nodes_before bigint;
+  v_amateur_reflectors_before bigint;
+  v_external_maritime_features_before bigint;
+  v_external_bathymetry_contours_before bigint;
+  v_external_seabed_habitats_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_multiplexes_before FROM broadcast_multiplexes;
+  SELECT count(*) INTO v_broadcast_sites_before FROM broadcast_sites;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+  SELECT count(*) INTO v_amateur_networks_before FROM amateur_networks;
+  SELECT count(*) INTO v_amateur_talkgroups_before FROM amateur_talkgroups;
+  SELECT count(*) INTO v_amateur_nodes_before FROM amateur_nodes;
+  SELECT count(*) INTO v_amateur_reflectors_before FROM amateur_reflectors;
+  SELECT count(*) INTO v_external_maritime_features_before
+  FROM external_maritime_features;
+  SELECT count(*) INTO v_external_bathymetry_contours_before
+  FROM external_bathymetry_contours;
+  SELECT count(*) INTO v_external_seabed_habitats_before
+  FROM external_seabed_habitats;
+
+  INSERT INTO infra_atlas_probe
+      (probe_id, status_id, status_name, country_code, asn_v4, asn_v6,
+       is_anchor, is_public, description, tags_json, prefix_v4,
+       prefix_v6, first_connected, last_connected, total_uptime, geom,
+       fetched_at, last_seen_at)
+  VALUES
+      (9000000001, 1, 'connected', 'PL', 42643, NULL, true, true,
+       'Check probe',
+       '[{"name":"system-ipv4-works","slug":"system-ipv4-works"}]'::jsonb,
+       '192.0.2.0/24', NULL,
+       '2020-01-01T00:00:00Z', '2026-12-05T03:17:00Z', 123456789,
+       ST_SetSRID(ST_MakePoint(20.0085, 50.0775), 4326),
+       now(), now());
+
+  IF (SELECT precision FROM infra_atlas_probe
+      WHERE probe_id = 9000000001) <> 'obfuscated' THEN
+    RAISE EXCEPTION 'Atlas probe precision did not default to obfuscated';
+  END IF;
+
+  IF NOT (SELECT active FROM infra_atlas_probe
+      WHERE probe_id = 9000000001) THEN
+    RAISE EXCEPTION 'Atlas probe active did not default to true';
+  END IF;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, geom)
+    VALUES
+        (9000000001, 'duplicate', ST_SetSRID(ST_MakePoint(20.0, 50.0), 4326));
+    RAISE EXCEPTION 'duplicate Atlas probe id accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, geom)
+    VALUES
+        (9000000002, 'line', ST_GeomFromText(
+            'LINESTRING(20.0 50.0, 20.1 50.1)', 4326));
+    RAISE EXCEPTION 'non-point Atlas probe geometry accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, precision, geom)
+    VALUES
+        (9000000003, 'exact', 'exact',
+         ST_SetSRID(ST_MakePoint(20.0, 50.0), 4326));
+    RAISE EXCEPTION 'non-obfuscated Atlas probe precision accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- A probe without a usable point stays in the table and is never mapped.
+  INSERT INTO infra_atlas_probe
+      (probe_id, status_name, active)
+  VALUES
+      (9000000004, 'disconnected', false);
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM infra_atlas_probe
+      WHERE probe_id = 9000000004
+        AND geom IS NULL
+        AND NOT active
+  ) THEN
+    RAISE EXCEPTION 'Atlas probe without geometry was not kept';
+  END IF;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks)
+     <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_multiplexes)
+     <> v_broadcast_multiplexes_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_multiplexes count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_sites) <> v_broadcast_sites_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_transmitters count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_networks) <> v_amateur_networks_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_networks count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_talkgroups)
+     <> v_amateur_talkgroups_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_talkgroups count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_nodes count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_reflectors)
+     <> v_amateur_reflectors_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_reflectors count';
+  END IF;
+  IF (SELECT count(*) FROM external_maritime_features)
+     <> v_external_maritime_features_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_maritime_features count';
+  END IF;
+  IF (SELECT count(*) FROM external_bathymetry_contours)
+     <> v_external_bathymetry_contours_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_bathymetry_contours count';
+  END IF;
+  IF (SELECT count(*) FROM external_seabed_habitats)
+     <> v_external_seabed_habitats_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_seabed_habitats count';
+  END IF;
+END $$;
+
+-- OpenCelliD cell-site catalog: identity, defaults, geography typmod, null
+-- location retention, and isolation from the UKE, C11, C8a, C12a, and C13a
+-- tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_multiplexes_before bigint;
+  v_broadcast_sites_before bigint;
+  v_broadcast_transmitters_before bigint;
+  v_amateur_networks_before bigint;
+  v_amateur_talkgroups_before bigint;
+  v_amateur_nodes_before bigint;
+  v_amateur_reflectors_before bigint;
+  v_external_maritime_features_before bigint;
+  v_external_bathymetry_contours_before bigint;
+  v_external_seabed_habitats_before bigint;
+  v_infra_atlas_probe_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_multiplexes_before FROM broadcast_multiplexes;
+  SELECT count(*) INTO v_broadcast_sites_before FROM broadcast_sites;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+  SELECT count(*) INTO v_amateur_networks_before FROM amateur_networks;
+  SELECT count(*) INTO v_amateur_talkgroups_before FROM amateur_talkgroups;
+  SELECT count(*) INTO v_amateur_nodes_before FROM amateur_nodes;
+  SELECT count(*) INTO v_amateur_reflectors_before FROM amateur_reflectors;
+  SELECT count(*) INTO v_external_maritime_features_before
+  FROM external_maritime_features;
+  SELECT count(*) INTO v_external_bathymetry_contours_before
+  FROM external_bathymetry_contours;
+  SELECT count(*) INTO v_external_seabed_habitats_before
+  FROM external_seabed_habitats;
+  SELECT count(*) INTO v_infra_atlas_probe_before FROM infra_atlas_probe;
+
+  INSERT INTO cell_sites
+      (source_key, external_id, radio, mcc, mnc, lac, cid, pci_psc,
+       location, range_m, samples, first_seen_at, updated_at, fetched_at,
+       license, attribution, raw)
+  VALUES
+      ('OPENCELLID', 'LTE:260:1:100:200:1', 'LTE', 260, 1, 100, 200, 1,
+       ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography,
+       1500, 42, '2025-01-01T00:00:00Z', '2026-12-05T03:15:00Z', now(),
+       'CC BY-SA 4.0',
+       'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.',
+       '{"radio":"LTE"}'::jsonb);
+
+  IF NOT (SELECT active FROM cell_sites
+      WHERE external_id = 'LTE:260:1:100:200:1') THEN
+    RAISE EXCEPTION 'cell-site active did not default to true';
+  END IF;
+
+  INSERT INTO cell_sites
+      (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+  VALUES
+      ('OPENCELLID', 'GSM:260:2:300:400', 'GSM', 260, now(),
+       'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM cell_sites
+      WHERE external_id = 'GSM:260:2:300:400'
+        AND location IS NULL
+        AND raw = '{}'::jsonb
+        AND active
+  ) THEN
+    RAISE EXCEPTION 'cell site without geometry was not kept with defaults';
+  END IF;
+
+  BEGIN
+    INSERT INTO cell_sites
+        (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+    VALUES
+        ('OPENCELLID', 'LTE:260:1:100:200:1', 'LTE', 260, now(),
+         'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+    RAISE EXCEPTION 'duplicate cell-site source/external id accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO cell_sites
+        (source_key, external_id, radio, mcc, location, fetched_at, license,
+         attribution)
+    VALUES
+        ('OPENCELLID', 'LTE:260:1:100:200:2', 'LTE', 260,
+         ST_GeomFromText('LINESTRING(20.0 50.0, 20.1 50.1)', 4326)::geography,
+         now(), 'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+    RAISE EXCEPTION 'non-point cell-site geography accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks)
+     <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_multiplexes)
+     <> v_broadcast_multiplexes_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_multiplexes count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_sites) <> v_broadcast_sites_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_transmitters count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_networks) <> v_amateur_networks_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_networks count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_talkgroups)
+     <> v_amateur_talkgroups_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_talkgroups count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_nodes count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_reflectors)
+     <> v_amateur_reflectors_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_reflectors count';
+  END IF;
+  IF (SELECT count(*) FROM external_maritime_features)
+     <> v_external_maritime_features_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_maritime_features count';
+  END IF;
+  IF (SELECT count(*) FROM external_bathymetry_contours)
+     <> v_external_bathymetry_contours_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_bathymetry_contours count';
+  END IF;
+  IF (SELECT count(*) FROM external_seabed_habitats)
+     <> v_external_seabed_habitats_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_seabed_habitats count';
+  END IF;
+  IF (SELECT count(*) FROM infra_atlas_probe)
+     <> v_infra_atlas_probe_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the infra_atlas_probe count';
   END IF;
 END $$;
 

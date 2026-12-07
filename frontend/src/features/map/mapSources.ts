@@ -2,6 +2,9 @@ import type { Map as MapLibreMap, VectorTileSource } from 'maplibre-gl'
 
 import type { MapFilters } from '@/stores/ui'
 
+import { CELLS_LAYER_MIN_ZOOM } from '@/features/cells/cells'
+import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'
+
 import { MAX_ZOOM, SOURCE_IDS, TILE_SIZE } from './mapConfig'
 import {
   addLayerForTileLayer,
@@ -38,6 +41,9 @@ export type CurrentTileLayer =
   | 'bathymetry'
   | 'seabed_habitats'
   | 'human_activities'
+  | 'atlas_probes'
+  | 'cell_sites'
+  | 'satellite_positions'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -76,6 +82,9 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'bathymetry',
   'seabed_habitats',
   'human_activities',
+  'atlas_probes',
+  'cell_sites',
+  'satellite_positions',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -104,6 +113,9 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   bathymetry: SOURCE_IDS.bathymetry,
   seabed_habitats: SOURCE_IDS.seabedHabitats,
   human_activities: SOURCE_IDS.humanActivities,
+  atlas_probes: SOURCE_IDS.atlasProbes,
+  cell_sites: SOURCE_IDS.cellSites,
+  satellite_positions: SOURCE_IDS.satellitePositions,
 }
 
 /**
@@ -145,17 +157,19 @@ export function buildCurrentTileUrl(layer: CurrentTileLayer): string {
   return path
 }
 
-function vectorSourceSpecification(url: string): {
+function vectorSourceSpecification(url: string, minzoom?: number): {
   type: 'vector'
   tiles: string[]
   tileSize: number
   maxzoom: number
+  minzoom?: number
 } {
   return {
     type: 'vector',
     tiles: [url],
     tileSize: TILE_SIZE,
     maxzoom: MAX_ZOOM,
+    ...(minzoom === undefined ? {} : { minzoom }),
   }
 }
 
@@ -185,7 +199,14 @@ export function addDataSources(
   for (const layer of CURRENT_TILE_LAYERS) {
     map.addSource(
       CURRENT_SOURCE_IDS[layer],
-      vectorSourceSpecification(buildCurrentTileUrl(layer)),
+      vectorSourceSpecification(
+        buildCurrentTileUrl(layer),
+        layer === 'cell_sites'
+          ? CELLS_LAYER_MIN_ZOOM
+          : layer === 'satellite_positions'
+            ? SATELLITE_POSITIONS_MIN_ZOOM
+            : undefined,
+      ),
     )
   }
 }
@@ -295,4 +316,38 @@ export function syncLiveSourceTiles(
   }
 
   return rebuilt
+}
+
+/**
+ * Point the satellite-position source at a fresh SGP4 computation. MapLibre
+ * keeps the source and layers alive; a version query bypasses the tile cache.
+ */
+export function syncSatelliteSourceTiles(
+  map: MapLibreMap,
+  version: number,
+): void {
+  const sourceId = SOURCE_IDS.satellitePositions
+  const url = `${buildCurrentTileUrl('satellite_positions')}?v=${version}`
+  const source = map.getSource(sourceId) as VectorTileSource | undefined
+
+  if (source && typeof source.setTiles === 'function') {
+    source.setTiles([url])
+    return
+  }
+
+  for (const layerId of layersForTileLayer('satellite_positions')) {
+    if (map.getLayer(layerId)) {
+      map.removeLayer(layerId)
+    }
+  }
+  if (source) {
+    map.removeSource(sourceId)
+  }
+
+  map.addSource(
+    sourceId,
+    vectorSourceSpecification(url, SATELLITE_POSITIONS_MIN_ZOOM),
+  )
+  addLayerForTileLayer(map, 'satellite_positions')
+  restoreLayerOrder(map)
 }

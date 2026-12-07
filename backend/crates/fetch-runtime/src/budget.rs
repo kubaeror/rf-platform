@@ -5,6 +5,12 @@ use crate::{FetchRuntimeError, Result};
 
 const BUDGET_WINDOW: Duration = Duration::hours(24);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BudgetWindow {
+    Rolling24h,
+    UtcDay,
+}
+
 pub struct BudgetReservation {
     pub allowed: bool,
     pub used_today: i64,
@@ -16,6 +22,25 @@ pub async fn reserve_budget(
     pool: &PgPool,
     source_key: &str,
     now: DateTime<Utc>,
+) -> Result<BudgetReservation> {
+    reserve_budget_window(pool, source_key, now, BudgetWindow::Rolling24h).await
+}
+
+/// Reserves from a budget that resets at UTC midnight, for sources whose
+/// upstream quota is published per calendar day.
+pub async fn reserve_daily_budget(
+    pool: &PgPool,
+    source_key: &str,
+    now: DateTime<Utc>,
+) -> Result<BudgetReservation> {
+    reserve_budget_window(pool, source_key, now, BudgetWindow::UtcDay).await
+}
+
+async fn reserve_budget_window(
+    pool: &PgPool,
+    source_key: &str,
+    now: DateTime<Utc>,
+    window: BudgetWindow,
 ) -> Result<BudgetReservation> {
     let mut tx = pool.begin().await?;
 
@@ -60,15 +85,33 @@ pub async fn reserve_budget(
 
     let mut used_today = row.used_today;
     let mut window_started_at = row.window_started_at;
-    if now - window_started_at >= BUDGET_WINDOW {
-        used_today = 0;
-        window_started_at = now;
-    }
-
     let interval_end = row
         .last_request_at
         .map(|last| last + Duration::seconds(i64::from(row.min_interval_secs)));
     let mut next_allowed_at = row.next_allowed_at.max(interval_end);
+
+    match window {
+        BudgetWindow::Rolling24h => {
+            if now - window_started_at >= BUDGET_WINDOW {
+                used_today = 0;
+                window_started_at = now;
+            }
+        }
+        BudgetWindow::UtcDay => {
+            let today = now
+                .date_naive()
+                .and_hms_opt(0, 0, 0)
+                .expect("midnight is valid")
+                .and_utc();
+            if window_started_at < today {
+                used_today = 0;
+                window_started_at = today;
+                // A gate written by the previous calendar day must not delay
+                // the first request of the new day.
+                next_allowed_at = interval_end;
+            }
+        }
+    }
 
     let within_interval = next_allowed_at.is_some_and(|next| next > now);
     let at_limit = row.daily_limit.is_some_and(|limit| used_today >= limit);
@@ -78,7 +121,16 @@ pub async fn reserve_budget(
         used_today += 1;
         next_allowed_at = Some(now + Duration::seconds(i64::from(row.min_interval_secs)));
     } else if at_limit && !within_interval {
-        next_allowed_at = Some(window_started_at + BUDGET_WINDOW);
+        next_allowed_at = Some(match window {
+            BudgetWindow::Rolling24h => window_started_at + BUDGET_WINDOW,
+            BudgetWindow::UtcDay => now
+                .date_naive()
+                .succ_opt()
+                .unwrap_or(now.date_naive())
+                .and_hms_opt(0, 5, 0)
+                .expect("00:05 is valid")
+                .and_utc(),
+        });
     }
 
     sqlx::query(
@@ -210,5 +262,40 @@ mod tests {
         let reservation = reserve_budget(&pool, "RRL", at(0)).await.unwrap();
         assert!(reservation.allowed, "a 25-hour-old window resets");
         assert_eq!(reservation.used_today, 1);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn utc_day_budget_resets_at_midnight_and_discards_the_old_gate(pool: PgPool) {
+        sqlx::query("UPDATE source_catalog SET daily_budget = 2, refresh_interval_secs = 0 WHERE key = 'RRL'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let day1_evening = at(20 * 3600);
+        let first = reserve_daily_budget(&pool, "RRL", day1_evening)
+            .await
+            .unwrap();
+        assert!(first.allowed);
+        let second = reserve_daily_budget(&pool, "RRL", day1_evening + Duration::hours(1))
+            .await
+            .unwrap();
+        assert!(second.allowed);
+
+        let exhausted = reserve_daily_budget(&pool, "RRL", day1_evening + Duration::hours(2))
+            .await
+            .unwrap();
+        assert!(!exhausted.allowed);
+        assert_eq!(exhausted.used_today, 2);
+        assert_eq!(
+            exhausted.next_allowed_at,
+            Some(Utc.with_ymd_and_hms(2026, 1, 2, 0, 5, 0).single().unwrap())
+        );
+
+        let after_midnight = reserve_daily_budget(&pool, "RRL", at(24 * 3600 + 6 * 60))
+            .await
+            .unwrap();
+        assert!(after_midnight.allowed, "the new UTC day must reset");
+        assert_eq!(after_midnight.used_today, 1);
     }
 }
