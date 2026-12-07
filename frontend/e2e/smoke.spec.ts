@@ -116,3 +116,29 @@ test('open-data shows the static Link-outy inventory', async ({ page }) => {
   await expect(gpsJam).toHaveAttribute('target', '_blank')
   await expect(gpsJam).toHaveAttribute('rel', 'noopener noreferrer')
 })
+
+test('satellite positions layer toggles with CelesTrak attribution', async ({
+  page,
+}) => {
+  const credentials = readAdminCredentials()
+
+  await page.goto('/login')
+  await expect(page.getByTestId('login-page')).toBeVisible()
+  await page.getByLabel('Nazwa użytkownika').fill(credentials.username)
+  await page.getByLabel('Hasło', { exact: true }).fill(credentials.password)
+  await page.getByRole('button', { name: 'Zaloguj się' }).click()
+  await expect(page).toHaveURL(/\/map$/)
+  await expect(page.getByTestId('map-canvas')).toBeVisible()
+
+  const toggle = page.getByRole('checkbox', {
+    name: 'Pozycje satelitów (SGP4)',
+  })
+  await expect(toggle).not.toBeChecked()
+  await toggle.check()
+  await expect(toggle).toBeChecked()
+
+  const legend = page.getByTestId('satellite-positions-legend')
+  await expect(legend).toBeVisible()
+  await expect(legend).toContainText('SGP4')
+  await expect(legend).toContainText('CelesTrak / Dr. T.S. Kelso')
+})
