@@ -186,8 +186,23 @@ fn rows_with_unknown_radio_or_wrong_column_count_are_skipped() {
     assert_eq!(report.invalid_radio, 1);
     assert_eq!(report.cells.len(), 1);
 
-    let short_row = format!(
+    // The 2026 export mixes 14-column rows with 13-column rows that omit the
+    // deprecated trailing averageSignal; valid coordinates make the omission
+    // safe to pad.
+    let thirteen_columns = format!(
         "{}\nGSM,260,1,1,1,,19.0,50.0,100,1,1,1577836800,1764982200\n\
+         LTE,260,1,1,2,1,19.0,50.0,100,1,1,1577836800,1764982200,0\n",
+        opencellid::CSV_HEADER
+    );
+    let report = opencellid::parse_csv(thirteen_columns.as_bytes()).unwrap();
+    assert_eq!(report.thirteen_column, 1);
+    assert_eq!(report.malformed, 0);
+    assert_eq!(report.cells.len(), 2);
+
+    // A genuinely short row or a shifted one with unusable coordinates is
+    // still rejected rather than silently shifting unit/lon/lat.
+    let short_row = format!(
+        "{}\nGSM,260,1,1,1,,19.0,50.0,100,1,1,1577836800\n\
          LTE,260,1,1,2,1,19.0,50.0,100,1,1,1577836800,1764982200,0\n",
         opencellid::CSV_HEADER
     );
