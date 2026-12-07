@@ -26,6 +26,10 @@ export const SOURCE_CATEGORIES = [
   'ENVIRONMENT',
   'GEOSPATIAL',
   'DERIVED',
+  'AMATEUR',
+  'MARITIME',
+  'SPECTRUM',
+  'CELLULAR',
 ] as const
 
 /** Every auth mode accepted by the source catalog. */

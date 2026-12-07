@@ -105,9 +105,9 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     let names = source_names(&body);
-    assert_eq!(names.len(), 34);
-    // Default order is category ASC, key ASC: ENVIRONMENT sorts first.
-    assert_eq!(names.first().map(String::as_str), Some("GIOS"));
+    assert_eq!(names.len(), 49);
+    // Default order is category ASC, key ASC: AMATEUR sorts first.
+    assert_eq!(names.first().map(String::as_str), Some("ALLSTAR"));
     assert_eq!(names.last().map(String::as_str), Some("RRL"));
     assert!(
         names.iter().any(|name| name == "GIOS"),
@@ -116,6 +116,42 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     assert!(
         names.iter().any(|name| name == "UKE_DAB"),
         "the UKE DAB+ source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "UKE_DVB"),
+        "the UKE DVB-T/T2 source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "PZK"),
+        "the PZK repeater source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "DVREF"),
+        "the disabled DVRef source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "SIPAM"),
+        "the SIPAM maritime source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "GFW"),
+        "the disabled GFW source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "EFIS"),
+        "the disabled EFIS spectrum source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "RIPE_ATLAS"),
+        "the RIPE Atlas probe source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "PEERINGDB"),
+        "the disabled pending PeeringDB source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "OPENCELLID"),
+        "the OpenCelliD source is listed: {names:?}"
     );
     assert!(body["sources"][0].get("api_key_env").is_some());
 
@@ -159,6 +195,71 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
     assert_eq!(
         source_names(&body_json(response).await),
         vec!["APRS_IS", "BRANDMEISTER", "FM_POLAND", "SONDEHUB", "WEBSDR"]
+    );
+
+    let response = get(
+        &app,
+        "/api/v1/admin/sources?category=AMATEUR",
+        &jar,
+        IP_FILTER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        source_names(&body_json(response).await),
+        vec!["ALLSTAR", "BRANDMEISTER_TALKGROUPS", "DVREF", "M17", "PZK"]
+    );
+
+    let response = get(
+        &app,
+        "/api/v1/admin/sources?category=MARITIME",
+        &jar,
+        IP_FILTER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        source_names(&body_json(response).await),
+        vec![
+            "EMODNET_BATHY",
+            "EMODNET_HA",
+            "EMODNET_HABITATS",
+            "GFW",
+            "SIPAM"
+        ]
+    );
+
+    let response = get(
+        &app,
+        "/api/v1/admin/sources?category=SPECTRUM",
+        &jar,
+        IP_FILTER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(source_names(&body_json(response).await), vec!["EFIS"]);
+
+    let response = get(
+        &app,
+        "/api/v1/admin/sources?category=CELLULAR",
+        &jar,
+        IP_FILTER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(source_names(&body_json(response).await), vec!["OPENCELLID"]);
+
+    let response = get(
+        &app,
+        "/api/v1/admin/sources?category=GEOSPATIAL",
+        &jar,
+        IP_FILTER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        source_names(&body_json(response).await),
+        vec!["OSM", "PEERINGDB", "RIPE_ATLAS"]
     );
 
     let response = get(

@@ -1,0 +1,4 @@
+{
+  "detail": "Request was throttled. Expected available in 1 second.",
+  "status": 429
+}

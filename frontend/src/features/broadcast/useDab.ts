@@ -2,19 +2,19 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 
 import { apiFetch } from '@/lib/api'
 import type {
-  BroadcastDabSummary,
   BroadcastNetworksParams,
   BroadcastNetworksResponse,
   BroadcastSitesParams,
   BroadcastSitesResponse,
+  BroadcastSummary,
 } from '@/types/api'
 
 /** DAB+ summary counts and source freshness. */
 export function useDabSummary() {
-  return useQuery<BroadcastDabSummary>({
+  return useQuery<BroadcastSummary>({
     queryKey: ['open-data-dab-summary'],
     queryFn: ({ signal }) =>
-      apiFetch<BroadcastDabSummary>('/api/v1/broadcast/dab/summary', {
+      apiFetch<BroadcastSummary>('/api/v1/broadcast/dab/summary', {
         signal,
       }),
   })

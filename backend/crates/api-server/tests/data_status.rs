@@ -361,7 +361,7 @@ async fn data_status_empty_database(pool: PgPool) {
     let workers = body["workers"].as_array().expect("workers");
     assert_eq!(
         workers.len(),
-        23,
+        38,
         "the seeded catalog workers appear before their first heartbeat"
     );
     assert!(
@@ -369,6 +369,12 @@ async fn data_status_empty_database(pool: PgPool) {
             .iter()
             .any(|worker| worker["worker"] == "uke-dab-worker"),
         "the UKE DAB+ worker seed is listed: {body}"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "uke-dvb-worker"),
+        "the UKE DVB-T/T2 worker seed is listed: {body}"
     );
     assert!(
         workers
@@ -381,6 +387,44 @@ async fn data_status_empty_database(pool: PgPool) {
             .iter()
             .any(|worker| worker["worker"] == "lorawan-gateways"),
         "the LORAWAN worker seed is listed: {body}"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "pzk-repeaters"),
+        "the PZK repeater worker seed is listed: {body}"
+    );
+    assert!(
+        workers.iter().any(|worker| worker["worker"] == "dvref-ysf"),
+        "the disabled DVRef worker seed is listed: {body}"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "sipam-maritime"),
+        "the SIPAM maritime worker seed is listed: {body}"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "efis-spectrum"),
+        "the disabled EFIS spectrum worker seed is listed: {body}"
+    );
+    assert!(
+        workers.iter().any(|worker| worker["worker"] == "c13-atlas"),
+        "the RIPE Atlas probe worker seed is listed: {body}"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "c13-peeringdb"),
+        "the disabled PeeringDB worker seed is listed: {body}"
+    );
+    assert!(
+        workers
+            .iter()
+            .any(|worker| worker["worker"] == "opencellid"),
+        "the OpenCelliD worker seed is listed: {body}"
     );
     for worker in workers {
         assert_eq!(worker["status"], "UNKNOWN");

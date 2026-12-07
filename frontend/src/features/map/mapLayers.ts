@@ -14,7 +14,24 @@ import type {
 
 import { circlePolygon } from '@/lib/geo'
 import { AIR_QUALITY_COLOR_EXPRESSION } from '@/features/environment/airQuality'
+import {
+  AMATEUR_STATUS_COLOR_EXPRESSION,
+} from '@/features/amateur/amateur'
+import { ATLAS_STATUS_COLOR_EXPRESSION } from '@/features/atlas/atlas'
+import {
+  CELL_RADIO_COLOR_EXPRESSION,
+  CELL_RADIO_RADIUS_EXPRESSION,
+  CELLS_LAYER_MIN_ZOOM,
+} from '@/features/cells/cells'
 import { DAB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dab'
+import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'
+import { DVB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dvb'
+import {
+  MARITIME_BATHYMETRY_COLOR_EXPRESSION,
+  MARITIME_HABITAT_COLOR_EXPRESSION,
+  MARITIME_RESTRICTION_COLOR_EXPRESSION,
+  MARITIME_WIND_STATUS_COLOR_EXPRESSION,
+} from '@/features/maritime/maritime'
 import {
   DRAP_HAF_COLOR,
   DRAP_LAYER_ID,
@@ -52,6 +69,28 @@ export const LAYER_IDS = {
   lorawanGatewayCircles: 'lorawan-gateways-circles',
   airQualityCircles: 'air-quality-circles',
   broadcastSiteCircles: 'broadcast-sites-circles',
+  broadcastDvbSiteCircles: 'broadcast-dvb-sites-circles',
+  amateurNodeCircles: 'amateur-nodes-circles',
+  maritimeZoneFill: 'maritime-zones-fill',
+  maritimeZoneLines: 'maritime-zones-lines',
+  maritimePortFill: 'maritime-ports-fill',
+  maritimePortLines: 'maritime-ports-lines',
+  maritimePortCircles: 'maritime-ports-circles',
+  maritimeFeatureAreaFill: 'maritime-features-area-fill',
+  maritimeFeatureAreaLines: 'maritime-features-area-lines',
+  maritimeFeatureRouteLines: 'maritime-features-route-lines',
+  maritimeFeatureCableLines: 'maritime-features-cable-lines',
+  maritimeFeatureWreckCircles: 'maritime-features-wreck-circles',
+  bathymetryLines: 'bathymetry-lines',
+  seabedHabitatFill: 'seabed-habitats-fill',
+  seabedHabitatLines: 'seabed-habitats-lines',
+  humanActivityAreaFill: 'human-activities-area-fill',
+  humanActivityAreaLines: 'human-activities-area-lines',
+  humanActivityPipelineLines: 'human-activities-pipeline-lines',
+  humanActivityPointCircles: 'human-activities-point-circles',
+  atlasProbeCircles: 'atlas-probes-circles',
+  cellSiteCircles: 'cell-sites-circles',
+  satellitePositionCircles: 'satellite-positions-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -103,6 +142,28 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.navaidLabels,
   LAYER_IDS.airQualityCircles,
   LAYER_IDS.broadcastSiteCircles,
+  LAYER_IDS.broadcastDvbSiteCircles,
+  LAYER_IDS.amateurNodeCircles,
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.bathymetryLines,
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+  LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -835,6 +896,420 @@ function broadcastSiteCircleLayer(): AddLayerObject {
   }
 }
 
+/**
+ * UKE DVB-T/T2 sites. The tile is current-only and excludes the stored 5G
+ * experiment; circles are coloured by multiplex scope (national/local/
+ * experimental/cross-border). A missing site ERP does not affect the marker.
+ */
+function broadcastDvbSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.broadcastDvbSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.broadcastDvbSites,
+    'source-layer': 'broadcast_dvb_sites',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
+      'circle-color': DVB_SCOPE_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/**
+ * Phase C8a PZK repeater sites. The layer is current-only and only PZK rows
+ * exist in the tile. Deliberately coloured by the single decoded `status`
+ * dimension rather than by the multi-valued `modes`; the status legend keeps a
+ * multi-mode repeater unambiguous. Missing modes are handled by the popup.
+ */
+function amateurNodeCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.amateurNodeCircles,
+    type: 'circle',
+    source: SOURCE_IDS.amateurNodes,
+    'source-layer': 'amateur_nodes',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
+      'circle-color': AMATEUR_STATUS_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+const MARITIME_ZONE_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'feature_type'],
+  'EEZ',
+  '#0ea5e9',
+  'TERRITORIAL_SEA',
+  '#22d3ee',
+  'CONTIGUOUS_ZONE',
+  '#38bdf8',
+  'BASELINE',
+  '#94a3b8',
+  '#64748b',
+]
+
+const MARITIME_PORT_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'feature_type'],
+  'PORT',
+  '#f59e0b',
+  'ROADSTEAD',
+  '#fbbf24',
+  'MARINA',
+  '#34d399',
+  '#94a3b8',
+]
+
+/**
+ * Phase C12a SIPAM EEZ/territorial/contiguous/baseline zones. The source is
+ * current-only and the layers stay hidden until the Morze toggle is opened.
+ */
+function maritimeZoneFillLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimeZoneFill,
+    type: 'fill',
+    source: SOURCE_IDS.maritimeZones,
+    'source-layer': 'maritime_zones',
+    paint: {
+      'fill-color': MARITIME_ZONE_COLOR,
+      'fill-opacity': 0.1,
+    },
+  }
+}
+
+function maritimeZoneLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimeZoneLines,
+    type: 'line',
+    source: SOURCE_IDS.maritimeZones,
+    'source-layer': 'maritime_zones',
+    paint: {
+      'line-color': MARITIME_ZONE_COLOR,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 2],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function maritimePortFillLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimePortFill,
+    type: 'fill',
+    source: SOURCE_IDS.maritimePorts,
+    'source-layer': 'maritime_ports',
+    paint: {
+      'fill-color': MARITIME_PORT_COLOR,
+      'fill-opacity': 0.25,
+    },
+  }
+}
+
+function maritimePortLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimePortLines,
+    type: 'line',
+    source: SOURCE_IDS.maritimePorts,
+    'source-layer': 'maritime_ports',
+    paint: {
+      'line-color': MARITIME_PORT_COLOR,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.6],
+    },
+  }
+}
+
+function maritimePortCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimePortCircles,
+    type: 'circle',
+    source: SOURCE_IDS.maritimePorts,
+    'source-layer': 'maritime_ports',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
+      'circle-color': MARITIME_PORT_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.9,
+    },
+  }
+}
+
+const FEATURE_AREA_FILTER: FilterSpecification = [
+  'in',
+  ['get', 'feature_type'],
+  ['literal', ['RESTRICTED_ZONE', 'SAFETY_ZONE', 'WIND_FARM']],
+]
+
+function maritimeFeatureAreaFillLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimeFeatureAreaFill,
+    type: 'fill',
+    source: SOURCE_IDS.maritimeFeatures,
+    'source-layer': 'maritime_features',
+    filter: FEATURE_AREA_FILTER,
+    paint: {
+      'fill-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'fill-opacity': 0.22,
+    },
+  }
+}
+
+function maritimeFeatureAreaLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimeFeatureAreaLines,
+    type: 'line',
+    source: SOURCE_IDS.maritimeFeatures,
+    'source-layer': 'maritime_features',
+    filter: FEATURE_AREA_FILTER,
+    paint: {
+      'line-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.6],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function maritimeFeatureRouteLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimeFeatureRouteLines,
+    type: 'line',
+    source: SOURCE_IDS.maritimeFeatures,
+    'source-layer': 'maritime_features',
+    filter: ['==', ['get', 'feature_type'], 'TRAFFIC_ROUTE'],
+    paint: {
+      'line-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 2],
+      'line-opacity': 0.85,
+    },
+  }
+}
+
+function maritimeFeatureCableLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimeFeatureCableLines,
+    type: 'line',
+    source: SOURCE_IDS.maritimeFeatures,
+    'source-layer': 'maritime_features',
+    filter: ['==', ['get', 'feature_type'], 'CABLE_PIPELINE'],
+    paint: {
+      'line-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.8],
+      'line-dasharray': [2, 1.5],
+    },
+  }
+}
+
+function maritimeFeatureWreckCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.maritimeFeatureWreckCircles,
+    type: 'circle',
+    source: SOURCE_IDS.maritimeFeatures,
+    'source-layer': 'maritime_features',
+    filter: ['==', ['get', 'feature_type'], 'WRECK'],
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
+      'circle-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.9,
+    },
+  }
+}
+
+/** EMODnet DTM 2024 contours, coloured by depth interval. */
+function bathymetryLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.bathymetryLines,
+    type: 'line',
+    source: SOURCE_IDS.bathymetry,
+    'source-layer': 'bathymetry',
+    paint: {
+      'line-color': MARITIME_BATHYMETRY_COLOR_EXPRESSION,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.6, 10, 1.4],
+      'line-opacity': 0.85,
+    },
+  }
+}
+
+/** Modelled EUSeaMap polygons, coloured by EUNIS level 2. */
+function seabedHabitatFillLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.seabedHabitatFill,
+    type: 'fill',
+    source: SOURCE_IDS.seabedHabitats,
+    'source-layer': 'seabed_habitats',
+    paint: {
+      'fill-color': MARITIME_HABITAT_COLOR_EXPRESSION,
+      'fill-opacity': 0.32,
+    },
+  }
+}
+
+function seabedHabitatLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.seabedHabitatLines,
+    type: 'line',
+    source: SOURCE_IDS.seabedHabitats,
+    'source-layer': 'seabed_habitats',
+    paint: {
+      'line-color': MARITIME_HABITAT_COLOR_EXPRESSION,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.4, 10, 1],
+      'line-opacity': 0.75,
+    },
+  }
+}
+
+/** EMODnet Human Activities wind-farm areas and their status colours. */
+function humanActivityAreaFillLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.humanActivityAreaFill,
+    type: 'fill',
+    source: SOURCE_IDS.humanActivities,
+    'source-layer': 'human_activities',
+    filter: ['==', ['get', 'feature_type'], 'WIND_FARM_AREA'],
+    paint: {
+      'fill-color': MARITIME_WIND_STATUS_COLOR_EXPRESSION,
+      'fill-opacity': 0.28,
+    },
+  }
+}
+
+function humanActivityAreaLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.humanActivityAreaLines,
+    type: 'line',
+    source: SOURCE_IDS.humanActivities,
+    'source-layer': 'human_activities',
+    filter: ['==', ['get', 'feature_type'], 'WIND_FARM_AREA'],
+    paint: {
+      'line-color': MARITIME_WIND_STATUS_COLOR_EXPRESSION,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.8],
+    },
+  }
+}
+
+function humanActivityPipelineLineLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.humanActivityPipelineLines,
+    type: 'line',
+    source: SOURCE_IDS.humanActivities,
+    'source-layer': 'human_activities',
+    filter: ['==', ['get', 'feature_type'], 'PIPELINE'],
+    paint: {
+      'line-color': '#eab308',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.8],
+      'line-dasharray': [3, 1.5],
+    },
+  }
+}
+
+function humanActivityPointCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.humanActivityPointCircles,
+    type: 'circle',
+    source: SOURCE_IDS.humanActivities,
+    'source-layer': 'human_activities',
+    filter: [
+      'in',
+      ['get', 'feature_type'],
+      ['literal', ['WIND_FARM_POINT', 'PORT_POINT']],
+    ],
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
+      'circle-color': [
+        'match',
+        ['get', 'feature_type'],
+        'PORT_POINT',
+        '#34d399',
+        MARITIME_WIND_STATUS_COLOR_EXPRESSION,
+      ],
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.9,
+    },
+  }
+}
+
+/**
+ * Phase C13a RIPE Atlas probes. The tile is current-only, PL-only, and renders
+ * every active status so the layer still shows probes after a disconnect; the
+ * circle colour carries the status and the popup carries the approximate
+ * location warning.
+ */
+function atlasProbeCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.atlasProbeCircles,
+    type: 'circle',
+    source: SOURCE_IDS.atlasProbes,
+    'source-layer': 'atlas_probes',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
+      'circle-color': ATLAS_STATUS_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/**
+ * Phase C14a OpenCelliD cells. The MVT endpoint only answers z >= 10, so the
+ * layer is hidden below that zoom instead of drawing overzoomed low-zoom
+ * markers. Colours follow the radio legend; the popup carries the estimated
+ * position caveat and the CC BY-SA attribution.
+ */
+function cellSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.cellSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.cellSites,
+    'source-layer': 'cell_sites',
+    minzoom: CELLS_LAYER_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        10,
+        ['*', 3, CELL_RADIO_RADIUS_EXPRESSION],
+        12,
+        ['*', 5, CELL_RADIO_RADIUS_EXPRESSION],
+        14,
+        ['*', 7.5, CELL_RADIO_RADIUS_EXPRESSION],
+      ] as unknown as ExpressionSpecification,
+      'circle-color': CELL_RADIO_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/**
+ * Phase C4b CelesTrak SGP4 positions. The layer is current-only and hidden
+ * below zoom 4; the popup carries the prediction caveat and attribution.
+ */
+function satellitePositionCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.satellitePositionCircles,
+    type: 'circle',
+    source: SOURCE_IDS.satellitePositions,
+    'source-layer': 'satellite_positions',
+    minzoom: SATELLITE_POSITIONS_MIN_ZOOM,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 8, 4, 12, 6],
+      'circle-color': '#f59e0b',
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -1185,6 +1660,43 @@ export function layersForTileLayer(
       return [LAYER_IDS.airQualityCircles]
     case 'broadcast_sites':
       return [LAYER_IDS.broadcastSiteCircles]
+    case 'broadcast_dvb_sites':
+      return [LAYER_IDS.broadcastDvbSiteCircles]
+    case 'amateur_nodes':
+      return [LAYER_IDS.amateurNodeCircles]
+    case 'maritime_zones':
+      return [LAYER_IDS.maritimeZoneFill, LAYER_IDS.maritimeZoneLines]
+    case 'maritime_ports':
+      return [
+        LAYER_IDS.maritimePortFill,
+        LAYER_IDS.maritimePortLines,
+        LAYER_IDS.maritimePortCircles,
+      ]
+    case 'maritime_features':
+      return [
+        LAYER_IDS.maritimeFeatureAreaFill,
+        LAYER_IDS.maritimeFeatureAreaLines,
+        LAYER_IDS.maritimeFeatureRouteLines,
+        LAYER_IDS.maritimeFeatureCableLines,
+        LAYER_IDS.maritimeFeatureWreckCircles,
+      ]
+    case 'bathymetry':
+      return [LAYER_IDS.bathymetryLines]
+    case 'seabed_habitats':
+      return [LAYER_IDS.seabedHabitatFill, LAYER_IDS.seabedHabitatLines]
+    case 'human_activities':
+      return [
+        LAYER_IDS.humanActivityAreaFill,
+        LAYER_IDS.humanActivityAreaLines,
+        LAYER_IDS.humanActivityPipelineLines,
+        LAYER_IDS.humanActivityPointCircles,
+      ]
+    case 'atlas_probes':
+      return [LAYER_IDS.atlasProbeCircles]
+    case 'cell_sites':
+      return [LAYER_IDS.cellSiteCircles]
+    case 'satellite_positions':
+      return [LAYER_IDS.satellitePositionCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -1251,6 +1763,50 @@ export function addLayerForTileLayer(
       return
     case 'broadcast_sites':
       map.addLayer(broadcastSiteCircleLayer())
+      return
+    case 'broadcast_dvb_sites':
+      map.addLayer(broadcastDvbSiteCircleLayer())
+      return
+    case 'amateur_nodes':
+      map.addLayer(amateurNodeCircleLayer())
+      return
+    case 'maritime_zones':
+      map.addLayer(maritimeZoneFillLayer())
+      map.addLayer(maritimeZoneLineLayer())
+      return
+    case 'maritime_ports':
+      map.addLayer(maritimePortFillLayer())
+      map.addLayer(maritimePortLineLayer())
+      map.addLayer(maritimePortCircleLayer())
+      return
+    case 'maritime_features':
+      map.addLayer(maritimeFeatureAreaFillLayer())
+      map.addLayer(maritimeFeatureAreaLineLayer())
+      map.addLayer(maritimeFeatureRouteLineLayer())
+      map.addLayer(maritimeFeatureCableLineLayer())
+      map.addLayer(maritimeFeatureWreckCircleLayer())
+      return
+    case 'bathymetry':
+      map.addLayer(bathymetryLineLayer())
+      return
+    case 'seabed_habitats':
+      map.addLayer(seabedHabitatFillLayer())
+      map.addLayer(seabedHabitatLineLayer())
+      return
+    case 'human_activities':
+      map.addLayer(humanActivityAreaFillLayer())
+      map.addLayer(humanActivityAreaLineLayer())
+      map.addLayer(humanActivityPipelineLineLayer())
+      map.addLayer(humanActivityPointCircleLayer())
+      return
+    case 'atlas_probes':
+      map.addLayer(atlasProbeCircleLayer())
+      return
+    case 'cell_sites':
+      map.addLayer(cellSiteCircleLayer())
+      return
+    case 'satellite_positions':
+      map.addLayer(satellitePositionCircleLayer())
       return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
@@ -1344,6 +1900,17 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'navaids')
   addLayerForTileLayer(map, 'air_quality')
   addLayerForTileLayer(map, 'broadcast_sites')
+  addLayerForTileLayer(map, 'broadcast_dvb_sites')
+  addLayerForTileLayer(map, 'amateur_nodes')
+  addLayerForTileLayer(map, 'maritime_zones')
+  addLayerForTileLayer(map, 'maritime_ports')
+  addLayerForTileLayer(map, 'maritime_features')
+  addLayerForTileLayer(map, 'bathymetry')
+  addLayerForTileLayer(map, 'seabed_habitats')
+  addLayerForTileLayer(map, 'human_activities')
+  addLayerForTileLayer(map, 'atlas_probes')
+  addLayerForTileLayer(map, 'cell_sites')
+  addLayerForTileLayer(map, 'satellite_positions')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   addLayerForTileLayer(map, 'live_aprs')
@@ -1529,6 +2096,96 @@ export function applyVisibility(
     map,
     LAYER_IDS.broadcastSiteCircles,
     currentVisible && filters.showBroadcastSites,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.broadcastDvbSiteCircles,
+    currentVisible && filters.showBroadcastDvbSites,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.amateurNodeCircles,
+    currentVisible && filters.showAmateurNodes,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.maritimeZoneFill,
+    currentVisible && filters.showMaritimeZones,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.maritimeZoneLines,
+    currentVisible && filters.showMaritimeZones,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.maritimePortFill,
+    currentVisible && filters.showMaritimePorts,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.maritimePortLines,
+    currentVisible && filters.showMaritimePorts,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.maritimePortCircles,
+    currentVisible && filters.showMaritimePorts,
+  )
+  for (const layerId of [
+    LAYER_IDS.maritimeFeatureAreaFill,
+    LAYER_IDS.maritimeFeatureAreaLines,
+    LAYER_IDS.maritimeFeatureRouteLines,
+    LAYER_IDS.maritimeFeatureCableLines,
+    LAYER_IDS.maritimeFeatureWreckCircles,
+  ]) {
+    setLayerVisibility(
+      map,
+      layerId,
+      currentVisible && filters.showMaritimeFeatures,
+    )
+  }
+  setLayerVisibility(
+    map,
+    LAYER_IDS.bathymetryLines,
+    currentVisible && filters.showMaritimeBathymetry,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.seabedHabitatFill,
+    currentVisible && filters.showSeabedHabitats,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.seabedHabitatLines,
+    currentVisible && filters.showSeabedHabitats,
+  )
+  for (const layerId of [
+    LAYER_IDS.humanActivityAreaFill,
+    LAYER_IDS.humanActivityAreaLines,
+    LAYER_IDS.humanActivityPipelineLines,
+    LAYER_IDS.humanActivityPointCircles,
+  ]) {
+    setLayerVisibility(
+      map,
+      layerId,
+      currentVisible && filters.showHumanActivities,
+    )
+  }
+  setLayerVisibility(
+    map,
+    LAYER_IDS.atlasProbeCircles,
+    currentVisible && filters.showAtlasProbes,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.cellSiteCircles,
+    currentVisible && filters.showCellSites,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.satellitePositionCircles,
+    currentVisible && filters.showSatellitePositions,
   )
   setLayerVisibility(
     map,

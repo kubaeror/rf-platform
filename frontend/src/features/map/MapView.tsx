@@ -32,6 +32,57 @@ import {
   dabSitePopupHtml,
   fetchDabSiteDetail,
 } from '@/features/broadcast/dab'
+import {
+  DVB_ATTRIBUTION,
+  DVB_LAYER_LABEL,
+  DVB_SCOPE_LEGEND,
+  dvbSitePopupHtml,
+  fetchDvbSiteDetail,
+} from '@/features/broadcast/dvb'
+import {
+  AMATEUR_LAYER_LABEL,
+  AMATEUR_PZK_ATTRIBUTION,
+  AMATEUR_STATUS_LEGEND,
+  amateurNodePopupHtml,
+  fetchAmateurNodeDetail,
+} from '@/features/amateur/amateur'
+import {
+  ATLAS_APPROXIMATE_NOTE,
+  ATLAS_ATTRIBUTION,
+  ATLAS_LAYER_LABEL,
+  ATLAS_STATUS_LEGEND,
+  atlasProbePopupHtml,
+} from '@/features/atlas/atlas'
+import {
+  CELLS_APPROXIMATE_NOTE,
+  CELLS_ATTRIBUTION,
+  CELLS_LAYER_LABEL,
+  CELLS_SCOPE_NOTE,
+  CELLS_ZOOM_NOTE,
+  CELL_RADIO_LEGEND,
+  cellSitePopupHtml,
+} from '@/features/cells/cells'
+import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_NOTE,
+  satellitePositionPopupHtml,
+} from '@/features/satellites/satellitePositions'
+import {
+  MARITIME_BATHYMETRY_ATTRIBUTION,
+  MARITIME_BATHYMETRY_WARNING,
+  MARITIME_DEPTH_LEGEND,
+  MARITIME_EUNIS_LEVEL2_LEGEND,
+  MARITIME_HABITATS_ATTRIBUTION,
+  MARITIME_HABITATS_MODELLED,
+  MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_RESTRICTION_LEGEND,
+  MARITIME_SIPAM_ATTRIBUTION,
+  MARITIME_WIND_STATUS_LEGEND,
+  bathymetryPopupHtml,
+  habitatPopupHtml,
+  maritimeFeaturePopupHtml,
+} from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
   formatLorawanAltitude,
@@ -74,6 +125,7 @@ import {
 import {
   addDataSources,
   syncLiveSourceTiles,
+  syncSatelliteSourceTiles,
   syncSourceTiles,
 } from './mapSources'
 
@@ -125,6 +177,28 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.drapHaf,
   LAYER_IDS.airQualityCircles,
   LAYER_IDS.broadcastSiteCircles,
+  LAYER_IDS.broadcastDvbSiteCircles,
+  LAYER_IDS.amateurNodeCircles,
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.bathymetryLines,
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+  LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -175,6 +249,32 @@ const MESH_NODE_LAYERS = new Set<string>([
 const LIVE_WEBSDR_LAYERS = new Set<string>([
   LAYER_IDS.webSdrCircles,
   LAYER_IDS.webSdrLabels,
+])
+
+const MARITIME_FEATURE_LAYERS = new Set<string>([
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+])
+
+const MARITIME_BATHYMETRY_LAYERS = new Set<string>([
+  LAYER_IDS.bathymetryLines,
+])
+
+const MARITIME_HABITAT_LAYERS = new Set<string>([
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
 ])
 
 const HOVER_THROTTLE_MS = 50
@@ -533,6 +633,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   )
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [satelliteTileVersion, setSatelliteTileVersion] = useState(0)
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
@@ -779,6 +880,35 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              const broadcastDvbSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.broadcastDvbSiteCircles,
+              )
+
+              if (broadcastDvbSite) {
+                const properties = broadcastDvbSite.properties ?? {}
+                const sequence = openPopup(dvbSitePopupHtml(properties))
+                const siteId = featureProperty(broadcastDvbSite, 'site_id')
+
+                // The tile carries the site summary only; fetch the current
+                // transmitters for frequency, system, bandwidth and validity.
+                if (siteId) {
+                  void fetchDvbSiteDetail(siteId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        dvbSitePopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows the site summary.
+                    })
+                }
+                return
+              }
+
               const broadcastSite = features.find(
                 (feature) =>
                   feature.layer?.id === LAYER_IDS.broadcastSiteCircles,
@@ -808,6 +938,35 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              const amateurNode = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.amateurNodeCircles,
+              )
+
+              if (amateurNode) {
+                const properties = amateurNode.properties ?? {}
+                const sequence = openPopup(amateurNodePopupHtml(properties))
+                const nodeId = featureProperty(amateurNode, 'node_id')
+
+                // The MVT carries the marker fields only; fetch the node detail
+                // for the network name, location, updated time and provenance.
+                if (nodeId) {
+                  void fetchAmateurNodeDetail('PZK', nodeId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        amateurNodePopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows callsign/modes/frequencies.
+                    })
+                }
+                return
+              }
+
               // A station marker wins over the area layers beneath it: a
               // station inside an airspace must open the station, not the
               // airspace popup.
@@ -820,6 +979,90 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 if (stationId) {
                   callbacksRef.current.onSelectStation(stationId)
                 }
+                return
+              }
+
+              // Live and mesh markers are rendered above the maritime layers
+              // in LAYER_ORDER; they must win a mixed click even if a
+              // maritime feature comes first in queryRenderedFeatures.
+              const meshNode = features.find((feature) =>
+                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (meshNode) {
+                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
+                return
+              }
+
+              for (const feature of features) {
+                const selection = liveSelectionFromFeature(feature)
+
+                if (selection) {
+                  callbacksRef.current.onSelectLive(selection)
+                  return
+                }
+              }
+
+              const atlasProbe = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.atlasProbeCircles,
+              )
+
+              if (atlasProbe) {
+                openPopup(atlasProbePopupHtml(atlasProbe.properties ?? {}))
+                return
+              }
+
+              const cellSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.cellSiteCircles,
+              )
+
+              if (cellSite) {
+                openPopup(cellSitePopupHtml(cellSite.properties ?? {}))
+                return
+              }
+
+              const satellitePosition = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.satellitePositionCircles,
+              )
+
+              if (satellitePosition) {
+                openPopup(
+                  satellitePositionPopupHtml(satellitePosition.properties ?? {}),
+                )
+                return
+              }
+
+              const maritimeFeature = features.find((feature) =>
+                MARITIME_FEATURE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeFeature) {
+                openPopup(
+                  maritimeFeaturePopupHtml(maritimeFeature.properties ?? {}),
+                )
+                return
+              }
+
+              const maritimeBathymetry = features.find((feature) =>
+                MARITIME_BATHYMETRY_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeBathymetry) {
+                openPopup(
+                  bathymetryPopupHtml(maritimeBathymetry.properties ?? {}),
+                )
+                return
+              }
+
+              const maritimeHabitat = features.find((feature) =>
+                MARITIME_HABITAT_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeHabitat) {
+                openPopup(habitatPopupHtml(maritimeHabitat.properties ?? {}))
                 return
               }
 
@@ -865,24 +1108,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               if (lorawanGateway) {
                 openPopup(lorawanPopupHtml(lorawanGateway.properties ?? {}))
                 return
-              }
-
-              const meshNode = features.find((feature) =>
-                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
-              )
-
-              if (meshNode) {
-                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
-                return
-              }
-
-              for (const feature of features) {
-                const selection = liveSelectionFromFeature(feature)
-
-                if (selection) {
-                  callbacksRef.current.onSelectLive(selection)
-                  return
-                }
               }
 
               // D-RAP is a background fill: every point or area layer wins.
@@ -1054,6 +1279,27 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   }, [filters, asOf, ready])
 
   useEffect(() => {
+    if (!ready || asOf !== null || !filters.showSatellitePositions) {
+      return
+    }
+
+    const timer = window.setInterval(() => {
+      setSatelliteTileVersion((version) => version + 1)
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [asOf, filters.showSatellitePositions, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || asOf !== null || !filters.showSatellitePositions) {
+      return
+    }
+
+    syncSatelliteSourceTiles(map, satelliteTileVersion)
+    applyVisibility(map, filtersRef.current, asOf)
+  }, [asOf, filters.showSatellitePositions, ready, satelliteTileVersion])
+
+  useEffect(() => {
     const map = mapRef.current
     if (!map || !ready) {
       return
@@ -1201,47 +1447,285 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         </div>
       </div>
 
-      {filters.showDrapHaf && asOf === null ? (
-        <p
-          data-testid="drap-map-attribution"
-          className="pointer-events-none absolute bottom-12 left-3 z-10 max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
-        >
-          {SPACE_WEATHER_ATTRIBUTION}
-        </p>
-      ) : null}
+      <div
+        data-testid="map-bottom-legends"
+        className="pointer-events-none absolute bottom-12 left-3 z-10 flex max-w-sm flex-col gap-2"
+      >
+        {asOf === null &&
+        (filters.showMaritimeZones ||
+          filters.showMaritimePorts ||
+          filters.showMaritimeFeatures ||
+          filters.showMaritimeBathymetry ||
+          filters.showSeabedHabitats ||
+          filters.showHumanActivities) ? (
+          <div
+            data-testid="maritime-map-attribution"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            {filters.showMaritimeZones ||
+            filters.showMaritimePorts ||
+            filters.showMaritimeFeatures ? (
+              <p>{MARITIME_SIPAM_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showMaritimeBathymetry ? (
+              <p>{MARITIME_BATHYMETRY_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showSeabedHabitats ? (
+              <p>{MARITIME_HABITATS_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showHumanActivities ? (
+              <p>{MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION}</p>
+            ) : null}
+          </div>
+        ) : null}
 
-      {filters.showAirQuality && asOf === null ? (
-        <p
-          data-testid="air-quality-map-attribution"
-          className="pointer-events-none absolute bottom-20 left-3 z-10 max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
-        >
-          {`${AIR_QUALITY_ATTRIBUTION} · ${AIR_QUALITY_LICENSE} · dane przetworzone i zagregowane`}
-        </p>
-      ) : null}
+        {filters.showMaritimeBathymetry && asOf === null ? (
+          <div
+            data-testid="maritime-bathymetry-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">Batymetria</p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_DEPTH_LEGEND.map((entry) => (
+                <li key={entry.key} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-0.5 w-4"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{MARITIME_BATHYMETRY_WARNING}</p>
+          </div>
+        ) : null}
 
-      {filters.showBroadcastSites && asOf === null ? (
-        <div
-          data-testid="dab-map-legend"
-          className="pointer-events-none absolute bottom-28 left-3 z-10 max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
-        >
-          <p className="mb-1 font-semibold text-foreground">
-            {DAB_LAYER_LABEL}
+        {filters.showSeabedHabitats && asOf === null ? (
+          <div
+            data-testid="maritime-habitats-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Siedliska denne (EUNIS)
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => (
+                <li key={entry.code} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-sm"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{MARITIME_HABITATS_MODELLED}</p>
+          </div>
+        ) : null}
+
+        {filters.showMaritimeFeatures && asOf === null ? (
+          <div
+            data-testid="maritime-restrictions-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Bezpieczeństwo i infrastruktura
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_RESTRICTION_LEGEND.map((entry) => (
+                <li key={entry.type} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {filters.showHumanActivities && asOf === null ? (
+          <div
+            data-testid="maritime-wind-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Aktywność człowieka (EMODnet)
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_WIND_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {filters.showAmateurNodes && asOf === null ? (
+          <div
+            data-testid="amateur-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {AMATEUR_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {AMATEUR_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{AMATEUR_PZK_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showAtlasProbes && asOf === null ? (
+          <div
+            data-testid="atlas-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {ATLAS_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {ATLAS_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{ATLAS_APPROXIMATE_NOTE}</p>
+            <p>{ATLAS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showCellSites && asOf === null ? (
+          <div
+            data-testid="cells-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {CELLS_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {CELL_RADIO_LEGEND.map((entry) => (
+                <li key={entry.radio} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{CELLS_ZOOM_NOTE}</p>
+            <p>{CELLS_APPROXIMATE_NOTE}</p>
+            <p>{CELLS_SCOPE_NOTE}</p>
+            <p>{CELLS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showSatellitePositions && asOf === null ? (
+          <div
+            data-testid="satellite-positions-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {SATELLITE_POSITIONS_LAYER_LABEL}
+            </p>
+            <p>{SATELLITE_POSITIONS_NOTE}</p>
+            <p>{CELESTRAK_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showBroadcastDvbSites && asOf === null ? (
+          <div
+            data-testid="dvb-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {DVB_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {DVB_SCOPE_LEGEND.map((entry) => (
+                <li key={entry.scope} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{DVB_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showBroadcastSites && asOf === null ? (
+          <div
+            data-testid="dab-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {DAB_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {DAB_SCOPE_LEGEND.map((entry) => (
+                <li key={entry.scope} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{DAB_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showAirQuality && asOf === null ? (
+          <p
+            data-testid="air-quality-map-attribution"
+            className="pointer-events-none max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
+          >
+            {`${AIR_QUALITY_ATTRIBUTION} · ${AIR_QUALITY_LICENSE} · dane przetworzone i zagregowane`}
           </p>
-          <ul className="flex flex-wrap gap-x-3 gap-y-1">
-            {DAB_SCOPE_LEGEND.map((entry) => (
-              <li key={entry.scope} className="flex items-center gap-1">
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-2 rounded-full"
-                  style={{ backgroundColor: entry.color }}
-                />
-                {entry.label}
-              </li>
-            ))}
-          </ul>
-          <p className="mt-1">{DAB_ATTRIBUTION}</p>
-        </div>
-      ) : null}
+        ) : null}
+
+        {filters.showDrapHaf && asOf === null ? (
+          <p
+            data-testid="drap-map-attribution"
+            className="pointer-events-none max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
+          >
+            {SPACE_WEATHER_ATTRIBUTION}
+          </p>
+        ) : null}
+      </div>
 
       {failed ? (
         <div

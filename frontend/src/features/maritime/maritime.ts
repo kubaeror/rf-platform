@@ -1,0 +1,526 @@
+import type { ExpressionSpecification } from '@maplibre/maplibre-gl-style-spec'
+
+import { EMPTY_VALUE } from '@/lib/format'
+
+/**
+ * Exact Phase C12a attribution strings. The SIPAM free-text fields are
+ * CC BY-NC-SA 3.0 PL and are removed by the API; these strings are the only
+ * provenance the maritime UI may show.
+ */
+export const MARITIME_SIPAM_ATTRIBUTION =
+  'Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)'
+export const MARITIME_BATHYMETRY_ATTRIBUTION =
+  'EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.'
+export const MARITIME_HABITATS_ATTRIBUTION =
+  'Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.'
+export const MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION =
+  'This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer. CC BY 4.0.'
+
+export const MARITIME_SIPAM_LICENSE = 'CC BY 3.0 PL'
+export const MARITIME_BATHYMETRY_LICENSE = 'CC BY 4.0'
+export const MARITIME_EMODNET_LICENSE = 'CC BY 4.0'
+
+export const MARITIME_BATHYMETRY_WARNING =
+  'Dane batymetryczne — nie do nawigacji.'
+export const MARITIME_HABITATS_MODELLED =
+  'Siedliska modelowane (EUSeaMap) — nie są wynikiem bezpośredniego pomiaru.'
+export const MARITIME_PENDING_NOTE =
+  'EFIS (widmo) i GFW (aktywność połowowa) — źródła wyłączone i oczekujące na licencję. Brak danych w tej wersji.'
+
+export const MARITIME_SIPAM_SOURCE_URL = 'https://sipam.gov.pl/'
+export const MARITIME_BATHYMETRY_SOURCE_URL =
+  'https://emodnet.ec.europa.eu/en/bathymetry'
+export const MARITIME_HABITATS_SOURCE_URL =
+  'https://emodnet.ec.europa.eu/en/seabed-habitats'
+export const MARITIME_HUMAN_ACTIVITIES_SOURCE_URL =
+  'https://emodnet.ec.europa.eu/en/'
+
+/** The five sections of the Morze tab. */
+export type MaritimeSection =
+  | 'zones-ports'
+  | 'safety'
+  | 'infrastructure'
+  | 'seabed'
+  | 'human-activity'
+
+export const MARITIME_SECTIONS: readonly {
+  key: MaritimeSection
+  label: string
+}[] = [
+  { key: 'zones-ports', label: 'Strefy i porty' },
+  { key: 'safety', label: 'Bezpieczeństwo' },
+  { key: 'infrastructure', label: 'Infrastruktura' },
+  { key: 'seabed', label: 'Dno morskie' },
+  { key: 'human-activity', label: 'Aktywność człowieka' },
+]
+
+export const MARITIME_ZONE_TYPES = [
+  'EEZ',
+  'TERRITORIAL_SEA',
+  'CONTIGUOUS_ZONE',
+  'BASELINE',
+  'COASTLINE',
+] as const
+
+export const MARITIME_PORT_TYPES = ['PORT', 'ROADSTEAD', 'MARINA'] as const
+
+export const MARITIME_SAFETY_TYPES = [
+  'WRECK',
+  'RESTRICTED_ZONE',
+  'TRAFFIC_ROUTE',
+  'SAFETY_ZONE',
+] as const
+
+/**
+ * SIPAM worker coverage only. `a_view_investment_permit` is not ingested in
+ * C12a, so no dead investment-permit filter or legend entry is exposed.
+ */
+export const MARITIME_INFRASTRUCTURE_TYPES = [
+  'CABLE_PIPELINE',
+  'WIND_FARM',
+] as const
+
+export const MARITIME_HUMAN_ACTIVITY_TYPES = [
+  'WIND_FARM_POINT',
+  'WIND_FARM_AREA',
+  'PIPELINE',
+  'PORT_POINT',
+] as const
+
+const FEATURE_TYPE_LABELS: Record<string, string> = {
+  EEZ: 'Wyłączna strefa ekonomiczna',
+  TERRITORIAL_SEA: 'Morze terytorialne',
+  CONTIGUOUS_ZONE: 'Strefa przyległa',
+  BASELINE: 'Linia podstawowa',
+  COASTLINE: 'Linia brzegowa',
+  PORT: 'Port',
+  ROADSTEAD: 'Reda',
+  MARINA: 'Marina',
+  WRECK: 'Wrak',
+  RESTRICTED_ZONE: 'Strefa ograniczeń',
+  TRAFFIC_ROUTE: 'Szlak żeglugowy',
+  CABLE_PIPELINE: 'Kabel/rurociąg',
+  SAFETY_ZONE: 'Strefa bezpieczeństwa',
+  WIND_FARM: 'Morska farma wiatrowa',
+  INVESTMENT_PERMIT: 'Pozwolenie inwestycyjne',
+  WIND_FARM_POINT: 'Farma wiatrowa (punkt)',
+  WIND_FARM_AREA: 'Farma wiatrowa (obszar)',
+  PIPELINE: 'Rurociąg',
+  PORT_POINT: 'Port (punkt)',
+}
+
+/** Polish label for a stored feature-type code; unknown codes stay verbatim. */
+export function maritimeFeatureTypeLabel(value: unknown): string {
+  const code = text(value)
+
+  if (!code) {
+    return EMPTY_VALUE
+  }
+
+  return FEATURE_TYPE_LABELS[code] ?? code
+}
+
+/** Attribution for a source key; EFIS/GFW deliberately have none. */
+export function maritimeAttribution(source: unknown): string | null {
+  switch (text(source)?.toUpperCase()) {
+    case 'SIPAM':
+      return MARITIME_SIPAM_ATTRIBUTION
+    case 'EMODNET_BATHY':
+      return MARITIME_BATHYMETRY_ATTRIBUTION
+    case 'EMODNET_HABITATS':
+      return MARITIME_HABITATS_ATTRIBUTION
+    case 'EMODNET_HA':
+      return MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION
+    default:
+      return null
+  }
+}
+
+/** Licence for a source key; EFIS/GFW deliberately have none (pending). */
+export function maritimeLicense(source: unknown): string | null {
+  switch (text(source)?.toUpperCase()) {
+    case 'SIPAM':
+      return MARITIME_SIPAM_LICENSE
+    case 'EMODNET_BATHY':
+      return MARITIME_BATHYMETRY_LICENSE
+    case 'EMODNET_HABITATS':
+    case 'EMODNET_HA':
+      return MARITIME_EMODNET_LICENSE
+    default:
+      return null
+  }
+}
+
+function text(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+
+    return trimmed === '' ? null : trimmed
+  }
+
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : null
+  }
+
+  if (typeof value === 'boolean') {
+    return String(value)
+  }
+
+  return null
+}
+
+/** Parse a numeric value that may arrive as a string from an MVT tile. */
+export function parseMaritimeNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') {
+    return null
+  }
+
+  const number = typeof value === 'number' ? value : Number(value)
+
+  return Number.isFinite(number) ? number : null
+}
+
+/**
+ * Format a possibly string-encoded number with Polish separators. Missing or
+ * non-numeric values render an em dash, never `NaN`.
+ */
+export function formatMaritimeNumber(
+  value: unknown,
+  maximumFractionDigits = 2,
+): string {
+  const number = parseMaritimeNumber(value)
+
+  if (number === null) {
+    return EMPTY_VALUE
+  }
+
+  return new Intl.NumberFormat('pl-PL', {
+    maximumFractionDigits,
+  }).format(number)
+}
+
+function formatMaritimeMetric(
+  value: unknown,
+  unit: string,
+  maximumFractionDigits = 2,
+): string {
+  const number = parseMaritimeNumber(value)
+
+  if (number === null) {
+    return EMPTY_VALUE
+  }
+
+  return `${formatMaritimeNumber(number, maximumFractionDigits)} ${unit}`
+}
+
+/** A compact dimensions column: only the dimensions actually present. */
+export function maritimeDimensionsSummary(
+  properties: Record<string, unknown>,
+): string {
+  const parts: string[] = []
+  const depth = parseMaritimeNumber(
+    properties.min_wreck_depth ?? properties.depth_m,
+  )
+  // The worker stores bare keys (`length`, `width`, …); the MVT coalesces some
+  // of them to `_m`/`_mw` names. Read both so old and new tiles render alike.
+  const length = parseMaritimeNumber(properties.length_m ?? properties.length)
+  const power = parseMaritimeNumber(
+    properties.power_mw ?? properties.target_mw,
+  )
+  const turbines = parseMaritimeNumber(
+    properties.n_turbines ??
+      properties.turbine_count ??
+      properties.number_of_turbines ??
+      properties.turbines,
+  )
+  const area = parseMaritimeNumber(
+    properties.area_sqkm ??
+      properties.area ??
+      properties.area_official ??
+      properties.area_calculated,
+  )
+
+  if (depth !== null) {
+    parts.push(`gł. ${formatMaritimeNumber(depth)} m`)
+  }
+  if (length !== null) {
+    parts.push(`dł. ${formatMaritimeNumber(length)} m`)
+  }
+  if (power !== null) {
+    parts.push(`${formatMaritimeNumber(power)} MW`)
+  }
+  if (turbines !== null) {
+    parts.push(`turbin: ${formatMaritimeNumber(turbines, 0)}`)
+  }
+  if (area !== null) {
+    parts.push(`${formatMaritimeNumber(area)} km²`)
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : EMPTY_VALUE
+}
+
+const HTML_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+}
+
+function escapeHtml(value: unknown): string {
+  const raw = text(value)
+
+  if (raw === null) {
+    return EMPTY_VALUE
+  }
+
+  return raw.replace(/[&<>"']/g, (character) => HTML_ESCAPES[character] ?? character)
+}
+
+function popupRowsHtml(rows: [string, unknown][]): string {
+  return rows
+    .map(([label, value]) => {
+      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
+    })
+    .join('')
+}
+
+function sourceRows(properties: Record<string, unknown>): [string, unknown][] {
+  const source = text(properties.source)
+
+  return [
+    ['Źródło', source],
+    [
+      'Licencja',
+      text(properties.license) ?? maritimeLicense(source) ?? EMPTY_VALUE,
+    ],
+    [
+      'Atrybucja',
+      text(properties.attribution) ??
+        maritimeAttribution(source) ??
+        EMPTY_VALUE,
+    ],
+  ]
+}
+
+/**
+ * Popup for any `maritime_features` / `maritime_ports` / `maritime_zones` /
+ * `human_activities` feature. Dimensions are read as strings from the MVT and
+ * parsed here; absent values stay an em dash. SIPAM free-text keys are never
+ * read, even if an old tile happened to carry them.
+ */
+export function maritimeFeaturePopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Nazwa skrócona', properties.name_short],
+    ['Typ', maritimeFeatureTypeLabel(properties.feature_type)],
+    ['Status', properties.status],
+    ['Kod typu portu', properties.port_type_code],
+    [
+      'Głębokość',
+      formatMaritimeMetric(
+        properties.min_wreck_depth ?? properties.depth_m,
+        'm',
+      ),
+    ],
+    [
+      'Długość',
+      formatMaritimeMetric(properties.length_m ?? properties.length, 'm'),
+    ],
+    [
+      'Szerokość',
+      formatMaritimeMetric(properties.width_m ?? properties.width, 'm'),
+    ],
+    [
+      'Wysokość',
+      formatMaritimeMetric(properties.height_m ?? properties.height, 'm'),
+    ],
+    [
+      'Powierzchnia',
+      formatMaritimeMetric(
+        properties.area_official ?? properties.area_calculated,
+        'km²',
+      ),
+    ],
+    [
+      'Powierzchnia (km²)',
+      formatMaritimeMetric(properties.area_sqkm ?? properties.area, 'km²'),
+    ],
+    [
+      'Moc',
+      formatMaritimeMetric(properties.power_mw ?? properties.target_mw, 'MW'),
+    ],
+    [
+      'Turbiny',
+      formatMaritimeNumber(
+        properties.n_turbines ??
+          properties.turbine_count ??
+          properties.number_of_turbines ??
+          properties.turbines,
+        0,
+      ),
+    ],
+    ...sourceRows(properties),
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+/** Bathymetry contour popup. The not-for-navigation warning is mandatory. */
+export function bathymetryPopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const rows: [string, unknown][] = [
+    ['Identyfikator', properties.external_id],
+    ['Wysokość', formatMaritimeMetric(properties.elevation_m, 'm', 0)],
+    ...sourceRows(properties),
+  ]
+
+  return (
+    `<div class="rf-popup">` +
+    `<p class="rf-popup__warning">${MARITIME_BATHYMETRY_WARNING}</p>` +
+    `<dl>${popupRowsHtml(rows)}</dl>` +
+    `</div>`
+  )
+}
+
+/** Modelled EUSeaMap habitat polygon popup. */
+export function habitatPopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const rows: [string, unknown][] = [
+    ['Kod EUNIS', properties.eunis2019_code],
+    ['Poziom 2', properties.eunis_level2],
+    ['Substrat', properties.substrate],
+    ['Biozona', properties.biozone],
+    ['Klasa energii', properties.energy_class],
+    ['Zasolenie', properties.salinity],
+    ['Tlen', properties.oxygen],
+    ['MSFD BBHT', properties.msfd_bbht],
+    ['Pewność', properties.confidence],
+    ...sourceRows(properties),
+  ]
+
+  return (
+    `<div class="rf-popup">` +
+    `<p class="rf-popup__warning">${MARITIME_HABITATS_MODELLED}</p>` +
+    `<dl>${popupRowsHtml(rows)}</dl>` +
+    `</div>`
+  )
+}
+
+/** Depth bands used by the bathymetry line colour and the map legend. */
+export const MARITIME_DEPTH_LEGEND: readonly {
+  key: string
+  label: string
+  color: string
+}[] = [
+  { key: '0-20', label: '0–20 m', color: '#a5f3fc' },
+  { key: '20-50', label: '20–50 m', color: '#22d3ee' },
+  { key: '50-100', label: '50–100 m', color: '#0ea5e9' },
+  { key: '100+', label: 'powyżej 100 m', color: '#1d4ed8' },
+]
+
+/**
+ * `elevation_m` is the signed contour height: -100 is a 100 m depth. The step
+ * expression therefore paints shallower (less negative) contours lighter.
+ */
+export const MARITIME_BATHYMETRY_COLOR_EXPRESSION: ExpressionSpecification = [
+  'step',
+  ['coalesce', ['get', 'elevation_m'], 0],
+  '#1d4ed8',
+  -100,
+  '#0ea5e9',
+  -50,
+  '#22d3ee',
+  -20,
+  '#a5f3fc',
+] as unknown as ExpressionSpecification
+
+/** EUNIS level-2 classes present in the Baltic EUSeaMap product. */
+export const MARITIME_EUNIS_LEVEL2_LEGEND: readonly {
+  code: string
+  label: string
+  color: string
+}[] = [
+  { code: 'MB1', label: 'MB1 — twarde dno infralitoralu', color: '#22c55e' },
+  { code: 'MB2', label: 'MB2 — osady mieszane infralitoralu', color: '#84cc16' },
+  { code: 'MB3', label: 'MB3 — grube osady infralitoralu', color: '#eab308' },
+  { code: 'MB4', label: 'MB4 — piaski infralitoralu', color: '#f59e0b' },
+  { code: 'MB5', label: 'MB5 — muły infralitoralu', color: '#b45309' },
+  { code: 'MC1', label: 'MC1 — twarde dno cyrkalitoralu', color: '#06b6d4' },
+  { code: 'MC2', label: 'MC2 — osady mieszane cyrkalitoralu', color: '#3b82f6' },
+  { code: 'MC3', label: 'MC3 — grube osady cyrkalitoralu', color: '#8b5cf6' },
+  { code: 'MC4', label: 'MC4 — piaski cyrkalitoralu', color: '#ec4899' },
+  { code: 'MC5', label: 'MC5 — muły cyrkalitoralu', color: '#f43f5e' },
+]
+
+function eunisCase(entry: { code: string; color: string }): unknown[] {
+  return [
+    [
+      '==',
+      ['index-of', entry.code, ['coalesce', ['get', 'eunis_level2'], '']],
+      0,
+    ],
+    entry.color,
+  ]
+}
+
+/** Fill expression for `seabed_habitats`; unknown classes stay grey. */
+export const MARITIME_HABITAT_COLOR_EXPRESSION: ExpressionSpecification = [
+  'case',
+  ...MARITIME_EUNIS_LEVEL2_LEGEND.flatMap(eunisCase),
+  '#94a3b8',
+] as unknown as ExpressionSpecification
+
+/** Feature-type colours shared by the SIPAM safety and infrastructure layers. */
+export const MARITIME_RESTRICTION_LEGEND: readonly {
+  type: string
+  label: string
+  color: string
+}[] = [
+  { type: 'RESTRICTED_ZONE', label: 'Strefa ograniczeń', color: '#ef4444' },
+  { type: 'SAFETY_ZONE', label: 'Strefa bezpieczeństwa', color: '#f97316' },
+  { type: 'TRAFFIC_ROUTE', label: 'Szlak żeglugowy', color: '#38bdf8' },
+  { type: 'WRECK', label: 'Wrak', color: '#f472b6' },
+  { type: 'CABLE_PIPELINE', label: 'Kabel/rurociąg', color: '#eab308' },
+  { type: 'WIND_FARM', label: 'Morska farma wiatrowa', color: '#a78bfa' },
+]
+
+export const MARITIME_RESTRICTION_COLOR_EXPRESSION: ExpressionSpecification = [
+  'match',
+  ['get', 'feature_type'],
+  ...MARITIME_RESTRICTION_LEGEND.flatMap((entry) => [
+    entry.type,
+    entry.color,
+  ]),
+  '#94a3b8',
+] as unknown as ExpressionSpecification
+
+/** EMODnet Human Activities wind-farm status colours. */
+export const MARITIME_WIND_STATUS_LEGEND: readonly {
+  status: string
+  label: string
+  color: string
+}[] = [
+  { status: 'Operational', label: 'Eksploatowana', color: '#22c55e' },
+  { status: 'Construction', label: 'W budowie', color: '#f59e0b' },
+  { status: 'Planned', label: 'Planowana', color: '#38bdf8' },
+  { status: 'Approved', label: 'Zatwierdzona', color: '#a78bfa' },
+  { status: 'unknown', label: 'Inna', color: '#94a3b8' },
+]
+
+export const MARITIME_WIND_STATUS_COLOR_EXPRESSION: ExpressionSpecification = [
+  'match',
+  ['get', 'status'],
+  ...MARITIME_WIND_STATUS_LEGEND.filter(
+    (entry) => entry.status !== 'unknown',
+  ).flatMap((entry) => [entry.status, entry.color]),
+  '#94a3b8',
+] as unknown as ExpressionSpecification

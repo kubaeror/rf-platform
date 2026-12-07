@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0034_phase_c11_uke_dab.sql.
+-- 0039_phase_c14a_opencellid.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2591,11 +2591,11 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED',
+        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,AMATEUR,MARITIME,SPECTRUM,CELLULAR',
         'source_catalog:source_catalog_auth_mode_chk:FREE_NO_KEY,FREE_KEY,FREE_ACCOUNT,FREE_APPROVAL,RECIPROCITY,RESTRICTED,NO_API,PAID',
         'source_catalog:source_catalog_license_status_chk:pending,approved,rejected',
-        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST',
-        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING',
+        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST,AMATEUR,MARITIME,SPECTRUM,CELLULAR',
+        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING,AMATEUR,MARITIME,SPECTRUM,CELL_SITES',
         'worker_catalog:worker_catalog_kind_chk:BATCH_INGEST,FETCH_SYNC,LIVE_STREAM,LIVE_POLL,DERIVED,EXPORT',
         'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
         'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
@@ -5748,9 +5748,9 @@ BEGIN
         WHERE conname = 'broadcast_networks_standard_chk'
           AND conrelid = to_regclass('public.broadcast_networks')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) = $chk$CHECK ((standard = 'DAB'::text))$chk$
+          AND pg_get_constraintdef(oid) = $chk$CHECK ((standard = ANY (ARRAY['DAB'::text, 'DVB-T2'::text, 'DVB-T'::text, 'DVB-T/T2'::text, '5G_BROADCAST'::text])))$chk$
     ) THEN
-        RAISE EXCEPTION 'broadcast_networks_standard_chk must pin standard to DAB';
+        RAISE EXCEPTION 'broadcast_networks_standard_chk must allow DAB, DVB-T2, DVB-T, DVB-T/T2, and 5G_BROADCAST only';
     END IF;
 
     IF NOT EXISTS (
@@ -5759,9 +5759,9 @@ BEGIN
         WHERE conname = 'broadcast_transmitters_system_chk'
           AND conrelid = to_regclass('public.broadcast_transmitters')
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) = $chk$CHECK ((system = 'T-DAB'::text))$chk$
+          AND pg_get_constraintdef(oid) = $chk$CHECK ((system = ANY (ARRAY['T-DAB'::text, 'DVB-T2'::text, 'DVB-T'::text, 'DVB-T/T2'::text, '5G Broadcast'::text])))$chk$
     ) THEN
-        RAISE EXCEPTION 'broadcast_transmitters_system_chk must pin system to T-DAB';
+        RAISE EXCEPTION 'broadcast_transmitters_system_chk must allow T-DAB, DVB-T2, DVB-T, DVB-T/T2, and 5G Broadcast only';
     END IF;
 END
 $$;
@@ -5888,6 +5888,1416 @@ BEGIN
           AND data_freshness = 'MONTHLY'
     ) THEN
         RAISE EXCEPTION 'missing UKE_DAB source_freshness seed';
+    END IF;
+END
+$$;
+
+-- 0035: UKE DVB-T/T2 source, worker, and freshness seeds.
+DO $$
+DECLARE
+    dvb_source record;
+    dvb_worker record;
+BEGIN
+    SELECT name, category, license, attribution, enabled, auth_mode, key_free,
+           terms_url, license_status, data_freshness, refresh_interval_secs,
+           daily_budget, stale_after_secs, confidence
+      INTO dvb_source
+      FROM source_catalog WHERE key = 'UKE_DVB';
+    IF NOT FOUND
+       OR dvb_source.name <> 'UKE DVB-T/T2 permits'
+       OR dvb_source.category <> 'EXTERNAL_STATIC'
+       OR dvb_source.license IS DISTINCT FROM 'CC BY 4.0'
+       OR dvb_source.attribution IS DISTINCT FROM
+           'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.'
+       OR NOT dvb_source.enabled
+       OR dvb_source.auth_mode <> 'FREE_NO_KEY'
+       OR NOT dvb_source.key_free
+       OR dvb_source.terms_url IS DISTINCT FROM
+           'https://dane.gov.pl/pl/dataset/994'
+       OR dvb_source.license_status <> 'approved'
+       OR dvb_source.data_freshness <> 'MONTHLY'
+       OR dvb_source.refresh_interval_secs IS DISTINCT FROM 86400
+       OR dvb_source.daily_budget IS DISTINCT FROM 4
+       OR dvb_source.stale_after_secs IS DISTINCT FROM 5184000
+       OR dvb_source.confidence <> 'HIGH' THEN
+        RAISE EXCEPTION 'UKE_DVB source seed is incomplete';
+    END IF;
+
+    SELECT source_key, category, data_category, worker_kind, fetch_mode,
+           deployment_kind, health_mode, endpoint, schedule, priority, enabled,
+           needs_network, needs_secrets, retention_days
+      INTO dvb_worker
+      FROM worker_catalog WHERE worker = 'uke-dvb-worker';
+    IF NOT FOUND
+       OR dvb_worker.source_key IS DISTINCT FROM 'UKE_DVB'
+       OR dvb_worker.category <> 'BROADCAST'
+       OR dvb_worker.data_category <> 'BROADCAST'
+       OR dvb_worker.worker_kind <> 'FETCH_SYNC'
+       OR dvb_worker.fetch_mode <> 'HTTP_ZIP'
+       OR dvb_worker.deployment_kind <> 'service'
+       OR dvb_worker.health_mode <> 'interval'
+       OR dvb_worker.endpoint IS DISTINCT FROM
+           'https://api.dane.gov.pl/1.4/datasets/994/resources?per_page=100'
+       OR dvb_worker.schedule IS DISTINCT FROM '2592000s'
+       OR dvb_worker.priority <> 50
+       OR NOT dvb_worker.enabled
+       OR NOT dvb_worker.needs_network
+       OR dvb_worker.needs_secrets
+       OR dvb_worker.retention_days IS DISTINCT FROM 3650 THEN
+        RAISE EXCEPTION 'uke-dvb-worker worker seed is incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_freshness
+        WHERE source_key = 'UKE_DVB'
+          AND data_freshness = 'MONTHLY'
+    ) THEN
+        RAISE EXCEPTION 'missing UKE_DVB source_freshness seed';
+    END IF;
+END
+$$;
+
+-- 0036: amateur-network catalog tables, indexes, constraints, and seeds.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_networks:network_id,name,mode,operator,homepage,source_key,license,attribution,auth_mode,enabled,metadata,first_seen,last_seen,fetched_at',
+        'amateur_talkgroups:id,network_id,tgid,name,description,country_code,language,timeslot,bridge,source_key,external_id,fetched_at,raw',
+        'amateur_nodes:id,network_id,external_id,callsign,name,modes,freq_hz,offset_hz,color_code,ran,nac,location,location_text,country_code,status,last_seen_at,source_key,license,attribution,confidence,fetched_at,raw',
+        'amateur_reflectors:id,network_id,external_id,designator,name,modules,host,port,country_code,sponsor,last_verified_at,source_key,license,attribution,fetched_at,raw',
+        'amateur_optouts:network_id,external_id,reason,created_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'amateur_nodes'
+          AND f_geography_column = 'location'
+          AND type = 'Point'
+          AND srid = 4326
+    ) THEN
+        RAISE EXCEPTION 'amateur_nodes.location must be geography(Point,4326)';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    table_name text;
+    tables text[] := ARRAY[
+        'amateur_networks', 'amateur_talkgroups', 'amateur_nodes',
+        'amateur_reflectors', 'amateur_optouts'
+    ];
+BEGIN
+    FOREACH table_name IN ARRAY tables LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = 'public'
+              AND t.relname = table_name
+              AND c.contype = 'p'
+        ) THEN
+            RAISE EXCEPTION 'missing primary key on %', table_name;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_nodes:amateur_nodes_location_gist'
+    ];
+    idx text;
+    tbl text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = 'gist'
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 1, true) = 'location'
+        ) THEN
+            RAISE EXCEPTION 'missing GiST index % on public.%', idx, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_networks:amateur_networks_name_chk',
+        'amateur_networks:amateur_networks_auth_mode_chk',
+        'amateur_talkgroups:amateur_talkgroups_tgid_chk',
+        'amateur_talkgroups:amateur_talkgroups_timeslot_chk',
+        'amateur_nodes:amateur_nodes_freq_chk',
+        'amateur_nodes:amateur_nodes_color_code_chk',
+        'amateur_nodes:amateur_nodes_ran_chk',
+        'amateur_nodes:amateur_nodes_nac_chk',
+        'amateur_nodes:amateur_nodes_status_chk',
+        'amateur_nodes:amateur_nodes_confidence_chk',
+        'amateur_reflectors:amateur_reflectors_port_chk'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'missing CHECK constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_talkgroups:amateur_talkgroups_network_tgid_uq:UNIQUE (network_id, tgid)',
+        'amateur_nodes:amateur_nodes_network_external_uq:UNIQUE (network_id, external_id)',
+        'amateur_reflectors:amateur_reflectors_network_external_uq:UNIQUE (network_id, external_id)',
+        'amateur_optouts:amateur_optouts_pkey:PRIMARY KEY (network_id, external_id)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'amateur_networks:amateur_networks_source_key_fkey:source_catalog:a',
+        'amateur_talkgroups:amateur_talkgroups_network_id_fkey:amateur_networks:c',
+        'amateur_talkgroups:amateur_talkgroups_source_key_fkey:source_catalog:a',
+        'amateur_nodes:amateur_nodes_network_id_fkey:amateur_networks:c',
+        'amateur_nodes:amateur_nodes_source_key_fkey:source_catalog:a',
+        'amateur_reflectors:amateur_reflectors_network_id_fkey:amateur_networks:c',
+        'amateur_reflectors:amateur_reflectors_source_key_fkey:source_catalog:a',
+        'amateur_optouts:amateur_optouts_network_id_fkey:amateur_networks:c'
+    ];
+    tbl text;
+    con text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'f'
+              AND confrelid = to_regclass(format('public.%I', split_part(spec, ':', 3)))
+              AND confdeltype = split_part(spec, ':', 4)
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be a foreign key to % with delete action %',
+                tbl, con, split_part(spec, ':', 3), split_part(spec, ':', 4);
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    seed record;
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'PZK', 'PZK repeater map', 'AMATEUR',
+                'PZK database rights (private/non-commercial only)',
+                'Dane: przemienniki.net / PZK', true, 'FREE_NO_KEY', true,
+                NULL::text, 'https://przemienniki.net/regulamin/', 'approved',
+                'DAILY', 3600, 2, 604800, 'HIGH'
+            ),
+            (
+                'BRANDMEISTER_TALKGROUPS', 'BrandMeister talkgroups', 'AMATEUR',
+                NULL::text, 'Dane: BrandMeister', true, 'FREE_NO_KEY', true,
+                NULL::text, 'https://api.brandmeister.network/docs', 'approved',
+                'WEEKLY', 3600, 2, 2592000, 'HIGH'
+            ),
+            (
+                'ALLSTAR', 'AllStarLink nodes', 'AMATEUR', 'CC BY-SA 4.0',
+                'Dane: AllStarLink (CC BY-SA 4.0)', true, 'FREE_NO_KEY', true,
+                NULL::text, 'https://www.allstarlink.org/terms', 'approved',
+                'HOURLY', 3600, 4, 86400, 'HIGH'
+            ),
+            (
+                'M17', 'M17 reflectors', 'AMATEUR', 'CC BY 4.0',
+                'M17 Project hostfiles (CC BY 4.0); data provided by DVRef',
+                true, 'FREE_NO_KEY', true, NULL::text,
+                'https://github.com/M17-Project/hostfiles', 'approved',
+                'DAILY', 3600, 2, 172800, 'HIGH'
+            ),
+            (
+                'DVREF', 'DVRef YSF reflectors', 'AMATEUR', 'CC BY 4.0',
+                'Reflector data provided by DVRef', false, 'FREE_APPROVAL',
+                false, 'DVREF_CALLSIGN', 'https://dvref.com/aup', 'approved',
+                'HOURLY', 3600, 4, 86400, 'HIGH'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, api_key_env, terms_url, license_status, data_freshness,
+            refresh_interval_secs, daily_budget, stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.api_key_env IS NOT DISTINCT FROM seed.api_key_env
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'amateur source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'PZK'
+          AND privacy_review ILIKE '%private%'
+          AND privacy_review ILIKE '%non-commercial%'
+    ) THEN
+        RAISE EXCEPTION 'PZK privacy review must state private/non-commercial only';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE key IN (
+        'PZK', 'BRANDMEISTER_TALKGROUPS', 'ALLSTAR', 'M17', 'DVREF'
+    )) <> 5 THEN
+        RAISE EXCEPTION 'one or more amateur source seeds are missing';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('PZK', 'PZK repeater map', 'MULTI',
+             'Polski Związek Krótkofalowców', 'https://przemienniki.net/',
+             'PZK', 'PZK database rights (private/non-commercial only)',
+             'Dane: przemienniki.net / PZK', 'FREE_NO_KEY', true),
+            ('BRANDMEISTER', 'BrandMeister', 'DMR', 'BrandMeister',
+             'https://brandmeister.network/', 'BRANDMEISTER_TALKGROUPS',
+             NULL::text, 'Dane: BrandMeister', 'FREE_NO_KEY', true),
+            ('ALLSTAR', 'AllStarLink', 'AllStar', 'AllStarLink',
+             'https://allstarlink.org/', 'ALLSTAR', 'CC BY-SA 4.0',
+             'Dane: AllStarLink (CC BY-SA 4.0)', 'FREE_NO_KEY', true),
+            ('M17', 'M17 Project', 'M17', 'M17 Project',
+             'https://m17project.org/', 'M17', 'CC BY 4.0',
+             'M17 Project hostfiles (CC BY 4.0); data provided by DVRef',
+             'FREE_NO_KEY', true),
+            ('DVREF', 'DVRef YSF reflectors', 'YSF', 'DVRef',
+             'https://dvref.com/', 'DVREF', 'CC BY 4.0',
+             'Reflector data provided by DVRef', 'FREE_APPROVAL', false)
+        ) AS e (
+            network_id, name, mode, operator, homepage, source_key, license,
+            attribution, auth_mode, enabled
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM amateur_networks n
+            WHERE n.network_id = seed.network_id
+              AND n.name = seed.name
+              AND n.mode = seed.mode
+              AND n.operator IS NOT DISTINCT FROM seed.operator
+              AND n.homepage IS NOT DISTINCT FROM seed.homepage
+              AND n.source_key = seed.source_key
+              AND n.license IS NOT DISTINCT FROM seed.license
+              AND n.attribution IS NOT DISTINCT FROM seed.attribution
+              AND n.auth_mode = seed.auth_mode
+              AND n.enabled = seed.enabled
+        ) THEN
+            RAISE EXCEPTION 'amateur network seed % is incomplete', seed.network_id;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM amateur_networks WHERE network_id IN (
+        'PZK', 'BRANDMEISTER', 'ALLSTAR', 'M17', 'DVREF'
+    )) <> 5 THEN
+        RAISE EXCEPTION 'one or more amateur network seeds are missing';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('pzk-repeaters', 'PZK', 'AMATEUR', 'AMATEUR', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval',
+             'https://przemienniki.net/export/rpts.json', '86400s', 90,
+             true, true, false, NULL::text),
+            ('brandmeister-talkgroups', 'BRANDMEISTER_TALKGROUPS', 'AMATEUR',
+             'AMATEUR', 'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://api.brandmeister.network/v2/talkgroup', '604800s', 90,
+             true, true, false, NULL::text),
+            ('allstar-nodes', 'ALLSTAR', 'AMATEUR', 'AMATEUR', 'FETCH_SYNC',
+             'HTTP_CSV', 'service', 'interval',
+             'https://allmondb.allstarlink.org/allmondb.php', '21600s', 90,
+             true, true, false, NULL::text),
+            ('m17-reflectors', 'M17', 'AMATEUR', 'AMATEUR', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval',
+             'https://raw.githubusercontent.com/M17-Project/hostfiles/main/M17Hosts.json',
+             '86400s', 90, true, true, false, NULL::text),
+            ('dvref-ysf', 'DVREF', 'AMATEUR', 'AMATEUR', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval',
+             'https://dvref.com/api/v2/ysf/reflectors/', '21600s', 90,
+             false, true, true, 'DVREF_')
+        ) AS e (
+            worker, source_key, category, data_category, worker_kind,
+            fetch_mode, deployment_kind, health_mode, endpoint, schedule,
+            priority, enabled, needs_network, needs_secrets, secret_env_prefix
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM worker_catalog w
+            WHERE w.worker = seed.worker
+              AND w.source_key = seed.source_key
+              AND w.category = seed.category
+              AND w.data_category = seed.data_category
+              AND w.worker_kind = seed.worker_kind
+              AND w.fetch_mode = seed.fetch_mode
+              AND w.deployment_kind = seed.deployment_kind
+              AND w.health_mode = seed.health_mode
+              AND w.endpoint IS NOT DISTINCT FROM seed.endpoint
+              AND w.schedule IS NOT DISTINCT FROM seed.schedule
+              AND w.priority = seed.priority
+              AND w.enabled = seed.enabled
+              AND w.needs_network = seed.needs_network
+              AND w.needs_secrets = seed.needs_secrets
+              AND w.secret_env_prefix IS NOT DISTINCT FROM seed.secret_env_prefix
+              AND w.retention_days IS NULL
+        ) THEN
+            RAISE EXCEPTION 'amateur worker seed % is incomplete', seed.worker;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE worker IN (
+        'pzk-repeaters', 'brandmeister-talkgroups', 'allstar-nodes',
+        'm17-reflectors', 'dvref-ysf'
+    )) <> 5 THEN
+        RAISE EXCEPTION 'one or more amateur worker seeds are missing';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (
+            ('PZK', 'DAILY'),
+            ('BRANDMEISTER_TALKGROUPS', 'WEEKLY'),
+            ('ALLSTAR', 'HOURLY'),
+            ('M17', 'DAILY'),
+            ('DVREF', 'HOURLY')
+        )) <> 5 THEN
+        RAISE EXCEPTION 'one or more amateur source_freshness seeds are missing';
+    END IF;
+END
+$$;
+
+-- 0037: maritime open-data catalog tables, indexes, constraints, and seeds.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_maritime_features:id,source,dataset,external_id,feature_type,name,name_short,status,country,valid_from,valid_to,geom,attributes,license,attribution,source_url,confidence,fetched_at,updated_at,retired_at',
+        'external_bathymetry_contours:id,source,dataset_version,external_id,elevation_m,geom,license,attribution,source_url,fetched_at,retired_at',
+        'external_seabed_habitats:id,source,dataset_version,external_id,eunis2019_code,eunis2019_description,eunis_level2,substrate,biozone,energy_class,salinity,oxygen,msfd_bbht,geom,license,attribution,source_url,confidence,fetched_at,retired_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_maritime_features:GEOMETRY',
+        'external_bathymetry_contours:LINESTRING',
+        'external_seabed_habitats:MULTIPOLYGON'
+    ];
+    tbl text;
+    expected_type text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        expected_type := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM geometry_columns
+            WHERE f_table_schema = 'public'
+              AND f_table_name = tbl
+              AND f_geometry_column = 'geom'
+              AND srid = 4326
+              AND upper(type) = expected_type
+        ) THEN
+            RAISE EXCEPTION 'missing geometry(%,4326) column public.%.geom',
+                expected_type, tbl;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_maritime_features:external_maritime_features_geom_idx:gist:geom',
+        'external_maritime_features:external_maritime_features_type_idx:btree:source, feature_type',
+        'external_bathymetry_contours:external_bathymetry_contours_geom_idx:gist:geom',
+        'external_seabed_habitats:external_seabed_habitats_geom_idx:gist:geom',
+        'external_seabed_habitats:external_seabed_habitats_eunis_idx:btree:eunis2019_code'
+    ];
+    tbl text;
+    idx text;
+    method text;
+    expected_cols text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        expected_cols := substr(spec, length(tbl) + length(idx) + length(method) + 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 0, true)
+                  LIKE '% USING ' || method || ' (' || expected_cols || ')'
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, expected_cols;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'external_maritime_features:external_maritime_features_uq:UNIQUE (source, dataset, external_id)',
+        'external_bathymetry_contours:external_bathymetry_contours_uq:UNIQUE (source, dataset_version, external_id)',
+        'external_seabed_habitats:external_seabed_habitats_uq:UNIQUE (source, dataset_version, external_id)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+
+    FOREACH spec IN ARRAY ARRAY[
+        'external_maritime_features:external_maritime_features_confidence_chk',
+        'external_seabed_habitats:external_seabed_habitats_confidence_chk'
+    ] LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = 'c'
+        ) THEN
+            RAISE EXCEPTION 'missing CHECK constraint %.%', tbl, con;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE t.tgname = 'external_maritime_features_set_updated_at'
+          AND c.relname = 'external_maritime_features'
+          AND c.relnamespace = 'public'::regnamespace
+          AND NOT t.tgisinternal
+    ) THEN
+        RAISE EXCEPTION 'missing updated_at trigger on external_maritime_features';
+    END IF;
+END
+$$;
+
+-- The enabled maritime sources use refresh_interval_secs = 3600 because the
+-- shared fetch-budget engine treats it as the minimum retry interval. The
+-- worker_catalog.schedule values below keep the real monthly/quarterly/weekly
+-- cadence.
+DO $$
+DECLARE
+    seed record;
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'SIPAM', 'SIPAM maritime spatial data', 'MARITIME',
+                'CC BY 3.0 PL',
+                'Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)',
+                true, 'FREE_NO_KEY', true,
+                'https://sipam.gov.pl/informacje-prawne/zasady-udostepniania-danych/',
+                'approved', 'MONTHLY', 3600, 30, 3888000, 'HIGH'
+            ),
+            (
+                'EMODNET_BATHY', 'EMODnet Bathymetry (DTM 2024 contours)',
+                'MARITIME', 'CC BY 4.0',
+                'EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.',
+                true, 'FREE_NO_KEY', true,
+                'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+                'approved', 'QUARTERLY', 3600, 4, 15552000, 'HIGH'
+            ),
+            (
+                'EMODNET_HABITATS', 'EMODnet Seabed Habitats (EUSeaMap 2025)',
+                'MARITIME', 'CC BY 4.0',
+                'Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.',
+                true, 'FREE_NO_KEY', true,
+                'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+                'approved', 'QUARTERLY', 3600, 4, 31536000, 'MEDIUM'
+            ),
+            (
+                'EMODNET_HA', 'EMODnet Human Activities (selected layers)',
+                'MARITIME', 'CC BY 4.0',
+                'This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer. CC BY 4.0.',
+                true, 'FREE_NO_KEY', true,
+                'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+                'approved', 'WEEKLY', 3600, 20, 5184000, 'MEDIUM'
+            ),
+            (
+                'EFIS', 'ECO Frequency Information System (Poland)',
+                'SPECTRUM', 'Public EFIS API; reuse terms not stated',
+                'Source: ECO Frequency Information System (EFIS), https://efis.cept.org',
+                false, 'FREE_NO_KEY', true,
+                'https://efis.cept.org/sitecontent.jsp?sitecontent=background',
+                'pending', 'MONTHLY', 2592000, 4, 7776000, 'HIGH'
+            ),
+            (
+                'GFW', 'Global Fishing Watch apparent fishing effort',
+                'MARITIME', 'CC BY-NC 4.0',
+                'Powered by Global Fishing Watch; CC BY-NC 4.0',
+                false, 'FREE_ACCOUNT', false,
+                'https://globalfishingwatch.org/our-apis/documentation/docs/license-rate-limits',
+                'pending', 'DAILY', 86400, 10, 172800, 'MEDIUM'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, terms_url, license_status, data_freshness,
+            refresh_interval_secs, daily_budget, stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'maritime source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'SIPAM'
+          AND privacy_review ILIKE '%NC-SA%'
+          AND privacy_review ILIKE '%free-text%'
+    ) THEN
+        RAISE EXCEPTION 'SIPAM privacy review must exclude NC-SA free text';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'EMODNET_BATHY'
+          AND privacy_review ILIKE '%not for navigation%'
+    ) THEN
+        RAISE EXCEPTION 'bathymetry privacy review must say not for navigation';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE key IN (
+        'SIPAM', 'EMODNET_BATHY', 'EMODNET_HABITATS', 'EMODNET_HA',
+        'EFIS', 'GFW'
+    )) <> 6 THEN
+        RAISE EXCEPTION 'one or more maritime source seeds are missing';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('sipam-maritime', 'SIPAM', 'MARITIME', 'MARITIME', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval',
+             'https://ogc.sipam.gov.pl/geoserver/SIPAM/ows', '2592000s', 240,
+             true, true, false, NULL::text),
+            ('emodnet-bathymetry', 'EMODNET_BATHY', 'MARITIME', 'MARITIME',
+             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://ows.emodnet-bathymetry.eu/wfs', '7776000s', 241,
+             true, true, false, NULL::text),
+            ('emodnet-seabed-habitats', 'EMODNET_HABITATS', 'MARITIME',
+             'MARITIME', 'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://ows.emodnet-seabedhabitats.eu/geoserver/emodnet_view/wfs',
+             '7776000s', 242, true, true, false, NULL::text),
+            ('emodnet-human-activities', 'EMODNET_HA', 'MARITIME', 'MARITIME',
+             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://ows.emodnet-humanactivities.eu/wfs', '604800s', 243,
+             true, true, false, NULL::text),
+            ('efis-spectrum', 'EFIS', 'SPECTRUM', 'SPECTRUM', 'FETCH_SYNC',
+             'HTTP_JSON', 'service', 'interval', 'https://efisapi.cept.org',
+             '2592000s', 244, false, true, false, NULL::text),
+            ('gfw-fishing', 'GFW', 'MARITIME', 'MARITIME', 'FETCH_SYNC',
+             'HTTP_POST', 'service', 'interval',
+             'https://gateway.api.globalfishingwatch.org/v3/4wings/report',
+             '86400s', 245, false, true, true, 'GFW_')
+        ) AS e (
+            worker, source_key, category, data_category, worker_kind,
+            fetch_mode, deployment_kind, health_mode, endpoint, schedule,
+            priority, enabled, needs_network, needs_secrets, secret_env_prefix
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM worker_catalog w
+            WHERE w.worker = seed.worker
+              AND w.source_key = seed.source_key
+              AND w.category = seed.category
+              AND w.data_category = seed.data_category
+              AND w.worker_kind = seed.worker_kind
+              AND w.fetch_mode = seed.fetch_mode
+              AND w.deployment_kind = seed.deployment_kind
+              AND w.health_mode = seed.health_mode
+              AND w.endpoint IS NOT DISTINCT FROM seed.endpoint
+              AND w.schedule IS NOT DISTINCT FROM seed.schedule
+              AND w.priority = seed.priority
+              AND w.enabled = seed.enabled
+              AND w.needs_network = seed.needs_network
+              AND w.needs_secrets = seed.needs_secrets
+              AND w.secret_env_prefix IS NOT DISTINCT FROM seed.secret_env_prefix
+              AND w.retention_days IS NULL
+        ) THEN
+            RAISE EXCEPTION 'maritime worker seed % is incomplete', seed.worker;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE worker IN (
+        'sipam-maritime', 'emodnet-bathymetry', 'emodnet-seabed-habitats',
+        'emodnet-human-activities', 'efis-spectrum', 'gfw-fishing'
+    )) <> 6 THEN
+        RAISE EXCEPTION 'one or more maritime worker seeds are missing';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (
+            ('SIPAM', 'MONTHLY'),
+            ('EMODNET_BATHY', 'QUARTERLY'),
+            ('EMODNET_HABITATS', 'QUARTERLY'),
+            ('EMODNET_HA', 'WEEKLY'),
+            ('EFIS', 'MONTHLY'),
+            ('GFW', 'DAILY')
+        )) <> 6 THEN
+        RAISE EXCEPTION 'one or more maritime source_freshness seeds are missing';
+    END IF;
+END
+$$;
+
+-- 0038: RIPE Atlas probe catalog and pending PeeringDB seed.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'infra_atlas_probe:probe_id,status_id,status_name,country_code,asn_v4,asn_v6,is_anchor,is_public,description,tags_json,prefix_v4,prefix_v6,first_connected,last_connected,total_uptime,geom,precision,fetched_at,last_seen_at,active'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geometry_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'infra_atlas_probe'
+          AND f_geometry_column = 'geom'
+          AND srid = 4326
+          AND upper(type) = 'POINT'
+    ) THEN
+        RAISE EXCEPTION 'missing geometry(Point,4326) column public.infra_atlas_probe.geom';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'infra_atlas_probe'
+          AND column_name = 'precision'
+          AND is_nullable = 'NO'
+          AND column_default = '''obfuscated''::text'
+    ) THEN
+        RAISE EXCEPTION 'infra_atlas_probe.precision must default to obfuscated';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'infra_atlas_probe'
+          AND column_name = 'active'
+          AND is_nullable = 'NO'
+          AND column_default = 'true'
+    ) THEN
+        RAISE EXCEPTION 'infra_atlas_probe.active must default to true';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'infra_atlas_probe:infra_atlas_probe_geom_idx:gist:geom',
+        'infra_atlas_probe:infra_atlas_probe_status_name_idx:btree:status_name',
+        'infra_atlas_probe:infra_atlas_probe_active_idx:btree:active',
+        'infra_atlas_probe:infra_atlas_probe_asn_v4_idx:btree:asn_v4'
+    ];
+    tbl text;
+    idx text;
+    method text;
+    expected_cols text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        expected_cols := substr(spec, length(tbl) + length(idx) + length(method) + 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 0, true)
+                  LIKE '% USING ' || method || ' (' || expected_cols || ')'
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, expected_cols;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'infra_atlas_probe:infra_atlas_probe_pkey:PRIMARY KEY (probe_id)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'infra_atlas_probe_precision_chk'
+          AND conrelid = 'public.infra_atlas_probe'::regclass
+          AND contype = 'c'
+    ) THEN
+        RAISE EXCEPTION 'missing CHECK constraint infra_atlas_probe.infra_atlas_probe_precision_chk';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    seed record;
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'RIPE_ATLAS', 'RIPE Atlas probes', 'GEOSPATIAL',
+                'RIPE Atlas Service Terms v3.5', 'RIPE Atlas, RIPE NCC',
+                true, 'FREE_NO_KEY', true,
+                'https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/',
+                'approved', 'DAILY', 3600, 4, 259200, 'HIGH'
+            ),
+            (
+                'PEERINGDB', 'PeeringDB infrastructure (pending permission)',
+                'GEOSPATIAL', 'PeeringDB AUP', 'PeeringDB',
+                false, 'FREE_NO_KEY', true,
+                'https://www.peeringdb.com/aup',
+                'pending', 'DAILY', 3600, 20, 604800, 'HIGH'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, terms_url, license_status, data_freshness,
+            refresh_interval_secs, daily_budget, stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'C13a source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'RIPE_ATLAS'
+          AND privacy_review ILIKE '%non-commercial%'
+          AND privacy_review ILIKE '%approximate%'
+    ) THEN
+        RAISE EXCEPTION 'RIPE Atlas privacy review must cover non-commercial use and approximate coordinates';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'PEERINGDB'
+          AND privacy_review ILIKE '%prior permission%'
+    ) THEN
+        RAISE EXCEPTION 'PeeringDB privacy review must record the prior-permission gate';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE key IN (
+        'RIPE_ATLAS', 'PEERINGDB'
+    )) <> 2 THEN
+        RAISE EXCEPTION 'one or more C13a source seeds are missing';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('c13-atlas', 'RIPE_ATLAS', 'GEOSPATIAL', 'GEOSPATIAL',
+             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500',
+             '86400s', 50, true, true, false, NULL::text, 3650),
+            ('c13-peeringdb', 'PEERINGDB', 'GEOSPATIAL', 'GEOSPATIAL',
+             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://www.peeringdb.com/api/ix?country=PL', '86400s', 51,
+             false, true, false, NULL::text, NULL::int)
+        ) AS e (
+            worker, source_key, category, data_category, worker_kind,
+            fetch_mode, deployment_kind, health_mode, endpoint, schedule,
+            priority, enabled, needs_network, needs_secrets, secret_env_prefix,
+            retention_days
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM worker_catalog w
+            WHERE w.worker = seed.worker
+              AND w.source_key = seed.source_key
+              AND w.category = seed.category
+              AND w.data_category = seed.data_category
+              AND w.worker_kind = seed.worker_kind
+              AND w.fetch_mode = seed.fetch_mode
+              AND w.deployment_kind = seed.deployment_kind
+              AND w.health_mode = seed.health_mode
+              AND w.endpoint IS NOT DISTINCT FROM seed.endpoint
+              AND w.schedule IS NOT DISTINCT FROM seed.schedule
+              AND w.priority = seed.priority
+              AND w.enabled = seed.enabled
+              AND w.needs_network = seed.needs_network
+              AND w.needs_secrets = seed.needs_secrets
+              AND w.secret_env_prefix IS NOT DISTINCT FROM seed.secret_env_prefix
+              AND w.retention_days IS NOT DISTINCT FROM seed.retention_days
+        ) THEN
+            RAISE EXCEPTION 'C13a worker seed % is incomplete', seed.worker;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE worker IN (
+        'c13-atlas', 'c13-peeringdb'
+    )) <> 2 THEN
+        RAISE EXCEPTION 'one or more C13a worker seeds are missing';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (
+            ('RIPE_ATLAS', 'DAILY'),
+            ('PEERINGDB', 'DAILY')
+        )) <> 2 THEN
+        RAISE EXCEPTION 'one or more C13a source_freshness seeds are missing';
+    END IF;
+END
+$$;
+
+-- 0039: OpenCelliD cell-site catalog and source/worker seeds.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'cell_sites:id,source_key,external_id,radio,mcc,mnc,lac,cid,pci_psc,location,range_m,samples,first_seen_at,updated_at,fetched_at,active,license,attribution,raw'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'cell_sites'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.cell_sites.location';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'active'
+          AND is_nullable = 'NO'
+          AND column_default = 'true'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.active must default to true';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'raw'
+          AND is_nullable = 'NO'
+          AND column_default = '''{}''::jsonb'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.raw must default to an empty jsonb object';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'fetched_at'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.fetched_at must be NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'license'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.license must be NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'attribution'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.attribution must be NOT NULL';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'cell_sites:cell_sites_location_gist:gist:location',
+        'cell_sites:cell_sites_radio_mcc_mnc_idx:btree:radio, mcc, mnc',
+        'cell_sites:cell_sites_active_idx:btree:active'
+    ];
+    tbl text;
+    idx text;
+    method text;
+    expected_cols text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        expected_cols := substr(spec, length(tbl) + length(idx) + length(method) + 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 0, true)
+                  LIKE '% USING ' || method || ' (' || expected_cols || ')'
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, expected_cols;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'cell_sites:cell_sites_pkey:PRIMARY KEY (id)',
+        'cell_sites:cell_sites_source_external_uq:UNIQUE (source_key, external_id)',
+        'cell_sites:cell_sites_source_key_fkey:FOREIGN KEY (source_key) REFERENCES source_catalog(key)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    seed record;
+    expected_attribution text := 'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.';
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'OPENCELLID', 'OpenCelliD cell sites', 'CELLULAR',
+                'CC BY-SA 4.0', expected_attribution,
+                true, 'FREE_ACCOUNT', false, 'OPENCELLID_API_KEY',
+                'https://opencellid.org/downloads.php',
+                'approved', 'DAILY', 3600, 2, 172800, 'MEDIUM'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, api_key_env, terms_url, license_status, data_freshness,
+            refresh_interval_secs, daily_budget, stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.api_key_env IS NOT DISTINCT FROM seed.api_key_env
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'C14a source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'OPENCELLID'
+          AND privacy_review ILIKE '%personal data%'
+          AND privacy_review ILIKE '%estimated%'
+          AND privacy_review ILIKE '%ShareAlike%'
+    ) THEN
+        RAISE EXCEPTION 'OpenCelliD privacy review must cover estimated positions, personal data, and ShareAlike';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE category = 'CELLULAR') <> 1 THEN
+        RAISE EXCEPTION 'exactly one CELLULAR source must be seeded';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('opencellid', 'OPENCELLID', 'CELLULAR', 'CELL_SITES',
+             'BATCH_INGEST', 'HTTP_ZIP', 'service', 'interval',
+             'https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz',
+             '86400s', 50, true, true, true, 'OPENCELLID_', 730)
+        ) AS e (
+            worker, source_key, category, data_category, worker_kind,
+            fetch_mode, deployment_kind, health_mode, endpoint, schedule,
+            priority, enabled, needs_network, needs_secrets, secret_env_prefix,
+            retention_days
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM worker_catalog w
+            WHERE w.worker = seed.worker
+              AND w.source_key = seed.source_key
+              AND w.category = seed.category
+              AND w.data_category = seed.data_category
+              AND w.worker_kind = seed.worker_kind
+              AND w.fetch_mode = seed.fetch_mode
+              AND w.deployment_kind = seed.deployment_kind
+              AND w.health_mode = seed.health_mode
+              AND w.endpoint IS NOT DISTINCT FROM seed.endpoint
+              AND w.schedule IS NOT DISTINCT FROM seed.schedule
+              AND w.priority = seed.priority
+              AND w.enabled = seed.enabled
+              AND w.needs_network = seed.needs_network
+              AND w.needs_secrets = seed.needs_secrets
+              AND w.secret_env_prefix IS NOT DISTINCT FROM seed.secret_env_prefix
+              AND w.retention_days IS NOT DISTINCT FROM seed.retention_days
+        ) THEN
+            RAISE EXCEPTION 'C14a worker seed % is incomplete', seed.worker;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE data_category = 'CELL_SITES') <> 1 THEN
+        RAISE EXCEPTION 'exactly one CELL_SITES worker must be seeded';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (('OPENCELLID', 'DAILY'))) <> 1 THEN
+        RAISE EXCEPTION 'the C14a source_freshness seed is missing';
     END IF;
 END
 $$;

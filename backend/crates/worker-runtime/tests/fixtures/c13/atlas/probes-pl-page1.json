@@ -1,0 +1,194 @@
+{
+  "count": 830,
+  "next": "https://atlas.ripe.net/api/v2/probes/?country_code=PL&page=2&page_size=500",
+  "previous": null,
+  "results": [
+    {
+      "address_v4": null,
+      "address_v6": null,
+      "asn_v4": 42643,
+      "asn_v6": null,
+      "country_code": "PL",
+      "description": "orz",
+      "firmware_version": 4790,
+      "first_connected": 1309182356,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          20.0085,
+          50.0775
+        ]
+      },
+      "id": 630,
+      "is_anchor": false,
+      "is_public": false,
+      "last_connected": 1796556444,
+      "prefix_v4": "193.200.46.0/23",
+      "prefix_v6": null,
+      "status": {
+        "id": 1,
+        "name": "Connected",
+        "since": "2026-11-30T12:52:13Z"
+      },
+      "status_since": 1796043133,
+      "tags": [
+        {
+          "name": "Fibre",
+          "slug": "fibre"
+        },
+        {
+          "name": "NAT",
+          "slug": "nat"
+        },
+        {
+          "name": "IPv4",
+          "slug": "ipv4"
+        },
+        {
+          "name": "system: V1",
+          "slug": "system-v1"
+        },
+        {
+          "name": "system: Resolves A Correctly",
+          "slug": "system-resolves-a-correctly"
+        },
+        {
+          "name": "system: Resolves AAAA Correctly",
+          "slug": "system-resolves-aaaa-correctly"
+        },
+        {
+          "name": "system: IPv4 Works",
+          "slug": "system-ipv4-works"
+        },
+        {
+          "name": "system: IPv4 Capable",
+          "slug": "system-ipv4-capable"
+        },
+        {
+          "name": "system: IPv4 RFC1918",
+          "slug": "system-ipv4-rfc1918"
+        },
+        {
+          "name": "system: IPv4 Stable 30d",
+          "slug": "system-ipv4-stable-30d"
+        },
+        {
+          "name": "system: IPv4 Stable 90d",
+          "slug": "system-ipv4-stable-90d"
+        },
+        {
+          "name": "system: IPv4 Stable 1d",
+          "slug": "system-ipv4-stable-1d"
+        }
+      ],
+      "total_uptime": 189099056,
+      "type": "Probe"
+    },
+    {
+      "address_v4": "91.123.182.85",
+      "address_v6": null,
+      "asn_v4": 51648,
+      "asn_v6": null,
+      "country_code": "PL",
+      "description": "Tom",
+      "firmware_version": 4790,
+      "first_connected": 1358194654,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          19.9015,
+          50.1575
+        ]
+      },
+      "id": 4480,
+      "is_anchor": false,
+      "is_public": true,
+      "last_connected": 1794024223,
+      "prefix_v4": "91.123.182.0/24",
+      "prefix_v6": null,
+      "status": {
+        "id": 2,
+        "name": "Disconnected",
+        "since": "2026-11-07T04:03:43Z"
+      },
+      "status_since": 1794024223,
+      "tags": [
+        {
+          "name": "NAT",
+          "slug": "nat"
+        },
+        {
+          "name": "system: V2",
+          "slug": "system-v2"
+        },
+        {
+          "name": "system: IPv4 Capable",
+          "slug": "system-ipv4-capable"
+        },
+        {
+          "name": "system: IPv4 RFC1918",
+          "slug": "system-ipv4-rfc1918"
+        },
+        {
+          "name": "system: No controller connection",
+          "slug": "system-no-controller-connection"
+        }
+      ],
+      "total_uptime": 344158206,
+      "type": "Probe"
+    },
+    {
+      "address_v4": null,
+      "address_v6": null,
+      "asn_v4": 3333,
+      "asn_v6": 3333,
+      "country_code": "PL",
+      "description": "COM old",
+      "firmware_version": 4790,
+      "first_connected": 1291991145,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          18.6795,
+          50.2875
+        ]
+      },
+      "id": 150,
+      "is_anchor": false,
+      "is_public": false,
+      "last_connected": 1510323552,
+      "prefix_v4": "193.0.20.0/23",
+      "prefix_v6": "2001:67c:2e8::/48",
+      "status": {
+        "id": 3,
+        "name": "Abandoned",
+        "since": "2017-11-10T14:19:12Z"
+      },
+      "status_since": 1510323552,
+      "tags": [
+        {
+          "name": "system: V1",
+          "slug": "system-v1"
+        },
+        {
+          "name": "broken",
+          "slug": "broken"
+        },
+        {
+          "name": "system: IPv4 Capable",
+          "slug": "system-ipv4-capable"
+        },
+        {
+          "name": "system: IPv6 Capable",
+          "slug": "system-ipv6-capable"
+        },
+        {
+          "name": "system: Flakey power",
+          "slug": "system-flakey-power"
+        }
+      ],
+      "total_uptime": 197764336,
+      "type": "Probe"
+    }
+  ]
+}

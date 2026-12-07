@@ -4,7 +4,8 @@ Production runs on a single Coolify instance with image-only deployments
 driven by CI and, for production, a manual environment approval. This guide
 covers the foundation stack and the map frontend:
 PostGIS, Redis, SeaweedFS, the migration job, the API, the scheduled ingestor,
-the live workers, the watchdog, and the frontend.
+the live workers, the worker-runtime open-data apps, the watchdog, and the
+frontend.
 
 ## Resources
 
@@ -13,7 +14,7 @@ the live workers, the watchdog, and the frontend.
 | PostGIS | Database (PostgreSQL) | `postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87` | System of record for all station data. |
 | Redis | Database (Redis) | `redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b` | Cache and ephemeral coordination only. |
 | SeaweedFS | One-click service | SeaweedFS | S3-compatible storage for raw snapshots and manual imports. |
-| Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Runs schema migrations with the owner role, then the role bootstrap. |
+| Migration job | Docker image application (one-off) | `ghcr.io/kubaeror/rf-platform/migrate:sha-<commit>` | Runs `sqlx migrate run` with the owner role. Rerun `scripts/bootstrap-db-roles.sh` separately after a migration that adds relations for the least-privilege service roles; the migration entrypoint does not run the bootstrap. |
 | API | Docker image application | `ghcr.io/kubaeror/rf-platform/api:sha-<commit>` | Axum HTTP API on port 8080. |
 | Ingestor image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/ingestor:sha-<commit>` | UKE/PLK ingestion; no public port. Run by a host systemd timer, not a Coolify scheduled task. |
 | Backup image | Docker image application (image only) | `ghcr.io/kubaeror/rf-platform/backup:sha-<commit>` | PostGIS dump and SeaweedFS archive; run by host systemd timers. |
@@ -143,19 +144,31 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, or a LoRaWAN app while `LORAWAN` is disabled/pending. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), or a PeeringDB app (C13a seeds only a disabled/pending `c13-peeringdb` catalog row). `rf-opencellid-worker` is the only Phase C worker with a source API secret: it reads `OPENCELLID_API_KEY` from its app environment and never from CI, the repository, an image layer, or a log line. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
 Worker examples: `rf-repeaterbook-worker` (`WORKER_SOURCE=repeaterbook`),
 `rf-radioid-worker` (`WORKER_SOURCE=radioid`), and one Phase B/C app per UKE,
-OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, or approved
-Packet Broker LoRaWAN source.
+OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, UKE DVB-T/T2,
+an approved amateur source (PZK, BrandMeister talkgroups, AllStar, M17), an
+approved maritime source (SIPAM, EMODnet Bathymetry/Seabed Habitats/Human
+Activities), the approved RIPE Atlas probe source, the approved OpenCelliD cell
+source, or approved Packet Broker LoRaWAN source. Do not create a DVRef, EFIS,
+GFW, OpenAIP, or PeeringDB app while its licence is pending.
+`AMATEUR` is both a pre-existing source key (the UKE Amateur service) and the
+new C8a source category. The admin category filter returns the five C8a
+sources, not the UKE source key; keep the two namespaces distinct in runbooks.
+
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
-SatNOGS, NOAA SWPC, GIOŚ, and Packet Broker endpoints are key-free, so no source
-API key is needed. `S3_*` is a runtime
+SatNOGS, NOAA SWPC, GIOŚ, RIPE Atlas, and Packet Broker endpoints are key-free,
+so no source API key is needed. OpenCelliD is the exception: its country export
+is token-gated, and only `rf-opencellid-worker` reads `OPENCELLID_API_KEY`.
+The worker endpoint comes from its `worker_catalog` row; the source-catalog
+`bulk_source_url` is only a test/ops override.
+`S3_*` is a runtime
 secret: the worker apps use the API's manual-import bucket/credentials unless a
 dedicated worker credential is provisioned, and it must never be baked into the
 image or CI.
@@ -168,24 +181,66 @@ image or CI.
 | `rf-uke-siib-broadband-worker` | `uke-siib-broadband` | 365 days | First non-304 run downloads the 1.15 GB archive; SIIS 2020 nodes only, archival, not current coverage. Failures and budget skips retry hourly (up to 4 attempts/day); normal cadence is yearly. |
 | `rf-uke-numbering-worker` | `uke-numbering` | 7 days | 14 DataTables JSON numbering tables; each run is all-or-nothing. |
 | `rf-uke-dab-worker` | `uke-dab` | 30 days (24-hour fetch retry) | UKE DAB+ permit snapshot from dane.gov.pl dataset 723 (`pozwolenia_dab_{r,h}`) into `broadcast_*` networks, block layers, sites, current transmitters, and append-only history. Merges `_r` and `_h` by validity, keeps regular and experimental decisions, and never infers EId/SId/ONID/NID/TSID/LCN. CC BY 4.0, key-free with no source API secret; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. Never writes UKE `stations`/`network_sites`. |
+| `rf-uke-dvb-worker` | `uke-dvb` | 30 days (24-hour fetch retry) | UKE DVB-T/T2 permit snapshot from dane.gov.pl dataset 994 (`pozwolenia_ntc_{r,h}`) into `broadcast_*` networks, multiplexes, sites, current transmitters, and append-only history. Merges `_r` and `_h` by validity, keeps regular/local/cross-border/experimental decisions, stores MUX8 as VHF 7 MHz `DVB-T/T2`, and never infers ONID/NID/TSID/SID/LCN/EId. CC BY 4.0, key-free with no source API secret; the worker runs monthly, downloads only a changed ZIP (`daily_budget=4`), and retries a failed fetch after 24 hours. The 5G Broadcast experiment is stored but excluded from the DVB API/MVT/UI. Never writes UKE `stations`/`network_sites`. |
+| `rf-pzk-repeaters-worker` | `pzk-repeaters` | Daily (1 h retry) | PZK all-mode Poland repeater snapshot into `amateur_nodes`/`amateur_networks`. Keeps only visible, non-deleted rows with a Polish callsign prefix (`SP`/`SQ`/`SR`/`SN`/`SO`/`HF`/`3Z`) inside the Poland bbox `48.9,14.0,55.0,24.3`; decodes the `mode`/`status` bitmasks, stores integer Hz and signed `rx - tx`, uses a locator fallback, and keeps a no-point row as `LOW`. `notes` (which may contain emails) are never copied into `raw`; opt-outs are checked. **Private/non-commercial only**: do not deploy while the deployment is public or commercial, and do not expose a bulk export. Never writes UKE `stations`/`network_sites` or C11 `broadcast_*`. |
+| `rf-brandmeister-talkgroups-worker` | `brandmeister-talkgroups` | 7 days | BrandMeister `/v2/talkgroup` object map into `amateur_talkgroups`; talkgroups only, never devices, hotspots, coordinates, or the live layer. Rejects a map below 1,000 unique talkgroups or half the stored catalog; about 1,851 talkgroups. Opt-outs are checked. Never writes UKE `stations`/`network_sites` or C11 `broadcast_*`. |
+| `rf-allstar-nodes-worker` | `allstar-nodes` | 6 hours (1 h retry) | AllStarLink **AllMon only** (`allmondb.php`) into `amateur_nodes`, filtered to Polish callsign prefixes. About 66 nodes; free-text location is text, never geocoded. **Never fetch `gennodes.php`; no IPs are stored** and no coordinates are invented. Rejects a snapshot below 30 Polish nodes or half the stored catalog; opt-outs are checked. Never writes UKE `stations`/`network_sites` or C11 `broadcast_*`. |
+| `rf-m17-reflectors-worker` | `m17-reflectors` | Daily (1 h retry) | M17 Project `M17Hosts.json` into `amateur_reflectors`, accepted only when `_metadata.license` is CC BY 4.0 and the attribution credits DVRef. About 234 reflectors (3 PL); public designator/name/modules/host/port/country/sponsor metadata only, no coordinates. Rejects a snapshot below 100 reflectors or half the stored catalog; opt-outs are checked. Never writes UKE `stations`/`network_sites` or C11 `broadcast_*`. |
 | `rf-osm-overpass-worker` | `osm-overpass` | 7 days (1 h retry) | 16 sequential voivodeship Overpass requests, clipped to Poland; `external_sites` source `OSM`, ODbL 1.0 attribution. Tries the primary endpoint, then dresel Europe, VK Maps, and Private.coffee on 429/502/503/504 or network errors; `overpass.kumi.systems` is deliberately not used because it aliases the Private.coffee backend. A failed or partial request keeps the previous snapshot; failures retry hourly. |
 | `rf-ourairports-worker` | `ourairports` | Daily | Four public-domain CSVs (airports, runways, navaids, airport frequencies) filtered to Poland. One budget reservation per run, conditional GET per file, feet/metres and kHz/MHz normalized to metres/hertz, prune only complete snapshots. **Do not deploy an OpenAIP app**: its CC BY-NC 4.0 licence is pending legal review and the source is seeded disabled. |
 | `rf-celestrak-worker` | `celestrak` | 6 hours | Four CelesTrak GP CSV/OMM groups (`active`, `amateur`, `weather`, `stations`), one budget reservation per run. Send the `rf-platform-celestrak/0.1` User-Agent; a repeat-download 403 “has not updated” is a skip, and a 5xx pauses requests for at least 15 minutes. Six-digit NORAD objects keep OMM but have no TLE. |
 | `rf-satnogs-worker` | `satnogs` | Daily | Full SatNOGS satellite and transmitter snapshots (about 1.6 MB + 4.0 MB), joined by NORAD ID then `sat_id`. CC BY-SA 4.0 attribution is stored on every row. Transponders are soft-pruned only on complete snapshots of at least 4,000 rows and 50% of the current catalog; one budget reservation covers both requests. |
 | `rf-noaa-swpc-worker` | `noaa-swpc` | 5 min | NOAA SWPC space weather: Kp, solar wind/IMF, X-ray, proton flux, R/S/G scales, alerts, F10.7/solar cycle, Dst, and the numeric D-RAP HAF grid. Public domain and key-free; no secrets. Rows stay in `space_weather_*` and never write UKE `stations`/`network_sites`. |
 | `rf-gios-air-quality-worker` | `gios-air-quality` | 1 hour | GIOŚ EKOINFONET active air-quality stations (about 288) and the current AQ index on the 0–5 scale plus per-pollutant sub-indices. CC BY 4.0, key-free; no secrets. Rows stay in `env_stations`/`env_current` and never write UKE `stations`/`network_sites`. |
+| `rf-sipam-maritime-worker` | `sipam-maritime` | 30 days (1 h retry) | Official SIPAM Polish maritime zones, ports/roadsteads/marinas, wrecks, restricted/traffic/safety zones, cable/pipeline permits, and offshore wind farms from 14 WFS layers (about 1,944 features in the 2026-12-06 probe) into `external_maritime_features`. CC BY 3.0 PL, key-free; requests EPSG:4326, rejects the `sipam.gov.pl` HTML host trap, and never stores the CC BY-NC-SA `description`/`comments`/`notes`/`additional_description` free text. Per-layer complete-snapshot 50% prune; a failed layer keeps its rows. Never writes UKE `stations`/`network_sites`, C11 `broadcast_*`, or C8a `amateur_*`. |
+| `rf-emodnet-bathymetry-worker` | `emodnet-bathymetry` | 90 days (1 h retry) | EMODnet DTM 2024 depth contours (`emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) into `external_bathymetry_contours`; about 27 `LineString`s with integer `elevation_m`. CC BY 4.0, key-free. The exact attribution includes **“Not for navigation.”**; never present the layer as a chart or use it for route planning. Needs at least 20 contours; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
+| `rf-emodnet-seabed-habitats-worker` | `emodnet-seabed-habitats` | 90 days (1 h retry) | EMODnet EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) into `external_seabed_habitats`; about 410 `MultiPolygon`s. CC BY 4.0, key-free, `MEDIUM` confidence. The HELCOM layer is never requested because its sampled geometry was null. Needs at least 300 polygons; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
+| `rf-emodnet-human-activities-worker` | `emodnet-human-activities` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers into `external_maritime_features` (`source='EMODNET_HA'`): wind-farm points 26, wind-farm polygons 7, pipelines 17, and ports 6. CC BY 4.0, key-free, `MEDIUM` confidence. **Check each layer's GeoNetwork metadata before enabling it**: the general CC BY 4.0 applies “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored; `notes` and place free text are dropped. Per-layer minimums and 50% guards; a failed layer keeps its rows. Never writes UKE/C11/C8a tables and never merges into SIPAM rows. |
+| `rf-c13-atlas-worker` | `c13-atlas` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`; 831 probes in the 2026-12-06 snapshot (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Validates `count`/`results` and every positive `id`, rejects more than 1,000 rows, requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times. Coordinates are approximate/obfuscated (`precision='obfuscated'`); null geometry stays NULL and is never mapped. Absent probes are marked `active=false`, never deleted. Owner `description`/address text is never stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements/results. Never writes UKE/C11/C8a/C12a tables. **Do not create a PeeringDB app**: C13a has only a disabled/pending `c13-peeringdb` catalog row. |
+| `rf-opencellid-worker` | `opencellid` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated with `OPENCELLID_API_KEY`) into `cell_sites`; at most two downloads per day. The production gzip is headerless; the worker accepts an optional exact header, pads the 2026 13-column variant (omitted trailing `averageSignal`) only when its coordinates are usable, filters MCC 260, and stores radio/MCC/MNC/LAC/CID, PSC/PCI, estimated coordinates, `range_m`/`samples`, and upstream first/updated times. The worker reads the endpoint from its `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. Coordinates outside the Poland envelope keep `location=NULL`; they are detail-only and never mapped or derived. Requires at least 25,000 valid rows and 50% of current active, upserts in one transaction, marks absent rows `active=false`, and retries 401/429 only on the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries). A 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 exact attribution on every row. Never writes UKE/C11/C8a/C12a/C13a tables, stores the token, or logs the token URL. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
+
+The `DVREF` source and `dvref-ysf` worker row are seeded `enabled=false`; no
+DVRef `WORKER_SOURCE` or app exists in C8a. Do not create one until a licensed
+`DVREF_CALLSIGN` and a DVRef contact are configured and the source is flipped to
+enabled. Never invent a callsign; DVRef rows and the `Reflector data provided by
+DVRef` attribution stay absent until then.
 
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0034` first,
-then the API/frontend release, then the twelve deployable apps; deploy
+always, `ports_exposes=8080`, and no domain. Deploy migration `0039` first,
+then the API/frontend release, then the twenty-three deployable apps (plus the
+gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
-`rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`), and
-`rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`) after the API and frontend so the
-propagation, air-quality, and DAB+ data can render.
-The image deploy workflow does not patch their UUIDs, so deploy them manually
+`rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
+`rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`), and
+`rf-uke-dvb-worker` (`WORKER_SOURCE=uke-dvb`) after the API and frontend so the
+propagation, air-quality, and broadcast data can render. Deploy
+`rf-pzk-repeaters-worker` (`WORKER_SOURCE=pzk-repeaters`),
+`rf-brandmeister-talkgroups-worker`
+(`WORKER_SOURCE=brandmeister-talkgroups`),
+`rf-allstar-nodes-worker` (`WORKER_SOURCE=allstar-nodes`), and
+`rf-m17-reflectors-worker` (`WORKER_SOURCE=m17-reflectors`) after the
+API/frontend release; none needs a source API secret. Deploy PZK only while the
+deployment remains private/non-commercial, and do not deploy a DVRef app.
+Deploy the four C12a apps
+(`rf-sipam-maritime-worker`, `rf-emodnet-bathymetry-worker`,
+`rf-emodnet-seabed-habitats-worker`, and
+`rf-emodnet-human-activities-worker`) after the API/frontend release; all are
+key-free and need no source API secret. **Do not create EFIS or GFW apps**:
+`EFIS` and `GFW` stay `enabled=false, license_status='pending'`, and C12a has no
+worker code for them. Deploy `rf-c13-atlas-worker` (`WORKER_SOURCE=c13-atlas`)
+after the API/frontend release; it is key-free and needs no source API secret.
+**Do not create a PeeringDB app**: `PEERINGDB` stays `enabled=false,
+license_status='pending'`, and C13a has no `c13-peeringdb` worker code or data
+surface. Create `rf-opencellid-worker` (`WORKER_SOURCE=opencellid`) only after
+this branch is merged and the API/frontend release is live; it reads
+`OPENCELLID_API_KEY` from its own app environment. Do not add the token to CI,
+the repository, the image, a shared environment, the worker catalog,
+`fetch_cache`, `raw`, or logs. The image deploy workflow does not
+patch their UUIDs, so
+deploy them manually
 and confirm each writes
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. The
 `rf-lorawan-worker` row in the table stays undeployed while `LORAWAN` is
@@ -208,7 +263,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 34 for this release.
+report schema 39 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -220,7 +275,7 @@ stay `MISSING`, never 0, and the worker must respect the GIOŚ courtesy limit
 (no more than two requests per hour per resource; one station-index sweep per
 hour). Do not add retry storms or a second sweep.
 
-After migration `0034`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+After migration `0039`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
 enabled/approved and, after the worker's first run:
@@ -241,13 +296,16 @@ enabled/approved and, after the worker's first run:
 For UKE DAB+, confirm the `UKE_DAB` source row is enabled/approved and, after
 the worker's first run:
 
-- `SELECT count(*) FROM broadcast_sites` is about 99 and
-  `SELECT count(*) FROM broadcast_networks` about 17 (record the actual
-  monthly snapshot counts).
+- `SELECT count(*) FROM broadcast_sites WHERE source_key = 'UKE_DAB'` is about
+  99 and `SELECT count(*) FROM broadcast_networks WHERE source_key =
+  'UKE_DAB'` about 17 (record the actual monthly snapshot counts).
 - `broadcast_multiplexes` contains the MUXR3 block layers, the seven local
   MUXRL layers, and the experimental layers; `broadcast_transmitters` marks
   current regular and experimental rows, and `broadcast_transmitter_history`
   grows only when a canonical `row_hash` changes.
+- The first DAB run after the C11b shared-engine update may report about 105
+  changed and append a one-time history backfill as the canonical `row_hash`
+  becomes content-complete. This is a hash migration, not a source data change.
 - `official_ensemble_id`, `official_network_id`, and
   `official_transport_stream_id` remain `NULL`; do not backfill them from
   labels or frequencies.
@@ -257,8 +315,39 @@ the worker's first run:
 UKE DAB+ uses only dane.gov.pl dataset 723 and needs no source API secret. Do
 not add EmiMaps coverage polygons, RDS PI/PS, or an automated KRRiT fetch to
 this release: EmiMaps and RDS have no acceptable reuse licence for this
-deployment, and KRRiT remains manual-only pending written permission. DVB-T/T2
-is a separate C11b source; do not point the DAB+ worker at dataset 994.
+deployment, and KRRiT remains manual-only pending written permission. Keep the
+DAB+ worker pointed at dataset 723; DVB-T/T2 is a separate source and worker.
+
+For UKE DVB-T/T2, confirm the `UKE_DVB` source row is enabled/approved and,
+after the worker's first run:
+
+- `SELECT count(*) FROM broadcast_networks WHERE source_key = 'UKE_DVB'` is 14
+  stored and the DVB API summary lists 13 visible networks; the extra network
+  is the stored-only 5G Broadcast experiment.
+- `SELECT count(*) FROM broadcast_sites WHERE source_key = 'UKE_DVB'` is about
+  632 stored (about 629 DVB-visible after the 5G exclusion) and `SELECT
+  count(*) FROM broadcast_transmitters WHERE source_key = 'UKE_DVB' AND
+  is_current` is about 650 stored (about 647 DVB-visible). Confirm the
+  `GET /api/v1/broadcast/dvb/summary` counts are 13/93/629/647 and record the
+  actual monthly snapshot counts.
+- `broadcast_multiplexes` contains MUX1–4, MUX6, and MUX8 (MUX5/7 are absent
+  from this snapshot), plus the local MUXL layers, `MUX Litwa`, and
+  `DVB-T2 eksperyment`; MUX8 is VHF 7 MHz `DVB-T/T2`, not UHF 8 MHz;
+  `MUX Litwa` is `scope='cross_border'`, `MUXL*` is local, and
+  `DVB-T2 eksperyment` is experimental.
+- `standard='5G_BROADCAST'`/`system='5G Broadcast'` rows exist in the database
+  but are absent from the DVB API, MVT layer, list, and map.
+- The DVB list, map popup, and attribution control show the exact CC BY 4.0
+  attribution `Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy
+  pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie
+  radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.`
+- The `UKE_DAB` counts, `broadcast_sites` DAB MVT layer, and the
+  Radiofonia DAB+ list are unchanged by the C11b deploy.
+- `official_ensemble_id`, `official_network_id`,
+  `official_transport_stream_id`, and any ONID/NID/TSID/SID/LCN columns remain
+  `NULL`; do not infer them from labels or frequencies.
+- `stations`, `station_channels`, `station_sources`, `station_history`, and
+  `network_sites` counts are unchanged from before the first run.
 
 No API or frontend deploy is required for the source data; the UI ships with the
 release, gated by the source row. IMGW weather/hydrology is not enabled: do not
@@ -276,6 +365,294 @@ review. For NOAA SWPC, confirm after the worker's first run:
 - The worker wrote only `space_weather_*`: compare `stations`,
   `station_channels`, and `network_sites` counts before and after the first
   run, and confirm they are unchanged.
+
+### Phase C8a amateur-network runbook
+
+Deploy migration `0039` and the API/frontend release first. Then create the
+four amateur worker apps (`rf-pzk-repeaters-worker`,
+`rf-brandmeister-talkgroups-worker`, `rf-allstar-nodes-worker`, and
+`rf-m17-reflectors-worker`) with the shared `DATABASE_URL`/`S3_*` environment,
+one replica, restart always, `ports_exposes=8080`, and no domain. They need no
+source API secret. **Deploy PZK only while this deployment is private and
+non-commercial**, with no public bulk export and no monetisation; if the
+deployment becomes public or commercial, disable the `PZK` source and remove
+its map layer until written permission is recorded. **Do not deploy a DVRef
+app**: `DVREF` is seeded `enabled=false` and requires a licensed
+`DVREF_CALLSIGN` plus a DVRef contact; never invent a callsign.
+
+The PZK worker filters to the Poland bbox `48.9,14.0,55.0,24.3` and Polish
+callsign prefixes (`SP`/`SQ`/`SR`/`SN`/`SO`/`HF`/`3Z`), decodes the `mode` and
+`status` bitmasks, stores integer Hz with a signed `rx - tx`, falls back to a
+locator, keeps a no-point row as `LOW`, scrubs `notes` emails from `raw`, and
+honors `amateur_optouts`. The AllStar worker uses AllMon only, never
+`gennodes.php`, and stores no IPs or coordinates. The BrandMeister worker
+stores talkgroups only and never devices/hotspots. The M17 worker accepts a
+snapshot only when `_metadata.license` is CC BY 4.0 and the attribution credits
+DVRef.
+
+After the first successful runs, confirm:
+
+```sql
+SELECT count(*) FROM amateur_nodes WHERE network_id = 'PZK'; -- about 647
+SELECT count(*) FROM amateur_nodes WHERE network_id = 'PZK'
+  AND location IS NOT NULL; -- about 646 (608 HIGH + 38 MEDIUM)
+SELECT count(*) FROM amateur_nodes WHERE network_id = 'ALLSTAR'; -- about 66
+SELECT count(*) FROM amateur_talkgroups WHERE network_id = 'BRANDMEISTER'; -- about 1851
+SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'; -- about 234
+SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'
+  AND country_code = 'PL'; -- about 3
+```
+
+- The one PZK row without a point stays in the API (`LOW`) and absent from the
+  `amateur_nodes` MVT layer; do not drop it or fabricate coordinates.
+- Authenticated `GET /api/v1/amateur/summary` defaults to Poland and reports
+  the four enabled networks and per-mode counts; `country=all` includes the
+  global catalogue. `GET /api/v1/amateur/nodes?country=all` and the PZK node
+  detail route return provenance but never `raw`.
+- The `amateur_nodes` MVT layer returns PZK points for a Polish bbox, rejects
+  `as_of`, and stays off by default in the map. The `/open-data` **Sieci
+  amatorskie** tab renders `Talkgrupy` / `Węzły` / `Reflektory` with the exact
+  attributions `Dane: przemienniki.net / PZK`, `Dane: BrandMeister`,
+  `Dane: AllStarLink (CC BY-SA 4.0)`, and
+  `M17 Project hostfiles (CC BY 4.0); data provided by DVRef`.
+- `DVREF` remains `enabled=false`; `amateur_reflectors` has no DVRef rows, and
+  no DVRef app or `Reflector data provided by DVRef` attribution appears.
+- `stations`, `station_channels`, `station_sources`, `station_history`,
+  `network_sites`, and every C11 `broadcast_*` count are unchanged from before
+  the first run.
+
+### Phase C12a maritime open-data runbook
+
+Deploy migration `0039` and the API/frontend release first. Then create the four
+maritime worker apps with the shared `DATABASE_URL`/`S3_*` environment, one
+replica, restart always, `ports_exposes=8080`, and no domain:
+
+| App | `WORKER_SOURCE` | Cadence | Scope |
+| --- | --- | --- | --- |
+| `rf-sipam-maritime-worker` | `sipam-maritime` | 30 days (1 h retry) | 14 SIPAM WFS layers into `external_maritime_features`; about 1,944 features in the 2026-12-06 probe. |
+| `rf-emodnet-bathymetry-worker` | `emodnet-bathymetry` | 90 days (1 h retry) | `emodnet:contours` DTM 2024 into `external_bathymetry_contours`; about 27 contours. |
+| `rf-emodnet-seabed-habitats-worker` | `emodnet-seabed-habitats` | 90 days (1 h retry) | EUSeaMap 2025 EUNIS 2019 into `external_seabed_habitats`; about 410 modelled polygons. |
+| `rf-emodnet-human-activities-worker` | `emodnet-human-activities` | 7 days (1 h retry) | Four selected layers into `external_maritime_features`; 26+7+17+6 = 56 features. |
+
+All four sources are key-free; no source API secret is required. **Do not create
+`rf-efis-spectrum-worker` or `rf-gfw-fishing-worker`.** EFIS has no reuse
+licence and GFW is CC BY-NC 4.0, so both sources stay
+`enabled=false, license_status='pending'`, the `efis-spectrum`/`gfw-fishing`
+catalog workers stay disabled, and no C12a API/MVT/UI row may appear for them.
+They are listed only as pending notes.
+
+After the first successful runs, confirm:
+
+```sql
+SELECT count(*) FROM external_maritime_features WHERE source = 'SIPAM'; -- about 1944
+SELECT count(DISTINCT dataset) FROM external_maritime_features WHERE source = 'SIPAM'; -- 14
+SELECT count(*) FROM external_bathymetry_contours; -- about 27
+SELECT count(*) FROM external_seabed_habitats; -- about 410
+SELECT count(*) FROM external_maritime_features WHERE source = 'EMODNET_HA'
+  AND feature_type = 'WIND_FARM_POINT'; -- about 26
+SELECT count(*) FROM external_maritime_features WHERE source = 'EMODNET_HA'
+  AND feature_type = 'WIND_FARM_AREA'; -- about 7
+SELECT count(*) FROM external_maritime_features WHERE source = 'EMODNET_HA'
+  AND feature_type = 'PIPELINE'; -- about 17
+SELECT count(*) FROM external_maritime_features WHERE source = 'EMODNET_HA'
+  AND feature_type = 'PORT_POINT'; -- about 6
+```
+
+The SIPAM total may grow with the official register; the 2026-12-06 live probe
+was 1,944 across 14 layers. Record the actual first-run counts rather than
+forcing the numbers above.
+
+- SIPAM rows store factual identifiers, names, codes, dates, status, dimensions,
+  and geometry only. Confirm none of `description`, `comments`, `notes`, or
+  `additional_description` appears in `attributes` or the API/MVT/UI:
+  `SELECT count(*) FROM external_maritime_features WHERE attributes ?| array['description','comments','notes','additional_description'];`
+  must be `0`.
+- EMODnet Bathymetry is **not for navigation**. The stored attribution contains
+  `Not for navigation.`, `GET /api/v1/maritime/bathymetry` returns
+  `not_for_navigation=true` and the notice `EMODnet Bathymetry is not for
+  navigation.`, and the Morze tab, map popup, and legend show **nie do
+  nawigacji**.
+- EMODnet Seabed Habitats is a modelled EUSeaMap product, not a survey. Confirm
+  the `MEDIUM` confidence and the modelled note stay visible, and that only
+  `emodnet_view:eusm2025_eunis2019_800` is requested (never the HELCOM layer).
+- EMODnet Human Activities is supplementary. Its rows keep `source='EMODNET_HA'`
+  and never merge into SIPAM. Before enabling any layer, read its GeoNetwork
+  metadata and record the metadata URL: EMODnet's general CC BY 4.0 applies
+  “unless indicated otherwise”, and a layer with a different originator licence
+  must be disabled individually. Only factual attributes are stored; `notes`
+  and place free text are absent.
+- Authenticated `GET /api/v1/maritime/{zones,ports,features,bathymetry,habitats,human-activities}`
+  return current data with `license`, `attribution`, `source_url`, `confidence`,
+  and `fetched_at`; `as_of` returns `400`. A disabled or pending source returns
+  no rows.
+- The six MVT layers `maritime_zones`, `maritime_ports`, `maritime_features`,
+  `bathymetry`, `seabed_habitats`, and `human_activities` return data for a
+  Polish Baltic bbox while their sources are enabled/approved. The **Morze**
+  map group is off by default. SIPAM and EMODNET_HA keep separate tile layers
+  even where features overlap.
+- The `/open-data` **Morze** tab renders **Strefy i porty**, **Bezpieczeństwo**,
+  **Infrastruktura**, **Dno morskie**, and **Aktywność człowieka** with the exact
+  SIPAM/EMODnet attributions and the EFIS/GFW pending note. Bathymetry shows
+  **nie do nawigacji**; habitats show the modelled label.
+- `stations`, `station_channels`, `station_sources`, `station_history`,
+  `network_sites`, every C11 `broadcast_*`, and every C8a `amateur_*` count are
+  unchanged from before the first run.
+
+### Phase C13a RIPE Atlas probe runbook
+
+Deploy migration `0039` and the API/frontend release first. If the deployment
+uses the least-privilege database roles, rerun `scripts/bootstrap-db-roles.sh`
+after the migration so `rf_api` receives DML on `infra_atlas_probe`; the
+current production connection uses `rf_owner`, which already has access. Then
+create one worker app, `rf-c13-atlas-worker`, with `WORKER_SOURCE=c13-atlas`,
+the shared
+`DATABASE_URL`/`S3_*` environment, one replica, restart always,
+`ports_exposes=8080`, and no domain. It is key-free and needs no source API
+secret. **Do not create a PeeringDB app**: `PEERINGDB` is a disabled/pending
+catalogue seed only, and C13a has no `c13-peeringdb` worker code, table, API,
+MVT, or UI data.
+
+After the first successful run, confirm the snapshot:
+
+```sql
+SELECT count(*) FROM infra_atlas_probe; -- about 831
+SELECT count(*) FROM infra_atlas_probe WHERE active; -- about 831
+SELECT count(*) FROM infra_atlas_probe WHERE status_name = 'Connected'; -- about 285
+SELECT count(*) FROM infra_atlas_probe WHERE status_name = 'Disconnected'; -- about 45
+SELECT count(*) FROM infra_atlas_probe WHERE status_name = 'Abandoned'; -- about 398
+SELECT count(*) FROM infra_atlas_probe
+  WHERE status_name = 'Connected' AND is_anchor; -- about 14
+SELECT count(*) FROM infra_atlas_probe WHERE description IS NOT NULL; -- must be 0
+SELECT count(*) FROM infra_atlas_probe
+  WHERE precision <> 'obfuscated'; -- must be 0
+SELECT count(*) FROM infra_atlas_probe WHERE geom IS NULL; -- 0 in the 2026-12-06 probe; may be > 0
+```
+
+The 2026-12-06 live snapshot had 831 probes: 285 connected, 45 disconnected,
+398 abandoned, 80 written off, and 23 never connected, with 14 connected
+anchors. The directory can gain or lose probes; record the actual first-run
+counts rather than forcing the numbers above. A probe with null geometry is a
+valid row and must stay unmapped; never fabricate coordinates.
+
+- `GET /api/infra/v1/sources` lists `RIPE_ATLAS` enabled/approved with
+  `RIPE Atlas, RIPE NCC`, the `RIPE Atlas Service Terms v3.5` licence, and the
+  terms URL, plus `PEERINGDB` disabled/pending with `record_count=0` and
+  `data_available=false`.
+- The exact attribution `RIPE Atlas, RIPE NCC` and the research/non-commercial
+  notice stay visible in the `/open-data` **Infrastruktura sieci** tab, map
+  legend, and popup. Commercial use requires prior RIPE NCC permission; if the
+  deployment becomes commercial, obtain it before keeping the source enabled.
+- Probes only: C13a stores no measurements, measurement results, probe
+  results, or PeeringDB IX/facility rows. The reserved `description` and address
+  fields stay absent from the API and UI because the worker never stores them.
+- `GET /api/infra/v1/probes` defaults to `status=connected&country=PL`, accepts
+  `status`, `country`, `bbox`, `q`, `limit`, `offset`, and rejects `as_of` with
+  `400`. A probe with null geometry returns null `lat`/`lon`/`geometry`/`bbox`.
+- The MVT layer `atlas_probes` returns active PL probes with non-null geometry
+  for a Polish bbox while `RIPE_ATLAS` is enabled/approved, rejects `category`
+  and `source`, renders every status (connected/disconnected/abandoned), and
+  carries `probe_id`, `status`, `asn_v4`, `is_anchor`, `country_code`,
+  `first_connected`, `last_connected`, `total_uptime`, and `tags`.
+- The map group **Infrastruktura sieci** / **RIPE Atlas probes** is off by
+  default and hidden in historical mode. Its popup labels every point as an
+  approximate/obfuscated location and links the public Atlas profile.
+- `stations`, `station_channels`, `station_sources`, `station_history`,
+  `network_sites`, every C11 `broadcast_*`, every C8a `amateur_*`, and every
+  C12a maritime table count are unchanged from before the first run.
+
+### Phase C14a OpenCelliD cell-site runbook
+
+Deploy migration `0039` and the API/frontend release first. If the deployment
+uses the least-privilege database roles, rerun `scripts/bootstrap-db-roles.sh`
+after the migration so `rf_api` receives DML on `cell_sites`; the current
+production connection uses `rf_owner`, which already has access. Create one
+worker app, `rf-opencellid-worker`, with `WORKER_SOURCE=opencellid`, the shared
+`DATABASE_URL`/`S3_*` environment, one replica, restart always,
+`ports_exposes=8080`, and no domain. It also needs `OPENCELLID_API_KEY` in its
+app environment; do not create it again in a committed file, CI, a shared
+environment, or the worker catalog. The token-gated URL must never
+appear in logs, errors, `fetch_cache.request_key` (the worker uses the redacted
+key `opencellid:mcc:260`), or `raw`.
+
+After the first successful run, record the live snapshot rather than forcing a
+number:
+
+```sql
+SELECT count(*) FROM cell_sites; -- actual first-run count; record it
+SELECT count(*) FROM cell_sites WHERE active; -- about the same after a good run
+SELECT radio, count(*) FROM cell_sites
+  WHERE active GROUP BY radio ORDER BY radio;
+SELECT count(*) FROM cell_sites WHERE location IS NULL; -- valid; detail-only
+SELECT count(*) FROM cell_sites WHERE mcc <> 260; -- must be 0
+SELECT count(*) FROM cell_sites
+  WHERE license <> 'CC BY-SA 4.0'; -- must be 0
+SELECT count(*) FROM source_catalog
+  WHERE key = 'OPENCELLID' AND enabled AND license_status = 'approved';
+  -- must be 1
+SELECT last_success_at, last_attempt_at, stale FROM source_freshness
+  WHERE source_key = 'OPENCELLID';
+SELECT request_key, etag, last_modified, status, fetched_at, next_allowed_at
+  FROM fetch_cache WHERE source_key = 'OPENCELLID'; -- request_key is redacted
+```
+
+The export covers only 18 months: about 1.6M logical cells exist all-time, the
+observed 2024 Poland export was about 96,348 rows, and the 2026 first run
+records its own count. A run below 25,000 valid MCC-260 rows, or below half of
+the current active count, is rejected and keeps the previous snapshot. Absent
+cells are marked `active=false`, never deleted. A 304 skips writes but still
+consumes one of the two daily budget reservations; 401/429 gate the next
+attempt until the next day; the local two-download budget resets at UTC
+midnight; 5xx is attempted up to three times (two retries). The worker may download
+the file at most twice per day, with a one-hour retry gate between attempts.
+
+- The exact attribution
+  `Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.`
+  and the **estimated position** caveat stay visible in the `/open-data`
+  **Sieć komórkowa** tab, map legend, and popup. ShareAlike applies to the
+  derived cell layer. The string is reproduced verbatim; operationally, an
+  unusable coordinate becomes `location=NULL` (never moved or invented), and
+  the dedupe key is `radio:mcc:mnc:lac:cid[:unit]`, so PSC/PCI participates
+  when present.
+- `GET /api/v1/cell-sites` requires `bbox`, accepts `radio`, `mcc`, `mnc`,
+  `limit` (max 5,000), and `offset`, and rejects `as_of` with `400`. A disabled
+  or pending source returns an empty page. Rows without a coordinate are
+  returned only by `GET /api/v1/cell-sites/{id}`, with null
+  `lat`/`lon`/`geometry`/`bbox`; they are never mapped or derived.
+- The MVT layer `cell_sites` is default off, source-gated on `OPENCELLID`
+  enabled/approved, and deliberately returns an empty tile below zoom 10. At
+  zoom 10+ it is capped at 5,000 features and carries `cell_id`, `external_id`,
+  `radio`, `mcc`, `mnc`, `lac`, `range_m`, and `samples`; it rejects `as_of`,
+  `category`, and `source` with `400`, never selects `raw`, and omits null
+  optional fields.
+- `/open-data` → **Sieć komórkowa** lists the current map-view bbox (Poland
+  before the map reports a view) with radio/MNC filters, pagination, the
+  estimated-position caveat, and the exact CC BY-SA 4.0 attribution. Turn on
+  **Stacje bazowe (OpenCelliD)** above zoom 10 and confirm the radio-coloured
+  points and popup.
+- `stations`, `station_channels`, `station_sources`, `station_history`,
+  `network_sites`, every C11 `broadcast_*`, every C8a `amateur_*`, every C12a
+  maritime table, and `infra_atlas_probe` count are unchanged from before the
+  first run.
+
+### Phase C4b satellite-position runbook
+
+The position layer needs no migration and no new worker: it reads the
+`satellites` rows produced by `rf-celestrak-worker`. Deploy the API/frontend
+release, then confirm:
+
+- `GET /api/v1/map/tiles/satellite_positions/4/8/5.mvt` is authenticated,
+  returns `application/vnd.mapbox-vector-tile`, is empty below zoom 4, and
+  rejects `as_of`, `category`, and `source` with `400`.
+- The tile carries only `norad_cat_id`, `name`, `altitude_km`,
+  `velocity_km_s`, and `tle_age_hours`; TLE lines and raw catalog payloads are
+  never returned.
+- The tile is source-gated on `CELESTRAK` enabled/approved and skips TLEs older
+  than 30 days. Positions are cached for 10 seconds and recomputed on the next
+  tile request; the frontend refreshes the source every 10 seconds only while
+  the **Pozycje satelitów (SGP4)** layer is on.
+- The layer is default off, visible from zoom 4, and its popup carries
+  `CelesTrak / Dr. T.S. Kelso` plus the prediction caveat. Positions are not
+  exact ephemerides; do not use them for pointing, collision, or safety work.
 
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
@@ -427,7 +804,11 @@ happens before the first PATCH.
 The script does not manage `worker-runtime` apps. Deploy migration, API, and
 frontend first, then deploy each worker app manually. For C9a, deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`) only after the API/frontend
-release; it needs no source API key or other new secret.
+release; it needs no source API key or other new secret. For C8a, deploy the
+four amateur workers after the API/frontend release (PZK only while
+private/non-commercial) and do not deploy a DVRef app. For C12a, deploy the
+four SIPAM/EMODnet workers after the API/frontend release and do not create
+EFIS or GFW apps.
 
 ### Digest verification and recording
 
@@ -806,7 +1187,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 34), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 39), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -842,6 +1223,13 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
+
+`OPENCELLID_API_KEY` is a worker-only runtime secret. It belongs in the
+`rf-opencellid-worker` app environment; only that app
+(`WORKER_SOURCE=opencellid`) needs it. Do not add it to the API, frontend,
+migration job, a shared environment, CI variables/secrets, the repository, an
+image layer, the worker catalog, `fetch_cache`, or logs. The worker redacts the
+token-bearing download URL and stores no token in `raw`.
 
 The API uses S3 only for manual imports: in production it requires the five
 `S3_*` variables for the `rf-raw` bucket, and the manual-import store falls back
@@ -891,7 +1279,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0034`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0039`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -908,7 +1296,20 @@ disabled/pending Packet Broker Mapper LoRaWAN gateway source, and
 worker seed, and `0033_phase_c10_gios_air_quality.sql` for the GIOŚ
 air-quality tables, source seed, and worker seed, and
 `0034_phase_c11_uke_dab.sql` for the UKE DAB+ broadcast network/multiplex/
-site/transmitter tables, source seed, and worker seed). The deploy script
+site/transmitter tables, source seed, and worker seed, and
+`0035_phase_c11b_uke_dvb.sql` for the UKE DVB-T/T2 source and worker seeds
+plus the relaxed `broadcast_networks.standard` and
+`broadcast_transmitters.system` allowlists, and
+`0036_phase_c8a_amateur_networks.sql` for the PZK, BrandMeister talkgroup,
+AllStarLink, M17, and DVRef amateur tables, catalog category, and
+source/worker/freshness seeds, and
+`0037_phase_c12a_maritime.sql` for the SIPAM/EMODnet maritime external tables,
+the `MARITIME` and `SPECTRUM` catalog categories, and the six C12a
+source/worker/freshness seeds, and `0038_phase_c13a_atlas_probes.sql` for the
+RIPE Atlas `infra_atlas_probe` table and the RIPE Atlas/PeeringDB
+source/worker/freshness seeds, and `0039_phase_c14a_opencellid.sql` for the
+`cell_sites` table, the `CELLULAR`/`CELL_SITES` catalog categories, and the
+OpenCelliD source/worker/freshness seeds). The deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2400,11 +2801,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 34). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 39). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0034_phase_c11_uke_dab.sql`.
+`0039_phase_c14a_opencellid.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
@@ -2431,6 +2832,39 @@ test -s /tmp/rf-tile.mvt
 curl -fsS -b "$COOKIE_JAR" \
   'https://<host>/api/v1/scan?lat=52.2297&lon=21.0122&radius_km=10'
 
+# 200 with the amateur catalogue; DVRef stays pending with zero rows.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/amateur/summary
+
+# 200 with PZK points; may be empty before the first PZK run.
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-amateur-tile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/amateur_nodes/0/0/0.mvt
+
+# 200 with current maritime data; bathymetry carries the navigation warning.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/zones?limit=5
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/bathymetry?limit=5
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/habitats?limit=5
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/human-activities?limit=5
+
+# 200 with a maritime vector tile; may be an empty tile before ingestion.
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-maritime-tile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/maritime_zones/0/0/0.mvt
+
+# 200 with the Atlas/PeeringDB source catalogue and the connected PL probe page.
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/infra/v1/sources
+curl -fsS -b "$COOKIE_JAR" 'https://<host>/api/infra/v1/probes?limit=5'
+
+# 200 with an Atlas vector tile; may be an empty tile before ingestion.
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-atlas-tile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/atlas_probes/0/0/0.mvt
+
+# 200 with the OpenCelliD page for a Poland bbox (empty before ingestion).
+curl -fsS -b "$COOKIE_JAR" \
+  'https://<host>/api/v1/cell-sites?bbox=14.1,49.0,24.2,54.9&limit=5'
+
+# 200 with an empty cell_sites tile below zoom 10 (zoom-gated by design).
+curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-cells-novtile.mvt -w '%{http_code}\n' \
+  https://<host>/api/v1/map/tiles/cell_sites/0/0/0.mvt
+
 # 200 with live counts by source/status.
 curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/live/summary
 
@@ -2448,6 +2882,15 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs/events
 
 Finally open `/admin/workers` and confirm the live worker heartbeats are
 recent, then `/map` → **Live** and confirm the four sections render. Open
+`/open-data` → **Morze**, confirm the five sections and the default-off map
+layers render, and check the bathymetry **nie do nawigacji** warning. Open
+`/open-data` → **Infrastruktura sieci**, confirm the Atlas table, the `RIPE
+Atlas, RIPE NCC` attribution, the terms/non-commercial and approximate-location
+notes, and the PeeringDB pending note; turn on **RIPE Atlas probes** and confirm
+the status-coloured points and popup. Open `/open-data` → **Sieć komórkowa**,
+confirm the bbox-scoped list, radio/MNC filters, the estimated-position caveat,
+and the CC BY-SA 4.0 attribution; above zoom 10 turn on **Stacje bazowe
+(OpenCelliD)** and confirm the radio-coloured points and popup. Open
 `/watchdogs`, confirm the watchdog list and recent alerts render, and queue a
 test alert to a test channel; open `/admin/alerts` and confirm the outbox row
 appears. A `401` means the login failed or the cookie jar is stale; a `403` on a

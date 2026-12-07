@@ -12,6 +12,7 @@ import {
   workerHealthLabel,
   workerKindBadgeLabel,
   WORKER_CATEGORY_ORDER,
+  WORKER_DATA_CATEGORIES,
 } from '@/features/admin/workers/useWorkers'
 import { AdminWorkersPage } from '@/routes/AdminWorkersPage'
 import { server } from '@/test/msw'
@@ -271,6 +272,10 @@ describe('AdminWorkersPage', () => {
       'MESH_LORA',
       'ENVIRONMENT',
       'BROADCAST',
+      'AMATEUR',
+      'MARITIME',
+      'SPECTRUM',
+      'CELLULAR',
       'UNCATEGORIZED',
     ]
 
@@ -294,7 +299,7 @@ describe('AdminWorkersPage', () => {
         heading.getAttribute('data-category'),
       ),
     ).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
-    expect(screen.getAllByTestId('worker-row')).toHaveLength(11)
+    expect(screen.getAllByTestId('worker-row')).toHaveLength(15)
   })
 
   it('renders category groups in canonical order for asc and reversed for desc', async () => {
@@ -345,6 +350,37 @@ describe('AdminWorkersPage', () => {
         'UNCATEGORIZED',
       ]),
     )
+  })
+
+  it('offers the AMATEUR category in the worker category filter', async () => {
+    server.use(workersHandler(() => [makeWorker({ category: 'AMATEUR' })]))
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+    await selectOption(user, 'Filtr kategorii', 'AMATEUR')
+
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('category')).toBe('AMATEUR'),
+    )
+
+    await selectOption(user, 'Filtr danych', 'AMATEUR')
+
+    await waitFor(() =>
+      expect(requests.at(-1)?.searchParams.get('data_category')).toBe(
+        'AMATEUR',
+      ),
+    )
+  })
+
+  it('keeps MARITIME, SPECTRUM, and CELLULAR in the worker category lists', () => {
+    expect(WORKER_CATEGORY_ORDER).toContain('MARITIME')
+    expect(WORKER_CATEGORY_ORDER).toContain('SPECTRUM')
+    expect(WORKER_CATEGORY_ORDER).toContain('CELLULAR')
+    expect(WORKER_DATA_CATEGORIES).toContain('MARITIME')
+    expect(WORKER_DATA_CATEGORIES).toContain('SPECTRUM')
+    expect(WORKER_DATA_CATEGORIES).toContain('CELL_SITES')
   })
 
   it('sends the selected filters and the debounced search to the API', async () => {

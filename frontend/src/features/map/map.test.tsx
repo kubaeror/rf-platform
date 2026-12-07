@@ -15,8 +15,52 @@ import {
   DAB_SCOPE_COLORS,
   DAB_SCOPE_LEGEND,
 } from '@/features/broadcast/dab'
+import {
+  DVB_ATTRIBUTION,
+  DVB_LICENSE,
+  DVB_SCOPE_COLORS,
+  DVB_SCOPE_LEGEND,
+} from '@/features/broadcast/dvb'
+import {
+  AMATEUR_PZK_ATTRIBUTION,
+  AMATEUR_STATUS_COLORS,
+  AMATEUR_STATUS_LEGEND,
+} from '@/features/amateur/amateur'
+import {
+  ATLAS_APPROXIMATE_NOTE,
+  ATLAS_ATTRIBUTION,
+  ATLAS_STATUS_COLORS,
+  ATLAS_STATUS_LEGEND,
+} from '@/features/atlas/atlas'
+import {
+  CELLS_APPROXIMATE_NOTE,
+  CELLS_ATTRIBUTION,
+  CELLS_LAYER_LABEL,
+  CELLS_LAYER_MIN_ZOOM,
+  CELLS_SCOPE_NOTE,
+  CELLS_ZOOM_NOTE,
+  CELL_RADIO_COLORS,
+  CELL_RADIO_LEGEND,
+} from '@/features/cells/cells'
+import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_MIN_ZOOM,
+  SATELLITE_POSITIONS_NOTE,
+} from '@/features/satellites/satellitePositions'
+import {
+  MARITIME_BATHYMETRY_ATTRIBUTION,
+  MARITIME_DEPTH_LEGEND,
+  MARITIME_EUNIS_LEVEL2_LEGEND,
+  MARITIME_HABITATS_ATTRIBUTION,
+  MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_RESTRICTION_LEGEND,
+  MARITIME_SIPAM_ATTRIBUTION,
+  MARITIME_WIND_STATUS_LEGEND,
+} from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
+import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
 import { useUiStore, type MapFilters } from '@/stores/ui'
 import type {
@@ -184,8 +228,39 @@ const EMPTY_FILTERS: MapFilters = {
   showDrapHaf: true,
   showAirQuality: true,
   showBroadcastSites: true,
+  showBroadcastDvbSites: true,
+  showAmateurNodes: true,
+  showMaritimeZones: true,
+  showMaritimePorts: true,
+  showMaritimeFeatures: true,
+  showMaritimeBathymetry: true,
+  showSeabedHabitats: true,
+  showHumanActivities: true,
+  showAtlasProbes: true,
+  showCellSites: true,
+  showSatellitePositions: true,
   showLabels: true,
 }
+
+const MARITIME_LAYER_IDS = [
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.bathymetryLines,
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+]
 
 const CURRENT_LAYER_IDS = [
   LAYER_IDS.externalSiteCircles,
@@ -203,6 +278,11 @@ const CURRENT_LAYER_IDS = [
   LAYER_IDS.drapHaf,
   LAYER_IDS.airQualityCircles,
   LAYER_IDS.broadcastSiteCircles,
+  LAYER_IDS.broadcastDvbSiteCircles,
+  LAYER_IDS.amateurNodeCircles,
+  ...MARITIME_LAYER_IDS,
+  LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.cellSiteCircles,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -377,6 +457,16 @@ describe('buildCurrentTileUrl', () => {
     expect(buildCurrentTileUrl('broadcast_sites')).toBe(
       '/api/v1/map/tiles/broadcast_sites/{z}/{x}/{y}.mvt',
     )
+    expect(buildCurrentTileUrl('broadcast_dvb_sites')).toBe(
+      '/api/v1/map/tiles/broadcast_dvb_sites/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('amateur_nodes')).toBe(
+      '/api/v1/map/tiles/amateur_nodes/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('cell_sites')).toBe(
+      '/api/v1/map/tiles/cell_sites/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('cell_sites')).not.toContain('as_of')
   })
 })
 
@@ -411,6 +501,38 @@ describe('DAB+ layer defaults', () => {
     const filters = useUiStore.getInitialState().filters
 
     expect(filters.showBroadcastSites).toBe(false)
+  })
+})
+
+describe('DVB-T layer defaults', () => {
+  it('keeps the current-only UKE DVB-T layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showBroadcastDvbSites).toBe(false)
+  })
+})
+
+describe('amateur layer defaults', () => {
+  it('keeps the PZK repeater layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showAmateurNodes).toBe(false)
+  })
+})
+
+describe('Atlas layer defaults', () => {
+  it('keeps the RIPE Atlas probe layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showAtlasProbes).toBe(false)
+  })
+})
+
+describe('OpenCelliD cell layer defaults', () => {
+  it('keeps the cell-site layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showCellSites).toBe(false)
   })
 })
 
@@ -550,7 +672,9 @@ describe('MapView', () => {
     mocks.emitStyleLoad()
 
     await waitFor(() => {
-      expect(mocks.map.addSource).toHaveBeenCalledTimes(22)
+      expect(mocks.map.addSource).toHaveBeenCalledTimes(
+        Object.keys(SOURCE_IDS).length + 5,
+      )
     })
     expect(mocks.map.addLayer).toHaveBeenCalled()
     expect(mocks.handlers.click).toBeTypeOf('function')
@@ -696,6 +820,24 @@ describe('MapView', () => {
       }),
     )
     expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.broadcastDvbSites,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('broadcast_dvb_sites')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.amateurNodes,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('amateur_nodes')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
       OVERLAY_SOURCE_IDS.drapHaf,
       expect.objectContaining({ type: 'geojson' }),
     )
@@ -786,6 +928,22 @@ describe('MapView', () => {
         type: 'circle',
         source: SOURCE_IDS.broadcastSites,
         'source-layer': 'broadcast_sites',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.broadcastDvbSiteCircles,
+        type: 'circle',
+        source: SOURCE_IDS.broadcastDvbSites,
+        'source-layer': 'broadcast_dvb_sites',
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.amateurNodeCircles,
+        type: 'circle',
+        source: SOURCE_IDS.amateurNodes,
+        'source-layer': 'amateur_nodes',
       }),
     )
     expect(mocks.map.addLayer).toHaveBeenCalledWith(
@@ -1139,6 +1297,311 @@ describe('MapView', () => {
     })
   })
 
+  it('colours DVB-T sites by scope from the joined network labels', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const broadcast = layers.find(
+      (layer) => layer.id === LAYER_IDS.broadcastDvbSiteCircles,
+    )
+    const circleColor = JSON.stringify(broadcast?.paint?.['circle-color'])
+
+    for (const colour of Object.values(DVB_SCOPE_COLORS)) {
+      expect(circleColor).toContain(colour)
+    }
+    expect(circleColor).toContain('EKSPERYMENT')
+    expect(circleColor).toContain('MUX LITWA')
+    expect(circleColor).toContain('MUXL')
+
+    const compiled = createExpression(
+      broadcast?.paint?.['circle-color'],
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('shows the DVB-T legend and exact attribution only while the layer is on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBroadcastDvbSites: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('dvb-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBroadcastDvbSites: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('dvb-map-legend')
+    for (const entry of DVB_SCOPE_LEGEND) {
+      expect(within(legend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(within(legend).getByText(DVB_ATTRIBUTION)).toBeInTheDocument()
+    expect(within(legend).getByText(/CC BY 4\.0/)).toBeInTheDocument()
+  })
+
+  it('toggles the DVB-T layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Telewizja DVB-T',
+    })
+    expect(toggle).not.toBeChecked()
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showBroadcastDvbSites).toBe(true)
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: useUiStore.getState().filters,
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.broadcastDvbSiteCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('colours PZK repeaters by decoded status', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const layers = addedLayers()
+    const amateur = layers.find(
+      (layer) => layer.id === LAYER_IDS.amateurNodeCircles,
+    )
+    const circleColor = JSON.stringify(amateur?.paint?.['circle-color'])
+
+    for (const colour of Object.values(AMATEUR_STATUS_COLORS)) {
+      expect(circleColor).toContain(colour)
+    }
+    expect(circleColor).toContain('on_air')
+    expect(circleColor).toContain('off_air')
+
+    const compiled = createExpression(
+      amateur?.paint?.['circle-color'],
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('shows the PZK legend and exact attribution only while the layer is on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAmateurNodes: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('amateur-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAmateurNodes: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('amateur-map-legend')
+    for (const entry of AMATEUR_STATUS_LEGEND) {
+      expect(within(legend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(within(legend).getByText(AMATEUR_PZK_ATTRIBUTION)).toBeInTheDocument()
+  })
+
+  it('stacks DVB and PZK legends in one column without shared bottom offsets', async () => {
+    render(
+      <MapView
+        {...makeProps({
+          filters: {
+            ...EMPTY_FILTERS,
+            showBroadcastDvbSites: true,
+            showAmateurNodes: true,
+          },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    const container = screen.getByTestId('map-bottom-legends')
+    const dvb = screen.getByTestId('dvb-map-legend')
+    const amateur = screen.getByTestId('amateur-map-legend')
+
+    expect(container.className).toContain('flex-col')
+    expect(container.className).toContain('gap-2')
+    expect(dvb.parentElement).toBe(container)
+    expect(amateur.parentElement).toBe(container)
+
+    // The legends no longer each pin themselves to a bottom offset; the
+    // shared flex column is what prevents overlap.
+    for (const legend of [dvb, amateur]) {
+      expect(legend.className).not.toContain('absolute')
+      expect(legend.className).not.toMatch(/\bbottom-(?:\d|\[)/)
+    }
+  })
+
+  it('toggles the PZK repeater layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Repeatery społecznościowe',
+    })
+    expect(toggle).not.toBeChecked()
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      AMATEUR_PZK_ATTRIBUTION,
+    )
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showAmateurNodes).toBe(true)
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: useUiStore.getState().filters,
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.amateurNodeCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('opens a PZK popup and enriches it with node detail', async () => {
+    server.use(
+      http.get('/api/v1/amateur/nodes/PZK/1906', () =>
+        HttpResponse.json({
+          id: 1,
+          network_id: 'PZK',
+          network_name: 'PZK repeater map',
+          external_id: '1906',
+          callsign: 'SR5PZK',
+          name: 'Warszawa Ursynów',
+          modes: ['DMR', 'FM'],
+          freq_hz: 439_400_000,
+          offset_hz: -7_600_000,
+          color_code: 1,
+          ran: null,
+          nac: null,
+          lat: 52.2,
+          lon: 21.0,
+          location_text: 'Warszawa Ursynów',
+          country_code: 'PL',
+          status: 'on_air',
+          last_seen_at: '2026-12-02T10:00:00Z',
+          source_key: 'PZK',
+          license: 'PZK database rights',
+          attribution: AMATEUR_PZK_ATTRIBUTION,
+          confidence: 'HIGH',
+          fetched_at: '2026-12-02T10:05:00Z',
+        }),
+      ),
+    )
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          node_id: '1906',
+          callsign: 'SR5PZK',
+          name: 'Warszawa Ursynów',
+          modes: 'DMR,FM',
+          status: 'on_air',
+          freq_hz: 439_400_000,
+          offset_hz: -7_600_000,
+        },
+        layer: { id: LAYER_IDS.amateurNodeCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([LAYER_IDS.amateurNodeCircles]),
+      },
+    )
+
+    const baseHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(baseHtml).toContain('SR5PZK')
+    expect(baseHtml).toContain('DMR, FM')
+    expect(baseHtml).toContain('<dt>TX</dt><dd>439,400 MHz</dd>')
+    expect(baseHtml).toContain('<dt>RX</dt><dd>431,800 MHz</dd>')
+    expect(baseHtml).toContain(AMATEUR_PZK_ATTRIBUTION)
+
+    await waitFor(() => {
+      const html = String(mocks.popup.setHTML.mock.calls.at(-1)?.[0])
+      expect(html).toContain('<dt>Sieć</dt><dd>PZK repeater map</dd>')
+      expect(html).toContain('<dt>Lokalizacja</dt><dd>Warszawa Ursynów</dd>')
+      expect(html).toContain(
+        `<dt>Aktualizacja</dt><dd>${formatDateTime('2026-12-02T10:00:00Z')}</dd>`,
+      )
+    })
+  })
+
+  it('opens an amateur popup with unknown modes when the mask is empty', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          node_id: null,
+          callsign: 'SP5ABC',
+          modes: '',
+          status: 'unknown',
+          freq_hz: null,
+          offset_hz: null,
+        },
+        layer: { id: LAYER_IDS.amateurNodeCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Tryby</dt><dd>Nieznane</dd>')
+    expect(html).toContain(AMATEUR_PZK_ATTRIBUTION)
+  })
+
   it('toggles the air-quality layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
@@ -1382,6 +1845,120 @@ describe('MapView', () => {
       expect(html).toContain('20.08.2026 – 30.06.2030')
     })
   })
+
+  it('opens a DVB-T popup and enriches it with permit details', async () => {
+    server.use(
+      http.get('/api/v1/broadcast/dvb/sites/84', () =>
+        HttpResponse.json({
+          site: {
+            id: 84,
+            source_key: 'UKE_DVB',
+            external_id: 'TV-84',
+            name: 'RTCN Warszawa',
+            city: 'Warszawa',
+            address: 'ul. Testowa 1',
+            voivodeship: 'MAZOWIECKIE',
+            site_type: 'RTCN',
+            height_amsl_m: 300,
+            lat: 52.2,
+            lon: 21.0,
+            transmitter_count: 1,
+            networks: ['MUX3'],
+            blocks: ['33'],
+            license: DVB_LICENSE,
+            attribution: DVB_ATTRIBUTION,
+          },
+          transmitters: [
+            {
+              id: 1,
+              site_id: 84,
+              site_external_id: 'TV-84',
+              site_name: 'RTCN Warszawa',
+              network: { id: 1, key: 'dvb:mux3', label: 'MUX3' },
+              multiplex_id: 1,
+              multiplex_key: 'dvb:mux3:uhf-33',
+              block: '33',
+              frequency_hz: 570_000_000,
+              bandwidth_hz: 8_000_000,
+              decision_number: 'DC.WRT.1.2026',
+              decision_date: '2026-08-20',
+              permit_status: 'Pozwolenie',
+              is_experimental: false,
+              is_current: true,
+              erp_watts: 100_000,
+              erp_dbw: 50,
+              antenna_height_agl_m: 200,
+              site_height_amsl_m: 300,
+              polarization: 'H',
+              antenna_type: 'DVB-1',
+              antenna_configuration: null,
+              radiation_pattern: null,
+              system: 'DVB-T2',
+              valid_from: '2026-08-20',
+              valid_to: '2030-06-30',
+              first_seen: '2026-12-01T00:00:00Z',
+              last_seen: '2026-12-01T00:00:00Z',
+            },
+          ],
+        }),
+      ),
+    )
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          site_id: 84,
+          external_id: 'TV-84',
+          name: 'RTCN Warszawa',
+          voivodeship: 'MAZOWIECKIE',
+          network: 'MUX3',
+          block: '33',
+          erp: 100_000,
+          transmitter_count: 1,
+        },
+        layer: { id: LAYER_IDS.broadcastDvbSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    // The DVB branch can only run when the click query includes its layer:
+    // MapLibre filters the returned features by this array before we inspect
+    // the feature list.
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([
+          LAYER_IDS.broadcastSiteCircles,
+          LAYER_IDS.broadcastDvbSiteCircles,
+        ]),
+      },
+    )
+
+    const baseHtml = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(baseHtml).toContain('RTCN Warszawa')
+    expect(baseHtml).toContain('TV-84')
+    expect(baseHtml).toContain('MAZOWIECKIE')
+    expect(baseHtml).toContain('MUX3')
+    expect(baseHtml).toContain('33')
+    expect(baseHtml).toContain('100 kW')
+    expect(baseHtml).toContain(DVB_ATTRIBUTION)
+
+    await waitFor(() => {
+      const html = String(mocks.popup.setHTML.mock.calls.at(-1)?.[0])
+      expect(html).toContain('570,000 MHz')
+      expect(html).toContain('<dt>System</dt><dd>DVB-T2</dd>')
+      expect(html).toContain('<dt>Szerokość</dt><dd>8 MHz</dd>')
+      expect(html).toContain('<dt>Polaryzacja</dt><dd>H</dd>')
+      expect(html).toContain('20.08.2026 – 30.06.2030')
+    })
+  })
+
 
   it('colours LoRaWAN gateways by online state and clusters at low zoom', async () => {
     render(<MapView {...makeProps()} />)
@@ -2677,6 +3254,461 @@ describe('MapView', () => {
   })
 })
 
+describe('maritime layers', () => {
+  const MARITIME_SOURCE_PAIRS = [
+    ['maritime_zones', SOURCE_IDS.maritimeZones],
+    ['maritime_ports', SOURCE_IDS.maritimePorts],
+    ['maritime_features', SOURCE_IDS.maritimeFeatures],
+    ['bathymetry', SOURCE_IDS.bathymetry],
+    ['seabed_habitats', SOURCE_IDS.seabedHabitats],
+    ['human_activities', SOURCE_IDS.humanActivities],
+  ] as const
+
+  const MARITIME_LAYER_SOURCES = [
+    [LAYER_IDS.maritimeZoneFill, SOURCE_IDS.maritimeZones, 'maritime_zones'],
+    [LAYER_IDS.maritimeZoneLines, SOURCE_IDS.maritimeZones, 'maritime_zones'],
+    [LAYER_IDS.maritimePortFill, SOURCE_IDS.maritimePorts, 'maritime_ports'],
+    [LAYER_IDS.maritimePortLines, SOURCE_IDS.maritimePorts, 'maritime_ports'],
+    [LAYER_IDS.maritimePortCircles, SOURCE_IDS.maritimePorts, 'maritime_ports'],
+    [
+      LAYER_IDS.maritimeFeatureAreaFill,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [
+      LAYER_IDS.maritimeFeatureAreaLines,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [
+      LAYER_IDS.maritimeFeatureRouteLines,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [
+      LAYER_IDS.maritimeFeatureCableLines,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [
+      LAYER_IDS.maritimeFeatureWreckCircles,
+      SOURCE_IDS.maritimeFeatures,
+      'maritime_features',
+    ],
+    [LAYER_IDS.bathymetryLines, SOURCE_IDS.bathymetry, 'bathymetry'],
+    [
+      LAYER_IDS.seabedHabitatFill,
+      SOURCE_IDS.seabedHabitats,
+      'seabed_habitats',
+    ],
+    [
+      LAYER_IDS.seabedHabitatLines,
+      SOURCE_IDS.seabedHabitats,
+      'seabed_habitats',
+    ],
+    [
+      LAYER_IDS.humanActivityAreaFill,
+      SOURCE_IDS.humanActivities,
+      'human_activities',
+    ],
+    [
+      LAYER_IDS.humanActivityAreaLines,
+      SOURCE_IDS.humanActivities,
+      'human_activities',
+    ],
+    [
+      LAYER_IDS.humanActivityPipelineLines,
+      SOURCE_IDS.humanActivities,
+      'human_activities',
+    ],
+    [
+      LAYER_IDS.humanActivityPointCircles,
+      SOURCE_IDS.humanActivities,
+      'human_activities',
+    ],
+  ] as const
+
+  it('keeps every maritime layer off by default', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    for (const key of [
+      'showMaritimeZones',
+      'showMaritimePorts',
+      'showMaritimeFeatures',
+      'showMaritimeBathymetry',
+      'showSeabedHabitats',
+      'showHumanActivities',
+    ] as const) {
+      expect(filters[key]).toBe(false)
+    }
+  })
+
+  it('adds the six current-only maritime sources and their layers', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    for (const [layer, sourceId] of MARITIME_SOURCE_PAIRS) {
+      expect(mocks.map.addSource).toHaveBeenCalledWith(
+        sourceId,
+        expect.objectContaining({
+          type: 'vector',
+          tiles: [buildCurrentTileUrl(layer)],
+          tileSize: 512,
+          maxzoom: 14,
+        }),
+      )
+    }
+
+    for (const [layerId, sourceId, sourceLayer] of MARITIME_LAYER_SOURCES) {
+      expect(mocks.map.addLayer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: layerId,
+          source: sourceId,
+          'source-layer': sourceLayer,
+        }),
+      )
+    }
+
+    for (const [layer] of MARITIME_SOURCE_PAIRS) {
+      expect(buildCurrentTileUrl(layer)).not.toContain('as_of')
+    }
+  })
+
+  it('colours bathymetry contours by depth interval', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const bathymetry = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.bathymetryLines,
+    )
+    const lineColor = JSON.stringify(bathymetry?.paint?.['line-color'])
+
+    for (const entry of MARITIME_DEPTH_LEGEND) {
+      expect(lineColor).toContain(entry.color)
+    }
+    const compiled = createExpression(
+      bathymetry?.paint?.['line-color'],
+      'line-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('colours seabed habitats by EUNIS level 2', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const habitats = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.seabedHabitatFill,
+    )
+    const fillColor = JSON.stringify(habitats?.paint?.['fill-color'])
+
+    for (const entry of MARITIME_EUNIS_LEVEL2_LEGEND) {
+      expect(fillColor).toContain(entry.color)
+    }
+    expect(fillColor).toContain('eunis_level2')
+    const compiled = createExpression(
+      habitats?.paint?.['fill-color'],
+      'fill-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('shows maritime legends and exact attribution only while layers are on', async () => {
+    const hidden = {
+      ...EMPTY_FILTERS,
+      showMaritimeZones: false,
+      showMaritimePorts: false,
+      showMaritimeFeatures: false,
+      showMaritimeBathymetry: false,
+      showSeabedHabitats: false,
+      showHumanActivities: false,
+    }
+    const { rerender } = render(<MapView {...makeProps({ filters: hidden })} />)
+    await waitForMap()
+
+    expect(screen.queryByTestId('maritime-map-attribution')).toBeNull()
+    expect(screen.queryByTestId('maritime-bathymetry-legend')).toBeNull()
+    expect(screen.queryByTestId('maritime-habitats-legend')).toBeNull()
+
+    rerender(<MapView {...makeProps({ filters: EMPTY_FILTERS })} />)
+
+    expect(await screen.findByTestId('maritime-map-attribution')).toHaveTextContent(
+      MARITIME_SIPAM_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('maritime-map-attribution')).toHaveTextContent(
+      MARITIME_BATHYMETRY_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('maritime-map-attribution')).toHaveTextContent(
+      MARITIME_HABITATS_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('maritime-map-attribution')).toHaveTextContent(
+      MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+    )
+
+    const depthLegend = screen.getByTestId('maritime-bathymetry-legend')
+    for (const entry of MARITIME_DEPTH_LEGEND) {
+      expect(within(depthLegend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(depthLegend).toHaveTextContent('nie do nawigacji')
+
+    const habitatsLegend = screen.getByTestId('maritime-habitats-legend')
+    for (const entry of MARITIME_EUNIS_LEVEL2_LEGEND) {
+      expect(within(habitatsLegend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(habitatsLegend).toHaveTextContent('modelowane')
+
+    const restrictionsLegend = screen.getByTestId('maritime-restrictions-legend')
+    for (const entry of MARITIME_RESTRICTION_LEGEND) {
+      expect(
+        within(restrictionsLegend).getByText(entry.label),
+      ).toBeInTheDocument()
+    }
+
+    const windLegend = screen.getByTestId('maritime-wind-legend')
+    for (const entry of MARITIME_WIND_STATUS_LEGEND) {
+      expect(within(windLegend).getByText(entry.label)).toBeInTheDocument()
+    }
+  })
+
+  it('opens a SIPAM wreck popup with the tile string dimensions', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          name: 'Wrak testowy',
+          feature_type: 'WRECK',
+          min_wreck_depth: '42.5',
+          length: '120',
+          source: 'SIPAM',
+          license: 'CC BY 3.0 PL',
+        },
+        layer: { id: LAYER_IDS.maritimeFeatureWreckCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 54.5, lng: 18.5 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Nazwa</dt><dd>Wrak testowy</dd>')
+    expect(html).toContain('<dt>Typ</dt><dd>Wrak</dd>')
+    expect(html).toContain('<dt>Głębokość</dt><dd>42,5 m</dd>')
+    expect(html).toContain('<dt>Długość</dt><dd>120 m</dd>')
+    expect(html).toContain(MARITIME_SIPAM_ATTRIBUTION)
+  })
+
+  it('opens a bathymetry popup with the not-for-navigation warning', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          elevation_m: -75,
+          source: 'EMODNET_BATHY',
+          license: 'CC BY 4.0',
+          attribution: MARITIME_BATHYMETRY_ATTRIBUTION,
+        },
+        layer: { id: LAYER_IDS.bathymetryLines },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 55, lng: 18.5 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Wysokość</dt><dd>-75 m</dd>')
+    expect(html).toContain('nie do nawigacji')
+    expect(html).toContain(MARITIME_BATHYMETRY_ATTRIBUTION)
+  })
+
+  it('opens a modelled habitat popup with EUNIS level-2 fields', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          eunis2019_code: 'MB33',
+          eunis_level2: 'MB3: Infralittoral coarse sediment',
+          substrate: 'Coarse substrate',
+          biozone: 'Infralittoral',
+          energy_class: 'Moderate',
+          salinity: 'Brackish',
+          oxygen: 'Well oxygenated',
+          source: 'EMODNET_HABITATS',
+          license: 'CC BY 4.0',
+          attribution: MARITIME_HABITATS_ATTRIBUTION,
+        },
+        layer: { id: LAYER_IDS.seabedHabitatFill },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 54.5, lng: 18.5 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
+    expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
+    expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
+    expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
+    expect(html).toContain('modelowane')
+    expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
+  it('lets live markers win a mixed click over maritime layers', async () => {
+    const onSelectLive = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          name: 'Wrak testowy',
+          feature_type: 'WRECK',
+          source: 'SIPAM',
+        },
+        layer: { id: LAYER_IDS.maritimeFeatureWreckCircles },
+      },
+      {
+        properties: { id: 'repeater-1' },
+        layer: { id: LAYER_IDS.liveRepeaterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectLive })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 54.5, lng: 18.5 },
+    })
+
+    expect(onSelectLive).toHaveBeenCalledWith({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+    expect(mocks.popup.setHTML).not.toHaveBeenCalled()
+  })
+
+  it('renders the six maritime sub-toggles in a Morze group, default off', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const group = screen.getByRole('group', { name: 'Morze' })
+    const zones = within(group).getByRole('checkbox', {
+      name: 'Strefy morskie',
+    })
+    const ports = within(group).getByRole('checkbox', {
+      name: 'Porty i przystanie',
+    })
+    const features = within(group).getByRole('checkbox', {
+      name: 'Bezpieczeństwo i infrastruktura',
+    })
+    const bathymetry = within(group).getByRole('checkbox', {
+      name: 'Batymetria (EMODnet)',
+    })
+    const habitats = within(group).getByRole('checkbox', {
+      name: 'Siedliska denne (EMODnet)',
+    })
+    const activities = within(group).getByRole('checkbox', {
+      name: 'Aktywność człowieka (EMODnet)',
+    })
+
+    for (const toggle of [
+      zones,
+      ports,
+      features,
+      bathymetry,
+      habitats,
+      activities,
+    ]) {
+      expect(toggle).not.toBeChecked()
+    }
+
+    bathymetry.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showMaritimeBathymetry).toBe(true)
+    })
+
+    rerender(
+      <MapView
+        {...makeProps({ filters: useUiStore.getState().filters })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.bathymetryLines,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it.each([
+    [
+      'showMaritimeZones',
+      [LAYER_IDS.maritimeZoneFill, LAYER_IDS.maritimeZoneLines],
+    ],
+    [
+      'showMaritimePorts',
+      [
+        LAYER_IDS.maritimePortFill,
+        LAYER_IDS.maritimePortLines,
+        LAYER_IDS.maritimePortCircles,
+      ],
+    ],
+    [
+      'showMaritimeFeatures',
+      [
+        LAYER_IDS.maritimeFeatureAreaFill,
+        LAYER_IDS.maritimeFeatureAreaLines,
+        LAYER_IDS.maritimeFeatureRouteLines,
+        LAYER_IDS.maritimeFeatureCableLines,
+        LAYER_IDS.maritimeFeatureWreckCircles,
+      ],
+    ],
+    ['showMaritimeBathymetry', [LAYER_IDS.bathymetryLines]],
+    [
+      'showSeabedHabitats',
+      [LAYER_IDS.seabedHabitatFill, LAYER_IDS.seabedHabitatLines],
+    ],
+    [
+      'showHumanActivities',
+      [
+        LAYER_IDS.humanActivityAreaFill,
+        LAYER_IDS.humanActivityAreaLines,
+        LAYER_IDS.humanActivityPipelineLines,
+        LAYER_IDS.humanActivityPointCircles,
+      ],
+    ],
+  ] as const)('hides only the %s maritime layers', (toggle, hiddenLayers) => {
+    const map = { setLayoutProperty: vi.fn() }
+    const hidden = new Set<string>(hiddenLayers)
+
+    applyVisibility(
+      map as unknown as Parameters<typeof applyVisibility>[0],
+      { ...EMPTY_FILTERS, [toggle]: false },
+      null,
+    )
+
+    for (const layerId of MARITIME_LAYER_IDS) {
+      expect(map.setLayoutProperty).toHaveBeenCalledWith(
+        layerId,
+        'visibility',
+        hidden.has(layerId) ? 'none' : 'visible',
+      )
+    }
+  })
+})
+
 describe('syncSourceTiles fallback', () => {
   it('reapplies filters, visibility, and layer order after rebuilding', () => {
     const fallbackMap = {
@@ -3000,6 +4032,9 @@ describe('applyVisibility live layers', () => {
     ['showDrapHaf', [LAYER_IDS.drapHaf]],
     ['showAirQuality', [LAYER_IDS.airQualityCircles]],
     ['showBroadcastSites', [LAYER_IDS.broadcastSiteCircles]],
+    ['showBroadcastDvbSites', [LAYER_IDS.broadcastDvbSiteCircles]],
+    ['showAtlasProbes', [LAYER_IDS.atlasProbeCircles]],
+    ['showCellSites', [LAYER_IDS.cellSiteCircles]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)
@@ -3072,5 +4107,666 @@ describe('applyVisibility live layers', () => {
         hidden.has(layerId) ? 'none' : 'visible',
       )
     }
+  })
+})
+
+describe('atlas layer', () => {
+  it('adds the current-only Atlas source and circle layer', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.atlasProbes,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('atlas_probes')],
+        tileSize: 512,
+        maxzoom: 14,
+      }),
+    )
+    expect(buildCurrentTileUrl('atlas_probes')).toBe(
+      '/api/v1/map/tiles/atlas_probes/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('atlas_probes')).not.toContain('as_of')
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.atlasProbeCircles,
+        type: 'circle',
+        source: SOURCE_IDS.atlasProbes,
+        'source-layer': 'atlas_probes',
+      }),
+    )
+  })
+
+  it('colours probes by every Atlas status and keeps unknown values grey', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const atlas = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.atlasProbeCircles,
+    )
+    const circleColor = JSON.stringify(atlas?.paint?.['circle-color'])
+
+    for (const colour of Object.values(ATLAS_STATUS_COLORS)) {
+      expect(circleColor).toContain(colour)
+    }
+    for (const status of ['connected', 'disconnected', 'abandoned']) {
+      expect(circleColor).toContain(status)
+    }
+    expect(circleColor).toContain('status')
+
+    const compiled = createExpression(
+      atlas?.paint?.['circle-color'],
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('hides the Atlas layer when its toggle is off and shows it when on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAtlasProbes: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.atlasProbeCircles,
+      'visibility',
+      'none',
+    )
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAtlasProbes: true },
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.atlasProbeCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('toggles the RIPE Atlas probes layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'RIPE Atlas probes',
+    })
+    expect(toggle).not.toBeChecked()
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      ATLAS_ATTRIBUTION,
+    )
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showAtlasProbes).toBe(true)
+    })
+
+    rerender(
+      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.atlasProbeCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('shows the Atlas status legend, attribution and approximate note only while on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAtlasProbes: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('atlas-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showAtlasProbes: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('atlas-map-legend')
+    for (const entry of ATLAS_STATUS_LEGEND) {
+      expect(within(legend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(legend).toHaveTextContent(ATLAS_ATTRIBUTION)
+    expect(legend).toHaveTextContent('RIPE Atlas, RIPE NCC')
+    expect(legend).toHaveTextContent('przybliżona')
+    expect(legend).toHaveTextContent('Lokalizacja przybliżona')
+    expect(legend).toHaveTextContent('RIPE Atlas probes')
+  })
+
+  it('opens an Atlas popup from the enriched MVT fields', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          probe_id: 1001,
+          status: 'Connected',
+          asn_v4: 5617,
+          is_anchor: true,
+          tags: 'Anchor,IPv4',
+          country_code: 'PL',
+          first_connected: '2015-01-01T00:00:00Z',
+          last_connected: '2026-12-01T00:00:00Z',
+          total_uptime: '100000',
+        },
+        layer: { id: LAYER_IDS.atlasProbeCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([LAYER_IDS.atlasProbeCircles]),
+      },
+    )
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>ID</dt><dd>1001</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Połączony</dd>')
+    expect(html).toContain('<dt>ASN</dt><dd>5617</dd>')
+    expect(html).toContain('<dt>Anchor</dt><dd>Tak</dd>')
+    expect(html).toContain('<dt>Tagi</dt><dd>Anchor, IPv4</dd>')
+    expect(html).toContain('<dt>Kraj</dt><dd>PL</dd>')
+    expect(html).toContain(
+      `<dt>Pierwsze połączenie</dt><dd>${formatDateTime(
+        '2015-01-01T00:00:00Z',
+      )}</dd>`,
+    )
+    expect(html).toContain(
+      `<dt>Ostatnie połączenie</dt><dd>${formatDateTime(
+        '2026-12-01T00:00:00Z',
+      )}</dd>`,
+    )
+    expect(html).toContain('<dt>Czas działania</dt><dd>1 d 3 h 46 min</dd>')
+    expect(html).toContain('href="https://atlas.ripe.net/probes/1001/"')
+    expect(html).toContain(ATLAS_APPROXIMATE_NOTE)
+    expect(html).toContain('Lokalizacja przybliżona')
+    expect(html).toContain(ATLAS_ATTRIBUTION)
+    expect(html).toContain('RIPE Atlas, RIPE NCC')
+  })
+
+  it('hides absent Atlas enriched values in the popup', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          probe_id: 1002,
+          status: 'Abandoned',
+          asn_v4: null,
+          is_anchor: null,
+          tags: '',
+          country_code: null,
+          first_connected: null,
+          last_connected: null,
+          total_uptime: null,
+        },
+        layer: { id: LAYER_IDS.atlasProbeCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>ID</dt><dd>1002</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>Porzucony</dd>')
+    expect(html).not.toContain('<dt>ASN')
+    expect(html).not.toContain('<dt>Anchor')
+    expect(html).not.toContain('<dt>Tagi')
+    expect(html).not.toContain('<dt>Kraj')
+    expect(html).not.toContain('<dt>Pierwsze połączenie')
+    expect(html).not.toContain('<dt>Ostatnie połączenie')
+    expect(html).not.toContain('<dt>Czas działania')
+    expect(html).toContain(ATLAS_ATTRIBUTION)
+    expect(html).toContain(ATLAS_APPROXIMATE_NOTE)
+  })
+})
+
+describe('Satellite position layer', () => {
+  it('adds the current-only SGP4 source and a zoom-gated circle layer', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.satellitePositions,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('satellite_positions')],
+        tileSize: 512,
+        maxzoom: 14,
+        minzoom: SATELLITE_POSITIONS_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.satellitePositionCircles,
+        type: 'circle',
+        source: SOURCE_IDS.satellitePositions,
+        'source-layer': 'satellite_positions',
+        minzoom: SATELLITE_POSITIONS_MIN_ZOOM,
+      }),
+    )
+  })
+
+  it('hides the satellite layer when its toggle is off and shows it when on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.satellitePositionCircles,
+      'visibility',
+      'none',
+    )
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.satellitePositionCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('toggles the SGP4 layer from the Kosmos controls with CelesTrak attribution', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: SATELLITE_POSITIONS_LAYER_LABEL,
+    })
+    expect(toggle).not.toBeChecked()
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      'CelesTrak',
+    )
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      `poziomu zbliżenia ${SATELLITE_POSITIONS_MIN_ZOOM}`,
+    )
+
+    toggle.click()
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showSatellitePositions).toBe(true)
+    })
+
+    rerender(
+      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.satellitePositionCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('shows the prediction caveat and attribution only while the layer is on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('satellite-positions-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('satellite-positions-legend')
+    expect(within(legend).getByText(SATELLITE_POSITIONS_LAYER_LABEL)).toBeInTheDocument()
+    expect(legend).toHaveTextContent(SATELLITE_POSITIONS_NOTE)
+    expect(legend).toHaveTextContent(CELESTRAK_ATTRIBUTION)
+  })
+
+  it('polls the satellite source every 10 seconds while visible', async () => {
+    const interval = vi.spyOn(window, 'setInterval')
+
+    render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(interval).toHaveBeenCalledWith(expect.any(Function), 10_000)
+    })
+    interval.mockRestore()
+  })
+
+  it('opens a satellite popup from the MVT fields without exposing a TLE', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          norad_cat_id: 25544,
+          name: 'ISS (ZARYA)',
+          altitude_km: 420,
+          velocity_km_s: 7.66,
+          tle_age_hours: 1.5,
+        },
+        layer: { id: LAYER_IDS.satellitePositionCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([LAYER_IDS.satellitePositionCircles]),
+      },
+    )
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('ISS (ZARYA)')
+    expect(html).toContain('<dt>NORAD</dt><dd>25544</dd>')
+    expect(html).toContain('420')
+    expect(html).toContain('km/s')
+    expect(html).toContain('Wiek TLE')
+    expect(html).toContain('href="https://celestrak.org"')
+    expect(html).toContain(CELESTRAK_ATTRIBUTION)
+    expect(html).not.toContain('25544U')
+  })
+})
+
+describe('OpenCelliD cell layer', () => {
+  it('adds the current-only cell source and a zoom-gated circle layer', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.cellSites,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('cell_sites')],
+        tileSize: 512,
+        maxzoom: 14,
+        minzoom: CELLS_LAYER_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.cellSiteCircles,
+        type: 'circle',
+        source: SOURCE_IDS.cellSites,
+        'source-layer': 'cell_sites',
+        minzoom: CELLS_LAYER_MIN_ZOOM,
+      }),
+    )
+  })
+
+  it('colours cells by radio and keeps unknown values neutral', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const cells = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.cellSiteCircles,
+    )
+    const circleColor = JSON.stringify(cells?.paint?.['circle-color'])
+
+    for (const colour of Object.values(CELL_RADIO_COLORS)) {
+      expect(circleColor).toContain(colour)
+    }
+    for (const radio of ['GSM', 'UMTS', 'LTE', 'NR', 'CDMA']) {
+      expect(circleColor).toContain(radio)
+    }
+    expect(circleColor).toContain('radio')
+
+    const circleRadius = JSON.stringify(cells?.paint?.['circle-radius'])
+    expect(circleRadius).toContain('radio')
+    expect(circleRadius).toContain('match')
+
+    const compiled = createExpression(
+      cells?.paint?.['circle-color'],
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('hides the cell layer when its toggle is off and shows it when on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showCellSites: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.cellSiteCircles,
+      'visibility',
+      'none',
+    )
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showCellSites: true },
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.cellSiteCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('toggles the Stacje bazowe (OpenCelliD) layer from the layer controls', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: CELLS_LAYER_LABEL,
+    })
+    expect(toggle).not.toBeChecked()
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      'OpenCellID',
+    )
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      'CC BY-SA 4.0',
+    )
+
+    toggle.click()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showCellSites).toBe(true)
+    })
+
+    rerender(
+      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.cellSiteCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('shows the cell legend, zoom note, estimated caveat and attribution only while on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showCellSites: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('cells-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showCellSites: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('cells-map-legend')
+    expect(within(legend).getByText(CELLS_LAYER_LABEL)).toBeInTheDocument()
+    for (const entry of CELL_RADIO_LEGEND) {
+      expect(within(legend).getByText(entry.label)).toBeInTheDocument()
+    }
+    expect(legend).toHaveTextContent(CELLS_ZOOM_NOTE)
+    expect(legend).toHaveTextContent('poziomu zbliżenia 10')
+    expect(legend).toHaveTextContent(CELLS_APPROXIMATE_NOTE)
+    expect(legend).toHaveTextContent('Pozycja szacowana')
+    expect(legend).toHaveTextContent(CELLS_SCOPE_NOTE)
+    expect(legend).toHaveTextContent(CELLS_ATTRIBUTION)
+    expect(legend).toHaveTextContent('OpenCellID')
+  })
+
+  it('opens a cell popup from the MVT fields with the estimate caveat and source link', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          cell_id: 123456,
+          external_id: 'LTE:260:6:123:456',
+          radio: 'LTE',
+          mcc: 260,
+          mnc: 6,
+          lac: 123,
+          range_m: 1500,
+          samples: 42,
+        },
+        layer: { id: LAYER_IDS.cellSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([LAYER_IDS.cellSiteCircles]),
+      },
+    )
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Radio</dt><dd>LTE</dd>')
+    expect(html).toContain('<dt>MCC</dt><dd>260</dd>')
+    expect(html).toContain('<dt>MNC</dt><dd>6</dd>')
+    expect(html).toContain('<dt>LAC</dt><dd>123</dd>')
+    expect(html).toContain('<dt>CID</dt><dd>123456</dd>')
+    expect(html).toContain('<dt>Zasięg</dt><dd>1500 m</dd>')
+    expect(html).toContain('<dt>Próbki</dt><dd>42</dd>')
+    expect(html).toContain('href="https://opencellid.org/"')
+    expect(html).toContain('Pozycja szacowana')
+    expect(html).toContain(CELLS_ATTRIBUTION)
+    expect(html).not.toContain('raw')
+  })
+
+  it('hides absent cell values in the popup', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          cell_id: 7,
+          radio: 'GSM',
+          mcc: 260,
+          mnc: null,
+          lac: null,
+          range_m: null,
+          samples: null,
+        },
+        layer: { id: LAYER_IDS.cellSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('<dt>Radio</dt><dd>GSM</dd>')
+    expect(html).toContain('<dt>MCC</dt><dd>260</dd>')
+    expect(html).toContain('<dt>CID</dt><dd>7</dd>')
+    expect(html).not.toContain('<dt>MNC')
+    expect(html).not.toContain('<dt>LAC')
+    expect(html).not.toContain('<dt>Zasięg')
+    expect(html).not.toContain('<dt>Próbki')
+    expect(html).toContain(CELLS_APPROXIMATE_NOTE)
+    expect(html).toContain(CELLS_ATTRIBUTION)
   })
 })

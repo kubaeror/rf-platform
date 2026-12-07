@@ -15,6 +15,15 @@ use sqlx::PgPool;
 
 use crate::error::ApiError;
 
+use super::satellite_positions;
+
+/// The `cell_sites` layer is intentionally hidden below this zoom so a
+/// country-wide request never attempts to render every observed cell.
+pub const CELL_SITES_MIN_ZOOM: u32 = 10;
+
+/// Satellite positions are only meaningful at a regional zoom.
+pub const SATELLITE_POSITIONS_MIN_ZOOM: u32 = 4;
+
 /// A supported vector-tile layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileLayer {
@@ -34,6 +43,17 @@ pub enum TileLayer {
     Airspaces,
     AirQuality,
     BroadcastSites,
+    BroadcastDvbSites,
+    AmateurNodes,
+    MaritimeZones,
+    MaritimePorts,
+    MaritimeFeatures,
+    Bathymetry,
+    SeabedHabitats,
+    HumanActivities,
+    AtlasProbes,
+    CellSites,
+    SatellitePositions,
 }
 
 impl TileLayer {
@@ -55,6 +75,17 @@ impl TileLayer {
             Self::Airspaces => "airspaces",
             Self::AirQuality => "air_quality",
             Self::BroadcastSites => "broadcast_sites",
+            Self::BroadcastDvbSites => "broadcast_dvb_sites",
+            Self::AmateurNodes => "amateur_nodes",
+            Self::MaritimeZones => "maritime_zones",
+            Self::MaritimePorts => "maritime_ports",
+            Self::MaritimeFeatures => "maritime_features",
+            Self::Bathymetry => "bathymetry",
+            Self::SeabedHabitats => "seabed_habitats",
+            Self::HumanActivities => "human_activities",
+            Self::AtlasProbes => "atlas_probes",
+            Self::CellSites => "cell_sites",
+            Self::SatellitePositions => "satellite_positions",
         }
     }
 
@@ -84,6 +115,17 @@ impl TileLayer {
                     | Self::AirQuality
                     | Self::LorawanGateways
                     | Self::BroadcastSites
+                    | Self::BroadcastDvbSites
+                    | Self::AmateurNodes
+                    | Self::MaritimeZones
+                    | Self::MaritimePorts
+                    | Self::MaritimeFeatures
+                    | Self::Bathymetry
+                    | Self::SeabedHabitats
+                    | Self::HumanActivities
+                    | Self::AtlasProbes
+                    | Self::CellSites
+                    | Self::SatellitePositions
             )
     }
 
@@ -106,6 +148,17 @@ impl TileLayer {
             "airspaces" => Some(Self::Airspaces),
             "air_quality" => Some(Self::AirQuality),
             "broadcast_sites" => Some(Self::BroadcastSites),
+            "broadcast_dvb_sites" => Some(Self::BroadcastDvbSites),
+            "amateur_nodes" => Some(Self::AmateurNodes),
+            "maritime_zones" => Some(Self::MaritimeZones),
+            "maritime_ports" => Some(Self::MaritimePorts),
+            "maritime_features" => Some(Self::MaritimeFeatures),
+            "bathymetry" => Some(Self::Bathymetry),
+            "seabed_habitats" => Some(Self::SeabedHabitats),
+            "human_activities" => Some(Self::HumanActivities),
+            "atlas_probes" => Some(Self::AtlasProbes),
+            "cell_sites" => Some(Self::CellSites),
+            "satellite_positions" => Some(Self::SatellitePositions),
             _ => None,
         }
     }
@@ -142,6 +195,18 @@ impl TileCoords {
 
         Ok(Self { z, x, y })
     }
+
+    pub const fn z(self) -> u32 {
+        self.z
+    }
+
+    pub const fn x(self) -> u32 {
+        self.x
+    }
+
+    pub const fn y(self) -> u32 {
+        self.y
+    }
 }
 
 /// Render one tile for `layer`, optionally as of an earlier snapshot date.
@@ -161,6 +226,10 @@ pub async fn tile(
     category: Option<&str>,
     source: Option<&str>,
 ) -> Result<Vec<u8>, ApiError> {
+    if layer == TileLayer::SatellitePositions {
+        return satellite_positions::mvt_tile(pool, coords).await;
+    }
+
     let sql = match (layer, as_of.is_some()) {
         (TileLayer::Stations, false) => CURRENT_STATIONS_SQL,
         (TileLayer::Stations, true) => HISTORICAL_STATIONS_SQL,
@@ -181,6 +250,19 @@ pub async fn tile(
         (TileLayer::Airspaces, false) => CURRENT_AIRSPACES_SQL,
         (TileLayer::AirQuality, false) => CURRENT_AIR_QUALITY_SQL,
         (TileLayer::BroadcastSites, false) => CURRENT_BROADCAST_SITES_SQL,
+        (TileLayer::BroadcastDvbSites, false) => CURRENT_BROADCAST_DVB_SITES_SQL,
+        (TileLayer::AmateurNodes, false) => CURRENT_AMATEUR_NODES_SQL,
+        (TileLayer::MaritimeZones, false) => CURRENT_MARITIME_ZONES_SQL,
+        (TileLayer::MaritimePorts, false) => CURRENT_MARITIME_PORTS_SQL,
+        (TileLayer::MaritimeFeatures, false) => CURRENT_MARITIME_FEATURES_SQL,
+        (TileLayer::Bathymetry, false) => CURRENT_BATHYMETRY_SQL,
+        (TileLayer::SeabedHabitats, false) => CURRENT_SEABED_HABITATS_SQL,
+        (TileLayer::HumanActivities, false) => CURRENT_HUMAN_ACTIVITIES_SQL,
+        (TileLayer::AtlasProbes, false) => CURRENT_ATLAS_PROBES_SQL,
+        (TileLayer::CellSites, false) => CURRENT_CELL_SITES_SQL,
+        (TileLayer::SatellitePositions, false) => {
+            unreachable!("satellite_positions is handled before the SQL match")
+        }
         (
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
@@ -201,7 +283,18 @@ pub async fn tile(
             | TileLayer::Airspaces
             | TileLayer::AirQuality
             | TileLayer::LorawanGateways
-            | TileLayer::BroadcastSites,
+            | TileLayer::BroadcastSites
+            | TileLayer::BroadcastDvbSites
+            | TileLayer::AmateurNodes
+            | TileLayer::MaritimeZones
+            | TileLayer::MaritimePorts
+            | TileLayer::MaritimeFeatures
+            | TileLayer::Bathymetry
+            | TileLayer::SeabedHabitats
+            | TileLayer::HumanActivities
+            | TileLayer::AtlasProbes
+            | TileLayer::CellSites
+            | TileLayer::SatellitePositions,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -209,6 +302,10 @@ pub async fn tile(
             ));
         }
     };
+
+    if layer == TileLayer::CellSites && coords.z < CELL_SITES_MIN_ZOOM {
+        return Ok(Vec::new());
+    }
 
     let mut query = sqlx::query_scalar::<_, Option<Vec<u8>>>(sql)
         .bind(coords.z as i32)
@@ -810,6 +907,335 @@ const CURRENT_BROADCAST_SITES_SQL: &str = tile_sql!(
         ORDER BY site_id \
     ) \
     SELECT ST_AsMVT(features.*, 'broadcast_sites', 4096, 'geom') FROM features"
+);
+
+// UKE DVB-T/T2 sites mirror the DAB tile contract and gate, but read
+// `UKE_DVB` and hide the stored 5G Broadcast experiment. The network predicate
+// removes 5G-only sites and keeps a shared site without its 5G transmitters in
+// the aggregate. `raw` is never selected.
+const CURRENT_BROADCAST_DVB_SITES_SQL: &str = tile_sql!(
+    "sites AS ( \
+        SELECT s.id AS site_id, s.external_id, s.name, s.voivodeship, \
+               catalog.license, catalog.attribution, \
+               count(t.id) AS transmitter_count, \
+               max(t.erp_watts)::float8 AS erp, \
+               string_agg(DISTINCT n.label, ', ' ORDER BY n.label) AS network, \
+               string_agg( \
+                   DISTINCT m.block_or_channel, ', ' ORDER BY m.block_or_channel \
+               ) AS block, \
+               s.location AS location \
+        FROM broadcast_sites s \
+        JOIN source_catalog catalog ON catalog.key = s.source_key \
+         AND catalog.enabled AND catalog.license_status = 'approved' \
+        JOIN broadcast_transmitters t ON t.site_id = s.id AND t.is_current \
+        JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
+        JOIN broadcast_networks n ON n.id = m.network_id \
+        CROSS JOIN bounds \
+        WHERE s.source_key = 'UKE_DVB' \
+          AND n.standard <> '5G_BROADCAST' \
+          AND s.location IS NOT NULL \
+          AND ST_DWithin(s.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(s.location::geometry, bounds.geom4326) \
+        GROUP BY s.id, catalog.license, catalog.attribution \
+    ), \
+    features AS ( \
+        SELECT site_id, external_id, name, voivodeship, network, block, \
+               transmitter_count, erp, 'UKE_DVB' AS source, license, attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM sites, bounds \
+        ORDER BY site_id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'broadcast_dvb_sites', 4096, 'geom') FROM features"
+);
+
+// Phase C8a PZK repeaters are current-only and gated on both the network and
+// the PZK source being enabled with an approved licence. Only PZK rows render:
+// AllStar/M17/DVRef have no coordinates. Opt-outs are authoritative. The
+// internal `raw` column is never selected and `node_id` is the stable
+// external id, not the internal bigserial. `modes` is a text[] array, which
+// MVT cannot encode, so it is comma-joined for the popup.
+const CURRENT_AMATEUR_NODES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT n.external_id AS node_id, n.callsign, n.name, \
+               array_to_string(n.modes, ',') AS modes, n.status, \
+               n.freq_hz, n.offset_hz, \
+               ST_AsMVTGeom( \
+                   ST_Transform(n.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM amateur_nodes n \
+        JOIN amateur_networks net ON net.network_id = n.network_id \
+         AND net.enabled \
+        JOIN source_catalog sc ON sc.key = n.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE n.network_id = 'PZK' \
+          AND n.location IS NOT NULL \
+          AND NOT EXISTS ( \
+              SELECT 1 FROM amateur_optouts o \
+              WHERE o.network_id = n.network_id AND o.external_id = n.external_id \
+          ) \
+          AND ST_DWithin(n.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(n.location::geometry, bounds.geom4326) \
+        ORDER BY n.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'amateur_nodes', 4096, 'geom') FROM features"
+);
+
+// Phase C12a maritime layers are current-only and source-gated. SIPAM and
+// EMODNET_HA share `external_maritime_features`, so each layer hard-codes its
+// source and feature types: the official SIPAM features never bleed into the
+// supplementary EMODnet Human Activities layer. `retired_at` rows stay hidden.
+// SIPAM popup dimensions come from `attributes->>` as text; absent factual
+// keys are NULL and therefore omitted from the tile. No CC BY-NC-SA free text
+// is ever selected.
+const CURRENT_MARITIME_ZONES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT f.id::text AS id, f.name, f.name_short, f.feature_type, f.status, \
+               f.attributes->>'port_type_code' AS port_type_code, \
+               f.attributes->>'area_official' AS area_official, \
+               f.attributes->>'area_calculated' AS area_calculated, \
+               f.source, f.license, f.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM external_maritime_features f \
+        JOIN source_catalog sc ON sc.key = f.source \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE f.source = 'SIPAM' \
+          AND f.feature_type IN ('EEZ', 'TERRITORIAL_SEA', 'CONTIGUOUS_ZONE', 'BASELINE', 'COASTLINE') \
+          AND f.retired_at IS NULL \
+          AND f.geom IS NOT NULL \
+          AND ST_Intersects(f.geom, bounds.geom4326) \
+        ORDER BY f.external_id, f.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'maritime_zones', 4096, 'geom') FROM features"
+);
+
+const CURRENT_MARITIME_PORTS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT f.id::text AS id, f.name, f.name_short, f.feature_type, f.status, \
+               f.attributes->>'port_type_code' AS port_type_code, \
+               f.attributes->>'area_official' AS area_official, \
+               f.attributes->>'area_calculated' AS area_calculated, \
+               f.source, f.license, f.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM external_maritime_features f \
+        JOIN source_catalog sc ON sc.key = f.source \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE f.source = 'SIPAM' \
+          AND f.feature_type IN ('PORT', 'ROADSTEAD', 'MARINA') \
+          AND f.retired_at IS NULL \
+          AND f.geom IS NOT NULL \
+          AND ST_Intersects(f.geom, bounds.geom4326) \
+        ORDER BY f.external_id, f.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'maritime_ports', 4096, 'geom') FROM features"
+);
+
+const CURRENT_MARITIME_FEATURES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT f.id::text AS id, f.name, f.name_short, f.feature_type, f.status, \
+               COALESCE( \
+                   NULLIF(f.attributes->>'min_wreck_depth', '-9999'), \
+                   f.attributes->>'surrounding_depth', \
+                   f.attributes->>'depth_m' \
+               ) AS min_wreck_depth, \
+               f.attributes->>'depth_m' AS depth_m, \
+               COALESCE(f.attributes->>'length_m', f.attributes->>'length') AS length_m, \
+               COALESCE(f.attributes->>'width_m', f.attributes->>'width') AS width_m, \
+               COALESCE(f.attributes->>'height_m', f.attributes->>'height') AS height_m, \
+               f.attributes->>'area_official' AS area_official, \
+               f.attributes->>'area_calculated' AS area_calculated, \
+               COALESCE(f.attributes->>'target_mw', f.attributes->>'power_mw') AS target_mw, \
+               COALESCE( \
+                   f.attributes->>'n_turbines', \
+                   f.attributes->>'turbine_count', \
+                   f.attributes->>'number_of_turbines' \
+               ) AS n_turbines, \
+               COALESCE(f.attributes->>'power_mw', f.attributes->>'target_mw') AS power_mw, \
+               COALESCE( \
+                   f.attributes->>'area_sqkm', \
+                   f.attributes->>'area', \
+                   f.attributes->>'area_official', \
+                   f.attributes->>'area_calculated' \
+               ) AS area_sqkm, \
+               f.source, f.license, f.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM external_maritime_features f \
+        JOIN source_catalog sc ON sc.key = f.source \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE f.source = 'SIPAM' \
+          AND f.feature_type IN ( \
+              'WRECK', 'RESTRICTED_ZONE', 'TRAFFIC_ROUTE', 'CABLE_PIPELINE', \
+              'SAFETY_ZONE', 'WIND_FARM', 'INVESTMENT_PERMIT' \
+          ) \
+          AND f.retired_at IS NULL \
+          AND f.geom IS NOT NULL \
+          AND ST_Intersects(f.geom, bounds.geom4326) \
+        ORDER BY f.external_id, f.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'maritime_features', 4096, 'geom') FROM features"
+);
+
+const CURRENT_BATHYMETRY_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT c.id, c.external_id, c.elevation_m, c.source, c.license, \
+               c.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(c.geom, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM external_bathymetry_contours c \
+        JOIN source_catalog sc ON sc.key = c.source \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE c.source = 'EMODNET_BATHY' \
+          AND c.retired_at IS NULL \
+          AND ST_Intersects(c.geom, bounds.geom4326) \
+        ORDER BY c.elevation_m, c.external_id, c.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'bathymetry', 4096, 'geom') FROM features"
+);
+
+const CURRENT_SEABED_HABITATS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT h.id, h.external_id, h.eunis2019_code, h.eunis_level2, \
+               h.substrate, h.biozone, h.energy_class, h.salinity, h.oxygen, \
+               h.msfd_bbht, h.source, h.license, h.attribution, \
+               h.confidence, \
+               ST_AsMVTGeom( \
+                   ST_Transform(h.geom, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM external_seabed_habitats h \
+        JOIN source_catalog sc ON sc.key = h.source \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE h.source = 'EMODNET_HABITATS' \
+          AND h.retired_at IS NULL \
+          AND ST_Intersects(h.geom, bounds.geom4326) \
+        ORDER BY h.eunis2019_code NULLS LAST, h.external_id, h.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'seabed_habitats', 4096, 'geom') FROM features"
+);
+
+const CURRENT_HUMAN_ACTIVITIES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT f.id::text AS id, f.name, f.feature_type, f.status, \
+               f.attributes->>'power_mw' AS power_mw, \
+               f.attributes->>'n_turbines' AS n_turbines, \
+               f.attributes->>'area_sqkm' AS area_sqkm, \
+               f.attributes->>'length_m' AS length_m, \
+               f.source, f.license, f.attribution, \
+               ST_AsMVTGeom( \
+                   ST_Transform(f.geom, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM external_maritime_features f \
+        JOIN source_catalog sc ON sc.key = f.source \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE f.source = 'EMODNET_HA' \
+          AND f.feature_type IN ( \
+              'WIND_FARM_POINT', 'WIND_FARM_AREA', 'PIPELINE', 'PORT_POINT' \
+          ) \
+          AND f.retired_at IS NULL \
+          AND f.geom IS NOT NULL \
+          AND ST_Intersects(f.geom, bounds.geom4326) \
+        ORDER BY f.external_id, f.id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'human_activities', 4096, 'geom') FROM features"
+);
+
+// Phase C13a RIPE Atlas probes are current-only, PL-only, and source-gated on
+// RIPE_ATLAS enabled + approved. Every active Polish probe with a non-null
+// geometry renders, not just connected ones: the UI colours circles by
+// `status`. `description` is never selected (reserved owner free text), and the
+// exact property set is probe_id/status/asn_v4/asn/is_anchor/country_code/
+// first_connected/last_connected/total_uptime/tags. The timestamp and uptime
+// columns are text for the popup and stay NULL (omitted by ST_AsMVT) when the
+// source did not provide them. Tags are the public name (slug fallback)
+// comma-joined because MVT cannot encode a JSON array.
+const CURRENT_ATLAS_PROBES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT p.probe_id, p.status_name AS status, p.asn_v4, \
+               COALESCE(p.asn_v4, p.asn_v6) AS asn, p.is_anchor, \
+               p.country_code::text AS country_code, \
+               to_char( \
+                   p.first_connected AT TIME ZONE 'UTC', \
+                   'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"' \
+               ) AS first_connected, \
+               to_char( \
+                   p.last_connected AT TIME ZONE 'UTC', \
+                   'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"' \
+               ) AS last_connected, \
+               p.total_uptime::text AS total_uptime, \
+               COALESCE(( \
+                   SELECT string_agg( \
+                       DISTINCT COALESCE( \
+                           NULLIF(btrim(tag->>'name'), ''), \
+                           NULLIF(btrim(tag->>'slug'), '') \
+                       ), ',' \
+                       ORDER BY COALESCE( \
+                           NULLIF(btrim(tag->>'name'), ''), \
+                           NULLIF(btrim(tag->>'slug'), '') \
+                       ) \
+                   ) \
+                   FROM jsonb_array_elements(COALESCE(p.tags_json, '[]'::jsonb)) AS tag \
+                   WHERE COALESCE( \
+                       NULLIF(btrim(tag->>'name'), ''), \
+                       NULLIF(btrim(tag->>'slug'), '') \
+                   ) IS NOT NULL \
+               ), '') AS tags, \
+               ST_AsMVTGeom( \
+                   ST_Transform(p.geom, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM infra_atlas_probe p \
+        JOIN source_catalog sc ON sc.key = 'RIPE_ATLAS' \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE p.active \
+          AND p.country_code = 'PL' \
+          AND p.geom IS NOT NULL \
+          AND ST_Intersects(p.geom, bounds.geom4326) \
+        ORDER BY p.probe_id \
+    ) \
+    SELECT ST_AsMVT(features.*, 'atlas_probes', 4096, 'geom') FROM features"
+);
+
+// Phase C14a OpenCelliD cells are current-only, zoom-gated, and source-gated
+// on OPENCELLID enabled + approved. Only active rows with a published
+// coordinate render; the coordinate is an estimate, never an exact tower
+// position. The property set is exactly cell_id/external_id/radio/mcc/mnc/
+// lac/range_m/samples: `raw` is never selected, and `pci_psc`, timestamps, and
+// provenance stay on the JSON surfaces. Missing mnc/lac/range/samples are NULL
+// and therefore omitted by ST_AsMVT. LIMIT 5000 bounds a dense z=10 tile.
+const CURRENT_CELL_SITES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT c.cid AS cell_id, c.external_id, c.radio, c.mcc, c.mnc, c.lac, \
+               c.range_m, c.samples, \
+               ST_AsMVTGeom( \
+                   ST_Transform(c.location::geometry, 3857), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM cell_sites c \
+        JOIN source_catalog sc ON sc.key = c.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE c.source_key = 'OPENCELLID' \
+          AND c.active \
+          AND c.location IS NOT NULL \
+          AND ST_DWithin(c.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(c.location::geometry, bounds.geom4326) \
+        ORDER BY c.id \
+        LIMIT 5000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'cell_sites', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

@@ -26,6 +26,9 @@ const LIVE_CACHE_CONTROL: &str = "private, max-age=60";
 /// Live-feed tiles change on a shorter polling cadence.
 const LIVE_LAYER_CACHE_CONTROL: &str = "private, max-age=30";
 
+/// Satellite positions refresh with the 10-second map poll.
+const SATELLITE_CACHE_CONTROL: &str = "private, max-age=10";
+
 /// Historical tiles are immutable snapshots.
 const HISTORICAL_CACHE_CONTROL: &str = "private, max-age=86400, immutable";
 
@@ -88,7 +91,9 @@ pub async fn get_tile(
     .await?;
 
     let etag = format!("\"{}\"", hex::encode(Sha256::digest(&tile)));
-    let cache_control = if layer.is_live() {
+    let cache_control = if layer == TileLayer::SatellitePositions {
+        SATELLITE_CACHE_CONTROL
+    } else if layer.is_live() {
         LIVE_LAYER_CACHE_CONTROL
     } else if as_of.is_some() {
         HISTORICAL_CACHE_CONTROL
@@ -216,17 +221,109 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
             }
             Ok(None)
         }
+        TileLayer::BroadcastDvbSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for broadcast_dvb_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::AmateurNodes => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for amateur_nodes tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::MaritimeZones
+        | TileLayer::MaritimePorts
+        | TileLayer::MaritimeFeatures
+        | TileLayer::Bathymetry
+        | TileLayer::SeabedHabitats
+        | TileLayer::HumanActivities => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for maritime tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::AtlasProbes => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for atlas_probes tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::CellSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for cell_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::SatellitePositions => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for satellite_positions tiles",
+                ));
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }
 
-/// The optional source filter for the external-site layer. Other layers ignore
-/// it, and an empty value is treated as absent.
+/// The optional source filter for the external-site layer. Maritime layers are
+/// source-specific by name, so they reject `source` instead of silently
+/// ignoring a filter that cannot change the result. Other layers ignore it, and
+/// an empty value is treated as absent.
 fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String>, ApiError> {
     let source = normalize(value);
 
     match layer {
         TileLayer::ExternalSites => Ok(source.map(|value| value.to_ascii_uppercase())),
+        TileLayer::MaritimeZones
+        | TileLayer::MaritimePorts
+        | TileLayer::MaritimeFeatures
+        | TileLayer::Bathymetry
+        | TileLayer::SeabedHabitats
+        | TileLayer::HumanActivities => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for maritime tiles; each layer has a fixed source",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::AtlasProbes => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for atlas_probes tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::CellSites => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for cell_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::SatellitePositions => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for satellite_positions tiles",
+                ));
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }

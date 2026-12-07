@@ -78,6 +78,23 @@ export interface MapFilters {
   showAirQuality: boolean
   /** UKE DAB+ broadcast sites; default off and current-state only. */
   showBroadcastSites: boolean
+  /** UKE DVB-T/T2 broadcast sites; default off and current-state only. */
+  showBroadcastDvbSites: boolean
+  /** PZK community repeater sites; default off and current-state only. */
+  showAmateurNodes: boolean
+  /** Phase C12a maritime layers; every sub-layer is default off. */
+  showMaritimeZones: boolean
+  showMaritimePorts: boolean
+  showMaritimeFeatures: boolean
+  showMaritimeBathymetry: boolean
+  showSeabedHabitats: boolean
+  showHumanActivities: boolean
+  /** RIPE Atlas probes; default off, current-state only, PL-only tile. */
+  showAtlasProbes: boolean
+  /** OpenCelliD cells; default off, current-state only, z >= 10. */
+  showCellSites: boolean
+  /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
+  showSatellitePositions: boolean
   showLabels: boolean
 }
 
@@ -186,6 +203,17 @@ const initialUiState = {
     showDrapHaf: false,
     showAirQuality: false,
     showBroadcastSites: false,
+    showBroadcastDvbSites: false,
+    showAmateurNodes: false,
+    showMaritimeZones: false,
+    showMaritimePorts: false,
+    showMaritimeFeatures: false,
+    showMaritimeBathymetry: false,
+    showSeabedHabitats: false,
+    showHumanActivities: false,
+    showAtlasProbes: false,
+    showCellSites: false,
+    showSatellitePositions: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

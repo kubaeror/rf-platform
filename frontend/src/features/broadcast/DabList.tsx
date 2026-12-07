@@ -1,27 +1,8 @@
-import { Search } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
-import type { BroadcastSite } from '@/types/api'
-
+import { SelectItem } from '@/components/ui/select'
 import { OPEN_DATA_PAGE_SIZE, useDebouncedValue } from '../open-data/useOpenData'
 import {
   DAB_ATTRIBUTION,
@@ -34,205 +15,19 @@ import {
   dabNetworkScope,
   dabScopeLabel,
 } from './dab'
+import {
+  FilterSelect,
+  Pagination,
+  SearchField,
+  SitesTable,
+  Summary,
+} from './BroadcastListParts'
 import { useDabNetworks, useDabSites, useDabSummary } from './useDab'
 
 const ALL = 'ALL'
 
 /** The scope filter needs the complete site set; the source has ~99 sites. */
 const SCOPE_FILTER_LIMIT = 200
-
-function FilterSelect({
-  label,
-  ariaLabel,
-  value,
-  onChange,
-  children,
-}: {
-  label: string
-  ariaLabel: string
-  value: string
-  onChange: (value: string) => void
-  children: ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger aria-label={ariaLabel} className="w-56">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>{children}</SelectContent>
-      </Select>
-    </div>
-  )
-}
-
-function SearchField({
-  value,
-  onChange,
-}: {
-  value: string
-  onChange: (value: string) => void
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-foreground">Szukaj</span>
-      <div className="relative">
-        <Search
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          type="search"
-          aria-label="Szukaj stacji DAB+"
-          placeholder="nazwa, miasto, adres lub UKE ID"
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          className="w-72 pl-8"
-        />
-      </div>
-    </div>
-  )
-}
-
-function SitesTable({ sites }: { sites: BroadcastSite[] }) {
-  return (
-    <div className="rounded-lg border border-border">
-      <Table data-testid="dab-table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Stacja</TableHead>
-            <TableHead>Województwo</TableHead>
-            <TableHead>Sieci</TableHead>
-            <TableHead>Bloki</TableHead>
-            <TableHead className="text-right">Nadajniki</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {sites.map((site) => (
-            <TableRow key={site.id} data-testid="dab-site-row">
-              <TableCell>
-                <div className="flex max-w-96 flex-col gap-0.5 whitespace-normal">
-                  <span className="font-medium">{site.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {site.external_id}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell>{site.voivodeship ?? EMPTY_VALUE}</TableCell>
-              <TableCell>
-                <div className="flex max-w-72 flex-wrap gap-1">
-                  {site.networks.length > 0
-                    ? site.networks.map((network) => (
-                        <Badge key={network} variant="outline">
-                          {network}
-                        </Badge>
-                      ))
-                    : EMPTY_VALUE}
-                </div>
-              </TableCell>
-              <TableCell>
-                <div className="flex flex-wrap gap-1">
-                  {site.blocks.length > 0
-                    ? site.blocks.map((block) => (
-                        <Badge key={block} variant="secondary">
-                          {block}
-                        </Badge>
-                      ))
-                    : EMPTY_VALUE}
-                </div>
-              </TableCell>
-              <TableCell className="text-right">
-                {formatCount(site.transmitter_count)}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
-function Summary({
-  summary,
-}: {
-  summary: ReturnType<typeof useDabSummary>['data']
-}) {
-  if (!summary) {
-    return null
-  }
-
-  const stale = summary.stale || summary.source?.stale === true
-
-  return (
-    <div
-      data-testid="dab-summary"
-      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border bg-card/60 px-3 py-2 text-sm"
-    >
-      <span>{`Sieci: ${formatCount(summary.network_count)}`}</span>
-      <span>{`Stacje: ${formatCount(summary.site_count)}`}</span>
-      <span>{`Nadajniki: ${formatCount(summary.transmitter_count)}`}</span>
-      <span className="text-muted-foreground">
-        {`Pobrano: ${formatDateTime(summary.as_of)}`}
-      </span>
-      {stale ? (
-        <Badge variant="destructive">Dane nieaktualne</Badge>
-      ) : (
-        <Badge variant="success">Dane aktualne</Badge>
-      )}
-    </div>
-  )
-}
-
-function Pagination({
-  total,
-  offset,
-  isFetching,
-  onOffsetChange,
-}: {
-  total: number
-  offset: number
-  isFetching: boolean
-  onOffsetChange: (offset: number) => void
-}) {
-  const pageCount = Math.max(1, Math.ceil(total / OPEN_DATA_PAGE_SIZE))
-  const page = Math.floor(offset / OPEN_DATA_PAGE_SIZE) + 1
-  const canGoPrevious = offset > 0
-  const canGoNext = offset + OPEN_DATA_PAGE_SIZE < total
-
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <span className="text-xs text-muted-foreground">
-        {isFetching ? 'Ładowanie…' : `Łącznie: ${formatCount(total)}`}
-      </span>
-      <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={!canGoPrevious || isFetching}
-          onClick={() =>
-            onOffsetChange(Math.max(0, offset - OPEN_DATA_PAGE_SIZE))
-          }
-        >
-          Poprzednia strona
-        </Button>
-        <span className="text-xs text-muted-foreground">
-          Strona {page} z {pageCount}
-        </span>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={!canGoNext || isFetching}
-          onClick={() => onOffsetChange(offset + OPEN_DATA_PAGE_SIZE)}
-        >
-          Następna strona
-        </Button>
-      </div>
-    </div>
-  )
-}
 
 /**
  * Current UKE DAB+ permit sites. The list is current-only and uses the
@@ -306,6 +101,7 @@ export function DabList() {
     <div className="flex flex-col gap-4" data-testid="open-data-dab">
       <div className="flex flex-wrap items-end gap-3">
         <SearchField
+          ariaLabel="Szukaj stacji DAB+"
           value={search}
           onChange={(value) => {
             setOffset(0)
@@ -389,7 +185,7 @@ export function DabList() {
         <Badge variant="outline">{DAB_PROCESSED_NOTE}</Badge>
       </p>
 
-      <Summary summary={summaryQuery.data} />
+      <Summary summary={summaryQuery.data} testId="dab-summary" />
 
       {scopeOverflow ? (
         <div
@@ -437,7 +233,13 @@ export function DabList() {
         </p>
       ) : null}
 
-      {sites.length > 0 ? <SitesTable sites={sites} /> : null}
+      {sites.length > 0 ? (
+        <SitesTable
+          sites={sites}
+          tableTestId="dab-table"
+          rowTestId="dab-site-row"
+        />
+      ) : null}
 
       {!scopeOverflow ? (
         <Pagination
