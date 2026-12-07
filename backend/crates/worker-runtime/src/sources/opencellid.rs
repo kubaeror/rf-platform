@@ -50,9 +50,10 @@ pub const POLAND_ENVELOPE: (f64, f64, f64, f64) = (13.0, 48.5, 25.0, 56.5);
 
 /// A complete Poland export is far above this floor. A shorter snapshot is a
 /// truncated download or an upstream filter change, not a legitimate update.
-/// The export covers only 18 months: an observed 2024 Poland export was
-/// ~96,348 rows, so 50,000 is the conservative floor.
-pub const MIN_ROWS: usize = 50_000;
+/// The 2026-12-07 live export had 38,274 valid MCC-260 rows (the 18-month
+/// window), so 25,000 is the conservative floor; the half-of-current-active
+/// guard protects later, smaller snapshots.
+pub const MIN_ROWS: usize = 25_000;
 
 pub const MAX_GZIP_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_CSV_BYTES: u64 = 256 * 1024 * 1024;

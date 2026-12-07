@@ -34,7 +34,7 @@ merge/deploy steps. Nothing is merged or deployed from this branch. Migration
 - **Composite ID:** `radio:mcc:mnc:lac:cid[:unit]`; dedupe last-wins; cell IDs can be reused, so keep `first_seen`/`updated`.
 - **gzip/ETag:** 2.2 MB gzip; decompress safely with a size cap; 304 skips writes; 401/429 stop until next day; 5xx retry 3×.
 - **Bulk performance:** ~1.6M logical cells all-time, export lower; do not issue one SQL statement per row. Batch upsert (UNNEST/QueryBuilder) and stream/parse.
-- **Snapshot guard:** require at least 50,000 valid MCC-260 rows and 50% of the current active count; otherwise quarantine and keep the last good snapshot. Mark absent rows `active=false`, never delete. (The export covers only 18 months; an observed 2024 Poland export was ~96,348 rows. The first 2026 run records the live count.)
+- **Snapshot guard:** require at least 25,000 valid MCC-260 rows and 50% of the current active count; otherwise quarantine and keep the last good snapshot. Mark absent rows `active=false`, never delete. (The export covers only 18 months; an observed 2024 Poland export was ~96,348 rows; the 2026-12-07 live export had 38,274 valid rows.)
 - **Conditional requests:** ETag/Last-Modified use a redacted cache key; a 304 skips writes and refreshes freshness. A 304 still consumes one of the shared 2/day budget reservations — a conservative tradeoff documented in the adapter.
 - **Map scale:** MVT only at `z >= 10`, `LIMIT` per tile, source gate enabled+approved; no global list without bbox.
 - **ShareAlike/attribution:** do not strip attribution; keep the derived cell layer separate.
@@ -78,7 +78,7 @@ merge/deploy steps. Nothing is merged or deployed from this branch. Migration
 - Read `OPENCELLID_API_KEY`; if missing, bail before any network request with a clear `OPENCELLID_API_KEY is not set` error. Never log the token or full URL.
 - Build the token URL for `file=260.csv.gz`; use a redacted cache key (`opencellid:mcc:260`) for ETag/Last-Modified; 304/skip; 401/429 no retry until next day; 5xx 3× backoff; max gzip 16 MB; decompressed CSV cap 256 MB.
 - Parse an optional exact header (the real country export is headerless; skip a matching first row, reject a header-like mismatch); filter `mcc=260`; validate radio in GSM/UMTS/LTE/NR/CDMA; composite external ID; coordinates in Poland envelope 13.0..25.0/48.5..56.5 else `location=NULL`; range/samples; created/updated Unix seconds; dedupe last-wins.
-- Bulk upsert in batches (UNNEST/QueryBuilder or equivalent), set active=true/fetched_at; after complete run mark absent `active=false`; guard >=50,000 valid rows and 50% of current active; no partial writes.
+- Bulk upsert in batches (UNNEST/QueryBuilder or equivalent), set active=true/fetched_at; after complete run mark absent `active=false`; guard >=25,000 valid rows and 50% of current active; no partial writes.
 - Tests: missing key, gzip/CSV, composite IDs, non-260, invalid coords, duplicates, guard, 304/401/429/5xx, no UKE/C11/C8/C12/C13 writes, no live network.
 
 - [x] **Step 1: Parser/gzip tests RED/GREEN.**

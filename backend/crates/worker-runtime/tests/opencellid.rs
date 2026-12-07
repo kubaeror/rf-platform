@@ -37,7 +37,7 @@ fn constants_match_the_c14a_contract() {
          (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as \
          published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID."
     );
-    assert_eq!(opencellid::MIN_ROWS, 50_000);
+    assert_eq!(opencellid::MIN_ROWS, 25_000);
     assert_eq!(opencellid::MAX_GZIP_BYTES, 16 * 1024 * 1024);
     assert_eq!(opencellid::MAX_CSV_BYTES, 256 * 1024 * 1024);
     assert_eq!(opencellid::POLAND_ENVELOPE, (13.0, 48.5, 25.0, 56.5));
@@ -279,15 +279,15 @@ fn endpoint_validation_only_allows_opencellid_or_loopback() {
 }
 
 #[test]
-fn snapshot_guard_requires_fifty_thousand_rows_and_half_of_active() {
-    let short = opencellid::ensure_complete(49_999, 0).expect_err("49,999 is below the floor");
-    assert!(format!("{short:#}").contains("50000"));
+fn snapshot_guard_requires_twenty_five_thousand_rows_and_half_of_active() {
+    let short = opencellid::ensure_complete(24_999, 0).expect_err("24,999 is below the floor");
+    assert!(format!("{short:#}").contains("25000"));
 
-    assert!(opencellid::ensure_complete(50_000, 0).is_ok());
-    assert!(opencellid::ensure_complete(50_000, 100_000).is_ok());
+    assert!(opencellid::ensure_complete(25_000, 0).is_ok());
+    assert!(opencellid::ensure_complete(25_000, 50_000).is_ok());
 
     let collapsed =
-        opencellid::ensure_complete(50_000, 100_001).expect_err("below half of active fails");
+        opencellid::ensure_complete(25_000, 50_001).expect_err("below half of active fails");
     assert!(format!("{collapsed:#}").contains("half"));
 }
 
