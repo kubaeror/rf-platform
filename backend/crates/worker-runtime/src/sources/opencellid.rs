@@ -501,7 +501,8 @@ fn next_utc_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
 
 /// Fetches the gzip export with conditional headers. `Ok(None)` is a 304 and
 /// leaves the last snapshot untouched. 401/429 write a next-day budget gate;
-/// 5xx is retried up to [`MAX_ATTEMPTS`] total attempts with backoff.
+/// the local two-download budget resets at UTC midnight; 5xx is retried up to
+/// [`MAX_ATTEMPTS`] total attempts with backoff.
 ///
 /// A 304 still consumed the daily budget reservation made by [`run_inner`].
 /// This conservative tradeoff keeps the shared budget accounting simple.
@@ -820,7 +821,7 @@ async fn run_inner(
     validate_endpoint(endpoint)?;
 
     let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
+    let budget = fetch_runtime::reserve_daily_budget(pool, SOURCE, now).await?;
     if !budget.allowed {
         tracing::info!(
             next_allowed_at = ?budget.next_allowed_at,
