@@ -105,7 +105,7 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     let names = source_names(&body);
-    assert_eq!(names.len(), 46);
+    assert_eq!(names.len(), 49);
     // Default order is category ASC, key ASC: AMATEUR sorts first.
     assert_eq!(names.first().map(String::as_str), Some("ALLSTAR"));
     assert_eq!(names.last().map(String::as_str), Some("RRL"));
@@ -140,6 +140,18 @@ async fn source_list_is_admin_only_and_grouped_by_default(pool: PgPool) {
     assert!(
         names.iter().any(|name| name == "EFIS"),
         "the disabled EFIS spectrum source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "RIPE_ATLAS"),
+        "the RIPE Atlas probe source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "PEERINGDB"),
+        "the disabled pending PeeringDB source is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "OPENCELLID"),
+        "the OpenCelliD source is listed: {names:?}"
     );
     assert!(body["sources"][0].get("api_key_env").is_some());
 
@@ -226,6 +238,29 @@ async fn source_list_filters_and_sort_are_validated(pool: PgPool) {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(source_names(&body_json(response).await), vec!["EFIS"]);
+
+    let response = get(
+        &app,
+        "/api/v1/admin/sources?category=CELLULAR",
+        &jar,
+        IP_FILTER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(source_names(&body_json(response).await), vec!["OPENCELLID"]);
+
+    let response = get(
+        &app,
+        "/api/v1/admin/sources?category=GEOSPATIAL",
+        &jar,
+        IP_FILTER,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        source_names(&body_json(response).await),
+        vec!["OSM", "PEERINGDB", "RIPE_ATLAS"]
+    );
 
     let response = get(
         &app,

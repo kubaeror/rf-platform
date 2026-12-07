@@ -1823,3 +1823,121 @@ export interface MaritimeHumanActivitiesParams {
   limit?: number
   offset?: number
 }
+
+/**
+ * Phase C13a RIPE Atlas probe list. Coordinates are approximate: RIPE Atlas
+ * publishes obfuscated locations, so the UI must label them as approximate.
+ * A probe without geometry keeps null `lat`/`lon`/`geometry`/`bbox`.
+ * `description` and owner free text are never part of this payload.
+ */
+export interface AtlasProbe {
+  id: number
+  status: string | null
+  status_id: number | null
+  country_code: string | null
+  /** Convenience ASN: IPv4 when present, otherwise IPv6. */
+  asn: number | null
+  asn_v4: number | null
+  asn_v6: number | null
+  is_anchor: boolean | null
+  is_public: boolean | null
+  tags: string[]
+  prefix_v4: string | null
+  prefix_v6: string | null
+  first_connected: string | null
+  last_connected: string | null
+  total_uptime: number | null
+  lat: number | null
+  lon: number | null
+  precision: string
+  source: string
+  license: string
+  attribution: string
+  external_url: string
+  geometry: Geometry | null
+  bbox: BBox | null
+}
+
+export type AtlasProbesResponse = Page<AtlasProbe>
+
+export interface AtlasProbesParams {
+  status?:
+    | 'connected'
+    | 'disconnected'
+    | 'abandoned'
+    | 'never_connected'
+    | 'written_off'
+    | 'all'
+  country?: string
+  bbox?: string
+  q?: string
+  limit?: number
+  offset?: number
+}
+
+/**
+ * Phase C14a OpenCelliD cell observation. `precision` is always `"estimated"`:
+ * the source publishes community-estimated positions, not exact tower
+ * coordinates. A row without a usable Polish coordinate keeps null
+ * `lat`/`lon`/`geometry`/`bbox` and is available by id only; the bbox list
+ * cannot return it. `raw` is never part of the payload.
+ */
+export interface CellSite {
+  id: number
+  source: string
+  external_id: string
+  radio: string
+  mcc: number
+  mnc: number | null
+  lac: number | null
+  cid: number | null
+  pci_psc: number | null
+  range_m: number | null
+  samples: number | null
+  first_seen_at: string | null
+  updated_at: string | null
+  fetched_at: string
+  precision: string
+  license: string
+  attribution: string
+  lat: number | null
+  lon: number | null
+  geometry: Geometry | null
+  bbox: BBox | null
+}
+
+export type CellSitesResponse = Page<CellSite>
+
+export interface CellSitesParams {
+  /** Required by the API: `minLon,minLat,maxLon,maxLat`. */
+  bbox: string
+  radio?: string
+  mcc?: number
+  mnc?: number
+  limit?: number
+  offset?: number
+}
+
+/**
+ * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
+ * disabled/pending with `record_count=0` and must stay a notice only.
+ */
+export interface InfraSource {
+  key: string
+  name: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  enabled: boolean
+  license_status: string
+  data_freshness: string
+  last_success_at: string | null
+  last_attempt_at: string | null
+  stale: boolean
+  record_count: number
+  data_available: boolean
+}
+
+export interface InfraSourcesResponse {
+  sources: InfraSource[]
+}

@@ -59,6 +59,7 @@ export const MARITIME_ZONE_TYPES = [
   'TERRITORIAL_SEA',
   'CONTIGUOUS_ZONE',
   'BASELINE',
+  'COASTLINE',
 ] as const
 
 export const MARITIME_PORT_TYPES = ['PORT', 'ROADSTEAD', 'MARINA'] as const
@@ -91,6 +92,7 @@ const FEATURE_TYPE_LABELS: Record<string, string> = {
   TERRITORIAL_SEA: 'Morze terytorialne',
   CONTIGUOUS_ZONE: 'Strefa przyległa',
   BASELINE: 'Linia podstawowa',
+  COASTLINE: 'Linia brzegowa',
   PORT: 'Port',
   ROADSTEAD: 'Reda',
   MARINA: 'Marina',

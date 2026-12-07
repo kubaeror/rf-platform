@@ -17,7 +17,14 @@ import { AIR_QUALITY_COLOR_EXPRESSION } from '@/features/environment/airQuality'
 import {
   AMATEUR_STATUS_COLOR_EXPRESSION,
 } from '@/features/amateur/amateur'
+import { ATLAS_STATUS_COLOR_EXPRESSION } from '@/features/atlas/atlas'
+import {
+  CELL_RADIO_COLOR_EXPRESSION,
+  CELL_RADIO_RADIUS_EXPRESSION,
+  CELLS_LAYER_MIN_ZOOM,
+} from '@/features/cells/cells'
 import { DAB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dab'
+import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'
 import { DVB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dvb'
 import {
   MARITIME_BATHYMETRY_COLOR_EXPRESSION,
@@ -81,6 +88,9 @@ export const LAYER_IDS = {
   humanActivityAreaLines: 'human-activities-area-lines',
   humanActivityPipelineLines: 'human-activities-pipeline-lines',
   humanActivityPointCircles: 'human-activities-point-circles',
+  atlasProbeCircles: 'atlas-probes-circles',
+  cellSiteCircles: 'cell-sites-circles',
+  satellitePositionCircles: 'satellite-positions-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -151,6 +161,9 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.humanActivityAreaLines,
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
+  LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -1221,6 +1234,82 @@ function humanActivityPointCircleLayer(): AddLayerObject {
   }
 }
 
+/**
+ * Phase C13a RIPE Atlas probes. The tile is current-only, PL-only, and renders
+ * every active status so the layer still shows probes after a disconnect; the
+ * circle colour carries the status and the popup carries the approximate
+ * location warning.
+ */
+function atlasProbeCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.atlasProbeCircles,
+    type: 'circle',
+    source: SOURCE_IDS.atlasProbes,
+    'source-layer': 'atlas_probes',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
+      'circle-color': ATLAS_STATUS_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/**
+ * Phase C14a OpenCelliD cells. The MVT endpoint only answers z >= 10, so the
+ * layer is hidden below that zoom instead of drawing overzoomed low-zoom
+ * markers. Colours follow the radio legend; the popup carries the estimated
+ * position caveat and the CC BY-SA attribution.
+ */
+function cellSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.cellSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.cellSites,
+    'source-layer': 'cell_sites',
+    minzoom: CELLS_LAYER_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        10,
+        ['*', 3, CELL_RADIO_RADIUS_EXPRESSION],
+        12,
+        ['*', 5, CELL_RADIO_RADIUS_EXPRESSION],
+        14,
+        ['*', 7.5, CELL_RADIO_RADIUS_EXPRESSION],
+      ] as unknown as ExpressionSpecification,
+      'circle-color': CELL_RADIO_COLOR_EXPRESSION,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/**
+ * Phase C4b CelesTrak SGP4 positions. The layer is current-only and hidden
+ * below zoom 4; the popup carries the prediction caveat and attribution.
+ */
+function satellitePositionCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.satellitePositionCircles,
+    type: 'circle',
+    source: SOURCE_IDS.satellitePositions,
+    'source-layer': 'satellite_positions',
+    minzoom: SATELLITE_POSITIONS_MIN_ZOOM,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 8, 4, 12, 6],
+      'circle-color': '#f59e0b',
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -1602,6 +1691,12 @@ export function layersForTileLayer(
         LAYER_IDS.humanActivityPipelineLines,
         LAYER_IDS.humanActivityPointCircles,
       ]
+    case 'atlas_probes':
+      return [LAYER_IDS.atlasProbeCircles]
+    case 'cell_sites':
+      return [LAYER_IDS.cellSiteCircles]
+    case 'satellite_positions':
+      return [LAYER_IDS.satellitePositionCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -1704,6 +1799,15 @@ export function addLayerForTileLayer(
       map.addLayer(humanActivityPipelineLineLayer())
       map.addLayer(humanActivityPointCircleLayer())
       return
+    case 'atlas_probes':
+      map.addLayer(atlasProbeCircleLayer())
+      return
+    case 'cell_sites':
+      map.addLayer(cellSiteCircleLayer())
+      return
+    case 'satellite_positions':
+      map.addLayer(satellitePositionCircleLayer())
+      return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
       map.addLayer(liveRepeaterLabelLayer())
@@ -1804,6 +1908,9 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'bathymetry')
   addLayerForTileLayer(map, 'seabed_habitats')
   addLayerForTileLayer(map, 'human_activities')
+  addLayerForTileLayer(map, 'atlas_probes')
+  addLayerForTileLayer(map, 'cell_sites')
+  addLayerForTileLayer(map, 'satellite_positions')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   addLayerForTileLayer(map, 'live_aprs')
@@ -2065,6 +2172,21 @@ export function applyVisibility(
       currentVisible && filters.showHumanActivities,
     )
   }
+  setLayerVisibility(
+    map,
+    LAYER_IDS.atlasProbeCircles,
+    currentVisible && filters.showAtlasProbes,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.cellSiteCircles,
+    currentVisible && filters.showCellSites,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.satellitePositionCircles,
+    currentVisible && filters.showSatellitePositions,
+  )
   setLayerVisibility(
     map,
     LAYER_IDS.drapHaf,

@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0037_phase_c12a_maritime.sql.
+-- 0039_phase_c14a_opencellid.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -2591,11 +2591,11 @@ DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
-        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,AMATEUR,MARITIME,SPECTRUM',
+        'source_catalog:source_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,AMATEUR,MARITIME,SPECTRUM,CELLULAR',
         'source_catalog:source_catalog_auth_mode_chk:FREE_NO_KEY,FREE_KEY,FREE_ACCOUNT,FREE_APPROVAL,RECIPROCITY,RESTRICTED,NO_API,PAID',
         'source_catalog:source_catalog_license_status_chk:pending,approved,rejected',
-        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST,AMATEUR,MARITIME,SPECTRUM',
-        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING,AMATEUR,MARITIME,SPECTRUM',
+        'worker_catalog:worker_catalog_category_chk:UKE_PL,UKE_OPEN_DATA,EXTERNAL_STATIC,LIVE_RF,MESH_LORA,DMR_NETWORKS,ENVIRONMENT,GEOSPATIAL,DERIVED,BROADCAST,AMATEUR,MARITIME,SPECTRUM,CELLULAR',
+        'worker_catalog:worker_catalog_data_category_chk:STATIONS,NETWORK_SITES,REGISTRY,EXTERNAL_SITES,CALLSIGNS,LIVE_NODES,LIVE_AIRCRAFT,LIVE_VESSELS,HF_SPOTS,WEATHER,GEOSPATIAL,BROADCAST,SATELLITES,ANALYTICS,OPERATORS,EQUIPMENT,BROADBAND,NUMBERING,AMATEUR,MARITIME,SPECTRUM,CELL_SITES',
         'worker_catalog:worker_catalog_kind_chk:BATCH_INGEST,FETCH_SYNC,LIVE_STREAM,LIVE_POLL,DERIVED,EXPORT',
         'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
         'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
@@ -6726,6 +6726,578 @@ BEGIN
             ('GFW', 'DAILY')
         )) <> 6 THEN
         RAISE EXCEPTION 'one or more maritime source_freshness seeds are missing';
+    END IF;
+END
+$$;
+
+-- 0038: RIPE Atlas probe catalog and pending PeeringDB seed.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'infra_atlas_probe:probe_id,status_id,status_name,country_code,asn_v4,asn_v6,is_anchor,is_public,description,tags_json,prefix_v4,prefix_v6,first_connected,last_connected,total_uptime,geom,precision,fetched_at,last_seen_at,active'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geometry_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'infra_atlas_probe'
+          AND f_geometry_column = 'geom'
+          AND srid = 4326
+          AND upper(type) = 'POINT'
+    ) THEN
+        RAISE EXCEPTION 'missing geometry(Point,4326) column public.infra_atlas_probe.geom';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'infra_atlas_probe'
+          AND column_name = 'precision'
+          AND is_nullable = 'NO'
+          AND column_default = '''obfuscated''::text'
+    ) THEN
+        RAISE EXCEPTION 'infra_atlas_probe.precision must default to obfuscated';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'infra_atlas_probe'
+          AND column_name = 'active'
+          AND is_nullable = 'NO'
+          AND column_default = 'true'
+    ) THEN
+        RAISE EXCEPTION 'infra_atlas_probe.active must default to true';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'infra_atlas_probe:infra_atlas_probe_geom_idx:gist:geom',
+        'infra_atlas_probe:infra_atlas_probe_status_name_idx:btree:status_name',
+        'infra_atlas_probe:infra_atlas_probe_active_idx:btree:active',
+        'infra_atlas_probe:infra_atlas_probe_asn_v4_idx:btree:asn_v4'
+    ];
+    tbl text;
+    idx text;
+    method text;
+    expected_cols text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        expected_cols := substr(spec, length(tbl) + length(idx) + length(method) + 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 0, true)
+                  LIKE '% USING ' || method || ' (' || expected_cols || ')'
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, expected_cols;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'infra_atlas_probe:infra_atlas_probe_pkey:PRIMARY KEY (probe_id)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'infra_atlas_probe_precision_chk'
+          AND conrelid = 'public.infra_atlas_probe'::regclass
+          AND contype = 'c'
+    ) THEN
+        RAISE EXCEPTION 'missing CHECK constraint infra_atlas_probe.infra_atlas_probe_precision_chk';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    seed record;
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'RIPE_ATLAS', 'RIPE Atlas probes', 'GEOSPATIAL',
+                'RIPE Atlas Service Terms v3.5', 'RIPE Atlas, RIPE NCC',
+                true, 'FREE_NO_KEY', true,
+                'https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/',
+                'approved', 'DAILY', 3600, 4, 259200, 'HIGH'
+            ),
+            (
+                'PEERINGDB', 'PeeringDB infrastructure (pending permission)',
+                'GEOSPATIAL', 'PeeringDB AUP', 'PeeringDB',
+                false, 'FREE_NO_KEY', true,
+                'https://www.peeringdb.com/aup',
+                'pending', 'DAILY', 3600, 20, 604800, 'HIGH'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, terms_url, license_status, data_freshness,
+            refresh_interval_secs, daily_budget, stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'C13a source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'RIPE_ATLAS'
+          AND privacy_review ILIKE '%non-commercial%'
+          AND privacy_review ILIKE '%approximate%'
+    ) THEN
+        RAISE EXCEPTION 'RIPE Atlas privacy review must cover non-commercial use and approximate coordinates';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'PEERINGDB'
+          AND privacy_review ILIKE '%prior permission%'
+    ) THEN
+        RAISE EXCEPTION 'PeeringDB privacy review must record the prior-permission gate';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE key IN (
+        'RIPE_ATLAS', 'PEERINGDB'
+    )) <> 2 THEN
+        RAISE EXCEPTION 'one or more C13a source seeds are missing';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('c13-atlas', 'RIPE_ATLAS', 'GEOSPATIAL', 'GEOSPATIAL',
+             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500',
+             '86400s', 50, true, true, false, NULL::text, 3650),
+            ('c13-peeringdb', 'PEERINGDB', 'GEOSPATIAL', 'GEOSPATIAL',
+             'FETCH_SYNC', 'HTTP_JSON', 'service', 'interval',
+             'https://www.peeringdb.com/api/ix?country=PL', '86400s', 51,
+             false, true, false, NULL::text, NULL::int)
+        ) AS e (
+            worker, source_key, category, data_category, worker_kind,
+            fetch_mode, deployment_kind, health_mode, endpoint, schedule,
+            priority, enabled, needs_network, needs_secrets, secret_env_prefix,
+            retention_days
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM worker_catalog w
+            WHERE w.worker = seed.worker
+              AND w.source_key = seed.source_key
+              AND w.category = seed.category
+              AND w.data_category = seed.data_category
+              AND w.worker_kind = seed.worker_kind
+              AND w.fetch_mode = seed.fetch_mode
+              AND w.deployment_kind = seed.deployment_kind
+              AND w.health_mode = seed.health_mode
+              AND w.endpoint IS NOT DISTINCT FROM seed.endpoint
+              AND w.schedule IS NOT DISTINCT FROM seed.schedule
+              AND w.priority = seed.priority
+              AND w.enabled = seed.enabled
+              AND w.needs_network = seed.needs_network
+              AND w.needs_secrets = seed.needs_secrets
+              AND w.secret_env_prefix IS NOT DISTINCT FROM seed.secret_env_prefix
+              AND w.retention_days IS NOT DISTINCT FROM seed.retention_days
+        ) THEN
+            RAISE EXCEPTION 'C13a worker seed % is incomplete', seed.worker;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE worker IN (
+        'c13-atlas', 'c13-peeringdb'
+    )) <> 2 THEN
+        RAISE EXCEPTION 'one or more C13a worker seeds are missing';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (
+            ('RIPE_ATLAS', 'DAILY'),
+            ('PEERINGDB', 'DAILY')
+        )) <> 2 THEN
+        RAISE EXCEPTION 'one or more C13a source_freshness seeds are missing';
+    END IF;
+END
+$$;
+
+-- 0039: OpenCelliD cell-site catalog and source/worker seeds.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'cell_sites:id,source_key,external_id,radio,mcc,mnc,lac,cid,pci_psc,location,range_m,samples,first_seen_at,updated_at,fetched_at,active,license,attribution,raw'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'cell_sites'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.cell_sites.location';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'active'
+          AND is_nullable = 'NO'
+          AND column_default = 'true'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.active must default to true';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'raw'
+          AND is_nullable = 'NO'
+          AND column_default = '''{}''::jsonb'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.raw must default to an empty jsonb object';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'fetched_at'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.fetched_at must be NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'license'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.license must be NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cell_sites'
+          AND column_name = 'attribution'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'cell_sites.attribution must be NOT NULL';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'cell_sites:cell_sites_location_gist:gist:location',
+        'cell_sites:cell_sites_radio_mcc_mnc_idx:btree:radio, mcc, mnc',
+        'cell_sites:cell_sites_active_idx:btree:active'
+    ];
+    tbl text;
+    idx text;
+    method text;
+    expected_cols text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        expected_cols := substr(spec, length(tbl) + length(idx) + length(method) + 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 0, true)
+                  LIKE '% USING ' || method || ' (' || expected_cols || ')'
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, expected_cols;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'cell_sites:cell_sites_pkey:PRIMARY KEY (id)',
+        'cell_sites:cell_sites_source_external_uq:UNIQUE (source_key, external_id)',
+        'cell_sites:cell_sites_source_key_fkey:FOREIGN KEY (source_key) REFERENCES source_catalog(key)'
+    ];
+    tbl text;
+    con text;
+    def text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        def := substr(spec, length(tbl) + length(con) + 3);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND pg_get_constraintdef(oid) = def
+        ) THEN
+            RAISE EXCEPTION 'constraint %.% must be %', tbl, con, def;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+    seed record;
+    expected_attribution text := 'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.';
+BEGIN
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            (
+                'OPENCELLID', 'OpenCelliD cell sites', 'CELLULAR',
+                'CC BY-SA 4.0', expected_attribution,
+                true, 'FREE_ACCOUNT', false, 'OPENCELLID_API_KEY',
+                'https://opencellid.org/downloads.php',
+                'approved', 'DAILY', 3600, 2, 172800, 'MEDIUM'
+            )
+        ) AS e (
+            key, name, category, license, attribution, enabled, auth_mode,
+            key_free, api_key_env, terms_url, license_status, data_freshness,
+            refresh_interval_secs, daily_budget, stale_after_secs, confidence
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM source_catalog s
+            WHERE s.key = seed.key
+              AND s.name = seed.name
+              AND s.category = seed.category
+              AND s.license IS NOT DISTINCT FROM seed.license
+              AND s.attribution IS NOT DISTINCT FROM seed.attribution
+              AND s.enabled = seed.enabled
+              AND s.auth_mode = seed.auth_mode
+              AND s.key_free = seed.key_free
+              AND s.api_key_env IS NOT DISTINCT FROM seed.api_key_env
+              AND s.terms_url IS NOT DISTINCT FROM seed.terms_url
+              AND s.license_status = seed.license_status
+              AND s.data_freshness = seed.data_freshness
+              AND s.refresh_interval_secs = seed.refresh_interval_secs
+              AND s.daily_budget = seed.daily_budget
+              AND s.stale_after_secs = seed.stale_after_secs
+              AND s.confidence = seed.confidence
+        ) THEN
+            RAISE EXCEPTION 'C14a source seed % is incomplete', seed.key;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog
+        WHERE key = 'OPENCELLID'
+          AND privacy_review ILIKE '%personal data%'
+          AND privacy_review ILIKE '%estimated%'
+          AND privacy_review ILIKE '%ShareAlike%'
+    ) THEN
+        RAISE EXCEPTION 'OpenCelliD privacy review must cover estimated positions, personal data, and ShareAlike';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog WHERE category = 'CELLULAR') <> 1 THEN
+        RAISE EXCEPTION 'exactly one CELLULAR source must be seeded';
+    END IF;
+
+    FOR seed IN
+        SELECT *
+        FROM (VALUES
+            ('opencellid', 'OPENCELLID', 'CELLULAR', 'CELL_SITES',
+             'BATCH_INGEST', 'HTTP_ZIP', 'service', 'interval',
+             'https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz',
+             '86400s', 50, true, true, true, 'OPENCELLID_', 730)
+        ) AS e (
+            worker, source_key, category, data_category, worker_kind,
+            fetch_mode, deployment_kind, health_mode, endpoint, schedule,
+            priority, enabled, needs_network, needs_secrets, secret_env_prefix,
+            retention_days
+        )
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM worker_catalog w
+            WHERE w.worker = seed.worker
+              AND w.source_key = seed.source_key
+              AND w.category = seed.category
+              AND w.data_category = seed.data_category
+              AND w.worker_kind = seed.worker_kind
+              AND w.fetch_mode = seed.fetch_mode
+              AND w.deployment_kind = seed.deployment_kind
+              AND w.health_mode = seed.health_mode
+              AND w.endpoint IS NOT DISTINCT FROM seed.endpoint
+              AND w.schedule IS NOT DISTINCT FROM seed.schedule
+              AND w.priority = seed.priority
+              AND w.enabled = seed.enabled
+              AND w.needs_network = seed.needs_network
+              AND w.needs_secrets = seed.needs_secrets
+              AND w.secret_env_prefix IS NOT DISTINCT FROM seed.secret_env_prefix
+              AND w.retention_days IS NOT DISTINCT FROM seed.retention_days
+        ) THEN
+            RAISE EXCEPTION 'C14a worker seed % is incomplete', seed.worker;
+        END IF;
+    END LOOP;
+
+    IF (SELECT count(*) FROM worker_catalog WHERE data_category = 'CELL_SITES') <> 1 THEN
+        RAISE EXCEPTION 'exactly one CELL_SITES worker must be seeded';
+    END IF;
+
+    IF (SELECT count(*) FROM source_freshness WHERE
+        (source_key, data_freshness) IN (('OPENCELLID', 'DAILY'))) <> 1 THEN
+        RAISE EXCEPTION 'the C14a source_freshness seed is missing';
     END IF;
 END
 $$;

@@ -1,4 +1,5 @@
 pub mod allstar;
+pub mod atlas;
 pub mod brandmeister_talkgroups;
 pub mod celestrak;
 pub mod emodnet_bathymetry;
@@ -9,6 +10,7 @@ pub mod lorawan;
 pub mod m17;
 pub mod noaa_swpc;
 pub mod openaip;
+pub mod opencellid;
 pub mod osm_overpass;
 pub mod ourairports;
 pub mod pzk;
