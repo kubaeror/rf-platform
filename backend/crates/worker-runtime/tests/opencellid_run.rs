@@ -939,7 +939,12 @@ async fn http_200_json_rate_limit_is_detected_without_parsing(pool: PgPool) {
             .await
             .unwrap();
     let next = next.expect("rate limit writes a next-midnight gate");
-    assert!(next > Utc::now() + Duration::minutes(30));
+    assert!(next > Utc::now(), "the gate must be in the future");
+    assert_eq!(next.format("%H:%M").to_string(), "00:05");
+    assert!(
+        next.date_naive() > Utc::now().date_naive(),
+        "the gate must be on the next UTC day"
+    );
 
     assert_eq!(counts(&pool).await, (0, 0));
     assert_eq!(mock.requests().await.len(), 1);
