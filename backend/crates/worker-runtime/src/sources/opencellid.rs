@@ -127,7 +127,7 @@ enum Skipped {
     Malformed,
 }
 
-fn field<'a, 'b>(fields: &'a [&'b str], index: usize) -> &'b str {
+fn field<'b>(fields: &[&'b str], index: usize) -> &'b str {
     fields.get(index).copied().unwrap_or("").trim()
 }
 
