@@ -159,7 +159,10 @@ async fn maritime_zones_filter_by_type_bbox_and_reject_as_of(pool: PgPool) {
     assert_eq!(all["total"], fixtures.zone_rows);
     assert_eq!(all["limit"], 50);
     assert_eq!(all["offset"], 0);
-    assert_eq!(all["items"].as_array().expect("items").len(), 4);
+    assert_eq!(
+        all["items"].as_array().expect("items").len(),
+        fixtures.zone_rows as usize
+    );
 
     for zone in all["items"].as_array().expect("items") {
         assert_provenance(zone, "SIPAM", sipam::LICENSE, sipam::ATTRIBUTION);
@@ -178,13 +181,20 @@ async fn maritime_zones_filter_by_type_bbox_and_reject_as_of(pool: PgPool) {
         ("territorial_sea", "TERRITORIAL_SEA"),
         ("contiguous_zone", "CONTIGUOUS_ZONE"),
         ("baseline", "BASELINE"),
+        ("coastline", "COASTLINE"),
     ] {
         let filtered = get_json(&app, &format!("{ZONES}?type={value}"), &jar, IP_ZONES).await;
         assert_eq!(filtered["total"], 1, "type={value}");
         assert_eq!(filtered["items"][0]["feature_type"], expected_type);
     }
 
-    let invalid = get(&app, &format!("{ZONES}?type=coastline"), &jar, IP_ZONES).await;
+    let invalid = get(
+        &app,
+        &format!("{ZONES}?type=investment_permit"),
+        &jar,
+        IP_ZONES,
+    )
+    .await;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
 
     let bbox = get_json(
@@ -793,7 +803,7 @@ async fn maritime_source_gates_hide_disabled_pending_and_foreign_sources(pool: P
         "maritime gate password",
     )
     .await;
-    maritime::seed(&state.db).await;
+    let fixtures = maritime::seed(&state.db).await;
 
     // The migration contract: the four C12a sources are enabled/approved,
     // EFIS/GFW are disabled/pending.
@@ -830,7 +840,10 @@ async fn maritime_source_gates_hide_disabled_pending_and_foreign_sources(pool: P
     assert_eq!(get_json(&app, FEATURES, &jar, IP_GATES).await["total"], 0);
 
     maritime::set_source_gate(&state.db, "SIPAM", true, "approved").await;
-    assert_eq!(get_json(&app, ZONES, &jar, IP_GATES).await["total"], 4);
+    assert_eq!(
+        get_json(&app, ZONES, &jar, IP_GATES).await["total"],
+        fixtures.zone_rows
+    );
 
     maritime::set_source_gate(&state.db, "EMODNET_BATHY", false, "approved").await;
     assert_eq!(get_json(&app, BATHYMETRY, &jar, IP_GATES).await["total"], 0);

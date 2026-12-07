@@ -86,6 +86,19 @@ pub async fn seed(pool: &PgPool) -> MaritimeFixtures {
         json!({"baseline_id": "mgm.bas.0000001"}),
     )
     .await;
+    insert_feature(
+        pool,
+        "SIPAM",
+        "a_view_coastline",
+        "coastline-test-1",
+        "COASTLINE",
+        Some("Linia brzegowa"),
+        None,
+        None,
+        "MULTILINESTRING((18.1 54.6,18.3 54.7,18.5 54.85))",
+        json!({"coastline_id": "mgm.coa.0000001"}),
+    )
+    .await;
 
     // SIPAM ports.
     insert_feature(
@@ -405,7 +418,7 @@ pub async fn seed(pool: &PgPool) -> MaritimeFixtures {
     .expect("maritime freshness");
 
     MaritimeFixtures {
-        zone_rows: 4,
+        zone_rows: 5,
         port_rows: 3,
         feature_rows: 7,
         activity_rows: 4,

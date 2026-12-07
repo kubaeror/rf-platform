@@ -47,6 +47,28 @@ import {
   fetchAmateurNodeDetail,
 } from '@/features/amateur/amateur'
 import {
+  ATLAS_APPROXIMATE_NOTE,
+  ATLAS_ATTRIBUTION,
+  ATLAS_LAYER_LABEL,
+  ATLAS_STATUS_LEGEND,
+  atlasProbePopupHtml,
+} from '@/features/atlas/atlas'
+import {
+  CELLS_APPROXIMATE_NOTE,
+  CELLS_ATTRIBUTION,
+  CELLS_LAYER_LABEL,
+  CELLS_SCOPE_NOTE,
+  CELLS_ZOOM_NOTE,
+  CELL_RADIO_LEGEND,
+  cellSitePopupHtml,
+} from '@/features/cells/cells'
+import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_NOTE,
+  satellitePositionPopupHtml,
+} from '@/features/satellites/satellitePositions'
+import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_BATHYMETRY_WARNING,
   MARITIME_DEPTH_LEGEND,
@@ -103,6 +125,7 @@ import {
 import {
   addDataSources,
   syncLiveSourceTiles,
+  syncSatelliteSourceTiles,
   syncSourceTiles,
 } from './mapSources'
 
@@ -173,6 +196,9 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.humanActivityAreaLines,
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
+  LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -607,6 +633,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   )
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [satelliteTileVersion, setSatelliteTileVersion] = useState(0)
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
@@ -976,6 +1003,38 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 }
               }
 
+              const atlasProbe = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.atlasProbeCircles,
+              )
+
+              if (atlasProbe) {
+                openPopup(atlasProbePopupHtml(atlasProbe.properties ?? {}))
+                return
+              }
+
+              const cellSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.cellSiteCircles,
+              )
+
+              if (cellSite) {
+                openPopup(cellSitePopupHtml(cellSite.properties ?? {}))
+                return
+              }
+
+              const satellitePosition = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.satellitePositionCircles,
+              )
+
+              if (satellitePosition) {
+                openPopup(
+                  satellitePositionPopupHtml(satellitePosition.properties ?? {}),
+                )
+                return
+              }
+
               const maritimeFeature = features.find((feature) =>
                 MARITIME_FEATURE_LAYERS.has(feature.layer?.id ?? ''),
               )
@@ -1218,6 +1277,27 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     applyFilters(map, filters)
     applyVisibility(map, filters, asOf)
   }, [filters, asOf, ready])
+
+  useEffect(() => {
+    if (!ready || asOf !== null || !filters.showSatellitePositions) {
+      return
+    }
+
+    const timer = window.setInterval(() => {
+      setSatelliteTileVersion((version) => version + 1)
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [asOf, filters.showSatellitePositions, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || asOf !== null || !filters.showSatellitePositions) {
+      return
+    }
+
+    syncSatelliteSourceTiles(map, satelliteTileVersion)
+    applyVisibility(map, filtersRef.current, asOf)
+  }, [asOf, filters.showSatellitePositions, ready, satelliteTileVersion])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1512,6 +1592,71 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               ))}
             </ul>
             <p className="mt-1">{AMATEUR_PZK_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showAtlasProbes && asOf === null ? (
+          <div
+            data-testid="atlas-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {ATLAS_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {ATLAS_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{ATLAS_APPROXIMATE_NOTE}</p>
+            <p>{ATLAS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showCellSites && asOf === null ? (
+          <div
+            data-testid="cells-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {CELLS_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {CELL_RADIO_LEGEND.map((entry) => (
+                <li key={entry.radio} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{CELLS_ZOOM_NOTE}</p>
+            <p>{CELLS_APPROXIMATE_NOTE}</p>
+            <p>{CELLS_SCOPE_NOTE}</p>
+            <p>{CELLS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showSatellitePositions && asOf === null ? (
+          <div
+            data-testid="satellite-positions-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {SATELLITE_POSITIONS_LAYER_LABEL}
+            </p>
+            <p>{SATELLITE_POSITIONS_NOTE}</p>
+            <p>{CELESTRAK_ATTRIBUTION}</p>
           </div>
         ) : null}
 

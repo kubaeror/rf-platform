@@ -287,13 +287,26 @@ describe('MaritimePage', () => {
   })
 
   it('renders the zone and port tables separately', async () => {
-    server.use(zonesHandler([makeZone()]), portsHandler([makePort()]))
+    const coastline = makeZone({
+      id: '99999999-9999-4999-8999-999999999999',
+      dataset: 'a_view_coastline',
+      external_id: 'coastline-1',
+      name: 'Linia brzegowa testowa',
+      feature_type: 'COASTLINE',
+      properties: {},
+    })
+    server.use(
+      zonesHandler([makeZone(), coastline]),
+      portsHandler([makePort()]),
+    )
 
     renderPage()
 
     expect(await screen.findByTestId('maritime-zones-table')).toBeInTheDocument()
     expect(screen.getByText('Polska strefa ekonomiczna')).toBeInTheDocument()
     expect(screen.getByText('Wyłączna strefa ekonomiczna')).toBeInTheDocument()
+    expect(screen.getByText('Linia brzegowa testowa')).toBeInTheDocument()
+    expect(screen.getByText('Linia brzegowa')).toBeInTheDocument()
     expect(screen.getByTestId('maritime-ports-table')).toBeInTheDocument()
     expect(screen.getByText('Port Gdańsk')).toBeInTheDocument()
     expect(screen.getByText('Port')).toBeInTheDocument()

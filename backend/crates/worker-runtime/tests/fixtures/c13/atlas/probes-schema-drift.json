@@ -1,0 +1,28 @@
+{
+  "count": 830,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 630,
+      "status": {
+        "id": 1,
+        "name": "Connected"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          20.0085,
+          50.0775
+        ]
+      }
+    },
+    {
+      "status": {
+        "id": 2,
+        "name": "Disconnected"
+      },
+      "geometry": null
+    }
+  ]
+}

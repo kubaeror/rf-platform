@@ -29,7 +29,7 @@ const SOURCE_SELECT: &str = "\
     LEFT JOIN fetch_budget b ON b.source_key = s.key";
 
 /// Categories accepted by `GET /api/v1/admin/sources?category=`.
-pub const SOURCE_CATEGORIES: [&str; 12] = [
+pub const SOURCE_CATEGORIES: [&str; 13] = [
     "UKE_PL",
     "UKE_OPEN_DATA",
     "EXTERNAL_STATIC",
@@ -42,6 +42,7 @@ pub const SOURCE_CATEGORIES: [&str; 12] = [
     "AMATEUR",
     "MARITIME",
     "SPECTRUM",
+    "CELLULAR",
 ];
 
 /// Auth modes accepted by `GET /api/v1/admin/sources?auth_mode=`.

@@ -275,6 +275,7 @@ describe('AdminWorkersPage', () => {
       'AMATEUR',
       'MARITIME',
       'SPECTRUM',
+      'CELLULAR',
       'UNCATEGORIZED',
     ]
 
@@ -298,7 +299,7 @@ describe('AdminWorkersPage', () => {
         heading.getAttribute('data-category'),
       ),
     ).toEqual([...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED'])
-    expect(screen.getAllByTestId('worker-row')).toHaveLength(14)
+    expect(screen.getAllByTestId('worker-row')).toHaveLength(15)
   })
 
   it('renders category groups in canonical order for asc and reversed for desc', async () => {
@@ -373,11 +374,13 @@ describe('AdminWorkersPage', () => {
     )
   })
 
-  it('keeps MARITIME and SPECTRUM in the worker category lists', () => {
+  it('keeps MARITIME, SPECTRUM, and CELLULAR in the worker category lists', () => {
     expect(WORKER_CATEGORY_ORDER).toContain('MARITIME')
     expect(WORKER_CATEGORY_ORDER).toContain('SPECTRUM')
+    expect(WORKER_CATEGORY_ORDER).toContain('CELLULAR')
     expect(WORKER_DATA_CATEGORIES).toContain('MARITIME')
     expect(WORKER_DATA_CATEGORIES).toContain('SPECTRUM')
+    expect(WORKER_DATA_CATEGORIES).toContain('CELL_SITES')
   })
 
   it('sends the selected filters and the debounced search to the API', async () => {

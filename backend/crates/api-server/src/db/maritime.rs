@@ -41,7 +41,13 @@ const BATHY_SOURCE: &str = "EMODNET_BATHY";
 const HABITAT_SOURCE: &str = "EMODNET_HABITATS";
 const HUMAN_ACTIVITIES_SOURCE: &str = "EMODNET_HA";
 
-const ZONE_TYPES: [&str; 4] = ["EEZ", "TERRITORIAL_SEA", "CONTIGUOUS_ZONE", "BASELINE"];
+const ZONE_TYPES: [&str; 5] = [
+    "EEZ",
+    "TERRITORIAL_SEA",
+    "CONTIGUOUS_ZONE",
+    "BASELINE",
+    "COASTLINE",
+];
 const PORT_TYPES: [&str; 3] = ["PORT", "ROADSTEAD", "MARINA"];
 const FEATURE_TYPES: [&str; 7] = [
     "WRECK",
@@ -93,6 +99,7 @@ pub fn zone_feature_type(value: &str) -> Option<&'static str> {
         "territorial_sea" => Some("TERRITORIAL_SEA"),
         "contiguous_zone" => Some("CONTIGUOUS_ZONE"),
         "baseline" => Some("BASELINE"),
+        "coastline" => Some("COASTLINE"),
         _ => None,
     }
 }
