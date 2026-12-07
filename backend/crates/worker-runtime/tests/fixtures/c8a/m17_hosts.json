@@ -1,0 +1,69 @@
+{
+  "_metadata": {
+    "filename": "M17Hosts.json",
+    "generated": "2026-12-05 07:38:31 UTC",
+    "source_url": "https://github.com/M17-Project/hostfiles",
+    "attribution": "Reflector data provided by DVRef — https://dvref.com/",
+    "license": "https://creativecommons.org/licenses/by/4.0/",
+    "modified": "Combined from DVRef MREFD, URFD (M17-enabled) and VEX (M17 instances); designators prefixed."
+  },
+  "reflectors": [
+    {
+      "designator": "M17-002",
+      "name": "CumbriaCQ.com M17",
+      "slug": "m17-002",
+      "url": "https://urf001.cumbriacq.com/urf/",
+      "dns": "urf001.cumbriacq.com",
+      "ipv4": "89.240.4.99",
+      "ipv6": null,
+      "modules": ["A"],
+      "encrypted": [],
+      "port": 17000,
+      "sponsor": "cumbriaCQ.com",
+      "country": "GB",
+      "ip_source": "dns",
+      "dns_cache_updated_at": "2026-12-05T07:18:38.220649Z",
+      "last_verified_at": "2026-09-04T20:10:34.689206Z",
+      "network_type": "business",
+      "source": "mrefd"
+    },
+    {
+      "designator": "M17-512",
+      "name": "M17-512 Warszawa Poland (26512)",
+      "slug": "m17-512",
+      "url": "https://example.test/m17-512",
+      "dns": null,
+      "ipv4": "94.177.202.207",
+      "ipv6": "2a00:6d40:72:101::1e1",
+      "modules": ["A"],
+      "encrypted": [],
+      "port": 17000,
+      "sponsor": "SQ5AC",
+      "country": "PL",
+      "ip_source": "static",
+      "dns_cache_updated_at": null,
+      "last_verified_at": "2026-11-21T10:13:51.457424Z",
+      "network_type": "hosting",
+      "source": "mrefd"
+    },
+    {
+      "designator": "URFXYZ",
+      "name": "Example multimode reflector",
+      "slug": "urfxyz",
+      "url": "https://xlx.example.org/",
+      "dns": "xlx.example.org",
+      "ipv4": null,
+      "ipv6": null,
+      "modules": [],
+      "encrypted": [],
+      "port": 17000,
+      "sponsor": "",
+      "country": "de",
+      "ip_source": "dns",
+      "dns_cache_updated_at": "2026-12-05T07:18:38.220649Z",
+      "last_verified_at": null,
+      "network_type": "hosting",
+      "source": "urfd"
+    }
+  ]
+}

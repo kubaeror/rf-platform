@@ -10,6 +10,7 @@ export type LiveSelection =
   | { kind: 'repeater'; id: string }
   | { kind: 'sonde'; serial: string }
   | { kind: 'websdr'; id: string }
+  | { kind: 'aprs'; callsign: string }
 
 /** The station-to-target overlay line drawn after a LOS calculation. */
 export interface LosLine {
@@ -42,6 +43,10 @@ export function sameLiveSelection(
     return left.id === right.id
   }
 
+  if (left.kind === 'aprs' && right.kind === 'aprs') {
+    return left.callsign === right.callsign
+  }
+
   return false
 }
 
@@ -54,7 +59,42 @@ export interface MapFilters {
   showNetworkSites: boolean
   showLiveRepeaters: boolean
   showSondes: boolean
+  showAprs: boolean
   showWebSdrs: boolean
+  showMesh: boolean
+  showMeshtastic: boolean
+  showMeshcore: boolean
+  showHotspots: boolean
+  showBroadband: boolean
+  showOsm: boolean
+  showAirports: boolean
+  showNavaids: boolean
+  showAirspaces: boolean
+  /** Default off while Packet Broker data-reuse permission is pending. */
+  showLorawanGateways: boolean
+  /** NOAA SWPC D-RAP HAF overlay; default off and current-state only. */
+  showDrapHaf: boolean
+  /** GIOŚ air-quality stations; default off and current-state only. */
+  showAirQuality: boolean
+  /** UKE DAB+ broadcast sites; default off and current-state only. */
+  showBroadcastSites: boolean
+  /** UKE DVB-T/T2 broadcast sites; default off and current-state only. */
+  showBroadcastDvbSites: boolean
+  /** PZK community repeater sites; default off and current-state only. */
+  showAmateurNodes: boolean
+  /** Phase C12a maritime layers; every sub-layer is default off. */
+  showMaritimeZones: boolean
+  showMaritimePorts: boolean
+  showMaritimeFeatures: boolean
+  showMaritimeBathymetry: boolean
+  showSeabedHabitats: boolean
+  showHumanActivities: boolean
+  /** RIPE Atlas probes; default off, current-state only, PL-only tile. */
+  showAtlasProbes: boolean
+  /** OpenCelliD cells; default off, current-state only, z >= 10. */
+  showCellSites: boolean
+  /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
+  showSatellitePositions: boolean
   showLabels: boolean
 }
 
@@ -148,7 +188,32 @@ const initialUiState = {
     showNetworkSites: true,
     showLiveRepeaters: true,
     showSondes: true,
+    showAprs: false,
     showWebSdrs: true,
+    showMesh: false,
+    showMeshtastic: true,
+    showMeshcore: false,
+    showHotspots: true,
+    showBroadband: true,
+    showOsm: true,
+    showAirports: true,
+    showNavaids: true,
+    showAirspaces: false,
+    showLorawanGateways: false,
+    showDrapHaf: false,
+    showAirQuality: false,
+    showBroadcastSites: false,
+    showBroadcastDvbSites: false,
+    showAmateurNodes: false,
+    showMaritimeZones: false,
+    showMaritimePorts: false,
+    showMaritimeFeatures: false,
+    showMaritimeBathymetry: false,
+    showSeabedHabitats: false,
+    showHumanActivities: false,
+    showAtlasProbes: false,
+    showCellSites: false,
+    showSatellitePositions: false,
     showLabels: true,
   },
   mapView: DEFAULT_MAP_VIEW,

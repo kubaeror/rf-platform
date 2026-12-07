@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { flyTo } from '@/features/map/mapHandle'
@@ -27,23 +27,45 @@ function statusVariant(status: string): 'default' | 'secondary' | 'outline' {
   return status === 'OFFLINE' ? 'secondary' : 'outline'
 }
 
+const TYPE_OPTIONS = [
+  { value: '', label: 'Wszystkie typy' },
+  { value: 'WEBSDR', label: 'WebSDR' },
+  { value: 'KIWISDR', label: 'KiwiSDR' },
+  { value: 'OPENWEBRX', label: 'OpenWebRX' },
+  { value: 'PHANTOM', label: 'PhantomSDR' },
+]
+
+function typeLabel(sdrType: string): string {
+  return sdrType === 'KIWISDR'
+    ? 'KiwiSDR'
+    : sdrType === 'OPENWEBRX'
+      ? 'OpenWebRX'
+      : sdrType === 'PHANTOM'
+        ? 'PhantomSDR'
+        : sdrType === 'WEBSDR'
+          ? 'WebSDR'
+          : sdrType
+}
+
 export function WebSdrList() {
   const bbox = useUiStore((state) => state.mapView.bbox)
   const liveSelection = useUiStore((state) => state.liveSelection)
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
 
-  const filterKey = JSON.stringify({ bbox })
+  const [sdrType, setSdrType] = useState('')
+  const filterKey = JSON.stringify({ bbox, sdrType })
 
   const [offset, setOffset] = usePagedOffset(filterKey)
 
   const params = useMemo<WebSdrParams>(
     () => ({
       bbox: bbox || undefined,
+      sdr_type: sdrType || undefined,
       limit: LIVE_PAGE_SIZE,
       offset,
     }),
-    [bbox, offset],
+    [bbox, offset, sdrType],
   )
 
   const {
@@ -71,6 +93,22 @@ export function WebSdrList() {
 
   return (
     <div className="flex min-h-0 flex-col gap-3">
+      <select
+        aria-label="Typ odbiornika WebSDR"
+        value={sdrType}
+        onChange={(event) => {
+          setOffset(0)
+          setSdrType(event.target.value)
+        }}
+        className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 max-lg:min-h-11"
+      >
+        {TYPE_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+
       <LiveListStatus
         total={total}
         isPending={isPending}
@@ -139,18 +177,32 @@ export function WebSdrList() {
                     <span className="truncate text-sm font-medium">
                       {receiver.name}
                     </span>
-                    <Badge variant={statusVariant(receiver.status)}>
-                      {liveStatusLabel(receiver.status)}
-                    </Badge>
+                    <span className="flex shrink-0 items-center gap-1">
+                      <Badge variant="outline">
+                        {typeLabel(receiver.sdr_type)}
+                      </Badge>
+                      <Badge variant={statusVariant(receiver.status)}>
+                        {liveStatusLabel(receiver.status)}
+                      </Badge>
+                    </span>
                   </span>
                   <span className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                     <span>{receiver.bands ?? '—'}</span>
                     <span aria-hidden="true">·</span>
                     <span>
                       Użytkownicy: {formatCount(receiver.users)}
+                      {receiver.users_max === null
+                        ? ''
+                        : ` / ${formatCount(receiver.users_max)}`}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{formatDateTime(receiver.last_checked_at)}</span>
+                    {receiver.stale ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>nieaktualne</span>
+                      </>
+                    ) : null}
                   </span>
                 </button>
 

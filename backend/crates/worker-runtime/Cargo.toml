@@ -1,0 +1,46 @@
+[package]
+name = "worker-runtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "worker_runtime"
+path = "src/lib.rs"
+
+[[bin]]
+name = "worker-runtime"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+blob-store = { path = "../blob-store" }
+bytes = "1.12.1"
+calamine = "0.39.0"
+chrono = { version = "0.4.45", features = ["serde"] }
+chrono-tz = "0.10.4"
+clap = { version = "4.6.7", features = ["derive", "env"] }
+core-models = { path = "../core-models" }
+csv = "1.4.0"
+dotenvy = "0.15.7"
+encoding_rs = { version = "0.8.44", default-features = false, features = ["alloc"] }
+fetch-runtime = { path = "../fetch-runtime" }
+flate2 = "1.1.10"
+hex = "0.4.3"
+quick-xml = "0.42"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "form"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "json", "migrate", "macros"] }
+tempfile = "3.27"
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.29.0", features = ["v4", "serde"] }
+zip = "9.0.0"
+
+[dev-dependencies]
+rust_xlsxwriter = "0.101"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "io-util", "sync", "time"] }

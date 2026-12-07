@@ -1,0 +1,45 @@
+{
+  "captured_at_utc": "2026-12-04T09:23:00Z",
+  "probe_manifest": "/tmp/opencode/research/phase-c/c10/fixtures/manifest.json",
+  "user_agent": "rf-platform-research/0.1",
+  "note": "Fixture bytes are copied verbatim from the captured GIOŚ probes. Polish JSON-LD keys are preserved exactly; do not normalize their diacritics.",
+  "files": [
+    {
+      "fixture": "stations_page.json",
+      "probe_path": "probes/gios_stations_1000.json",
+      "probe_url": "https://api.gios.gov.pl/pjp-api/v1/rest/station/findAll?page=0&size=1000",
+      "probe_bytes": 89383,
+      "probe_sha256": "4d87e1307a2f932d3fb8fd9466bffa66dd0a5ebb30b7e36dbfb6329a166b6c2c",
+      "fixture_sha256": "4d87e1307a2f932d3fb8fd9466bffa66dd0a5ebb30b7e36dbfb6329a166b6c2c",
+      "transformation": "none"
+    },
+    {
+      "fixture": "index_normal.json",
+      "probe_path": "probes/gios_index52.json",
+      "probe_url": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex/52",
+      "probe_bytes": 3862,
+      "probe_sha256": "7eb8b491ced01720251430ad8c7e383d023993b0cd8de0b389a5fc454f018945",
+      "fixture_sha256": "7eb8b491ced01720251430ad8c7e383d023993b0cd8de0b389a5fc454f018945",
+      "transformation": "none"
+    },
+    {
+      "fixture": "index_missing.json",
+      "probe_path": "probes/gios_index11.json",
+      "probe_url": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex/11",
+      "probe_bytes": 3818,
+      "probe_sha256": "76a3e2a37180702a55005cfb187602f740c53eda39f54f6034c0327ca5db3a70",
+      "fixture_sha256": "76a3e2a37180702a55005cfb187602f740c53eda39f54f6034c0327ca5db3a70",
+      "transformation": "none"
+    },
+    {
+      "fixture": "index_manual_error.json",
+      "probe_path": "probes/gios_data_276.json",
+      "probe_url": "https://api.gios.gov.pl/pjp-api/v1/rest/data/getData/276",
+      "probe_bytes": 442,
+      "probe_sha256": "1e3b068107999d290b049bbe0c7c3c9cc3e1e39d7b97c8fbbe1d74f0d5175391",
+      "fixture_sha256": "1e3b068107999d290b049bbe0c7c3c9cc3e1e39d7b97c8fbbe1d74f0d5175391",
+      "transformation": "none",
+      "note": "Captured from the data endpoint; it is the real API-ERR-100003 envelope used to cover aqindex no-data responses."
+    }
+  ]
+}

@@ -86,25 +86,60 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .expect("source catalog");
 
     let mut expected_sources = vec![
+        "ALLSTAR",
         "AMATEUR",
+        "APRS_IS",
         "AIRPORT",
         "BRANDMEISTER",
+        "BRANDMEISTER_TALKGROUPS",
         "BROADCAST_RADIO",
         "BROADCAST_TV",
+        "CELESTRAK",
+        "DVREF",
+        "EFIS",
+        "EMODNET_BATHY",
+        "EMODNET_HA",
+        "EMODNET_HABITATS",
         "FM_POLAND",
+        "GFW",
+        "GIOS",
         "GSM",
+        "KRRIT",
+        "LORAWAN",
+        "M17",
+        "MESHCORE",
+        "MESHTASTIC",
+        "NOAA_SWPC",
+        "OPENAIP",
+        "OPENCELLID",
+        "OSM",
+        "OURAIRPORTS",
+        "PEERINGDB",
         "PKP",
         "PWP",
+        "PZK",
+        "RADIOID",
         "RADIOLINK",
         "REGISTRY",
+        "REPEATERBOOK",
+        "RIPE_ATLAS",
         "RRL",
+        "SATNOGS",
+        "SIPAM",
         "SONDEHUB",
+        "UKE_DAB",
+        "UKE_DVB",
+        "UKE_HOTSPOTS",
+        "UKE_NUMBERING",
+        "UKE_SIIB_BROADBAND",
+        "UKE_TELECOM_OPERATORS",
+        "UKE_UNLICENSED_EQUIPMENT",
         "WEBSDR",
     ];
     expected_sources.sort_unstable();
     assert_eq!(
         source_keys, expected_sources,
-        "only the ten ingest and four live sources are seeded"
+        "the seeded source catalog matches the migration seed set"
     );
 
     #[allow(clippy::type_complexity)]
@@ -132,60 +167,597 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 4, "only deployed workers are seeded");
+    assert_eq!(workers.len(), 38, "all deployed workers are seeded");
     let expected = [
+        (
+            "allstar-nodes",
+            "ALLSTAR",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            90,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "brandmeister-talkgroups",
+            "BRANDMEISTER_TALKGROUPS",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            90,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "dvref-ysf",
+            "DVREF",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            90,
+            false,
+            true,
+            true,
+            None,
+        ),
+        (
+            "m17-reflectors",
+            "M17",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            90,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "pzk-repeaters",
+            "PZK",
+            "AMATEUR",
+            "AMATEUR",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            90,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "c13-atlas",
+            "RIPE_ATLAS",
+            "GEOSPATIAL",
+            "GEOSPATIAL",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            50,
+            true,
+            true,
+            false,
+            Some(3650),
+        ),
+        (
+            "c13-peeringdb",
+            "PEERINGDB",
+            "GEOSPATIAL",
+            "GEOSPATIAL",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            51,
+            false,
+            true,
+            false,
+            None,
+        ),
+        (
+            "sipam-maritime",
+            "SIPAM",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            240,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "emodnet-bathymetry",
+            "EMODNET_BATHY",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            241,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "emodnet-seabed-habitats",
+            "EMODNET_HABITATS",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            242,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "emodnet-human-activities",
+            "EMODNET_HA",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            243,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "efis-spectrum",
+            "EFIS",
+            "SPECTRUM",
+            "SPECTRUM",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            244,
+            false,
+            true,
+            false,
+            None,
+        ),
+        (
+            "gfw-fishing",
+            "GFW",
+            "MARITIME",
+            "MARITIME",
+            "FETCH_SYNC",
+            "HTTP_POST",
+            "service",
+            "interval",
+            245,
+            false,
+            true,
+            true,
+            None,
+        ),
+        (
+            "aprs",
+            "APRS_IS",
+            "LIVE_RF",
+            "LIVE_NODES",
+            "LIVE_STREAM",
+            "TCP",
+            "service",
+            "stream",
+            100,
+            false,
+            true,
+            false,
+            Some(2),
+        ),
         (
             "brandmeister",
             "BRANDMEISTER",
+            "LIVE_RF",
             "LIVE_NODES",
             "LIVE_POLL",
             "HTTP_JSON",
+            "service",
             "interval",
+            100,
+            true,
+            true,
+            false,
             Some(90),
+        ),
+        (
+            "celestrak-worker",
+            "CELESTRAK",
+            "EXTERNAL_STATIC",
+            "SATELLITES",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            220,
+            true,
+            true,
+            false,
+            None,
         ),
         (
             "fm-poland",
             "FM_POLAND",
+            "LIVE_RF",
             "LIVE_NODES",
             "LIVE_POLL",
             "HTTP_JSON",
+            "service",
             "interval",
+            100,
+            true,
+            true,
+            false,
             Some(90),
+        ),
+        (
+            "gios-air-quality",
+            "GIOS",
+            "ENVIRONMENT",
+            "WEATHER",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            60,
+            true,
+            true,
+            false,
+            Some(30),
+        ),
+        (
+            "lorawan-gateways",
+            "LORAWAN",
+            "MESH_LORA",
+            "LIVE_NODES",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            80,
+            false,
+            true,
+            false,
+            Some(30),
+        ),
+        (
+            "meshcore",
+            "MESHCORE",
+            "MESH_LORA",
+            "LIVE_NODES",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            80,
+            false,
+            true,
+            false,
+            Some(30),
+        ),
+        (
+            "meshtastic",
+            "MESHTASTIC",
+            "MESH_LORA",
+            "LIVE_NODES",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            80,
+            true,
+            true,
+            false,
+            Some(30),
+        ),
+        (
+            "noaa-swpc-worker",
+            "NOAA_SWPC",
+            "ENVIRONMENT",
+            "WEATHER",
+            "LIVE_POLL",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            70,
+            true,
+            true,
+            false,
+            Some(365),
+        ),
+        (
+            "openaip-worker",
+            "OPENAIP",
+            "EXTERNAL_STATIC",
+            "GEOSPATIAL",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            210,
+            false,
+            true,
+            false,
+            None,
+        ),
+        (
+            "opencellid",
+            "OPENCELLID",
+            "CELLULAR",
+            "CELL_SITES",
+            "BATCH_INGEST",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            50,
+            true,
+            true,
+            true,
+            Some(730),
+        ),
+        (
+            "osm-overpass-worker",
+            "OSM",
+            "GEOSPATIAL",
+            "EXTERNAL_SITES",
+            "FETCH_SYNC",
+            "HTTP_POST",
+            "service",
+            "interval",
+            40,
+            true,
+            true,
+            false,
+            Some(365),
+        ),
+        (
+            "ourairports-worker",
+            "OURAIRPORTS",
+            "EXTERNAL_STATIC",
+            "GEOSPATIAL",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            200,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "radioid",
+            "RADIOID",
+            "EXTERNAL_STATIC",
+            "CALLSIGNS",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            100,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "repeaterbook",
+            "REPEATERBOOK",
+            "EXTERNAL_STATIC",
+            "EXTERNAL_SITES",
+            "FETCH_SYNC",
+            "MANUAL",
+            "service",
+            "interval",
+            100,
+            true,
+            false,
+            false,
+            None,
+        ),
+        (
+            "satnogs-worker",
+            "SATNOGS",
+            "EXTERNAL_STATIC",
+            "SATELLITES",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            230,
+            true,
+            true,
+            false,
+            None,
         ),
         (
             "sondehub",
             "SONDEHUB",
+            "LIVE_RF",
             "LIVE_AIRCRAFT",
             "LIVE_STREAM",
             "WEBSOCKET",
+            "service",
             "stream",
+            100,
+            true,
+            true,
+            false,
             Some(7),
+        ),
+        (
+            "uke-dab-worker",
+            "UKE_DAB",
+            "BROADCAST",
+            "BROADCAST",
+            "FETCH_SYNC",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            50,
+            true,
+            true,
+            false,
+            Some(3650),
+        ),
+        (
+            "uke-dvb-worker",
+            "UKE_DVB",
+            "BROADCAST",
+            "BROADCAST",
+            "FETCH_SYNC",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            50,
+            true,
+            true,
+            false,
+            Some(3650),
+        ),
+        (
+            "uke-hotspots-worker",
+            "UKE_HOTSPOTS",
+            "UKE_OPEN_DATA",
+            "EXTERNAL_SITES",
+            "FETCH_SYNC",
+            "HTTP_XLSX",
+            "service",
+            "interval",
+            100,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "uke-numbering-worker",
+            "UKE_NUMBERING",
+            "UKE_OPEN_DATA",
+            "NUMBERING",
+            "FETCH_SYNC",
+            "HTTP_JSON",
+            "service",
+            "interval",
+            140,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "uke-siib-broadband-worker",
+            "UKE_SIIB_BROADBAND",
+            "UKE_OPEN_DATA",
+            "BROADBAND",
+            "FETCH_SYNC",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            130,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "uke-telecom-operators-worker",
+            "UKE_TELECOM_OPERATORS",
+            "UKE_OPEN_DATA",
+            "OPERATORS",
+            "FETCH_SYNC",
+            "HTTP_CSV",
+            "service",
+            "interval",
+            110,
+            true,
+            true,
+            false,
+            None,
+        ),
+        (
+            "uke-unlicensed-equipment-worker",
+            "UKE_UNLICENSED_EQUIPMENT",
+            "UKE_OPEN_DATA",
+            "EQUIPMENT",
+            "FETCH_SYNC",
+            "HTTP_ZIP",
+            "service",
+            "interval",
+            120,
+            true,
+            true,
+            false,
+            None,
         ),
         (
             "web-sdr",
             "WEBSDR",
+            "LIVE_RF",
             "LIVE_NODES",
             "FETCH_SYNC",
             "HTTP_JSON",
+            "service",
             "interval",
+            100,
+            true,
+            true,
+            false,
             Some(7),
         ),
     ];
 
-    for (row, expected) in workers.iter().zip(expected) {
-        assert_eq!(row.0, expected.0);
-        assert_eq!(row.1, expected.1);
-        assert_eq!(row.2, "LIVE_RF");
-        assert_eq!(row.3, expected.2);
-        assert_eq!(row.4, expected.3);
-        assert_eq!(row.5, expected.4);
-        assert_eq!(row.6, "service");
-        assert_eq!(row.7, expected.5);
-        assert_eq!(row.8, 100);
-        assert!(row.9, "seeded workers are enabled");
-        assert!(row.10, "seeded live workers need the network");
-        assert!(!row.11, "seeded live workers need no secrets");
-        assert_eq!(row.12, expected.6);
+    for expected in expected {
+        let row = workers
+            .iter()
+            .find(|row| row.0 == expected.0)
+            .unwrap_or_else(|| panic!("missing seeded worker {}", expected.0));
+        assert_eq!(row.1, expected.1, "source key");
+        assert_eq!(row.2, expected.2, "category");
+        assert_eq!(row.3, expected.3, "data category");
+        assert_eq!(row.4, expected.4, "worker kind");
+        assert_eq!(row.5, expected.5, "fetch mode");
+        assert_eq!(row.6, expected.6, "deployment kind");
+        assert_eq!(row.7, expected.7, "health mode");
+        assert_eq!(row.8, expected.8, "priority");
+        assert_eq!(row.9, expected.9, "enabled");
+        assert_eq!(row.10, expected.10, "needs network");
+        assert_eq!(row.11, expected.11, "needs secrets");
+        assert_eq!(row.12, expected.12, "retention");
     }
 
     // Re-running the seed statements must not duplicate rows or overwrite a
@@ -220,8 +792,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 14);
-    assert_eq!(worker_count, 4);
+    assert_eq!(source_count, 49);
+    assert_eq!(worker_count, 38);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -248,6 +820,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "ALLSTAR",
+            "AMATEUR",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "HOURLY",
+            true,
+        ),
+        (
             "AMATEUR",
             "UKE_PL",
             "FREE_NO_KEY",
@@ -257,12 +838,30 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "APRS_IS",
+            "LIVE_RF",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "LIVE",
+            false,
+        ),
+        (
             "BRANDMEISTER",
             "LIVE_RF",
             "FREE_NO_KEY",
             true,
             "approved",
             "LIVE",
+            true,
+        ),
+        (
+            "BRANDMEISTER_TALKGROUPS",
+            "AMATEUR",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
             true,
         ),
         (
@@ -284,8 +883,80 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "CELESTRAK",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "HOURLY",
+            true,
+        ),
+        (
+            "DVREF",
+            "AMATEUR",
+            "FREE_APPROVAL",
+            false,
+            "approved",
+            "HOURLY",
+            false,
+        ),
+        (
+            "EFIS",
+            "SPECTRUM",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "MONTHLY",
+            false,
+        ),
+        (
+            "EMODNET_BATHY",
+            "MARITIME",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "QUARTERLY",
+            true,
+        ),
+        (
+            "EMODNET_HA",
+            "MARITIME",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "EMODNET_HABITATS",
+            "MARITIME",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "QUARTERLY",
+            true,
+        ),
+        (
             "FM_POLAND",
             "LIVE_RF",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "LIVE",
+            true,
+        ),
+        (
+            "GFW",
+            "MARITIME",
+            "FREE_ACCOUNT",
+            false,
+            "pending",
+            "DAILY",
+            false,
+        ),
+        (
+            "GIOS",
+            "ENVIRONMENT",
             "FREE_NO_KEY",
             true,
             "approved",
@@ -302,6 +973,105 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "KRRIT",
+            "EXTERNAL_STATIC",
+            "NO_API",
+            true,
+            "pending",
+            "ARCHIVAL",
+            false,
+        ),
+        (
+            "LORAWAN",
+            "MESH_LORA",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "LIVE",
+            false,
+        ),
+        (
+            "M17",
+            "AMATEUR",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "MESHCORE",
+            "MESH_LORA",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "LIVE",
+            false,
+        ),
+        (
+            "MESHTASTIC",
+            "MESH_LORA",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "LIVE",
+            true,
+        ),
+        (
+            "NOAA_SWPC",
+            "ENVIRONMENT",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "LIVE",
+            true,
+        ),
+        (
+            "OPENAIP",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "DAILY",
+            false,
+        ),
+        (
+            "OPENCELLID",
+            "CELLULAR",
+            "FREE_ACCOUNT",
+            false,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "OSM",
+            "GEOSPATIAL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "OURAIRPORTS",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "PEERINGDB",
+            "GEOSPATIAL",
+            "FREE_NO_KEY",
+            true,
+            "pending",
+            "DAILY",
+            false,
+        ),
+        (
             "PKP",
             "UKE_PL",
             "FREE_NO_KEY",
@@ -313,6 +1083,24 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         (
             "PWP",
             "UKE_PL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "PZK",
+            "AMATEUR",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "RADIOID",
+            "EXTERNAL_STATIC",
             "FREE_NO_KEY",
             true,
             "approved",
@@ -338,6 +1126,24 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "REPEATERBOOK",
+            "EXTERNAL_STATIC",
+            "FREE_APPROVAL",
+            true,
+            "approved",
+            "MANUAL",
+            true,
+        ),
+        (
+            "RIPE_ATLAS",
+            "GEOSPATIAL",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
             "RRL",
             "UKE_PL",
             "FREE_NO_KEY",
@@ -347,12 +1153,93 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
         ),
         (
+            "SATNOGS",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "DAILY",
+            true,
+        ),
+        (
+            "SIPAM",
+            "MARITIME",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "MONTHLY",
+            true,
+        ),
+        (
             "SONDEHUB",
             "LIVE_RF",
             "FREE_NO_KEY",
             true,
             "approved",
             "LIVE",
+            true,
+        ),
+        (
+            "UKE_DAB",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "MONTHLY",
+            true,
+        ),
+        (
+            "UKE_DVB",
+            "EXTERNAL_STATIC",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "MONTHLY",
+            true,
+        ),
+        (
+            "UKE_HOTSPOTS",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "ARCHIVAL",
+            true,
+        ),
+        (
+            "UKE_NUMBERING",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "UKE_SIIB_BROADBAND",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "ARCHIVAL",
+            true,
+        ),
+        (
+            "UKE_TELECOM_OPERATORS",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "WEEKLY",
+            true,
+        ),
+        (
+            "UKE_UNLICENSED_EQUIPMENT",
+            "UKE_OPEN_DATA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "MONTHLY",
             true,
         ),
         (
@@ -369,7 +1256,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "fourteen source rows are seeded"
+        "forty-nine source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -398,15 +1285,105 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("live source count");
     assert_eq!(uke, 10, "ten UKE sources are seeded");
-    assert_eq!(live, 4, "four live sources are seeded");
+    assert_eq!(live, 5, "five live sources are seeded");
+    let geospatial: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'GEOSPATIAL'")
+            .fetch_one(&pool)
+            .await
+            .expect("geospatial source count");
+    assert_eq!(
+        geospatial, 3,
+        "the OSM, RIPE Atlas, and pending PeeringDB geospatial sources are seeded"
+    );
+    let amateur: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'AMATEUR'")
+            .fetch_one(&pool)
+            .await
+            .expect("amateur source count");
+    assert_eq!(amateur, 5, "five amateur sources are seeded");
+    let maritime: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'MARITIME'")
+            .fetch_one(&pool)
+            .await
+            .expect("maritime source count");
+    assert_eq!(maritime, 5, "five maritime sources are seeded");
+    let spectrum: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'SPECTRUM'")
+            .fetch_one(&pool)
+            .await
+            .expect("spectrum source count");
+    assert_eq!(spectrum, 1, "one spectrum source is seeded");
+    let cellular: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'CELLULAR'")
+            .fetch_one(&pool)
+            .await
+            .expect("cellular source count");
+    assert_eq!(cellular, 1, "one cellular source is seeded");
 
-    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+    #[allow(clippy::type_complexity)]
+    let osm_source: (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT category, license, attribution, bulk_source_url,
+                refresh_interval_secs, daily_budget, stale_after_secs,
+                confidence, acquisition_mode
+         FROM source_catalog WHERE key = 'OSM'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("OSM source metadata");
+    assert_eq!(osm_source.0, "GEOSPATIAL");
+    assert_eq!(osm_source.1.as_deref(), Some("ODbL-1.0"));
+    assert_eq!(
+        osm_source.2.as_deref(),
+        Some("© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)")
+    );
+    assert_eq!(
+        osm_source.3.as_deref(),
+        Some("https://overpass-api.de/api/interpreter")
+    );
+    assert_eq!(osm_source.4, Some(3_600), "hourly retry interval");
+    assert_eq!(osm_source.5, Some(50), "daily run budget");
+    assert_eq!(osm_source.6, Some(1_209_600), "14-day stale threshold");
+    assert_eq!(osm_source.7, "MEDIUM");
+    assert_eq!(osm_source.8, "AUTO_BULK");
+
+    let osm_worker: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT source_key, endpoint, schedule
+         FROM worker_catalog WHERE worker = 'osm-overpass-worker'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("OSM worker metadata");
+    assert_eq!(osm_worker.0, "OSM");
+    assert_eq!(
+        osm_worker.1.as_deref(),
+        Some("https://overpass-api.de/api/interpreter")
+    );
+    assert_eq!(osm_worker.2.as_deref(), Some("604800s"));
+
+    let counts: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT \
              (SELECT count(*) FROM external_sites), \
              (SELECT count(*) FROM external_site_channels), \
              (SELECT count(*) FROM external_operators), \
              (SELECT count(*) FROM callsign_directory), \
-             (SELECT count(*) FROM manual_imports)",
+             (SELECT count(*) FROM manual_imports), \
+             (SELECT count(*) FROM external_equipment), \
+             (SELECT count(*) FROM external_equipment_stations), \
+             (SELECT count(*) FROM numbering_plans), \
+             (SELECT count(*) FROM broadband_sites), \
+             (SELECT count(*) FROM external_maritime_features), \
+             (SELECT count(*) FROM external_bathymetry_contours), \
+             (SELECT count(*) FROM external_seabed_habitats)",
     )
     .fetch_one(&pool)
     .await
@@ -414,8 +1391,97 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
 
     assert_eq!(
         counts,
+        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        "Phase B external data, manual_imports, and maritime tables must start empty after migrations"
+    );
+
+    let atlas_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM infra_atlas_probe")
+        .fetch_one(&pool)
+        .await
+        .expect("Atlas probe count");
+    assert_eq!(
+        atlas_rows, 0,
+        "the Atlas probe table must start empty after migrations"
+    );
+
+    let cell_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cell_sites")
+        .fetch_one(&pool)
+        .await
+        .expect("cell-site count");
+    assert_eq!(
+        cell_rows, 0,
+        "the OpenCelliD cell-site table must start empty after migrations"
+    );
+
+    #[allow(clippy::type_complexity)]
+    let opencellid_source: (
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        String,
+    ) = sqlx::query_as(
+        "SELECT category, license, attribution, auth_mode, enabled, key_free,
+                api_key_env, refresh_interval_secs, daily_budget,
+                stale_after_secs, confidence
+         FROM source_catalog WHERE key = 'OPENCELLID'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("OpenCelliD source metadata");
+    assert_eq!(opencellid_source.0, "CELLULAR");
+    assert_eq!(opencellid_source.1, "CC BY-SA 4.0");
+    assert_eq!(
+        opencellid_source.2,
+        "Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID."
+    );
+    assert_eq!(opencellid_source.3, "FREE_ACCOUNT");
+    assert!(opencellid_source.4);
+    assert!(!opencellid_source.5);
+    assert_eq!(opencellid_source.6.as_deref(), Some("OPENCELLID_API_KEY"));
+    assert_eq!(opencellid_source.7, Some(3_600));
+    assert_eq!(opencellid_source.8, Some(2));
+    assert_eq!(opencellid_source.9, Some(172_800));
+    assert_eq!(opencellid_source.10, "MEDIUM");
+
+    let opencellid_worker: (String, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT source_key, endpoint, schedule, secret_env_prefix
+             FROM worker_catalog WHERE worker = 'opencellid'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("OpenCelliD worker metadata");
+    assert_eq!(opencellid_worker.0, "OPENCELLID");
+    assert_eq!(
+        opencellid_worker.1.as_deref(),
+        Some("https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz")
+    );
+    assert_eq!(opencellid_worker.2.as_deref(), Some("86400s"));
+    assert_eq!(opencellid_worker.3.as_deref(), Some("OPENCELLID_"));
+
+    let aviation_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+             (SELECT count(*) FROM external_airports), \
+             (SELECT count(*) FROM external_runways), \
+             (SELECT count(*) FROM external_navaids), \
+             (SELECT count(*) FROM external_airport_frequencies), \
+             (SELECT count(*) FROM external_airspaces)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("aviation table counts");
+
+    assert_eq!(
+        aviation_counts,
         (0, 0, 0, 0, 0),
-        "external data tables and manual_imports must start empty after migrations"
+        "aviation tables must start empty after migrations"
     );
 }
 
@@ -475,12 +1541,46 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
     assert_eq!(
         names(&body),
         vec![
+            "allstar-nodes",
+            "brandmeister-talkgroups",
+            "dvref-ysf",
+            "m17-reflectors",
+            "pzk-repeaters",
+            "uke-dab-worker",
+            "uke-dvb-worker",
+            "opencellid",
             "derived-a",
+            "gios-air-quality",
+            "noaa-swpc-worker",
+            "radioid",
+            "repeaterbook",
+            "ourairports-worker",
+            "openaip-worker",
+            "celestrak-worker",
+            "satnogs-worker",
             "future-b",
+            "osm-overpass-worker",
+            "c13-atlas",
+            "c13-peeringdb",
+            "aprs",
             "brandmeister",
             "fm-poland",
             "sondehub",
             "web-sdr",
+            "sipam-maritime",
+            "emodnet-bathymetry",
+            "emodnet-seabed-habitats",
+            "emodnet-human-activities",
+            "gfw-fishing",
+            "lorawan-gateways",
+            "meshcore",
+            "meshtastic",
+            "efis-spectrum",
+            "uke-hotspots-worker",
+            "uke-telecom-operators-worker",
+            "uke-unlicensed-equipment-worker",
+            "uke-siib-broadband-worker",
+            "uke-numbering-worker",
             "legacy-worker"
         ],
         "default order is category ASC, priority ASC, worker ASC"
@@ -682,7 +1782,63 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "category=LIVE_RF")
             .await
             .len(),
-        4
+        5
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=BROADCAST").await,
+        vec!["uke-dab-worker", "uke-dvb-worker"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=AMATEUR").await,
+        vec![
+            "allstar-nodes",
+            "brandmeister-talkgroups",
+            "dvref-ysf",
+            "m17-reflectors",
+            "pzk-repeaters"
+        ]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=AMATEUR").await,
+        vec![
+            "allstar-nodes",
+            "brandmeister-talkgroups",
+            "dvref-ysf",
+            "m17-reflectors",
+            "pzk-repeaters"
+        ]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=MARITIME").await,
+        vec![
+            "sipam-maritime",
+            "emodnet-bathymetry",
+            "emodnet-seabed-habitats",
+            "emodnet-human-activities",
+            "gfw-fishing"
+        ]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=MARITIME").await,
+        vec![
+            "sipam-maritime",
+            "emodnet-bathymetry",
+            "emodnet-seabed-habitats",
+            "emodnet-human-activities",
+            "gfw-fishing"
+        ]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=SPECTRUM").await,
+        vec!["efis-spectrum"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "category=CELLULAR").await,
+        vec!["opencellid"]
+    );
+    assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=CELL_SITES").await,
+        vec!["opencellid"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "category=UNCATEGORIZED").await,
@@ -693,8 +1849,12 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         vec!["sondehub"]
     );
     assert_eq!(
+        list_names(&app, &jar, IP_FILTERS, "data_category=OPERATORS").await,
+        vec!["uke-telecom-operators-worker"]
+    );
+    assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "kind=LIVE_STREAM").await,
-        vec!["sondehub"]
+        vec!["aprs", "sondehub"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=OK").await,
@@ -706,21 +1866,69 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=UNKNOWN").await,
-        vec!["fm-poland", "sondehub", "web-sdr"]
+        vec![
+            "allstar-nodes",
+            "brandmeister-talkgroups",
+            "dvref-ysf",
+            "m17-reflectors",
+            "pzk-repeaters",
+            "uke-dab-worker",
+            "uke-dvb-worker",
+            "opencellid",
+            "gios-air-quality",
+            "noaa-swpc-worker",
+            "radioid",
+            "repeaterbook",
+            "ourairports-worker",
+            "openaip-worker",
+            "celestrak-worker",
+            "satnogs-worker",
+            "osm-overpass-worker",
+            "c13-atlas",
+            "c13-peeringdb",
+            "aprs",
+            "fm-poland",
+            "sondehub",
+            "web-sdr",
+            "sipam-maritime",
+            "emodnet-bathymetry",
+            "emodnet-seabed-habitats",
+            "emodnet-human-activities",
+            "gfw-fishing",
+            "lorawan-gateways",
+            "meshcore",
+            "meshtastic",
+            "efis-spectrum",
+            "uke-hotspots-worker",
+            "uke-telecom-operators-worker",
+            "uke-unlicensed-equipment-worker",
+            "uke-siib-broadband-worker",
+            "uke-numbering-worker"
+        ]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=false").await,
-        vec!["legacy-worker"]
+        vec![
+            "dvref-ysf",
+            "openaip-worker",
+            "c13-peeringdb",
+            "aprs",
+            "gfw-fishing",
+            "lorawan-gateways",
+            "meshcore",
+            "efis-spectrum",
+            "legacy-worker"
+        ]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        4
+        30
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,
-        vec!["brandmeister"]
+        vec!["brandmeister-talkgroups", "brandmeister"]
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=WebSDR").await,

@@ -1,0 +1,320 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  MARITIME_BATHYMETRY_ATTRIBUTION,
+  MARITIME_BATHYMETRY_LICENSE,
+  MARITIME_DEPTH_LEGEND,
+  MARITIME_EMODNET_LICENSE,
+  MARITIME_EUNIS_LEVEL2_LEGEND,
+  MARITIME_HABITATS_ATTRIBUTION,
+  MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_INFRASTRUCTURE_TYPES,
+  MARITIME_PENDING_NOTE,
+  MARITIME_RESTRICTION_LEGEND,
+  MARITIME_SECTIONS,
+  MARITIME_SIPAM_ATTRIBUTION,
+  MARITIME_SIPAM_LICENSE,
+  MARITIME_WIND_STATUS_LEGEND,
+  bathymetryPopupHtml,
+  formatMaritimeNumber,
+  habitatPopupHtml,
+  maritimeAttribution,
+  maritimeDimensionsSummary,
+  maritimeFeaturePopupHtml,
+  maritimeFeatureTypeLabel,
+  maritimeLicense,
+} from './maritime'
+
+describe('maritime attribution strings', () => {
+  it('keeps the exact Phase C12a source strings', () => {
+    expect(MARITIME_SIPAM_ATTRIBUTION).toBe(
+      'Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)',
+    )
+    expect(MARITIME_BATHYMETRY_ATTRIBUTION).toBe(
+      'EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.',
+    )
+    expect(MARITIME_HABITATS_ATTRIBUTION).toBe(
+      'Licensed under CC-BY 4.0 from the European Marine Observation and Data Network (EMODnet) Seabed Habitats initiative (https://emodnet.ec.europa.eu/en/seabed-habitats), funded by the European Commission.',
+    )
+    expect(MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION).toBe(
+      'This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer. CC BY 4.0.',
+    )
+  })
+
+  it('resolves licences and attributions by source', () => {
+    expect(maritimeAttribution('SIPAM')).toBe(MARITIME_SIPAM_ATTRIBUTION)
+    expect(maritimeAttribution('EMODNET_BATHY')).toBe(
+      MARITIME_BATHYMETRY_ATTRIBUTION,
+    )
+    expect(maritimeAttribution('EMODNET_HABITATS')).toBe(
+      MARITIME_HABITATS_ATTRIBUTION,
+    )
+    expect(maritimeAttribution('EMODNET_HA')).toBe(
+      MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+    )
+    expect(maritimeAttribution('EFIS')).toBeNull()
+    expect(maritimeAttribution('GFW')).toBeNull()
+
+    expect(maritimeLicense('SIPAM')).toBe(MARITIME_SIPAM_LICENSE)
+    expect(maritimeLicense('EMODNET_BATHY')).toBe(MARITIME_BATHYMETRY_LICENSE)
+    expect(maritimeLicense('EMODNET_HABITATS')).toBe(MARITIME_EMODNET_LICENSE)
+    expect(maritimeLicense('EMODNET_HA')).toBe(MARITIME_EMODNET_LICENSE)
+    expect(maritimeLicense('EFIS')).toBeNull()
+  })
+})
+
+describe('maritime page sections', () => {
+  it('uses the five required Polish sections', () => {
+    expect(MARITIME_SECTIONS.map((section) => section.label)).toEqual([
+      'Strefy i porty',
+      'Bezpieczeństwo',
+      'Infrastruktura',
+      'Dno morskie',
+      'Aktywność człowieka',
+    ])
+  })
+
+  it('keeps EFIS and GFW as pending notes only', () => {
+    expect(MARITIME_PENDING_NOTE).toContain('EFIS')
+    expect(MARITIME_PENDING_NOTE).toContain('GFW')
+    expect(MARITIME_PENDING_NOTE).toMatch(/wyłączone|oczekuj/)
+  })
+})
+
+describe('maritime feature formatting', () => {
+  it('maps feature-type codes to Polish labels', () => {
+    expect(maritimeFeatureTypeLabel('EEZ')).toBe(
+      'Wyłączna strefa ekonomiczna',
+    )
+    expect(maritimeFeatureTypeLabel('WRECK')).toBe('Wrak')
+    expect(maritimeFeatureTypeLabel('WIND_FARM_POINT')).toBe(
+      'Farma wiatrowa (punkt)',
+    )
+    expect(maritimeFeatureTypeLabel(null)).toBe('—')
+    expect(maritimeFeatureTypeLabel('UNKNOWN_CODE')).toBe('UNKNOWN_CODE')
+  })
+
+  it('parses string numerics and formats Polish decimals', () => {
+    expect(formatMaritimeNumber('42.5')).toBe('42,5')
+    expect(formatMaritimeNumber('120')).toBe('120')
+    expect(formatMaritimeNumber('3.50', 2)).toBe('3,5')
+    expect(formatMaritimeNumber('', 2)).toBe('—')
+    expect(formatMaritimeNumber(null, 2)).toBe('—')
+    expect(formatMaritimeNumber('not-a-number', 2)).toBe('—')
+  })
+
+  it('summarises only the dimensions present', () => {
+    expect(
+      maritimeDimensionsSummary({
+        min_wreck_depth: '42.5',
+        length: '120',
+        width: '15',
+      }),
+    ).toBe('gł. 42,5 m · dł. 120 m')
+
+    // The MVT coalesces to `_m`/`_mw`; both spellings must work.
+    expect(
+      maritimeDimensionsSummary({
+        length_m: '90',
+        power_mw: '21',
+        n_turbines: '7',
+        area_sqkm: '3.5',
+      }),
+    ).toBe('dł. 90 m · 21 MW · turbin: 7 · 3,5 km²')
+
+    // Real SIPAM/EMODnet worker keys.
+    expect(
+      maritimeDimensionsSummary({
+        length: '120',
+        target_mw: '100',
+        turbine_count: '8',
+        area: '4.25',
+      }),
+    ).toBe('dł. 120 m · 100 MW · turbin: 8 · 4,25 km²')
+
+    expect(
+      maritimeDimensionsSummary({
+        length: '120',
+        target_mw: '100',
+        number_of_turbines: '9',
+        area: '4.5',
+      }),
+    ).toBe('dł. 120 m · 100 MW · turbin: 9 · 4,5 km²')
+
+    expect(maritimeDimensionsSummary({})).toBe('—')
+  })
+})
+
+describe('maritime popups', () => {
+  const sipamProperties = {
+    id: 'feature-1',
+    name: 'Wrak testowy',
+    name_short: 'W-1',
+    feature_type: 'WRECK',
+    status: 'obowiązujący',
+    min_wreck_depth: '42.5',
+    depth_m: '30',
+    length: '120',
+    width: '15',
+    height: '8',
+    area_official: '1000',
+    source: 'SIPAM',
+    license: 'CC BY 3.0 PL',
+    attribution: MARITIME_SIPAM_ATTRIBUTION,
+    description: 'NC-SA free text must never render',
+  }
+
+  it('renders a SIPAM feature popup with parsed string dimensions', () => {
+    const html = maritimeFeaturePopupHtml(sipamProperties)
+
+    expect(html).toContain('<dt>Nazwa</dt><dd>Wrak testowy</dd>')
+    expect(html).toContain('<dt>Nazwa skrócona</dt><dd>W-1</dd>')
+    expect(html).toContain('<dt>Typ</dt><dd>Wrak</dd>')
+    expect(html).toContain('<dt>Status</dt><dd>obowiązujący</dd>')
+    expect(html).toContain('<dt>Głębokość</dt><dd>42,5 m</dd>')
+    expect(html).toContain('<dt>Długość</dt><dd>120 m</dd>')
+    expect(html).toContain('<dt>Szerokość</dt><dd>15 m</dd>')
+    expect(html).toContain('<dt>Wysokość</dt><dd>8 m</dd>')
+    expect(html).toContain('<dt>Powierzchnia</dt><dd>')
+    expect(html).toContain('km²')
+    expect(html).toContain('<dt>Źródło</dt><dd>SIPAM</dd>')
+    expect(html).toContain('<dt>Licencja</dt><dd>CC BY 3.0 PL</dd>')
+    expect(html).toContain(MARITIME_SIPAM_ATTRIBUTION)
+    expect(html).not.toContain('NC-SA free text')
+    expect(html).not.toContain('description')
+  })
+
+  it('renders an EMODnet human-activity popup with MW, turbines and km²', () => {
+    const html = maritimeFeaturePopupHtml({
+      name: 'Farma Bałtyk',
+      feature_type: 'WIND_FARM_POINT',
+      status: 'Operational',
+      power_mw: '21',
+      number_of_turbines: '7',
+      area: '3.5',
+      source: 'EMODNET_HA',
+      license: 'CC BY 4.0',
+      attribution: MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+    })
+
+    expect(html).toContain('<dt>Typ</dt><dd>Farma wiatrowa (punkt)</dd>')
+    expect(html).toContain('<dt>Moc</dt><dd>21 MW</dd>')
+    expect(html).toContain('<dt>Turbiny</dt><dd>7</dd>')
+    expect(html).toContain('<dt>Powierzchnia (km²)</dt><dd>3,5 km²</dd>')
+    expect(html).toContain(MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION)
+    expect(html).not.toContain(MARITIME_SIPAM_ATTRIBUTION)
+  })
+
+  it('renders an em dash for every missing dimension', () => {
+    const html = maritimeFeaturePopupHtml({
+      name: 'Bez wymiarów',
+      feature_type: 'RESTRICTED_ZONE',
+      source: 'SIPAM',
+    })
+
+    expect(html).toContain('<dt>Głębokość</dt><dd>—</dd>')
+    expect(html).toContain('<dt>Długość</dt><dd>—</dd>')
+    expect(html).toContain('<dt>Moc</dt><dd>—</dd>')
+    expect(html).toContain('<dt>Turbiny</dt><dd>—</dd>')
+    expect(html).toContain('<dt>Powierzchnia (km²)</dt><dd>—</dd>')
+  })
+
+  it('warns that bathymetry is not for navigation', () => {
+    const html = bathymetryPopupHtml({
+      elevation_m: -50,
+      source: 'EMODNET_BATHY',
+      license: 'CC BY 4.0',
+      attribution: MARITIME_BATHYMETRY_ATTRIBUTION,
+    })
+
+    expect(html).toContain('<dt>Wysokość</dt><dd>-50 m</dd>')
+    expect(html).toContain('nie do nawigacji')
+    expect(html).toContain(MARITIME_BATHYMETRY_ATTRIBUTION)
+  })
+
+  it('marks habitats as modelled with EUNIS fields', () => {
+    const html = habitatPopupHtml({
+      eunis2019_code: 'MB33',
+      eunis_level2: 'MB3: Infralittoral coarse sediment',
+      substrate: 'Coarse substrate',
+      biozone: 'Infralittoral',
+      energy_class: 'Moderate',
+      salinity: 'Brackish',
+      oxygen: 'Well oxygenated',
+      msfd_bbht: 'Infralittoral coarse sediment',
+      confidence: 'MEDIUM',
+      source: 'EMODNET_HABITATS',
+      license: 'CC BY 4.0',
+      attribution: MARITIME_HABITATS_ATTRIBUTION,
+    })
+
+    expect(html).toContain('<dt>Kod EUNIS</dt><dd>MB33</dd>')
+    expect(html).toContain(
+      '<dt>Poziom 2</dt><dd>MB3: Infralittoral coarse sediment</dd>',
+    )
+    expect(html).toContain('<dt>Substrat</dt><dd>Coarse substrate</dd>')
+    expect(html).toContain('<dt>Biozona</dt><dd>Infralittoral</dd>')
+    expect(html).toContain('<dt>Klasa energii</dt><dd>Moderate</dd>')
+    expect(html).toContain('<dt>Zasolenie</dt><dd>Brackish</dd>')
+    expect(html).toContain('<dt>Tlen</dt><dd>Well oxygenated</dd>')
+    expect(html).toContain(
+      '<dt>MSFD BBHT</dt><dd>Infralittoral coarse sediment</dd>',
+    )
+    expect(html).toContain('<dt>Pewność</dt><dd>MEDIUM</dd>')
+    expect(html).toContain('modelowane')
+    expect(html).toContain(MARITIME_HABITATS_ATTRIBUTION)
+  })
+})
+
+describe('maritime legends', () => {
+  it('defines depth intervals with distinct colours', () => {
+    expect(MARITIME_DEPTH_LEGEND.map((entry) => entry.label)).toEqual([
+      '0–20 m',
+      '20–50 m',
+      '50–100 m',
+      'powyżej 100 m',
+    ])
+    expect(new Set(MARITIME_DEPTH_LEGEND.map((entry) => entry.color)).size).toBe(
+      4,
+    )
+  })
+
+  it('defines EUNIS level-2 colours for the Baltic classes', () => {
+    const codes = MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => entry.code)
+
+    expect(codes).toEqual(
+      expect.arrayContaining(['MB1', 'MB3', 'MC1', 'MC3']),
+    )
+    expect(
+      new Set(MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => entry.color)).size,
+    ).toBe(MARITIME_EUNIS_LEVEL2_LEGEND.length)
+  })
+
+  it('lists restriction and wind-farm status entries', () => {
+    expect(
+      MARITIME_RESTRICTION_LEGEND.map((entry) => entry.type),
+    ).toEqual(
+      expect.arrayContaining([
+        'RESTRICTED_ZONE',
+        'SAFETY_ZONE',
+        'TRAFFIC_ROUTE',
+        'WRECK',
+        'CABLE_PIPELINE',
+      ]),
+    )
+    expect(MARITIME_WIND_STATUS_LEGEND.map((entry) => entry.status)).toEqual([
+      'Operational',
+      'Construction',
+      'Planned',
+      'Approved',
+      'unknown',
+    ])
+  })
+
+  it('never exposes the un-ingested investment-permit option', () => {
+    expect(MARITIME_INFRASTRUCTURE_TYPES).not.toContain('INVESTMENT_PERMIT')
+    expect(MARITIME_RESTRICTION_LEGEND.map((entry) => entry.type)).not.toContain(
+      'INVESTMENT_PERMIT',
+    )
+  })
+})

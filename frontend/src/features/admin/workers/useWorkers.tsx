@@ -33,6 +33,11 @@ export const WORKER_CATEGORY_ORDER = [
   'ENVIRONMENT',
   'GEOSPATIAL',
   'DERIVED',
+  'BROADCAST',
+  'AMATEUR',
+  'MARITIME',
+  'SPECTRUM',
+  'CELLULAR',
 ] as const
 
 /** Every category value accepted by `GET /api/v1/admin/workers?category=`. */
@@ -57,6 +62,14 @@ export const WORKER_DATA_CATEGORIES = [
   'BROADCAST',
   'SATELLITES',
   'ANALYTICS',
+  'OPERATORS',
+  'EQUIPMENT',
+  'BROADBAND',
+  'NUMBERING',
+  'AMATEUR',
+  'MARITIME',
+  'SPECTRUM',
+  'CELL_SITES',
   'UNCATEGORIZED',
 ] as const
 

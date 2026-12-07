@@ -21,6 +21,16 @@ const WatchdogsPage = lazy(() =>
     default: module.WatchdogsPage,
   })),
 )
+const OpenDataPage = lazy(() =>
+  import('@/routes/OpenDataPage').then((module) => ({
+    default: module.OpenDataPage,
+  })),
+)
+const PropagationPage = lazy(() =>
+  import('@/routes/PropagationPage').then((module) => ({
+    default: module.PropagationPage,
+  })),
+)
 const AdminUsersPage = lazy(() =>
   import('@/routes/AdminUsersPage').then((module) => ({
     default: module.AdminUsersPage,
@@ -39,6 +49,16 @@ const AdminDataStatusPage = lazy(() =>
 const AdminWorkersPage = lazy(() =>
   import('@/routes/AdminWorkersPage').then((module) => ({
     default: module.AdminWorkersPage,
+  })),
+)
+const AdminSourcesPage = lazy(() =>
+  import('@/routes/AdminSourcesPage').then((module) => ({
+    default: module.AdminSourcesPage,
+  })),
+)
+const AdminManualImportsPage = lazy(() =>
+  import('@/routes/AdminManualImportsPage').then((module) => ({
+    default: module.AdminManualImportsPage,
   })),
 )
 const AdminWebSdrsPage = lazy(() =>
@@ -85,6 +105,11 @@ function App() {
           <Route index element={<Navigate to="/map" replace />} />
           <Route path="/map" element={lazyRoute(<MapPage />)} />
           <Route path="/watchdogs" element={lazyRoute(<WatchdogsPage />)} />
+          <Route path="/open-data" element={lazyRoute(<OpenDataPage />)} />
+          <Route
+            path="/propagation"
+            element={lazyRoute(<PropagationPage />)}
+          />
 
           <Route element={<ProtectedRoute adminOnly />}>
             <Route path="/admin/users" element={lazyRoute(<AdminUsersPage />)} />
@@ -99,6 +124,14 @@ function App() {
             <Route
               path="/admin/workers"
               element={lazyRoute(<AdminWorkersPage />)}
+            />
+            <Route
+              path="/admin/sources"
+              element={lazyRoute(<AdminSourcesPage />)}
+            />
+            <Route
+              path="/admin/manual-imports"
+              element={lazyRoute(<AdminManualImportsPage />)}
             />
             <Route
               path="/admin/web-sdrs"

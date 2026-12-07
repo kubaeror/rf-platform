@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod manual_store;
 pub mod models;
 pub mod routes;
 
@@ -35,13 +36,14 @@ pub use models::{CurrentUser, Role};
 /// `/ready` refuses to report ready while the database is behind it, so an API
 /// is never sent traffic against an older schema. Update this constant in the
 /// same change that adds a migration under `backend/migrations`.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 20;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 39;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
     pub redis: deadpool_redis::Pool,
     pub config: Arc<ApiConfig>,
+    pub manual_store: manual_store::ManualImportStore,
 }
 
 impl AppState {
@@ -81,6 +83,7 @@ impl AppState {
                 .create_pool(Some(deadpool_redis::Runtime::Tokio1))
                 .expect("redis pool"),
             config,
+            manual_store: manual_store::ManualImportStore::in_memory(),
         }
     }
 }
@@ -89,17 +92,32 @@ pub fn app(state: AppState) -> Router {
     let admin = routes::admin::router()
         .merge(routes::admin_alerts::router())
         .merge(routes::live_admin::router())
+        .merge(routes::sources::router())
+        .merge(routes::manual_imports::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
 
     let protected = Router::new()
         .merge(routes::auth::protected_router())
         .merge(routes::map::router())
         .merge(routes::live::router())
+        .merge(routes::aprs::router())
+        .merge(routes::mesh::router())
         .merge(routes::stations::router())
         .merge(routes::scan::router())
         .merge(routes::los::router())
         .merge(routes::chirp::router())
+        .merge(routes::external::router())
+        .merge(routes::aviation::router())
+        .merge(routes::broadcast::router())
+        .merge(routes::cell_sites::router())
+        .merge(routes::amateur::router())
+        .merge(routes::maritime::router())
+        .merge(routes::infra::router())
+        .merge(routes::lorawan::router())
+        .merge(routes::satellites::router())
+        .merge(routes::propagation::router())
         .merge(routes::watchdogs::router())
+        .merge(routes::environment::router())
         .merge(admin)
         .route_layer(middleware::from_fn(require_csrf))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -127,7 +145,8 @@ async fn no_store_json(request: Request, next: Next) -> Response {
     if is_json {
         response
             .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            .entry(CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
     }
 
     response

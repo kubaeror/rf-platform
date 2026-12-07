@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 use crate::db::tiles::{self, TileCoords, TileLayer};
 use crate::error::ApiError;
+use crate::routes::normalize;
 
 /// The earliest date accepted by `as_of`.
 const MIN_AS_OF: (i32, u32, u32) = (2026, 1, 1);
@@ -25,12 +26,22 @@ const LIVE_CACHE_CONTROL: &str = "private, max-age=60";
 /// Live-feed tiles change on a shorter polling cadence.
 const LIVE_LAYER_CACHE_CONTROL: &str = "private, max-age=30";
 
+/// Satellite positions refresh with the 10-second map poll.
+const SATELLITE_CACHE_CONTROL: &str = "private, max-age=10";
+
 /// Historical tiles are immutable snapshots.
 const HISTORICAL_CACHE_CONTROL: &str = "private, max-age=86400, immutable";
+
+/// External-site categories rendered as tiles. OSM contributes TOWER,
+/// ANTENNA, BTS, REPEATER, and OTHER; the UKE hotspot layer stays HOTSPOT.
+const EXTERNAL_SITE_TILE_CATEGORIES: [&str; 6] =
+    ["HOTSPOT", "TOWER", "ANTENNA", "BTS", "REPEATER", "OTHER"];
 
 #[derive(Debug, Deserialize)]
 pub struct TileQuery {
     pub as_of: Option<String>,
+    pub category: Option<String>,
+    pub source: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -52,17 +63,37 @@ pub async fn get_tile(
         parse_coordinate("x", &x)?,
         parse_coordinate("y", y.strip_suffix(".mvt").unwrap_or(&y))?,
     )?;
-    if layer.is_live() && query.as_of.is_some() {
+    if layer.is_current_only() && query.as_of.is_some() {
+        let message = if layer.is_live() {
+            "as_of is not supported for live data"
+        } else {
+            "as_of is not supported for current data"
+        };
+        return Err(ApiError::bad_request(message));
+    }
+    let category = parse_category(layer, query.category)?;
+    let source = parse_source(layer, query.source)?;
+    if layer == TileLayer::ExternalSites && category.is_none() && source.is_none() {
         return Err(ApiError::bad_request(
-            "as_of is not supported for live data",
+            "category or source is required for external_sites tiles",
         ));
     }
     let as_of = parse_as_of(query.as_of.as_deref())?;
 
-    let tile = tiles::tile(&state.db, layer, coords, as_of).await?;
+    let tile = tiles::tile(
+        &state.db,
+        layer,
+        coords,
+        as_of,
+        category.as_deref(),
+        source.as_deref(),
+    )
+    .await?;
 
     let etag = format!("\"{}\"", hex::encode(Sha256::digest(&tile)));
-    let cache_control = if layer.is_live() {
+    let cache_control = if layer == TileLayer::SatellitePositions {
+        SATELLITE_CACHE_CONTROL
+    } else if layer.is_live() {
         LIVE_LAYER_CACHE_CONTROL
     } else if as_of.is_some() {
         HISTORICAL_CACHE_CONTROL
@@ -154,6 +185,147 @@ fn parse_coordinate(name: &str, value: &str) -> Result<u32, ApiError> {
     value
         .parse::<u32>()
         .map_err(|_| ApiError::bad_request(format!("{name} must be a non-negative integer")))
+}
+
+/// Validate the category filter for layers that accept one. Layers without a
+/// category simply ignore an unexpected parameter.
+fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<String>, ApiError> {
+    let category = normalize(value);
+
+    match layer {
+        TileLayer::ExternalSites => {
+            if let Some(category) = category {
+                if !EXTERNAL_SITE_TILE_CATEGORIES.contains(&category.as_str()) {
+                    return Err(ApiError::bad_request(
+                        "category must be one of HOTSPOT, TOWER, ANTENNA, BTS, REPEATER, OTHER",
+                    ));
+                }
+                Ok(Some(category))
+            } else {
+                Ok(None)
+            }
+        }
+        TileLayer::BroadbandSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for broadband_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::BroadcastSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for broadcast_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::BroadcastDvbSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for broadcast_dvb_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::AmateurNodes => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for amateur_nodes tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::MaritimeZones
+        | TileLayer::MaritimePorts
+        | TileLayer::MaritimeFeatures
+        | TileLayer::Bathymetry
+        | TileLayer::SeabedHabitats
+        | TileLayer::HumanActivities => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for maritime tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::AtlasProbes => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for atlas_probes tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::CellSites => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for cell_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::SatellitePositions => {
+            if category.is_some() {
+                return Err(ApiError::bad_request(
+                    "category is not supported for satellite_positions tiles",
+                ));
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The optional source filter for the external-site layer. Maritime layers are
+/// source-specific by name, so they reject `source` instead of silently
+/// ignoring a filter that cannot change the result. Other layers ignore it, and
+/// an empty value is treated as absent.
+fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String>, ApiError> {
+    let source = normalize(value);
+
+    match layer {
+        TileLayer::ExternalSites => Ok(source.map(|value| value.to_ascii_uppercase())),
+        TileLayer::MaritimeZones
+        | TileLayer::MaritimePorts
+        | TileLayer::MaritimeFeatures
+        | TileLayer::Bathymetry
+        | TileLayer::SeabedHabitats
+        | TileLayer::HumanActivities => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for maritime tiles; each layer has a fixed source",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::AtlasProbes => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for atlas_probes tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::CellSites => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for cell_sites tiles",
+                ));
+            }
+            Ok(None)
+        }
+        TileLayer::SatellitePositions => {
+            if source.is_some() {
+                return Err(ApiError::bad_request(
+                    "source is not supported for satellite_positions tiles",
+                ));
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
 }
 
 fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {

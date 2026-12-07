@@ -17,14 +17,92 @@ import type {
 import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
+import { drapPopupHtml } from '@/features/propagation/drapLayer'
+import { SPACE_WEATHER_ATTRIBUTION } from '@/features/propagation/format'
+import {
+  AIR_QUALITY_ATTRIBUTION,
+  AIR_QUALITY_LICENSE,
+  airQualityPopupHtml,
+  fetchAirQualityStationDetail,
+} from '@/features/environment/airQuality'
+import {
+  DAB_ATTRIBUTION,
+  DAB_LAYER_LABEL,
+  DAB_SCOPE_LEGEND,
+  dabSitePopupHtml,
+  fetchDabSiteDetail,
+} from '@/features/broadcast/dab'
+import {
+  DVB_ATTRIBUTION,
+  DVB_LAYER_LABEL,
+  DVB_SCOPE_LEGEND,
+  dvbSitePopupHtml,
+  fetchDvbSiteDetail,
+} from '@/features/broadcast/dvb'
+import {
+  AMATEUR_LAYER_LABEL,
+  AMATEUR_PZK_ATTRIBUTION,
+  AMATEUR_STATUS_LEGEND,
+  amateurNodePopupHtml,
+  fetchAmateurNodeDetail,
+} from '@/features/amateur/amateur'
+import {
+  ATLAS_APPROXIMATE_NOTE,
+  ATLAS_ATTRIBUTION,
+  ATLAS_LAYER_LABEL,
+  ATLAS_STATUS_LEGEND,
+  atlasProbePopupHtml,
+} from '@/features/atlas/atlas'
+import {
+  CELLS_APPROXIMATE_NOTE,
+  CELLS_ATTRIBUTION,
+  CELLS_LAYER_LABEL,
+  CELLS_SCOPE_NOTE,
+  CELLS_ZOOM_NOTE,
+  CELL_RADIO_LEGEND,
+  cellSitePopupHtml,
+} from '@/features/cells/cells'
+import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_NOTE,
+  satellitePositionPopupHtml,
+} from '@/features/satellites/satellitePositions'
+import {
+  MARITIME_BATHYMETRY_ATTRIBUTION,
+  MARITIME_BATHYMETRY_WARNING,
+  MARITIME_DEPTH_LEGEND,
+  MARITIME_EUNIS_LEVEL2_LEGEND,
+  MARITIME_HABITATS_ATTRIBUTION,
+  MARITIME_HABITATS_MODELLED,
+  MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION,
+  MARITIME_RESTRICTION_LEGEND,
+  MARITIME_SIPAM_ATTRIBUTION,
+  MARITIME_WIND_STATUS_LEGEND,
+  bathymetryPopupHtml,
+  habitatPopupHtml,
+  maritimeFeaturePopupHtml,
+} from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
+import {
+  formatLorawanAltitude,
+  formatLorawanEui,
+  formatLorawanFrequencyPlanSource,
+  formatLorawanOnline,
+  formatLorawanSourceUpdated,
+  LORAWAN_ATTRIBUTION,
+} from '@/lib/lorawan'
 import {
   useUiStore,
   type LiveSelection,
   type MapFilters,
   type MapViewRequest,
 } from '@/stores/ui'
-import type { GeoPoint, StationDetail } from '@/types/api'
+import type {
+  GeoPoint,
+  PropagationDrapFeatureCollection,
+  StationDetail,
+} from '@/types/api'
 
 import { LayerToggles } from './LayerToggles'
 import { MapControls } from './MapControls'
@@ -47,6 +125,7 @@ import {
 import {
   addDataSources,
   syncLiveSourceTiles,
+  syncSatelliteSourceTiles,
   syncSourceTiles,
 } from './mapSources'
 
@@ -68,6 +147,7 @@ export interface MapViewProps {
   liveSelection: LiveSelection | null
   selectedStation: StationDetail | null
   sondeTrack: SondeTrack | null
+  drapGrid: PropagationDrapFeatureCollection | null
   scanArea: ScanArea | null
   losLine: LosLine | null
   tool: 'none' | 'scan' | 'los'
@@ -83,12 +163,54 @@ export interface MapHandle {
 
 const CLICKABLE_LAYERS = [
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.externalSiteCircles,
+  LAYER_IDS.osmSiteCircles,
+  LAYER_IDS.broadbandSiteCircles,
+  LAYER_IDS.airportCircles,
+  LAYER_IDS.airportLabels,
+  LAYER_IDS.navaidCircles,
+  LAYER_IDS.navaidLabels,
+  LAYER_IDS.airspaceFill,
+  LAYER_IDS.airspaceLines,
+  LAYER_IDS.lorawanGatewayClusters,
+  LAYER_IDS.lorawanGatewayCircles,
+  LAYER_IDS.drapHaf,
+  LAYER_IDS.airQualityCircles,
+  LAYER_IDS.broadcastSiteCircles,
+  LAYER_IDS.broadcastDvbSiteCircles,
+  LAYER_IDS.amateurNodeCircles,
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.bathymetryLines,
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+  LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.liveRepeaterCircles,
   LAYER_IDS.liveRepeaterLabels,
+  LAYER_IDS.liveAprsCircles,
+  LAYER_IDS.liveAprsLabels,
+  LAYER_IDS.meshNodeCirclesMeshtastic,
+  LAYER_IDS.meshNodeCirclesMeshcore,
+  LAYER_IDS.meshNodeLabelsMeshtastic,
+  LAYER_IDS.meshNodeLabelsMeshcore,
   LAYER_IDS.liveSondeCircles,
   LAYER_IDS.liveSondeLabels,
   LAYER_IDS.webSdrCircles,
@@ -112,9 +234,47 @@ const LIVE_SONDE_LAYERS = new Set<string>([
   LAYER_IDS.liveSondeLabels,
 ])
 
+const LIVE_APRS_LAYERS = new Set<string>([
+  LAYER_IDS.liveAprsCircles,
+  LAYER_IDS.liveAprsLabels,
+])
+
+const MESH_NODE_LAYERS = new Set<string>([
+  LAYER_IDS.meshNodeCirclesMeshtastic,
+  LAYER_IDS.meshNodeCirclesMeshcore,
+  LAYER_IDS.meshNodeLabelsMeshtastic,
+  LAYER_IDS.meshNodeLabelsMeshcore,
+])
+
 const LIVE_WEBSDR_LAYERS = new Set<string>([
   LAYER_IDS.webSdrCircles,
   LAYER_IDS.webSdrLabels,
+])
+
+const MARITIME_FEATURE_LAYERS = new Set<string>([
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+])
+
+const MARITIME_BATHYMETRY_LAYERS = new Set<string>([
+  LAYER_IDS.bathymetryLines,
+])
+
+const MARITIME_HABITAT_LAYERS = new Set<string>([
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
 ])
 
 const HOVER_THROTTLE_MS = 50
@@ -164,6 +324,213 @@ function networkSitePopupHtml(
   return `<div class="rf-popup"><dl>${body}</dl></div>`
 }
 
+// Older cached hotspot tiles may not carry a licence; the catalogue value is
+// the fallback. The tile query now also emits licence and attribution.
+const HOTSPOT_LICENSE = 'CC0 1.0'
+const BROADBAND_ARCHIVAL_NOTE = 'SIIS 2020 — dane archiwalne'
+
+function popupRowsHtml(rows: [string, unknown][]): string {
+  return rows
+    .map(([label, value]) => {
+      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
+    })
+    .join('')
+}
+
+function hotspotPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Miasto', properties.city],
+    ['Gmina', properties.commune],
+    ['Ulica', properties.street],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license ?? HOTSPOT_LICENSE],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+function osmPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Operator', properties.operator],
+    ['Kategoria', properties.category],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+function broadbandPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Operator', properties.operator_name],
+    ['Data migawki', properties.snapshot_date],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return (
+    `<div class="rf-popup">` +
+    `<p class="rf-popup__warning">${BROADBAND_ARCHIVAL_NOTE}</p>` +
+    `<dl>${popupRowsHtml(rows)}</dl>` +
+    `</div>`
+  )
+}
+
+/** Formats a stored hertz value as MHz (or kHz for low-band navaids). */
+function frequencyLabel(value: unknown): string | null {
+  const hertz = Number(value)
+  if (!Number.isFinite(hertz) || hertz <= 0) {
+    return null
+  }
+  if (hertz < 30_000_000) {
+    return `${(hertz / 1_000).toFixed(0)} kHz`
+  }
+  return `${(hertz / 1_000_000).toFixed(3)} MHz`
+}
+
+/** Formats a stored metre value, keeping a valid zero. */
+function metresLabel(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') {
+    return null
+  }
+  const metres = Number(value)
+  if (!Number.isFinite(metres)) {
+    return null
+  }
+  return `${metres} m`
+}
+
+function airportPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['ICAO', properties.icao ?? properties.ident],
+    ['IATA', properties.iata],
+    ['Nazwa', properties.name],
+    ['Typ', properties.airport_type],
+    ['Gmina', properties.municipality],
+    ['Elewacja', metresLabel(properties.elevation_m)],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+function navaidPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Identyfikator', properties.ident],
+    ['Nazwa', properties.name],
+    ['Typ', properties.navaid_type],
+    ['Częstotliwość', frequencyLabel(properties.frequency_hz)],
+    ['Elewacja', metresLabel(properties.elevation_m)],
+    ['Powiązane lotnisko', properties.associated_airport],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+function airspacePopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.name],
+    ['Typ', properties.airspace_type],
+    ['Klasa', properties.airspace_class],
+    ['Dolna granica', metresLabel(properties.lower_limit_m)],
+    ['Górna granica', metresLabel(properties.upper_limit_m)],
+    ['Źródło', properties.source],
+    ['Licencja', properties.license],
+    ['Atrybucja', properties.attribution],
+  ]
+
+  return (
+    `<div class="rf-popup">` +
+    `<p class="rf-popup__warning">Dane referencyjne — nie do nawigacji.</p>` +
+    `<dl>${popupRowsHtml(rows)}</dl>` +
+    `</div>`
+  )
+}
+
+function lorawanNetworkLabel(properties: Record<string, unknown>): string | null {
+  const netId = properties.net_id
+  const tenantId = properties.tenant_id
+
+  if (netId === null || netId === undefined || netId === '') {
+    return tenantId === null || tenantId === undefined || tenantId === ''
+      ? null
+      : String(tenantId)
+  }
+
+  return tenantId === null || tenantId === undefined || tenantId === ''
+    ? String(netId)
+    : `${netId} / ${tenantId}`
+}
+
+/**
+ * Packet Broker popup. Only the Task 3 MVT fields are read: no owner, contact,
+ * or raw payload is available here. `source_updated_at` is the registry update
+ * time and must never be labelled "last seen".
+ */
+function lorawanPopupHtml(properties: Record<string, unknown>): string {
+  const rows: [string, unknown][] = [
+    ['Bramka', properties.gateway_id],
+    ['Identyfikator', properties.external_id],
+    ['Sieć', lorawanNetworkLabel(properties)],
+    ['EUI', formatLorawanEui(properties.eui)],
+    ['Status', formatLorawanOnline(properties.online)],
+    ['Umiejscowienie anteny', properties.antenna_placement],
+    ['Liczba anten', properties.antenna_count],
+    ['Wysokość', formatLorawanAltitude(properties.altitude_m)],
+    ['Plan częstotliwości', properties.frequency_plan],
+    ['Źródło planu', formatLorawanFrequencyPlanSource(properties.frequency_plan_source)],
+    ['Aktualizacja źródła', formatLorawanSourceUpdated(properties.source_updated_at)],
+    ['Atrybucja', LORAWAN_ATTRIBUTION],
+  ]
+
+  return (
+    `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl>` +
+    `<p class="rf-popup__warning">Lokalizacja publiczna opublikowana przez ` +
+    `operatora sieci. Brak danych właściciela lub kontaktu.</p></div>`
+  )
+}
+
+function meshNodePopupHtml(properties: Record<string, unknown>): string {
+  const lastSeen =
+    typeof properties.last_seen === 'number'
+      ? new Date(properties.last_seen * 1000).toLocaleString('pl-PL')
+      : null
+  const battery =
+    typeof properties.battery_pct === 'number'
+      ? `${properties.battery_pct}%`
+      : null
+  const confidence =
+    typeof properties.confidence === 'number'
+      ? properties.confidence.toFixed(2)
+      : null
+  const rows: [string, unknown][] = [
+    ['Nazwa', properties.long_name ?? properties.short_name],
+    ['Źródło', properties.source],
+    ['Rola', properties.role],
+    ['Node ID', properties.node_id],
+    ['Bateria', battery],
+    ['Pewność', confidence],
+    ['Ostatnio widziany', lastSeen],
+  ]
+
+  return (
+    `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl>` +
+    `<p class="rf-popup__warning">Dane: Meshtastic MQTT via MeshMap.net; ` +
+    `MeshCore Map. Niepowiązane z projektami Meshtastic/MeshCore.</p></div>`
+  )
+}
+
 function featureProperty(
   feature: MapGeoJSONFeature,
   key: string,
@@ -198,6 +565,12 @@ function liveSelectionFromFeature(
     return serial ? { kind: 'sonde', serial } : null
   }
 
+  if (LIVE_APRS_LAYERS.has(layerId)) {
+    const callsign = featureProperty(feature, 'callsign')
+
+    return callsign ? { kind: 'aprs', callsign } : null
+  }
+
   if (LIVE_WEBSDR_LAYERS.has(layerId)) {
     const id = featureProperty(feature, 'id')
 
@@ -217,6 +590,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     liveSelection,
     selectedStation,
     sondeTrack,
+    drapGrid,
     scanArea,
     losLine,
     tool,
@@ -230,6 +604,9 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const popupRef = useRef<Popup | null>(null)
+  // Guards the async air-quality detail enrichment: a later click must not be
+  // overwritten by an earlier station's response.
+  const popupRequestSeqRef = useRef(0)
   // The style-load handler adds the live sources with the current polling
   // version. Track it so the first ready effect does not re-apply the same
   // template and make MapLibre request every live tile twice.
@@ -256,6 +633,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   )
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [satelliteTileVersion, setSatelliteTileVersion] = useState(0)
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
@@ -417,24 +795,181 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 layers: CLICKABLE_LAYERS,
               })
 
+              const openPopup = (html: string): number => {
+                popupRef.current?.remove()
+                popupRequestSeqRef.current += 1
+                const popup = new maplibregl.Popup({
+                  closeButton: true,
+                  offset: 12,
+                })
+                  .setLngLat(event.lngLat)
+                  .setHTML(html)
+                  .addTo(instance)
+                popupRef.current = popup
+
+                return popupRequestSeqRef.current
+              }
+
               const networkSite = features.find(
                 (feature) =>
                   feature.layer?.id === LAYER_IDS.networkSiteCircles,
               )
 
               if (networkSite) {
-                popupRef.current?.remove()
-                const popup = new maplibregl.Popup({
-                  closeButton: true,
-                  offset: 12,
-                })
-                  .setLngLat(event.lngLat)
-                  .setHTML(networkSitePopupHtml(networkSite.properties ?? {}))
-                  .addTo(instance)
-                popupRef.current = popup
+                openPopup(networkSitePopupHtml(networkSite.properties ?? {}))
                 return
               }
 
+              const externalSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.externalSiteCircles,
+              )
+
+              if (externalSite) {
+                openPopup(hotspotPopupHtml(externalSite.properties ?? {}))
+                return
+              }
+
+              const osmSite = features.find(
+                (feature) => feature.layer?.id === LAYER_IDS.osmSiteCircles,
+              )
+
+              if (osmSite) {
+                openPopup(osmPopupHtml(osmSite.properties ?? {}))
+                return
+              }
+
+              const broadbandSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.broadbandSiteCircles,
+              )
+
+              if (broadbandSite) {
+                openPopup(broadbandPopupHtml(broadbandSite.properties ?? {}))
+                return
+              }
+
+              const airQuality = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.airQualityCircles,
+              )
+
+              if (airQuality) {
+                const properties = airQuality.properties ?? {}
+                const sequence = openPopup(
+                  airQualityPopupHtml(properties),
+                )
+                const stationId = featureProperty(airQuality, 'id')
+
+                // The MVT only carries the overall index; fetch the detail for
+                // the pollutant sub-index categories and enrich the popup.
+                if (stationId) {
+                  void fetchAirQualityStationDetail(stationId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        airQualityPopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows station/category/time.
+                    })
+                }
+                return
+              }
+
+              const broadcastDvbSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.broadcastDvbSiteCircles,
+              )
+
+              if (broadcastDvbSite) {
+                const properties = broadcastDvbSite.properties ?? {}
+                const sequence = openPopup(dvbSitePopupHtml(properties))
+                const siteId = featureProperty(broadcastDvbSite, 'site_id')
+
+                // The tile carries the site summary only; fetch the current
+                // transmitters for frequency, system, bandwidth and validity.
+                if (siteId) {
+                  void fetchDvbSiteDetail(siteId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        dvbSitePopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows the site summary.
+                    })
+                }
+                return
+              }
+
+              const broadcastSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.broadcastSiteCircles,
+              )
+
+              if (broadcastSite) {
+                const properties = broadcastSite.properties ?? {}
+                const sequence = openPopup(dabSitePopupHtml(properties))
+                const siteId = featureProperty(broadcastSite, 'site_id')
+
+                // The tile carries the site summary only; fetch the current
+                // transmitters for frequency, polarization and validity.
+                if (siteId) {
+                  void fetchDabSiteDetail(siteId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        dabSitePopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows the site summary.
+                    })
+                }
+                return
+              }
+
+              const amateurNode = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.amateurNodeCircles,
+              )
+
+              if (amateurNode) {
+                const properties = amateurNode.properties ?? {}
+                const sequence = openPopup(amateurNodePopupHtml(properties))
+                const nodeId = featureProperty(amateurNode, 'node_id')
+
+                // The MVT carries the marker fields only; fetch the node detail
+                // for the network name, location, updated time and provenance.
+                if (nodeId) {
+                  void fetchAmateurNodeDetail('PZK', nodeId)
+                    .then((detail) => {
+                      if (popupRequestSeqRef.current !== sequence) {
+                        return
+                      }
+                      popupRef.current?.setHTML(
+                        amateurNodePopupHtml(properties, detail),
+                      )
+                    })
+                    .catch(() => {
+                      // The base popup already shows callsign/modes/frequencies.
+                    })
+                }
+                return
+              }
+
+              // A station marker wins over the area layers beneath it: a
+              // station inside an airspace must open the station, not the
+              // airspace popup.
               const station = features.find((feature) =>
                 STATION_LAYERS.has(feature.layer?.id ?? ''),
               )
@@ -447,6 +982,18 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              // Live and mesh markers are rendered above the maritime layers
+              // in LAYER_ORDER; they must win a mixed click even if a
+              // maritime feature comes first in queryRenderedFeatures.
+              const meshNode = features.find((feature) =>
+                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (meshNode) {
+                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
+                return
+              }
+
               for (const feature of features) {
                 const selection = liveSelectionFromFeature(feature)
 
@@ -454,6 +1001,122 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                   callbacksRef.current.onSelectLive(selection)
                   return
                 }
+              }
+
+              const atlasProbe = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.atlasProbeCircles,
+              )
+
+              if (atlasProbe) {
+                openPopup(atlasProbePopupHtml(atlasProbe.properties ?? {}))
+                return
+              }
+
+              const cellSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.cellSiteCircles,
+              )
+
+              if (cellSite) {
+                openPopup(cellSitePopupHtml(cellSite.properties ?? {}))
+                return
+              }
+
+              const satellitePosition = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.satellitePositionCircles,
+              )
+
+              if (satellitePosition) {
+                openPopup(
+                  satellitePositionPopupHtml(satellitePosition.properties ?? {}),
+                )
+                return
+              }
+
+              const maritimeFeature = features.find((feature) =>
+                MARITIME_FEATURE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeFeature) {
+                openPopup(
+                  maritimeFeaturePopupHtml(maritimeFeature.properties ?? {}),
+                )
+                return
+              }
+
+              const maritimeBathymetry = features.find((feature) =>
+                MARITIME_BATHYMETRY_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeBathymetry) {
+                openPopup(
+                  bathymetryPopupHtml(maritimeBathymetry.properties ?? {}),
+                )
+                return
+              }
+
+              const maritimeHabitat = features.find((feature) =>
+                MARITIME_HABITAT_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (maritimeHabitat) {
+                openPopup(habitatPopupHtml(maritimeHabitat.properties ?? {}))
+                return
+              }
+
+              const airport = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.airportCircles ||
+                  feature.layer?.id === LAYER_IDS.airportLabels,
+              )
+
+              if (airport) {
+                openPopup(airportPopupHtml(airport.properties ?? {}))
+                return
+              }
+
+              const navaid = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.navaidCircles ||
+                  feature.layer?.id === LAYER_IDS.navaidLabels,
+              )
+
+              if (navaid) {
+                openPopup(navaidPopupHtml(navaid.properties ?? {}))
+                return
+              }
+
+              const airspace = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.airspaceFill ||
+                  feature.layer?.id === LAYER_IDS.airspaceLines,
+              )
+
+              if (airspace) {
+                openPopup(airspacePopupHtml(airspace.properties ?? {}))
+                return
+              }
+
+              const lorawanGateway = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.lorawanGatewayCircles ||
+                  feature.layer?.id === LAYER_IDS.lorawanGatewayClusters,
+              )
+
+              if (lorawanGateway) {
+                openPopup(lorawanPopupHtml(lorawanGateway.properties ?? {}))
+                return
+              }
+
+              // D-RAP is a background fill: every point or area layer wins.
+              const drapCell = features.find(
+                (feature) => feature.layer?.id === LAYER_IDS.drapHaf,
+              )
+
+              if (drapCell) {
+                openPopup(drapPopupHtml(drapCell.properties ?? {}))
               }
             }
 
@@ -616,6 +1279,27 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   }, [filters, asOf, ready])
 
   useEffect(() => {
+    if (!ready || asOf !== null || !filters.showSatellitePositions) {
+      return
+    }
+
+    const timer = window.setInterval(() => {
+      setSatelliteTileVersion((version) => version + 1)
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [asOf, filters.showSatellitePositions, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || asOf !== null || !filters.showSatellitePositions) {
+      return
+    }
+
+    syncSatelliteSourceTiles(map, satelliteTileVersion)
+    applyVisibility(map, filtersRef.current, asOf)
+  }, [asOf, filters.showSatellitePositions, ready, satelliteTileVersion])
+
+  useEffect(() => {
     const map = mapRef.current
     if (!map || !ready) {
       return
@@ -677,6 +1361,19 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       sondeTrackGeoJson(positions, selectedSonde),
     )
   }, [asOf, liveSelection, ready, sondeTrack])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) {
+      return
+    }
+
+    setGeoJsonSourceData(
+      map,
+      OVERLAY_SOURCE_IDS.drapHaf,
+      drapGrid ?? { type: 'FeatureCollection', features: [] },
+    )
+  }, [drapGrid, ready])
 
   useEffect(() => {
     const map = mapRef.current
@@ -748,6 +1445,286 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         <div className="pointer-events-auto" hidden={!layersOpen}>
           <LayerToggles />
         </div>
+      </div>
+
+      <div
+        data-testid="map-bottom-legends"
+        className="pointer-events-none absolute bottom-12 left-3 z-10 flex max-w-sm flex-col gap-2"
+      >
+        {asOf === null &&
+        (filters.showMaritimeZones ||
+          filters.showMaritimePorts ||
+          filters.showMaritimeFeatures ||
+          filters.showMaritimeBathymetry ||
+          filters.showSeabedHabitats ||
+          filters.showHumanActivities) ? (
+          <div
+            data-testid="maritime-map-attribution"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            {filters.showMaritimeZones ||
+            filters.showMaritimePorts ||
+            filters.showMaritimeFeatures ? (
+              <p>{MARITIME_SIPAM_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showMaritimeBathymetry ? (
+              <p>{MARITIME_BATHYMETRY_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showSeabedHabitats ? (
+              <p>{MARITIME_HABITATS_ATTRIBUTION}</p>
+            ) : null}
+            {filters.showHumanActivities ? (
+              <p>{MARITIME_HUMAN_ACTIVITIES_ATTRIBUTION}</p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {filters.showMaritimeBathymetry && asOf === null ? (
+          <div
+            data-testid="maritime-bathymetry-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">Batymetria</p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_DEPTH_LEGEND.map((entry) => (
+                <li key={entry.key} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-0.5 w-4"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{MARITIME_BATHYMETRY_WARNING}</p>
+          </div>
+        ) : null}
+
+        {filters.showSeabedHabitats && asOf === null ? (
+          <div
+            data-testid="maritime-habitats-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Siedliska denne (EUNIS)
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => (
+                <li key={entry.code} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-sm"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{MARITIME_HABITATS_MODELLED}</p>
+          </div>
+        ) : null}
+
+        {filters.showMaritimeFeatures && asOf === null ? (
+          <div
+            data-testid="maritime-restrictions-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Bezpieczeństwo i infrastruktura
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_RESTRICTION_LEGEND.map((entry) => (
+                <li key={entry.type} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {filters.showHumanActivities && asOf === null ? (
+          <div
+            data-testid="maritime-wind-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              Aktywność człowieka (EMODnet)
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {MARITIME_WIND_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {filters.showAmateurNodes && asOf === null ? (
+          <div
+            data-testid="amateur-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {AMATEUR_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {AMATEUR_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{AMATEUR_PZK_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showAtlasProbes && asOf === null ? (
+          <div
+            data-testid="atlas-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {ATLAS_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {ATLAS_STATUS_LEGEND.map((entry) => (
+                <li key={entry.status} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{ATLAS_APPROXIMATE_NOTE}</p>
+            <p>{ATLAS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showCellSites && asOf === null ? (
+          <div
+            data-testid="cells-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {CELLS_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {CELL_RADIO_LEGEND.map((entry) => (
+                <li key={entry.radio} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{CELLS_ZOOM_NOTE}</p>
+            <p>{CELLS_APPROXIMATE_NOTE}</p>
+            <p>{CELLS_SCOPE_NOTE}</p>
+            <p>{CELLS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showSatellitePositions && asOf === null ? (
+          <div
+            data-testid="satellite-positions-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {SATELLITE_POSITIONS_LAYER_LABEL}
+            </p>
+            <p>{SATELLITE_POSITIONS_NOTE}</p>
+            <p>{CELESTRAK_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showBroadcastDvbSites && asOf === null ? (
+          <div
+            data-testid="dvb-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {DVB_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {DVB_SCOPE_LEGEND.map((entry) => (
+                <li key={entry.scope} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{DVB_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showBroadcastSites && asOf === null ? (
+          <div
+            data-testid="dab-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {DAB_LAYER_LABEL}
+            </p>
+            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+              {DAB_SCOPE_LEGEND.map((entry) => (
+                <li key={entry.scope} className="flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  {entry.label}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{DAB_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showAirQuality && asOf === null ? (
+          <p
+            data-testid="air-quality-map-attribution"
+            className="pointer-events-none max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
+          >
+            {`${AIR_QUALITY_ATTRIBUTION} · ${AIR_QUALITY_LICENSE} · dane przetworzone i zagregowane`}
+          </p>
+        ) : null}
+
+        {filters.showDrapHaf && asOf === null ? (
+          <p
+            data-testid="drap-map-attribution"
+            className="pointer-events-none max-w-xs rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground"
+          >
+            {SPACE_WEATHER_ATTRIBUTION}
+          </p>
+        ) : null}
       </div>
 
       {failed ? (

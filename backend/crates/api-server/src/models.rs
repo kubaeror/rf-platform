@@ -1,5 +1,6 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 /// The role stored in `users.role`.
@@ -374,6 +375,99 @@ pub struct WorkerUpdateRequest {
     pub enabled: bool,
 }
 
+/// One curated source joined with runtime freshness and budget state.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceStatus {
+    pub key: String,
+    pub name: String,
+    pub category: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub enabled: bool,
+    pub auth_mode: String,
+    pub key_free: bool,
+    /// Environment variable name only; the value is never stored or returned.
+    pub api_key_env: Option<String>,
+    pub terms_url: Option<String>,
+    pub license_status: String,
+    pub privacy_review: Option<String>,
+    pub data_freshness: String,
+    pub refresh_interval_secs: Option<i32>,
+    pub daily_budget: Option<i32>,
+    pub bulk_source_url: Option<String>,
+    pub stale_after_secs: Option<i32>,
+    pub confidence: String,
+    pub acquisition_mode: String,
+    pub manual_file_types: Option<Vec<String>>,
+    pub manual_max_bytes: Option<i64>,
+    pub updated_at: DateTime<Utc>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub stale: bool,
+    pub last_snapshot_key: Option<String>,
+    pub budget_used_today: i64,
+    pub budget_daily_limit: Option<i64>,
+    pub budget_next_allowed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourcesResponse {
+    pub sources: Vec<SourceStatus>,
+}
+
+/// One uploaded manual-import file and its processing state.
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualImportSummary {
+    pub id: i64,
+    pub source_key: String,
+    pub filename: String,
+    pub content_sha256: String,
+    pub bytes: i64,
+    pub content_type: Option<String>,
+    pub uploaded_by: Uuid,
+    pub uploaded_by_username: String,
+    pub uploaded_at: DateTime<Utc>,
+    pub status: String,
+    pub error: Option<String>,
+    pub processed_at: Option<DateTime<Utc>>,
+    pub license_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualImportsResponse {
+    pub imports: Vec<ManualImportSummary>,
+    pub total: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ManualImportListQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SourceListQuery {
+    pub category: Option<String>,
+    pub auth_mode: Option<String>,
+    pub acquisition_mode: Option<String>,
+    pub key_free: Option<String>,
+    pub license_status: Option<String>,
+    pub enabled: Option<String>,
+    pub stale: Option<String>,
+    pub q: Option<String>,
+    pub sort: Option<String>,
+    pub order: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SourceUpdateRequest {
+    pub enabled: bool,
+}
+
 /// A WGS84 point in the API wire shape.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GeoPoint {
@@ -474,6 +568,416 @@ pub struct HistoryItem {
     pub created_at: DateTime<Utc>,
 }
 
+/// One Phase B external site (e.g. a UKE hotspot) as returned by the list
+/// endpoint. `tags` is the source-specific JSONB bag and stays opaque.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExternalSite {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub category: String,
+    pub name: Option<String>,
+    pub operator: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub tags: serde_json::Value,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One telecom operator register entry. `services` and `networks` are nullable
+/// JSONB arrays decoded as opaque JSON.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExternalOperator {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub name: String,
+    pub nip: Option<String>,
+    pub legal_form: Option<String>,
+    pub region: Option<String>,
+    pub status: Option<String>,
+    pub services: Option<serde_json::Value>,
+    pub networks: Option<serde_json::Value>,
+    pub website: Option<String>,
+    pub entry_date: Option<NaiveDate>,
+    pub removal_date: Option<NaiveDate>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: Option<String>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One unlicensed-equipment register entry as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct Equipment {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub entity_name: String,
+    pub entity_address: Option<String>,
+    pub legal_form: Option<String>,
+    pub status: Option<String>,
+    pub decision_text: Option<String>,
+    pub application_no: Option<String>,
+    pub entry_date: Option<NaiveDate>,
+    pub planned_use_start_date: Option<NaiveDate>,
+    pub station_count: i32,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One equipment entry plus up to 500 station conditions.
+#[derive(Debug, Clone, Serialize)]
+pub struct EquipmentDetail {
+    pub equipment: Equipment,
+    pub stations: Vec<EquipmentStation>,
+}
+
+/// One `Warunki wykorzystania` station row.
+#[derive(Debug, Clone, Serialize)]
+pub struct EquipmentStation {
+    pub id: i64,
+    pub station_id: Option<String>,
+    pub station_name: Option<String>,
+    pub city: Option<String>,
+    pub street: Option<String>,
+    pub house_no: Option<String>,
+    pub system_type: Option<String>,
+    pub cell_type: Option<String>,
+    pub erp: Option<f64>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub frequency_specs: serde_json::Value,
+    pub equipment: serde_json::Value,
+}
+
+/// One SIIS 2020 broadband archive node. `snapshot_date` identifies the
+/// archival snapshot and is never the current date.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadbandSite {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub operator_id: Option<String>,
+    pub operator_name: Option<String>,
+    pub name: Option<String>,
+    pub node_type: Option<String>,
+    pub voivodeship: Option<String>,
+    pub county: Option<String>,
+    pub municipality: Option<String>,
+    pub city: Option<String>,
+    pub street: Option<String>,
+    pub house_no: Option<String>,
+    pub postal_code: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub snapshot_date: NaiveDate,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+/// One numbering-plan row. `number_raw` is returned verbatim; the API never
+/// canonicalises it, so forms such as `12(5,7)` and `01` survive.
+#[derive(Debug, Clone, Serialize)]
+pub struct NumberingPlan {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub category: String,
+    pub number_raw: String,
+    pub number_prefix: Option<String>,
+    pub number_pattern: Option<String>,
+    pub number_kind: Option<String>,
+    pub provider_id: Option<String>,
+    pub provider_name: Option<String>,
+    pub zone_ab: Option<String>,
+    pub zone_name: Option<String>,
+    pub zone_symbol: Option<String>,
+    pub numbering_area: Option<String>,
+    pub number_type: Option<String>,
+    pub service_code: Option<String>,
+    pub service_description: Option<String>,
+    pub service_entity: Option<String>,
+    pub network: Option<String>,
+    pub location: Option<String>,
+    pub date_added: Option<NaiveDate>,
+    pub date_deleted: Option<NaiveDate>,
+    pub modified_at: Option<NaiveDate>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Airport {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub ident: Option<String>,
+    pub icao: Option<String>,
+    pub iata: Option<String>,
+    pub name: String,
+    pub airport_type: Option<String>,
+    pub municipality: Option<String>,
+    pub iso_region: Option<String>,
+    pub country: Option<String>,
+    pub scheduled_service: Option<bool>,
+    pub elevation_m: Option<f64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Runway {
+    pub id: Uuid,
+    pub external_id: String,
+    pub airport_ident: Option<String>,
+    pub length_m: Option<f64>,
+    pub width_m: Option<f64>,
+    pub surface: Option<String>,
+    pub lighted: Option<bool>,
+    pub closed: Option<bool>,
+    pub le_ident: Option<String>,
+    pub le_lat: Option<f64>,
+    pub le_lon: Option<f64>,
+    pub le_elevation_m: Option<f64>,
+    pub le_heading: Option<f64>,
+    pub he_ident: Option<String>,
+    pub he_lat: Option<f64>,
+    pub he_lon: Option<f64>,
+    pub he_elevation_m: Option<f64>,
+    pub he_heading: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AirportFrequency {
+    pub id: Uuid,
+    pub external_id: String,
+    pub airport_ident: Option<String>,
+    pub frequency_type: Option<String>,
+    pub description: Option<String>,
+    pub frequency_hz: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AirportDetail {
+    pub airport: Airport,
+    pub runways: Vec<Runway>,
+    pub frequencies: Vec<AirportFrequency>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Navaid {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub ident: Option<String>,
+    pub name: Option<String>,
+    pub navaid_type: Option<String>,
+    pub frequency_hz: i64,
+    pub elevation_m: Option<f64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub iso_country: Option<String>,
+    pub associated_airport: Option<String>,
+    pub usage_type: Option<String>,
+    pub power: Option<String>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Airspace {
+    pub id: Uuid,
+    pub source: String,
+    pub external_id: String,
+    pub name: String,
+    pub airspace_class: Option<String>,
+    pub airspace_type: Option<String>,
+    pub icao: Option<String>,
+    pub country: Option<String>,
+    pub lower_limit_m: Option<f64>,
+    pub upper_limit_m: Option<f64>,
+    pub lower_raw: serde_json::Value,
+    pub upper_raw: serde_json::Value,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+}
+
+/// One satellite catalog row for the list/search endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct SatelliteSummary {
+    pub id: uuid::Uuid,
+    pub norad_cat_id: i64,
+    pub name: String,
+    pub alt_names: Option<String>,
+    pub status: String,
+    pub categories: Vec<String>,
+    pub tle_epoch: Option<DateTime<Utc>>,
+    pub tle_age_hours: Option<f64>,
+    pub active_transponder_count: i64,
+    pub has_transponders: bool,
+}
+
+/// One transmitter, transceiver, or transponder attached to a satellite.
+#[derive(Debug, Clone, Serialize)]
+pub struct TransponderSummary {
+    pub id: uuid::Uuid,
+    pub description: String,
+    pub transmitter_type: String,
+    pub mode: Option<String>,
+    pub mode_id: Option<i32>,
+    pub uplink_low_hz: Option<i64>,
+    pub uplink_high_hz: Option<i64>,
+    pub downlink_low_hz: Option<i64>,
+    pub downlink_high_hz: Option<i64>,
+    pub baud: Option<f64>,
+    pub invert: bool,
+    pub status: String,
+    pub service: Option<String>,
+    pub frequency_violation: bool,
+    pub unconfirmed: bool,
+    pub license: String,
+    pub attribution: String,
+    pub citation: Option<String>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// One satellite plus its durable metadata and current (non-withdrawn)
+/// transponders. Positions are intentionally out of scope for C4.
+#[derive(Debug, Clone, Serialize)]
+pub struct SatelliteDetail {
+    pub id: uuid::Uuid,
+    pub norad_cat_id: i64,
+    pub name: String,
+    pub alt_names: Option<String>,
+    pub status: String,
+    pub categories: Vec<String>,
+    pub launched: Option<NaiveDate>,
+    pub decayed: Option<NaiveDate>,
+    pub operator: Option<String>,
+    pub countries: Option<String>,
+    pub website: Option<String>,
+    pub tle_epoch: Option<DateTime<Utc>>,
+    pub tle_age_hours: Option<f64>,
+    pub tle_license: Option<String>,
+    pub tle_attribution: Option<String>,
+    pub metadata_license: Option<String>,
+    pub metadata_attribution: Option<String>,
+    pub transponders: Vec<TransponderSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SatelliteQuery {
+    pub q: Option<String>,
+    pub category: Option<String>,
+    pub status: Option<String>,
+    #[serde(alias = "norad")]
+    pub norad_id: Option<i64>,
+    pub freq_hz: Option<i64>,
+    pub freq_min_hz: Option<i64>,
+    pub freq_max_hz: Option<i64>,
+    pub direction: Option<String>,
+    pub mode: Option<String>,
+    pub has_transponders: Option<bool>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AirportQuery {
+    pub q: Option<String>,
+    pub icao: Option<String>,
+    #[serde(rename = "type")]
+    pub airport_type: Option<String>,
+    pub bbox: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NavaidQuery {
+    pub q: Option<String>,
+    pub ident: Option<String>,
+    #[serde(rename = "type")]
+    pub navaid_type: Option<String>,
+    pub min_frequency_hz: Option<i64>,
+    pub max_frequency_hz: Option<i64>,
+    pub bbox: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AirspaceQuery {
+    pub q: Option<String>,
+    pub class: Option<String>,
+    #[serde(rename = "type")]
+    pub airspace_type: Option<String>,
+    pub bbox: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExternalSiteQuery {
+    pub source: Option<String>,
+    pub category: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExternalOperatorQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub nip: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EquipmentQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BroadbandSiteQuery {
+    pub source: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NumberingPlanQuery {
+    pub category: Option<String>,
+    pub provider: Option<String>,
+    pub zone: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 /// A paginated list response.
 #[derive(Debug, Clone, Serialize)]
 pub struct Page<T> {
@@ -481,6 +985,133 @@ pub struct Page<T> {
     pub total: i64,
     pub limit: i64,
     pub offset: i64,
+}
+
+/// One current RIPE Atlas probe.
+///
+/// `tags` are the public tag names (a slug is used when a tag has no name).
+/// `geometry`/`bbox`/`lat`/`lon` are null for a probe the source published
+/// without coordinates, and such a probe is never mapped. `precision` is the
+/// stored `'obfuscated'` value; `external_url` points at the public Atlas page.
+#[derive(Debug, Clone, Serialize)]
+pub struct AtlasProbe {
+    pub id: i64,
+    pub status: Option<String>,
+    pub status_id: Option<i16>,
+    pub country_code: Option<String>,
+    /// Convenience ASN: IPv4 when present, otherwise IPv6.
+    pub asn: Option<i64>,
+    pub asn_v4: Option<i64>,
+    pub asn_v6: Option<i64>,
+    pub is_anchor: Option<bool>,
+    pub is_public: Option<bool>,
+    pub tags: Vec<String>,
+    pub prefix_v4: Option<String>,
+    pub prefix_v6: Option<String>,
+    pub first_connected: Option<DateTime<Utc>>,
+    pub last_connected: Option<DateTime<Utc>>,
+    pub total_uptime: Option<i64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub precision: String,
+    pub source: String,
+    pub license: String,
+    pub attribution: String,
+    pub external_url: String,
+    pub geometry: Option<Value>,
+    pub bbox: Option<[f64; 4]>,
+}
+
+/// One infrastructure source and its current availability/freshness.
+///
+/// PeeringDB is listed with `enabled=false`, `license_status="pending"`, and
+/// `record_count=0`; C13a adds no PeeringDB data or worker. `data_available` is
+/// true only when the source is enabled, approved, and has a current row.
+#[derive(Debug, Clone, Serialize)]
+pub struct InfraSource {
+    pub key: String,
+    pub name: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub enabled: bool,
+    pub license_status: String,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub record_count: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InfraSourcesResponse {
+    pub sources: Vec<InfraSource>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AtlasSourcesQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AtlasProbeQuery {
+    pub status: Option<String>,
+    pub country: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One current OpenCelliD cell observation.
+///
+/// OpenCelliD positions are community estimates, never exact tower
+/// coordinates. `precision` is always `"estimated"`; `range_m` and `samples`
+/// are the published upstream values, null when absent. A row the source
+/// published without a usable Polish coordinate keeps `lat`/`lon`/`geometry`/
+/// `bbox` null and is never mapped. `license`/`attribution` repeat the exact
+/// CC BY-SA 4.0 provenance on every row; `raw` is never exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellSite {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub radio: String,
+    pub mcc: i16,
+    pub mnc: Option<i16>,
+    pub lac: Option<i64>,
+    pub cid: Option<i64>,
+    pub pci_psc: Option<i32>,
+    pub range_m: Option<i32>,
+    pub samples: Option<i32>,
+    pub first_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub fetched_at: DateTime<Utc>,
+    pub precision: String,
+    pub license: String,
+    pub attribution: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub geometry: Option<Value>,
+    pub bbox: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CellSiteQuery {
+    pub bbox: Option<String>,
+    pub radio: Option<String>,
+    pub mcc: Option<i32>,
+    pub mnc: Option<i32>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CellSiteDetailQuery {
+    pub as_of: Option<String>,
 }
 
 /// How well a scanned channel reaches the receiver.
@@ -686,6 +1317,57 @@ pub struct SondePosition {
     pub snr_db: Option<f64>,
 }
 
+/// APRS symbol table identifier and code.
+#[derive(Debug, Clone, Serialize)]
+pub struct AprsSymbol {
+    pub table: String,
+    pub code: String,
+}
+
+/// One current APRS station as returned by the list endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveAprsSummary {
+    pub callsign: String,
+    pub base_callsign: String,
+    pub ssid: Option<String>,
+    pub packet_type: String,
+    pub position: Option<GeoPoint>,
+    pub altitude_m: Option<f64>,
+    pub speed_kmh: Option<f64>,
+    pub course_deg: Option<f64>,
+    pub symbol: Option<AprsSymbol>,
+    pub comment: Option<String>,
+    pub weather: Option<Value>,
+    pub telemetry: Option<Value>,
+    pub last_seen_at: DateTime<Utc>,
+    pub confidence: String,
+    pub attribution: String,
+}
+
+/// One current APRS station plus its first-seen/provenance fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveAprsDetail {
+    pub callsign: String,
+    pub base_callsign: String,
+    pub ssid: Option<String>,
+    pub packet_type: String,
+    pub position: Option<GeoPoint>,
+    pub altitude_m: Option<f64>,
+    pub speed_kmh: Option<f64>,
+    pub course_deg: Option<f64>,
+    pub symbol: Option<AprsSymbol>,
+    pub comment: Option<String>,
+    pub weather: Option<Value>,
+    pub telemetry: Option<Value>,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub last_seen_at: DateTime<Utc>,
+    pub first_seen_at: DateTime<Utc>,
+    pub packet_count: i32,
+    pub license: String,
+    pub attribution: String,
+    pub confidence: String,
+}
+
 /// One curated WebSDR receiver as returned by the list endpoint.
 #[derive(Debug, Clone, Serialize)]
 pub struct WebSdrSummary {
@@ -695,10 +1377,17 @@ pub struct WebSdrSummary {
     pub location: Option<GeoPoint>,
     pub location_name: Option<String>,
     pub bands: Option<String>,
+    pub bands_hz: Option<Value>,
+    pub sdr_type: String,
     pub status: String,
     pub users: Option<i32>,
+    pub users_max: Option<i32>,
+    pub ext_api: Option<i16>,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub last_online_at: Option<DateTime<Utc>>,
+    pub attribution: Option<String>,
+    /// Derived: the last health check is older than two intervals.
+    pub stale: bool,
 }
 
 /// One receiver in the admin list, including inactive receivers.
@@ -713,8 +1402,17 @@ pub struct AdminWebSdrSummary {
     pub location: Option<GeoPoint>,
     pub location_name: Option<String>,
     pub bands: Option<String>,
+    pub bands_hz: Option<Value>,
+    pub sdr_type: String,
     pub status: String,
     pub users: Option<i32>,
+    pub users_max: Option<i32>,
+    pub ext_api: Option<i16>,
+    pub source: String,
+    pub attribution: Option<String>,
+    pub last_imported_at: Option<DateTime<Utc>>,
+    pub health_fail_count: i32,
+    pub last_error: Option<String>,
     pub notes: Option<String>,
     pub is_active: bool,
     pub last_checked_at: Option<DateTime<Utc>>,
@@ -772,9 +1470,206 @@ pub struct LiveSummary {
     pub repeaters: i64,
     pub sondes: i64,
     pub web_sdrs: i64,
+    pub mesh_nodes: MeshNodesSummary,
     pub last_repeater_update: Option<DateTime<Utc>>,
     pub last_sonde_update: Option<DateTime<Utc>>,
     pub last_web_sdr_check: Option<DateTime<Utc>>,
+}
+
+/// Visible mesh-node counts by source.
+#[derive(Debug, Clone, Copy, Serialize, Default)]
+pub struct MeshNodesSummary {
+    pub total: i64,
+    pub meshtastic: i64,
+    pub meshcore: i64,
+}
+
+/// One current Meshtastic or MeshCore node in the live list.
+///
+/// `lat`/`lon` are flat for the public contract; `raw` is never selected.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeshNodeSummary {
+    pub id: i64,
+    pub source: String,
+    pub node_id: String,
+    pub node_id_native: Option<String>,
+    pub long_name: Option<String>,
+    pub short_name: Option<String>,
+    pub role: Option<String>,
+    pub hardware: Option<String>,
+    pub firmware: Option<String>,
+    pub region: Option<String>,
+    pub modem_preset: Option<String>,
+    pub radio_params: Option<Value>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub altitude_m: Option<i32>,
+    pub precision_bits: Option<i16>,
+    pub battery_pct: Option<i16>,
+    pub voltage_v: Option<f64>,
+    pub snr: Option<f32>,
+    pub rssi: Option<i16>,
+    pub hops: Option<i16>,
+    pub last_seen_at: DateTime<Utc>,
+    pub first_seen_at: DateTime<Utc>,
+    pub confidence: f32,
+    pub license: String,
+    pub attribution: String,
+}
+
+/// A mesh node plus source-position provenance for the detail endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeshNodeDetail {
+    pub id: i64,
+    pub source: String,
+    pub node_id: String,
+    pub node_id_native: Option<String>,
+    pub long_name: Option<String>,
+    pub short_name: Option<String>,
+    pub role: Option<String>,
+    pub hardware: Option<String>,
+    pub firmware: Option<String>,
+    pub region: Option<String>,
+    pub modem_preset: Option<String>,
+    pub radio_params: Option<Value>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub altitude_m: Option<i32>,
+    pub precision_bits: Option<i16>,
+    pub battery_pct: Option<i16>,
+    pub voltage_v: Option<f64>,
+    pub snr: Option<f32>,
+    pub rssi: Option<i16>,
+    pub hops: Option<i16>,
+    pub last_seen_at: DateTime<Utc>,
+    pub last_position_at: Option<DateTime<Utc>>,
+    pub source_updated_at: Option<DateTime<Utc>>,
+    pub first_seen_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub confidence: f32,
+    pub license: String,
+    pub attribution: String,
+}
+
+/// One local authoritative mesh opt-out. The requester hash, evidence URL, and
+/// internal notes are admin-only.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeshOptoutSummary {
+    pub id: i64,
+    pub source: String,
+    pub node_id: String,
+    pub reason: Option<String>,
+    pub requested_at: DateTime<Utc>,
+    pub status: String,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_by: Option<Uuid>,
+    pub revoked_by_username: Option<String>,
+    pub evidence_url: Option<String>,
+    pub notes: Option<String>,
+    pub created_by: Option<Uuid>,
+    pub created_by_username: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MeshOptoutsResponse {
+    pub optouts: Vec<MeshOptoutSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshOptoutQuery {
+    pub source: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshOptoutCreateRequest {
+    pub source: String,
+    pub node_id: String,
+    pub reason: Option<String>,
+    pub evidence_url: Option<String>,
+    pub notes: Option<String>,
+    /// Optional SHA-256 of the requester's contact. Never store the contact.
+    pub requested_by_hash: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshNodeQuery {
+    pub source: Option<String>,
+    pub role: Option<String>,
+    /// Alias for `role`, accepted for older clients.
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeshNodeDetailQuery {
+    pub as_of: Option<String>,
+}
+
+/// One visible Packet Broker LoRaWAN gateway.
+///
+/// `raw`, contacts, and owner identity are never selected. `source_updated_at`
+/// is the source's registry update time, not a last-seen time.
+#[derive(Debug, Clone, Serialize)]
+pub struct LorawanGateway {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub net_id: String,
+    pub tenant_id: String,
+    pub gateway_id: String,
+    pub eui: Option<String>,
+    pub cluster_id: Option<String>,
+    pub lat: f64,
+    pub lon: f64,
+    pub altitude_m: Option<f64>,
+    pub altitude_known: bool,
+    pub accuracy_m: Option<f64>,
+    pub online: Option<bool>,
+    pub antenna_placement: Option<String>,
+    pub antenna_count: Option<i16>,
+    pub fine_timestamps: Option<bool>,
+    pub frequency_plan: Option<String>,
+    pub frequency_plan_source: String,
+    pub source_updated_at: DateTime<Utc>,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_synced_at: DateTime<Utc>,
+    pub license: Option<String>,
+    pub attribution: String,
+    pub confidence: String,
+}
+
+/// One list row: the representative registration plus its physical-gateway
+/// group metadata. Registrations sharing an EUI are one group; rows without an
+/// EUI group by their own `external_id`.
+#[derive(Debug, Clone, Serialize)]
+pub struct LorawanGatewayGroup {
+    #[serde(flatten)]
+    pub gateway: LorawanGateway,
+    pub registration_count: i64,
+    pub registration_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LorawanGatewayQuery {
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub online: Option<bool>,
+    pub tenant: Option<String>,
+    pub placement: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LorawanGatewayDetailQuery {
+    pub as_of: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -802,6 +1697,7 @@ pub struct LiveSondeQuery {
 pub struct WebSdrQuery {
     pub bbox: Option<String>,
     pub status: Option<String>,
+    pub sdr_type: Option<String>,
     pub as_of: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
@@ -817,6 +1713,23 @@ pub struct LiveSondeDetailQuery {
     pub as_of: Option<String>,
     /// Clamped to 1–6 hours; negative values clamp to one hour.
     pub hours: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveAprsQuery {
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub packet_type: Option<String>,
+    /// Clamped to 1–48 hours, default 24.
+    pub since: Option<i64>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveAprsDetailQuery {
+    pub as_of: Option<String>,
 }
 
 /// One watchdog as returned by the API.
@@ -995,6 +1908,844 @@ pub struct AlertEventQuery {
 #[derive(Debug, Deserialize)]
 pub struct ListAlertEventsQuery {
     pub status: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+// ---------------------------------------------------------------------------
+// Phase C9a NOAA SWPC propagation API
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct PropagationObservationsQuery {
+    pub product: Option<String>,
+    pub component: Option<String>,
+    pub hours: Option<i64>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PropagationAlertsQuery {
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PropagationDrapQuery {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PropagationGridQuery {
+    pub bbox: Option<String>,
+    pub step: Option<u32>,
+}
+
+/// One scalar observation in a propagation time series.
+///
+/// `raw` is internal and never selected by the API.
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationObservation {
+    pub id: i64,
+    pub product: String,
+    pub component: String,
+    pub valid_at: DateTime<Utc>,
+    pub value: Option<f64>,
+    pub unit: String,
+    pub quality: String,
+    pub issued_at: Option<DateTime<Utc>>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSeriesResponse {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub product: String,
+    /// Selected channel; `null` for scalar products.
+    pub component: Option<String>,
+    pub hours: i64,
+    pub limit: i64,
+    pub returned: i64,
+    pub truncated: bool,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub items: Vec<PropagationObservation>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationAlert {
+    pub id: i64,
+    pub product_id: String,
+    pub issue_datetime: DateTime<Utc>,
+    pub message_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub message: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationAlertsResponse {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub alerts: Vec<PropagationAlert>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGeomagneticCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub kp_estimated: Option<f64>,
+    pub kp_estimated_at: Option<DateTime<Utc>>,
+    pub kp_3h: Option<f64>,
+    pub kp_3h_valid_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationScalesCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub valid_on: Option<NaiveDate>,
+    pub lead_day: Option<i16>,
+    pub r_scale: Option<i16>,
+    pub r_text: Option<String>,
+    pub s_scale: Option<i16>,
+    pub s_text: Option<String>,
+    pub g_scale: Option<i16>,
+    pub g_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSolarWindCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub speed_kms: Option<f64>,
+    pub density_pcm3: Option<f64>,
+    pub bt_nt: Option<f64>,
+    pub bz_nt: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationXrayCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub class: Option<String>,
+    pub flux_wm2: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationProtonCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub ge10mev_pfu: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationDrapCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub poland_haf_max_mhz: Option<f64>,
+    pub poland_haf_mean_mhz: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationF107Card {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub sfu: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationAlertsCard {
+    pub source_key: String,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub alerts: Vec<PropagationAlert>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSummary {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub geomagnetic: PropagationGeomagneticCard,
+    pub scales: PropagationScalesCard,
+    pub solar_wind: PropagationSolarWindCard,
+    pub xray: PropagationXrayCard,
+    pub proton: PropagationProtonCard,
+    pub drap: PropagationDrapCard,
+    pub f107: PropagationF107Card,
+    pub alerts: PropagationAlertsCard,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct PropagationPoint {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct PropagationDrapCell {
+    pub lat: f64,
+    pub lon: f64,
+    pub haf_mhz: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationDrapResponse {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub requested: PropagationPoint,
+    pub cell: Option<PropagationDrapCell>,
+    pub poland_haf_max_mhz: Option<f64>,
+    pub poland_haf_mean_mhz: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGridGeometry {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub coordinates: Vec<Vec<[f64; 2]>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGridProperties {
+    pub haf_mhz: f64,
+    pub lat: f64,
+    pub lon: f64,
+    pub valid_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGridFeature {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub geometry: PropagationGridGeometry,
+    pub properties: PropagationGridProperties,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationGridResponse {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub bbox: Option<[f64; 4]>,
+    pub step: u32,
+    pub count: usize,
+    pub features: Vec<PropagationGridFeature>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSourceProduct {
+    pub product: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_valid_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub expected_interval_secs: i32,
+    pub stale_after_secs: i32,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSource {
+    pub key: String,
+    pub name: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub data_freshness: String,
+    pub enabled: bool,
+    pub license_status: String,
+    pub refresh_interval_secs: Option<i32>,
+    pub stale_after_secs: Option<i32>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub stale: bool,
+    pub products: Vec<PropagationSourceProduct>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropagationSourcesResponse {
+    pub generated_at: DateTime<Utc>,
+    pub sources: Vec<PropagationSource>,
+}
+
+/// GIOŚ source metadata and feed freshness for the air-quality API.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentSource {
+    pub key: String,
+    pub name: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub data_freshness: String,
+    pub enabled: bool,
+    pub license_status: String,
+    pub refresh_interval_secs: Option<i32>,
+    pub stale_after_secs: Option<i32>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub stale: bool,
+}
+
+/// Aggregate air-quality state for the current live sweep.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentSummary {
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub station_count: i64,
+    pub station_with_aqi_count: i64,
+    pub worst_aqi: Option<f64>,
+    pub worst_category: Option<String>,
+    pub mean_aqi: Option<f64>,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub source: Option<EnvironmentSource>,
+}
+
+/// One station plus its current overall AQI, when available.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentStation {
+    pub id: Uuid,
+    pub source_key: String,
+    pub external_id: String,
+    pub name: String,
+    pub city: Option<String>,
+    pub voivodeship: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub location_precision: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub aqi: Option<f64>,
+    pub category: Option<String>,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+}
+
+/// One latest `env_current` variable: overall AQI or a pollutant sub-index.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentCurrent {
+    pub variable: String,
+    pub value: Option<f64>,
+    pub unit: String,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub fetched_at: DateTime<Utc>,
+    pub quality: String,
+    pub category: Option<String>,
+    pub critical: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvironmentStationDetail {
+    pub station: EnvironmentStation,
+    pub current: Vec<EnvironmentCurrent>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AirQualityStationQuery {
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub aqi: Option<u32>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// UKE broadcast source metadata and feed freshness.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastSource {
+    pub key: String,
+    pub name: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub data_freshness: String,
+    pub enabled: bool,
+    pub license_status: String,
+    pub refresh_interval_secs: Option<i32>,
+    pub stale_after_secs: Option<i32>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub stale: bool,
+}
+
+/// Aggregate broadcast network/multiplex/site counts and current transmitter
+/// count for one service (`dab` or `dvb`).
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastSummary {
+    pub service: String,
+    pub source_key: String,
+    pub generated_at: DateTime<Utc>,
+    pub network_count: i64,
+    pub multiplex_count: i64,
+    pub site_count: i64,
+    pub transmitter_count: i64,
+    pub as_of: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub source: Option<BroadcastSource>,
+}
+
+/// One broadcast network with current site/transmitter counts.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastNetwork {
+    pub id: i64,
+    pub key: String,
+    pub label: String,
+    pub standard: String,
+    pub scope: String,
+    pub operator: Option<String>,
+    pub is_experimental: bool,
+    pub multiplex_count: i64,
+    pub site_count: i64,
+    pub transmitter_count: i64,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+}
+
+/// One block layer of a broadcast network. A MUXR3 block layer is not an
+/// ensemble: one block can span several regions, and the official ensemble ID
+/// stays null.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastMultiplex {
+    pub id: i64,
+    pub key: String,
+    pub block: String,
+    pub frequency_hz: i64,
+    pub bandwidth_hz: i32,
+    pub region_label: Option<String>,
+    pub status: String,
+    pub official_ensemble_id: Option<i32>,
+    pub official_network_id: Option<i32>,
+    pub official_transport_stream_id: Option<i32>,
+    pub valid_from: Option<NaiveDate>,
+    pub valid_to: Option<NaiveDate>,
+    pub site_count: i64,
+    pub transmitter_count: i64,
+    pub transmitters: Vec<BroadcastTransmitter>,
+}
+
+/// One network with every block layer and transmitter permit.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastNetworkDetail {
+    pub network: BroadcastNetwork,
+    pub multiplexes: Vec<BroadcastMultiplex>,
+}
+
+/// One broadcast site as exposed by the list and detail endpoints.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastSite {
+    pub id: i64,
+    pub source_key: String,
+    pub external_id: String,
+    pub name: String,
+    pub city: Option<String>,
+    pub address: Option<String>,
+    pub voivodeship: Option<String>,
+    pub site_type: Option<String>,
+    pub height_amsl_m: Option<f64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub transmitter_count: i64,
+    pub networks: Vec<String>,
+    pub blocks: Vec<String>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+}
+
+/// One site with its current transmitters.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastSiteDetail {
+    pub site: BroadcastSite,
+    pub transmitters: Vec<BroadcastTransmitter>,
+}
+
+/// One broadcast transmitter permit row, joined to its site, multiplex, and
+/// network.
+///
+/// `radiation_pattern` is the source's 36-point horizontal pattern (or null
+/// for an omnidirectional antenna). Official EId/SId/ONID/NID/TSID values are
+/// never inferred and live on the multiplex as nullable fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastTransmitter {
+    pub id: i64,
+    pub site_id: i64,
+    pub site_external_id: String,
+    pub site_name: String,
+    pub network: BroadcastTransmitterNetwork,
+    pub multiplex_id: i64,
+    pub multiplex_key: String,
+    pub block: String,
+    pub frequency_hz: i64,
+    pub bandwidth_hz: i32,
+    pub decision_number: String,
+    pub decision_date: Option<NaiveDate>,
+    pub permit_status: String,
+    pub is_experimental: bool,
+    pub is_current: bool,
+    pub erp_watts: Option<f64>,
+    pub erp_dbw: Option<f64>,
+    pub antenna_height_agl_m: Option<f64>,
+    pub site_height_amsl_m: Option<f64>,
+    pub polarization: Option<String>,
+    pub antenna_type: Option<String>,
+    pub antenna_configuration: Option<String>,
+    pub radiation_pattern: Option<Value>,
+    pub system: String,
+    pub valid_from: Option<NaiveDate>,
+    pub valid_to: Option<NaiveDate>,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+}
+
+/// Network identity embedded in a transmitter row.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastTransmitterNetwork {
+    pub id: i64,
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BroadcastNetworkQuery {
+    pub q: Option<String>,
+    pub scope: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BroadcastSiteQuery {
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub voivodeship: Option<String>,
+    pub network: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One amateur network in the catalogue. `enabled` is the effective gate:
+/// the network must be enabled and its source must be enabled and
+/// licence-approved. Counts are zero while the gate is closed, but the row is
+/// still listed so the UI can show a pending source.
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurNetwork {
+    pub network_id: String,
+    pub name: String,
+    pub mode: String,
+    pub operator: Option<String>,
+    pub homepage: Option<String>,
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub auth_mode: String,
+    pub enabled: bool,
+    pub license_status: String,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub node_count: i64,
+    pub talkgroup_count: i64,
+    pub reflector_count: i64,
+}
+
+/// A node count for one decoded mode (a multi-mode PZK row counts once per
+/// mode).
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurModeCount {
+    pub mode: String,
+    pub node_count: i64,
+}
+
+/// Aggregate amateur counts, per-network state, and per-mode node totals.
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurSummary {
+    pub generated_at: DateTime<Utc>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub total_nodes: i64,
+    pub total_talkgroups: i64,
+    pub total_reflectors: i64,
+    pub networks: Vec<AmateurNetwork>,
+    pub modes: Vec<AmateurModeCount>,
+}
+
+/// One talkgroup row. The internal `raw` column is never selected.
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurTalkgroup {
+    pub id: i64,
+    pub network_id: String,
+    pub network_name: String,
+    pub tgid: i32,
+    pub name: String,
+    pub description: Option<String>,
+    pub country_code: Option<String>,
+    pub language: Option<String>,
+    pub timeslot: Option<i16>,
+    pub bridge: Option<String>,
+    pub external_id: String,
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One repeater/node row with its provenance. `lat`/`lon` are null for
+/// sources that publish no coordinates (AllStar).
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurNode {
+    pub id: i64,
+    pub network_id: String,
+    pub network_name: String,
+    pub external_id: String,
+    pub callsign: Option<String>,
+    pub name: Option<String>,
+    pub modes: Vec<String>,
+    pub freq_hz: Option<i64>,
+    pub offset_hz: Option<i64>,
+    pub color_code: Option<i16>,
+    pub ran: Option<i16>,
+    pub nac: Option<i16>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub location_text: Option<String>,
+    pub country_code: Option<String>,
+    pub status: Option<String>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// One reflector row with its provenance. `host` is the public reflector
+/// hostname or address; no owner data is stored.
+#[derive(Debug, Clone, Serialize)]
+pub struct AmateurReflector {
+    pub id: i64,
+    pub network_id: String,
+    pub network_name: String,
+    pub external_id: String,
+    pub designator: Option<String>,
+    pub name: Option<String>,
+    pub modules: Vec<String>,
+    pub host: Option<String>,
+    pub port: Option<i32>,
+    pub country_code: Option<String>,
+    pub sponsor: Option<String>,
+    pub last_verified_at: Option<DateTime<Utc>>,
+    pub source_key: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurSummaryQuery {
+    pub country: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurNetworkQuery {
+    pub country: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurTalkgroupQuery {
+    pub network: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurNodeQuery {
+    pub network: Option<String>,
+    pub mode: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub country: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmateurReflectorQuery {
+    pub network: Option<String>,
+    pub q: Option<String>,
+    pub country: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One current maritime feature from SIPAM or EMODnet Human Activities.
+///
+/// `properties` is the factual `attributes` object with the SIPAM CC BY-NC-SA
+/// free-text keys (`description`, `comments`, `notes`,
+/// `additional_description`) and any `raw` key removed. `geometry` is GeoJSON
+/// and `bbox` is `[min_lon, min_lat, max_lon, max_lat]`; both are null when the
+/// row has no geometry.
+#[derive(Debug, Clone, Serialize)]
+pub struct MaritimeFeature {
+    pub id: Uuid,
+    pub source: String,
+    pub dataset: String,
+    pub external_id: String,
+    pub name: Option<String>,
+    pub name_short: Option<String>,
+    pub feature_type: String,
+    pub status: Option<String>,
+    pub country: Option<String>,
+    pub valid_from: Option<DateTime<Utc>>,
+    pub valid_to: Option<DateTime<Utc>>,
+    pub license: String,
+    pub attribution: String,
+    pub source_url: String,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+    pub properties: Value,
+    pub geometry: Option<Value>,
+    pub bbox: Option<[f64; 4]>,
+}
+
+/// One current EMODnet bathymetry contour. The surface is not for navigation;
+/// the list response carries that warning in its metadata.
+#[derive(Debug, Clone, Serialize)]
+pub struct MaritimeContour {
+    pub id: i64,
+    pub source: String,
+    pub dataset: String,
+    pub external_id: String,
+    pub elevation_m: i32,
+    pub license: String,
+    pub attribution: String,
+    pub source_url: String,
+    pub fetched_at: DateTime<Utc>,
+    pub geometry: Value,
+    pub bbox: [f64; 4],
+}
+
+/// One current EUSeaMap seabed-habitat polygon. The map is modelled, not a
+/// survey.
+#[derive(Debug, Clone, Serialize)]
+pub struct MaritimeHabitat {
+    pub id: i64,
+    pub source: String,
+    pub dataset: String,
+    pub external_id: String,
+    pub eunis2019_code: Option<String>,
+    pub eunis2019_description: Option<String>,
+    pub eunis_level2: Option<String>,
+    pub substrate: Option<String>,
+    pub biozone: Option<String>,
+    pub energy_class: Option<String>,
+    pub salinity: Option<String>,
+    pub oxygen: Option<String>,
+    pub msfd_bbht: Option<String>,
+    pub license: String,
+    pub attribution: String,
+    pub source_url: String,
+    pub confidence: String,
+    pub fetched_at: DateTime<Utc>,
+    pub geometry: Value,
+    pub bbox: [f64; 4],
+}
+
+/// Bathymetry list response with the mandatory navigation warning.
+#[derive(Debug, Clone, Serialize)]
+pub struct MaritimeBathymetryPage {
+    pub items: Vec<MaritimeContour>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+    pub source: String,
+    pub not_for_navigation: bool,
+    pub notice: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeZoneQuery {
+    #[serde(rename = "type")]
+    pub feature_type: Option<String>,
+    pub bbox: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimePortQuery {
+    #[serde(rename = "type")]
+    pub feature_type: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeFeatureQuery {
+    #[serde(rename = "type")]
+    pub feature_type: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeBathymetryQuery {
+    pub bbox: Option<String>,
+    pub min_elevation_m: Option<i32>,
+    pub max_elevation_m: Option<i32>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeHabitatQuery {
+    pub bbox: Option<String>,
+    pub eunis2019: Option<String>,
+    pub substrate: Option<String>,
+    pub biozone: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MaritimeHumanActivityQuery {
+    #[serde(rename = "type")]
+    pub feature_type: Option<String>,
+    pub q: Option<String>,
+    pub bbox: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }

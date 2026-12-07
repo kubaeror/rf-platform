@@ -75,11 +75,29 @@ DECLARE
     ];
     live_tables text[] := ARRAY[
         'live_repeaters', 'live_repeater_history', 'live_sondes',
-        'sonde_positions', 'web_sdr_receivers', 'web_sdr_checks',
-        'worker_heartbeats'
+        'sonde_positions', 'live_aprs', 'live_mesh_nodes',
+        'mesh_node_positions', 'mesh_node_optouts', 'mesh_source_state',
+        'web_sdr_receivers', 'web_sdr_checks', 'worker_heartbeats'
     ];
     live_read_tables text[] := ARRAY['worker_catalog'];
     live_insert_delete_tables text[] := ARRAY['worker_runs'];
+    -- Worker-runtime-owned external source tables. These are never granted to
+    -- rf_live; the explicit denial check below keeps that contract visible.
+    worker_runtime_tables text[] := ARRAY[
+        'lorawan_gateways',
+        'space_weather_observations', 'space_weather_scales',
+        'space_weather_alerts', 'space_weather_grids',
+        'space_weather_feed_state',
+        'env_stations', 'env_current',
+        'broadcast_networks', 'broadcast_multiplexes', 'broadcast_sites',
+        'broadcast_transmitters', 'broadcast_transmitter_history',
+        'amateur_networks', 'amateur_talkgroups', 'amateur_nodes',
+        'amateur_reflectors', 'amateur_optouts',
+        'external_maritime_features', 'external_bathymetry_contours',
+        'external_seabed_habitats',
+        'infra_atlas_probe',
+        'cell_sites'
+    ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
     ];
@@ -373,6 +391,23 @@ BEGIN
                             privilege_name, relation_name
                         );
                     END IF;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END IF;
+
+    -- rf_live must never write worker-runtime-owned external source tables.
+    IF NOT ('rf_live' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY worker_runtime_tables LOOP
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF has_table_privilege(
+                    'rf_live', format('public.%I', relation_name),
+                    privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_live must not have %s on %s',
+                        privilege_name, relation_name
+                    );
                 END IF;
             END LOOP;
         END LOOP;

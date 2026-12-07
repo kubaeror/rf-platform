@@ -22,8 +22,10 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
+
+use std::collections::{HashMap, HashSet};
 
 use crate::RunStats;
 use crate::receiver_check::ReceiverCheck;
@@ -35,6 +37,198 @@ use crate::receiver_check::ReceiverCheck;
 pub struct GeoPoint {
     pub lat: f64,
     pub lon: f64,
+}
+
+/// One validated APRS station packet ready for `live_aprs`.
+///
+/// `last_seen_at` is ingest time, not the packet timestamp: retention and
+/// freshness must follow receipt, while `observed_at` records the packet clock
+/// when the format carries one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AprsDraft {
+    pub callsign: String,
+    pub base_callsign: String,
+    pub ssid: Option<String>,
+    pub packet_type: &'static str,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub altitude_m: Option<f64>,
+    pub speed_kmh: Option<f64>,
+    pub course_deg: Option<f64>,
+    pub symbol_table: Option<String>,
+    pub symbol_code: Option<String>,
+    pub comment: Option<String>,
+    pub weather: Option<Value>,
+    pub telemetry: Option<Value>,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub last_seen_at: DateTime<Utc>,
+    pub raw: Value,
+    pub confidence: &'static str,
+}
+
+impl AprsDraft {
+    pub fn from_packet(packet: &crate::sources::aprs::AprsPacket, seen_at: DateTime<Utc>) -> Self {
+        Self {
+            callsign: packet.callsign.clone(),
+            base_callsign: packet.base_callsign.clone(),
+            ssid: packet.ssid.clone(),
+            packet_type: packet.packet_type,
+            lat: packet.lat,
+            lon: packet.lon,
+            altitude_m: packet.altitude_m,
+            speed_kmh: packet.speed_kmh,
+            course_deg: packet.course_deg,
+            symbol_table: packet.symbol_table.map(|value| value.to_string()),
+            symbol_code: packet.symbol_code.map(|value| value.to_string()),
+            comment: packet.comment.clone(),
+            weather: packet.weather.clone(),
+            telemetry: packet.telemetry.clone(),
+            observed_at: packet.observed_at,
+            last_seen_at: seen_at,
+            raw: serde_json::json!({ "tnc2": packet.raw }),
+            confidence: packet.confidence,
+        }
+    }
+}
+
+/// One normalized Meshtastic or MeshCore node ready for `live_mesh_nodes`.
+///
+/// Coordinates are WGS84 decimal degrees. `last_seen_at` is the source clock
+/// (`max(seenBy)` or `last_advert`), never the poll time; `first_seen_at` is
+/// our platform's first ingest time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshNodeDraft {
+    /// `MESHTASTIC` or `MESHCORE`.
+    pub source: String,
+    pub node_id: String,
+    pub node_id_native: Option<String>,
+    pub long_name: Option<String>,
+    pub short_name: Option<String>,
+    pub role: Option<String>,
+    pub hardware: Option<String>,
+    pub firmware: Option<String>,
+    pub region: Option<String>,
+    pub modem_preset: Option<String>,
+    pub radio_params: Option<Value>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub altitude_m: Option<i32>,
+    pub precision_bits: Option<i16>,
+    pub battery_pct: Option<i16>,
+    pub voltage_v: Option<f64>,
+    pub snr: Option<f32>,
+    pub rssi: Option<i16>,
+    pub hops: Option<i16>,
+    pub last_seen_at: DateTime<Utc>,
+    pub last_position_at: Option<DateTime<Utc>>,
+    pub source_updated_at: Option<DateTime<Utc>>,
+    pub first_seen_at: DateTime<Utc>,
+    /// Full source object, internal only.
+    pub raw: Value,
+    pub license: &'static str,
+    pub attribution: &'static str,
+    pub confidence: f32,
+    pub row_hash: String,
+}
+
+impl MeshNodeDraft {
+    pub fn has_position(&self) -> bool {
+        self.lat.is_some() && self.lon.is_some()
+    }
+}
+
+/// Conditional-GET/body-hash state for one mesh source.
+#[derive(Debug, Clone, Default)]
+pub struct MeshSourceState {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub body_sha256: Option<String>,
+    pub last_item_count: Option<i32>,
+}
+
+type MeshSourceStateRow = (Option<String>, Option<String>, Option<String>, Option<i32>);
+
+pub async fn load_mesh_source_state(
+    pool: &PgPool,
+    source: &str,
+) -> anyhow::Result<MeshSourceState> {
+    let row: Option<MeshSourceStateRow> = sqlx::query_as(
+        "SELECT etag, last_modified, body_sha256, last_item_count \
+             FROM mesh_source_state WHERE source = $1",
+    )
+    .bind(source)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row
+        .map(
+            |(etag, last_modified, body_sha256, last_item_count)| MeshSourceState {
+                etag,
+                last_modified,
+                body_sha256,
+                last_item_count,
+            },
+        )
+        .unwrap_or_default())
+}
+
+pub async fn record_mesh_source_success(
+    pool: &PgPool,
+    source: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    body_sha256: Option<&str>,
+    item_count: Option<i32>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO mesh_source_state
+             (source, etag, last_modified, body_sha256, last_poll_at,
+              last_success_at, last_item_count, last_error)
+         VALUES ($1, $2, $3, $4, now(), now(), $5, NULL)
+         ON CONFLICT (source) DO UPDATE SET
+             etag = COALESCE(EXCLUDED.etag, mesh_source_state.etag),
+             last_modified = COALESCE(
+                 EXCLUDED.last_modified, mesh_source_state.last_modified
+             ),
+             body_sha256 = COALESCE(
+                 EXCLUDED.body_sha256, mesh_source_state.body_sha256
+             ),
+             last_poll_at = now(),
+             last_success_at = now(),
+             last_item_count = COALESCE(
+                 EXCLUDED.last_item_count, mesh_source_state.last_item_count
+             ),
+             last_error = NULL",
+    )
+    .bind(source)
+    .bind(etag)
+    .bind(last_modified)
+    .bind(body_sha256)
+    .bind(item_count)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn record_mesh_source_error(
+    pool: &PgPool,
+    source: &str,
+    error: &str,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO mesh_source_state (source, last_poll_at, last_error)
+         VALUES ($1, now(), $2)
+         ON CONFLICT (source) DO UPDATE SET
+             last_poll_at = now(),
+             last_error = $2",
+    )
+    .bind(source)
+    .bind(error)
+    .execute(pool)
+    .await?;
+
+    Ok(())
 }
 
 /// A normalized live repeater ready for `live_repeaters`.
@@ -462,6 +656,158 @@ WHERE status = 'ACTIVE'
   AND last_seen_at < now() - interval '30 minutes'
 ";
 
+const UPSERT_APRS_SQL: &str = r"
+INSERT INTO live_aprs
+    (source, callsign, base_callsign, ssid, packet_type, lat, lon, location,
+     altitude_m, speed_kmh, course_deg, symbol_table, symbol_code, comment,
+     weather, telemetry, observed_at, last_seen_at, packet_count, raw, license,
+     attribution, confidence)
+VALUES
+    ('APRS_IS', $1, $2, $3, $4, $5, $6,
+     CASE WHEN $5::double precision IS NULL OR $6::double precision IS NULL
+          THEN NULL
+          ELSE ST_SetSRID(ST_MakePoint($6::double precision, $5::double precision), 4326)::geography
+     END,
+     $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, $17,
+     'AMATEUR_RADIO_PUBLIC', 'APRS-IS / T2POLAND', $18)
+ON CONFLICT (source, callsign) DO UPDATE SET
+    base_callsign = EXCLUDED.base_callsign,
+    ssid = EXCLUDED.ssid,
+    packet_type = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN EXCLUDED.packet_type ELSE live_aprs.packet_type END,
+    lat = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.lat IS NOT NULL THEN EXCLUDED.lat ELSE live_aprs.lat END,
+    lon = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.lon IS NOT NULL THEN EXCLUDED.lon ELSE live_aprs.lon END,
+    location = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) AND EXCLUDED.location IS NOT NULL THEN EXCLUDED.location ELSE live_aprs.location END,
+    altitude_m = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.altitude_m, live_aprs.altitude_m)
+        ELSE live_aprs.altitude_m END,
+    speed_kmh = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.speed_kmh, live_aprs.speed_kmh)
+        ELSE live_aprs.speed_kmh END,
+    course_deg = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.course_deg, live_aprs.course_deg)
+        ELSE live_aprs.course_deg END,
+    symbol_table = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.symbol_table, live_aprs.symbol_table)
+        ELSE live_aprs.symbol_table END,
+    symbol_code = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.symbol_code, live_aprs.symbol_code)
+        ELSE live_aprs.symbol_code END,
+    comment = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.comment, live_aprs.comment)
+        ELSE live_aprs.comment END,
+    weather = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.weather, live_aprs.weather)
+        ELSE live_aprs.weather END,
+    telemetry = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN COALESCE(EXCLUDED.telemetry, live_aprs.telemetry)
+        ELSE live_aprs.telemetry END,
+    observed_at = CASE WHEN (
+            EXCLUDED.observed_at IS NOT NULL
+            AND (live_aprs.observed_at IS NULL
+                 OR EXCLUDED.observed_at >= live_aprs.observed_at)
+        ) THEN EXCLUDED.observed_at ELSE live_aprs.observed_at END,
+    -- Receipt-time fields always advance; an out-of-order packet is still a
+    -- fresh observation of the station and must not disappear from the map.
+    last_seen_at = GREATEST(live_aprs.last_seen_at, EXCLUDED.last_seen_at),
+    packet_count = live_aprs.packet_count + 1,
+    raw = EXCLUDED.raw,
+    confidence = CASE WHEN (
+            EXCLUDED.observed_at IS NULL
+            OR live_aprs.observed_at IS NULL
+            OR EXCLUDED.observed_at >= live_aprs.observed_at
+        ) THEN EXCLUDED.confidence ELSE live_aprs.confidence END
+RETURNING 1
+";
+
+/// Upsert an APRS batch and report how many rows changed current state.
+///
+/// The single transaction keeps a flush atomic. A packet older than the row's
+/// current `observed_at` does not overwrite position/weather/telemetry/type,
+/// but its receipt still advances `last_seen_at`, `packet_count`, and `raw`.
+/// Every accepted packet increments `packet_count`.
+pub async fn upsert_aprs_batch(pool: &PgPool, drafts: &[AprsDraft]) -> anyhow::Result<RunStats> {
+    if drafts.is_empty() {
+        return Ok(RunStats::default());
+    }
+
+    let mut tx = pool.begin().await?;
+    let mut changed = 0_i64;
+
+    for draft in drafts {
+        let updated: Option<i32> = sqlx::query_scalar(UPSERT_APRS_SQL)
+            .bind(&draft.callsign)
+            .bind(&draft.base_callsign)
+            .bind(draft.ssid.as_deref())
+            .bind(draft.packet_type)
+            .bind(draft.lat)
+            .bind(draft.lon)
+            .bind(draft.altitude_m)
+            .bind(draft.speed_kmh)
+            .bind(draft.course_deg)
+            .bind(draft.symbol_table.as_deref())
+            .bind(draft.symbol_code.as_deref())
+            .bind(draft.comment.as_deref())
+            .bind(&draft.weather)
+            .bind(&draft.telemetry)
+            .bind(draft.observed_at)
+            .bind(draft.last_seen_at)
+            .bind(&draft.raw)
+            .bind(draft.confidence)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if updated.is_some() {
+            changed += 1;
+        }
+    }
+
+    tx.commit().await?;
+
+    Ok(RunStats {
+        seen: i64::try_from(drafts.len()).unwrap_or(i64::MAX),
+        changed,
+    })
+}
+
 /// Upsert one sonde position and its current state.
 ///
 /// `live_sondes` keeps the latest position and is marked `ACTIVE`. An
@@ -532,6 +878,8 @@ pub struct WebSdrTarget {
     pub url: String,
     /// Status before this run, used to count transitions.
     pub status: String,
+    /// `WEBSDR`, `KIWISDR`, `OPENWEBRX`, `PHANTOM`, or `OTHER`.
+    pub sdr_type: String,
 }
 
 /// A curated WebSDR receiver ready to upsert.
@@ -544,8 +892,31 @@ pub struct WebSdrReceiverDraft {
     pub bands: Option<String>,
 }
 
+/// One receiver from an approved KiwiSDR directory snapshot.
+///
+/// Imported rows are inserted `is_active=false`; an existing row keeps its
+/// admin-owned fields (notes, created_by, is_active, status, health).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebSdrImportDraft {
+    pub external_id: String,
+    pub name: String,
+    pub url: String,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub bands: Option<String>,
+    pub bands_hz: Option<Value>,
+    pub users_max: Option<i32>,
+    pub ext_api: Option<i16>,
+    pub grid_locator: Option<String>,
+    pub source_url: Option<String>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub confidence: &'static str,
+    pub is_flagged: bool,
+}
+
 const SELECT_ACTIVE_WEBSDR_SQL: &str = r"
-SELECT id, name, url, status
+SELECT id, name, url, status, sdr_type
 FROM web_sdr_receivers
 WHERE is_active
 ORDER BY id
@@ -578,30 +949,39 @@ const UPDATE_WEBSDR_CHECK_SQL: &str = r"
 UPDATE web_sdr_receivers
 SET status = $2,
     users = $3,
-    last_checked_at = $4,
-    last_online_at = CASE WHEN $2 = 'ONLINE' THEN $4 ELSE last_online_at END
+    users_max = COALESCE($4, users_max),
+    ext_api = COALESCE($5, ext_api),
+    bands_hz = COALESCE($6, bands_hz),
+    last_checked_at = $7,
+    last_online_at = CASE WHEN $2 = 'ONLINE' THEN $7 ELSE last_online_at END,
+    health_fail_count = CASE WHEN $2 = 'ONLINE' THEN 0
+                             ELSE health_fail_count + 1 END,
+    last_error = $8
 WHERE id = $1
 ";
 
 const INSERT_WEBSDR_CHECK_SQL: &str = r"
 INSERT INTO web_sdr_checks
-    (receiver_id, checked_at, status, http_status, latency_ms, users, error)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+    (receiver_id, checked_at, status, http_status, latency_ms, users, users_max,
+     sdr_type, error)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ";
 
 /// Load every active receiver for a health-check run.
 pub async fn active_web_sdr_targets(pool: &PgPool) -> anyhow::Result<Vec<WebSdrTarget>> {
-    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(SELECT_ACTIVE_WEBSDR_SQL)
-        .fetch_all(pool)
-        .await?;
+    let rows: Vec<(Uuid, String, String, String, String)> =
+        sqlx::query_as(SELECT_ACTIVE_WEBSDR_SQL)
+            .fetch_all(pool)
+            .await?;
 
     Ok(rows
         .into_iter()
-        .map(|(id, name, url, status)| WebSdrTarget {
+        .map(|(id, name, url, status, sdr_type)| WebSdrTarget {
             id,
             name,
             url,
             status,
+            sdr_type,
         })
         .collect())
 }
@@ -628,6 +1008,71 @@ pub async fn upsert_web_sdr_receiver(
     Ok(id.is_some())
 }
 
+/// Insert or refresh one imported receiver.
+///
+/// The upsert key is `(source, external_id)`. Existing rows keep `is_active`,
+/// `notes`, `created_by`, `status`, `users`, and health columns; the import only
+/// refreshes directory metadata and stages new rows inactive.
+pub async fn upsert_imported_web_sdr(
+    pool: &PgPool,
+    draft: &WebSdrImportDraft,
+) -> anyhow::Result<bool> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO web_sdr_receivers
+             (name, url, location, location_name, bands, bands_hz, users_max,
+              ext_api, grid_locator, source, sdr_type, external_id, source_url,
+              license, attribution, confidence, is_flagged, is_active,
+              last_imported_at)
+         VALUES
+             ($1, $2,
+              CASE WHEN $3::double precision IS NULL OR $4::double precision IS NULL
+                   THEN NULL
+                   ELSE ST_SetSRID(ST_MakePoint($4::double precision, $3::double precision), 4326)::geography
+              END,
+              $5, $6, $7, $8, $9, $10, 'KIWISDR', 'KIWISDR', $11, $12,
+              $13, $14, $15, $16, false, now())
+         ON CONFLICT (source, external_id) WHERE external_id IS NOT NULL
+         DO UPDATE SET
+             name = EXCLUDED.name,
+             url = EXCLUDED.url,
+             location = EXCLUDED.location,
+             location_name = EXCLUDED.location_name,
+             bands = EXCLUDED.bands,
+             bands_hz = EXCLUDED.bands_hz,
+             users_max = EXCLUDED.users_max,
+             ext_api = EXCLUDED.ext_api,
+             grid_locator = EXCLUDED.grid_locator,
+             sdr_type = EXCLUDED.sdr_type,
+             source_url = EXCLUDED.source_url,
+             license = EXCLUDED.license,
+             attribution = EXCLUDED.attribution,
+             confidence = EXCLUDED.confidence,
+             is_flagged = EXCLUDED.is_flagged,
+             last_imported_at = now()
+         RETURNING id",
+    )
+    .bind(&draft.name)
+    .bind(&draft.url)
+    .bind(draft.location.map(|point| point.lat))
+    .bind(draft.location.map(|point| point.lon))
+    .bind(draft.location_name.as_deref())
+    .bind(draft.bands.as_deref())
+    .bind(&draft.bands_hz)
+    .bind(draft.users_max)
+    .bind(draft.ext_api)
+    .bind(draft.grid_locator.as_deref())
+    .bind(&draft.external_id)
+    .bind(draft.source_url.as_deref())
+    .bind(draft.license.as_deref())
+    .bind(draft.attribution.as_deref())
+    .bind(draft.confidence)
+    .bind(draft.is_flagged)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(id.is_some())
+}
+
 /// Update one receiver and append its check to `web_sdr_checks`.
 ///
 /// The update and the history insert share a transaction. Returns `false` when
@@ -645,7 +1090,11 @@ pub async fn record_web_sdr_check(
         .bind(receiver_id)
         .bind(check.status)
         .bind(check.users)
+        .bind(check.users_max)
+        .bind(check.ext_api)
+        .bind(&check.bands_hz)
         .bind(checked_at)
+        .bind(check.error.as_deref())
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -662,6 +1111,8 @@ pub async fn record_web_sdr_check(
         .bind(check.http_status)
         .bind(check.latency_ms)
         .bind(check.users)
+        .bind(check.users_max)
+        .bind(check.sdr_type.as_deref())
         .bind(check.error.as_deref())
         .execute(&mut *tx)
         .await?;
@@ -669,6 +1120,528 @@ pub async fn record_web_sdr_check(
     tx.commit().await?;
 
     Ok(true)
+}
+
+/// Number of mesh rows per multi-row INSERT/UPDATE statement.
+const MESH_BATCH_SIZE: usize = 500;
+
+const SELECT_MESH_EXISTING_SQL: &str = r"
+SELECT node_id,
+       ST_Y(location::geometry)::float8 AS lat,
+       ST_X(location::geometry)::float8 AS lon,
+       row_hash,
+       last_position_at
+FROM live_mesh_nodes
+WHERE source = $1
+";
+
+const UPDATE_MESH_NODE_SQL: &str = r"
+UPDATE live_mesh_nodes SET
+    node_id_native = $3,
+    long_name = $4,
+    short_name = $5,
+    role = $6,
+    hardware = $7,
+    firmware = $8,
+    region = $9,
+    modem_preset = $10,
+    radio_params = $11,
+    location = CASE WHEN $12::double precision IS NULL OR $13::double precision IS NULL
+                    THEN NULL
+                    ELSE ST_SetSRID(ST_MakePoint($13::double precision, $12::double precision), 4326)::geography
+               END,
+    altitude_m = $14,
+    precision_m = $15,
+    battery_level = $16,
+    voltage = $17,
+    snr = $18,
+    rssi = $19,
+    hops = $20,
+    last_seen_at = GREATEST(live_mesh_nodes.last_seen_at, $21),
+    last_position_at = COALESCE($22, live_mesh_nodes.last_position_at),
+    source_updated_at = COALESCE($23, live_mesh_nodes.source_updated_at),
+    raw = $24,
+    license = $25,
+    attribution = $26,
+    confidence = $27,
+    row_hash = $28,
+    updated_at = now()
+WHERE source = $1 AND node_id = $2
+";
+
+const TOUCH_MESH_NODE_SQL: &str = r"
+UPDATE live_mesh_nodes SET
+    last_seen_at = GREATEST(live_mesh_nodes.last_seen_at, $3),
+    last_position_at = COALESCE($4, live_mesh_nodes.last_position_at),
+    updated_at = now()
+WHERE source = $1 AND node_id = $2
+";
+
+/// Load the active suppression set. Workers fail closed when this query fails.
+pub async fn active_mesh_optouts(pool: &PgPool) -> anyhow::Result<HashSet<(String, String)>> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT source, node_id FROM mesh_node_optouts WHERE revoked_at IS NULL")
+            .fetch_all(pool)
+            .await?;
+
+    Ok(rows.into_iter().collect())
+}
+
+/// Delete the live row and all history for one suppressed node.
+async fn purge_mesh_node(tx: &mut Tx<'_>, source: &str, node_id: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM live_mesh_nodes WHERE source = $1 AND node_id = $2")
+        .bind(source)
+        .bind(node_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM mesh_node_positions WHERE source = $1 AND node_id = $2")
+        .bind(source)
+        .bind(node_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Add or re-activate an opt-out and purge the node immediately.
+///
+/// The opt-out row is retained for audit. Revoking it does not restore data;
+/// the node reappears only after a later successful poll.
+pub async fn add_mesh_optout(
+    pool: &PgPool,
+    source: &str,
+    node_id: &str,
+    reason: Option<&str>,
+    requested_by_hash: Option<&str>,
+    created_by: Option<Uuid>,
+) -> anyhow::Result<i64> {
+    let mut tx = pool.begin().await?;
+
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO mesh_node_optouts
+             (source, node_id, reason, requested_by_hash, created_by, status)
+         VALUES ($1, $2, $3, $4, $5, 'ACTIVE')
+         ON CONFLICT (source, node_id) DO UPDATE SET
+             reason = COALESCE(EXCLUDED.reason, mesh_node_optouts.reason),
+             requested_by_hash = COALESCE(
+                 EXCLUDED.requested_by_hash, mesh_node_optouts.requested_by_hash
+             ),
+             created_by = COALESCE(EXCLUDED.created_by, mesh_node_optouts.created_by),
+             status = 'ACTIVE',
+             revoked_at = NULL,
+             revoked_by = NULL,
+             requested_at = now()
+         RETURNING id",
+    )
+    .bind(source)
+    .bind(node_id)
+    .bind(reason)
+    .bind(requested_by_hash)
+    .bind(created_by)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    purge_mesh_node(&mut tx, source, node_id).await?;
+    tx.commit().await?;
+
+    Ok(id)
+}
+
+/// Hard-delete one opt-out row. Used by tests and operators; the admin API
+/// revokes instead so the audit trail survives.
+pub async fn delete_mesh_optout(pool: &PgPool, source: &str, node_id: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM mesh_node_optouts WHERE source = $1 AND node_id = $2")
+        .bind(source)
+        .bind(node_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Mark an opt-out `REVOKED`. Returns `false` for an unknown id.
+pub async fn revoke_mesh_optout(
+    pool: &PgPool,
+    id: i64,
+    revoked_by: Option<Uuid>,
+) -> anyhow::Result<bool> {
+    let changed = sqlx::query(
+        "UPDATE mesh_node_optouts
+         SET status = 'REVOKED', revoked_at = now(), revoked_by = $2
+         WHERE id = $1 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(revoked_by)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    Ok(changed > 0)
+}
+
+/// One existing live mesh row loaded before an upsert.
+#[derive(Debug, Clone)]
+pub struct MeshExisting {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub row_hash: String,
+    pub last_position_at: Option<DateTime<Utc>>,
+}
+
+/// Upsert normalized mesh nodes and append sparse position history.
+///
+/// Active opt-outs are loaded inside the transaction and checked before every
+/// write. Metadata is rewritten only when `row_hash` changes; an unchanged row
+/// only advances `last_seen_at`/`last_position_at`. History is inserted for a
+/// new position, a move of more than 50 m, or a gap of six hours, using the
+/// source timestamp so a redelivery is idempotent.
+pub async fn upsert_mesh_nodes(
+    pool: &PgPool,
+    drafts: &[MeshNodeDraft],
+) -> anyhow::Result<RunStats> {
+    if drafts.is_empty() {
+        return Ok(RunStats::default());
+    }
+
+    let source = drafts[0].source.as_str();
+    if drafts.iter().any(|draft| draft.source != source) {
+        anyhow::bail!("a mesh upsert may contain only one source");
+    }
+
+    let mut tx = pool.begin().await?;
+    let optouts = active_mesh_optouts_in(&mut tx).await?;
+    let mut existing: HashMap<String, MeshExisting> = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<f64>,
+            Option<f64>,
+            String,
+            Option<DateTime<Utc>>,
+        ),
+    >(SELECT_MESH_EXISTING_SQL)
+    .bind(source)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|(node_id, lat, lon, row_hash, last_position_at)| {
+        (
+            node_id,
+            MeshExisting {
+                lat,
+                lon,
+                row_hash,
+                last_position_at,
+            },
+        )
+    })
+    .collect();
+
+    let mut seen = 0_i64;
+    let mut changed = 0_i64;
+    let observed_now = Utc::now();
+    let mut inserts: Vec<&MeshNodeDraft> = Vec::new();
+    let mut history: Vec<&MeshNodeDraft> = Vec::new();
+
+    for draft in drafts {
+        if optouts.contains(&(draft.source.clone(), draft.node_id.clone())) {
+            continue;
+        }
+        seen += 1;
+
+        match existing.get(&draft.node_id).cloned() {
+            Some(row) => {
+                if row.row_hash != draft.row_hash {
+                    bind_mesh_update(&mut tx, draft).await?;
+                    changed += 1;
+                } else {
+                    sqlx::query(TOUCH_MESH_NODE_SQL)
+                        .bind(&draft.source)
+                        .bind(&draft.node_id)
+                        .bind(draft.last_seen_at)
+                        .bind(draft.last_position_at)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+
+                if should_insert_mesh_history(&row, draft, observed_now) {
+                    history.push(draft);
+                }
+            }
+            None => {
+                inserts.push(draft);
+                if draft.has_position() {
+                    history.push(draft);
+                }
+                changed += 1;
+            }
+        }
+
+        let previous_last_position = existing
+            .get(&draft.node_id)
+            .and_then(|row| row.last_position_at);
+        existing.insert(
+            draft.node_id.clone(),
+            MeshExisting {
+                lat: draft.lat,
+                lon: draft.lon,
+                row_hash: draft.row_hash.clone(),
+                last_position_at: draft.last_position_at.or(previous_last_position),
+            },
+        );
+    }
+
+    insert_mesh_nodes_batch(&mut tx, &inserts).await?;
+    insert_mesh_history_batch(&mut tx, &history).await?;
+
+    tx.commit().await?;
+
+    Ok(RunStats { seen, changed })
+}
+
+async fn active_mesh_optouts_in(tx: &mut Tx<'_>) -> anyhow::Result<HashSet<(String, String)>> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT source, node_id FROM mesh_node_optouts WHERE revoked_at IS NULL")
+            .fetch_all(&mut **tx)
+            .await?;
+
+    Ok(rows.into_iter().collect())
+}
+
+async fn insert_mesh_nodes_batch(tx: &mut Tx<'_>, drafts: &[&MeshNodeDraft]) -> anyhow::Result<()> {
+    for chunk in drafts.chunks(MESH_BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO live_mesh_nodes
+                 (source, node_id, node_id_native, long_name, short_name, role,
+                  hardware, firmware, region, modem_preset, radio_params, location,
+                  altitude_m, precision_m, battery_level, voltage, snr, rssi, hops,
+                  last_seen_at, last_position_at, source_updated_at, first_seen_at,
+                  raw, license, attribution, confidence, row_hash)
+             VALUES ",
+        );
+        for (index, draft) in chunk.iter().enumerate() {
+            if index > 0 {
+                query.push(", ");
+            }
+            query.push("(");
+            query.push_bind(&draft.source);
+            query.push(", ");
+            query.push_bind(&draft.node_id);
+            query.push(", ");
+            query.push_bind(draft.node_id_native.as_deref());
+            query.push(", ");
+            query.push_bind(draft.long_name.as_deref());
+            query.push(", ");
+            query.push_bind(draft.short_name.as_deref());
+            query.push(", ");
+            query.push_bind(draft.role.as_deref());
+            query.push(", ");
+            query.push_bind(draft.hardware.as_deref());
+            query.push(", ");
+            query.push_bind(draft.firmware.as_deref());
+            query.push(", ");
+            query.push_bind(draft.region.as_deref());
+            query.push(", ");
+            query.push_bind(draft.modem_preset.as_deref());
+            query.push(", ");
+            query.push_bind(&draft.radio_params);
+            query.push(", ");
+            push_mesh_location(&mut query, draft);
+            query.push(", ");
+            query.push_bind(draft.altitude_m);
+            query.push(", ");
+            query.push_bind(draft.precision_bits);
+            query.push(", ");
+            query.push_bind(draft.battery_pct);
+            query.push(", ");
+            query.push_bind(draft.voltage_v);
+            query.push(", ");
+            query.push_bind(draft.snr);
+            query.push(", ");
+            query.push_bind(draft.rssi);
+            query.push(", ");
+            query.push_bind(draft.hops);
+            query.push(", ");
+            query.push_bind(draft.last_seen_at);
+            query.push(", ");
+            query.push_bind(draft.last_position_at);
+            query.push(", ");
+            query.push_bind(draft.source_updated_at);
+            query.push(", ");
+            query.push_bind(draft.first_seen_at);
+            query.push(", ");
+            query.push_bind(&draft.raw);
+            query.push(", ");
+            query.push_bind(draft.license);
+            query.push(", ");
+            query.push_bind(draft.attribution);
+            query.push(", ");
+            query.push_bind(draft.confidence);
+            query.push(", ");
+            query.push_bind(&draft.row_hash);
+            query.push(")");
+        }
+        query.push(" ON CONFLICT (source, node_id) DO NOTHING");
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+fn push_mesh_location(query: &mut QueryBuilder<Postgres>, draft: &MeshNodeDraft) {
+    query.push("CASE WHEN ");
+    query.push_bind(draft.lat);
+    query.push("::float8 IS NULL OR ");
+    query.push_bind(draft.lon);
+    query.push("::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(");
+    query.push_bind(draft.lon);
+    query.push("::float8, ");
+    query.push_bind(draft.lat);
+    query.push("::float8), 4326)::geography END");
+}
+
+async fn bind_mesh_update(tx: &mut Tx<'_>, draft: &MeshNodeDraft) -> anyhow::Result<()> {
+    sqlx::query(UPDATE_MESH_NODE_SQL)
+        .bind(&draft.source)
+        .bind(&draft.node_id)
+        .bind(draft.node_id_native.as_deref())
+        .bind(draft.long_name.as_deref())
+        .bind(draft.short_name.as_deref())
+        .bind(draft.role.as_deref())
+        .bind(draft.hardware.as_deref())
+        .bind(draft.firmware.as_deref())
+        .bind(draft.region.as_deref())
+        .bind(draft.modem_preset.as_deref())
+        .bind(&draft.radio_params)
+        .bind(draft.lat)
+        .bind(draft.lon)
+        .bind(draft.altitude_m)
+        .bind(draft.precision_bits)
+        .bind(draft.battery_pct)
+        .bind(draft.voltage_v)
+        .bind(draft.snr)
+        .bind(draft.rssi)
+        .bind(draft.hops)
+        .bind(draft.last_seen_at)
+        .bind(draft.last_position_at)
+        .bind(draft.source_updated_at)
+        .bind(&draft.raw)
+        .bind(draft.license)
+        .bind(draft.attribution)
+        .bind(draft.confidence)
+        .bind(&draft.row_hash)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+fn should_insert_mesh_history(
+    row: &MeshExisting,
+    draft: &MeshNodeDraft,
+    now: DateTime<Utc>,
+) -> bool {
+    if !draft.has_position() {
+        return false;
+    }
+    let observed_at = draft.last_position_at.unwrap_or(draft.last_seen_at);
+    let moved = match (row.lat, row.lon, draft.lat, draft.lon) {
+        (Some(old_lat), Some(old_lon), Some(new_lat), Some(new_lon)) => {
+            haversine_km(old_lat, old_lon, new_lat, new_lon) > 0.05
+        }
+        _ => true,
+    };
+    let stale = row
+        .last_position_at
+        .is_none_or(|last| observed_at - last >= chrono::TimeDelta::hours(6))
+        || observed_at > now + chrono::TimeDelta::minutes(15);
+    moved || stale
+}
+
+/// Delete every live row and history point that has an active opt-out.
+///
+/// Workers call this before a run so an opt-out recorded outside the admin API
+/// (CLI/SQL) is still enforced on the next poll.
+pub async fn purge_active_mesh_optouts(pool: &PgPool) -> anyhow::Result<u64> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "DELETE FROM live_mesh_nodes l
+         USING mesh_node_optouts o
+         WHERE o.revoked_at IS NULL
+           AND l.source = o.source
+           AND l.node_id = o.node_id",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let deleted = sqlx::query(
+        "DELETE FROM mesh_node_positions p
+         USING mesh_node_optouts o
+         WHERE o.revoked_at IS NULL
+           AND p.source = o.source
+           AND p.node_id = o.node_id",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(deleted)
+}
+
+async fn insert_mesh_history_batch(
+    tx: &mut Tx<'_>,
+    drafts: &[&MeshNodeDraft],
+) -> anyhow::Result<()> {
+    for chunk in drafts.chunks(MESH_BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO mesh_node_positions
+                 (source, node_id, observed_at, location, altitude_m, precision_m,
+                  snr, rssi, hops, raw)
+             VALUES ",
+        );
+        for (index, draft) in chunk.iter().enumerate() {
+            if index > 0 {
+                query.push(", ");
+            }
+            query.push("(");
+            query.push_bind(&draft.source);
+            query.push(", ");
+            query.push_bind(&draft.node_id);
+            query.push(", ");
+            query.push_bind(draft.last_position_at.unwrap_or(draft.last_seen_at));
+            query.push(", ");
+            push_mesh_point(&mut query, draft);
+            query.push(", ");
+            query.push_bind(draft.altitude_m);
+            query.push(", ");
+            query.push_bind(draft.precision_bits);
+            query.push(", ");
+            query.push_bind(draft.snr);
+            query.push(", ");
+            query.push_bind(draft.rssi);
+            query.push(", ");
+            query.push_bind(draft.hops);
+            query.push(", ");
+            query.push_bind(&draft.raw);
+            query.push(")");
+        }
+        query.push(" ON CONFLICT (source, node_id, observed_at) DO NOTHING");
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+fn push_mesh_point(query: &mut QueryBuilder<Postgres>, draft: &MeshNodeDraft) {
+    query.push("ST_SetSRID(ST_MakePoint(");
+    query.push_bind(draft.lon);
+    query.push("::float8, ");
+    query.push_bind(draft.lat);
+    query.push("::float8), 4326)::geography");
+}
+
+fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    const EARTH_RADIUS_KM: f64 = 6371.0088;
+    let lat1 = lat1.to_radians();
+    let lat2 = lat2.to_radians();
+    let delta_lat = (lat2 - lat1) / 2.0;
+    let delta_lon = (lon2 - lon1).to_radians() / 2.0;
+    let a = delta_lat.sin().powi(2) + lat1.cos() * lat2.cos() * delta_lon.sin().powi(2);
+    2.0 * EARTH_RADIUS_KM * a.sqrt().asin()
 }
 
 #[cfg(test)]
@@ -1173,6 +2146,119 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore]
+    async fn aprs_batch_upsert_keeps_current_state_and_counts_packets(pool: PgPool) {
+        let seen = Utc::now();
+        let first = AprsDraft {
+            callsign: "SQ9IAB-13".to_string(),
+            base_callsign: "SQ9IAB".to_string(),
+            ssid: Some("13".to_string()),
+            packet_type: "WEATHER",
+            lat: Some(49.9815),
+            lon: Some(20.072167),
+            altitude_m: None,
+            speed_kmh: None,
+            course_deg: None,
+            symbol_table: Some("/".to_string()),
+            symbol_code: Some("_".to_string()),
+            comment: Some("op. Rafal".to_string()),
+            weather: Some(json!({"temp_c": 0.56})),
+            telemetry: None,
+            observed_at: Some(seen - Duration::minutes(2)),
+            last_seen_at: seen - Duration::minutes(2),
+            raw: json!({"tnc2": "first"}),
+            confidence: "HIGH",
+        };
+        let stats = upsert_aprs_batch(&pool, std::slice::from_ref(&first))
+            .await
+            .expect("first APRS upsert");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        // A positionless telemetry packet updates the type/telemetry but keeps
+        // the last known position, weather, comment and symbol.
+        let telemetry = AprsDraft {
+            packet_type: "TELEMETRY",
+            lat: None,
+            lon: None,
+            weather: None,
+            telemetry: Some(json!({"format": "TNC2", "sequence": "012"})),
+            observed_at: None,
+            last_seen_at: seen,
+            raw: json!({"tnc2": "second"}),
+            ..first.clone()
+        };
+        let stats = upsert_aprs_batch(&pool, std::slice::from_ref(&telemetry))
+            .await
+            .expect("telemetry APRS upsert");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        // An out-of-order position must not regress position/weather/type, but
+        // its receipt still advances last_seen/packet_count and raw.
+        let older_seen = seen + Duration::minutes(1);
+        let older = AprsDraft {
+            lat: Some(50.0),
+            lon: Some(19.0),
+            packet_type: "POSITION",
+            observed_at: Some(seen - Duration::minutes(5)),
+            last_seen_at: older_seen,
+            raw: json!({"tnc2": "older"}),
+            ..first.clone()
+        };
+        let stats = upsert_aprs_batch(&pool, std::slice::from_ref(&older))
+            .await
+            .expect("old APRS upsert");
+        assert_eq!(
+            stats.changed, 1,
+            "an older packet still advances receipt-time state"
+        );
+
+        type AprsDbRow = (
+            String,
+            f64,
+            f64,
+            Option<Value>,
+            Option<Value>,
+            Option<String>,
+            i32,
+            DateTime<Utc>,
+            String,
+        );
+        let row: AprsDbRow = sqlx::query_as(
+            "SELECT packet_type, ST_Y(location::geometry), ST_X(location::geometry), \
+                    weather, telemetry, comment, packet_count, last_seen_at, raw->>'tnc2' \
+             FROM live_aprs WHERE callsign = 'SQ9IAB-13'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("APRS row");
+        assert_eq!(row.0, "TELEMETRY");
+        assert_eq!(row.1, 49.9815);
+        assert_eq!(row.2, 20.072167);
+        assert_eq!(row.3, Some(json!({"temp_c": 0.56})));
+        assert_eq!(row.4, Some(json!({"format": "TNC2", "sequence": "012"})));
+        assert_eq!(row.5.as_deref(), Some("op. Rafal"));
+        assert_eq!(row.6, 3, "every accepted packet counts");
+        assert_eq!(
+            row.7.timestamp_micros(),
+            older_seen.timestamp_micros(),
+            "last_seen_at uses receipt time even for an older packet"
+        );
+        assert_eq!(row.8, "older", "raw tracks the latest received line");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
     async fn websdr_check_updates_status_and_writes_history(pool: PgPool) {
         type ReceiverStateRow = (
             String,
@@ -1202,6 +2288,10 @@ mod tests {
             http_status: Some(200),
             latency_ms: Some(42),
             users: Some(3),
+            users_max: Some(8),
+            ext_api: Some(0),
+            bands_hz: None,
+            sdr_type: Some("KIWISDR".to_string()),
             error: None,
         };
         assert!(
@@ -1245,6 +2335,10 @@ mod tests {
             http_status: Some(503),
             latency_ms: Some(10),
             users: None,
+            users_max: None,
+            ext_api: None,
+            bands_hz: None,
+            sdr_type: Some("WEBSDR".to_string()),
             error: Some("HTTP 503".to_string()),
         };
         assert!(

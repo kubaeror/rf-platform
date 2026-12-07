@@ -2,6 +2,9 @@ import type { Map as MapLibreMap, VectorTileSource } from 'maplibre-gl'
 
 import type { MapFilters } from '@/stores/ui'
 
+import { CELLS_LAYER_MIN_ZOOM } from '@/features/cells/cells'
+import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'
+
 import { MAX_ZOOM, SOURCE_IDS, TILE_SIZE } from './mapConfig'
 import {
   addLayerForTileLayer,
@@ -14,7 +17,33 @@ import {
 export { SOURCE_IDS }
 
 export type TileLayer = 'stations' | 'links' | 'network_sites'
-export type LiveTileLayer = 'live_repeaters' | 'live_sondes' | 'web_sdrs'
+export type LiveTileLayer =
+  | 'live_repeaters'
+  | 'live_sondes'
+  | 'live_aprs'
+  | 'mesh_nodes'
+  | 'web_sdrs'
+export type CurrentTileLayer =
+  | 'external_sites'
+  | 'osm'
+  | 'broadband_sites'
+  | 'airports'
+  | 'navaids'
+  | 'airspaces'
+  | 'lorawan_gateways'
+  | 'air_quality'
+  | 'broadcast_sites'
+  | 'broadcast_dvb_sites'
+  | 'amateur_nodes'
+  | 'maritime_zones'
+  | 'maritime_ports'
+  | 'maritime_features'
+  | 'bathymetry'
+  | 'seabed_habitats'
+  | 'human_activities'
+  | 'atlas_probes'
+  | 'cell_sites'
+  | 'satellite_positions'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -26,13 +55,67 @@ export const TILE_LAYERS: readonly TileLayer[] = [
 export const LIVE_TILE_LAYERS: readonly LiveTileLayer[] = [
   'live_repeaters',
   'live_sondes',
+  'live_aprs',
+  'mesh_nodes',
   'web_sdrs',
+]
+
+/**
+ * Current-only open-data layers. They are static: no `as_of` snapshot and no
+ * polling version is ever appended to their tile URLs.
+ */
+export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
+  'external_sites',
+  'osm',
+  'broadband_sites',
+  'airports',
+  'navaids',
+  'airspaces',
+  'lorawan_gateways',
+  'air_quality',
+  'broadcast_sites',
+  'broadcast_dvb_sites',
+  'amateur_nodes',
+  'maritime_zones',
+  'maritime_ports',
+  'maritime_features',
+  'bathymetry',
+  'seabed_habitats',
+  'human_activities',
+  'atlas_probes',
+  'cell_sites',
+  'satellite_positions',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
   live_repeaters: SOURCE_IDS.liveRepeaters,
   live_sondes: SOURCE_IDS.liveSondes,
+  live_aprs: SOURCE_IDS.liveAprs,
+  mesh_nodes: SOURCE_IDS.meshNodes,
   web_sdrs: SOURCE_IDS.webSdrs,
+}
+
+const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
+  external_sites: SOURCE_IDS.externalSites,
+  osm: SOURCE_IDS.osm,
+  broadband_sites: SOURCE_IDS.broadbandSites,
+  airports: SOURCE_IDS.airports,
+  navaids: SOURCE_IDS.navaids,
+  airspaces: SOURCE_IDS.airspaces,
+  lorawan_gateways: SOURCE_IDS.lorawanGateways,
+  air_quality: SOURCE_IDS.airQuality,
+  broadcast_sites: SOURCE_IDS.broadcastSites,
+  broadcast_dvb_sites: SOURCE_IDS.broadcastDvbSites,
+  amateur_nodes: SOURCE_IDS.amateurNodes,
+  maritime_zones: SOURCE_IDS.maritimeZones,
+  maritime_ports: SOURCE_IDS.maritimePorts,
+  maritime_features: SOURCE_IDS.maritimeFeatures,
+  bathymetry: SOURCE_IDS.bathymetry,
+  seabed_habitats: SOURCE_IDS.seabedHabitats,
+  human_activities: SOURCE_IDS.humanActivities,
+  atlas_probes: SOURCE_IDS.atlasProbes,
+  cell_sites: SOURCE_IDS.cellSites,
+  satellite_positions: SOURCE_IDS.satellitePositions,
 }
 
 /**
@@ -56,23 +139,43 @@ export function buildLiveTileUrl(
   return `/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt?v=${version}`
 }
 
-function vectorSourceSpecification(url: string): {
+/**
+ * Build the static template for a current-only open-data layer. The hotspot
+ * tile route requires a category, the OSM layer renders from the same
+ * `external_sites` tile layer but is filtered to `source=OSM`, and broadband is
+ * archived whole.
+ */
+export function buildCurrentTileUrl(layer: CurrentTileLayer): string {
+  const path = `/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt`
+
+  if (layer === 'external_sites') {
+    return `${path}?category=HOTSPOT`
+  }
+  if (layer === 'osm') {
+    return `/api/v1/map/tiles/external_sites/{z}/{x}/{y}.mvt?source=OSM`
+  }
+  return path
+}
+
+function vectorSourceSpecification(url: string, minzoom?: number): {
   type: 'vector'
   tiles: string[]
   tileSize: number
   maxzoom: number
+  minzoom?: number
 } {
   return {
     type: 'vector',
     tiles: [url],
     tileSize: TILE_SIZE,
     maxzoom: MAX_ZOOM,
+    ...(minzoom === undefined ? {} : { minzoom }),
   }
 }
 
 /**
  * Add every MVT source in its stable render order: the historical snapshots
- * first, then the live feeds.
+ * first, then the live feeds, then the static open-data layers.
  */
 export function addDataSources(
   map: MapLibreMap,
@@ -92,16 +195,31 @@ export function addDataSources(
       vectorSourceSpecification(buildLiveTileUrl(layer, liveVersion)),
     )
   }
+
+  for (const layer of CURRENT_TILE_LAYERS) {
+    map.addSource(
+      CURRENT_SOURCE_IDS[layer],
+      vectorSourceSpecification(
+        buildCurrentTileUrl(layer),
+        layer === 'cell_sites'
+          ? CELLS_LAYER_MIN_ZOOM
+          : layer === 'satellite_positions'
+            ? SATELLITE_POSITIONS_MIN_ZOOM
+            : undefined,
+      ),
+    )
+  }
 }
 
 /**
  * Point the historical MVT sources at the current `asOf` template.
  *
- * Live sources are excluded: they are current-state only and never accept a
- * snapshot. MapLibre's `VectorTileSource.setTiles` keeps the source and its
- * layers alive, so the map does not flash. When a mock or an older MapLibre
- * lacks it, remove the source and its layers, re-add them, restore the global
- * layer order, and reapply the current filters and visibility.
+ * Live and static open-data sources are excluded: they are current-state only
+ * and never accept a snapshot. MapLibre's `VectorTileSource.setTiles` keeps
+ * the source and its layers alive, so the map does not flash. When a mock or
+ * an older MapLibre lacks it, remove the source and its layers, re-add them,
+ * restore the global layer order, and reapply the current filters and
+ * visibility.
  */
 export function syncSourceTiles(
   map: MapLibreMap,
@@ -198,4 +316,38 @@ export function syncLiveSourceTiles(
   }
 
   return rebuilt
+}
+
+/**
+ * Point the satellite-position source at a fresh SGP4 computation. MapLibre
+ * keeps the source and layers alive; a version query bypasses the tile cache.
+ */
+export function syncSatelliteSourceTiles(
+  map: MapLibreMap,
+  version: number,
+): void {
+  const sourceId = SOURCE_IDS.satellitePositions
+  const url = `${buildCurrentTileUrl('satellite_positions')}?v=${version}`
+  const source = map.getSource(sourceId) as VectorTileSource | undefined
+
+  if (source && typeof source.setTiles === 'function') {
+    source.setTiles([url])
+    return
+  }
+
+  for (const layerId of layersForTileLayer('satellite_positions')) {
+    if (map.getLayer(layerId)) {
+      map.removeLayer(layerId)
+    }
+  }
+  if (source) {
+    map.removeSource(sourceId)
+  }
+
+  map.addSource(
+    sourceId,
+    vectorSourceSpecification(url, SATELLITE_POSITIONS_MIN_ZOOM),
+  )
+  addLayerForTileLayer(map, 'satellite_positions')
+  restoreLayerOrder(map)
 }

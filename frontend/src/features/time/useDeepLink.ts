@@ -159,6 +159,8 @@ export function parseLiveParam(value: string | null): LiveSelection | null {
       return { kind: 'repeater', id }
     case 'sonde':
       return { kind: 'sonde', serial: id }
+    case 'aprs':
+      return { kind: 'aprs', callsign: id }
     case 'websdr':
       return { kind: 'websdr', id }
     default:
@@ -173,6 +175,8 @@ export function formatLiveParam(selection: LiveSelection): string {
       return `repeater:${selection.id}`
     case 'sonde':
       return `sonde:${selection.serial}`
+    case 'aprs':
+      return `aprs:${selection.callsign}`
     case 'websdr':
       return `websdr:${selection.id}`
   }

@@ -9,9 +9,10 @@ import {
 } from '@/features/live/useLive'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import { MapView, type MapHandle } from '@/features/map/MapView'
+import { useDrapGrid } from '@/features/propagation/usePropagation'
 import { useStationDetail } from '@/features/stations/useStations'
 import { useUiStore, type LiveSelection } from '@/stores/ui'
-import type { GeoPoint } from '@/types/api'
+import type { GeoPoint, PropagationDrapFeatureCollection } from '@/types/api'
 
 export function MapPage() {
   const asOf = useUiStore((state) => state.asOf)
@@ -53,6 +54,16 @@ export function MapPage() {
   const { data: selectedStation } = useStationDetail(
     selectedStationId,
     asOf,
+  )
+  const { data: drapGridData } = useDrapGrid(
+    asOf === null && filters.showDrapHaf,
+  )
+  const drapGrid = useMemo<PropagationDrapFeatureCollection | null>(
+    () =>
+      drapGridData
+        ? { type: 'FeatureCollection', features: drapGridData.features }
+        : null,
+    [drapGridData],
   )
 
   const selectedSondeSerial =
@@ -187,6 +198,7 @@ export function MapPage() {
         liveSelection={liveSelection}
         selectedStation={selectedStation ?? null}
         sondeTrack={sondeTrack}
+        drapGrid={drapGrid}
         scanArea={
           scanPoint ? { ...scanPoint, radiusKm: scanRadiusKm } : null
         }

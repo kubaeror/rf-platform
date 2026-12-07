@@ -21,6 +21,9 @@ pub enum Command {
     Run(RunArgs),
     /// Seed the curated WebSDR receiver list from a CSV file.
     SeedWebsdr(SeedWebsdrArgs),
+    /// Import an approved KiwiSDR directory snapshot. Imported rows are staged
+    /// inactive for admin review; this command never scrapes a directory.
+    ImportWebsdr(ImportWebsdrArgs),
 }
 
 /// Arguments for `run`.
@@ -47,6 +50,12 @@ pub enum SourceSelection {
     SondeHub,
     #[value(name = "web-sdr")]
     WebSdr,
+    #[value(name = "aprs")]
+    Aprs,
+    #[value(name = "meshtastic")]
+    Meshtastic,
+    #[value(name = "meshcore")]
+    MeshCore,
 }
 
 impl SourceSelection {
@@ -58,6 +67,9 @@ impl SourceSelection {
             Self::FmPoland => vec![SourceKind::FmPoland],
             Self::SondeHub => vec![SourceKind::SondeHub],
             Self::WebSdr => vec![SourceKind::WebSdr],
+            Self::Aprs => vec![SourceKind::Aprs],
+            Self::Meshtastic => vec![SourceKind::Meshtastic],
+            Self::MeshCore => vec![SourceKind::MeshCore],
         }
     }
 }
@@ -66,6 +78,14 @@ impl SourceSelection {
 #[derive(Debug, Args)]
 pub struct SeedWebsdrArgs {
     /// CSV file with `name,url,lat,lon,location_name,bands`.
+    #[arg(long)]
+    pub file: PathBuf,
+}
+
+/// Arguments for `import-websdr`.
+#[derive(Debug, Args)]
+pub struct ImportWebsdrArgs {
+    /// Approved/curated KiwiSDR directory snapshot (JSON).
     #[arg(long)]
     pub file: PathBuf,
 }
@@ -108,7 +128,32 @@ mod tests {
     }
 
     #[test]
+    fn run_accepts_aprs_source() {
+        let cli = Cli::try_parse_from(["live-workers", "run", "--source", "aprs"]).expect("parse");
+        let Command::Run(args) = cli.command else {
+            panic!("expected run");
+        };
+        assert_eq!(args.source, SourceSelection::Aprs);
+        assert_eq!(args.source.kinds(), vec![SourceKind::Aprs]);
+    }
+
+    #[test]
+    fn run_accepts_mesh_sources() {
+        for (name, expected) in [
+            ("meshtastic", SourceKind::Meshtastic),
+            ("meshcore", SourceKind::MeshCore),
+        ] {
+            let cli =
+                Cli::try_parse_from(["live-workers", "run", "--source", name]).expect("parse");
+            let Command::Run(args) = cli.command else {
+                panic!("expected run");
+            };
+            assert_eq!(args.source.kinds(), vec![expected]);
+        }
+    }
+
+    #[test]
     fn rejects_unknown_sources() {
-        assert!(Cli::try_parse_from(["live-workers", "run", "--source", "aprs"]).is_err());
+        assert!(Cli::try_parse_from(["live-workers", "run", "--source", "unknown"]).is_err());
     }
 }

@@ -5,6 +5,16 @@
  * them to camelCase without changing the backend contract.
  */
 
+import type {
+  BBox,
+  Feature,
+  FeatureCollection,
+  Geometry,
+  MultiPolygon,
+  LineString,
+  Polygon,
+} from 'geojson'
+
 export type Role = 'admin' | 'user'
 
 export type Audibility = 'AUDIBLE' | 'MARGINAL' | 'OUT_OF_RANGE'
@@ -387,6 +397,39 @@ export interface LiveSondeDetail extends LiveSondeSummary {
   positions: SondePosition[]
 }
 
+/** APRS symbol table identifier and code. */
+export interface AprsSymbol {
+  table: string
+  code: string
+}
+
+/** One current APRS station as returned by the list endpoint. */
+export interface LiveAprsSummary {
+  callsign: string
+  base_callsign: string
+  ssid: string | null
+  packet_type: string
+  position: GeoPoint | null
+  altitude_m: number | null
+  speed_kmh: number | null
+  course_deg: number | null
+  symbol: AprsSymbol | null
+  comment: string | null
+  weather: Record<string, number | null> | null
+  telemetry: Record<string, unknown> | null
+  last_seen_at: string
+  confidence: string
+  attribution: string
+}
+
+/** One current APRS station plus its first-seen/provenance fields. */
+export interface LiveAprsDetail extends LiveAprsSummary {
+  observed_at: string | null
+  first_seen_at: string
+  packet_count: number
+  license: string
+}
+
 /** One curated WebSDR receiver. */
 export interface WebSdrSummary {
   id: string
@@ -395,10 +438,16 @@ export interface WebSdrSummary {
   location: GeoPoint | null
   location_name: string | null
   bands: string | null
+  bands_hz: number[][] | null
+  sdr_type: string
   status: string
   users: number | null
+  users_max: number | null
+  ext_api: number | null
   last_checked_at: string | null
   last_online_at: string | null
+  attribution: string | null
+  stale: boolean
 }
 
 /** One receiver in the admin list, including inactive receivers. */
@@ -409,8 +458,17 @@ export interface AdminWebSdrSummary {
   location: GeoPoint | null
   location_name: string | null
   bands: string | null
+  bands_hz: number[][] | null
+  sdr_type: string
   status: string
   users: number | null
+  users_max: number | null
+  ext_api: number | null
+  source: string
+  attribution: string | null
+  last_imported_at: string | null
+  health_fail_count: number
+  last_error: string | null
   notes: string | null
   is_active: boolean
   last_checked_at: string | null
@@ -442,11 +500,87 @@ export interface WebSdrUpdateInput {
   is_active?: boolean
 }
 
+/** One current Meshtastic or MeshCore node. */
+export interface MeshNodeSummary {
+  id: number
+  source: 'MESHTASTIC' | 'MESHCORE'
+  node_id: string
+  node_id_native: string | null
+  long_name: string | null
+  short_name: string | null
+  role: string | null
+  hardware: string | null
+  firmware: string | null
+  region: string | null
+  modem_preset: string | null
+  radio_params: Record<string, number> | null
+  lat: number | null
+  lon: number | null
+  altitude_m: number | null
+  precision_bits: number | null
+  battery_pct: number | null
+  voltage_v: number | null
+  snr: number | null
+  rssi: number | null
+  hops: number | null
+  last_seen_at: string
+  first_seen_at: string
+  confidence: number
+  license: string
+  attribution: string
+}
+
+/** A mesh node plus source-position provenance. */
+export interface MeshNodeDetail extends MeshNodeSummary {
+  last_position_at: string | null
+  source_updated_at: string | null
+  updated_at: string
+}
+
+export interface MeshNodeParams {
+  source?: string
+  role?: string
+  q?: string
+  bbox?: string
+  limit?: number
+  offset?: number
+}
+
+/** Visible mesh counts in the live summary. */
+export interface MeshNodesSummary {
+  total: number
+  meshtastic: number
+  meshcore: number
+}
+
+/** One local mesh opt-out in the admin view. */
+export interface MeshOptoutSummary {
+  id: number
+  source: string
+  node_id: string
+  reason: string | null
+  requested_at: string
+  status: 'ACTIVE' | 'REVOKED'
+  revoked_at: string | null
+  revoked_by: string | null
+  revoked_by_username: string | null
+  evidence_url: string | null
+  notes: string | null
+  created_by: string | null
+  created_by_username: string | null
+  created_at: string
+}
+
+export interface MeshOptoutsResponse {
+  optouts: MeshOptoutSummary[]
+}
+
 /** Counts and freshness timestamps for the live feeds. */
 export interface LiveSummary {
   repeaters: number
   sondes: number
   web_sdrs: number
+  mesh_nodes: MeshNodesSummary
   last_repeater_update: string | null
   last_sonde_update: string | null
   last_web_sdr_check: string | null
@@ -469,9 +603,19 @@ export interface LiveSondeParams {
   offset?: number
 }
 
+export interface LiveAprsParams {
+  bbox?: string
+  q?: string
+  packet_type?: string
+  since?: number
+  limit?: number
+  offset?: number
+}
+
 export interface WebSdrParams {
   bbox?: string
   status?: string
+  sdr_type?: string
   limit?: number
   offset?: number
 }
@@ -558,6 +702,584 @@ export interface AlertEventSummary {
 export type WatchdogsResponse = Page<WatchdogSummary>
 
 export type AlertEventsResponse = Page<AlertEventSummary>
+
+/**
+ * One telecom-operator register entry. `services` and `networks` are opaque
+ * JSONB arrays in the source and must be rendered without assuming a shape.
+ */
+export interface ExternalOperator {
+  id: string
+  source: string
+  external_id: string
+  name: string
+  nip: string | null
+  legal_form: string | null
+  region: string | null
+  status: string | null
+  services: unknown
+  networks: unknown
+  website: string | null
+  entry_date: string | null
+  removal_date: string | null
+  license: string | null
+  attribution: string | null
+  confidence: string | null
+  fetched_at: string
+}
+
+export type ExternalOperatorsResponse = Page<ExternalOperator>
+
+/** One unlicensed-equipment register entry as returned by the list endpoint. */
+export interface Equipment {
+  id: string
+  source: string
+  external_id: string
+  entity_name: string
+  entity_address: string | null
+  legal_form: string | null
+  status: string | null
+  decision_text: string | null
+  application_no: string | null
+  entry_date: string | null
+  planned_use_start_date: string | null
+  station_count: number
+  license: string | null
+  attribution: string | null
+  confidence: string
+  fetched_at: string
+}
+
+export type EquipmentResponse = Page<Equipment>
+
+/** One `Warunki wykorzystania` station row attached to an equipment entry. */
+export interface EquipmentStation {
+  id: number
+  station_id: string | null
+  station_name: string | null
+  city: string | null
+  street: string | null
+  house_no: string | null
+  system_type: string | null
+  cell_type: string | null
+  erp: number | null
+  latitude: number | null
+  longitude: number | null
+  frequency_specs: unknown
+  equipment: unknown
+}
+
+/** One equipment entry plus up to 500 station conditions. */
+export interface EquipmentDetail {
+  equipment: Equipment
+  stations: EquipmentStation[]
+}
+
+/**
+ * One numbering-plan row. `number_raw` is returned verbatim; the UI must never
+ * reformat it, so leading zeroes and range syntax such as `12(5,7)` survive.
+ */
+export interface NumberingPlan {
+  id: number
+  source: string
+  external_id: string
+  category: string
+  number_raw: string
+  number_prefix: string | null
+  number_pattern: string | null
+  number_kind: string | null
+  provider_id: string | null
+  provider_name: string | null
+  zone_ab: string | null
+  zone_name: string | null
+  zone_symbol: string | null
+  numbering_area: string | null
+  number_type: string | null
+  service_code: string | null
+  service_description: string | null
+  service_entity: string | null
+  network: string | null
+  location: string | null
+  date_added: string | null
+  date_deleted: string | null
+  modified_at: string | null
+  license: string | null
+  attribution: string | null
+  confidence: string
+}
+
+export type NumberingPlansResponse = Page<NumberingPlan>
+
+/**
+ * One CelesTrak/SatNOGS satellite catalog row. `categories` contains CelesTrak
+ * group memberships; positions are not part of C4.
+ */
+export interface SatelliteSummary {
+  id: string
+  norad_cat_id: number
+  name: string
+  alt_names: string | null
+  status: string
+  categories: string[]
+  tle_epoch: string | null
+  tle_age_hours: number | null
+  active_transponder_count: number
+  has_transponders: boolean
+}
+
+export type SatellitesResponse = Page<SatelliteSummary>
+
+/**
+ * One visible Packet Broker Mapper gateway. `source_updated_at` is the source
+ * registry update time, not a last-seen time. Owner/contact/raw fields are not
+ * part of the API contract.
+ */
+export interface LorawanGateway {
+  id: number
+  source: string
+  external_id: string
+  net_id: string
+  tenant_id: string
+  gateway_id: string
+  eui: string | null
+  cluster_id: string | null
+  lat: number
+  lon: number
+  altitude_m: number | null
+  altitude_known: boolean
+  accuracy_m: number | null
+  online: boolean | null
+  antenna_placement: string | null
+  antenna_count: number | null
+  fine_timestamps: boolean | null
+  frequency_plan: string | null
+  frequency_plan_source: string
+  source_updated_at: string
+  first_seen_at: string
+  last_synced_at: string
+  license: string | null
+  attribution: string
+  confidence: string
+}
+
+/**
+ * One list row: the representative registration plus its physical-gateway
+ * group metadata. The detail endpoint intentionally returns the bare
+ * `LorawanGateway` shape without these grouping fields.
+ */
+export interface LorawanGatewayGroup extends LorawanGateway {
+  registration_count: number
+  registration_ids: string[]
+}
+
+export type LorawanGatewaysResponse = Page<LorawanGatewayGroup>
+
+export interface LorawanGatewayParams {
+  q?: string
+  bbox?: string
+  online?: boolean
+  tenant?: string
+  placement?: string
+  limit?: number
+  offset?: number
+}
+
+/**
+ * GIOŚ source metadata returned alongside the air-quality summary. The
+ * environment API is current-only; `stale` is derived from the latest AQI
+ * observation and the source's `stale_after_secs`.
+ */
+export interface EnvironmentSource {
+  key: string
+  name: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  data_freshness: string
+  enabled: boolean
+  license_status: string
+  refresh_interval_secs: number | null
+  stale_after_secs: number | null
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_error: string | null
+  stale: boolean
+}
+
+/** Aggregate air-quality state for the current hourly GIOŚ sweep. */
+export interface AirQualitySummary {
+  source_key: string
+  generated_at: string
+  station_count: number
+  station_with_aqi_count: number
+  worst_aqi: number | null
+  worst_category: string | null
+  mean_aqi: number | null
+  as_of: string | null
+  stale: boolean
+  source: EnvironmentSource | null
+}
+
+/**
+ * One air-quality station with its current overall AQI. Partial data is
+ * normal: a station without an overall index has null `aqi`/`category` and
+ * `stale` true even when sub-indices exist.
+ */
+export interface AirQualityStation {
+  id: string
+  source_key: string
+  external_id: string
+  name: string
+  city: string | null
+  voivodeship: string | null
+  lat: number | null
+  lon: number | null
+  location_precision: string
+  license: string | null
+  attribution: string | null
+  aqi: number | null
+  category: string | null
+  observed_at: string | null
+  stale: boolean
+}
+
+/** One latest `env_current` row: the overall AQI or a pollutant sub-index. */
+export interface AirQualityCurrent {
+  variable: string
+  value: number | null
+  unit: string
+  observed_at: string | null
+  fetched_at: string
+  quality: string
+  category: string | null
+  critical: string | null
+}
+
+export interface AirQualityStationDetail {
+  station: AirQualityStation
+  current: AirQualityCurrent[]
+}
+
+export type AirQualityStationsResponse = Page<AirQualityStation>
+
+export interface AirQualityStationsParams {
+  bbox?: string
+  q?: string
+  aqi?: number
+  limit?: number
+  offset?: number
+}
+
+/**
+ * UKE broadcast source metadata. The broadcast API is current-only and derives
+ * `stale` from the latest snapshot plus the source's `stale_after_secs`.
+ */
+export interface BroadcastSource {
+  key: string
+  name: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  data_freshness: string
+  enabled: boolean
+  license_status: string
+  refresh_interval_secs: number | null
+  stale_after_secs: number | null
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_error: string | null
+  stale: boolean
+}
+
+/** Aggregate broadcast network/multiplex/site and current-transmitter counts. */
+export interface BroadcastSummary {
+  service: string
+  source_key: string
+  generated_at: string
+  network_count: number
+  multiplex_count: number
+  site_count: number
+  transmitter_count: number
+  as_of: string | null
+  stale: boolean
+  source: BroadcastSource | null
+}
+
+/** Backwards-compatible DAB alias; the API shape is service-neutral. */
+export type BroadcastDabSummary = BroadcastSummary
+
+/** One broadcast network (multiplex brand) with current site/transmitter counts. */
+export interface BroadcastNetwork {
+  id: number
+  key: string
+  label: string
+  standard: string
+  scope: string
+  operator: string | null
+  is_experimental: boolean
+  multiplex_count: number
+  site_count: number
+  transmitter_count: number
+  first_seen: string
+  last_seen: string
+}
+
+export type BroadcastNetworksResponse = Page<BroadcastNetwork>
+
+/**
+ * One physical broadcast site. `networks` and `blocks` are presentation
+ * summaries of the current transmitters; a block layer is not an ensemble.
+ */
+export interface BroadcastSite {
+  id: number
+  source_key: string
+  external_id: string
+  name: string
+  city: string | null
+  address: string | null
+  voivodeship: string | null
+  site_type: string | null
+  height_amsl_m: number | null
+  lat: number | null
+  lon: number | null
+  transmitter_count: number
+  networks: string[]
+  blocks: string[]
+  license: string | null
+  attribution: string | null
+}
+
+/** One current UKE transmitter permit, joined to its site/network/multiplex. */
+export interface BroadcastTransmitter {
+  id: number
+  site_id: number
+  site_external_id: string
+  site_name: string
+  network: {
+    id: number
+    key: string
+    label: string
+  }
+  multiplex_id: number
+  multiplex_key: string
+  block: string
+  frequency_hz: number
+  bandwidth_hz: number
+  decision_number: string
+  decision_date: string | null
+  permit_status: string
+  is_experimental: boolean
+  is_current: boolean
+  erp_watts: number | null
+  erp_dbw: number | null
+  antenna_height_agl_m: number | null
+  site_height_amsl_m: number | null
+  polarization: string | null
+  antenna_type: string | null
+  antenna_configuration: string | null
+  radiation_pattern: unknown
+  system: string
+  valid_from: string | null
+  valid_to: string | null
+  first_seen: string
+  last_seen: string
+}
+
+export interface BroadcastSiteDetail {
+  site: BroadcastSite
+  transmitters: BroadcastTransmitter[]
+}
+
+export type BroadcastSitesResponse = Page<BroadcastSite>
+
+export interface BroadcastSitesParams {
+  q?: string
+  bbox?: string
+  voivodeship?: string
+  network?: string
+  limit?: number
+  offset?: number
+}
+
+export interface BroadcastNetworksParams {
+  q?: string
+  scope?: string
+  limit?: number
+  offset?: number
+}
+
+/**
+ * Phase C8a amateur-network catalogue. `enabled` is the effective gate:
+ * network enabled AND source enabled AND licence approved. DVRef therefore
+ * appears as a pending, disabled network and never as data.
+ */
+export interface AmateurNetwork {
+  network_id: string
+  name: string
+  mode: string
+  operator: string | null
+  homepage: string | null
+  source_key: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  auth_mode: string
+  enabled: boolean
+  license_status: string
+  data_freshness: string
+  last_success_at: string | null
+  stale: boolean
+  node_count: number
+  talkgroup_count: number
+  reflector_count: number
+}
+
+/** One BrandMeister talkgroup; the internal `raw` payload is never exposed. */
+export interface AmateurTalkgroup {
+  id: number
+  network_id: string
+  network_name: string
+  tgid: number
+  name: string
+  description: string | null
+  country_code: string | null
+  language: string | null
+  timeslot: number | null
+  bridge: string | null
+  external_id: string
+  source_key: string
+  license: string | null
+  attribution: string | null
+  fetched_at: string
+}
+
+/** One PZK/AllStar node; AllStar publishes no coordinates or frequencies. */
+export interface AmateurNode {
+  id: number
+  network_id: string
+  network_name: string
+  external_id: string
+  callsign: string | null
+  name: string | null
+  modes: string[]
+  freq_hz: number | null
+  offset_hz: number | null
+  color_code: number | null
+  ran: number | null
+  nac: number | null
+  lat: number | null
+  lon: number | null
+  location_text: string | null
+  country_code: string | null
+  status: string | null
+  last_seen_at: string | null
+  source_key: string
+  license: string | null
+  attribution: string | null
+  confidence: string
+  fetched_at: string
+}
+
+export type AmateurTalkgroupsResponse = Page<AmateurTalkgroup>
+export type AmateurNodesResponse = Page<AmateurNode>
+export type AmateurReflectorsResponse = Page<AmateurReflector>
+export type AmateurNetworksResponse = Page<AmateurNetwork>
+
+export interface AmateurTalkgroupsParams {
+  network?: string
+  q?: string
+  limit?: number
+  offset?: number
+}
+
+export interface AmateurNodesParams {
+  network?: string
+  mode?: string
+  bbox?: string
+  q?: string
+  status?: string
+  country?: string
+  limit?: number
+  offset?: number
+}
+
+export interface AmateurReflectorsParams {
+  network?: string
+  q?: string
+  country?: string
+  limit?: number
+  offset?: number
+}
+
+export interface AmateurNetworksParams {
+  country?: string
+  limit?: number
+  offset?: number
+}
+
+/** One M17 reflector; the pending DVRef source returns no rows. */
+export interface AmateurReflector {
+  id: number
+  network_id: string
+  network_name: string
+  external_id: string
+  designator: string | null
+  name: string | null
+  modules: string[]
+  host: string | null
+  port: number | null
+  country_code: string | null
+  sponsor: string | null
+  last_verified_at: string | null
+  source_key: string
+  license: string | null
+  attribution: string | null
+  fetched_at: string
+}
+
+/** One non-withdrawn SatNOGS transmitter, transceiver, or transponder. */
+export interface SatelliteTransponder {
+  id: string
+  description: string
+  transmitter_type: string
+  mode: string | null
+  mode_id: number | null
+  uplink_low_hz: number | null
+  uplink_high_hz: number | null
+  downlink_low_hz: number | null
+  downlink_high_hz: number | null
+  baud: number | null
+  invert: boolean
+  status: string
+  service: string | null
+  frequency_violation: boolean
+  unconfirmed: boolean
+  license: string
+  attribution: string
+  citation: string | null
+  updated_at: string | null
+}
+
+/** One satellite plus its metadata and current transponders. */
+export interface SatelliteDetail {
+  id: string
+  norad_cat_id: number
+  name: string
+  alt_names: string | null
+  status: string
+  categories: string[]
+  launched: string | null
+  decayed: string | null
+  operator: string | null
+  countries: string | null
+  website: string | null
+  tle_epoch: string | null
+  tle_age_hours: number | null
+  tle_license: string | null
+  tle_attribution: string | null
+  metadata_license: string | null
+  metadata_attribution: string | null
+  transponders: SatelliteTransponder[]
+}
 
 /** Database versions and size shown on the admin data-status page. */
 export interface DataStatusDatabase {
@@ -655,4 +1377,567 @@ export interface DataStatusResponse {
   active_runs: ActiveIngestRun[]
   sources: DataStatusSource[]
   workers: WorkerStatus[]
+}
+
+/** Allowlisted sort fields for the admin source list. */
+export type SourceSort =
+  | 'key'
+  | 'name'
+  | 'category'
+  | 'data_freshness'
+  | 'last_success_at'
+  | 'enabled'
+  | 'updated_at'
+
+/** One curated source joined with runtime freshness and budget state. */
+export interface SourceStatus {
+  key: string
+  name: string
+  category: string
+  license: string | null
+  attribution: string | null
+  enabled: boolean
+  auth_mode: string
+  key_free: boolean
+  api_key_env: string | null
+  terms_url: string | null
+  license_status: string
+  privacy_review: string | null
+  data_freshness: string
+  refresh_interval_secs: number | null
+  daily_budget: number | null
+  bulk_source_url: string | null
+  stale_after_secs: number | null
+  confidence: string
+  acquisition_mode: string
+  manual_file_types: string[] | null
+  manual_max_bytes: number | null
+  updated_at: string
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_error: string | null
+  stale: boolean
+  last_snapshot_key: string | null
+  budget_used_today: number
+  budget_daily_limit: number | null
+  budget_next_allowed_at: string | null
+}
+
+/** The admin source catalog response. */
+export interface SourcesResponse {
+  sources: SourceStatus[]
+}
+
+/** Inbox states exposed by the manual-import API. */
+export type ManualImportStatus = 'UPLOADED' | 'PARSING' | 'SUCCEEDED' | 'FAILED'
+
+/** One uploaded manual-import file and its processing state. */
+export interface ManualImportSummary {
+  id: number
+  source_key: string
+  filename: string
+  content_sha256: string
+  bytes: number
+  content_type: string | null
+  uploaded_by: string
+  uploaded_by_username: string
+  uploaded_at: string
+  status: ManualImportStatus
+  error: string | null
+  processed_at: string | null
+  license_confirmed: boolean
+}
+
+/** The admin manual-import history response. */
+export interface ManualImportsResponse {
+  imports: ManualImportSummary[]
+  total: number
+}
+
+/** Properties emitted by the `airports` MVT layer. */
+export interface AirportFeatureProperties {
+  id: string
+  ident: string | null
+  icao: string | null
+  iata: string | null
+  name: string
+  airport_type: string | null
+  municipality: string | null
+  elevation_m: number | null
+  scheduled_service: boolean | null
+  source: string
+  license: string | null
+  attribution: string | null
+}
+
+/** Properties emitted by the `navaids` MVT layer. */
+export interface NavaidFeatureProperties {
+  id: string
+  ident: string | null
+  name: string | null
+  navaid_type: string | null
+  frequency_hz: number
+  elevation_m: number | null
+  associated_airport: string | null
+  source: string
+  license: string | null
+  attribution: string | null
+}
+
+/** Properties emitted by the `airspaces` MVT layer. */
+export interface AirspaceFeatureProperties {
+  id: string
+  name: string
+  airspace_class: string | null
+  airspace_type: string | null
+  lower_limit_m: number | null
+  upper_limit_m: number | null
+  source: string
+  license: string | null
+  attribution: string | null
+}
+
+// ---------------------------------------------------------------------------
+// Phase C9a NOAA SWPC propagation API
+// ---------------------------------------------------------------------------
+
+/** Metadata carried by every propagation summary card. */
+export interface PropagationCardMeta {
+  source_key: string
+  as_of: string | null
+  stale: boolean
+}
+
+/** Current Kp values. Official 3-hour and estimated 1-minute stay separate. */
+export interface PropagationGeomagneticCard extends PropagationCardMeta {
+  kp_estimated: number | null
+  kp_estimated_at: string | null
+  kp_3h: number | null
+  kp_3h_valid_at: string | null
+}
+
+/** Current NOAA R/S/G scale snapshot, including the text label per scale. */
+export interface PropagationScalesCard extends PropagationCardMeta {
+  valid_on: string | null
+  lead_day: number | null
+  r_scale: number | null
+  r_text: string | null
+  s_scale: number | null
+  s_text: string | null
+  g_scale: number | null
+  g_text: string | null
+}
+
+export interface PropagationSolarWindCard extends PropagationCardMeta {
+  speed_kms: number | null
+  density_pcm3: number | null
+  bt_nt: number | null
+  bz_nt: number | null
+}
+
+export interface PropagationXrayCard extends PropagationCardMeta {
+  class: string | null
+  flux_wm2: number | null
+}
+
+export interface PropagationProtonCard extends PropagationCardMeta {
+  ge10mev_pfu: number | null
+}
+
+export interface PropagationDrapCard extends PropagationCardMeta {
+  poland_haf_max_mhz: number | null
+  poland_haf_mean_mhz: number | null
+}
+
+export interface PropagationF107Card extends PropagationCardMeta {
+  sfu: number | null
+}
+
+export interface PropagationAlert {
+  id: number
+  product_id: string
+  issue_datetime: string
+  message_code: string | null
+  serial_number: string | null
+  message: string
+  fetched_at: string
+}
+
+export interface PropagationAlertsCard extends PropagationCardMeta {
+  alerts: PropagationAlert[]
+}
+
+/** Current propagation cards; every product group has its own stale flag. */
+export interface PropagationSummary {
+  source_key: string
+  generated_at: string
+  geomagnetic: PropagationGeomagneticCard
+  scales: PropagationScalesCard
+  solar_wind: PropagationSolarWindCard
+  xray: PropagationXrayCard
+  proton: PropagationProtonCard
+  drap: PropagationDrapCard
+  f107: PropagationF107Card
+  alerts: PropagationAlertsCard
+}
+
+/** One scalar observation in a propagation time series. */
+export interface PropagationObservation {
+  id: number
+  product: string
+  component: string
+  valid_at: string
+  value: number | null
+  unit: string
+  quality: string
+  issued_at: string | null
+  fetched_at: string
+}
+
+export interface PropagationSeriesResponse {
+  source_key: string
+  generated_at: string
+  product: string
+  component: string | null
+  hours: number
+  limit: number
+  returned: number
+  truncated: boolean
+  as_of: string | null
+  stale: boolean
+  items: PropagationObservation[]
+}
+
+export interface PropagationAlertsResponse {
+  source_key: string
+  generated_at: string
+  as_of: string | null
+  stale: boolean
+  alerts: PropagationAlert[]
+}
+
+export interface PropagationPoint {
+  lat: number
+  lon: number
+}
+
+export interface PropagationDrapCell extends PropagationPoint {
+  haf_mhz: number
+}
+
+export interface PropagationDrapResponse {
+  source_key: string
+  generated_at: string
+  as_of: string | null
+  stale: boolean
+  requested: PropagationPoint
+  cell: PropagationDrapCell | null
+  poland_haf_max_mhz: number | null
+  poland_haf_mean_mhz: number | null
+}
+
+/** Properties on one D-RAP HAF grid cell. */
+export interface PropagationDrapCellProperties {
+  haf_mhz: number
+  lat: number
+  lon: number
+  valid_at: string
+}
+
+/** Clipped/downsampled D-RAP HAF cells as GeoJSON polygons. */
+export interface PropagationDrapGridResponse {
+  type: 'FeatureCollection'
+  source_key: string
+  generated_at: string
+  as_of: string | null
+  stale: boolean
+  bbox: BBox | null
+  step: number
+  count: number
+  features: Feature<Polygon, PropagationDrapCellProperties>[]
+}
+
+/** `features` is ready to hand to a MapLibre GeoJSON source. */
+export type PropagationDrapFeatureCollection = FeatureCollection<
+  Polygon,
+  PropagationDrapCellProperties
+>
+
+export interface PropagationSourceProduct {
+  product: string
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_valid_at: string | null
+  last_error: string | null
+  expected_interval_secs: number
+  stale_after_secs: number
+  stale: boolean
+}
+
+export interface PropagationSource {
+  key: string
+  name: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  data_freshness: string
+  enabled: boolean
+  license_status: string
+  refresh_interval_secs: number | null
+  stale_after_secs: number | null
+  last_success_at: string | null
+  last_attempt_at: string | null
+  last_error: string | null
+  stale: boolean
+  products: PropagationSourceProduct[]
+}
+
+export interface PropagationSourcesResponse {
+  generated_at: string
+  sources: PropagationSource[]
+}
+
+/**
+ * Phase C12a maritime open data. Every item is current-only; SIPAM NC-SA
+ * free text (`description`, `comments`, `notes`, `additional_description`) is
+ * removed server-side and must never be rendered here.
+ */
+export interface MaritimeFeature {
+  id: string
+  source: string
+  dataset: string
+  external_id: string
+  name: string | null
+  name_short: string | null
+  feature_type: string
+  status: string | null
+  country: string | null
+  valid_from: string | null
+  valid_to: string | null
+  license: string
+  attribution: string
+  source_url: string
+  confidence: string
+  fetched_at: string
+  /** Factual attributes only; numeric values may arrive as strings. */
+  properties: Record<string, unknown>
+  geometry: Geometry | null
+  bbox: BBox | null
+}
+
+/** One EMODnet DTM 2024 contour; the surface is not for navigation. */
+export interface MaritimeContour {
+  id: number
+  source: string
+  dataset: string
+  external_id: string
+  elevation_m: number
+  license: string
+  attribution: string
+  source_url: string
+  fetched_at: string
+  geometry: LineString
+  bbox: BBox
+}
+
+/** One modelled EUSeaMap seabed-habitat polygon. */
+export interface MaritimeHabitat {
+  id: number
+  source: string
+  dataset: string
+  external_id: string
+  eunis2019_code: string | null
+  eunis2019_description: string | null
+  eunis_level2: string | null
+  substrate: string | null
+  biozone: string | null
+  energy_class: string | null
+  salinity: string | null
+  oxygen: string | null
+  msfd_bbht: string | null
+  license: string
+  attribution: string
+  source_url: string
+  confidence: string
+  fetched_at: string
+  geometry: MultiPolygon
+  bbox: BBox
+}
+
+export type MaritimeFeaturesResponse = Page<MaritimeFeature>
+export type MaritimeHabitatsResponse = Page<MaritimeHabitat>
+
+/** Bathymetry page plus the mandatory navigation warning metadata. */
+export interface MaritimeBathymetryResponse extends Page<MaritimeContour> {
+  source: string
+  not_for_navigation: boolean
+  notice: string
+}
+
+export interface MaritimeZonesParams {
+  type?: string
+  bbox?: string
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimePortsParams {
+  type?: string
+  q?: string
+  bbox?: string
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimeFeaturesParams {
+  type?: string
+  q?: string
+  bbox?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimeBathymetryParams {
+  bbox?: string
+  min_elevation_m?: number
+  max_elevation_m?: number
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimeHabitatsParams {
+  bbox?: string
+  eunis2019?: string
+  substrate?: string
+  biozone?: string
+  limit?: number
+  offset?: number
+}
+
+export interface MaritimeHumanActivitiesParams {
+  type?: string
+  q?: string
+  bbox?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+/**
+ * Phase C13a RIPE Atlas probe list. Coordinates are approximate: RIPE Atlas
+ * publishes obfuscated locations, so the UI must label them as approximate.
+ * A probe without geometry keeps null `lat`/`lon`/`geometry`/`bbox`.
+ * `description` and owner free text are never part of this payload.
+ */
+export interface AtlasProbe {
+  id: number
+  status: string | null
+  status_id: number | null
+  country_code: string | null
+  /** Convenience ASN: IPv4 when present, otherwise IPv6. */
+  asn: number | null
+  asn_v4: number | null
+  asn_v6: number | null
+  is_anchor: boolean | null
+  is_public: boolean | null
+  tags: string[]
+  prefix_v4: string | null
+  prefix_v6: string | null
+  first_connected: string | null
+  last_connected: string | null
+  total_uptime: number | null
+  lat: number | null
+  lon: number | null
+  precision: string
+  source: string
+  license: string
+  attribution: string
+  external_url: string
+  geometry: Geometry | null
+  bbox: BBox | null
+}
+
+export type AtlasProbesResponse = Page<AtlasProbe>
+
+export interface AtlasProbesParams {
+  status?:
+    | 'connected'
+    | 'disconnected'
+    | 'abandoned'
+    | 'never_connected'
+    | 'written_off'
+    | 'all'
+  country?: string
+  bbox?: string
+  q?: string
+  limit?: number
+  offset?: number
+}
+
+/**
+ * Phase C14a OpenCelliD cell observation. `precision` is always `"estimated"`:
+ * the source publishes community-estimated positions, not exact tower
+ * coordinates. A row without a usable Polish coordinate keeps null
+ * `lat`/`lon`/`geometry`/`bbox` and is available by id only; the bbox list
+ * cannot return it. `raw` is never part of the payload.
+ */
+export interface CellSite {
+  id: number
+  source: string
+  external_id: string
+  radio: string
+  mcc: number
+  mnc: number | null
+  lac: number | null
+  cid: number | null
+  pci_psc: number | null
+  range_m: number | null
+  samples: number | null
+  first_seen_at: string | null
+  updated_at: string | null
+  fetched_at: string
+  precision: string
+  license: string
+  attribution: string
+  lat: number | null
+  lon: number | null
+  geometry: Geometry | null
+  bbox: BBox | null
+}
+
+export type CellSitesResponse = Page<CellSite>
+
+export interface CellSitesParams {
+  /** Required by the API: `minLon,minLat,maxLon,maxLat`. */
+  bbox: string
+  radio?: string
+  mcc?: number
+  mnc?: number
+  limit?: number
+  offset?: number
+}
+
+/**
+ * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
+ * disabled/pending with `record_count=0` and must stay a notice only.
+ */
+export interface InfraSource {
+  key: string
+  name: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  enabled: boolean
+  license_status: string
+  data_freshness: string
+  last_success_at: string | null
+  last_attempt_at: string | null
+  stale: boolean
+  record_count: number
+  data_available: boolean
+}
+
+export interface InfraSourcesResponse {
+  sources: InfraSource[]
 }

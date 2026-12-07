@@ -1,0 +1,32 @@
+{
+  "phase": "C11b",
+  "description": "UKE DVB-T/T2 test fixtures. dvb.zip is the full 2026-11-30 dataset-994 snapshot; dvb_edge_* add synthetic edge cases using the same header.",
+  "source": {
+    "dataset": "https://dane.gov.pl/pl/dataset/994",
+    "resources_api": "https://api.dane.gov.pl/1.4/datasets/994/resources?per_page=100",
+    "resource_url": "https://api.dane.gov.pl/media/resources/20261130/wykaz_pozwolen_telewizja.zip",
+    "resource_date": "2026-11-30",
+    "data_date": "2026-11-26",
+    "license": "CC BY 4.0",
+    "attribution": "Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform."
+  },
+  "full_snapshot_sha256": {
+    "uke_994_latest.zip": "6150391e734523789a03f176fa32b080e61f2d961db401da4e5fc8ae77aa3178",
+    "pozwolenia_ntc_r_2026-11-26.csv": "72a72361f8241ccb7219f928680fb929ba9d66b36e18410fbbdc967ab523765a",
+    "pozwolenia_ntc_h_2026-11-26.csv": "8734f71912c89584d133e22eb06cec384a37cdaf026e9fe55cef78f4e91af472"
+  },
+  "files": {
+    "dvb.zip": {
+      "bytes": 117123,
+      "sha256": "6150391e734523789a03f176fa32b080e61f2d961db401da4e5fc8ae77aa3178"
+    },
+    "dvb_edge_r.csv": {
+      "bytes": 4297,
+      "sha256": "c4790b3284092455d9dfaf5cda32676b0954e0fc7c7fc6c2bf00d5b3603243db"
+    },
+    "dvb_edge_h.csv": {
+      "bytes": 2514,
+      "sha256": "f663a26629e6fc806de92c4327afedd8eb27a40f93d9a9ea5c73c0d40db15aeb"
+    }
+  }
+}

@@ -17,8 +17,10 @@ export const POLAND_BOUNDS: [number, number, number, number] = [
 ]
 
 /**
- * MVT source identifiers. They match the backend layer names so a tile can be
- * traced from the network request back to the style source.
+ * MVT source identifiers. Most match the backend layer names so a tile can be
+ * traced from the network request back to the style source. `osm` is a
+ * client-side source id for the `external_sites` tile layer filtered with
+ * `source=OSM`, so it can coexist with the hotspot source.
  */
 export const SOURCE_IDS = {
   stations: 'stations',
@@ -26,5 +28,27 @@ export const SOURCE_IDS = {
   network_sites: 'network_sites',
   liveRepeaters: 'live_repeaters',
   liveSondes: 'live_sondes',
+  liveAprs: 'live_aprs',
+  meshNodes: 'mesh_nodes',
   webSdrs: 'web_sdrs',
+  externalSites: 'external_sites',
+  osm: 'osm',
+  broadbandSites: 'broadband_sites',
+  airports: 'airports',
+  navaids: 'navaids',
+  airspaces: 'airspaces',
+  lorawanGateways: 'lorawan_gateways',
+  airQuality: 'air_quality',
+  broadcastSites: 'broadcast_sites',
+  broadcastDvbSites: 'broadcast_dvb_sites',
+  amateurNodes: 'amateur_nodes',
+  maritimeZones: 'maritime_zones',
+  maritimePorts: 'maritime_ports',
+  maritimeFeatures: 'maritime_features',
+  bathymetry: 'bathymetry',
+  seabedHabitats: 'seabed_habitats',
+  humanActivities: 'human_activities',
+  atlasProbes: 'atlas_probes',
+  cellSites: 'cell_sites',
+  satellitePositions: 'satellite_positions',
 } as const

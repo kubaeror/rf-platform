@@ -7,11 +7,12 @@ use std::time::Duration;
 use anyhow::bail;
 use chrono::Utc;
 use clap::Parser;
-use live_workers::cli::{Cli, Command, RunArgs, SeedWebsdrArgs};
+use live_workers::cli::{Cli, Command, ImportWebsdrArgs, RunArgs, SeedWebsdrArgs};
 use live_workers::config::Config;
 use live_workers::context::WorkerContext;
 use live_workers::heartbeat::{
-    HeartbeatStatus, record_worker_run, run_locked, run_maintenance, upsert_heartbeat,
+    HeartbeatStatus, record_worker_run, run_locked, run_maintenance_with_retention,
+    upsert_heartbeat,
 };
 use live_workers::redact::short_error;
 use live_workers::{RunStats, SourceKind, run_source};
@@ -38,6 +39,10 @@ async fn main() -> anyhow::Result<()> {
         Command::SeedWebsdr(args) => {
             let config = Config::from_env()?;
             seed_websdr(args, config).await
+        }
+        Command::ImportWebsdr(args) => {
+            let config = Config::from_env()?;
+            import_websdr(args, config).await
         }
     }
 }
@@ -69,7 +74,11 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         let ctx = ctx.clone();
         tasks.spawn(async move { source_loop(kind, ctx).await });
     }
-    tasks.spawn(async move { maintenance_loop(ctx.pool.clone()).await });
+    let maintenance_hours = ctx.config.aprs_retention_hours;
+    let mesh_position_days = ctx.config.mesh_position_retention_days;
+    tasks.spawn(async move {
+        maintenance_loop(ctx.pool.clone(), maintenance_hours, mesh_position_days).await
+    });
 
     let outcome = tokio::select! {
         _ = shutdown_signal() => None,
@@ -95,8 +104,21 @@ fn selected_sources(args: &RunArgs, config: &Config) -> anyhow::Result<Vec<Sourc
     if !config.sondehub_enabled {
         kinds.retain(|kind| *kind != SourceKind::SondeHub);
     }
+    if !config.aprs_enabled || config.aprs_callsign.trim().is_empty() {
+        kinds.retain(|kind| *kind != SourceKind::Aprs);
+    }
+    if !config.meshtastic_enabled {
+        kinds.retain(|kind| *kind != SourceKind::Meshtastic);
+    }
+    if !config.meshcore_enabled {
+        kinds.retain(|kind| *kind != SourceKind::MeshCore);
+    }
     if kinds.is_empty() {
-        bail!("no live sources are enabled; set SONDEHUB_ENABLED=true or select another source");
+        bail!(
+            "no live sources are enabled; set SONDEHUB_ENABLED=true, \
+             APRS_ENABLED=true with APRS_CALLSIGN, LIVE_MESHCORE_ENABLED=true, \
+             or select another source"
+        );
     }
     Ok(kinds)
 }
@@ -269,6 +291,12 @@ async fn source_loop(kind: SourceKind, ctx: WorkerContext) -> anyhow::Result<()>
                 tokio::time::sleep(interval).await;
             }
             Err(error) => {
+                // A rejected APRS-IS login is a configuration problem, not a
+                // transient network failure; retrying cannot fix a bad
+                // sponsor callsign and would hot-loop the server.
+                if kind == SourceKind::Aprs && error.to_string().contains("login rejected") {
+                    return Err(error);
+                }
                 failures = failures.saturating_add(1);
                 let delay = backoff_delay(backoff_base, failures, backoff_cap);
                 tracing::warn!(
@@ -283,10 +311,20 @@ async fn source_loop(kind: SourceKind, ctx: WorkerContext) -> anyhow::Result<()>
     }
 }
 
-async fn maintenance_loop(pool: PgPool) -> anyhow::Result<()> {
+async fn maintenance_loop(
+    pool: PgPool,
+    aprs_retention_hours: i64,
+    mesh_position_retention_days: i64,
+) -> anyhow::Result<()> {
     let mut failures = 0_u32;
     loop {
-        match run_maintenance(&pool).await {
+        match run_maintenance_with_retention(
+            &pool,
+            aprs_retention_hours,
+            mesh_position_retention_days,
+        )
+        .await
+        {
             Ok(()) => {
                 failures = 0;
                 tokio::time::sleep(MAINTENANCE_INTERVAL).await;
@@ -336,6 +374,27 @@ async fn seed_websdr(args: SeedWebsdrArgs, config: Config) -> anyhow::Result<()>
     println!(
         "{:<12} seen {:>6} changed {:>6}",
         "web-sdr", stats.seen, stats.changed
+    );
+    Ok(())
+}
+
+async fn import_websdr(args: ImportWebsdrArgs, config: Config) -> anyhow::Result<()> {
+    let pool = PgPoolOptions::new()
+        .max_connections(POOL_MAX_CONNECTIONS)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&config.database_url)
+        .await?;
+
+    let stats = live_workers::sources::web_sdr::import_kiwi_directory(
+        &pool,
+        &args.file,
+        config.websdr_import_bbox,
+    )
+    .await?;
+
+    println!(
+        "{:<12} seen {:>6} changed {:>6}",
+        "websdr-import", stats.seen, stats.changed
     );
     Ok(())
 }
@@ -408,7 +467,7 @@ mod tests {
         };
 
         let kinds = selected_sources(&args, &config).expect("sources");
-        assert_eq!(kinds.len(), 3);
+        assert_eq!(kinds.len(), 4);
         assert!(!kinds.contains(&SourceKind::SondeHub));
     }
 
@@ -424,6 +483,54 @@ mod tests {
 
         let error = selected_sources(&args, &config).expect_err("no enabled source");
         assert!(error.to_string().contains("no live sources are enabled"));
+    }
+
+    #[test]
+    fn aprs_is_skipped_until_enabled_and_configured() {
+        let disabled = Config::from_lookup(|_| None).expect("config");
+        let args = RunArgs {
+            source: live_workers::cli::SourceSelection::All,
+            once: false,
+        };
+        assert!(
+            !selected_sources(&args, &disabled)
+                .expect("sources")
+                .contains(&SourceKind::Aprs)
+        );
+
+        let enabled = Config::from_lookup(|key| match key {
+            "APRS_ENABLED" => Some("true".to_string()),
+            "APRS_CALLSIGN" => Some("SP5ABC".to_string()),
+            _ => None,
+        })
+        .expect("config");
+        assert!(
+            selected_sources(&args, &enabled)
+                .expect("sources")
+                .contains(&SourceKind::Aprs)
+        );
+    }
+
+    #[test]
+    fn meshcore_is_skipped_until_explicitly_enabled() {
+        let disabled = Config::from_lookup(|_| None).expect("config");
+        let args = RunArgs {
+            source: live_workers::cli::SourceSelection::All,
+            once: false,
+        };
+        let kinds = selected_sources(&args, &disabled).expect("sources");
+        assert!(kinds.contains(&SourceKind::Meshtastic));
+        assert!(!kinds.contains(&SourceKind::MeshCore));
+
+        let enabled = Config::from_lookup(|key| match key {
+            "LIVE_MESHCORE_ENABLED" => Some("true".to_string()),
+            "LIVE_MESHTASTIC_ENABLED" => Some("false".to_string()),
+            _ => None,
+        })
+        .expect("config");
+        let kinds = selected_sources(&args, &enabled).expect("sources");
+        assert!(!kinds.contains(&SourceKind::Meshtastic));
+        assert!(kinds.contains(&SourceKind::MeshCore));
     }
 
     #[tokio::test]

@@ -10,6 +10,9 @@ import {
   KeyRound,
   LogOut,
   Radio,
+  RadioTower,
+  Sun,
+  Upload,
   UserRound,
   Users,
 } from 'lucide-react'
@@ -73,6 +76,18 @@ export function UserMenu() {
               Watchdogi
             </Link>
           </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link to="/open-data">
+              <Database />
+              Dane otwarte
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link to="/propagation">
+              <Sun />
+              Propagacja
+            </Link>
+          </DropdownMenuItem>
 
           {isAdmin ? (
             <>
@@ -97,9 +112,21 @@ export function UserMenu() {
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>
+                <Link to="/admin/sources">
+                  <RadioTower />
+                  Źródła
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
                 <Link to="/admin/workers">
                   <Activity />
                   Workery
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/manual-imports">
+                  <Upload />
+                  Importy ręczne
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>

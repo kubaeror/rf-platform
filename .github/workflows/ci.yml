@@ -305,6 +305,12 @@ jobs:
         env:
           DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 
+      - name: Worker runtime DB tests
+        run: (cd backend && cargo test -p worker-runtime -- --ignored)
+        env:
+          DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+          REDIS_URL: redis://localhost:6379
+
   backup-restore:
     name: backup-restore
     if: github.event_name != 'schedule'
@@ -677,7 +683,7 @@ jobs:
       (github.event_name == 'push' && github.ref == 'refs/heads/Master'))
     needs: [test, frontend, migrations, backup-restore, docker, e2e]
     runs-on: ubuntu-24.04
-    # Six cold Rust/frontend builds plus Trivy scans. Four images share the
+    # Seven cold Rust/frontend builds plus Trivy scans. Five images share the
     # backend context, so the GHA cache keeps repeat runs shorter.
     timeout-minutes: 60
     permissions:
@@ -703,6 +709,9 @@ jobs:
           - image: watchdog
             context: backend
             file: Dockerfile.watchdog
+          - image: worker-runtime
+            context: backend
+            file: Dockerfile.worker-runtime
           - image: backup
             context: deploy/backup
             file: Dockerfile
@@ -863,7 +872,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [api, frontend, ingestor, live-workers, watchdog, backup, migrate]
+        image: [api, frontend, ingestor, live-workers, watchdog, worker-runtime, backup, migrate]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

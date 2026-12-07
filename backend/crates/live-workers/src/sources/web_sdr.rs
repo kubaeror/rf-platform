@@ -17,13 +17,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use reqwest::header::LOCATION;
+use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::task::{Id, JoinSet};
 use url::Url;
 
 use crate::RunStats;
 use crate::context::WorkerContext;
-use crate::db::{self, GeoPoint, WebSdrReceiverDraft};
+use crate::db::{self, GeoPoint, WebSdrImportDraft, WebSdrReceiverDraft};
 use crate::receiver_check::ReceiverCheck;
 use crate::url_guard::{
     ResolvedReceiverUrl, resolve_receiver_url, resolve_redirect_target, validate_receiver_url,
@@ -84,7 +85,7 @@ impl CheckedClient {
     }
 }
 
-/// Check one receiver.
+/// Check one receiver using the generic `/` marker probe.
 ///
 /// `timeout` bounds the whole check: every redirect hop, DNS resolution, and
 /// body read.
@@ -94,8 +95,29 @@ pub async fn check_receiver(
     timeout: Duration,
     allow_private: bool,
 ) -> ReceiverCheck {
+    check_receiver_for(client, url, "OTHER", timeout, allow_private).await
+}
+
+/// Check one receiver, dispatching on `sdr_type`.
+///
+/// KiwiSDR is probed at `/status`, WebSDR at `/~~status`, and every other
+/// receiver falls back to the `/` marker probe. A failed typed probe falls back
+/// to `/` so a version-specific status endpoint never marks a working receiver
+/// offline by itself.
+pub async fn check_receiver_for(
+    client: &CheckedClient,
+    url: &Url,
+    sdr_type: &str,
+    timeout: Duration,
+    allow_private: bool,
+) -> ReceiverCheck {
     let started = Instant::now();
-    match tokio::time::timeout(timeout, check_receiver_inner(client, url, allow_private)).await {
+    match tokio::time::timeout(
+        timeout,
+        check_receiver_for_inner(client, url, sdr_type, allow_private),
+    )
+    .await
+    {
         Ok(check) => check,
         Err(_) => ReceiverCheck::offline(
             None,
@@ -106,20 +128,134 @@ pub async fn check_receiver(
     }
 }
 
-async fn check_receiver_inner(
+async fn check_receiver_for_inner(
+    client: &CheckedClient,
+    url: &Url,
+    sdr_type: &str,
+    allow_private: bool,
+) -> ReceiverCheck {
+    match sdr_type.to_ascii_uppercase().as_str() {
+        "KIWISDR" => {
+            let status_url = match url.join("status") {
+                Ok(url) => url,
+                Err(_) => return marker_check(client, url, allow_private).await,
+            };
+            match fetch_body(client, &status_url, allow_private).await {
+                Ok(fetched) => match parse_kiwi_status(&fetched.body) {
+                    Some(status) => {
+                        let mut check = if status.online {
+                            ReceiverCheck::online(fetched.status, fetched.latency_ms, status.users)
+                        } else {
+                            ReceiverCheck::offline(
+                                Some(fetched.status),
+                                Some(fetched.latency_ms),
+                                status.users,
+                                status
+                                    .offline_reason
+                                    .unwrap_or_else(|| "KiwiSDR reports offline".to_string()),
+                            )
+                        };
+                        check.users_max = status.users_max;
+                        check.ext_api = status.ext_api;
+                        check.bands_hz = status.bands_hz;
+                        check.for_type("KIWISDR")
+                    }
+                    None => marker_check(client, url, allow_private)
+                        .await
+                        .for_type("KIWISDR"),
+                },
+                Err(_) => marker_check(client, url, allow_private)
+                    .await
+                    .for_type("KIWISDR"),
+            }
+        }
+        "WEBSDR" => {
+            let status_url = match url.join("~~status") {
+                Ok(url) => url,
+                Err(_) => {
+                    return marker_check(client, url, allow_private)
+                        .await
+                        .for_type("WEBSDR");
+                }
+            };
+            match fetch_body(client, &status_url, allow_private).await {
+                Ok(fetched) => match parse_websdr_status(&fetched.body) {
+                    Some(status) => {
+                        let mut check = if status.online {
+                            ReceiverCheck::online(fetched.status, fetched.latency_ms, status.users)
+                        } else {
+                            ReceiverCheck::offline(
+                                Some(fetched.status),
+                                Some(fetched.latency_ms),
+                                status.users,
+                                status
+                                    .offline_reason
+                                    .unwrap_or_else(|| "WebSDR reports offline".to_string()),
+                            )
+                        };
+                        check.users_max = status.users_max;
+                        check.for_type("WEBSDR")
+                    }
+                    None => marker_check(client, url, allow_private)
+                        .await
+                        .for_type("WEBSDR"),
+                },
+                Err(_) => marker_check(client, url, allow_private)
+                    .await
+                    .for_type("WEBSDR"),
+            }
+        }
+        "OPENWEBRX" => marker_check(client, url, allow_private)
+            .await
+            .for_type("OPENWEBRX"),
+        "PHANTOM" => marker_check(client, url, allow_private)
+            .await
+            .for_type("PHANTOM"),
+        _ => marker_check(client, url, allow_private).await,
+    }
+}
+
+async fn marker_check(client: &CheckedClient, url: &Url, allow_private: bool) -> ReceiverCheck {
+    match fetch_body(client, url, allow_private).await {
+        Ok(fetched) => {
+            let users = parse_users(&fetched.body);
+            if has_marker(&fetched.body) {
+                ReceiverCheck::online(fetched.status, fetched.latency_ms, users)
+            } else {
+                ReceiverCheck::offline(
+                    Some(fetched.status),
+                    Some(fetched.latency_ms),
+                    users,
+                    "receiver marker not found",
+                )
+            }
+        }
+        Err(check) => check,
+    }
+}
+
+struct FetchedBody {
+    status: i32,
+    latency_ms: i32,
+    body: String,
+}
+
+/// Fetch one receiver URL, following and revalidating redirects manually.
+#[allow(clippy::result_large_err)]
+async fn fetch_body(
     client: &CheckedClient,
     url: &Url,
     allow_private: bool,
-) -> ReceiverCheck {
+) -> Result<FetchedBody, ReceiverCheck> {
     let mut current = match resolve_receiver_url(url.as_str(), allow_private).await {
         Ok(target) => target,
         Err(error) => {
-            return ReceiverCheck::offline(
+            return Err(ReceiverCheck::offline(
                 None,
                 None,
                 None,
                 format!("invalid receiver URL: {error:#}"),
-            );
+            ));
         }
     };
 
@@ -130,54 +266,51 @@ async fn check_receiver_inner(
         let request_client = match client.pinned(&current) {
             Ok(request_client) => request_client,
             Err(error) => {
-                return ReceiverCheck::offline(
+                return Err(ReceiverCheck::offline(
                     None,
                     Some(elapsed_ms(started)),
                     None,
                     format!("building the pinned request failed: {error:#}"),
-                );
+                ));
             }
         };
 
         let response = match request_client.get(current.url.clone()).send().await {
             Ok(response) => response,
             Err(error) => {
-                return ReceiverCheck::offline(
+                return Err(ReceiverCheck::offline(
                     None,
                     Some(elapsed_ms(started)),
                     None,
                     format!("request failed: {error}"),
-                );
+                ));
             }
         };
         let status = response.status();
 
-        // 304 is a redirection-class status but carries no Location and is not
-        // a usable health-check response. Treat it as offline, not as a broken
-        // redirect.
         if status == reqwest::StatusCode::NOT_MODIFIED {
-            return ReceiverCheck::offline(
+            return Err(ReceiverCheck::offline(
                 Some(304),
                 Some(elapsed_ms(started)),
                 None,
                 "HTTP 304 Not Modified",
-            );
+            ));
         }
 
         if status.is_redirection() {
             let redirect_status = Some(i32::from(status.as_u16()));
 
             if redirects >= MAX_REDIRECTS {
-                return ReceiverCheck::offline(
+                return Err(ReceiverCheck::offline(
                     redirect_status,
                     Some(elapsed_ms(started)),
                     None,
                     format!("too many redirects (max {MAX_REDIRECTS})"),
-                );
+                ));
             }
 
             let Some(location) = response.headers().get(LOCATION) else {
-                return ReceiverCheck::offline(
+                return Err(ReceiverCheck::offline(
                     redirect_status,
                     Some(elapsed_ms(started)),
                     None,
@@ -185,85 +318,75 @@ async fn check_receiver_inner(
                         "HTTP {} redirect without a Location header",
                         status.as_u16()
                     ),
-                );
+                ));
             };
             let location = match location.to_str() {
                 Ok(location) => location,
                 Err(_) => {
-                    return ReceiverCheck::offline(
+                    return Err(ReceiverCheck::offline(
                         redirect_status,
                         Some(elapsed_ms(started)),
                         None,
                         "redirect Location is not valid UTF-8",
-                    );
+                    ));
                 }
             };
 
             let next = match current.url.join(location) {
                 Ok(next) => next,
                 Err(error) => {
-                    return ReceiverCheck::offline(
+                    return Err(ReceiverCheck::offline(
                         redirect_status,
                         Some(elapsed_ms(started)),
                         None,
                         format!("invalid redirect target: {error}"),
-                    );
+                    ));
                 }
             };
 
-            let next = match resolve_redirect_target(next.as_str(), allow_private).await {
+            current = match resolve_redirect_target(next.as_str(), allow_private).await {
                 Ok(next) => next,
                 Err(error) => {
-                    return ReceiverCheck::offline(
+                    return Err(ReceiverCheck::offline(
                         redirect_status,
                         Some(elapsed_ms(started)),
                         None,
                         format!("{error:#}"),
-                    );
+                    ));
                 }
             };
-
-            current = next;
             redirects += 1;
             continue;
         }
 
         let latency_ms = elapsed_ms(started);
-        let http_status = Some(i32::from(status.as_u16()));
-
+        let http_status = i32::from(status.as_u16());
         if !status.is_success() {
-            return ReceiverCheck::offline(
-                http_status,
+            return Err(ReceiverCheck::offline(
+                Some(http_status),
                 Some(latency_ms),
                 None,
                 format!("HTTP {}", status.as_u16()),
-            );
+            ));
         }
 
         let body = match read_capped(response).await {
             Ok(body) => body,
             Err(error) => {
-                return ReceiverCheck::offline(
-                    http_status,
+                return Err(ReceiverCheck::offline(
+                    Some(http_status),
                     Some(latency_ms),
                     None,
                     format!("reading response body failed: {error}"),
-                );
+                ));
             }
         };
-        let body = String::from_utf8_lossy(&body);
-        let users = parse_users(&body);
 
-        if has_marker(&body) {
-            return ReceiverCheck::online(i32::from(status.as_u16()), latency_ms, users);
-        }
-
-        return ReceiverCheck::offline(
-            http_status,
-            Some(latency_ms),
-            users,
-            "receiver marker not found",
-        );
+        return Ok(FetchedBody {
+            status: http_status,
+            latency_ms,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        });
     }
 }
 
@@ -383,6 +506,151 @@ fn leading_integer(text: &str) -> Option<i32> {
         return None;
     }
     digits.parse().ok()
+}
+
+/// The subset of a KiwiSDR `/status` response the platform stores.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KiwiStatus {
+    pub online: bool,
+    pub users: Option<i32>,
+    pub users_max: Option<i32>,
+    pub ext_api: Option<i16>,
+    pub bands_hz: Option<serde_json::Value>,
+    pub offline_reason: Option<String>,
+}
+
+/// Parse a KiwiSDR `/status` key=value document.
+///
+/// The response is plain text. `op_email` is deliberately ignored (PII).
+pub fn parse_kiwi_status(body: &str) -> Option<KiwiStatus> {
+    let mut values = HashMap::new();
+    for line in body.lines() {
+        let line = line.trim();
+        if let Some((key, value)) = line.split_once('=') {
+            values.insert(key.trim(), value.trim());
+        }
+    }
+    if !values.contains_key("status") && !values.contains_key("offline") {
+        return None;
+    }
+
+    let status = values.get("status").copied().unwrap_or("");
+    let offline = values.get("offline").copied().unwrap_or("");
+    let online = status.eq_ignore_ascii_case("active") && offline.eq_ignore_ascii_case("no");
+
+    let users = values.get("users").and_then(|value| value.parse().ok());
+    let users_max = values.get("users_max").and_then(|value| value.parse().ok());
+    let ext_api = values
+        .get("ext_api")
+        .and_then(|value| value.parse::<i16>().ok());
+    let bands_hz = values.get("bands").and_then(|value| parse_bands(value));
+
+    Some(KiwiStatus {
+        online,
+        users,
+        users_max,
+        ext_api,
+        bands_hz,
+        offline_reason: (!online).then(|| {
+            if status.is_empty() {
+                "KiwiSDR status is not active".to_string()
+            } else {
+                format!("KiwiSDR status={status} offline={offline}")
+            }
+        }),
+    })
+}
+
+/// Parse `bands=0-30000000` (or comma-separated ranges) into JSON ranges.
+pub fn parse_bands(value: &str) -> Option<serde_json::Value> {
+    let mut ranges = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (low, high) = part.split_once('-')?;
+        let low: i64 = low.trim().parse().ok()?;
+        let high: i64 = high.trim().parse().ok()?;
+        if low < 0 || high < low {
+            return None;
+        }
+        ranges.push(serde_json::json!([low, high]));
+    }
+    (!ranges.is_empty()).then_some(serde_json::Value::Array(ranges))
+}
+
+/// The subset of a WebSDR `~~status` response the platform stores.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebSdrStatus {
+    pub online: bool,
+    pub users: Option<i32>,
+    pub users_max: Option<i32>,
+    pub offline_reason: Option<String>,
+}
+
+/// Parse a WebSDR `~~status` response.
+///
+/// Older receivers answer `ok`; newer ones send a small table whose header
+/// includes a `users` column. A body that is neither is not a status document.
+pub fn parse_websdr_status(body: &str) -> Option<WebSdrStatus> {
+    let trimmed = body.trim();
+    if trimmed.eq_ignore_ascii_case("ok") {
+        return Some(WebSdrStatus {
+            online: true,
+            users: None,
+            users_max: None,
+            offline_reason: None,
+        });
+    }
+
+    let mut max_users = false;
+    let mut users_max = None;
+    let mut users_index = None;
+    let mut users = 0_i32;
+    let mut saw_users = false;
+
+    for line in trimmed.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("maxusers=") {
+            max_users = true;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for token in &tokens {
+            if let Some(value) = token.strip_prefix("maxusers=")
+                && let Ok(value) = value.parse::<i32>()
+            {
+                users_max = Some(value);
+            }
+        }
+        if users_index.is_none() {
+            users_index = tokens.iter().position(|token| *token == "users");
+            if users_index.is_some() {
+                continue;
+            }
+        }
+        if let Some(index) = users_index
+            && let Some(token) = tokens.get(index)
+            && let Ok(value) = token.parse::<i32>()
+        {
+            users = users.saturating_add(value);
+            saw_users = true;
+        }
+    }
+
+    if max_users || users_index.is_some() {
+        return Some(WebSdrStatus {
+            online: true,
+            users: saw_users.then_some(users),
+            users_max,
+            offline_reason: None,
+        });
+    }
+
+    None
 }
 
 fn elapsed_ms(started: Instant) -> i32 {
@@ -512,11 +780,13 @@ fn spawn_check(
     allow_private: bool,
 ) {
     let url = target.url.clone();
+    let sdr_type = target.sdr_type.clone();
     let handle = checks.spawn(async move {
         match validate_receiver_url_syntax(&url, allow_private) {
-            Ok(url) => check_receiver(&client, &url, timeout, allow_private).await,
+            Ok(url) => check_receiver_for(&client, &url, &sdr_type, timeout, allow_private).await,
             Err(error) => {
                 ReceiverCheck::offline(None, None, None, format!("invalid receiver URL: {error:#}"))
+                    .for_type(&sdr_type)
             }
         }
     });
@@ -674,6 +944,173 @@ pub async fn seed_websdr_with_options(
 
     Ok(RunStats {
         seen: i64::try_from(validated.len()).unwrap_or(i64::MAX),
+        changed,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct KiwiDirectory {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    receivers: Vec<KiwiReceiver>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KiwiReceiver {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    offline: bool,
+    #[serde(default)]
+    flagged: bool,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    gps: Option<Vec<f64>>,
+    #[serde(default)]
+    grid: Option<String>,
+    #[serde(default)]
+    bands: Option<Vec<i64>>,
+    #[serde(default)]
+    users_max: Option<i32>,
+    #[serde(default)]
+    ext_api: Option<i16>,
+    #[serde(default)]
+    loc: Option<String>,
+}
+
+/// Parse an approved KiwiSDR directory snapshot.
+///
+/// The file is an operator-supplied, permissioned mirror. This function never
+/// fetches a URL: it filters the supplied rows to the configured bbox and
+/// rejects flagged/offline/missing-position entries.
+pub fn parse_kiwi_directory(
+    content: &str,
+    bbox: crate::config::Bbox,
+) -> anyhow::Result<Vec<WebSdrImportDraft>> {
+    let directory: KiwiDirectory =
+        serde_json::from_str(content).context("parsing the curated KiwiSDR directory")?;
+
+    let source_url = directory
+        .source
+        .clone()
+        .unwrap_or_else(|| "kiwi.json".to_string());
+    let mut drafts = Vec::new();
+
+    for receiver in directory.receivers {
+        if receiver.flagged || receiver.offline {
+            continue;
+        }
+        if !receiver
+            .status
+            .as_deref()
+            .is_some_and(|status| status.eq_ignore_ascii_case("active"))
+        {
+            continue;
+        }
+        let Some(id) = receiver
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let Some(raw_url) = receiver
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        else {
+            continue;
+        };
+        if validate_receiver_url_syntax(raw_url, false).is_err() {
+            continue;
+        }
+        let Some(gps) = receiver.gps.filter(|gps| gps.len() >= 2) else {
+            continue;
+        };
+        let (lat, lon) = (gps[0], gps[1]);
+        if !lat.is_finite()
+            || !lon.is_finite()
+            || !(-90.0..=90.0).contains(&lat)
+            || !(-180.0..=180.0).contains(&lon)
+            || !bbox.contains(lon, lat)
+        {
+            continue;
+        }
+
+        let bands_hz = receiver.bands.as_ref().and_then(|bands| {
+            (bands.len() >= 2).then(|| serde_json::json!([[bands[0], bands[1]]]))
+        });
+        let bands_label = receiver.bands.as_ref().map(|bands| {
+            if bands.len() >= 2 {
+                format!("{}-{}", bands[0], bands[1])
+            } else {
+                bands
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }
+        });
+
+        drafts.push(WebSdrImportDraft {
+            external_id: id.to_string(),
+            name: receiver
+                .name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| raw_url.to_string()),
+            url: raw_url.to_string(),
+            location: Some(GeoPoint { lat, lon }),
+            location_name: receiver.loc.clone().or_else(|| receiver.grid.clone()),
+            bands: bands_label,
+            bands_hz,
+            users_max: receiver.users_max,
+            ext_api: receiver.ext_api,
+            grid_locator: receiver.grid.clone(),
+            source_url: Some(source_url.clone()),
+            license: Some(
+                "KiwiSDR directory reuse requires permission; receiver operator data".to_string(),
+            ),
+            attribution: Some("KiwiSDR / receiver operator".to_string()),
+            confidence: "MEDIUM",
+            is_flagged: false,
+        });
+    }
+
+    Ok(drafts)
+}
+
+/// Import an approved KiwiSDR snapshot into `web_sdr_receivers`.
+///
+/// New rows are staged inactive; existing rows keep `is_active`, `notes`,
+/// `created_by`, and the health/status columns. The command never deletes a
+/// row that is absent from the snapshot.
+pub async fn import_kiwi_directory(
+    pool: &sqlx::PgPool,
+    path: &Path,
+    bbox: crate::config::Bbox,
+) -> anyhow::Result<RunStats> {
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("reading the KiwiSDR directory {}", path.display()))?;
+    let drafts = parse_kiwi_directory(&content, bbox)?;
+
+    let mut changed = 0_i64;
+    for draft in &drafts {
+        if db::upsert_imported_web_sdr(pool, draft).await? {
+            changed += 1;
+        }
+    }
+
+    Ok(RunStats {
+        seen: i64::try_from(drafts.len()).unwrap_or(i64::MAX),
         changed,
     })
 }
@@ -864,6 +1301,17 @@ mod tests {
     ) -> ReceiverCheck {
         let url = validate_receiver_url_syntax(raw, allow_private).expect("test URL");
         check_receiver(client, &url, timeout, allow_private).await
+    }
+
+    async fn check_raw_for(
+        client: &CheckedClient,
+        raw: &str,
+        sdr_type: &str,
+        allow_private: bool,
+        timeout: Duration,
+    ) -> ReceiverCheck {
+        let url = validate_receiver_url_syntax(raw, allow_private).expect("test URL");
+        check_receiver_for(client, &url, sdr_type, timeout, allow_private).await
     }
 
     #[tokio::test]
@@ -1362,8 +1810,8 @@ No location,https://example.com/sdr,,,,
 
         for (index, path) in paths.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO web_sdr_receivers (name, url, status, is_active)
-                 VALUES ($1, $2, 'UNKNOWN', true)",
+                "INSERT INTO web_sdr_receivers (name, url, status, is_active, sdr_type)
+                 VALUES ($1, $2, 'UNKNOWN', true, 'OTHER')",
             )
             .bind(format!("Receiver {index}"))
             .bind(format!("{base}{path}"))
@@ -1374,8 +1822,8 @@ No location,https://example.com/sdr,,,,
 
         // An inactive receiver must never be requested.
         sqlx::query(
-            "INSERT INTO web_sdr_receivers (name, url, status, is_active)
-             VALUES ('Inactive', $1, 'UNKNOWN', false)",
+            "INSERT INTO web_sdr_receivers (name, url, status, is_active, sdr_type)
+             VALUES ('Inactive', $1, 'UNKNOWN', false, 'OTHER')",
         )
         .bind(format!("{base}/inactive"))
         .execute(&pool)
@@ -1440,8 +1888,8 @@ No location,https://example.com/sdr,,,,
             ("Working", format!("{base}/working")),
         ] {
             sqlx::query(
-                "INSERT INTO web_sdr_receivers (name, url, status, is_active)
-                 VALUES ($1, $2, 'UNKNOWN', true)",
+                "INSERT INTO web_sdr_receivers (name, url, status, is_active, sdr_type)
+                 VALUES ($1, $2, 'UNKNOWN', true, 'OTHER')",
             )
             .bind(name)
             .bind(url)
@@ -1533,8 +1981,8 @@ No location,https://example.com/sdr,,,,
 
         for (name, path) in [("DB Error", "/db-error"), ("Working", "/working")] {
             sqlx::query(
-                "INSERT INTO web_sdr_receivers (name, url, status, is_active)
-                 VALUES ($1, $2, 'UNKNOWN', true)",
+                "INSERT INTO web_sdr_receivers (name, url, status, is_active, sdr_type)
+                 VALUES ($1, $2, 'UNKNOWN', true, 'OTHER')",
             )
             .bind(name)
             .bind(format!("{base}{path}"))
@@ -1578,5 +2026,241 @@ No location,https://example.com/sdr,,,,
         .await
         .expect("check history");
         assert_eq!(checked, vec!["Working".to_string()]);
+    }
+
+    #[test]
+    fn parses_kiwi_status_and_ignores_op_email() {
+        let body = "\
+status=active
+offline=no
+name=Silesia | Poland
+op_email=operator@example.test
+users=1
+users_max=8
+ext_api=0
+bands=0-30000000
+gps=(50.00, 19.01)
+grid=JN99mx
+loc=Poland
+";
+        let status = parse_kiwi_status(body).expect("Kiwi status");
+        assert!(status.online);
+        assert_eq!(status.users, Some(1));
+        assert_eq!(status.users_max, Some(8));
+        assert_eq!(status.ext_api, Some(0));
+        assert_eq!(status.bands_hz, Some(serde_json::json!([[0, 30_000_000]])));
+
+        let offline = parse_kiwi_status("status=active\noffline=yes\n").expect("offline status");
+        assert!(!offline.online);
+
+        assert!(parse_kiwi_status("<html>not a status page</html>").is_none());
+    }
+
+    #[test]
+    fn parses_websdr_status_ok_and_table() {
+        let ok = parse_websdr_status("ok\n").expect("ok body");
+        assert!(ok.online);
+        assert_eq!(ok.users, None);
+
+        let table = "\
+maxusers=50  skipmute=0
+name overruns readb. blocks timestamp users
+2-4M  0 20 86914757 1796351629.026442 1
+4-6M  0 20 86959014 1796351629.042256 8
+6-8M  0 20 86914757 1796351629.026442 3
+";
+        let status = parse_websdr_status(table).expect("table body");
+        assert!(status.online);
+        assert_eq!(status.users, Some(12));
+        assert_eq!(status.users_max, Some(50));
+
+        assert!(parse_websdr_status("<html>not a status page</html>").is_none());
+    }
+
+    #[test]
+    fn curated_kiwi_import_filters_and_avoids_scraping() {
+        let content = include_str!("fixtures/kiwi_directory.json");
+        let drafts = parse_kiwi_directory(
+            content,
+            crate::config::Bbox {
+                min_lon: 14.0,
+                min_lat: 49.0,
+                max_lon: 24.5,
+                max_lat: 55.0,
+            },
+        )
+        .expect("curated Kiwi directory");
+
+        assert_eq!(
+            drafts.len(),
+            1,
+            "flagged, offline and outside rows are skipped"
+        );
+        let draft = &drafts[0];
+        assert_eq!(draft.external_id, "kiwi-warsaw");
+        assert_eq!(draft.name, "Warszawa Kiwi");
+        assert_eq!(draft.users_max, Some(8));
+        assert_eq!(draft.bands_hz, Some(serde_json::json!([[0, 30_000_000]])));
+        assert_eq!(draft.confidence, "MEDIUM");
+    }
+
+    #[tokio::test]
+    async fn kiwi_and_websdr_status_probes_dispatch_by_type() {
+        let base = spawn_server(
+            vec![
+                (
+                    "/kiwi/status",
+                    MockResponse::new(
+                        "200 OK",
+                        "status=active\noffline=no\nusers=3\nusers_max=8\next_api=0\nbands=0-30000000\n",
+                    ),
+                ),
+                (
+                    "/kiwi-html/status",
+                    MockResponse::new("200 OK", "<html>not a status page</html>"),
+                ),
+                (
+                    "/kiwi-html/",
+                    MockResponse::new("200 OK", "<title>KiwiSDR</title>"),
+                ),
+                ("/websdr/~~status", MockResponse::new("200 OK", "ok\n")),
+                (
+                    "/table/~~status",
+                    MockResponse::new(
+                        "200 OK",
+                        "maxusers=50  skipmute=0\nname overruns readb. blocks timestamp users\n2-4M 0 20 1 2 5\n4-6M 0 20 1 2 7\n",
+                    ),
+                ),
+                ("/fallback/~~status", MockResponse::new("404 Not Found", "")),
+                (
+                    "/fallback/",
+                    MockResponse::new("200 OK", "<title>WebSDR</title>"),
+                ),
+            ],
+            8,
+        );
+
+        let kiwi = check_raw_for(
+            &test_client(),
+            &format!("{base}/kiwi/"),
+            "KIWISDR",
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(kiwi.status, "ONLINE", "{kiwi:?}");
+        assert_eq!(kiwi.users, Some(3));
+        assert_eq!(kiwi.users_max, Some(8));
+        assert_eq!(kiwi.ext_api, Some(0));
+        assert_eq!(kiwi.sdr_type.as_deref(), Some("KIWISDR"));
+
+        let fallback = check_raw_for(
+            &test_client(),
+            &format!("{base}/kiwi-html/"),
+            "KIWISDR",
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(fallback.status, "ONLINE", "{fallback:?}");
+
+        let websdr = check_raw_for(
+            &test_client(),
+            &format!("{base}/websdr/"),
+            "WEBSDR",
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(websdr.status, "ONLINE", "{websdr:?}");
+
+        let table = check_raw_for(
+            &test_client(),
+            &format!("{base}/table/"),
+            "WEBSDR",
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(table.status, "ONLINE", "{table:?}");
+        assert_eq!(table.users, Some(12));
+        assert_eq!(table.users_max, Some(50));
+
+        let marker = check_raw_for(
+            &test_client(),
+            &format!("{base}/fallback/"),
+            "WEBSDR",
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(marker.status, "ONLINE", "{marker:?}");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn kiwi_import_stages_new_rows_inactive_and_preserves_admin_state(pool: PgPool) {
+        let content = include_str!("fixtures/kiwi_directory.json");
+        let path = std::env::temp_dir().join(format!("kiwi-import-{}.json", Uuid::new_v4()));
+        std::fs::write(&path, content).expect("write Kiwi fixture");
+
+        let bbox = crate::config::Bbox {
+            min_lon: 14.0,
+            min_lat: 49.0,
+            max_lon: 24.5,
+            max_lat: 55.0,
+        };
+        let stats = import_kiwi_directory(&pool, &path, bbox)
+            .await
+            .expect("first import");
+        assert_eq!(
+            stats,
+            RunStats {
+                seen: 1,
+                changed: 1
+            }
+        );
+
+        let row: (String, String, bool, i32, Option<String>) = sqlx::query_as(
+            "SELECT source, sdr_type, is_active, users_max, attribution
+             FROM web_sdr_receivers WHERE external_id = 'kiwi-warsaw'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("imported receiver");
+        assert_eq!(row.0, "KIWISDR");
+        assert_eq!(row.1, "KIWISDR");
+        assert!(!row.2, "new imports are staged inactive");
+        assert_eq!(row.3, 8);
+        assert_eq!(row.4.as_deref(), Some("KiwiSDR / receiver operator"));
+
+        // An admin activation survives a second import.
+        sqlx::query(
+            "UPDATE web_sdr_receivers SET is_active = true WHERE external_id = 'kiwi-warsaw'",
+        )
+        .execute(&pool)
+        .await
+        .expect("admin activation");
+        import_kiwi_directory(&pool, &path, bbox)
+            .await
+            .expect("second import");
+        let active: bool = sqlx::query_scalar(
+            "SELECT is_active FROM web_sdr_receivers WHERE external_id = 'kiwi-warsaw'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("active flag");
+        assert!(active, "import must not overwrite an admin activation");
+
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sdr_receivers")
+            .fetch_one(&pool)
+            .await
+            .expect("receiver count");
+        assert_eq!(
+            count, 1,
+            "the import is idempotent by (source, external_id)"
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 }

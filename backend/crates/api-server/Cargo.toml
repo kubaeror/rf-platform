@@ -14,7 +14,7 @@ name = "api-server"
 path = "src/main.rs"
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal", "time", "net"] }
 tower-http = { version = "0.7.1", features = ["trace", "compression-gzip", "compression-br", "cors"] }
 sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "json", "migrate", "macros"] }
@@ -26,12 +26,15 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 dotenvy = "0.15.7"
 anyhow = "1.0.104"
 argon2 = { version = "0.5.3", features = ["std"] }
+blob-store = { path = "../blob-store" }
+bytes = "1.12.1"
 clap = { version = "4.6.7", features = ["derive"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 csv = "1.4.0"
 hex = "0.4.3"
 rand = "0.10.3"
 sha2 = "0.11.1"
+sgp4 = "2.4.0"
 thiserror = "2.0.21"
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 url = "2.5.8"
@@ -42,3 +45,4 @@ rf-engine = { path = "../rf-engine" }
 tower = { version = "0.5.3", features = ["util"] }
 http-body-util = "0.1.5"
 watchdog-bot = { path = "../watchdog-bot" }
+worker-runtime = { path = "../worker-runtime" }

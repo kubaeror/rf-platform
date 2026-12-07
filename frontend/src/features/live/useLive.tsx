@@ -8,12 +8,18 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { apiFetch } from '@/lib/api'
 import type {
+  LiveAprsDetail,
+  LiveAprsParams,
+  LiveAprsSummary,
   LiveRepeaterDetail,
   LiveRepeaterParams,
   LiveRepeaterSummary,
   LiveSondeDetail,
   LiveSondeParams,
   LiveSondeSummary,
+  MeshNodeDetail,
+  MeshNodeParams,
+  MeshNodeSummary,
   Page,
   WebSdrParams,
   WebSdrSummary,
@@ -33,6 +39,12 @@ export const LIVE_SONDE_REFRESH_MS = 15_000
 
 /** The curated WebSDR receiver checks run once a minute. */
 export const LIVE_WEB_SDR_REFRESH_MS = 60_000
+
+/** APRS is a constant stream; poll the current-state API once a minute. */
+export const LIVE_APRS_REFRESH_MS = 60_000
+
+/** Mesh snapshots change slowly; poll the current-state API once a minute. */
+export const LIVE_MESH_REFRESH_MS = 60_000
 
 /**
  * The curated WebSDR list has no detail endpoint. Its administrative list is
@@ -65,6 +77,59 @@ export function useLiveSondes(params: LiveSondeParams) {
       }),
     placeholderData: keepPreviousData,
     refetchInterval: LIVE_SONDE_REFRESH_MS,
+  })
+}
+
+/** Paginated current APRS station list. */
+export function useLiveAprs(params: LiveAprsParams) {
+  return useQuery({
+    queryKey: ['live-aprs', params],
+    queryFn: ({ signal }) =>
+      apiFetch<Page<LiveAprsSummary>>('/api/v1/live/aprs', {
+        query: params,
+        signal,
+      }),
+    placeholderData: keepPreviousData,
+    refetchInterval: LIVE_APRS_REFRESH_MS,
+  })
+}
+
+/** Paginated current Meshtastic/MeshCore node list. */
+export function useLiveMeshNodes(params: MeshNodeParams) {
+  return useQuery({
+    queryKey: ['live-mesh-nodes', params],
+    queryFn: ({ signal }) =>
+      apiFetch<Page<MeshNodeSummary>>('/api/v1/live/mesh-nodes', {
+        query: params,
+        signal,
+      }),
+    placeholderData: keepPreviousData,
+    refetchInterval: LIVE_MESH_REFRESH_MS,
+  })
+}
+
+/** One mesh node with its typed provenance fields. */
+export function useLiveMeshNodeDetail(id: number | null) {
+  return useQuery({
+    queryKey: ['live-mesh-node', id],
+    queryFn: ({ signal }) =>
+      apiFetch<MeshNodeDetail>(`/api/v1/live/mesh-nodes/${id}`, { signal }),
+    enabled: id !== null,
+    refetchInterval: LIVE_MESH_REFRESH_MS,
+  })
+}
+
+/** One APRS station with weather/telemetry and provenance. */
+export function useLiveAprsDetail(callsign: string | null) {
+  return useQuery({
+    queryKey: ['live-aprs-detail', callsign],
+    queryFn: ({ signal }) =>
+      apiFetch<LiveAprsDetail>(
+        `/api/v1/live/aprs/${encodeURIComponent(callsign ?? '')}`,
+        { signal },
+      ),
+    enabled: Boolean(callsign),
+    refetchInterval: LIVE_APRS_REFRESH_MS,
   })
 }
 

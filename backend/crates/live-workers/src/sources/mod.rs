@@ -10,8 +10,10 @@ use crate::RunStats;
 use crate::config::Config;
 use crate::context::WorkerContext;
 
+pub mod aprs;
 pub mod brandmeister;
 pub mod fm_poland;
+pub mod mesh;
 pub mod sondehub;
 pub mod web_sdr;
 
@@ -22,6 +24,9 @@ pub enum SourceKind {
     FmPoland,
     SondeHub,
     WebSdr,
+    Aprs,
+    Meshtastic,
+    MeshCore,
 }
 
 const ALL_SOURCES: &[SourceKind] = &[
@@ -29,6 +34,9 @@ const ALL_SOURCES: &[SourceKind] = &[
     SourceKind::FmPoland,
     SourceKind::SondeHub,
     SourceKind::WebSdr,
+    SourceKind::Aprs,
+    SourceKind::Meshtastic,
+    SourceKind::MeshCore,
 ];
 
 impl SourceKind {
@@ -44,6 +52,9 @@ impl SourceKind {
             Self::FmPoland => "fm-poland",
             Self::SondeHub => "sondehub",
             Self::WebSdr => "web-sdr",
+            Self::Aprs => "aprs",
+            Self::Meshtastic => "meshtastic",
+            Self::MeshCore => "meshcore",
         }
     }
 
@@ -56,9 +67,12 @@ impl SourceKind {
             "fm-poland" | "fm_poland" => Ok(Self::FmPoland),
             "sondehub" => Ok(Self::SondeHub),
             "web-sdr" | "web_sdr" | "websdr" => Ok(Self::WebSdr),
+            "aprs" => Ok(Self::Aprs),
+            "meshtastic" => Ok(Self::Meshtastic),
+            "meshcore" => Ok(Self::MeshCore),
             other => bail!(
                 "unknown live source {other:?}; expected one of: \
-                 brandmeister, fm-poland, sondehub, web-sdr"
+                 brandmeister, fm-poland, sondehub, web-sdr, aprs, meshtastic, meshcore"
             ),
         }
     }
@@ -70,6 +84,9 @@ impl SourceKind {
             Self::FmPoland => config.fm_poland_interval,
             Self::SondeHub => config.sondehub_max_reconnect,
             Self::WebSdr => config.web_sdr_interval,
+            Self::Aprs => config.aprs_max_reconnect,
+            Self::Meshtastic => config.meshtastic_interval,
+            Self::MeshCore => config.meshcore_interval,
         }
     }
 
@@ -80,6 +97,7 @@ impl SourceKind {
     pub fn expected_interval(self, config: &Config) -> Duration {
         match self {
             Self::SondeHub => Duration::from_secs(120),
+            Self::Aprs => Duration::from_secs(60),
             _ => self.interval(config),
         }
     }
@@ -88,6 +106,7 @@ impl SourceKind {
     pub fn backoff_cap(self, config: &Config) -> Duration {
         match self {
             Self::SondeHub => config.sondehub_max_reconnect,
+            Self::Aprs => config.aprs_max_reconnect,
             _ => Duration::from_secs(900),
         }
     }
@@ -100,6 +119,9 @@ pub async fn run_source(kind: SourceKind, ctx: &WorkerContext) -> anyhow::Result
         SourceKind::FmPoland => fm_poland::run_once(ctx).await,
         SourceKind::SondeHub => sondehub::run_once(ctx).await,
         SourceKind::WebSdr => web_sdr::run_once(ctx).await,
+        SourceKind::Aprs => aprs::run_once(ctx).await,
+        SourceKind::Meshtastic => mesh::run_meshtastic(ctx).await,
+        SourceKind::MeshCore => mesh::run_meshcore(ctx).await,
     }
 }
 
@@ -131,7 +153,7 @@ mod tests {
 
     #[test]
     fn source_kind_rejects_unknown_names() {
-        let error = SourceKind::from_str("aprs").expect_err("unknown source");
+        let error = SourceKind::from_str("unknown").expect_err("unknown source");
         assert!(error.to_string().contains("unknown live source"));
     }
 
@@ -141,6 +163,6 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), SourceKind::all().len());
-        assert_eq!(names.len(), 4);
+        assert_eq!(names.len(), 7);
     }
 }

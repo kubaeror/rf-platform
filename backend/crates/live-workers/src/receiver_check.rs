@@ -7,7 +7,7 @@
 const MAX_ERROR_CHARS: usize = 200;
 
 /// Outcome of one receiver health check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReceiverCheck {
     /// `ONLINE` or `OFFLINE`.
     pub status: &'static str,
@@ -15,6 +15,15 @@ pub struct ReceiverCheck {
     pub latency_ms: Option<i32>,
     /// Best-effort user count parsed from the page, if any.
     pub users: Option<i32>,
+    /// Receiver capacity from a Kiwi `/status` response.
+    pub users_max: Option<i32>,
+    /// Kiwi external-API channel allowance: 0 browser-only, >0 API channels,
+    /// `None` unpublished.
+    pub ext_api: Option<i16>,
+    /// Bands advertised by a Kiwi `/status` response as `[[low_hz, high_hz]]`.
+    pub bands_hz: Option<serde_json::Value>,
+    /// `WEBSDR`, `KIWISDR`, `OPENWEBRX`, `PHANTOM`, or `OTHER`.
+    pub sdr_type: Option<String>,
     /// Short diagnostic; never the response body.
     pub error: Option<String>,
 }
@@ -26,6 +35,10 @@ impl ReceiverCheck {
             http_status: Some(http_status),
             latency_ms: Some(latency_ms),
             users,
+            users_max: None,
+            ext_api: None,
+            bands_hz: None,
+            sdr_type: None,
             error: None,
         }
     }
@@ -41,8 +54,18 @@ impl ReceiverCheck {
             http_status,
             latency_ms,
             users,
+            users_max: None,
+            ext_api: None,
+            bands_hz: None,
+            sdr_type: None,
             error: Some(short_error(error)),
         }
+    }
+
+    /// Attach the receiver type so `web_sdr_checks.sdr_type` records it.
+    pub(crate) fn for_type(mut self, sdr_type: &str) -> Self {
+        self.sdr_type = Some(sdr_type.to_string());
+        self
     }
 }
 

@@ -1,8 +1,8 @@
 \set ON_ERROR_STOP on
 
--- Behavioral checks for the station key-collision rules and the state-history
--- triggers. Runs inside a transaction that is always rolled back, so no test
--- rows remain.
+-- Behavioral checks for the station key-collision rules, the state-history
+-- triggers, and the amateur-network/maritime/Atlas write-isolation contract.
+-- Runs inside a transaction that is always rolled back, so no test rows remain.
 
 BEGIN;
 
@@ -132,6 +132,1567 @@ BEGIN
     AND snapshot_date = '2026-09-30';
   IF state_rows <> 1 THEN
     RAISE EXCEPTION 'expected one network_site_state_history row, got %', state_rows;
+  END IF;
+END $$;
+
+-- LoRaWAN gateways: identity, ranges, and the generated altitude flag.
+INSERT INTO lorawan_gateways
+    (external_id, net_id, tenant_id, gateway_id, eui, latitude, longitude, geom,
+     altitude_m, antenna_count, source_updated_at, first_seen_at, last_synced_at,
+     raw, raw_hash, attribution)
+VALUES
+    ('pb:000013:ttn:gw-1', '000013', 'ttn', 'gw-1', '0011223344556677',
+     52.0, 19.2, ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+     120.0, 1, '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+     '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('a', 64), 'test attribution');
+
+-- The generated flag must be true for a known, non-zero altitude.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM lorawan_gateways
+    WHERE external_id = 'pb:000013:ttn:gw-1'
+      AND altitude_known
+      AND missing_count = 0
+  ) THEN
+    RAISE EXCEPTION 'expected altitude_known and default missing_count';
+  END IF;
+END $$;
+
+-- A missing or zero altitude is unknown, and a NULL EUI is allowed.
+INSERT INTO lorawan_gateways
+    (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+     altitude_m, source_updated_at, first_seen_at, last_synced_at,
+     raw, raw_hash, attribution)
+VALUES
+    ('pb:000013:ttn:gw-2', '000013', 'ttn', 'gw-2', 52.0, 19.2,
+     ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+     0, '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+     '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('b', 64), 'test attribution');
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM lorawan_gateways
+    WHERE external_id = 'pb:000013:ttn:gw-2'
+      AND NOT altitude_known
+      AND eui IS NULL
+  ) THEN
+    RAISE EXCEPTION 'expected altitude_known=false for a zero altitude and a null EUI';
+  END IF;
+END $$;
+
+-- EUI is not unique: a second gateway may share the same physical EUI.
+INSERT INTO lorawan_gateways
+    (external_id, net_id, tenant_id, gateway_id, eui, latitude, longitude, geom,
+     source_updated_at, first_seen_at, last_synced_at,
+     raw, raw_hash, attribution)
+VALUES
+    ('pb:000013:ttn:gw-2b', '000013', 'ttn', 'gw-2b', '0011223344556677',
+     52.0, 19.2, ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+     '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+     '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('5', 64), 'test attribution');
+
+DO $$
+DECLARE
+  same_eui int;
+BEGIN
+  SELECT count(*) INTO same_eui
+  FROM lorawan_gateways
+  WHERE eui = '0011223344556677';
+  IF same_eui <> 2 THEN
+    RAISE EXCEPTION 'expected duplicate EUIs to be accepted, found % rows', same_eui;
+  END IF;
+END $$;
+
+-- Duplicate external_id must fail.
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+         source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('pb:000013:ttn:gw-1', '000013', 'ttn', 'gw-3', 52.0, 19.2,
+         ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('c', 64), 'test attribution');
+    RAISE EXCEPTION 'duplicate lorawan_gateways.external_id accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- Duplicate (net_id, tenant_id, gateway_id) must fail even with a new external_id.
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+         source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('pb:000013:ttn:gw-1b', '000013', 'ttn', 'gw-1', 52.0, 19.2,
+         ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('d', 64), 'test attribution');
+    RAISE EXCEPTION 'duplicate lorawan gateway identity accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- Lowercase net ID and malformed EUI must fail.
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, eui, latitude, longitude,
+         geom, source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('pb:abcdef:ttn:gw-4', 'abcdef', 'ttn', 'gw-4', '0011223344556677',
+         52.0, 19.2, ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('e', 64), 'test attribution');
+    RAISE EXCEPTION 'lowercase lorawan net_id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, eui, latitude, longitude,
+         geom, source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('pb:000013:ttn:gw-5', '000013', 'ttn', 'gw-5', '001122334455667g',
+         52.0, 19.2, ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('f', 64), 'test attribution');
+    RAISE EXCEPTION 'malformed lorawan EUI accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- Out-of-range coordinates and a zero antenna count must fail.
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+         source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('pb:000013:ttn:gw-6', '000013', 'ttn', 'gw-6', 91.0, 19.2,
+         ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('1', 64), 'test attribution');
+    RAISE EXCEPTION 'out-of-range lorawan latitude accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+         source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('pb:000013:ttn:gw-6b', '000013', 'ttn', 'gw-6b', 52.0, 181.0,
+         ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('4', 64), 'test attribution');
+    RAISE EXCEPTION 'out-of-range lorawan longitude accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+         antenna_count, source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('pb:000013:ttn:gw-7', '000013', 'ttn', 'gw-7', 52.0, 19.2,
+         ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         0, '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('2', 64), 'test attribution');
+    RAISE EXCEPTION 'zero lorawan antenna_count accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- The external_id must carry the Packet Broker prefix.
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+         source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('ttn:gw-8', '000013', 'ttn', 'gw-8', 52.0, 19.2,
+         ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('3', 64), 'test attribution');
+    RAISE EXCEPTION 'lorawan external_id without pb: prefix accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO lorawan_gateways
+        (external_id, net_id, tenant_id, gateway_id, latitude, longitude, geom,
+         source_updated_at, first_seen_at, last_synced_at,
+         raw, raw_hash, attribution)
+    VALUES
+        ('xxpb:000013:ttn:gw-8b', '000013', 'ttn', 'gw-8b', 52.0, 19.2,
+         ST_SetSRID(ST_MakePoint(19.2, 52.0), 4326)::geography,
+         '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z',
+         '2026-12-04T00:00:00Z', '{}'::jsonb, repeat('6', 64), 'test attribution');
+    RAISE EXCEPTION 'lorawan external_id with embedded pb: accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- NOAA SWPC: observation identity, quality labels, scales ranges, alert
+-- identity, grid shape/length, and feed-state primary key.
+INSERT INTO space_weather_observations
+    (source_key, product, component, valid_at, value, unit, quality, issued_at)
+VALUES
+    ('NOAA_SWPC', 'kp_3h', '', '2026-12-04T06:00:00Z', 3.33, 'unitless',
+     'observed', '2026-12-04T06:00:00Z');
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_observations
+        (source_key, product, component, valid_at, value, unit, quality)
+    VALUES
+        ('NOAA_SWPC', 'kp_3h', '', '2026-12-04T06:00:00Z', 3.33, 'unitless',
+         'observed');
+    RAISE EXCEPTION 'duplicate space weather observation accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO space_weather_observations
+        (source_key, product, component, valid_at, value, unit, quality)
+    VALUES
+        ('NOAA_SWPC', 'kp_3h', 'bad', '2026-12-04T09:00:00Z', 1.0,
+         'unitless', 'unknown');
+    RAISE EXCEPTION 'unknown space weather quality label accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO space_weather_scales
+    (source_key, valid_on, issued_at, lead_day, r_scale, r_text, r_minor_prob,
+     r_major_prob, s_scale, s_text, s_prob, g_scale, g_text)
+VALUES
+    ('NOAA_SWPC', '2026-12-04', '2026-12-04T09:30:00Z', 0, 0, 'none', 5, 1,
+     0, 'none', 1, 1, 'minor');
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_scales
+        (source_key, valid_on, lead_day, r_scale)
+    VALUES ('NOAA_SWPC', '2026-12-04', 0, 0);
+    RAISE EXCEPTION 'duplicate space weather scale accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO space_weather_scales
+        (source_key, valid_on, lead_day, r_scale)
+    VALUES ('NOAA_SWPC', '2026-12-05', 1, 6);
+    RAISE EXCEPTION 'out-of-range R scale accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO space_weather_alerts
+    (source_key, product_id, issue_datetime, message_code, serial_number, message)
+VALUES
+    ('NOAA_SWPC', 'K04W', '2026-12-04T04:30:03Z', 'WARK04', '5460',
+     'WARNING: Geomagnetic K-index of 4 expected');
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_alerts
+        (source_key, product_id, issue_datetime, message)
+    VALUES
+        ('NOAA_SWPC', 'K04W', '2026-12-04T04:30:03Z', 'duplicate');
+    RAISE EXCEPTION 'duplicate space weather alert accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO space_weather_grids
+    (source_key, product, valid_at, lat_min, lat_max, lon_min, lon_max,
+     lat_step, lon_step, rows, cols, grid_order, values, unit, quality,
+     bbox_max, bbox_mean, raw_sha256)
+VALUES
+    ('NOAA_SWPC', 'drap_haf_1db', '2026-12-04T09:31:00Z', 49, 55, 14, 24,
+     2, 4, 2, 2, 'lat_desc_lon_asc', ARRAY[0.0, 0.0, 1.1, 1.1]::real[],
+     'MHz', 'predicted', 1.1, 0.55, repeat('a', 64));
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_grids
+        (source_key, product, valid_at, lat_min, lat_max, lon_min, lon_max,
+         lat_step, lon_step, rows, cols, grid_order, values, unit)
+    VALUES
+        ('NOAA_SWPC', 'drap_haf_bad_length', '2026-12-04T09:31:00Z', 49, 55,
+         14, 24, 2, 4, 2, 3, 'lat_desc_lon_asc',
+         ARRAY[0.0, 0.0, 1.1, 1.1]::real[], 'MHz');
+    RAISE EXCEPTION 'grid with mismatched values length accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO space_weather_grids
+        (source_key, product, valid_at, lat_min, lat_max, lon_min, lon_max,
+         lat_step, lon_step, rows, cols, grid_order, values, unit)
+    VALUES
+        ('NOAA_SWPC', 'drap_haf_bad_bounds', '2026-12-04T09:31:00Z', 49, 95,
+         14, 24, 2, 4, 2, 2, 'lat_desc_lon_asc',
+         ARRAY[0.0, 0.0, 1.1, 1.1]::real[], 'MHz');
+    RAISE EXCEPTION 'grid with out-of-range latitude accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+INSERT INTO space_weather_feed_state
+    (source_key, product, last_success_at, last_attempt_at, last_valid_at,
+     expected_interval_secs, stale_after_secs)
+VALUES
+    ('NOAA_SWPC', 'kp_3h', '2026-12-04T09:30:00Z', '2026-12-04T09:30:00Z',
+     '2026-12-04T06:00:00Z', 900, 1800);
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO space_weather_feed_state
+        (source_key, product, expected_interval_secs, stale_after_secs)
+    VALUES ('NOAA_SWPC', 'kp_3h', 900, 1800);
+    RAISE EXCEPTION 'duplicate space weather feed state accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO space_weather_feed_state
+        (source_key, product, expected_interval_secs, stale_after_secs)
+    VALUES ('NOAA_SWPC', 'bad_interval', 0, 1800);
+    RAISE EXCEPTION 'zero space weather expected interval accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
+-- GIOŚ environment tables: station identity, coordinate/precision pairing,
+-- current-value identity, and quality labels. Use sentinel IDs and variables so
+-- this script is safe to run against a database that already contains real
+-- GIOŚ station 52 and current AQI rows.
+DO $$
+DECLARE
+  v_station_id uuid;
+  remaining int;
+BEGIN
+  INSERT INTO env_stations
+      (source_key, external_id, station_kind, name, city, voivodeship,
+       location, location_precision, metadata, license, attribution, raw)
+  VALUES
+      ('GIOS', 'check-constraints-gios-station', 'AIR_QUALITY',
+       'Check constraints station', 'Legnica', 'DOLNOŚLĄSKIE',
+       ST_SetSRID(ST_MakePoint(16.180513, 51.204503), 4326)::geography,
+       'EXACT', '{"station_code":"DsLegAlRzecz"}'::jsonb, 'CC BY 4.0',
+       'Źródło danych: GIOŚ - EKOINFONET', '{}'::jsonb)
+  RETURNING id INTO v_station_id;
+
+  -- A station without a usable point is stored only as UNKNOWN precision.
+  INSERT INTO env_stations
+      (source_key, external_id, station_kind, name, location_precision)
+  VALUES
+      ('GIOS', 'check-constraints-gios-unlocated', 'AIR_QUALITY',
+       'Unlocated station', 'UNKNOWN');
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES
+        ('GIOS', 'check-constraints-gios-station', 'AIR_QUALITY',
+         'Duplicate station', 'UNKNOWN');
+    RAISE EXCEPTION 'duplicate env station identity accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES
+        ('GIOS', 'check-constraints-gios-bad-kind', 'WEATHER',
+         'Bad kind', 'UNKNOWN');
+    RAISE EXCEPTION 'invalid env station kind accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES
+        ('GIOS', 'check-constraints-gios-bad-location', 'AIR_QUALITY',
+         'Bad location', 'EXACT');
+    RAISE EXCEPTION 'EXACT precision without a location accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location,
+         location_precision)
+    VALUES
+        ('GIOS', 'check-constraints-gios-unknown-with-location',
+         'AIR_QUALITY', 'Unknown precision with a location',
+         ST_SetSRID(ST_MakePoint(16.180513, 51.204503), 4326)::geography,
+         'UNKNOWN');
+    RAISE EXCEPTION 'UNKNOWN precision with a location accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES
+        ('GIOS', '', 'AIR_QUALITY', 'Empty external id', 'UNKNOWN');
+    RAISE EXCEPTION 'empty env station external_id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision,
+         first_seen_at, last_seen_at)
+    VALUES
+        ('GIOS', 'check-constraints-gios-time-travel', 'AIR_QUALITY',
+         'Bad seen window', 'UNKNOWN',
+         '2026-12-04T10:00:00Z', '2026-12-04T09:00:00Z');
+    RAISE EXCEPTION 'last_seen_at before first_seen_at accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_stations
+        (source_key, external_id, station_kind, name, location_precision)
+    VALUES
+        ('MISSING_SOURCE', 'check-constraints-missing-source', 'AIR_QUALITY',
+         'Bad source', 'UNKNOWN');
+    RAISE EXCEPTION 'unknown env source key accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO env_current
+      (station_id, variable, value, unit, observed_at, quality, detail, raw)
+  VALUES
+      (v_station_id, 'check_aqi', 1, 'index', '2026-12-04T09:20:23Z', 'OK',
+       '{"category":"Dobry","critical":"PYL"}'::jsonb, '{}'::jsonb);
+
+  BEGIN
+    INSERT INTO env_current
+        (station_id, variable, value, unit, quality)
+    VALUES (v_station_id, 'check_aqi', 2, 'index', 'OK');
+    RAISE EXCEPTION 'duplicate env current variable accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_current
+        (station_id, variable, value, unit, quality)
+    VALUES (v_station_id, 'check_aqi_pm10', NULL, 'index', 'UNKNOWN');
+    RAISE EXCEPTION 'unknown env current quality label accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_current (station_id, variable, value, unit, quality)
+    VALUES (v_station_id, '', NULL, 'index', 'MISSING');
+    RAISE EXCEPTION 'empty env current variable accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_current (station_id, variable, value, unit, quality)
+    VALUES (v_station_id, 'check_aqi_so2', NULL, '', 'MISSING');
+    RAISE EXCEPTION 'empty env current unit accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO env_current (station_id, variable, value, unit, quality)
+    VALUES (gen_random_uuid(), 'check_aqi_no2', NULL, 'index', 'MISSING');
+    RAISE EXCEPTION 'env current row without a station accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  -- A missing sub-index is stored as a null value with quality MISSING.
+  INSERT INTO env_current (station_id, variable, value, unit, quality)
+  VALUES (v_station_id, 'check_aqi_no2', NULL, 'index', 'MISSING');
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM env_current
+      WHERE station_id = v_station_id
+        AND variable = 'check_aqi_no2'
+        AND value IS NULL
+        AND quality = 'MISSING'
+  ) THEN
+    RAISE EXCEPTION 'expected a null MISSING sub-index row';
+  END IF;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM env_current
+      WHERE station_id = v_station_id
+        AND variable = 'check_aqi'
+        AND quality = 'OK'
+  ) THEN
+    RAISE EXCEPTION 'expected the inserted env current row';
+  END IF;
+
+  DELETE FROM env_stations WHERE id = v_station_id;
+
+  SELECT count(*) INTO remaining
+  FROM env_current
+  WHERE station_id = v_station_id;
+  IF remaining <> 0 THEN
+    RAISE EXCEPTION 'env_current rows must cascade with the station';
+  END IF;
+END $$;
+
+-- UKE broadcast tables: source/site identity, block-layer uniqueness,
+-- permit status, 36-value radiation patterns, history dedupe, and the no-write
+-- contract for the UKE regulatory tables.
+DO $$
+DECLARE
+  v_network_id bigint;
+  v_multiplex_id bigint;
+  v_site_id bigint;
+  v_transmitter_id bigint;
+  v_pattern jsonb := (SELECT jsonb_agg(0) FROM generate_series(1, 36));
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+
+  INSERT INTO broadcast_networks
+      (source_key, network_key, label, operator, scope, is_experimental)
+  VALUES
+      ('UKE_DAB', 'dab:check-constraints-muxr3', 'MUXR3', 'Polskie Radio',
+       'national', false)
+  RETURNING id INTO v_network_id;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM broadcast_networks
+      WHERE id = v_network_id
+        AND standard = 'DAB'
+        AND NOT is_experimental
+  ) THEN
+    RAISE EXCEPTION 'expected the default DAB network standard and flags';
+  END IF;
+
+  BEGIN
+    INSERT INTO broadcast_networks (source_key, network_key, label, scope)
+    VALUES ('UKE_DAB', 'dab:check-constraints-muxr3', 'Duplicate MUXR3', 'national');
+    RAISE EXCEPTION 'duplicate broadcast network accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks (source_key, network_key, label, scope)
+    VALUES ('UKE_DAB', 'dab:check-bad-scope', 'Bad scope', 'continental');
+    RAISE EXCEPTION 'invalid broadcast network scope accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks (source_key, network_key, label, scope)
+    VALUES ('UKE_DAB', 'dab:check-empty-label', '', 'national');
+    RAISE EXCEPTION 'empty broadcast network label accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks
+        (source_key, network_key, label, standard, scope)
+    VALUES
+        ('UKE_DVB', 'dvb:check-bad-standard', 'Bad standard', 'ATSC',
+         'national');
+    RAISE EXCEPTION 'unknown broadcast network standard accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks
+        (source_key, network_key, label, scope, first_seen, last_seen)
+    VALUES
+        ('UKE_DAB', 'dab:check-time-travel', 'Time travel', 'national',
+         '2026-12-05T10:00:00Z', '2026-12-05T09:00:00Z');
+    RAISE EXCEPTION 'network last_seen before first_seen accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_networks (source_key, network_key, label, scope)
+    VALUES
+        ('MISSING_SOURCE', 'dab:check-constraints-missing-source',
+         'Missing source', 'national');
+    RAISE EXCEPTION 'unknown broadcast network source accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO broadcast_multiplexes
+      (network_id, source_key, mux_key, block_or_channel, frequency_hz,
+       region_label, valid_from, valid_to, status)
+  VALUES
+      (v_network_id, 'UKE_DAB', 'dab:check-constraints-muxr3:6a', '6A',
+       181936000, 'Mazowieckie', '2026-01-01', '2027-12-31', 'active')
+  RETURNING id INTO v_multiplex_id;
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM broadcast_multiplexes
+      WHERE id = v_multiplex_id
+        AND bandwidth_hz = 1536000
+        AND official_ensemble_id IS NULL
+  ) THEN
+    RAISE EXCEPTION 'expected the default DAB bandwidth and a null official EId';
+  END IF;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:check-constraints-muxr3:6a', '6A',
+         181936000, 'active');
+    RAISE EXCEPTION 'duplicate broadcast multiplex accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-freq', '6B', 0, 'active');
+    RAISE EXCEPTION 'non-positive multiplex frequency accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz,
+         bandwidth_hz, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-bw', '6B', 181936000, 0,
+         'active');
+    RAISE EXCEPTION 'non-positive multiplex bandwidth accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-status', '6B', 181936000,
+         'unknown');
+    RAISE EXCEPTION 'invalid multiplex status accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz,
+         valid_from, valid_to, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-window', '6B', 181936000,
+         '2027-01-01', '2026-01-01', 'active');
+    RAISE EXCEPTION 'reversed multiplex validity window accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz,
+         official_ensemble_id, status)
+    VALUES
+        (v_network_id, 'UKE_DAB', 'dab:muxr3:bad-eid', '6B', 181936000, -1,
+         'active');
+    RAISE EXCEPTION 'negative official ensemble id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_multiplexes
+        (network_id, source_key, mux_key, block_or_channel, frequency_hz, status)
+    VALUES
+        (v_network_id, 'MISSING_SOURCE',
+         'dab:check-constraints-missing-source', '6B', 181936000, 'active');
+    RAISE EXCEPTION 'unknown multiplex source accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO broadcast_sites
+      (source_key, external_id, name, location, voivodeship, city, address,
+       site_type, height_amsl_m)
+  VALUES
+      ('UKE_DAB', 'check-constraints-uke-dab-site',
+       'Ciechanów ul. Monte Cassino',
+       ST_SetSRID(ST_MakePoint(20.580, 52.872), 4326)::geography,
+       'MAZOWIECKIE', 'Ciechanów', 'Al. Monte Cassino 1', 'SLR', 357)
+  RETURNING id INTO v_site_id;
+
+  BEGIN
+    INSERT INTO broadcast_sites
+        (source_key, external_id, name, site_type)
+    VALUES
+        ('UKE_DAB', 'check-constraints-uke-dab-site', 'Duplicate site',
+         'SLR');
+    RAISE EXCEPTION 'duplicate broadcast site identity accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_sites
+        (source_key, external_id, name, site_type)
+    VALUES
+        ('UKE_DAB', '2958002', 'Bad site type', 'MAST');
+    RAISE EXCEPTION 'invalid broadcast site type accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_sites
+        (source_key, external_id, name, height_amsl_m)
+    VALUES
+        ('UKE_DAB', '2958003', 'Bad height', -1001);
+    RAISE EXCEPTION 'out-of-range broadcast site height accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_sites (source_key, external_id, name)
+    VALUES
+        ('MISSING_SOURCE', 'check-constraints-missing-source',
+         'Missing source');
+    RAISE EXCEPTION 'unknown broadcast site source accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO broadcast_transmitters
+      (multiplex_id, site_id, source_key, decision_number, decision_date,
+       permit_status, is_experimental, is_current, erp_watts, erp_dbw,
+       antenna_height_agl_m, site_height_amsl_m, polarization, antenna_type,
+       antenna_configuration, radiation_pattern, system, valid_from, valid_to,
+       row_hash)
+  VALUES
+      (v_multiplex_id, v_site_id, 'UKE_DAB',
+       'check-constraints-decision', '2023-12-20', 'Pozwolenie', false, true,
+       8400, 39.24, 120, 357, 'V', 'DAB-1A / (1x1)', '(1x1)', v_pattern,
+       'T-DAB', '2023-12-20', '2027-12-31', repeat('a', 64))
+  RETURNING id INTO v_transmitter_id;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB',
+         'check-constraints-decision', 'Pozwolenie', 'T-DAB',
+         repeat('a', 64));
+    RAISE EXCEPTION 'duplicate transmitter row hash accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         polarization, system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-pol', 'Pozwolenie', 'X',
+         'T-DAB', repeat('b', 64));
+    RAISE EXCEPTION 'invalid transmitter polarization accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-system', 'Pozwolenie',
+         'ATSC', repeat('c', 64));
+    RAISE EXCEPTION 'unknown transmitter system accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         radiation_pattern, system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-pattern', 'Pozwolenie',
+         jsonb_build_array(1, 2, 3), 'T-DAB', repeat('d', 64));
+    RAISE EXCEPTION 'short radiation pattern accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         erp_watts, system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-erp', 'Pozwolenie', -1,
+         'T-DAB', repeat('e', 64));
+    RAISE EXCEPTION 'negative transmitter ERP accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         valid_from, valid_to, system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'UKE_DAB', 'bad-window', 'Pozwolenie',
+         '2027-01-01', '2026-01-01', 'T-DAB', repeat('f', 64));
+    RAISE EXCEPTION 'reversed transmitter validity window accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         system, row_hash)
+    VALUES
+        (999999999, v_site_id, 'UKE_DAB', 'missing-mux', 'Pozwolenie',
+         'T-DAB', repeat('1', 64));
+    RAISE EXCEPTION 'transmitter without a multiplex accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitters
+        (multiplex_id, site_id, source_key, decision_number, permit_status,
+         system, row_hash)
+    VALUES
+        (v_multiplex_id, v_site_id, 'MISSING_SOURCE',
+         'check-constraints-missing-source', 'Pozwolenie', 'T-DAB',
+         repeat('9', 64));
+    RAISE EXCEPTION 'unknown transmitter source accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO broadcast_transmitter_history
+      (transmitter_id, observed_at, decision_number, decision_date, valid_from,
+       valid_to, permit_status, erp_watts, antenna_height_agl_m, polarization,
+       radiation_pattern, row_hash)
+  VALUES
+      (v_transmitter_id, '2026-12-05T00:00:00Z', 'check-constraints-decision',
+       '2023-12-20', '2023-12-20', '2027-12-31', 'Pozwolenie', 8400, 120, 'V',
+       v_pattern, repeat('b', 64));
+
+  BEGIN
+    INSERT INTO broadcast_transmitter_history
+        (transmitter_id, observed_at, row_hash)
+    VALUES
+        (v_transmitter_id, '2026-12-05T00:00:00Z', repeat('b', 64));
+    RAISE EXCEPTION 'duplicate transmitter history row accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitter_history
+        (transmitter_id, observed_at, polarization, row_hash)
+    VALUES
+        (v_transmitter_id, '2026-12-05T01:00:00Z', 'X', repeat('c', 64));
+    RAISE EXCEPTION 'invalid history polarization accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO broadcast_transmitter_history
+        (transmitter_id, observed_at, radiation_pattern, row_hash)
+    VALUES
+        (v_transmitter_id, '2026-12-05T01:00:00Z', jsonb_build_array(1, 2),
+         repeat('d', 64));
+    RAISE EXCEPTION 'short history radiation pattern accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'broadcast writes changed the UKE stations count';
+  END IF;
+
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'broadcast writes changed the UKE network_sites count';
+  END IF;
+
+  DELETE FROM broadcast_transmitters WHERE id = v_transmitter_id;
+
+  IF EXISTS (
+      SELECT 1
+      FROM broadcast_transmitter_history
+      WHERE transmitter_id = v_transmitter_id
+  ) THEN
+    RAISE EXCEPTION 'transmitter history must cascade with the transmitter';
+  END IF;
+END $$;
+
+-- Amateur catalog: identity, range checks, opt-outs, and isolation from the
+-- regulatory/broadcast tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_transmitters_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+
+  INSERT INTO amateur_talkgroups
+      (network_id, tgid, name, source_key, external_id)
+  VALUES
+      ('BRANDMEISTER', 260, 'Poland', 'BRANDMEISTER_TALKGROUPS', '260');
+
+  BEGIN
+    INSERT INTO amateur_talkgroups
+        (network_id, tgid, name, source_key, external_id)
+    VALUES
+        ('BRANDMEISTER', 260, 'Duplicate', 'BRANDMEISTER_TALKGROUPS', '260');
+    RAISE EXCEPTION 'duplicate amateur talkgroup accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_talkgroups
+        (network_id, tgid, name, source_key, external_id)
+    VALUES
+        ('BRANDMEISTER', 0, 'Bad TGID', 'BRANDMEISTER_TALKGROUPS', '0');
+    RAISE EXCEPTION 'non-positive amateur talkgroup ID accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_talkgroups
+        (network_id, tgid, name, source_key, external_id)
+    VALUES
+        ('MISSING_NETWORK', 2600, 'Missing network', 'BRANDMEISTER_TALKGROUPS',
+         '2600');
+    RAISE EXCEPTION 'amateur talkgroup without a network accepted';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO amateur_nodes
+      (network_id, external_id, callsign, modes, source_key, confidence)
+  VALUES
+      ('PZK', 'check-node', 'SP0TEST', ARRAY['DMR'], 'PZK', 'HIGH');
+
+  BEGIN
+    INSERT INTO amateur_nodes
+        (network_id, external_id, callsign, modes, source_key, confidence)
+    VALUES
+        ('PZK', 'check-node', 'SP0TEST', ARRAY['DMR'], 'PZK', 'HIGH');
+    RAISE EXCEPTION 'duplicate amateur node accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_nodes
+        (network_id, external_id, status, source_key, confidence)
+    VALUES
+        ('PZK', 'check-bad-status', 'transmitting', 'PZK', 'HIGH');
+    RAISE EXCEPTION 'unknown amateur node status accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_nodes
+        (network_id, external_id, freq_hz, source_key, confidence)
+    VALUES
+        ('PZK', 'check-bad-freq', 0, 'PZK', 'HIGH');
+    RAISE EXCEPTION 'non-positive amateur node frequency accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_reflectors
+        (network_id, external_id, port, source_key)
+    VALUES
+        ('M17', 'M17-TEST', 70000, 'M17');
+    RAISE EXCEPTION 'invalid amateur reflector port accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO amateur_networks
+        (network_id, name, mode, source_key, auth_mode)
+    VALUES
+        ('CHECK_BAD_AUTH', 'Bad auth', 'M17', 'M17', 'NOPE');
+    RAISE EXCEPTION 'unknown amateur network auth mode accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO amateur_optouts (network_id, external_id, reason)
+  VALUES ('PZK', 'check-node', 'test opt-out');
+
+  BEGIN
+    INSERT INTO amateur_optouts (network_id, external_id, reason)
+    VALUES ('PZK', 'check-node', 'duplicate opt-out');
+    RAISE EXCEPTION 'duplicate amateur opt-out accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'amateur writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'amateur writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks) <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'amateur writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'amateur writes changed the broadcast_transmitters count';
+  END IF;
+END $$;
+
+-- Maritime catalog: identity, geometry typmods, provenance, and isolation from
+-- the UKE, C11, and C8a tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_transmitters_before bigint;
+  v_amateur_networks_before bigint;
+  v_amateur_nodes_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+  SELECT count(*) INTO v_amateur_networks_before FROM amateur_networks;
+  SELECT count(*) INTO v_amateur_nodes_before FROM amateur_nodes;
+
+  INSERT INTO external_maritime_features
+      (source, dataset, external_id, feature_type, name, geom, license,
+       attribution, source_url)
+  VALUES
+      ('SIPAM', 'a_view_port', 'check-port', 'PORT', 'Check port',
+       ST_SetSRID(ST_MakePoint(18.65, 54.35), 4326), 'CC BY 3.0 PL',
+       'Check attribution', 'https://example.test/sipam');
+
+  BEGIN
+    INSERT INTO external_maritime_features
+        (source, dataset, external_id, feature_type, license, attribution,
+         source_url)
+    VALUES
+        ('SIPAM', 'a_view_port', 'check-port', 'PORT', 'CC BY 3.0 PL',
+         'Check attribution', 'https://example.test/sipam');
+    RAISE EXCEPTION 'duplicate maritime feature accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO external_maritime_features
+        (source, dataset, external_id, feature_type, confidence, license,
+         attribution, source_url)
+    VALUES
+        ('SIPAM', 'a_view_port', 'check-bad-confidence', 'PORT', 'CERTAIN',
+         'CC BY 3.0 PL', 'Check attribution', 'https://example.test/sipam');
+    RAISE EXCEPTION 'unknown maritime confidence accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO external_bathymetry_contours
+      (dataset_version, external_id, elevation_m, geom, license, attribution,
+       source_url)
+  VALUES
+      ('DTM_2024', 'check-contour', 50,
+       ST_GeomFromText('LINESTRING(18.0 54.0, 18.1 54.1)', 4326),
+       'CC BY 4.0', 'Check bathymetry attribution',
+       'https://example.test/bathymetry');
+
+  BEGIN
+    INSERT INTO external_bathymetry_contours
+        (dataset_version, external_id, elevation_m, geom, license, attribution,
+         source_url)
+    VALUES
+        ('DTM_2024', 'check-contour', 50,
+         ST_GeomFromText('LINESTRING(18.0 54.0, 18.1 54.1)', 4326),
+         'CC BY 4.0', 'Check bathymetry attribution',
+         'https://example.test/bathymetry');
+    RAISE EXCEPTION 'duplicate bathymetry contour accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO external_bathymetry_contours
+        (dataset_version, external_id, elevation_m, geom, license, attribution,
+         source_url)
+    VALUES
+        ('DTM_2024', 'check-contour-point', 50,
+         ST_SetSRID(ST_MakePoint(18.0, 54.0), 4326),
+         'CC BY 4.0', 'Check bathymetry attribution',
+         'https://example.test/bathymetry');
+    RAISE EXCEPTION 'point bathymetry geometry accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+
+  INSERT INTO external_seabed_habitats
+      (dataset_version, external_id, eunis2019_code, geom, license, attribution,
+       source_url)
+  VALUES
+      ('EUSeaMap_2025', 'check-habitat', 'MB33',
+       ST_Multi(ST_GeomFromText(
+           'POLYGON((18.0 54.0, 18.2 54.0, 18.2 54.2, 18.0 54.2, 18.0 54.0))',
+           4326)),
+       'CC BY 4.0', 'Check habitat attribution', 'https://example.test/habitats');
+
+  BEGIN
+    INSERT INTO external_seabed_habitats
+        (dataset_version, external_id, eunis2019_code, geom, license,
+         attribution, source_url)
+    VALUES
+        ('EUSeaMap_2025', 'check-habitat', 'MB33',
+         ST_Multi(ST_GeomFromText(
+             'POLYGON((18.0 54.0, 18.2 54.0, 18.2 54.2, 18.0 54.2, 18.0 54.0))',
+             4326)),
+         'CC BY 4.0', 'Check habitat attribution',
+         'https://example.test/habitats');
+    RAISE EXCEPTION 'duplicate seabed habitat accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO external_seabed_habitats
+        (dataset_version, external_id, eunis2019_code, geom, license,
+         attribution, source_url, confidence)
+    VALUES
+        ('EUSeaMap_2025', 'check-bad-habitat-confidence', 'MB33',
+         ST_Multi(ST_GeomFromText(
+             'POLYGON((18.0 54.0, 18.2 54.0, 18.2 54.2, 18.0 54.2, 18.0 54.0))',
+             4326)),
+         'CC BY 4.0', 'Check habitat attribution',
+         'https://example.test/habitats', 'CERTAIN');
+    RAISE EXCEPTION 'unknown seabed habitat confidence accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'maritime writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'maritime writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks) <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'maritime writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'maritime writes changed the broadcast_transmitters count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_networks) <> v_amateur_networks_before THEN
+    RAISE EXCEPTION 'maritime writes changed the amateur_networks count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
+    RAISE EXCEPTION 'maritime writes changed the amateur_nodes count';
+  END IF;
+END $$;
+
+-- Atlas probe catalog: identity, obfuscated precision, geometry typmod, and
+-- isolation from the UKE, C11, C8a, and C12a tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_multiplexes_before bigint;
+  v_broadcast_sites_before bigint;
+  v_broadcast_transmitters_before bigint;
+  v_amateur_networks_before bigint;
+  v_amateur_talkgroups_before bigint;
+  v_amateur_nodes_before bigint;
+  v_amateur_reflectors_before bigint;
+  v_external_maritime_features_before bigint;
+  v_external_bathymetry_contours_before bigint;
+  v_external_seabed_habitats_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_multiplexes_before FROM broadcast_multiplexes;
+  SELECT count(*) INTO v_broadcast_sites_before FROM broadcast_sites;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+  SELECT count(*) INTO v_amateur_networks_before FROM amateur_networks;
+  SELECT count(*) INTO v_amateur_talkgroups_before FROM amateur_talkgroups;
+  SELECT count(*) INTO v_amateur_nodes_before FROM amateur_nodes;
+  SELECT count(*) INTO v_amateur_reflectors_before FROM amateur_reflectors;
+  SELECT count(*) INTO v_external_maritime_features_before
+  FROM external_maritime_features;
+  SELECT count(*) INTO v_external_bathymetry_contours_before
+  FROM external_bathymetry_contours;
+  SELECT count(*) INTO v_external_seabed_habitats_before
+  FROM external_seabed_habitats;
+
+  INSERT INTO infra_atlas_probe
+      (probe_id, status_id, status_name, country_code, asn_v4, asn_v6,
+       is_anchor, is_public, description, tags_json, prefix_v4,
+       prefix_v6, first_connected, last_connected, total_uptime, geom,
+       fetched_at, last_seen_at)
+  VALUES
+      (9000000001, 1, 'connected', 'PL', 42643, NULL, true, true,
+       'Check probe',
+       '[{"name":"system-ipv4-works","slug":"system-ipv4-works"}]'::jsonb,
+       '192.0.2.0/24', NULL,
+       '2020-01-01T00:00:00Z', '2026-12-05T03:17:00Z', 123456789,
+       ST_SetSRID(ST_MakePoint(20.0085, 50.0775), 4326),
+       now(), now());
+
+  IF (SELECT precision FROM infra_atlas_probe
+      WHERE probe_id = 9000000001) <> 'obfuscated' THEN
+    RAISE EXCEPTION 'Atlas probe precision did not default to obfuscated';
+  END IF;
+
+  IF NOT (SELECT active FROM infra_atlas_probe
+      WHERE probe_id = 9000000001) THEN
+    RAISE EXCEPTION 'Atlas probe active did not default to true';
+  END IF;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, geom)
+    VALUES
+        (9000000001, 'duplicate', ST_SetSRID(ST_MakePoint(20.0, 50.0), 4326));
+    RAISE EXCEPTION 'duplicate Atlas probe id accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, geom)
+    VALUES
+        (9000000002, 'line', ST_GeomFromText(
+            'LINESTRING(20.0 50.0, 20.1 50.1)', 4326));
+    RAISE EXCEPTION 'non-point Atlas probe geometry accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO infra_atlas_probe
+        (probe_id, status_name, precision, geom)
+    VALUES
+        (9000000003, 'exact', 'exact',
+         ST_SetSRID(ST_MakePoint(20.0, 50.0), 4326));
+    RAISE EXCEPTION 'non-obfuscated Atlas probe precision accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- A probe without a usable point stays in the table and is never mapped.
+  INSERT INTO infra_atlas_probe
+      (probe_id, status_name, active)
+  VALUES
+      (9000000004, 'disconnected', false);
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM infra_atlas_probe
+      WHERE probe_id = 9000000004
+        AND geom IS NULL
+        AND NOT active
+  ) THEN
+    RAISE EXCEPTION 'Atlas probe without geometry was not kept';
+  END IF;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks)
+     <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_multiplexes)
+     <> v_broadcast_multiplexes_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_multiplexes count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_sites) <> v_broadcast_sites_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the broadcast_transmitters count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_networks) <> v_amateur_networks_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_networks count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_talkgroups)
+     <> v_amateur_talkgroups_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_talkgroups count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_nodes count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_reflectors)
+     <> v_amateur_reflectors_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the amateur_reflectors count';
+  END IF;
+  IF (SELECT count(*) FROM external_maritime_features)
+     <> v_external_maritime_features_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_maritime_features count';
+  END IF;
+  IF (SELECT count(*) FROM external_bathymetry_contours)
+     <> v_external_bathymetry_contours_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_bathymetry_contours count';
+  END IF;
+  IF (SELECT count(*) FROM external_seabed_habitats)
+     <> v_external_seabed_habitats_before THEN
+    RAISE EXCEPTION 'Atlas writes changed the external_seabed_habitats count';
+  END IF;
+END $$;
+
+-- OpenCelliD cell-site catalog: identity, defaults, geography typmod, null
+-- location retention, and isolation from the UKE, C11, C8a, C12a, and C13a
+-- tables.
+DO $$
+DECLARE
+  v_stations_before bigint;
+  v_network_sites_before bigint;
+  v_broadcast_networks_before bigint;
+  v_broadcast_multiplexes_before bigint;
+  v_broadcast_sites_before bigint;
+  v_broadcast_transmitters_before bigint;
+  v_amateur_networks_before bigint;
+  v_amateur_talkgroups_before bigint;
+  v_amateur_nodes_before bigint;
+  v_amateur_reflectors_before bigint;
+  v_external_maritime_features_before bigint;
+  v_external_bathymetry_contours_before bigint;
+  v_external_seabed_habitats_before bigint;
+  v_infra_atlas_probe_before bigint;
+BEGIN
+  SELECT count(*) INTO v_stations_before FROM stations;
+  SELECT count(*) INTO v_network_sites_before FROM network_sites;
+  SELECT count(*) INTO v_broadcast_networks_before FROM broadcast_networks;
+  SELECT count(*) INTO v_broadcast_multiplexes_before FROM broadcast_multiplexes;
+  SELECT count(*) INTO v_broadcast_sites_before FROM broadcast_sites;
+  SELECT count(*) INTO v_broadcast_transmitters_before
+  FROM broadcast_transmitters;
+  SELECT count(*) INTO v_amateur_networks_before FROM amateur_networks;
+  SELECT count(*) INTO v_amateur_talkgroups_before FROM amateur_talkgroups;
+  SELECT count(*) INTO v_amateur_nodes_before FROM amateur_nodes;
+  SELECT count(*) INTO v_amateur_reflectors_before FROM amateur_reflectors;
+  SELECT count(*) INTO v_external_maritime_features_before
+  FROM external_maritime_features;
+  SELECT count(*) INTO v_external_bathymetry_contours_before
+  FROM external_bathymetry_contours;
+  SELECT count(*) INTO v_external_seabed_habitats_before
+  FROM external_seabed_habitats;
+  SELECT count(*) INTO v_infra_atlas_probe_before FROM infra_atlas_probe;
+
+  INSERT INTO cell_sites
+      (source_key, external_id, radio, mcc, mnc, lac, cid, pci_psc,
+       location, range_m, samples, first_seen_at, updated_at, fetched_at,
+       license, attribution, raw)
+  VALUES
+      ('OPENCELLID', 'LTE:260:1:100:200:1', 'LTE', 260, 1, 100, 200, 1,
+       ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography,
+       1500, 42, '2025-01-01T00:00:00Z', '2026-12-05T03:15:00Z', now(),
+       'CC BY-SA 4.0',
+       'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.',
+       '{"radio":"LTE"}'::jsonb);
+
+  IF NOT (SELECT active FROM cell_sites
+      WHERE external_id = 'LTE:260:1:100:200:1') THEN
+    RAISE EXCEPTION 'cell-site active did not default to true';
+  END IF;
+
+  INSERT INTO cell_sites
+      (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+  VALUES
+      ('OPENCELLID', 'GSM:260:2:300:400', 'GSM', 260, now(),
+       'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+
+  IF NOT EXISTS (
+      SELECT 1
+      FROM cell_sites
+      WHERE external_id = 'GSM:260:2:300:400'
+        AND location IS NULL
+        AND raw = '{}'::jsonb
+        AND active
+  ) THEN
+    RAISE EXCEPTION 'cell site without geometry was not kept with defaults';
+  END IF;
+
+  BEGIN
+    INSERT INTO cell_sites
+        (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+    VALUES
+        ('OPENCELLID', 'LTE:260:1:100:200:1', 'LTE', 260, now(),
+         'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+    RAISE EXCEPTION 'duplicate cell-site source/external id accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO cell_sites
+        (source_key, external_id, radio, mcc, location, fetched_at, license,
+         attribution)
+    VALUES
+        ('OPENCELLID', 'LTE:260:1:100:200:2', 'LTE', 260,
+         ST_GeomFromText('LINESTRING(20.0 50.0, 20.1 50.1)', 4326)::geography,
+         now(), 'CC BY-SA 4.0', 'Cell tower data from OpenCellID');
+    RAISE EXCEPTION 'non-point cell-site geography accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM stations) <> v_stations_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the UKE stations count';
+  END IF;
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_networks)
+     <> v_broadcast_networks_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_networks count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_multiplexes)
+     <> v_broadcast_multiplexes_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_multiplexes count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_sites) <> v_broadcast_sites_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_sites count';
+  END IF;
+  IF (SELECT count(*) FROM broadcast_transmitters)
+     <> v_broadcast_transmitters_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the broadcast_transmitters count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_networks) <> v_amateur_networks_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_networks count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_talkgroups)
+     <> v_amateur_talkgroups_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_talkgroups count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_nodes) <> v_amateur_nodes_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_nodes count';
+  END IF;
+  IF (SELECT count(*) FROM amateur_reflectors)
+     <> v_amateur_reflectors_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the amateur_reflectors count';
+  END IF;
+  IF (SELECT count(*) FROM external_maritime_features)
+     <> v_external_maritime_features_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_maritime_features count';
+  END IF;
+  IF (SELECT count(*) FROM external_bathymetry_contours)
+     <> v_external_bathymetry_contours_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_bathymetry_contours count';
+  END IF;
+  IF (SELECT count(*) FROM external_seabed_habitats)
+     <> v_external_seabed_habitats_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the external_seabed_habitats count';
+  END IF;
+  IF (SELECT count(*) FROM infra_atlas_probe)
+     <> v_infra_atlas_probe_before THEN
+    RAISE EXCEPTION 'cell-site writes changed the infra_atlas_probe count';
   END IF;
 END $$;
 

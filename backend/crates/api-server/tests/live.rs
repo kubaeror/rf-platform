@@ -455,8 +455,18 @@ async fn live_summary_returns_counts(pool: PgPool) {
     assert_eq!(receiver["url"], "https://sdr.example.test/");
     assert_eq!(receiver["location_name"], "Warszawa");
     assert_eq!(receiver["bands"], "80m,40m");
+    assert_eq!(receiver["sdr_type"], "WEBSDR");
     assert_eq!(receiver["status"], "ONLINE");
     assert_eq!(receiver["users"], 5);
+    assert!(receiver["users_max"].is_null());
+    assert!(receiver["ext_api"].is_null());
+    assert_eq!(receiver["stale"], false);
+    for internal in ["source", "notes", "created_by", "last_error"] {
+        assert!(
+            receiver.get(internal).is_none(),
+            "public WebSDR list must not expose {internal}: {receiver}"
+        );
+    }
     assert!(receiver["last_checked_at"].is_string());
     assert!(receiver["last_online_at"].is_string());
     let lat = receiver["location"]["lat"].as_f64().expect("latitude");
@@ -467,6 +477,8 @@ async fn live_summary_returns_counts(pool: PgPool) {
     for (query, expected) in [
         ("status=ONLINE", 1),
         ("status=OFFLINE", 0),
+        ("sdr_type=WEBSDR", 1),
+        ("sdr_type=KIWISDR", 0),
         ("bbox=20.9,52.1,21.2,52.4", 1),
         ("bbox=0,0,1,1", 0),
     ] {
@@ -1394,12 +1406,12 @@ async fn admin_web_sdr_responses_omit_internal_fields(pool: PgPool) {
     let receiver_id: Uuid = sqlx::query_scalar(
         "INSERT INTO web_sdr_receivers (\
              name, url, location, location_name, bands, status, users, notes, \
-             source, is_active, created_by, last_checked_at\
+             source, sdr_type, is_active, created_by, last_checked_at\
          ) VALUES (\
              'Polski WebSDR', 'https://sdr.example.test/', \
              ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography, \
              'Warszawa', '80m', 'ONLINE', 7, 'Notatka operatora', \
-             'KIWISDR', true, $1, now()\
+             'KIWISDR', 'KIWISDR', true, $1, now()\
          ) RETURNING id",
     )
     .bind(admin_id)
@@ -1415,10 +1427,13 @@ async fn admin_web_sdr_responses_omit_internal_fields(pool: PgPool) {
     assert_eq!(receiver["name"], "Polski WebSDR");
     assert_eq!(receiver["notes"], "Notatka operatora");
     assert_eq!(receiver["is_active"], true);
+    assert_eq!(receiver["sdr_type"], "KIWISDR");
+    assert_eq!(receiver["source"], "KIWISDR");
+    assert_eq!(receiver["health_fail_count"], 0);
+    assert!(receiver["last_imported_at"].is_null());
 
     let keys = receiver_keys(receiver);
     for internal in [
-        "source",
         "created_by",
         "raw",
         "password_hash",
@@ -1443,7 +1458,6 @@ async fn admin_web_sdr_responses_omit_internal_fields(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::CREATED);
     let created = body_json(response).await;
     let keys = receiver_keys(&created);
-    assert!(!keys.iter().any(|key| key == "source"), "{keys:?}");
     assert!(!keys.iter().any(|key| key == "created_by"), "{keys:?}");
     let created_id = created["id"].as_str().expect("created id");
 
@@ -1459,7 +1473,6 @@ async fn admin_web_sdr_responses_omit_internal_fields(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let updated = body_json(response).await;
     let keys = receiver_keys(&updated);
-    assert!(!keys.iter().any(|key| key == "source"), "{keys:?}");
     assert!(!keys.iter().any(|key| key == "created_by"), "{keys:?}");
 }
 

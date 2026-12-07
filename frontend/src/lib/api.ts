@@ -163,6 +163,35 @@ export async function apiFetch<T>(
 }
 
 /**
+ * Upload a `FormData` body with the session cookie and CSRF header. The
+ * browser sets the multipart boundary; never set `Content-Type` here.
+ */
+export async function apiUpload<T>(path: string, body: FormData): Promise<T> {
+  const headers = new Headers({ Accept: 'application/json' })
+  const csrfToken = getCsrfToken()
+  if (csrfToken) {
+    headers.set('X-CSRF-Token', csrfToken)
+  }
+
+  const response = await fetch(path, {
+    method: 'POST',
+    headers,
+    body,
+    credentials: 'same-origin',
+  })
+
+  if (response.status === 401) {
+    notifyUnauthorized()
+  }
+
+  if (!response.ok) {
+    throw await errorFromResponse(response)
+  }
+
+  return (await response.json()) as T
+}
+
+/**
  * Download a file from the API and read its filename from
  * `Content-Disposition`.
  */
