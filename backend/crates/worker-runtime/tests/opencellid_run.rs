@@ -186,7 +186,7 @@ fn header_value(request: &str, name: &str) -> Option<String> {
 
 // ---------------------------------------------------------------------------
 // Generated snapshot (the checked-in 10-row fixture is used by the parser
-// tests; the guard requires at least 50,000 valid rows, so DB tests generate
+// tests; the guard requires at least 25,000 valid rows, so DB tests generate
 // a complete synthetic headerless Poland export)
 // ---------------------------------------------------------------------------
 
@@ -701,9 +701,9 @@ async fn full_snapshot_retries_then_upserts_every_cell_and_leaves_other_tables_u
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn snapshot_below_fifty_thousand_rows_is_rejected_without_writes(pool: PgPool) {
+async fn snapshot_below_twenty_five_thousand_rows_is_rejected_without_writes(pool: PgPool) {
     let mock = MockOpenCellId::start(MockReply::gzip(
-        gzip(&snapshot(49_999, None)),
+        gzip(&snapshot(24_999, None)),
         ETAG,
         LAST_MODIFIED,
     ))
@@ -712,9 +712,9 @@ async fn snapshot_below_fifty_thousand_rows_is_rejected_without_writes(pool: PgP
 
     let error = run_worker(&pool)
         .await
-        .expect_err("49,999 rows is below the snapshot floor");
+        .expect_err("24,999 rows is below the snapshot floor");
     let message = format!("{error:#}");
-    assert!(message.contains("50000"), "unexpected error: {message}");
+    assert!(message.contains("25000"), "unexpected error: {message}");
     assert_eq!(counts(&pool).await, (0, 0));
     assert_eq!(mock.requests().await.len(), 1);
 }
