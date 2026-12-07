@@ -5,6 +5,11 @@ import {
 import { AMATEUR_PZK_ATTRIBUTION } from '@/features/amateur/amateur'
 import { ATLAS_ATTRIBUTION } from '@/features/atlas/atlas'
 import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_MIN_ZOOM,
+} from '@/features/satellites/satellitePositions'
+import {
   CELLS_ATTRIBUTION,
   CELLS_LAYER_LABEL,
   CELLS_LAYER_MIN_ZOOM,
@@ -45,6 +50,7 @@ interface LayerToggle {
     | 'showHumanActivities'
     | 'showAtlasProbes'
     | 'showCellSites'
+    | 'showSatellitePositions'
     | 'showLabels'
   >
   label: string
@@ -151,6 +157,15 @@ const NETWORK_LAYER_TOGGLES: LayerToggle[] = [
   },
 ]
 
+/** Phase C4b space layer; default off. */
+const SPACE_LAYER_TOGGLES: LayerToggle[] = [
+  {
+    key: 'showSatellitePositions',
+    label: SATELLITE_POSITIONS_LAYER_LABEL,
+    title: `${CELESTRAK_ATTRIBUTION} — pozycje SGP4, widoczne od poziomu zbliżenia ${SATELLITE_POSITIONS_MIN_ZOOM}`,
+  },
+]
+
 /** Accessible visibility toggles for the map layers. */
 export function LayerToggles() {
   return (
@@ -185,6 +200,17 @@ export function LayerToggles() {
         </legend>
         <div className="mt-1 flex flex-col gap-1.5">
           {NETWORK_LAYER_TOGGLES.map((toggle) => (
+            <ToggleRow key={toggle.key} toggle={toggle} />
+          ))}
+        </div>
+      </fieldset>
+
+      <fieldset className="mt-2 border-t border-border/60 pt-2">
+        <legend className="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          Kosmos
+        </legend>
+        <div className="mt-1 flex flex-col gap-1.5">
+          {SPACE_LAYER_TOGGLES.map((toggle) => (
             <ToggleRow key={toggle.key} toggle={toggle} />
           ))}
         </div>

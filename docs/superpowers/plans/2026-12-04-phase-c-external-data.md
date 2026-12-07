@@ -11,7 +11,8 @@ data-status worker rows) added the `opencellid` worker and the source-isolated
 live Poland export count is recorded after the upstream download quota resets.
 The token lives only in the `rf-opencellid-worker` app environment. C15 adds a
 static `Link-outy` tab for sources that stay pending, deferred, or rejected; it
-creates no table, worker, or API.
+creates no table, worker, or API. C4b adds SGP4 satellite positions as a
+current-only MVT layer; it adds no migration or worker.
 
 **Architecture:** Bulk/snapshot sources run in the shared `worker-runtime` image with one source per process. Live/current sources run in the existing `live-workers` service or a second instance of it. Each source gets its own migration, source/worker/freshness seed, API/MVT surface, UI, tests, docs, and deploy. The PRs are sequential; each starts from the then-current `Master` and is merged/deployed before the next.
 
@@ -250,6 +251,9 @@ creates no table, worker, or API.
     worker, API, MVT, or ingestion; statuses and licence positions stay
     visible, and a source moves to ingestion only after a separate approved
     plan and written permission.
-16. Optional C4b: SGP4 positions + satellite MVT layer.
+16. C4b satellite positions → API/frontend deploy only (SGP4 from the stored
+    CelesTrak TLEs, 10-second cache/refresh, `satellite_positions` MVT at
+    z>=4, default-off **Pozycje satelitów (SGP4)** layer; no migration, no
+    worker, no TLE exposure).
 
 Each PR: implement with SDD, run full verification, open PR, wait for green CI, merge, deploy migration + app/image, verify logs/freshness.

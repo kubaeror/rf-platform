@@ -50,4 +50,5 @@ export const SOURCE_IDS = {
   humanActivities: 'human_activities',
   atlasProbes: 'atlas_probes',
   cellSites: 'cell_sites',
+  satellitePositions: 'satellite_positions',
 } as const

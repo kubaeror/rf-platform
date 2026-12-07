@@ -15,9 +15,14 @@ use sqlx::PgPool;
 
 use crate::error::ApiError;
 
+use super::satellite_positions;
+
 /// The `cell_sites` layer is intentionally hidden below this zoom so a
 /// country-wide request never attempts to render every observed cell.
 pub const CELL_SITES_MIN_ZOOM: u32 = 10;
+
+/// Satellite positions are only meaningful at a regional zoom.
+pub const SATELLITE_POSITIONS_MIN_ZOOM: u32 = 4;
 
 /// A supported vector-tile layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +53,7 @@ pub enum TileLayer {
     HumanActivities,
     AtlasProbes,
     CellSites,
+    SatellitePositions,
 }
 
 impl TileLayer {
@@ -79,6 +85,7 @@ impl TileLayer {
             Self::HumanActivities => "human_activities",
             Self::AtlasProbes => "atlas_probes",
             Self::CellSites => "cell_sites",
+            Self::SatellitePositions => "satellite_positions",
         }
     }
 
@@ -118,6 +125,7 @@ impl TileLayer {
                     | Self::HumanActivities
                     | Self::AtlasProbes
                     | Self::CellSites
+                    | Self::SatellitePositions
             )
     }
 
@@ -150,6 +158,7 @@ impl TileLayer {
             "human_activities" => Some(Self::HumanActivities),
             "atlas_probes" => Some(Self::AtlasProbes),
             "cell_sites" => Some(Self::CellSites),
+            "satellite_positions" => Some(Self::SatellitePositions),
             _ => None,
         }
     }
@@ -186,6 +195,18 @@ impl TileCoords {
 
         Ok(Self { z, x, y })
     }
+
+    pub const fn z(self) -> u32 {
+        self.z
+    }
+
+    pub const fn x(self) -> u32 {
+        self.x
+    }
+
+    pub const fn y(self) -> u32 {
+        self.y
+    }
 }
 
 /// Render one tile for `layer`, optionally as of an earlier snapshot date.
@@ -205,6 +226,10 @@ pub async fn tile(
     category: Option<&str>,
     source: Option<&str>,
 ) -> Result<Vec<u8>, ApiError> {
+    if layer == TileLayer::SatellitePositions {
+        return satellite_positions::mvt_tile(pool, coords).await;
+    }
+
     let sql = match (layer, as_of.is_some()) {
         (TileLayer::Stations, false) => CURRENT_STATIONS_SQL,
         (TileLayer::Stations, true) => HISTORICAL_STATIONS_SQL,
@@ -235,6 +260,9 @@ pub async fn tile(
         (TileLayer::HumanActivities, false) => CURRENT_HUMAN_ACTIVITIES_SQL,
         (TileLayer::AtlasProbes, false) => CURRENT_ATLAS_PROBES_SQL,
         (TileLayer::CellSites, false) => CURRENT_CELL_SITES_SQL,
+        (TileLayer::SatellitePositions, false) => {
+            unreachable!("satellite_positions is handled before the SQL match")
+        }
         (
             TileLayer::LiveRepeaters
             | TileLayer::LiveSondes
@@ -265,7 +293,8 @@ pub async fn tile(
             | TileLayer::SeabedHabitats
             | TileLayer::HumanActivities
             | TileLayer::AtlasProbes
-            | TileLayer::CellSites,
+            | TileLayer::CellSites
+            | TileLayer::SatellitePositions,
             true,
         ) => {
             return Err(ApiError::bad_request(
