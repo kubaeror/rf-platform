@@ -13,12 +13,15 @@ import type {
   AmateurNode,
   AmateurReflector,
   AmateurTalkgroup,
+  AtlasProbe,
   BroadcastDabSummary,
   BroadcastSite,
   BroadcastSummary,
+  CellSite,
   Equipment,
   EquipmentStation,
   ExternalOperator,
+  InfraSource,
   MaritimeContour,
   MaritimeFeature,
   MaritimeHabitat,
@@ -28,10 +31,18 @@ import type {
 import { DAB_ATTRIBUTION } from '@/features/broadcast/dab'
 import { DVB_ATTRIBUTION } from '@/features/broadcast/dvb'
 import {
+  CELLS_ATTRIBUTION,
+  CELLS_DEFAULT_BBOX,
+} from '@/features/cells/cells'
+import {
   AMATEUR_BRANDMEISTER_ATTRIBUTION,
   AMATEUR_DVREF_PENDING,
   AMATEUR_M17_ATTRIBUTION,
 } from '@/features/amateur/amateur'
+import {
+  ATLAS_ATTRIBUTION,
+  ATLAS_PEERINGDB_PENDING,
+} from '@/features/atlas/atlas'
 import {
   MARITIME_SIPAM_ATTRIBUTION,
   MARITIME_BATHYMETRY_ATTRIBUTION,
@@ -43,6 +54,8 @@ const equipmentRequests: URL[] = []
 const numberingRequests: URL[] = []
 const satelliteRequests: URL[] = []
 const detailRequests: URL[] = []
+const atlasProbeRequests: URL[] = []
+const cellSiteRequests: URL[] = []
 
 beforeAll(() => {
   // Radix Dialog, Sheet, and Select use pointer-capture and scroll APIs that
@@ -59,6 +72,8 @@ beforeEach(() => {
   numberingRequests.length = 0
   satelliteRequests.length = 0
   detailRequests.length = 0
+  atlasProbeRequests.length = 0
+  cellSiteRequests.length = 0
 })
 
 afterEach(() => {
@@ -688,6 +703,111 @@ function maritimeHabitatsHandler() {
   )
 }
 
+function atlasSourcesHandler() {
+  const sources: InfraSource[] = [
+    {
+      key: 'RIPE_ATLAS',
+      name: 'RIPE Atlas probes',
+      license: 'RIPE Atlas Service Terms v3.5',
+      attribution: ATLAS_ATTRIBUTION,
+      terms_url:
+        'https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/',
+      enabled: true,
+      license_status: 'approved',
+      data_freshness: 'DAILY',
+      last_success_at: '2026-12-05T03:00:00Z',
+      last_attempt_at: '2026-12-05T03:00:00Z',
+      stale: false,
+      record_count: 831,
+      data_available: true,
+    },
+    {
+      key: 'PEERINGDB',
+      name: 'PeeringDB infrastructure (pending permission)',
+      license: 'PeeringDB AUP',
+      attribution: 'PeeringDB',
+      terms_url: 'https://www.peeringdb.com/aup',
+      enabled: false,
+      license_status: 'pending',
+      data_freshness: 'DAILY',
+      last_success_at: null,
+      last_attempt_at: null,
+      stale: true,
+      record_count: 0,
+      data_available: false,
+    },
+  ]
+
+  return http.get('/api/infra/v1/sources', () =>
+    HttpResponse.json({ sources }),
+  )
+}
+
+function atlasProbesHandler() {
+  const probe: AtlasProbe = {
+    id: 1001,
+    status: 'Connected',
+    status_id: 1,
+    country_code: 'PL',
+    asn: 5617,
+    asn_v4: 5617,
+    asn_v6: null,
+    is_anchor: true,
+    is_public: true,
+    tags: ['Anchor', 'IPv4'],
+    prefix_v4: '192.0.2.0/24',
+    prefix_v6: null,
+    first_connected: '2015-01-01T00:00:00Z',
+    last_connected: '2026-12-01T00:00:00Z',
+    total_uptime: 100_000,
+    lat: 52.2297,
+    lon: 21.0122,
+    precision: 'obfuscated',
+    source: 'RIPE_ATLAS',
+    license: 'RIPE Atlas Service Terms v3.5',
+    attribution: ATLAS_ATTRIBUTION,
+    external_url: 'https://atlas.ripe.net/probes/1001/',
+    geometry: { type: 'Point', coordinates: [21.0122, 52.2297] },
+    bbox: [21.0122, 52.2297, 21.0122, 52.2297],
+  }
+
+  return http.get('/api/infra/v1/probes', ({ request }) => {
+    atlasProbeRequests.push(new URL(request.url))
+    return HttpResponse.json(page([probe]))
+  })
+}
+
+function cellsHandler() {
+  const cell: CellSite = {
+    id: 1,
+    source: 'OPENCELLID',
+    external_id: 'LTE:260:6:123:456',
+    radio: 'LTE',
+    mcc: 260,
+    mnc: 6,
+    lac: 123,
+    cid: 456,
+    pci_psc: 17,
+    range_m: 1500,
+    samples: 42,
+    first_seen_at: '2024-01-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    fetched_at: '2026-12-05T03:15:00Z',
+    precision: 'estimated',
+    license: 'CC BY-SA 4.0',
+    attribution: CELLS_ATTRIBUTION,
+    lat: 52.2297,
+    lon: 21.0122,
+    geometry: { type: 'Point', coordinates: [21.0122, 52.2297] },
+    bbox: [21.0122, 52.2297, 21.0122, 52.2297],
+  }
+
+  return http.get('/api/v1/cell-sites', ({ request }) => {
+    cellSiteRequests.push(new URL(request.url))
+    return HttpResponse.json(page([cell]))
+  })
+}
+
 function renderPage() {
   return renderWithProviders(<OpenDataPage />, { route: '/open-data' })
 }
@@ -866,6 +986,92 @@ describe('OpenDataPage', () => {
     )
     expect(screen.getByTestId('amateur-pending-networks')).toHaveTextContent(
       AMATEUR_DVREF_PENDING,
+    )
+  })
+
+  it('opens the Infrastruktura sieci tab with Atlas probes and the pending PeeringDB note', async () => {
+    const user = userEvent.setup()
+    server.use(atlasSourcesHandler(), atlasProbesHandler())
+
+    renderPage()
+
+    await user.click(
+      await screen.findByRole('tab', { name: 'Infrastruktura sieci' }),
+    )
+
+    expect(await screen.findByTestId('open-data-atlas')).toBeInTheDocument()
+    expect(await screen.findByTestId('atlas-probes-table')).toBeInTheDocument()
+    expect(screen.getByText('1001')).toBeInTheDocument()
+    expect(screen.getByText('Połączony')).toBeInTheDocument()
+    expect(screen.getByText('5617')).toBeInTheDocument()
+    expect(screen.getByTestId('atlas-attribution')).toHaveTextContent(
+      ATLAS_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('atlas-pending-sources')).toHaveTextContent(
+      ATLAS_PEERINGDB_PENDING,
+    )
+    expect(atlasProbeRequests.at(-1)?.searchParams.get('status')).toBe(
+      'connected',
+    )
+    expect(atlasProbeRequests.at(-1)?.searchParams.get('country')).toBe('PL')
+  })
+
+  it('opens the Sieć komórkowa tab with OpenCelliD cells and CC BY-SA attribution', async () => {
+    const user = userEvent.setup()
+    server.use(cellsHandler())
+
+    renderPage()
+
+    await user.click(
+      await screen.findByRole('tab', { name: 'Sieć komórkowa' }),
+    )
+
+    expect(await screen.findByTestId('open-data-cells')).toBeInTheDocument()
+    expect(await screen.findByTestId('cells-table')).toBeInTheDocument()
+    expect(screen.getByText('456')).toBeInTheDocument()
+    expect(screen.getByTestId('cells-attribution')).toHaveTextContent(
+      CELLS_ATTRIBUTION,
+    )
+    expect(screen.getByTestId('cells-attribution')).toHaveTextContent(
+      'CC BY-SA 4.0',
+    )
+    expect(screen.getByTestId('cells-scope-note')).toHaveTextContent('MCC 260')
+
+    const params = cellSiteRequests.at(-1)?.searchParams
+    expect(params?.get('bbox')).toBe(CELLS_DEFAULT_BBOX)
+    expect(params?.get('limit')).toBe('50')
+    expect(params?.get('offset')).toBe('0')
+  })
+
+  it('opens the Link-outy tab without fetching any external source', async () => {
+    const user = userEvent.setup()
+    const requests = [
+      operatorRequests,
+      equipmentRequests,
+      numberingRequests,
+      satelliteRequests,
+      detailRequests,
+      atlasProbeRequests,
+      cellSiteRequests,
+    ]
+    const before = requests.map((list) => list.length)
+
+    renderPage()
+
+    await user.click(await screen.findByRole('tab', { name: 'Link-outy' }))
+
+    expect(
+      await screen.findByRole('heading', { name: 'Link-outy do źródeł' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Otwórz GPSJam w nowej karcie' }),
+    ).toHaveAttribute('href', 'https://gpsjam.org')
+    expect(
+      screen.getByRole('link', { name: 'Otwórz SOTA w nowej karcie' }),
+    ).toHaveAttribute('href', 'https://www.sota.org.uk')
+
+    expect(requests.map((list) => list.length)).toEqual(
+      requests.map((_, index) => before[index]),
     )
   })
 

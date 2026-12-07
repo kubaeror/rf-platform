@@ -987,6 +987,133 @@ pub struct Page<T> {
     pub offset: i64,
 }
 
+/// One current RIPE Atlas probe.
+///
+/// `tags` are the public tag names (a slug is used when a tag has no name).
+/// `geometry`/`bbox`/`lat`/`lon` are null for a probe the source published
+/// without coordinates, and such a probe is never mapped. `precision` is the
+/// stored `'obfuscated'` value; `external_url` points at the public Atlas page.
+#[derive(Debug, Clone, Serialize)]
+pub struct AtlasProbe {
+    pub id: i64,
+    pub status: Option<String>,
+    pub status_id: Option<i16>,
+    pub country_code: Option<String>,
+    /// Convenience ASN: IPv4 when present, otherwise IPv6.
+    pub asn: Option<i64>,
+    pub asn_v4: Option<i64>,
+    pub asn_v6: Option<i64>,
+    pub is_anchor: Option<bool>,
+    pub is_public: Option<bool>,
+    pub tags: Vec<String>,
+    pub prefix_v4: Option<String>,
+    pub prefix_v6: Option<String>,
+    pub first_connected: Option<DateTime<Utc>>,
+    pub last_connected: Option<DateTime<Utc>>,
+    pub total_uptime: Option<i64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub precision: String,
+    pub source: String,
+    pub license: String,
+    pub attribution: String,
+    pub external_url: String,
+    pub geometry: Option<Value>,
+    pub bbox: Option<[f64; 4]>,
+}
+
+/// One infrastructure source and its current availability/freshness.
+///
+/// PeeringDB is listed with `enabled=false`, `license_status="pending"`, and
+/// `record_count=0`; C13a adds no PeeringDB data or worker. `data_available` is
+/// true only when the source is enabled, approved, and has a current row.
+#[derive(Debug, Clone, Serialize)]
+pub struct InfraSource {
+    pub key: String,
+    pub name: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub enabled: bool,
+    pub license_status: String,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+    pub record_count: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InfraSourcesResponse {
+    pub sources: Vec<InfraSource>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AtlasSourcesQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AtlasProbeQuery {
+    pub status: Option<String>,
+    pub country: Option<String>,
+    pub bbox: Option<String>,
+    pub q: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One current OpenCelliD cell observation.
+///
+/// OpenCelliD positions are community estimates, never exact tower
+/// coordinates. `precision` is always `"estimated"`; `range_m` and `samples`
+/// are the published upstream values, null when absent. A row the source
+/// published without a usable Polish coordinate keeps `lat`/`lon`/`geometry`/
+/// `bbox` null and is never mapped. `license`/`attribution` repeat the exact
+/// CC BY-SA 4.0 provenance on every row; `raw` is never exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellSite {
+    pub id: i64,
+    pub source: String,
+    pub external_id: String,
+    pub radio: String,
+    pub mcc: i16,
+    pub mnc: Option<i16>,
+    pub lac: Option<i64>,
+    pub cid: Option<i64>,
+    pub pci_psc: Option<i32>,
+    pub range_m: Option<i32>,
+    pub samples: Option<i32>,
+    pub first_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub fetched_at: DateTime<Utc>,
+    pub precision: String,
+    pub license: String,
+    pub attribution: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub geometry: Option<Value>,
+    pub bbox: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CellSiteQuery {
+    pub bbox: Option<String>,
+    pub radio: Option<String>,
+    pub mcc: Option<i32>,
+    pub mnc: Option<i32>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CellSiteDetailQuery {
+    pub as_of: Option<String>,
+}
+
 /// How well a scanned channel reaches the receiver.
 ///
 /// This mirrors `rf_engine::propagation::Audibility` on the wire without
