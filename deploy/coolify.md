@@ -634,6 +634,26 @@ the file at most twice per day, with a one-hour retry gate between attempts.
   maritime table, and `infra_atlas_probe` count are unchanged from before the
   first run.
 
+### Phase C4b satellite-position runbook
+
+The position layer needs no migration and no new worker: it reads the
+`satellites` rows produced by `rf-celestrak-worker`. Deploy the API/frontend
+release, then confirm:
+
+- `GET /api/v1/map/tiles/satellite_positions/4/8/5.mvt` is authenticated,
+  returns `application/vnd.mapbox-vector-tile`, is empty below zoom 4, and
+  rejects `as_of`, `category`, and `source` with `400`.
+- The tile carries only `norad_cat_id`, `name`, `altitude_km`,
+  `velocity_km_s`, and `tle_age_hours`; TLE lines and raw catalog payloads are
+  never returned.
+- The tile is source-gated on `CELESTRAK` enabled/approved and skips TLEs older
+  than 30 days. Positions are cached for 10 seconds and recomputed on the next
+  tile request; the frontend refreshes the source every 10 seconds only while
+  the **Pozycje satelitów (SGP4)** layer is on.
+- The layer is default off, visible from zoom 4, and its popup carries
+  `CelesTrak / Dr. T.S. Kelso` plus the prediction caveat. Positions are not
+  exact ephemerides; do not use them for pointing, collision, or safety work.
+
 `rf-migrate` uses the dedicated `migrate` image, derived in CI from the tested
 `api` image. The per-resource sections below keep the ports, healthchecks,
 environment variables, volumes, and start commands that must survive the

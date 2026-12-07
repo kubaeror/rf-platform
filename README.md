@@ -2060,7 +2060,7 @@ with `Content-Type: application/vnd.mapbox-vector-tile`. Layers are `stations`,
 `lorawan_gateways`, `air_quality`, `broadcast_sites`, `broadcast_dvb_sites`,
 `amateur_nodes`, `maritime_zones`, `maritime_ports`, `maritime_features`,
 `bathymetry`, `seabed_habitats`, `human_activities`, `atlas_probes`,
-`cell_sites`, and `web_sdrs`; `z` is
+`cell_sites`, `satellite_positions`, and `web_sdrs`; `z` is
 0–22 and `x`/`y` must fit the zoom. Add `as_of=YYYY-MM-DD` to render a
 regulatory layer at that snapshot date. `external_sites` requires at least one of
 `category=HOTSPOT|TOWER|ANTENNA|BTS|REPEATER|OTHER` or `source=...`; the
@@ -2068,8 +2068,12 @@ map's OSM layer sends `source=OSM` alone and colours every OSM category in one
 circle layer, while the hotspot layer keeps `category=HOTSPOT`.
 `broadband_sites` is the archival SIIS 2020 layer and rejects `category`. The
 airports, navaids, airspaces, external-site, broadband, LoRaWAN, air-quality,
-broadcast, amateur, maritime, Atlas, and cell-site layers are current-only and
-reject `as_of` with `400`.
+broadcast, amateur, maritime, Atlas, cell-site, and satellite-position layers
+are current-only and reject `as_of` with `400`.
+`satellite_positions` is computed from active CelesTrak TLEs with SGP4, cached
+for 10 seconds, empty below zoom 4, capped at 5,000 features, and carries only
+`norad_cat_id`, `name`, `altitude_km`, `velocity_km_s`, and `tle_age_hours`;
+TLE lines and raw catalog payloads are never returned.
 `amateur_nodes` is the PZK repeater layer, default off in the map; it returns
 only PZK nodes with a point and never exposes `raw`, contact fields, or the
 pending DVRef source.
@@ -2222,7 +2226,7 @@ attribution.
 | OpenFreeMap / OpenStreetMap | Map tiles and basemap | © OpenStreetMap contributors, ODbL; attribution required on every map. |
 | OSM Overpass | Communication towers, masts, antennas, BTS, repeaters, and telecom exchanges | **ODbL 1.0** — “© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)”; rows stay isolated under `source = OSM` and never merge into UKE records. |
 | OurAirports | Airports, runways, navaids, and airport voice frequencies | **Public Domain** — attribute OurAirports (https://ourairports.com); data is reference/context, not certified for navigation. |
-| CelesTrak | Satellite catalog, OMM, group categories, frequency search | USSF GP public data under the **CelesTrak usage policy** — attribute “CelesTrak / Dr. T.S. Kelso”; fetch each group at most once per two-hour update and do not bulk-rehost without legal review. |
+| CelesTrak | Satellite catalog, OMM, group categories, frequency search, and SGP4 map positions | USSF GP public data under the **CelesTrak usage policy** — attribute “CelesTrak / Dr. T.S. Kelso”; fetch each group at most once per two-hour update and do not bulk-rehost without legal review. C4b propagates the stored TLEs in-process with SGP4, caches positions for 10 seconds, and serves a current-only `satellite_positions` MVT layer from zoom 4; positions are predictions, TLE lines are never exposed, and the popup carries the prediction caveat and attribution. |
 | SatNOGS DB | Transponders, modes, and satellite metadata | **CC BY-SA 4.0** — attribute “SatNOGS DB contributors / Libre Space Foundation” and link https://db.satnogs.org/about/; share-alike applies to a redistributed derived database. |
 | NOAA SWPC | Space weather, geomagnetic indices, and HF absorption (`https://services.swpc.noaa.gov/`) | **Public domain** (US NWS; terms https://www.weather.gov/disclaimer) — attribute “Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.” D-RAP is HAF for 1 dB vertical absorption in MHz, not absorption dB. Do not imply NOAA/NWS endorsement and do not present modified products as official government material. |
 | GIOŚ EKOINFONET | Current air-quality stations (about 288), the 0–5 overall AQ index (0 best, 5 worst), and pollutant sub-indices (`https://api.gios.gov.pl/pjp-api/v1/rest/`) | **CC BY 4.0** (terms https://powietrze.gios.gov.pl/pjp/content/terms_of_service) — attribute “Źródło danych: GIOŚ - EKOINFONET”. Data are not fully verified and may change; show the observation/calculation time and note processed values. Do not exceed two requests per hour per resource; the hourly station-index sweep stays within that limit (one index request per station per hour, plus one station-list request per cycle). |

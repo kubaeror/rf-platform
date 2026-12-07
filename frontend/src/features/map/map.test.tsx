@@ -43,6 +43,12 @@ import {
   CELL_RADIO_LEGEND,
 } from '@/features/cells/cells'
 import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_MIN_ZOOM,
+  SATELLITE_POSITIONS_NOTE,
+} from '@/features/satellites/satellitePositions'
+import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_DEPTH_LEGEND,
   MARITIME_EUNIS_LEVEL2_LEGEND,
@@ -232,6 +238,7 @@ const EMPTY_FILTERS: MapFilters = {
   showHumanActivities: true,
   showAtlasProbes: true,
   showCellSites: true,
+  showSatellitePositions: true,
   showLabels: true,
 }
 
@@ -4346,6 +4353,183 @@ describe('atlas layer', () => {
     expect(html).not.toContain('<dt>Czas działania')
     expect(html).toContain(ATLAS_ATTRIBUTION)
     expect(html).toContain(ATLAS_APPROXIMATE_NOTE)
+  })
+})
+
+describe('Satellite position layer', () => {
+  it('adds the current-only SGP4 source and a zoom-gated circle layer', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.satellitePositions,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('satellite_positions')],
+        tileSize: 512,
+        maxzoom: 14,
+        minzoom: SATELLITE_POSITIONS_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.satellitePositionCircles,
+        type: 'circle',
+        source: SOURCE_IDS.satellitePositions,
+        'source-layer': 'satellite_positions',
+        minzoom: SATELLITE_POSITIONS_MIN_ZOOM,
+      }),
+    )
+  })
+
+  it('hides the satellite layer when its toggle is off and shows it when on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.satellitePositionCircles,
+      'visibility',
+      'none',
+    )
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.satellitePositionCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('toggles the SGP4 layer from the Kosmos controls with CelesTrak attribution', async () => {
+    const { rerender } = render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const toggle = screen.getByRole('checkbox', {
+      name: SATELLITE_POSITIONS_LAYER_LABEL,
+    })
+    expect(toggle).not.toBeChecked()
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      'CelesTrak',
+    )
+    expect(toggle.closest('label')?.getAttribute('title')).toContain(
+      `poziomu zbliżenia ${SATELLITE_POSITIONS_MIN_ZOOM}`,
+    )
+
+    toggle.click()
+    await waitFor(() => {
+      expect(useUiStore.getState().filters.showSatellitePositions).toBe(true)
+    })
+
+    rerender(
+      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.satellitePositionCircles,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('shows the prediction caveat and attribution only while the layer is on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('satellite-positions-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('satellite-positions-legend')
+    expect(within(legend).getByText(SATELLITE_POSITIONS_LAYER_LABEL)).toBeInTheDocument()
+    expect(legend).toHaveTextContent(SATELLITE_POSITIONS_NOTE)
+    expect(legend).toHaveTextContent(CELESTRAK_ATTRIBUTION)
+  })
+
+  it('polls the satellite source every 10 seconds while visible', async () => {
+    const interval = vi.spyOn(window, 'setInterval')
+
+    render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(interval).toHaveBeenCalledWith(expect.any(Function), 10_000)
+    })
+    interval.mockRestore()
+  })
+
+  it('opens a satellite popup from the MVT fields without exposing a TLE', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          norad_cat_id: 25544,
+          name: 'ISS (ZARYA)',
+          altitude_km: 420,
+          velocity_km_s: 7.66,
+          tle_age_hours: 1.5,
+        },
+        layer: { id: LAYER_IDS.satellitePositionCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      {
+        layers: expect.arrayContaining([LAYER_IDS.satellitePositionCircles]),
+      },
+    )
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('ISS (ZARYA)')
+    expect(html).toContain('<dt>NORAD</dt><dd>25544</dd>')
+    expect(html).toContain('420')
+    expect(html).toContain('km/s')
+    expect(html).toContain('Wiek TLE')
+    expect(html).toContain('href="https://celestrak.org"')
+    expect(html).toContain(CELESTRAK_ATTRIBUTION)
+    expect(html).not.toContain('25544U')
   })
 })
 

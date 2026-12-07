@@ -24,6 +24,7 @@ import {
   CELLS_LAYER_MIN_ZOOM,
 } from '@/features/cells/cells'
 import { DAB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dab'
+import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'
 import { DVB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dvb'
 import {
   MARITIME_BATHYMETRY_COLOR_EXPRESSION,
@@ -89,6 +90,7 @@ export const LAYER_IDS = {
   humanActivityPointCircles: 'human-activities-point-circles',
   atlasProbeCircles: 'atlas-probes-circles',
   cellSiteCircles: 'cell-sites-circles',
+  satellitePositionCircles: 'satellite-positions-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
   liveSondeCircles: 'live-sondes-circles',
@@ -161,6 +163,7 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.humanActivityPointCircles,
   LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.liveRepeaterCircles,
@@ -1286,6 +1289,27 @@ function cellSiteCircleLayer(): AddLayerObject {
   }
 }
 
+/**
+ * Phase C4b CelesTrak SGP4 positions. The layer is current-only and hidden
+ * below zoom 4; the popup carries the prediction caveat and attribution.
+ */
+function satellitePositionCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.satellitePositionCircles,
+    type: 'circle',
+    source: SOURCE_IDS.satellitePositions,
+    'source-layer': 'satellite_positions',
+    minzoom: SATELLITE_POSITIONS_MIN_ZOOM,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 8, 4, 12, 6],
+      'circle-color': '#f59e0b',
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
 function liveRepeaterCircleLayer(): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
@@ -1671,6 +1695,8 @@ export function layersForTileLayer(
       return [LAYER_IDS.atlasProbeCircles]
     case 'cell_sites':
       return [LAYER_IDS.cellSiteCircles]
+    case 'satellite_positions':
+      return [LAYER_IDS.satellitePositionCircles]
     case 'live_repeaters':
       return [LAYER_IDS.liveRepeaterCircles, LAYER_IDS.liveRepeaterLabels]
     case 'live_sondes':
@@ -1779,6 +1805,9 @@ export function addLayerForTileLayer(
     case 'cell_sites':
       map.addLayer(cellSiteCircleLayer())
       return
+    case 'satellite_positions':
+      map.addLayer(satellitePositionCircleLayer())
+      return
     case 'live_repeaters':
       map.addLayer(liveRepeaterCircleLayer())
       map.addLayer(liveRepeaterLabelLayer())
@@ -1881,6 +1910,7 @@ export function addLayers(map: MapLibreMap): void {
   addLayerForTileLayer(map, 'human_activities')
   addLayerForTileLayer(map, 'atlas_probes')
   addLayerForTileLayer(map, 'cell_sites')
+  addLayerForTileLayer(map, 'satellite_positions')
   addLayerForTileLayer(map, 'stations')
   addLayerForTileLayer(map, 'live_repeaters')
   addLayerForTileLayer(map, 'live_aprs')
@@ -2151,6 +2181,11 @@ export function applyVisibility(
     map,
     LAYER_IDS.cellSiteCircles,
     currentVisible && filters.showCellSites,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.satellitePositionCircles,
+    currentVisible && filters.showSatellitePositions,
   )
   setLayerVisibility(
     map,

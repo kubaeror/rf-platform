@@ -16,6 +16,7 @@ pub mod manual_imports;
 pub mod maritime;
 pub mod mesh;
 pub mod propagation;
+pub mod satellite_positions;
 pub mod satellites;
 pub mod scan;
 pub mod sources;

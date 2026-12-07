@@ -63,6 +63,12 @@ import {
   cellSitePopupHtml,
 } from '@/features/cells/cells'
 import {
+  CELESTRAK_ATTRIBUTION,
+  SATELLITE_POSITIONS_LAYER_LABEL,
+  SATELLITE_POSITIONS_NOTE,
+  satellitePositionPopupHtml,
+} from '@/features/satellites/satellitePositions'
+import {
   MARITIME_BATHYMETRY_ATTRIBUTION,
   MARITIME_BATHYMETRY_WARNING,
   MARITIME_DEPTH_LEGEND,
@@ -119,6 +125,7 @@ import {
 import {
   addDataSources,
   syncLiveSourceTiles,
+  syncSatelliteSourceTiles,
   syncSourceTiles,
 } from './mapSources'
 
@@ -191,6 +198,7 @@ const CLICKABLE_LAYERS = [
   LAYER_IDS.humanActivityPointCircles,
   LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
   LAYER_IDS.stationLabels,
   LAYER_IDS.linkLines,
@@ -625,6 +633,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   )
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [satelliteTileVersion, setSatelliteTileVersion] = useState(0)
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
@@ -1014,6 +1023,18 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
+              const satellitePosition = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.satellitePositionCircles,
+              )
+
+              if (satellitePosition) {
+                openPopup(
+                  satellitePositionPopupHtml(satellitePosition.properties ?? {}),
+                )
+                return
+              }
+
               const maritimeFeature = features.find((feature) =>
                 MARITIME_FEATURE_LAYERS.has(feature.layer?.id ?? ''),
               )
@@ -1256,6 +1277,27 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     applyFilters(map, filters)
     applyVisibility(map, filters, asOf)
   }, [filters, asOf, ready])
+
+  useEffect(() => {
+    if (!ready || asOf !== null || !filters.showSatellitePositions) {
+      return
+    }
+
+    const timer = window.setInterval(() => {
+      setSatelliteTileVersion((version) => version + 1)
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [asOf, filters.showSatellitePositions, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || asOf !== null || !filters.showSatellitePositions) {
+      return
+    }
+
+    syncSatelliteSourceTiles(map, satelliteTileVersion)
+    applyVisibility(map, filtersRef.current, asOf)
+  }, [asOf, filters.showSatellitePositions, ready, satelliteTileVersion])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1602,6 +1644,19 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             <p>{CELLS_APPROXIMATE_NOTE}</p>
             <p>{CELLS_SCOPE_NOTE}</p>
             <p>{CELLS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showSatellitePositions && asOf === null ? (
+          <div
+            data-testid="satellite-positions-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              {SATELLITE_POSITIONS_LAYER_LABEL}
+            </p>
+            <p>{SATELLITE_POSITIONS_NOTE}</p>
+            <p>{CELESTRAK_ATTRIBUTION}</p>
           </div>
         ) : null}
 
