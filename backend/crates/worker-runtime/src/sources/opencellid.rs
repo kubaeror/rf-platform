@@ -114,6 +114,8 @@ pub struct ParseReport {
     pub non_mcc: usize,
     pub invalid_radio: usize,
     pub malformed: usize,
+    /// Valid rows that omitted the deprecated trailing `averageSignal` column.
+    pub thirteen_column: usize,
     pub duplicates: usize,
     /// Unique valid MCC-260 rows, deduplicated last-wins and sorted by ID.
     pub cells: Vec<CellSite>,
@@ -125,8 +127,8 @@ enum Skipped {
     Malformed,
 }
 
-fn field(record: &csv::StringRecord, index: usize) -> &str {
-    record.get(index).unwrap_or("").trim()
+fn field<'b>(fields: &[&'b str], index: usize) -> &'b str {
+    fields.get(index).copied().unwrap_or("").trim()
 }
 
 fn parse_i64(value: &str) -> Option<i64> {
@@ -167,35 +169,43 @@ fn parse_location(longitude: &str, latitude: &str) -> Option<(f64, f64)> {
 }
 
 fn parse_record(record: &csv::StringRecord) -> Result<CellSite, Skipped> {
-    if record.len() != CSV_HEADERS.len() {
-        return Err(Skipped::Malformed);
+    let mut fields: Vec<&str> = record.iter().collect();
+    match fields.len() {
+        // The 2026 country export mixes the documented 14-column rows with
+        // legacy/new rows that omit the deprecated trailing `averageSignal`.
+        // Accept the 13-column variant only when the coordinates still land in
+        // the standard positions and are usable, so a missing `unit` column
+        // cannot shift the record silently.
+        13 if parse_location(fields[6], fields[7]).is_some() => fields.push(""),
+        14 => {}
+        _ => return Err(Skipped::Malformed),
     }
 
-    let mcc_raw = field(record, 1);
+    let mcc_raw = field(&fields, 1);
     let mcc = parse_i64(mcc_raw).ok_or(Skipped::Malformed)?;
     if mcc != 260 {
         return Err(Skipped::NonMcc);
     }
     let mcc = i16::try_from(mcc).map_err(|_| Skipped::Malformed)?;
 
-    let radio = field(record, 0).to_ascii_uppercase();
+    let radio = field(&fields, 0).to_ascii_uppercase();
     if !matches!(radio.as_str(), "GSM" | "UMTS" | "LTE" | "NR" | "CDMA") {
         return Err(Skipped::InvalidRadio);
     }
 
-    let mnc = parse_i64(field(record, 2)).ok_or(Skipped::Malformed)?;
+    let mnc = parse_i64(field(&fields, 2)).ok_or(Skipped::Malformed)?;
     let mnc = i16::try_from(mnc)
         .ok()
         .filter(|mnc| *mnc >= 0)
         .ok_or(Skipped::Malformed)?;
-    let lac = parse_i64(field(record, 3))
+    let lac = parse_i64(field(&fields, 3))
         .filter(|lac| *lac >= 0)
         .ok_or(Skipped::Malformed)?;
-    let cid = parse_i64(field(record, 4))
+    let cid = parse_i64(field(&fields, 4))
         .filter(|cid| *cid >= 0)
         .ok_or(Skipped::Malformed)?;
 
-    let unit_raw = field(record, 5);
+    let unit_raw = field(&fields, 5);
     let pci_psc = if unit_raw.is_empty() {
         None
     } else {
@@ -224,11 +234,11 @@ fn parse_record(record: &csv::StringRecord) -> Result<CellSite, Skipped> {
         lac,
         cid,
         pci_psc,
-        location: parse_location(field(record, 6), field(record, 7)),
-        range_m: parse_range(field(record, 8)),
-        samples: parse_range(field(record, 9)),
-        first_seen_at: parse_timestamp(field(record, 11)),
-        updated_at: parse_timestamp(field(record, 12)),
+        location: parse_location(field(&fields, 6), field(&fields, 7)),
+        range_m: parse_range(field(&fields, 8)),
+        samples: parse_range(field(&fields, 9)),
+        first_seen_at: parse_timestamp(field(&fields, 11)),
+        updated_at: parse_timestamp(field(&fields, 12)),
         raw,
     })
 }
@@ -241,6 +251,9 @@ fn ingest_record(
     report.rows += 1;
     match parse_record(record) {
         Ok(cell) => {
+            if record.len() == 13 {
+                report.thirteen_column += 1;
+            }
             if by_id.insert(cell.external_id.clone(), cell).is_some() {
                 report.duplicates += 1;
             }
@@ -869,6 +882,7 @@ async fn run_inner(
         non_mcc = report.non_mcc,
         invalid_radio = report.invalid_radio,
         malformed = report.malformed,
+        thirteen_column = report.thirteen_column,
         duplicates = report.duplicates,
         "OpenCelliD snapshot upserted"
     );

@@ -34,7 +34,7 @@ merge/deploy steps. Nothing is merged or deployed from this branch. Migration
 - **Composite ID:** `radio:mcc:mnc:lac:cid[:unit]`; dedupe last-wins; cell IDs can be reused, so keep `first_seen`/`updated`.
 - **gzip/ETag:** 2.2 MB gzip; decompress safely with a size cap; 304 skips writes; 401/429 stop until next day; 5xx retry 3×.
 - **Bulk performance:** ~1.6M logical cells all-time, export lower; do not issue one SQL statement per row. Batch upsert (UNNEST/QueryBuilder) and stream/parse.
-- **Snapshot guard:** require at least 25,000 valid MCC-260 rows and 50% of the current active count; otherwise quarantine and keep the last good snapshot. Mark absent rows `active=false`, never delete. (The export covers only 18 months; an observed 2024 Poland export was ~96,348 rows; the 2026-12-07 live export had 38,274 valid rows.)
+- **Snapshot guard:** require at least 25,000 valid MCC-260 rows and 50% of the current active count; otherwise quarantine and keep the last good snapshot. Mark absent rows `active=false`, never delete. (The export covers only 18 months; an observed 2024 Poland export was ~96,348 rows; the 2026-12-07 export had 107,795 rows; 38,274 were 14-column and the 13-column remainder is recovered by padding the omitted trailing `averageSignal`.)
 - **Conditional requests:** ETag/Last-Modified use a redacted cache key; a 304 skips writes and refreshes freshness. A 304 still consumes one of the shared 2/day budget reservations — a conservative tradeoff documented in the adapter.
 - **Map scale:** MVT only at `z >= 10`, `LIMIT` per tile, source gate enabled+approved; no global list without bbox.
 - **ShareAlike/attribution:** do not strip attribution; keep the derived cell layer separate.
