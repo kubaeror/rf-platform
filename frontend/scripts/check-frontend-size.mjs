@@ -6,7 +6,7 @@
  *   - entry JS      < 180 KB
  *   - map chunk JS  < 500 KB
  *   - CSS           <  60 KB
- *   - total JS      < 700 KB
+ *   - total JS      < 800 KB
  *
  * The entry size follows static `imports` only: dynamic imports are separate
  * route chunks. The map chunk is the chunk that ships MapLibre, reached from
@@ -26,7 +26,7 @@ const BUDGETS = {
   entry: 180 * KB,
   map: 500 * KB,
   css: 60 * KB,
-  total: 700 * KB,
+  total: 800 * KB,
 }
 
 const gzipCache = new Map()

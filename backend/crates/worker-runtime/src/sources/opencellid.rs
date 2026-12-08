@@ -114,6 +114,9 @@ pub struct ParseReport {
     pub non_mcc: usize,
     pub invalid_radio: usize,
     pub malformed: usize,
+    /// Field-count histogram for rejected rows, so a schema variant can be
+    /// identified from the next run without storing raw payloads.
+    pub malformed_lengths: BTreeMap<usize, usize>,
     /// Valid rows that omitted the deprecated trailing `averageSignal` column.
     pub thirteen_column: usize,
     pub duplicates: usize,
@@ -170,15 +173,26 @@ fn parse_location(longitude: &str, latitude: &str) -> Option<(f64, f64)> {
 
 fn parse_record(record: &csv::StringRecord) -> Result<CellSite, Skipped> {
     let mut fields: Vec<&str> = record.iter().collect();
-    match fields.len() {
-        // The 2026 country export mixes the documented 14-column rows with
-        // legacy/new rows that omit the deprecated trailing `averageSignal`.
-        // Accept the 13-column variant only when the coordinates still land in
-        // the standard positions and are usable, so a missing `unit` column
-        // cannot shift the record silently.
-        13 if parse_location(fields[6], fields[7]).is_some() => fields.push(""),
-        14 => {}
-        _ => return Err(Skipped::Malformed),
+
+    if fields.len() == 13 {
+        // Two 13-column variants occur: an omitted trailing `averageSignal`
+        // (append) and an omitted middle `unit` (insert). Try both, but only
+        // accept a layout whose lon/lat then land in the standard positions.
+        let mut appended = fields.clone();
+        appended.push("");
+        if parse_location(appended[6], appended[7]).is_some() {
+            fields = appended;
+        } else {
+            let mut inserted = fields.clone();
+            inserted.insert(5, "");
+            if parse_location(inserted[6], inserted[7]).is_some() {
+                fields = inserted;
+            } else {
+                return Err(Skipped::Malformed);
+            }
+        }
+    } else if fields.len() != 14 {
+        return Err(Skipped::Malformed);
     }
 
     let mcc_raw = field(&fields, 1);
@@ -260,7 +274,10 @@ fn ingest_record(
         }
         Err(Skipped::NonMcc) => report.non_mcc += 1,
         Err(Skipped::InvalidRadio) => report.invalid_radio += 1,
-        Err(Skipped::Malformed) => report.malformed += 1,
+        Err(Skipped::Malformed) => {
+            report.malformed += 1;
+            *report.malformed_lengths.entry(record.len()).or_insert(0) += 1;
+        }
     }
 }
 
@@ -882,6 +899,7 @@ async fn run_inner(
         non_mcc = report.non_mcc,
         invalid_radio = report.invalid_radio,
         malformed = report.malformed,
+        malformed_lengths = ?report.malformed_lengths,
         thirteen_column = report.thirteen_column,
         duplicates = report.duplicates,
         "OpenCelliD snapshot upserted"

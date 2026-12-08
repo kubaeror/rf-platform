@@ -513,7 +513,11 @@ Git and must never be committed.
 | Entry JS (static imports) | 180 KB |
 | Map chunk JS (MapLibre) | 500 KB |
 | CSS | 60 KB |
-| Total JS | 700 KB |
+| Total JS | 800 KB |
+
+The total includes every route chunk. It was raised from 700 KB after the
+MapLibre/lucide dependency updates; the map chunk keeps its tighter 500 KB
+budget, and the total remains an alert against unbounded growth.
 
 Lighthouse CI enforces a performance and accessibility score of at least
 `0.95` on `/login`. It collects three runs and uses the median score for each
