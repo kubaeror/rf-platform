@@ -758,6 +758,15 @@ flag skips registry verification in a real deploy and is intended only for a
 documented manual digest check. `scripts/tests/test-coolify-deploy.sh` covers
 the dry run and the fake-server failure paths in CI.
 
+`scripts/coolify-worker-fleet.sh` updates the separate per-source worker apps
+without changing the one-app-per-source rule. It discovers applications whose
+Docker image ends with `/worker-runtime`, then PATCHes the immutable tag and
+deploys them sequentially. Use `--status` for a table of current tags and
+states, `--dry-run` to print the actions, and `--only name1,name2` for a
+staged rollout. A failed deployment is reported after every selected worker
+has been attempted; the process exits non-zero. It never merges workers into
+one process and never uses Docker-in-Docker.
+
 Order and gates (the script stops at the first failure):
 
 | Step | App | Gate before the next step |

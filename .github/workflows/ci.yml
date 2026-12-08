@@ -39,6 +39,9 @@ jobs:
       - name: Test Coolify deploy script
         run: ./scripts/tests/test-coolify-deploy.sh
 
+      - name: Test Coolify worker fleet script
+        run: ./scripts/tests/test-coolify-worker-fleet.sh
+
       - name: Install native build dependencies
         run: |
           sudo apt-get update
