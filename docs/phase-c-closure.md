@@ -29,7 +29,13 @@
 
 ## Deployables
 
-- 23 deployable Phase B/C apps, including one worker per source.
+- 23 deployable Phase B/C apps plus the worker fleet; Coolify currently runs
+  25 `worker-runtime` apps, all on the same immutable tag (`c3aae3d` on
+  2026-12-08). The remaining `worker_catalog` rows are disabled/pending or run
+  in `live-workers`, not missing apps.
+- `scripts/coolify-worker-fleet.sh` discovers and updates those 25 apps
+  sequentially without merging them into one process; `make worker-fleet-status`
+  and `make worker-fleet-dry-run` are the safe entry points.
 - `rf-opencellid-worker` is the only Phase C worker with a source API secret;
   `OPENCELLID_API_KEY` is app-scoped and absent from CI, the repository,
   `fetch_cache`, `raw`, and logs.
@@ -39,7 +45,9 @@
 ## Verification
 
 - Backend: full Rust test/clippy gates and every ignored DB suite.
-- Frontend: 42 Vitest files / full suite, typecheck, lint, build, size budgets.
+- Frontend: 42 Vitest files / full suite, typecheck, lint, build, size budgets
+  (total JS budget raised to 800 KB after the MapLibre/lucide updates; the map
+  chunk keeps its 500 KB budget).
 - CI: test, frontend, lighthouse, migrations, backup-restore, docker, e2e,
   audit, dependency-review.
 - Ops: `bootstrap-db-roles.sh` + `check-db-roles.sh` passed on schema 39,
@@ -49,13 +57,14 @@
 
 ## Open items
 
-1. **C14a 13-column recovery (verification due 2026-12-08 00:14 UTC).**
-   The 2026-12-07 export had 107,795 rows: 38,274 were the documented
-   14-column layout and 69,521 omitted the deprecated trailing
-   `averageSignal`. PR #91 pads the 13-column variant only when lon/lat stay
-   usable; the next post-midnight download must confirm
-   `thirteen_column≈69,521` and a final `changed` near 107,795. Until then the
-   map serves the 38,274 confirmed cells.
+1. **C14a malformed-row diagnosis (next check 2026-12-09 00:14 UTC).**
+   The 2026-12-08 run still had 69,526 malformed records and
+   `thirteen_column=0`; the append-only 13-column fix did not match the data.
+   PR #94 adds a field-length histogram and tries both 13-column layouts
+   (missing trailing `averageSignal` and missing middle `unit`) behind the
+   existing coordinate validation. The next run will either recover the rows
+   or identify the exact rejected field counts. Until then the map serves the
+   38,274 confirmed cells.
 2. **Permission-gated sources.** OpenAIP, IMGW, PeeringDB, GPSJam,
    SOTA/POTA/IOTA, HamQTH, TGIF/FreeDMR/EchoLink/RadioID/NXDN, GFW, and EFIS
    stay disabled or link-out only until written terms are on file.
