@@ -737,6 +737,49 @@ function FilterSelect({
   )
 }
 
+function FleetSummary({ workers }: { workers: WorkerStatus[] }) {
+  const summary = useMemo(
+    () => ({
+      total: workers.length,
+      enabled: workers.filter((worker) => worker.enabled).length,
+      healthy: workers.filter((worker) => worker.healthy === true).length,
+      unhealthy: workers.filter((worker) => worker.healthy === false).length,
+      notRun: workers.filter((worker) => !worker.has_run).length,
+      disabled: workers.filter((worker) => !worker.enabled).length,
+    }),
+    [workers],
+  )
+
+  const items = [
+    ['total', 'Workerzy', summary.total],
+    ['enabled', 'Włączone', summary.enabled],
+    ['healthy', 'Zdrowi', summary.healthy],
+    ['unhealthy', 'Niesprawne / stale', summary.unhealthy],
+    ['notRun', 'Bez uruchomienia', summary.notRun],
+    ['disabled', 'Wyłączone', summary.disabled],
+  ] as const
+
+  return (
+    <dl
+      data-testid="worker-fleet-summary"
+      aria-label="Podsumowanie floty workerów"
+      className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6"
+    >
+      {items.map(([key, label, value]) => (
+        <div
+          key={key}
+          data-testid="worker-fleet-summary-item"
+          data-metric={key}
+          className="rounded-lg border border-border bg-card px-3 py-2"
+        >
+          <dt className="text-xs text-muted-foreground">{label}</dt>
+          <dd className="text-lg font-semibold">{formatCount(value)}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
 export function WorkersPage() {
   const [category, setCategory] = useState<string>(ALL)
   const [dataCategory, setDataCategory] = useState<string>(ALL)
@@ -832,6 +875,8 @@ export function WorkersPage() {
           sekund. Flagę katalogową można zmienić w szczegółach workera.
         </p>
       </div>
+
+      <FleetSummary workers={workers} />
 
       <div className="flex flex-wrap items-end gap-3">
         <div className="flex flex-col gap-1">
