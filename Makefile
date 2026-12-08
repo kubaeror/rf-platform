@@ -4,7 +4,7 @@
 # environment; scripts that already source `.env` keep doing so, and Docker
 # Compose reads `.env` itself.
 
-.PHONY: up down ps logs migrate test test-db-guard lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-test-pdf ingest-smoke live-test live-once live-db-test watchdog-test watchdog-once watchdog-db-test frontend-dev frontend-test frontend-build frontend-size frontend-e2e
+.PHONY: up down ps logs migrate test test-db-guard lint fmt smoke api-test api-test-db seed-admin ingest ingest-dry ingest-test ingest-test-db ingest-test-pdf ingest-smoke live-test live-once live-db-test watchdog-test watchdog-once watchdog-db-test frontend-dev frontend-test frontend-build frontend-size frontend-e2e worker-fleet-status worker-fleet-dry-run
 
 up:
 	docker compose up -d --wait
@@ -27,6 +27,12 @@ test:
 # Regression test for the shared local-database guard; no database connection.
 test-db-guard:
 	./scripts/tests/test-db-guard.sh
+
+worker-fleet-status:
+	./scripts/coolify-worker-fleet.sh --status
+
+worker-fleet-dry-run:
+	./scripts/coolify-worker-fleet.sh --dry-run
 
 lint:
 	cd backend && cargo fmt --all --check
