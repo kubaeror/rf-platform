@@ -302,6 +302,41 @@ describe('AdminWorkersPage', () => {
     expect(screen.getAllByTestId('worker-row')).toHaveLength(15)
   })
 
+  it('summarizes fleet health and lifecycle counts', async () => {
+    server.use(
+      workersHandler(() => [
+        makeWorker({ worker: 'healthy-worker' }),
+        makeWorker({
+          worker: 'unhealthy-worker',
+          status: 'FAILED',
+          healthy: false,
+          last_error: 'boom',
+        }),
+        makeWorker({
+          worker: 'disabled-worker',
+          enabled: false,
+          has_run: false,
+          healthy: null,
+          status: 'NEVER',
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    await screen.findByTestId('workers-table')
+    const summary = await screen.findByTestId('worker-fleet-summary')
+    const metric = (key: string) =>
+      summary.querySelector(`[data-metric="${key}"] dd`)
+
+    expect(metric('total')).toHaveTextContent('3')
+    expect(metric('enabled')).toHaveTextContent('2')
+    expect(metric('healthy')).toHaveTextContent('1')
+    expect(metric('unhealthy')).toHaveTextContent('1')
+    expect(metric('notRun')).toHaveTextContent('1')
+    expect(metric('disabled')).toHaveTextContent('1')
+  })
+
   it('renders category groups in canonical order for asc and reversed for desc', async () => {
     const categories = [...WORKER_CATEGORY_ORDER, 'UNCATEGORIZED']
 
