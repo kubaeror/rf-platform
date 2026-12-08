@@ -114,6 +114,9 @@ pub struct ParseReport {
     pub non_mcc: usize,
     pub invalid_radio: usize,
     pub malformed: usize,
+    /// Field-count histogram for rejected rows, so a schema variant can be
+    /// identified from the next run without storing raw payloads.
+    pub malformed_lengths: BTreeMap<usize, usize>,
     /// Valid rows that omitted the deprecated trailing `averageSignal` column.
     pub thirteen_column: usize,
     pub duplicates: usize,
@@ -260,7 +263,10 @@ fn ingest_record(
         }
         Err(Skipped::NonMcc) => report.non_mcc += 1,
         Err(Skipped::InvalidRadio) => report.invalid_radio += 1,
-        Err(Skipped::Malformed) => report.malformed += 1,
+        Err(Skipped::Malformed) => {
+            report.malformed += 1;
+            *report.malformed_lengths.entry(record.len()).or_insert(0) += 1;
+        }
     }
 }
 
@@ -882,6 +888,7 @@ async fn run_inner(
         non_mcc = report.non_mcc,
         invalid_radio = report.invalid_radio,
         malformed = report.malformed,
+        malformed_lengths = ?report.malformed_lengths,
         thirteen_column = report.thirteen_column,
         duplicates = report.duplicates,
         "OpenCelliD snapshot upserted"

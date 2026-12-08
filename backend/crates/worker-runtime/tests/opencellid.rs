@@ -208,6 +208,7 @@ fn rows_with_unknown_radio_or_wrong_column_count_are_skipped() {
     );
     let report = opencellid::parse_csv(short_row.as_bytes()).unwrap();
     assert_eq!(report.malformed, 1);
+    assert_eq!(report.malformed_lengths.get(&12), Some(&1));
     assert_eq!(report.cells.len(), 1);
 }
 
