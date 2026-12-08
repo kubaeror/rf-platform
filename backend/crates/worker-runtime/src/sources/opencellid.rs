@@ -173,15 +173,26 @@ fn parse_location(longitude: &str, latitude: &str) -> Option<(f64, f64)> {
 
 fn parse_record(record: &csv::StringRecord) -> Result<CellSite, Skipped> {
     let mut fields: Vec<&str> = record.iter().collect();
-    match fields.len() {
-        // The 2026 country export mixes the documented 14-column rows with
-        // legacy/new rows that omit the deprecated trailing `averageSignal`.
-        // Accept the 13-column variant only when the coordinates still land in
-        // the standard positions and are usable, so a missing `unit` column
-        // cannot shift the record silently.
-        13 if parse_location(fields[6], fields[7]).is_some() => fields.push(""),
-        14 => {}
-        _ => return Err(Skipped::Malformed),
+
+    if fields.len() == 13 {
+        // Two 13-column variants occur: an omitted trailing `averageSignal`
+        // (append) and an omitted middle `unit` (insert). Try both, but only
+        // accept a layout whose lon/lat then land in the standard positions.
+        let mut appended = fields.clone();
+        appended.push("");
+        if parse_location(appended[6], appended[7]).is_some() {
+            fields = appended;
+        } else {
+            let mut inserted = fields.clone();
+            inserted.insert(5, "");
+            if parse_location(inserted[6], inserted[7]).is_some() {
+                fields = inserted;
+            } else {
+                return Err(Skipped::Malformed);
+            }
+        }
+    } else if fields.len() != 14 {
+        return Err(Skipped::Malformed);
     }
 
     let mcc_raw = field(&fields, 1);

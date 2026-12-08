@@ -199,6 +199,19 @@ fn rows_with_unknown_radio_or_wrong_column_count_are_skipped() {
     assert_eq!(report.malformed, 0);
     assert_eq!(report.cells.len(), 2);
 
+    // The other 13-column variant omits the middle `unit` column; insert it at
+    // the standard position and keep the same coordinates.
+    let missing_unit = format!(
+        "{}\nGSM,260,1,1,10,19.0,50.0,100,1,1,1577836800,1764982200,0\n",
+        opencellid::CSV_HEADER
+    );
+    let report = opencellid::parse_csv(missing_unit.as_bytes()).unwrap();
+    assert_eq!(report.thirteen_column, 1);
+    assert_eq!(report.malformed, 0);
+    assert_eq!(report.cells.len(), 1);
+    assert_eq!(report.cells[0].external_id, "GSM:260:1:1:10");
+    assert!(report.cells[0].location.is_some());
+
     // A genuinely short row or a shifted one with unusable coordinates is
     // still rejected rather than silently shifting unit/lon/lat.
     let short_row = format!(
