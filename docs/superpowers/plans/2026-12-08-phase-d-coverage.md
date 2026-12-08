@@ -49,13 +49,13 @@
 - `OperatorCoverage { operator, stations, channels }` — top 20 by stations; `operator="Nieprzypisane"` when `operator_id` is null.
 - `RegionCoverage { teryt_code: Option<String>, name, stations, geolocated }` — 16 static voivodeships plus `teryt_code=null` for “Nieprzypisane”.
 - `QualityCoverage { missing_location, missing_operator, unknown_quality, stale_sources }`
-- `SourceFreshness { source, data_freshness, last_success_at, stale }` — only enabled/approved sources that actually have a `source_freshness` row (worker-runtime sources). Core UKE ingest freshness stays on `/admin/data-status`, not in this array.
+- `SourceFreshness { source, data_freshness, last_success_at, stale }` — enabled/approved sources whose `source_freshness.last_attempt_at IS NOT NULL`, i.e. an actual worker writer. Core UKE ingest sources have a seeded row with `last_attempt_at=NULL` and stay on `/admin/data-status`, not in this array.
 
 - [ ] Add SQL aggregates over `stations`, `station_channels`, `operators`, `source_catalog`/`source_freshness`. Do **not** depend on `admin_boundaries` rows; use a static 16-entry TERYT→name map in `analytics.rs`.
 - [ ] Bands: `<30 MHz HF`, `<300 MHz VHF`, `<3 GHz UHF`, `<30 GHz SHF`, else EHF; boundary belongs to the upper band. `stations` per band is `count(DISTINCT station_id)`, channels is the channel count.
 - [ ] Regions: `left(teryt_code,2)` mapped through the static map; unknown/null → one “Nieprzypisane” row with `teryt_code=null`.
-- [ ] `by_source` is UKE-only and ungated; `totals.sources` is its distinct `source_type` count. `freshness` is source-gated and restricted to rows with `source_freshness`; core UKE sources without that row are excluded. `stale` is computed from `last_success_at` against `COALESCE(source_freshness.stale_after_secs, source_catalog.stale_after_secs)`; no success is stale. `stale_sources` counts those rows.
-- [ ] Tests: empty UKE tables return zero station/channel counts and `sources=0` (seeded catalog freshness is allowed); mixed fixtures produce exact band/operator/region/source counts; pending source is absent from `freshness`; a core UKE source without `source_freshness` is absent; no `raw`; auth required; boundary values 30/300/3,000/30,000 MHz land in the upper band.
+- [ ] `by_source` is UKE-only and ungated; `totals.sources` is its distinct `source_type` count. `freshness` is source-gated and restricted to rows with `source_freshness.last_attempt_at IS NOT NULL`; core UKE sources have a seeded row but a null attempt time and are excluded. `stale` is computed from `last_success_at` against `COALESCE(source_freshness.stale_after_secs, source_catalog.stale_after_secs)`; no success is stale. `stale_sources` counts those rows.
+- [ ] Tests: empty UKE tables return zero station/channel counts and `sources=0` (seeded catalog freshness is allowed); mixed fixtures produce exact band/operator/region/source counts; pending source is absent from `freshness`; a core UKE source with a seeded `source_freshness` row but `last_attempt_at=NULL` is absent, while a worker source with an attempt is present; no `raw`; auth required; boundary values 30/300/3,000/30,000 MHz land in the upper band.
 - [ ] Run `cargo test -p api-server --test analytics -- --ignored`.
 - [ ] Commit.
 
