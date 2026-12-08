@@ -10,7 +10,7 @@
 //! leak tests. Tag objects carry an extra `note`/`address` member beyond the
 //! worker's name/slug shape for the same reason.
 
-use chrono::{TimeZone, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -201,7 +201,7 @@ pub async fn seed(pool: &PgPool) -> AtlasFixtures {
          SET last_success_at = $1, last_attempt_at = $1, stale = false, last_error = NULL
          WHERE source_key = 'RIPE_ATLAS'",
     )
-    .bind(Utc.with_ymd_and_hms(2026, 12, 5, 3, 0, 0).unwrap())
+    .bind(Utc::now() - Duration::hours(1))
     .execute(pool)
     .await
     .expect("Atlas freshness");
