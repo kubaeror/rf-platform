@@ -117,6 +117,10 @@ pub struct ParseReport {
     /// Field-count histogram for rejected rows, so a schema variant can be
     /// identified from the next run without storing raw payloads.
     pub malformed_lengths: BTreeMap<usize, usize>,
+    /// Which field/layout rejected the row, for the next diagnostic run.
+    pub malformed_reasons: BTreeMap<&'static str, usize>,
+    /// First few sanitized examples per reason; public cell CSV only, no token.
+    pub malformed_examples: BTreeMap<&'static str, Vec<String>>,
     /// Valid rows that omitted the deprecated trailing `averageSignal` column.
     pub thirteen_column: usize,
     pub duplicates: usize,
@@ -127,7 +131,7 @@ pub struct ParseReport {
 enum Skipped {
     NonMcc,
     InvalidRadio,
-    Malformed,
+    Malformed(&'static str),
 }
 
 fn field<'b>(fields: &[&'b str], index: usize) -> &'b str {
@@ -188,42 +192,42 @@ fn parse_record(record: &csv::StringRecord) -> Result<CellSite, Skipped> {
             if parse_location(inserted[6], inserted[7]).is_some() {
                 fields = inserted;
             } else {
-                return Err(Skipped::Malformed);
+                return Err(Skipped::Malformed("layout"));
             }
         }
     } else if fields.len() != 14 {
-        return Err(Skipped::Malformed);
+        return Err(Skipped::Malformed("layout"));
     }
 
     let mcc_raw = field(&fields, 1);
-    let mcc = parse_i64(mcc_raw).ok_or(Skipped::Malformed)?;
+    let mcc = parse_i64(mcc_raw).ok_or(Skipped::Malformed("mcc"))?;
     if mcc != 260 {
         return Err(Skipped::NonMcc);
     }
-    let mcc = i16::try_from(mcc).map_err(|_| Skipped::Malformed)?;
+    let mcc = i16::try_from(mcc).map_err(|_| Skipped::Malformed("mcc-range"))?;
 
     let radio = field(&fields, 0).to_ascii_uppercase();
     if !matches!(radio.as_str(), "GSM" | "UMTS" | "LTE" | "NR" | "CDMA") {
         return Err(Skipped::InvalidRadio);
     }
 
-    let mnc = parse_i64(field(&fields, 2)).ok_or(Skipped::Malformed)?;
+    let mnc = parse_i64(field(&fields, 2)).ok_or(Skipped::Malformed("mnc"))?;
     let mnc = i16::try_from(mnc)
         .ok()
         .filter(|mnc| *mnc >= 0)
-        .ok_or(Skipped::Malformed)?;
+        .ok_or(Skipped::Malformed("mnc-range"))?;
     let lac = parse_i64(field(&fields, 3))
         .filter(|lac| *lac >= 0)
-        .ok_or(Skipped::Malformed)?;
+        .ok_or(Skipped::Malformed("lac"))?;
     let cid = parse_i64(field(&fields, 4))
         .filter(|cid| *cid >= 0)
-        .ok_or(Skipped::Malformed)?;
+        .ok_or(Skipped::Malformed("cid"))?;
 
     let unit_raw = field(&fields, 5);
     let pci_psc = if unit_raw.is_empty() {
         None
     } else {
-        Some(parse_i32_positive(unit_raw).ok_or(Skipped::Malformed)?)
+        Some(parse_i32_positive(unit_raw).ok_or(Skipped::Malformed("unit"))?)
     };
 
     let external_id = match pci_psc {
@@ -274,9 +278,15 @@ fn ingest_record(
         }
         Err(Skipped::NonMcc) => report.non_mcc += 1,
         Err(Skipped::InvalidRadio) => report.invalid_radio += 1,
-        Err(Skipped::Malformed) => {
+        Err(Skipped::Malformed(reason)) => {
             report.malformed += 1;
             *report.malformed_lengths.entry(record.len()).or_insert(0) += 1;
+            *report.malformed_reasons.entry(reason).or_insert(0) += 1;
+            let examples = report.malformed_examples.entry(reason).or_default();
+            if examples.len() < 3 {
+                let sample = record.iter().collect::<Vec<_>>().join(",");
+                examples.push(sample.chars().take(200).collect());
+            }
         }
     }
 }
@@ -900,6 +910,8 @@ async fn run_inner(
         invalid_radio = report.invalid_radio,
         malformed = report.malformed,
         malformed_lengths = ?report.malformed_lengths,
+        malformed_reasons = ?report.malformed_reasons,
+        malformed_examples = ?report.malformed_examples,
         thirteen_column = report.thirteen_column,
         duplicates = report.duplicates,
         "OpenCelliD snapshot upserted"

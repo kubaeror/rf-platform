@@ -222,7 +222,18 @@ fn rows_with_unknown_radio_or_wrong_column_count_are_skipped() {
     let report = opencellid::parse_csv(short_row.as_bytes()).unwrap();
     assert_eq!(report.malformed, 1);
     assert_eq!(report.malformed_lengths.get(&12), Some(&1));
+    assert_eq!(report.malformed_reasons.get("layout"), Some(&1));
     assert_eq!(report.cells.len(), 1);
+    assert_eq!(report.malformed_reasons.get("layout"), Some(&1));
+
+    let invalid_lac = format!(
+        "{}\nGSM,260,1,-1,1,,19.0,50.0,100,1,1,1577836800,1764982200,0\n",
+        opencellid::CSV_HEADER
+    );
+    let report = opencellid::parse_csv(invalid_lac.as_bytes()).unwrap();
+    assert_eq!(report.malformed, 1);
+    assert_eq!(report.malformed_reasons.get("lac"), Some(&1));
+    assert_eq!(report.malformed_examples.get("lac").map(Vec::len), Some(1));
 }
 
 #[test]
