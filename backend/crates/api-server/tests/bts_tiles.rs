@@ -224,6 +224,37 @@ async fn bts_tile_properties_are_exact(pool: PgPool) {
         Some(false)
     );
     assert_property_keys(sites, plus_tags, &BTS_PROPERTIES);
+
+    let (cell_tags, cell_only) = feature_with(sites, "site_key", &fixtures.cell_only_key);
+    assert_eq!(
+        value(&cell_only, "match_state").and_then(MvtValue::as_str),
+        Some("OPENCELLID_ONLY")
+    );
+    assert_eq!(
+        value(&cell_only, "confidence").and_then(MvtValue::as_i64),
+        Some(0)
+    );
+    assert_eq!(
+        value(&cell_only, "network_types").and_then(MvtValue::as_str),
+        Some("LTE"),
+        "the tile aggregates the visible cell radio"
+    );
+    assert_property_keys(sites, cell_tags, &BTS_PROPERTIES);
+
+    // The mixed-status fixtures at (16.0, 50.0) are far outside this
+    // central-Poland tile: the early bounds prefilter must drop them before
+    // members are grouped, and the final exact filter must not let them back.
+    for far_key in [
+        &fixtures.fallback_key,
+        &fixtures.active_wins_key,
+        &fixtures.expired_wins_key,
+        &fixtures.dead_key,
+    ] {
+        assert!(
+            !feature_keys(sites).contains(far_key),
+            "far-away site {far_key} must not render in this tile"
+        );
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -305,6 +336,11 @@ async fn bts_tile_drops_opencellid_only_and_matched_cell_licence_when_opencellid
     assert_eq!(
         value(&orange, "match_state").and_then(MvtValue::as_str),
         Some("UKE_ONLY")
+    );
+    assert_eq!(
+        value(&orange, "confidence").and_then(MvtValue::as_i64),
+        Some(100),
+        "a gated cell must not leak the stored matched confidence"
     );
     assert_eq!(
         value(&orange, "has_opencellid").and_then(MvtValue::as_bool),

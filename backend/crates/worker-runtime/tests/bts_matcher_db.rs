@@ -412,6 +412,91 @@ async fn distant_cell_stays_opencellid_only(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn cell_inside_candidate_radius_but_beyond_cell_range_stays_opencellid_only(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("POZ-01", "LTE", 52.2, 21.0).operator(plus, "POZ-01"),
+    )
+    .await;
+    // 300 m is inside the 500 m candidate radius, so this pair reaches the
+    // per-cell `distance_m > radius` branch that the 600 m case never hits.
+    let cell_id = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:300",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(300.0))),
+        )
+        .range(100),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 2, "one UKE site and one cell-only site");
+    let uke = sites
+        .iter()
+        .find(|site| site.0.starts_with("uke:"))
+        .expect("UKE site");
+    let cell = sites
+        .iter()
+        .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+        .expect("cell-only site");
+    assert_eq!(uke.2, "UKE_ONLY");
+    assert_eq!(cell.2, "OPENCELLID_ONLY");
+    assert_eq!(member_count(&pool, &uke.0, "OPENCELLID").await, 0);
+    assert_eq!(member_count(&pool, &cell.0, "OPENCELLID").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn cell_at_three_hundred_metres_matches_when_the_range_allows_it(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("POZ-01", "LTE", 52.2, 21.0).operator(plus, "POZ-01"),
+    )
+    .await;
+    // Positive contrast for the radius branch: the same 300 m distance with a
+    // 500 m range (clamped to 500) must match, so the rejection above comes
+    // from the cell's range, not from the candidate radius or technology.
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:300ok",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(300.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1, "the cell matches the only UKE candidate");
+    assert_eq!(sites[0].2, "MATCHED");
+    assert_eq!(
+        sites[0].3, 90,
+        "300 m of a 500 m range with samples and an exact radio match"
+    );
+    assert_eq!(member_count(&pool, &sites[0].0, "UKE").await, 1);
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn two_uke_candidates_mark_cell_ambiguous(pool: PgPool) {
     let play = seed_operator(&pool, "P4 sp. z o.o.").await;
     insert_uke(

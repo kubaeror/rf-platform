@@ -108,6 +108,7 @@ export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
     )
   } else {
     const sourceBadges = btsSourceBadges(site)
+    const noLocation = site.location === null
 
     body = (
       <>
@@ -125,17 +126,27 @@ export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
           ))}
         </div>
 
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-border p-3">
-          <Fact label="Pewność dopasowania">
-            {formatBtsConfidence(site.confidence)}
-          </Fact>
-          <Fact label="Lokalizacja">
-            {site.location_name ?? EMPTY_VALUE}
-          </Fact>
-          <Fact label="Ostatnio widziana">
-            {formatDateTime(site.last_seen_at)}
-          </Fact>
-        </dl>
+        {noLocation ? (
+          <p
+            role="status"
+            data-testid="bts-map-no-location"
+            className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200"
+          >
+            Brak współrzędnych — BTS dostępny tylko w katalogu.
+          </p>
+        ) : (
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-border p-3">
+            <Fact label="Pewność dopasowania">
+              {formatBtsConfidence(site.confidence)}
+            </Fact>
+            <Fact label="Lokalizacja">
+              {site.location_name ?? EMPTY_VALUE}
+            </Fact>
+            <Fact label="Ostatnio widziana">
+              {formatDateTime(site.last_seen_at)}
+            </Fact>
+          </dl>
+        )}
 
         <SourceLicences detail={detail} />
 

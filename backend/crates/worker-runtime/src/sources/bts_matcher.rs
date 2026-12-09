@@ -438,7 +438,8 @@ async fn run_inner(
              last_error = NULL,
              stale = false,
              data_freshness = 'HOURLY',
-             stale_after_secs = 7200",
+             stale_after_secs = 7200,
+             updated_at = now()",
     )
     .bind(SOURCE)
     .execute(&mut *tx)

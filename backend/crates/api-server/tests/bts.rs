@@ -252,6 +252,10 @@ async fn bts_list_source_filter_returns_uke_opencellid_and_matched(pool: PgPool)
         ("operator=orange", vec![fixtures.orange_key.clone()]),
         ("network_type=NR", vec![fixtures.orange_key.clone()]),
         (
+            "network_type=LTE",
+            vec![fixtures.orange_key.clone(), fixtures.cell_only_key.clone()],
+        ),
+        (
             "status=ACTIVE",
             vec![fixtures.orange_key.clone(), fixtures.plus_key.clone()],
         ),
@@ -287,8 +291,8 @@ async fn bts_list_source_filter_returns_uke_opencellid_and_matched(pool: PgPool)
     assert_eq!(cell_only["permit_count"], 0);
     assert_eq!(
         cell_only["network_types"],
-        serde_json::json!([]),
-        "cell-only sites carry no UKE network type"
+        serde_json::json!(["LTE"]),
+        "a cell-only site aggregates the visible cell radio"
     );
     assert_eq!(license_sources(cell_only), vec!["OPENCELLID"]);
 }
@@ -536,7 +540,13 @@ async fn bts_detail_licences_are_per_source(pool: PgPool) {
     let cell_only = get_json(&app, &detail_uri(&fixtures.cell_only_key), &jar, IP_DETAIL).await;
     assert_eq!(license_sources(&cell_only["site"]), vec!["OPENCELLID"]);
     assert_eq!(cell_only["site"]["match_state"], "OPENCELLID_ONLY");
+    assert_eq!(
+        cell_only["site"]["network_types"],
+        serde_json::json!(["LTE"]),
+        "the detail summary aggregates the visible cell radio"
+    );
     assert_eq!(cell_only["uke"].as_array().expect("uke").len(), 0);
+    assert_eq!(cell_only["opencellid"][0]["radio"], "LTE");
     let only = license_for(&cell_only["site"], "OPENCELLID");
     assert_eq!(only["license"], OPENCELLID_LICENSE);
     assert_eq!(only["attribution"], OPENCELLID_ATTRIBUTION);
@@ -694,6 +704,11 @@ async fn bts_list_excludes_opencellid_when_source_gated(pool: PgPool) {
             fixtures.cell_only_key.clone(),
         ])
     );
+    assert_eq!(
+        item(&before, &fixtures.orange_key)["confidence"],
+        99,
+        "a visible match keeps the stored matched confidence"
+    );
 
     for (enabled, status) in [(false, "approved"), (true, "pending")] {
         bts::set_opencellid_gate(&state.db, enabled, status).await;
@@ -706,6 +721,10 @@ async fn bts_list_excludes_opencellid_when_source_gated(pool: PgPool) {
         );
         let orange = item(&body, &fixtures.orange_key);
         assert_eq!(orange["match_state"], "UKE_ONLY");
+        assert_eq!(
+            orange["confidence"], 100,
+            "a UKE-only effective state must not keep a stale matched confidence"
+        );
         assert_eq!(orange["has_opencellid"], false);
         assert_eq!(orange["cell_count"], 0);
         assert_eq!(license_sources(orange), vec!["UKE"]);
@@ -743,9 +762,11 @@ async fn bts_list_excludes_opencellid_when_source_gated(pool: PgPool) {
             fixtures.cell_only_key.clone(),
         ])
     );
+    let orange = item(&restored, &fixtures.orange_key);
+    assert_eq!(orange["match_state"], "MATCHED");
     assert_eq!(
-        item(&restored, &fixtures.orange_key)["match_state"],
-        "MATCHED"
+        orange["confidence"], 99,
+        "restoring the gate restores the stored matched confidence"
     );
 }
 
@@ -862,6 +883,11 @@ async fn bts_list_and_detail_include_ambiguous_cluster(pool: PgPool) {
     assert_eq!(site["has_opencellid"], true);
     assert_eq!(site["cell_count"], 1);
     assert_eq!(site["permit_count"], 0);
+    assert_eq!(
+        site["network_types"],
+        serde_json::json!(["LTE"]),
+        "an ambiguous cell-only site aggregates the visible cell radio"
+    );
     assert_eq!(site["operator_key"], "orange");
     assert_eq!(license_sources(site), vec!["OPENCELLID"]);
 

@@ -5245,6 +5245,68 @@ describe('BTS unified layer', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('shows an explicit catalog-only message for a site without coordinates', async () => {
+    const site = makeBtsSite({
+      match_state: 'OPENCELLID_ONLY',
+      has_uke: false,
+      permit_count: 0,
+      status: 'OBSERVED',
+      network_types: ['LTE'],
+      location: null,
+      location_precision: 'UNKNOWN',
+      location_name: null,
+      licenses: [
+        {
+          source: 'OPENCELLID',
+          license: 'CC BY-SA 4.0',
+          attribution: CELLS_ATTRIBUTION,
+        },
+      ],
+    })
+    server.use(
+      btsDetailHandler(
+        makeBtsDetail({
+          site,
+          uke: [],
+          opencellid: [
+            {
+              cell_site_id: 7,
+              external_id: 'LTE:260:1:1:7',
+              radio: 'LTE',
+              mcc: 260,
+              mnc: 1,
+              lac: null,
+              cid: 7,
+              pci_psc: null,
+              range_m: null,
+              samples: null,
+              first_seen_at: null,
+              updated_at: null,
+              fetched_at: '2026-12-05T00:00:00Z',
+              precision: 'estimated',
+              location: null,
+              license: 'CC BY-SA 4.0',
+              attribution: CELLS_ATTRIBUTION,
+            },
+          ],
+          cell_count: 1,
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
+    )
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    expect(
+      await within(popover).findByTestId('bts-map-no-location'),
+    ).toHaveTextContent('Brak współrzędnych — BTS dostępny tylko w katalogu.')
+    expect(
+      within(popover).getByRole('link', { name: 'Otwórz w BTS' }),
+    ).toHaveAttribute('href', `/bts?site=${encodeURIComponent(BTS_SITE_KEY)}`)
+  })
+
   it('opens the popover after a map click on the BTS layer', async () => {
     server.use(btsDetailHandler(makeBtsDetail()))
 

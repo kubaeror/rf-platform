@@ -263,7 +263,7 @@ describe('BtsPage', () => {
       has_uke: false,
       permit_count: 0,
       status: 'OBSERVED',
-      network_types: [],
+      network_types: ['LTE'],
       location: { lat: 51, lon: 18 },
       location_precision: 'ESTIMATED',
       location_name: null,

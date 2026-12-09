@@ -1290,8 +1290,10 @@ domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
 secrets and must never be baked into the image or CI. Deploy migration `0040`
-first, then the API/frontend release, then the twenty-three deployable Phase B/C
-worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
+first, then the API/frontend release, then the twenty-four deployable Phase B/C
+worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
+DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
+`rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
 `rf-uke-dab-worker` with `WORKER_SOURCE=uke-dab`, and
 `rf-uke-dvb-worker` with `WORKER_SOURCE=uke-dvb` after the API and frontend so

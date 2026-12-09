@@ -275,7 +275,14 @@ export function formatBtsValidity(
   return `${formatDate(validFrom)} – ${formatDate(validTo)}`
 }
 
-/** Confidence as a percentage; the API stores 0–99. */
+/** The visible-cell cap for one detail response (mirrors the API's 1000). */
+export const BTS_MAX_DETAIL_CELLS = 1000
+
+/**
+ * Confidence as a percentage. The API range is 0–100: UKE-only sites are 100,
+ * cell-only (OPENCELLID_ONLY/AMBIGUOUS) sites are 0, and matched sites carry
+ * the stored matched confidence (max 99).
+ */
 export function formatBtsConfidence(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return EMPTY_VALUE
@@ -286,5 +293,5 @@ export function formatBtsConfidence(value: number | null | undefined): string {
 
 /** The mandatory truncation notice when the detail response capped cells. */
 export function btsCellsTruncatedMessage(total: number): string {
-  return `Pokazano 1000 z ${formatCount(total)} komórek — zawęź obszar mapy`
+  return `Pokazano ${formatCount(BTS_MAX_DETAIL_CELLS)} z ${formatCount(total)} komórek — zawęź obszar mapy`
 }

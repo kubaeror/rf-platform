@@ -1245,16 +1245,25 @@ const CURRENT_CELL_SITES_SQL: &str = tile_sql!(
 );
 
 // Phase C14b canonical BTS sites are current-only and gated on BTS_MATCH being
-// enabled + approved. The effective match state, has_* flags, and status are
-// re-derived from the visible member set: UKE members are always visible under
-// the BTS gate, while OpenCelliD members require OPENCELLID enabled + approved
-// too. A site whose only member is a gated cell disappears. At zooms below 10
-// only sites with a visible UKE member render, so a country-wide view never
-// attempts to draw every OpenCelliD-only cluster. The property set is exactly
-// site_key/operator_key/match_state/confidence/has_uke/has_opencellid/
-// network_types/status; network_types is comma-joined because MVT values are
-// scalar. Licence and attribution stay off the tile and are fetched from the
-// detail endpoint. `raw` is never selected and null locations never render.
+// enabled + approved. The effective match state, confidence, has_* flags, and
+// status are re-derived from the visible member set: UKE members are always
+// visible under the BTS gate, while OpenCelliD members require OPENCELLID
+// enabled + approved too. A site whose only member is a gated cell disappears.
+// At zooms below 10 only sites with a visible UKE member render, so a
+// country-wide view never attempts to draw every OpenCelliD-only cluster.
+// The property set is exactly site_key/operator_key/match_state/confidence/
+// has_uke/has_opencellid/network_types/status; network_types is comma-joined
+// because MVT values are scalar. Licence and attribution stay off the tile and
+// are fetched from the detail endpoint. `raw` is never selected and null
+// locations never render.
+//
+// Performance/correctness: the tile bounds join into `visible` and the
+// ST_DWithin/ST_Intersects prefilter on the indexed `bs.location` run BEFORE
+// members are joined and grouped, so a tile request only aggregates sites
+// inside the tile instead of grouping the whole derived layer. The final
+// ST_DWithin/ST_Intersects on the grouped point in `features` stays as the
+// exact geometry filter (the early circle is a slightly larger superset).
+// LIMIT 5000 bounds the output of a dense z=10 tile.
 const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
     "visible AS ( \
         SELECT bs.site_key, bs.operator_key, bs.confidence, \
@@ -1262,7 +1271,8 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
                ST_Y(bs.location::geometry)::float8 AS lat, \
                ST_X(bs.location::geometry)::float8 AS lon, \
                n.id AS network_site_id, n.network_type, \
-               n.status::text AS uke_status, c.id AS cell_site_id \
+               n.status::text AS uke_status, c.id AS cell_site_id, \
+               c.radio AS cell_radio \
         FROM bts_sites bs \
         JOIN source_catalog bts_gate ON bts_gate.key = 'BTS_MATCH' \
          AND bts_gate.enabled AND bts_gate.license_status = 'approved' \
@@ -1278,8 +1288,11 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
                     AND opencellid.enabled \
                     AND opencellid.license_status = 'approved' \
               ) \
+        CROSS JOIN bounds \
         WHERE bs.location IS NOT NULL \
           AND (n.id IS NOT NULL OR c.id IS NOT NULL) \
+          AND ST_DWithin(bs.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(bs.location::geometry, bounds.geom4326) \
     ), \
     grouped AS ( \
         SELECT v.site_key, v.operator_key, v.confidence, v.stored_match_state, \
@@ -1287,8 +1300,21 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
                count(v.network_site_id) > 0 AS has_uke, \
                count(v.cell_site_id) > 0 AS has_opencellid, \
                COALESCE( \
-                   array_agg(DISTINCT v.network_type ORDER BY v.network_type) \
-                       FILTER (WHERE v.network_type IS NOT NULL), \
+                   ( \
+                       SELECT array_agg(DISTINCT tech ORDER BY tech) \
+                       FROM unnest( \
+                           COALESCE( \
+                               array_agg(v.network_type) \
+                                   FILTER (WHERE v.network_type IS NOT NULL), \
+                               ARRAY[]::text[] \
+                           ) \
+                           || COALESCE( \
+                               array_agg(v.cell_radio) \
+                                   FILTER (WHERE v.cell_radio IS NOT NULL), \
+                               ARRAY[]::text[] \
+                           ) \
+                       ) AS tech \
+                   ), \
                    ARRAY[]::text[] \
                ) AS network_types, \
                count(*) FILTER (WHERE v.uke_status = 'ACTIVE') > 0 AS has_active, \
@@ -1304,7 +1330,10 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
                     WHEN g.has_uke THEN 'UKE_ONLY' \
                     WHEN g.stored_match_state = 'AMBIGUOUS' THEN 'AMBIGUOUS' \
                     ELSE 'OPENCELLID_ONLY' END AS match_state, \
-               g.confidence, g.has_uke, g.has_opencellid, \
+               CASE WHEN g.has_uke AND g.has_opencellid THEN g.confidence \
+                    WHEN g.has_uke THEN 100::smallint \
+                    ELSE 0::smallint END AS confidence, \
+               g.has_uke, g.has_opencellid, \
                array_to_string(g.network_types, ',') AS network_types, \
                CASE WHEN g.has_active THEN 'ACTIVE' \
                     WHEN g.has_expired THEN 'EXPIRED' \

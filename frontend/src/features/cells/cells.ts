@@ -12,7 +12,9 @@ export const CELLS_ATTRIBUTION =
   'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.'
 
 export const CELLS_LICENSE = 'CC BY-SA 4.0'
-export const CELLS_LAYER_LABEL = 'Stacje bazowe (OpenCelliD)'
+// Matches the renamed raw-layer toggle "OpenCelliD (surowe)" in the layer
+// controls; the unified canonical layer is the primary BTS entry point.
+export const CELLS_LAYER_LABEL = 'OpenCelliD (surowe)'
 export const CELLS_EXTERNAL_URL = 'https://opencellid.org/'
 
 /** The MVT/API layer is intentionally hidden below this zoom. */

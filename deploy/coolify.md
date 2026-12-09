@@ -210,8 +210,11 @@ DVRef` attribution stay absent until then.
 
 Each app is a separate Docker-image application with one replica, restart
 always, `ports_exposes=8080`, and no domain. Deploy migration `0040` first,
-then the API/frontend release, then the twenty-three deployable apps (plus the
-gated LoRaWAN row); deploy
+then the API/frontend release, then the twenty-four deployable apps (plus the
+gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
+(`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
+`DATABASE_URL` (least-privilege `rf_bts_matcher` role) and S3 environment as
+the other `worker-runtime` apps, with no `OPENCELLID_API_KEY`. Deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
 `rf-gios-air-quality-worker` (`WORKER_SOURCE=gios-air-quality`),
 `rf-uke-dab-worker` (`WORKER_SOURCE=uke-dab`), and
@@ -635,7 +638,9 @@ the file at most twice per day, with a one-hour retry gate between attempts.
 
 ### Phase C14b derived BTS matcher runbook
 
-Deploy migration `0040` and the API release first. Rerun
+Deploy migration `0040` first, then the API/frontend release: the BTS page,
+map layer, and popover all need the frontend, so the runbook verification
+below cannot pass with an API-only deploy. Rerun
 `scripts/bootstrap-db-roles.sh` after the migration so `rf_bts_matcher` is
 converged with `LOGIN` and its exact grant matrix. The matcher is an image-only
 application using the shared `worker-runtime` image:

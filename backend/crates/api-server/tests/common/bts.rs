@@ -10,7 +10,7 @@
 //! - two Orange UKE bands (LTE 1800 + NR 2100) at one site, matched to one
 //!   OpenCelliD LTE cell 40 m away;
 //! - one Plus GSM-R UKE site with no match;
-//! - one unmatched OpenCelliD GSM cell in its own cluster;
+//! - one unmatched OpenCelliD LTE cell in its own cluster;
 //! - one OpenCelliD cell without a location (detail-only, never mapped);
 //! - one ambiguous LTE cell equidistant from two Orange UKE permits;
 //! - one UKE site without `source_license` to exercise the licence fallback;
@@ -349,8 +349,8 @@ pub async fn seed_raw(pool: &PgPool) -> RawFixtures {
     .await;
     let cell_only_id = insert_cell(
         pool,
-        "BTS-GSM-PLUS-1",
-        "GSM",
+        "BTS-LTE-PLUS-1",
+        "LTE",
         1,
         2201,
         Some((cell_only_lon, cell_only_lat)),

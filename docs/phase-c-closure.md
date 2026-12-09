@@ -30,12 +30,12 @@
 
 ## Deployables
 
-- 23 deployable Phase B/C apps plus the worker fleet; Coolify currently runs
+- 24 deployable Phase B/C apps plus the worker fleet; Coolify currently runs
   25 `worker-runtime` apps, all on the same immutable tag (`c3aae3d` on
   2026-12-08). The C14b release adds `rf-bts-matcher` as the 26th
   `worker-runtime` app; the remaining `worker_catalog` rows are disabled/
   pending or run in `live-workers`, not missing apps.
-- `scripts/coolify-worker-fleet.sh` discovers and updates those 25 apps
+- `scripts/coolify-worker-fleet.sh` discovers and updates those 26 apps
   sequentially without merging them into one process; `make worker-fleet-status`
   and `make worker-fleet-dry-run` are the safe entry points.
 - `rf-opencellid-worker` is the only Phase C worker with a source API secret;

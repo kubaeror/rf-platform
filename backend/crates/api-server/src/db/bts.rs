@@ -2,9 +2,9 @@
 //!
 //! `bts_sites`/`bts_site_members` are a derived, current-only layer over UKE
 //! `network_sites` permits and OpenCelliD `cell_sites` observations. The read
-//! side never trusts the stored `bts_sites.match_state`, `has_*`, cell counts,
-//! or licence: every query re-derives them from the members that are visible
-//! under the current source gates.
+//! side never trusts the stored `bts_sites.match_state`, `confidence`,
+//! `has_*`, cell counts, or licence: every query re-derives them from the
+//! members that are visible under the current source gates.
 //!
 //! Both surfaces are gated on `BTS_MATCH` being enabled and licence-approved.
 //! OpenCelliD members are additionally visible only while `OPENCELLID` is
@@ -337,6 +337,7 @@ fn push_sites_query(query: &mut QueryBuilder<Postgres>, filters: &BtsFilters) {
                     COALESCE(NULLIF(n.source_license, ''), 'CC BY 4.0') AS uke_license,
                     o.name AS uke_operator_name,
                     c.id AS cell_site_id,
+                    c.radio AS cell_radio,
                     (",
     );
     push_search_predicate(query, filters.q.as_deref());
@@ -386,6 +387,10 @@ fn push_sites_query(query: &mut QueryBuilder<Postgres>, filters: &BtsFilters) {
         query.push_bind(site_key.clone());
     }
 
+    // `location` and `location_precision` are not re-derived in v1: a
+    // UKE→cell-only transition (a gated OpenCelliD or a removed UKE member)
+    // can retain the stored UKE point until the next matcher rebuild. That is
+    // a documented residual of this wave, not a regression.
     query.push(
         "), grouped AS (
              SELECT v.site_key, v.operator_key, v.location_precision, v.confidence,
@@ -403,8 +408,21 @@ fn push_sites_query(query: &mut QueryBuilder<Postgres>, filters: &BtsFilters) {
                     count(v.cell_site_id) AS cell_count,
                     count(v.network_site_id) AS permit_count,
                     COALESCE(
-                        array_agg(DISTINCT v.network_type ORDER BY v.network_type)
-                            FILTER (WHERE v.network_type IS NOT NULL),
+                        (
+                            SELECT array_agg(DISTINCT tech ORDER BY tech)
+                            FROM unnest(
+                                COALESCE(
+                                    array_agg(v.network_type)
+                                        FILTER (WHERE v.network_type IS NOT NULL),
+                                    ARRAY[]::text[]
+                                )
+                                || COALESCE(
+                                    array_agg(v.cell_radio)
+                                        FILTER (WHERE v.cell_radio IS NOT NULL),
+                                    ARRAY[]::text[]
+                                )
+                            ) AS tech
+                        ),
                         ARRAY[]::text[]
                     ) AS network_types,
                     count(*) FILTER (WHERE v.uke_status = 'ACTIVE') > 0 AS has_active,
@@ -420,7 +438,10 @@ fn push_sites_query(query: &mut QueryBuilder<Postgres>, filters: &BtsFilters) {
                          WHEN g.has_uke THEN 'UKE_ONLY'
                          WHEN g.stored_match_state = 'AMBIGUOUS' THEN 'AMBIGUOUS'
                          ELSE 'OPENCELLID_ONLY' END AS match_state,
-                    g.confidence, g.network_types, g.has_uke, g.has_opencellid,
+                    CASE WHEN g.has_uke AND g.has_opencellid THEN g.confidence
+                         WHEN g.has_uke THEN 100::smallint
+                         ELSE 0::smallint END AS confidence,
+                    g.network_types, g.has_uke, g.has_opencellid,
                     g.cell_count, g.permit_count,
                     CASE WHEN g.has_active THEN 'ACTIVE'
                          WHEN g.has_expired THEN 'EXPIRED'
