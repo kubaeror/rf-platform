@@ -1,0 +1,938 @@
+//! Derived BTS site matcher (Phase C14b).
+//!
+//! The matcher is DB-only. It reads the UKE `network_sites` BTS permits, the
+//! OpenCelliD `cell_sites` observations, the operator names, and the source
+//! gates. It writes only the disposable `bts_sites` / `bts_site_members`
+//! layer; the raw source tables are never inserted, updated, or deleted here.
+//!
+//! Matching is deliberately conservative:
+//!   * only the four verified Polish MNCs resolve to an operator key; every
+//!     other MNC (including MVNOs) stays `unknown` and never auto-matches;
+//!   * a UKE group and a cell must share the same non-unknown operator key and
+//!     a compatible radio generation;
+//!   * `CONFIRMED_DEAD` UKE rows never match an observation;
+//!   * the nearest candidate must score at least 60 and beat the runner-up by
+//!     at least 15 points, otherwise the cell is `AMBIGUOUS`.
+//!
+//! Candidate generation is one PostGIS query joining the UKE permit points to
+//! nearby cell estimates, so the matcher never scores an in-memory cells × UKE
+//! product. A UKE site's canonical point is its first published permit point;
+//! a cell's point is an OpenCelliD estimate and is labelled `ESTIMATED` at
+//! every read site.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, NaiveDate, Utc};
+use sha2::{Digest, Sha256};
+use sqlx::postgres::Postgres;
+use sqlx::{PgPool, QueryBuilder};
+use uuid::Uuid;
+
+use crate::heartbeat::RunStats;
+use crate::run::SourcePolicy;
+
+pub const SOURCE: &str = "BTS_MATCH";
+pub const LICENSE: &str = "CC BY-SA 4.0";
+pub const ATTRIBUTION: &str = "Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.";
+
+/// A loud runaway guard: the complete Poland export is far below this, so a
+/// larger total means a broken import, not a legitimate matcher workload.
+pub const CELL_CAP: i64 = 250_000;
+
+/// The largest supported match radius, and the fixed search window for the
+/// spatial candidate query.
+const CANDIDATE_RADIUS_M: f64 = 500.0;
+/// The default OpenCelliD range is around 1-2 km; a small radius that no
+/// observation can support would fabricate false matches.
+const DEFAULT_RANGE_M: i32 = 150;
+const MIN_RANGE_M: f64 = 100.0;
+const MAX_RANGE_M: f64 = 500.0;
+const BATCH_SIZE: usize = 1_000;
+const MIN_MATCH_CONFIDENCE: i16 = 60;
+const MIN_CONFIDENCE_GAP: i16 = 15;
+const UNKNOWN_OPERATOR: &str = "unknown";
+const UKE_PERMIT_PRECISION: &str = "UKE_PERMIT";
+const ESTIMATED_PRECISION: &str = "ESTIMATED";
+const UNKNOWN_PRECISION: &str = "UNKNOWN";
+
+/// The only Polish MNCs with a verified operator alias. A new entry requires a
+/// verified operator alias first; MVNOs and every other MNC stay `unknown`.
+const POLISH_MNCS: [(i16, &str); 4] = [(1, "plus"), (2, "t-mobile"), (3, "orange"), (6, "play")];
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+
+pub fn match_radius_m(range_m: Option<i32>) -> f64 {
+    f64::from(range_m.unwrap_or(DEFAULT_RANGE_M)).clamp(MIN_RANGE_M, MAX_RANGE_M)
+}
+
+pub fn operator_key_for_mnc(mnc: Option<i16>) -> &'static str {
+    let Some(mnc) = mnc else {
+        return UNKNOWN_OPERATOR;
+    };
+    POLISH_MNCS
+        .iter()
+        .find(|(candidate, _)| *candidate == mnc)
+        .map(|(_, key)| *key)
+        .unwrap_or(UNKNOWN_OPERATOR)
+}
+
+pub fn operator_key_for_uke_name(name: Option<&str>) -> &'static str {
+    let normalized = normalized_operator_name(name);
+    if normalized.contains("plus") || normalized.contains("polkomtel") {
+        "plus"
+    } else if normalized.contains("t-mobile") || normalized.contains("tmobile") {
+        "t-mobile"
+    } else if normalized.contains("orange") {
+        "orange"
+    } else if normalized.contains("play") || normalized.contains("p4") {
+        "play"
+    } else {
+        UNKNOWN_OPERATOR
+    }
+}
+
+/// `GSM`/`UMTS`/`LTE`/`NR` may cross-match at one mast; `GSM-R`, `CDMA`, and
+/// `IOT` are isolated; `UNKNOWN` never matches.
+pub fn technologies_compatible(uke: &str, cell: &str) -> bool {
+    let uke = uke.trim().to_ascii_uppercase();
+    let cell = cell.trim().to_ascii_uppercase();
+    if uke.is_empty() || cell.is_empty() || uke == "UNKNOWN" || cell == "UNKNOWN" {
+        return false;
+    }
+    if uke == cell {
+        return true;
+    }
+    const CELLULAR: [&str; 4] = ["GSM", "UMTS", "LTE", "NR"];
+    CELLULAR.contains(&uke.as_str()) && CELLULAR.contains(&cell.as_str())
+}
+
+/// A stable, URL-path-safe derived key: `uke:` plus the first 16 lowercase hex
+/// characters of `SHA-256(operator_identity + "|" + group_identity)`.
+pub fn uke_site_key(operator_identity: &str, group_identity: &str) -> String {
+    let digest = Sha256::digest(format!("{operator_identity}|{group_identity}").as_bytes());
+    format!("uke:{}", hex::encode(&digest[..8]))
+}
+
+pub fn cell_site_key(cell_site_id: i64) -> String {
+    format!("cell:{cell_site_id}")
+}
+
+/// The full key for one UKE group, following the grouping rule: two rows with
+/// the same non-null `operator_id` and `site_ref` share an identity; otherwise
+/// the identity is the normalized operator name plus the coordinates rounded
+/// to five decimals. Identical keys are the only way rows merge.
+pub fn uke_group_key(
+    operator_id: Option<i32>,
+    operator_name: Option<&str>,
+    site_ref: Option<&str>,
+    lat: f64,
+    lon: f64,
+) -> String {
+    let normalized = normalized_operator_name(operator_name);
+    let operator_identity = match operator_id {
+        Some(id) => format!("id:{id}"),
+        None => format!("name:{normalized}"),
+    };
+    let group_identity = match (operator_id, site_ref) {
+        (Some(_), Some(reference)) => format!("site:{reference}"),
+        _ => format!(
+            "geo:{normalized}|{}|{}",
+            coordinate_key(lat),
+            coordinate_key(lon)
+        ),
+    };
+    uke_site_key(&operator_identity, &group_identity)
+}
+
+fn normalized_operator_name(name: Option<&str>) -> String {
+    name.unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn coordinate_key(value: f64) -> String {
+    let value = if value == 0.0 { 0.0 } else { value };
+    format!("{value:.5}")
+}
+
+fn date_to_utc(date: NaiveDate) -> Option<DateTime<Utc>> {
+    date.and_hms_opt(0, 0, 0).map(|naive| naive.and_utc())
+}
+
+fn match_confidence(
+    distance_m: f64,
+    radius_m: f64,
+    samples: Option<i32>,
+    exact_radio: bool,
+) -> i16 {
+    let mut confidence = 100.0 - (distance_m / radius_m * 50.0);
+    if samples.is_some_and(|samples| samples >= 20) {
+        confidence += 10.0;
+    }
+    if exact_radio {
+        confidence += 10.0;
+    }
+    confidence.clamp(0.0, 99.0).round() as i16
+}
+
+// ---------------------------------------------------------------------------
+// Loaded rows
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, sqlx::FromRow)]
+struct UkeRow {
+    id: Uuid,
+    operator_id: Option<i32>,
+    operator_name: Option<String>,
+    // The full authoritative source shape is loaded even where matching does
+    // not consume a field; readers derive licences/provenance from the member
+    // raw row, never from `bts_sites`.
+    #[allow(dead_code)]
+    source_type: String,
+    site_ref: Option<String>,
+    #[allow(dead_code)]
+    permit_number: Option<String>,
+    network_type: String,
+    #[allow(dead_code)]
+    band_min_hz: Option<i64>,
+    #[allow(dead_code)]
+    band_max_hz: Option<i64>,
+    status: String,
+    valid_from: Option<NaiveDate>,
+    #[allow(dead_code)]
+    valid_to: Option<NaiveDate>,
+    last_seen_snapshot: Option<NaiveDate>,
+    retrieved_at: Option<DateTime<Utc>>,
+    #[allow(dead_code)]
+    source_license: Option<String>,
+    #[allow(dead_code)]
+    source_dataset: Option<String>,
+    #[allow(dead_code)]
+    source_url: Option<String>,
+    #[allow(dead_code)]
+    location_name: Option<String>,
+    #[allow(dead_code)]
+    teryt_code: Option<String>,
+    lon: f64,
+    lat: f64,
+}
+
+struct UkeGroup {
+    site_key: String,
+    operator_key: &'static str,
+    lon: f64,
+    lat: f64,
+    rows: Vec<UkeRow>,
+    live_techs: BTreeSet<String>,
+    first_seen_at: Option<DateTime<Utc>>,
+    last_seen_at: Option<DateTime<Utc>>,
+    /// `(cell index, match confidence)` for cells that matched this group.
+    matched: Vec<(usize, i16)>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CellRow {
+    id: i64,
+    radio: String,
+    mnc: Option<i16>,
+    range_m: Option<i32>,
+    samples: Option<i32>,
+    first_seen_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+    fetched_at: DateTime<Utc>,
+    lon: Option<f64>,
+    lat: Option<f64>,
+}
+
+impl CellRow {
+    fn point(&self) -> Option<(f64, f64)> {
+        match (self.lon, self.lat) {
+            (Some(lon), Some(lat)) => Some((lon, lat)),
+            _ => None,
+        }
+    }
+
+    fn last_seen_at(&self) -> DateTime<Utc> {
+        self.updated_at.unwrap_or(self.fetched_at)
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CandidateRow {
+    network_site_id: Uuid,
+    cell_site_id: i64,
+    distance_m: f64,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ClusterRow {
+    mnc_key: i16,
+    anchor_id: i64,
+    cell_ids: Vec<i64>,
+    first_seen_at: Option<DateTime<Utc>>,
+    last_seen_at: DateTime<Utc>,
+    lat: f64,
+    lon: f64,
+}
+
+// ---------------------------------------------------------------------------
+// Derived rows
+// ---------------------------------------------------------------------------
+
+struct DerivedSite {
+    site_key: String,
+    operator_key: &'static str,
+    location: Option<(f64, f64)>,
+    location_precision: &'static str,
+    match_state: &'static str,
+    confidence: i16,
+    match_method: &'static str,
+    first_seen_at: Option<DateTime<Utc>>,
+    last_seen_at: Option<DateTime<Utc>>,
+}
+
+struct DerivedMember {
+    site_key: String,
+    source_key: &'static str,
+    network_site_id: Option<Uuid>,
+    cell_site_id: Option<i64>,
+    confidence: i16,
+    match_method: &'static str,
+}
+
+// ---------------------------------------------------------------------------
+// Run
+// ---------------------------------------------------------------------------
+
+/// Rebuilds the derived BTS layer from the raw UKE and OpenCelliD rows. A
+/// disabled/unapproved `BTS_MATCH` source is a clean no-op (`Ok(None)`) that
+/// leaves the previous derived snapshot untouched. Any other failure rolls the
+/// rebuild transaction back and records the failure on `source_freshness`.
+pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
+    let now = Utc::now();
+    match run_inner(pool, policy, now).await {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            if let Err(freshness_error) = record_failure(pool, &error).await {
+                tracing::error!(
+                    %freshness_error,
+                    "BTS matcher source freshness failure write failed"
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+async fn run_inner(
+    pool: &PgPool,
+    policy: &SourcePolicy,
+    now: DateTime<Utc>,
+) -> Result<Option<RunStats>> {
+    if !policy.enabled || policy.license_status != "approved" {
+        return Ok(None);
+    }
+
+    let mut tx = pool.begin().await?;
+
+    let bts_gate: Option<(bool, String)> =
+        sqlx::query_as("SELECT enabled, license_status FROM source_catalog WHERE key = $1")
+            .bind(SOURCE)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match bts_gate {
+        Some((true, ref status)) if status == "approved" => {}
+        _ => {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+    }
+
+    let opencellid_enabled: bool = sqlx::query_scalar(
+        "SELECT enabled AND license_status = 'approved'
+         FROM source_catalog WHERE key = 'OPENCELLID'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(false);
+
+    // A full rebuild: the derived rows are disposable and every run rewrites
+    // them. The deletes stay inside the transaction so a later failure leaves
+    // the previous snapshot intact.
+    sqlx::query("DELETE FROM bts_site_members")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM bts_sites")
+        .execute(&mut *tx)
+        .await?;
+
+    let uke_rows: Vec<UkeRow> = sqlx::query_as(
+        "SELECT n.id, n.operator_id, o.name AS operator_name,
+                n.source_type, n.site_ref, n.permit_number, n.network_type,
+                n.band_min_hz, n.band_max_hz, n.status::text AS status,
+                n.valid_from, n.valid_to, n.last_seen_snapshot, n.retrieved_at,
+                n.source_license, n.source_dataset, n.source_url, n.location_name,
+                n.teryt_code,
+                ST_X(n.location::geometry) AS lon,
+                ST_Y(n.location::geometry) AS lat
+           FROM network_sites n
+           LEFT JOIN operators o ON o.id = n.operator_id
+          WHERE n.site_category = 'BTS' AND n.location IS NOT NULL
+          ORDER BY n.id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .context("failed to load UKE BTS network sites")?;
+
+    let cells: Vec<CellRow> = if opencellid_enabled {
+        let cell_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM cell_sites
+              WHERE source_key = 'OPENCELLID' AND active",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if cell_count > CELL_CAP {
+            bail!(
+                "OpenCelliD has {cell_count} active cells, above the {CELL_CAP}-cell matcher cap; \
+                 refusing to run"
+            );
+        }
+
+        sqlx::query_as(
+            "SELECT id, radio, mnc, range_m, samples, first_seen_at, updated_at,
+                    fetched_at,
+                    ST_X(location::geometry) AS lon,
+                    ST_Y(location::geometry) AS lat
+               FROM cell_sites
+              WHERE source_key = 'OPENCELLID' AND active
+              ORDER BY id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .context("failed to load active OpenCelliD cell sites")?
+    } else {
+        Vec::new()
+    };
+
+    let mut groups = build_groups(uke_rows);
+    let network_site_index = network_site_group_index(&groups);
+    let outcome = score_candidates(&mut tx, &mut groups, &cells, &network_site_index).await?;
+    let (sites, members) = build_derived(&mut tx, &groups, &cells, &outcome).await?;
+
+    insert_sites(&mut tx, &sites, now).await?;
+    insert_members(&mut tx, &members).await?;
+
+    sqlx::query(
+        "INSERT INTO source_freshness
+             (source_key, last_success_at, last_attempt_at, last_error, stale,
+              data_freshness, stale_after_secs, updated_at)
+         VALUES ($1, now(), now(), NULL, false, 'HOURLY', 7200, now())
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_success_at = now(),
+             last_attempt_at = now(),
+             last_error = NULL,
+             stale = false,
+             data_freshness = 'HOURLY',
+             stale_after_secs = 7200",
+    )
+    .bind(SOURCE)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let stats = RunStats {
+        seen: i64::try_from(groups.len() + cells.len()).unwrap_or(i64::MAX),
+        changed: i64::try_from(sites.len() + members.len()).unwrap_or(i64::MAX),
+        skipped: false,
+    };
+    tracing::info!(
+        uke_groups = groups.len(),
+        cells = cells.len(),
+        sites = sites.len(),
+        members = members.len(),
+        "derived BTS sites rebuilt"
+    );
+    Ok(Some(stats))
+}
+
+async fn record_failure(pool: &PgPool, error: &anyhow::Error) -> Result<()> {
+    let message: String = error.to_string().chars().take(2_000).collect();
+    sqlx::query(
+        "INSERT INTO source_freshness (source_key, last_attempt_at, last_error)
+         SELECT key, now(), $2 FROM source_catalog WHERE key = $1
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_attempt_at = now(),
+             last_error = EXCLUDED.last_error",
+    )
+    .bind(SOURCE)
+    .bind(message)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Grouping and scoring
+// ---------------------------------------------------------------------------
+
+fn build_groups(rows: Vec<UkeRow>) -> Vec<UkeGroup> {
+    let mut groups: BTreeMap<String, UkeGroup> = BTreeMap::new();
+    for row in rows {
+        let site_key = uke_group_key(
+            row.operator_id,
+            row.operator_name.as_deref(),
+            row.site_ref.as_deref(),
+            row.lat,
+            row.lon,
+        );
+        let operator_key = operator_key_for_uke_name(row.operator_name.as_deref());
+        let group = groups.entry(site_key.clone()).or_insert_with(|| UkeGroup {
+            site_key,
+            operator_key,
+            lon: row.lon,
+            lat: row.lat,
+            rows: Vec::new(),
+            live_techs: BTreeSet::new(),
+            first_seen_at: None,
+            last_seen_at: None,
+            matched: Vec::new(),
+        });
+
+        if matches!(row.status.as_str(), "ACTIVE" | "EXPIRED") {
+            group
+                .live_techs
+                .insert(row.network_type.trim().to_ascii_uppercase());
+        }
+        if let Some(first) = row.valid_from.and_then(date_to_utc) {
+            group.first_seen_at = Some(
+                group
+                    .first_seen_at
+                    .map_or(first, |current| current.min(first)),
+            );
+        }
+        let seen = row
+            .last_seen_snapshot
+            .and_then(date_to_utc)
+            .or(row.retrieved_at);
+        if let Some(seen) = seen {
+            group.last_seen_at = Some(group.last_seen_at.map_or(seen, |current| current.max(seen)));
+        }
+        group.rows.push(row);
+    }
+    groups.into_values().collect()
+}
+
+struct ScoreOutcome {
+    matched_confidence: Vec<Option<i16>>,
+    ambiguous: Vec<bool>,
+}
+
+/// Generates candidate pairs in one PostGIS query and scores only those pairs.
+/// The query joins the raw UKE permit points to nearby cell estimates through
+/// the existing GiST indexes and needs no temporary table (the matcher role
+/// has no TEMP privilege). Cells whose MNC is not one of the verified Polish
+/// MNCs are filtered out before scoring.
+async fn score_candidates(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    groups: &mut [UkeGroup],
+    cells: &[CellRow],
+    network_site_groups: &HashMap<Uuid, usize>,
+) -> Result<ScoreOutcome> {
+    let mut outcome = ScoreOutcome {
+        matched_confidence: vec![None; cells.len()],
+        ambiguous: vec![false; cells.len()],
+    };
+    if groups.is_empty() || cells.is_empty() {
+        return Ok(outcome);
+    }
+
+    let known_mncs: Vec<i16> = POLISH_MNCS.iter().map(|(mnc, _)| *mnc).collect();
+    let candidates: Vec<CandidateRow> = sqlx::query_as(
+        "SELECT n.id AS network_site_id, c.id AS cell_site_id,
+                ST_Distance(n.location, c.location) AS distance_m
+           FROM network_sites n
+           JOIN cell_sites c
+             ON c.source_key = 'OPENCELLID'
+            AND c.active
+            AND c.location IS NOT NULL
+            AND c.mnc = ANY($1)
+            AND ST_DWithin(n.location, c.location, $2)
+          WHERE n.site_category = 'BTS' AND n.location IS NOT NULL
+          ORDER BY n.id, c.id",
+    )
+    .bind(known_mncs.as_slice())
+    .bind(CANDIDATE_RADIUS_M)
+    .fetch_all(&mut **tx)
+    .await
+    .context("failed to generate BTS candidate pairs")?;
+
+    let cell_index: HashMap<i64, usize> = cells
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| (cell.id, index))
+        .collect();
+
+    // Several UKE rows (bands) of one site can produce the same group/cell
+    // pair. Keep the closest member point so a single site is scored once.
+    let mut pair_distances: HashMap<(usize, usize), f64> = HashMap::new();
+    for candidate in candidates {
+        let Some(&cell_idx) = cell_index.get(&candidate.cell_site_id) else {
+            continue;
+        };
+        let Some(&group_idx) = network_site_groups.get(&candidate.network_site_id) else {
+            continue;
+        };
+        pair_distances
+            .entry((cell_idx, group_idx))
+            .and_modify(|distance| *distance = distance.min(candidate.distance_m))
+            .or_insert(candidate.distance_m);
+    }
+
+    let mut pairs: Vec<(usize, usize, f64)> = pair_distances
+        .into_iter()
+        .map(|((cell_idx, group_idx), distance)| (cell_idx, group_idx, distance))
+        .collect();
+    pairs.sort_by_key(|(cell_idx, group_idx, _)| (*cell_idx, *group_idx));
+
+    let mut by_cell: HashMap<usize, Vec<(i16, f64, usize)>> = HashMap::new();
+    for (cell_idx, group_idx, distance_m) in pairs {
+        let cell = &cells[cell_idx];
+        let cell_operator = operator_key_for_mnc(cell.mnc);
+        if cell_operator == UNKNOWN_OPERATOR {
+            continue;
+        }
+        let group = &groups[group_idx];
+        if group.operator_key != cell_operator {
+            continue;
+        }
+        let cell_radio = cell.radio.trim().to_ascii_uppercase();
+        let exact_radio = group.live_techs.contains(&cell_radio);
+        let compatible = group
+            .live_techs
+            .iter()
+            .any(|tech| technologies_compatible(tech, &cell_radio));
+        if !compatible {
+            continue;
+        }
+        let radius = match_radius_m(cell.range_m);
+        if distance_m > radius {
+            continue;
+        }
+        let confidence = match_confidence(distance_m, radius, cell.samples, exact_radio);
+        by_cell
+            .entry(cell_idx)
+            .or_default()
+            .push((confidence, distance_m, group_idx));
+    }
+
+    for (cell_idx, mut candidates) in by_cell {
+        candidates.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.total_cmp(&right.1))
+                .then_with(|| groups[left.2].site_key.cmp(&groups[right.2].site_key))
+        });
+        let best = candidates[0];
+        let clear_winner = candidates.len() == 1 || best.0 - candidates[1].0 >= MIN_CONFIDENCE_GAP;
+        if best.0 >= MIN_MATCH_CONFIDENCE && clear_winner {
+            outcome.matched_confidence[cell_idx] = Some(best.0);
+            groups[best.2].matched.push((cell_idx, best.0));
+        } else {
+            // The cell is never attached to a UKE site; `build_derived` turns
+            // it into its own AMBIGUOUS `cell:{id}` site.
+            outcome.ambiguous[cell_idx] = true;
+        }
+    }
+
+    Ok(outcome)
+}
+
+fn network_site_group_index(groups: &[UkeGroup]) -> HashMap<Uuid, usize> {
+    let mut index = HashMap::new();
+    for (group_index, group) in groups.iter().enumerate() {
+        for row in &group.rows {
+            index.insert(row.id, group_index);
+        }
+    }
+    index
+}
+
+// ---------------------------------------------------------------------------
+// Derived row construction
+// ---------------------------------------------------------------------------
+
+async fn build_derived(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    groups: &[UkeGroup],
+    cells: &[CellRow],
+    outcome: &ScoreOutcome,
+) -> Result<(Vec<DerivedSite>, Vec<DerivedMember>)> {
+    let mut sites: Vec<DerivedSite> = Vec::new();
+    let mut members: Vec<DerivedMember> = Vec::new();
+
+    for group in groups {
+        let matched = !group.matched.is_empty();
+        let confidence = if matched {
+            group
+                .matched
+                .iter()
+                .map(|(_, confidence)| *confidence)
+                .min()
+                .unwrap_or(100)
+        } else {
+            100
+        };
+        let match_method = if matched {
+            "operator_tech_distance"
+        } else {
+            "uke_only"
+        };
+        sites.push(DerivedSite {
+            site_key: group.site_key.clone(),
+            operator_key: group.operator_key,
+            location: Some((group.lon, group.lat)),
+            location_precision: UKE_PERMIT_PRECISION,
+            match_state: if matched { "MATCHED" } else { "UKE_ONLY" },
+            confidence,
+            match_method,
+            first_seen_at: group.first_seen_at,
+            last_seen_at: group.last_seen_at,
+        });
+        for row in &group.rows {
+            members.push(DerivedMember {
+                site_key: group.site_key.clone(),
+                source_key: "UKE",
+                network_site_id: Some(row.id),
+                cell_site_id: None,
+                // The permit identity itself is certain; the match confidence
+                // lives on the matched cell member and the site row.
+                confidence: 100,
+                match_method,
+            });
+        }
+        for (cell_idx, confidence) in &group.matched {
+            members.push(DerivedMember {
+                site_key: group.site_key.clone(),
+                source_key: "OPENCELLID",
+                network_site_id: None,
+                cell_site_id: Some(cells[*cell_idx].id),
+                confidence: *confidence,
+                match_method: "operator_tech_distance",
+            });
+        }
+    }
+
+    for (index, cell) in cells.iter().enumerate() {
+        if !outcome.ambiguous[index] {
+            continue;
+        }
+        let site_key = cell_site_key(cell.id);
+        sites.push(DerivedSite {
+            site_key: site_key.clone(),
+            operator_key: operator_key_for_mnc(cell.mnc),
+            location: cell.point(),
+            location_precision: ESTIMATED_PRECISION,
+            match_state: "AMBIGUOUS",
+            confidence: 0,
+            match_method: "multiple_candidates",
+            first_seen_at: cell.first_seen_at,
+            last_seen_at: Some(cell.last_seen_at()),
+        });
+        members.push(DerivedMember {
+            site_key,
+            source_key: "OPENCELLID",
+            network_site_id: None,
+            cell_site_id: Some(cell.id),
+            confidence: 0,
+            match_method: "multiple_candidates",
+        });
+    }
+
+    let clusterable: Vec<i64> = cells
+        .iter()
+        .enumerate()
+        .filter(|(index, cell)| {
+            outcome.matched_confidence[*index].is_none()
+                && !outcome.ambiguous[*index]
+                && cell.point().is_some()
+        })
+        .map(|(_, cell)| cell.id)
+        .collect();
+
+    if !clusterable.is_empty() {
+        let clusters: Vec<ClusterRow> = sqlx::query_as(
+            "WITH candidates AS (
+                 SELECT c.id, c.mcc, COALESCE(c.mnc, -1::smallint) AS mnc_key,
+                        c.first_seen_at, c.updated_at, c.fetched_at, c.location,
+                        ST_ClusterDBSCAN(
+                            ST_Transform(c.location::geometry, 3857), 150, 1
+                        ) OVER (
+                            PARTITION BY c.mcc, COALESCE(c.mnc, -1::smallint)
+                        ) AS cluster
+                   FROM cell_sites c
+                  WHERE c.source_key = 'OPENCELLID'
+                    AND c.active
+                    AND c.location IS NOT NULL
+                    AND c.id = ANY($1)
+             )
+             SELECT mnc_key,
+                    min(id) AS anchor_id,
+                    array_agg(id ORDER BY id) AS cell_ids,
+                    min(first_seen_at) AS first_seen_at,
+                    max(coalesce(updated_at, fetched_at)) AS last_seen_at,
+                    ST_Y(ST_Transform(
+                        ST_Centroid(ST_Collect(ST_Transform(location::geometry, 3857))),
+                        4326
+                    )) AS lat,
+                    ST_X(ST_Transform(
+                        ST_Centroid(ST_Collect(ST_Transform(location::geometry, 3857))),
+                        4326
+                    )) AS lon
+               FROM candidates
+              GROUP BY mcc, mnc_key, cluster
+              ORDER BY min(id)",
+        )
+        .bind(clusterable.as_slice())
+        .fetch_all(&mut **tx)
+        .await
+        .context("failed to cluster unmatched OpenCelliD cells")?;
+
+        for cluster in clusters {
+            let site_key = cell_site_key(cluster.anchor_id);
+            let mnc = (cluster.mnc_key >= 0).then_some(cluster.mnc_key);
+            sites.push(DerivedSite {
+                site_key: site_key.clone(),
+                operator_key: operator_key_for_mnc(mnc),
+                location: Some((cluster.lon, cluster.lat)),
+                location_precision: ESTIMATED_PRECISION,
+                match_state: "OPENCELLID_ONLY",
+                confidence: 0,
+                match_method: "cell_cluster",
+                first_seen_at: cluster.first_seen_at,
+                last_seen_at: Some(cluster.last_seen_at),
+            });
+            for cell_id in cluster.cell_ids {
+                members.push(DerivedMember {
+                    site_key: site_key.clone(),
+                    source_key: "OPENCELLID",
+                    network_site_id: None,
+                    cell_site_id: Some(cell_id),
+                    confidence: 0,
+                    match_method: "cell_cluster",
+                });
+            }
+        }
+    }
+
+    for (index, cell) in cells.iter().enumerate() {
+        if outcome.matched_confidence[index].is_some()
+            || outcome.ambiguous[index]
+            || cell.point().is_some()
+        {
+            continue;
+        }
+        let site_key = cell_site_key(cell.id);
+        sites.push(DerivedSite {
+            site_key: site_key.clone(),
+            operator_key: operator_key_for_mnc(cell.mnc),
+            location: None,
+            location_precision: UNKNOWN_PRECISION,
+            match_state: "OPENCELLID_ONLY",
+            confidence: 0,
+            match_method: "cell_cluster",
+            first_seen_at: cell.first_seen_at,
+            last_seen_at: Some(cell.last_seen_at()),
+        });
+        members.push(DerivedMember {
+            site_key,
+            source_key: "OPENCELLID",
+            network_site_id: None,
+            cell_site_id: Some(cell.id),
+            confidence: 0,
+            match_method: "cell_cluster",
+        });
+    }
+
+    sites.sort_by(|left, right| left.site_key.cmp(&right.site_key));
+    members.sort_by(|left, right| {
+        left.site_key
+            .cmp(&right.site_key)
+            .then_with(|| left.source_key.cmp(right.source_key))
+            .then_with(|| left.cell_site_id.cmp(&right.cell_site_id))
+            .then_with(|| left.network_site_id.cmp(&right.network_site_id))
+    });
+
+    Ok((sites, members))
+}
+
+// ---------------------------------------------------------------------------
+// Batch inserts
+// ---------------------------------------------------------------------------
+
+async fn insert_sites(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    sites: &[DerivedSite],
+    refreshed_at: DateTime<Utc>,
+) -> Result<()> {
+    for chunk in sites.chunks(BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO bts_sites
+                 (site_key, operator_key, location, location_precision, match_state,
+                  confidence, match_method, refreshed_at, first_seen_at, last_seen_at) ",
+        );
+        query.push_values(chunk.iter(), |mut row, site| {
+            row.push_bind(&site.site_key).push_bind(site.operator_key);
+            match site.location {
+                Some((lon, lat)) => {
+                    row.push("ST_SetSRID(ST_MakePoint(")
+                        .push_bind_unseparated(lon)
+                        .push_unseparated(", ")
+                        .push_bind_unseparated(lat)
+                        .push_unseparated("), 4326)::geography");
+                }
+                None => {
+                    row.push("NULL::geography");
+                }
+            }
+            row.push_bind(site.location_precision)
+                .push_bind(site.match_state)
+                .push_bind(site.confidence)
+                .push_bind(site.match_method)
+                .push_bind(refreshed_at)
+                .push_bind(site.first_seen_at)
+                .push_bind(site.last_seen_at);
+        });
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+async fn insert_members(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    members: &[DerivedMember],
+) -> Result<()> {
+    for chunk in members.chunks(BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO bts_site_members
+                 (site_key, source_key, network_site_id, cell_site_id, confidence,
+                  match_method) ",
+        );
+        query.push_values(chunk.iter(), |mut row, member| {
+            row.push_bind(&member.site_key)
+                .push_bind(member.source_key)
+                .push_bind(member.network_site_id)
+                .push_bind(member.cell_site_id)
+                .push_bind(member.confidence)
+                .push_bind(member.match_method);
+        });
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}

@@ -24,6 +24,7 @@ pub enum WorkerSource {
     OpenAip,
     Pzk,
     BrandmeisterTalkgroups,
+    BtsMatcher,
     Allstar,
     M17,
     Celestrak,
@@ -56,6 +57,7 @@ impl WorkerSource {
             Self::OpenAip => "openaip-worker",
             Self::Pzk => "pzk-repeaters",
             Self::BrandmeisterTalkgroups => "brandmeister-talkgroups",
+            Self::BtsMatcher => "bts-matcher",
             Self::Allstar => "allstar-nodes",
             Self::M17 => "m17-reflectors",
             Self::Celestrak => "celestrak-worker",
@@ -88,6 +90,7 @@ impl WorkerSource {
             Self::OpenAip => "OPENAIP",
             Self::Pzk => "PZK",
             Self::BrandmeisterTalkgroups => "BRANDMEISTER_TALKGROUPS",
+            Self::BtsMatcher => "BTS_MATCH",
             Self::Allstar => "ALLSTAR",
             Self::M17 => "M17",
             Self::Celestrak => "CELESTRAK",
@@ -120,6 +123,7 @@ impl WorkerSource {
             Self::OpenAip => Duration::from_secs(86_400),
             Self::Pzk => Duration::from_secs(86_400),
             Self::BrandmeisterTalkgroups => Duration::from_secs(604_800),
+            Self::BtsMatcher => Duration::from_secs(3_600),
             Self::Allstar => Duration::from_secs(21_600),
             Self::M17 => Duration::from_secs(86_400),
             Self::Celestrak => Duration::from_secs(21_600),
@@ -141,9 +145,10 @@ impl WorkerSource {
 
     /// Delay before the next attempt after a failed run. The archival B5
     /// source is fetched yearly on success, but transient failures must not
-    /// wait a year; OSM, LoRaWAN, PZK, BrandMeister talkgroups, AllStar, M17,
-    /// SIPAM, the three EMODnet maritime sources, RIPE Atlas, and OpenCelliD
-    /// retry hourly, and every other source keeps its normal interval.
+    /// wait a year; OSM, LoRaWAN, PZK, BrandMeister talkgroups, the derived BTS
+    /// matcher, AllStar, M17, SIPAM, the three EMODnet maritime sources, RIPE
+    /// Atlas, and OpenCelliD retry hourly, and every other source keeps its
+    /// normal interval.
     pub fn retry_interval(self) -> Duration {
         match self {
             Self::UkeSiibBroadband
@@ -151,6 +156,7 @@ impl WorkerSource {
             | Self::LorawanGateways
             | Self::Pzk
             | Self::BrandmeisterTalkgroups
+            | Self::BtsMatcher
             | Self::Allstar
             | Self::M17
             | Self::Sipam
@@ -314,6 +320,7 @@ async fn run_inner(
             WorkerSource::BrandmeisterTalkgroups => {
                 crate::sources::brandmeister_talkgroups::run(pool, &policy).await
             }
+            WorkerSource::BtsMatcher => crate::sources::bts_matcher::run(pool, &policy).await,
             WorkerSource::Allstar => crate::sources::allstar::run(pool, &policy).await,
             WorkerSource::M17 => crate::sources::m17::run(pool, &policy).await,
             WorkerSource::Celestrak => crate::sources::celestrak::run(pool, &policy).await,
@@ -541,6 +548,32 @@ mod tests {
         assert_eq!(
             WorkerSource::BrandmeisterTalkgroups.wait_after(&success()),
             Duration::from_secs(604_800)
+        );
+    }
+
+    #[test]
+    fn bts_matcher_maps_to_the_seeded_worker_and_retries_hourly() {
+        assert_eq!(WorkerSource::BtsMatcher.worker_name(), "bts-matcher");
+        assert_eq!(WorkerSource::BtsMatcher.source_key(), "BTS_MATCH");
+        assert_eq!(
+            WorkerSource::BtsMatcher.interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::BtsMatcher.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::BtsMatcher.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::BtsMatcher.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::BtsMatcher.wait_after(&success()),
+            Duration::from_secs(3_600)
         );
     }
 
