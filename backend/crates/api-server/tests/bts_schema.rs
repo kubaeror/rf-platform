@@ -61,16 +61,28 @@ async fn insert_member(
     network_site_id: Option<Uuid>,
     cell_site_id: Option<i64>,
 ) -> Result<(), sqlx::Error> {
+    insert_member_with_confidence(tx, site_key, source_key, network_site_id, cell_site_id, 50).await
+}
+
+async fn insert_member_with_confidence(
+    tx: &mut Transaction<'_, Postgres>,
+    site_key: &str,
+    source_key: &str,
+    network_site_id: Option<Uuid>,
+    cell_site_id: Option<i64>,
+    confidence: i16,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO bts_site_members
              (site_key, source_key, network_site_id, cell_site_id, confidence,
               match_method)
-         VALUES ($1, $2, $3, $4, 50, 'operator_tech_distance')",
+         VALUES ($1, $2, $3, $4, $5, 'operator_tech_distance')",
     )
     .bind(site_key)
     .bind(source_key)
     .bind(network_site_id)
     .bind(cell_site_id)
+    .bind(confidence)
     .execute(&mut **tx)
     .await
     .map(|_| ())
@@ -108,12 +120,17 @@ async fn bts_sites_rejects_invalid_match_state(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn bts_site_members_rejects_uke_with_cell_site_id(pool: PgPool) {
+async fn bts_site_members_rejects_mismatched_source_identities(pool: PgPool) {
     let network_site_id = insert_network_site(&pool, "bts-member-uke").await;
     let cell_site_id = insert_cell_site(&pool, "LTE:260:1:100:200:1").await;
     insert_bts_site(&pool, "uke:0000000000000003", "MATCHED").await;
 
     let mut tx = pool.begin().await.expect("begin");
+
+    sqlx::query("SAVEPOINT both_identities")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
     let error = insert_member(
         &mut tx,
         "uke:0000000000000003",
@@ -122,13 +139,63 @@ async fn bts_site_members_rejects_uke_with_cell_site_id(pool: PgPool) {
         Some(cell_site_id),
     )
     .await
-    .expect_err("a UKE member must not carry a cell_site_id");
-
+    .expect_err("a member with two raw identities must be rejected");
     assert_eq!(
         database_code(&error).as_deref(),
         Some("23514"),
-        "the member source/identity check must reject mixed identities: {error}"
+        "the exact-one-identity check must reject both ids: {error}"
     );
+    sqlx::query("ROLLBACK TO SAVEPOINT both_identities")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    sqlx::query("SAVEPOINT uke_with_cell")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let error = insert_member(
+        &mut tx,
+        "uke:0000000000000003",
+        "UKE",
+        None,
+        Some(cell_site_id),
+    )
+    .await
+    .expect_err("a UKE member must not use a cell_site_id");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "the source check must reject a UKE member with only a cell id: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT uke_with_cell")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    sqlx::query("SAVEPOINT cell_with_network")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let error = insert_member(
+        &mut tx,
+        "uke:0000000000000003",
+        "OPENCELLID",
+        Some(network_site_id),
+        None,
+    )
+    .await
+    .expect_err("an OpenCelliD member must not use a network_site_id");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "the source check must reject an OpenCelliD member with only a network id: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT cell_with_network")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
     tx.rollback().await.expect("rollback");
 }
 
@@ -164,6 +231,75 @@ async fn bts_site_members_rejects_two_uke_rows_for_one_network_site(pool: PgPool
         Some("23505"),
         "the partial unique index must reject a second UKE member: {error}"
     );
+    tx.rollback().await.expect("rollback");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_members_rejects_duplicate_cell_and_invalid_confidence(pool: PgPool) {
+    let network_site_id = insert_network_site(&pool, "bts-member-cell-duplicate").await;
+    let cell_site_id = insert_cell_site(&pool, "LTE:260:1:100:200:4").await;
+    insert_bts_site(&pool, "uke:0000000000000008", "OPENCELLID_ONLY").await;
+    insert_bts_site(&pool, "uke:0000000000000009", "OPENCELLID_ONLY").await;
+
+    let mut tx = pool.begin().await.expect("begin");
+
+    sqlx::query("SAVEPOINT duplicate_cell")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    insert_member(
+        &mut tx,
+        "uke:0000000000000008",
+        "OPENCELLID",
+        None,
+        Some(cell_site_id),
+    )
+    .await
+    .expect("first OpenCelliD member");
+    let error = insert_member(
+        &mut tx,
+        "uke:0000000000000009",
+        "OPENCELLID",
+        None,
+        Some(cell_site_id),
+    )
+    .await
+    .expect_err("one cell site may belong to only one derived site");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23505"),
+        "the partial unique index must reject a second OpenCelliD member: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT duplicate_cell")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    sqlx::query("SAVEPOINT bad_confidence")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let error = insert_member_with_confidence(
+        &mut tx,
+        "uke:0000000000000008",
+        "UKE",
+        Some(network_site_id),
+        None,
+        101,
+    )
+    .await
+    .expect_err("member confidence above 100 must be rejected");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "the member confidence check must reject 101: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT bad_confidence")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
     tx.rollback().await.expect("rollback");
 }
 

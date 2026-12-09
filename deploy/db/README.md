@@ -7,6 +7,12 @@ idempotent and must run after every migration job so grants cover new tables.
 The checker and bootstrap run as the owner; `check-db-roles.sh` also needs
 `OWNER_DATABASE_URL`.
 
+**`CREATEROLE` prerequisite:** the owner/migration role must be able to create
+roles. Migration `0040` creates a NOLOGIN `rf_bts_matcher` skeleton so fresh
+`#[sqlx::test]` databases have the real role; `bootstrap-db-roles.sh` then
+converges its LOGIN and password. The Coolify owner is the PostGIS superuser,
+so this works there; a managed owner without `CREATEROLE` fails the migration.
+
 ## Roles
 
 | Role | Used by | Access |

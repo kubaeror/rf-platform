@@ -302,6 +302,12 @@ GRANT TRUNCATE ON TABLE
 TO rf_maint;
 GRANT SELECT ON TABLE operators, station_history, network_sites TO rf_maint;
 
+-- Keep in sync with the `rf_bts_matcher` grant matrix in migration 0040.
+-- The migration copy is required because `#[sqlx::test]` runs migrations only
+-- on a fresh database; this bootstrap copy is required after a restore because
+-- PostGIS dumps contain no roles. CI runs `bts_schema.rs` and
+-- `check-db-roles.sh`, which together catch drift.
+--
 -- rf_bts_matcher: the DB-only derived BTS matcher. It reads the raw UKE and
 -- OpenCelliD inputs plus the catalogs, writes only the two derived `bts_*`
 -- tables, and records its own heartbeat/run/freshness. It has no DML on

@@ -1799,7 +1799,49 @@ BEGIN
     VALUES
         ('uke:cccccccccccccccc', 'UKE', v_network_site_id, v_cell_site_id,
          'uke_only');
-    RAISE EXCEPTION 'UKE member with a cell_site_id accepted';
+    RAISE EXCEPTION 'member with two raw identities accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_members
+        (site_key, source_key, cell_site_id, match_method)
+    VALUES
+        ('uke:cccccccccccccccc', 'UKE', v_cell_site_id, 'uke_only');
+    RAISE EXCEPTION 'UKE member with only a cell_site_id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_members
+        (site_key, source_key, network_site_id, match_method)
+    VALUES
+        ('uke:cccccccccccccccc', 'OPENCELLID', v_network_site_id,
+         'cell_cluster');
+    RAISE EXCEPTION 'OpenCelliD member with only a network_site_id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_members
+        (site_key, source_key, cell_site_id, match_method)
+    VALUES
+        ('uke:cccccccccccccccc', 'OPENCELLID', v_cell_site_id,
+         'cell_cluster');
+    RAISE EXCEPTION 'duplicate OpenCelliD member accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_members
+        (site_key, source_key, network_site_id, confidence, match_method)
+    VALUES
+        ('uke:cccccccccccccccc', 'UKE', v_network_site_id, 101, 'uke_only');
+    RAISE EXCEPTION 'out-of-range member confidence accepted';
   EXCEPTION WHEN check_violation THEN
     NULL;
   END;

@@ -84,8 +84,8 @@ CREATE TABLE bts_site_members (
 );
 
 -- One raw row may belong to at most one derived site. The partial indexes keep
--- UKE and OpenCelliD identities independent while allowing other future
--- source keys to use the same shape.
+-- the two current source identities independent; add a matching partial unique
+-- index when `bts_site_members_source_chk` is widened for another source key.
 CREATE UNIQUE INDEX bts_site_members_network_uq
     ON bts_site_members (network_site_id) WHERE source_key = 'UKE';
 CREATE UNIQUE INDEX bts_site_members_cell_uq
@@ -147,10 +147,15 @@ INSERT INTO source_freshness (source_key, data_freshness)
 VALUES ('BTS_MATCH', 'HOURLY')
 ON CONFLICT (source_key) DO NOTHING;
 
--- The matcher role is cluster-wide. Create it NOLOGIN here so a fresh
--- database and every #[sqlx::test] database have the role available; the
--- bootstrap script converges LOGIN and the password and re-applies this
--- matrix. The guard tolerates concurrent test-database migrations.
+-- Keep in sync with the `rf_bts_matcher` grant matrix in
+-- `scripts/bootstrap-db-roles.sh`. The migration copy is required because
+-- `#[sqlx::test]` creates a fresh database and runs migrations only; the
+-- bootstrap copy is required after a restore because PostGIS dumps contain no
+-- roles. CI runs `bts_schema.rs` and `check-db-roles.sh`, which together catch
+-- drift. The matcher role is cluster-wide; create it NOLOGIN here so a fresh
+-- database and every #[sqlx::test] database have the role available. The
+-- bootstrap converges LOGIN/password and re-applies this matrix. The guard
+-- tolerates concurrent test-database migrations.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_bts_matcher') THEN
