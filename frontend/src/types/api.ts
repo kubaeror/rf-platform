@@ -212,6 +212,66 @@ export interface Page<T> {
   offset: number
 }
 
+/** Current-state UKE coverage aggregate from `/api/v1/analytics/coverage`. */
+export interface CoverageResponse {
+  generated_at: string
+  totals: CoverageTotals
+  by_source: SourceCoverage[]
+  by_band: BandCoverage[]
+  by_operator: OperatorCoverage[]
+  by_region: RegionCoverage[]
+  quality: QualityCoverage
+  freshness: SourceFreshness[]
+}
+
+export interface CoverageTotals {
+  stations: number
+  geolocated: number
+  channels: number
+  operators: number
+  sources: number
+}
+
+export interface SourceCoverage {
+  source: string
+  stations: number
+  geolocated: number
+  channels: number
+}
+
+export interface BandCoverage {
+  band: string
+  stations: number
+  channels: number
+}
+
+export interface OperatorCoverage {
+  operator: string
+  stations: number
+  channels: number
+}
+
+export interface RegionCoverage {
+  teryt_code: string | null
+  name: string
+  stations: number
+  geolocated: number
+}
+
+export interface QualityCoverage {
+  missing_location: number
+  missing_operator: number
+  unknown_quality: number
+  stale_sources: number
+}
+
+export interface SourceFreshness {
+  source: string
+  data_freshness: string
+  last_success_at: string | null
+  stale: boolean
+}
+
 export interface ScanItem {
   station: StationSummary
   channel: ChannelSummary

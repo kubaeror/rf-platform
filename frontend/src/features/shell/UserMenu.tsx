@@ -5,6 +5,7 @@ import {
   Bell,
   BellRing,
   ChevronDown,
+  ChartColumn,
   Database,
   Gauge,
   KeyRound,
@@ -70,6 +71,12 @@ export function UserMenu() {
         <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuLabel>Konto</DropdownMenuLabel>
 
+          <DropdownMenuItem asChild>
+            <Link to="/analytics">
+              <ChartColumn />
+              Pokrycie
+            </Link>
+          </DropdownMenuItem>
           <DropdownMenuItem asChild>
             <Link to="/watchdogs">
               <Bell />

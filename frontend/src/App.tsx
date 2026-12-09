@@ -21,6 +21,11 @@ const WatchdogsPage = lazy(() =>
     default: module.WatchdogsPage,
   })),
 )
+const AnalyticsPage = lazy(() =>
+  import('@/routes/AnalyticsPage').then((module) => ({
+    default: module.AnalyticsPage,
+  })),
+)
 const OpenDataPage = lazy(() =>
   import('@/routes/OpenDataPage').then((module) => ({
     default: module.OpenDataPage,
@@ -104,6 +109,7 @@ function App() {
         <Route element={lazyRoute(<AppShell />)}>
           <Route index element={<Navigate to="/map" replace />} />
           <Route path="/map" element={lazyRoute(<MapPage />)} />
+          <Route path="/analytics" element={lazyRoute(<AnalyticsPage />)} />
           <Route path="/watchdogs" element={lazyRoute(<WatchdogsPage />)} />
           <Route path="/open-data" element={lazyRoute(<OpenDataPage />)} />
           <Route
