@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 
+import { BtsMapPopover } from '@/features/bts/BtsMapPopover'
+import { useBtsDetail } from '@/features/bts/useBts'
 import { LiveDetailPopover } from '@/features/live/LiveDetailPopover'
 import {
   useLiveRepeaterDetail,
@@ -25,12 +27,19 @@ export function MapPage() {
   const losLine = useUiStore((state) => state.losLine)
   const selectedStationId = useUiStore((state) => state.selectedStationId)
   const liveSelection = useUiStore((state) => state.liveSelection)
+  const selectedBtsSiteKey = useUiStore(
+    (state) => state.selectedBtsSiteKey,
+  )
   const deepLinkLiveFocus = useUiStore((state) => state.deepLinkLiveFocus)
+  const setAsOf = useUiStore((state) => state.setAsOf)
   const setMapView = useUiStore((state) => state.setMapView)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
   )
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
+  const setSelectedBtsSiteKey = useUiStore(
+    (state) => state.setSelectedBtsSiteKey,
+  )
   const setDeepLinkLiveFocus = useUiStore(
     (state) => state.setDeepLinkLiveFocus,
   )
@@ -86,6 +95,14 @@ export function MapPage() {
   const { data: deepLinkRepeater } =
     useLiveRepeaterDetail(deepLinkRepeaterId)
   const { data: deepLinkWebSdr } = useLiveWebSdrDetail(deepLinkWebSdrId)
+  // The popover fetches the same query key, so this detail is shared. It is
+  // only enabled in the present: a BTS site is never a historical selection.
+  const { data: selectedBtsDetail } = useBtsDetail(selectedBtsSiteKey, {
+    enabled: asOf === null,
+  })
+  // A deep link or click flies once per selected site; polling/refetches must
+  // not keep re-centring the camera.
+  const flownBtsSiteRef = useRef<string | null>(null)
 
   function handleSelectStation(stationId: string) {
     setLiveSelection(null)
@@ -96,6 +113,45 @@ export function MapPage() {
     setSelectedStationId(null)
     setLiveSelection(selection)
   }
+
+  function handleSelectBts(siteKey: string) {
+    // The store setter clears the station and live selections.
+    setSelectedBtsSiteKey(siteKey)
+  }
+
+  // The unified BTS layer is current-only. A stale historical view must never
+  // paint a canonical BTS popover; a `bts` deep link returns to live first.
+  useEffect(() => {
+    if (asOf !== null && selectedBtsSiteKey !== null) {
+      setAsOf(null)
+    }
+  }, [asOf, selectedBtsSiteKey, setAsOf])
+
+  // Fly once the detail (and its location) resolves. `keepPreviousData` can
+  // expose the previous site while the new one loads, so the key must match.
+  useEffect(() => {
+    if (selectedBtsSiteKey === null) {
+      flownBtsSiteRef.current = null
+      return
+    }
+
+    if (asOf !== null || flownBtsSiteRef.current === selectedBtsSiteKey) {
+      return
+    }
+
+    if (
+      !selectedBtsDetail ||
+      selectedBtsDetail.site.site_key !== selectedBtsSiteKey
+    ) {
+      return
+    }
+
+    flownBtsSiteRef.current = selectedBtsSiteKey
+
+    if (selectedBtsDetail.site.location) {
+      mapRef.current?.flyTo(selectedBtsDetail.site.location, 12)
+    }
+  }, [asOf, selectedBtsDetail, selectedBtsSiteKey])
 
   // A deep link arrives before the item's detail query resolves. Fly once the
   // detail is available, then clear the pending focus so polling never
@@ -206,6 +262,7 @@ export function MapPage() {
         tool={mapTool}
         onSelectStation={handleSelectStation}
         onSelectLive={handleSelectLive}
+        onSelectBts={handleSelectBts}
         onMapPoint={(point) => {
           if (mapTool === 'scan') {
             setScanPoint(point)
@@ -225,6 +282,13 @@ export function MapPage() {
         <LiveDetailPopover
           selection={liveSelection}
           onClose={() => setLiveSelection(null)}
+        />
+      ) : null}
+
+      {asOf === null && selectedBtsSiteKey ? (
+        <BtsMapPopover
+          siteKey={selectedBtsSiteKey}
+          onClose={() => setSelectedBtsSiteKey(null)}
         />
       ) : null}
     </section>

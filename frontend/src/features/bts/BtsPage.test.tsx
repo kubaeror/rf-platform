@@ -565,6 +565,7 @@ describe('BtsPage', () => {
     const location = screen.getByTestId('location').textContent ?? ''
     const params = new URLSearchParams(location.split('?')[1] ?? '')
     expect(params.get('bts')).toBe(ORANGE_KEY)
+    expect(params.has('as_of')).toBe(false)
     expect(useUiStore.getState().asOf).toBeNull()
     expect(useUiStore.getState().filters.showBtsSites).toBe(true)
     expect(useUiStore.getState().filters.showCellSites).toBe(true)

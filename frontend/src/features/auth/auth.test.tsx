@@ -542,6 +542,7 @@ describe('AuthProvider session cache', () => {
       panelOpen: true,
       selectedStationId: 'station-selected',
       liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      selectedBtsSiteKey: 'uke:63003583b7e061f6',
       deepLinkLiveFocus: { kind: 'sonde', serial: 'S1234567' },
       filters: SEEDED_FILTERS,
       mapView: SEEDED_MAP_VIEW,
@@ -570,6 +571,7 @@ describe('AuthProvider session cache', () => {
       panelOpen: false,
       selectedStationId: null,
       liveSelection: null,
+      selectedBtsSiteKey: null,
       deepLinkLiveFocus: null,
       scanPoint: null,
       scanRadiusKm: 50,
@@ -693,7 +695,7 @@ describe('AuthProvider session cache', () => {
   it('logout_clears_deep_link_params_and_login_does_not_restore_them', async () => {
     server.use(meHandler('admin'))
     const route =
-      '/map?as_of=2026-09-30&station=station-1&panel=los&lat=50.1&lon=19.9&z=9'
+      '/map?as_of=2026-09-30&station=station-1&bts=uke%3A63003583b7e061f6&panel=los&lat=50.1&lon=19.9&z=9'
 
     renderWithProviders(
       <>
@@ -728,7 +730,7 @@ describe('AuthProvider session cache', () => {
     )
     const returnToParams = new URLSearchParams(returnTo.split('?')[1] ?? '')
 
-    for (const key of ['station', 'live', 'panel', 'lat', 'lon', 'z']) {
+    for (const key of ['station', 'live', 'bts', 'panel', 'lat', 'lon', 'z']) {
       expect(returnToParams.has(key)).toBe(false)
     }
     expect(returnToParams.get('as_of')).toBe('2026-09-30')
@@ -745,6 +747,7 @@ describe('AuthProvider session cache', () => {
       const state = useUiStore.getState()
       expect(state.selectedStationId).toBeNull()
       expect(state.liveSelection).toBeNull()
+      expect(state.selectedBtsSiteKey).toBeNull()
       expect(state.panel).toBe('stations')
       expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
     })

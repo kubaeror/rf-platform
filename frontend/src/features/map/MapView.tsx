@@ -153,6 +153,7 @@ export interface MapViewProps {
   tool: 'none' | 'scan' | 'los'
   onSelectStation: (id: string) => void
   onSelectLive: (selection: LiveSelection) => void
+  onSelectBts: (siteKey: string) => void
   onMapPoint: (point: GeoPoint) => void
   onViewChange: (view: MapViewState) => void
 }
@@ -163,6 +164,8 @@ export interface MapHandle {
 
 const CLICKABLE_LAYERS = [
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.btsSiteCircles,
+  LAYER_IDS.btsSiteLabels,
   LAYER_IDS.externalSiteCircles,
   LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
@@ -249,6 +252,11 @@ const MESH_NODE_LAYERS = new Set<string>([
 const LIVE_WEBSDR_LAYERS = new Set<string>([
   LAYER_IDS.webSdrCircles,
   LAYER_IDS.webSdrLabels,
+])
+
+const BTS_SITE_LAYERS = new Set<string>([
+  LAYER_IDS.btsSiteCircles,
+  LAYER_IDS.btsSiteLabels,
 ])
 
 const MARITIME_FEATURE_LAYERS = new Set<string>([
@@ -596,6 +604,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     tool,
     onSelectStation,
     onSelectLive,
+    onSelectBts,
     onMapPoint,
     onViewChange,
   },
@@ -646,6 +655,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const callbacksRef = useRef({
     onSelectStation,
     onSelectLive,
+    onSelectBts,
     onMapPoint,
     onViewChange,
   })
@@ -660,6 +670,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   callbacksRef.current = {
     onSelectStation,
     onSelectLive,
+    onSelectBts,
     onMapPoint,
     onViewChange,
   }
@@ -808,6 +819,22 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 popupRef.current = popup
 
                 return popupRequestSeqRef.current
+              }
+
+              // The unified BTS layer is the primary BTS entry point: a click
+              // on it opens the React popover (and selects the site) instead
+              // of the raw network-site tile popup.
+              const btsSite = features.find((feature) =>
+                BTS_SITE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (btsSite) {
+                const siteKey = featureProperty(btsSite, 'site_key')
+
+                if (siteKey) {
+                  callbacksRef.current.onSelectBts(siteKey)
+                }
+                return
               }
 
               const networkSite = features.find(

@@ -40,7 +40,11 @@ import {
 import type { LosLine, MapFilters } from '@/stores/ui'
 import type { SondePosition, StationDetail } from '@/types/api'
 
-import { SOURCE_IDS } from './mapConfig'
+import {
+  BTS_SITES_LABEL_MIN_ZOOM,
+  BTS_SITES_LAYER_MIN_ZOOM,
+  SOURCE_IDS,
+} from './mapConfig'
 import type {
   CurrentTileLayer,
   LiveTileLayer,
@@ -90,6 +94,8 @@ export const LAYER_IDS = {
   humanActivityPointCircles: 'human-activities-point-circles',
   atlasProbeCircles: 'atlas-probes-circles',
   cellSiteCircles: 'cell-sites-circles',
+  btsSiteCircles: 'bts-sites-circles',
+  btsSiteLabels: 'bts-sites-labels',
   satellitePositionCircles: 'satellite-positions-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
@@ -133,6 +139,8 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.btsSiteCircles,
+  LAYER_IDS.btsSiteLabels,
   LAYER_IDS.externalSiteCircles,
   LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
@@ -210,6 +218,31 @@ export const OSM_OTHER_COLOR = '#94a3b8'
 export const AIRPORT_COLOR = '#67e8f9'
 export const NAVAID_COLOR = '#fbbf24'
 export const AIRSPACE_FILL_COLOR = '#38bdf8'
+
+/**
+ * Unified BTS match-state palette. The legend/title carries the OpenCelliD
+ * attribution; the layer itself is current-only and server-gated below z10.
+ */
+export const BTS_MATCH_STATE_COLORS = {
+  MATCHED: '#22d3ee',
+  UKE_ONLY: '#22c55e',
+  OPENCELLID_ONLY: '#a78bfa',
+  AMBIGUOUS: '#f59e0b',
+} as const
+
+const BTS_MATCH_STATE_COLOR: ExpressionSpecification = [
+  'match',
+  ['get', 'match_state'],
+  'MATCHED',
+  BTS_MATCH_STATE_COLORS.MATCHED,
+  'UKE_ONLY',
+  BTS_MATCH_STATE_COLORS.UKE_ONLY,
+  'OPENCELLID_ONLY',
+  BTS_MATCH_STATE_COLORS.OPENCELLID_ONLY,
+  'AMBIGUOUS',
+  BTS_MATCH_STATE_COLORS.AMBIGUOUS,
+  '#94a3b8',
+]
 
 /** Packet Broker gateway state colours: green online, grey offline, blue unknown. */
 export const LORAWAN_ONLINE_COLOR = '#22c55e'
@@ -608,6 +641,66 @@ function networkSiteLayer(): AddLayerObject {
       'circle-stroke-width': 1,
       'circle-stroke-color': '#e9d5ff',
       'circle-opacity': 0.9,
+    },
+  }
+}
+
+/**
+ * Phase C14b unified BTS sites. The tile is current-only; the MVT SQL keeps
+ * OpenCelliD-only/ambiguous sites out below z10, so this layer just needs the
+ * whole-layer z6 gate and a server-side-only filter. Circles are coloured by
+ * the re-derived `match_state`; the popover carries licence and attribution.
+ */
+function btsSiteCircleLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.btsSiteCircles,
+    type: 'circle',
+    source: SOURCE_IDS.btsSites,
+    'source-layer': 'bts_sites',
+    minzoom: BTS_SITES_LAYER_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        BTS_SITES_LAYER_MIN_ZOOM,
+        2.5,
+        10,
+        4.5,
+        14,
+        7,
+      ],
+      'circle-color': BTS_MATCH_STATE_COLOR,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#0f172a',
+      'circle-opacity': 0.92,
+    },
+  }
+}
+
+function btsSiteLabelLayer(): AddLayerObject {
+  return {
+    id: LAYER_IDS.btsSiteLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.btsSites,
+    'source-layer': 'bts_sites',
+    minzoom: BTS_SITES_LABEL_MIN_ZOOM,
+    layout: {
+      'text-field': [
+        'coalesce',
+        ['get', 'operator_key'],
+        ['get', 'site_key'],
+        '',
+      ],
+      'text-size': 10,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#cffafe',
+      'text-halo-color': '#020617',
+      'text-halo-width': 1.5,
     },
   }
 }
@@ -1638,6 +1731,8 @@ export function layersForTileLayer(
       return [LAYER_IDS.linkLines, LAYER_IDS.expiredLinkLines]
     case 'network_sites':
       return [LAYER_IDS.networkSiteCircles]
+    case 'bts_sites':
+      return [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels]
     case 'external_sites':
       return [LAYER_IDS.externalSiteCircles]
     case 'osm':
@@ -1731,6 +1826,10 @@ export function addLayerForTileLayer(
       return
     case 'network_sites':
       map.addLayer(networkSiteLayer())
+      return
+    case 'bts_sites':
+      map.addLayer(btsSiteCircleLayer())
+      map.addLayer(btsSiteLabelLayer())
       return
     case 'external_sites':
       map.addLayer(externalSiteCircleLayer())
@@ -1890,6 +1989,7 @@ export function addLayers(map: MapLibreMap): void {
   map.addLayer(scanCircleLayer())
   addLayerForTileLayer(map, 'links')
   addLayerForTileLayer(map, 'network_sites')
+  addLayerForTileLayer(map, 'bts_sites')
   addLayerForTileLayer(map, 'external_sites')
   addLayerForTileLayer(map, 'osm')
   addLayerForTileLayer(map, 'broadband_sites')
@@ -2027,6 +2127,13 @@ export function applyVisibility(
   )
 
   const currentVisible = asOf === null
+  const btsSitesVisible = currentVisible && filters.showBtsSites
+  setLayerVisibility(map, LAYER_IDS.btsSiteCircles, btsSitesVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.btsSiteLabels,
+    btsSitesVisible && filters.showLabels,
+  )
   setLayerVisibility(
     map,
     LAYER_IDS.externalSiteCircles,
