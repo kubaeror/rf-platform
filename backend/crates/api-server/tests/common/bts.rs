@@ -11,7 +11,11 @@
 //!   OpenCelliD LTE cell 40 m away;
 //! - one Plus GSM-R UKE site with no match;
 //! - one unmatched OpenCelliD GSM cell in its own cluster;
-//! - one OpenCelliD cell without a location (detail-only, never mapped).
+//! - one OpenCelliD cell without a location (detail-only, never mapped);
+//! - one ambiguous LTE cell equidistant from two Orange UKE permits;
+//! - one UKE site without `source_license` to exercise the licence fallback;
+//! - three UKE sites with mixed statuses (ACTIVE + EXPIRED, EXPIRED +
+//!   CONFIRMED_DEAD, CONFIRMED_DEAD only).
 //!
 //! Every OpenCelliD row carries a `raw` sentinel so a response or tile that
 //! leaks `raw` fails the tests. No test contacts `opencellid.org`.
@@ -46,10 +50,26 @@ pub const LOW_TILE_Z: u32 = 9;
 pub const LOW_TILE_X: u32 = 285;
 pub const LOW_TILE_Y: u32 = 168;
 
+/// Bbox and tiles around the ambiguous cluster at (18.0, 51.0), kept away from
+/// the main fixture so existing list/tile counts stay unchanged.
+pub const AMBIGUOUS_BBOX: &str = "17.99,50.99,18.01,51.01";
+pub const AMBIGUOUS_TILE_Z: u32 = 10;
+pub const AMBIGUOUS_TILE_X: u32 = 563;
+pub const AMBIGUOUS_TILE_Y: u32 = 342;
+pub const AMBIGUOUS_LOW_TILE_Z: u32 = 9;
+pub const AMBIGUOUS_LOW_TILE_X: u32 = 281;
+pub const AMBIGUOUS_LOW_TILE_Y: u32 = 171;
+/// Bbox around the mixed-status UKE fixtures at (16.0, 50.0).
+pub const MIXED_BBOX: &str = "15.99,49.99,16.01,50.01";
+
 pub const ORANGE_LON: f64 = 21.0;
 pub const ORANGE_LAT: f64 = 52.2;
 pub const PLUS_LON: f64 = 21.05;
 pub const PLUS_LAT: f64 = 52.25;
+pub const AMBIGUOUS_LON: f64 = 18.0;
+pub const AMBIGUOUS_LAT: f64 = 51.0;
+pub const MIXED_LON: f64 = 16.0;
+pub const MIXED_LAT: f64 = 50.0;
 
 pub struct RawFixtures {
     pub orange_lte_id: Uuid,
@@ -58,6 +78,11 @@ pub struct RawFixtures {
     pub matched_cell_id: i64,
     pub cell_only_id: i64,
     pub no_location_cell_id: i64,
+    pub ambiguous_cell_id: i64,
+    pub fallback_uke_id: Uuid,
+    pub active_wins_id: Uuid,
+    pub expired_wins_id: Uuid,
+    pub dead_id: Uuid,
 }
 
 pub struct BtsFixtures {
@@ -65,6 +90,11 @@ pub struct BtsFixtures {
     pub plus_key: String,
     pub cell_only_key: String,
     pub no_location_key: String,
+    pub ambiguous_key: String,
+    pub fallback_key: String,
+    pub active_wins_key: String,
+    pub expired_wins_key: String,
+    pub dead_key: String,
     pub matched_cell_id: i64,
     pub cell_only_id: i64,
 }
@@ -89,6 +119,8 @@ pub async fn seed_raw(pool: &PgPool) -> RawFixtures {
             lat: ORANGE_LAT,
             location_name: "Warszawa",
             source_dataset: "LTE1800.xlsx",
+            status: "ACTIVE",
+            source_license: Some("CC BY 4.0"),
         },
     )
     .await;
@@ -107,6 +139,8 @@ pub async fn seed_raw(pool: &PgPool) -> RawFixtures {
             lat: ORANGE_LAT,
             location_name: "Warszawa",
             source_dataset: "NR2100.xlsx",
+            status: "ACTIVE",
+            source_license: Some("CC BY 4.0"),
         },
     )
     .await;
@@ -125,6 +159,176 @@ pub async fn seed_raw(pool: &PgPool) -> RawFixtures {
             lat: PLUS_LAT,
             location_name: "Kraków",
             source_dataset: "GSM-R.xlsx",
+            status: "ACTIVE",
+            source_license: Some("CC BY 4.0"),
+        },
+    )
+    .await;
+
+    // Two Orange UKE sites 200 m either side of one LTE cell make the cell
+    // AMBIGUOUS: both candidates score 90 and the confidence gap is 0.
+    let (ambiguous_left_lon, ambiguous_left_lat) =
+        offset_point(AMBIGUOUS_LON, AMBIGUOUS_LAT, -200.0, 0.0);
+    let (ambiguous_right_lon, ambiguous_right_lat) =
+        offset_point(AMBIGUOUS_LON, AMBIGUOUS_LAT, 200.0, 0.0);
+    for (label, permit, site_ref, lon, lat) in [
+        (
+            "bts-ambiguous-left",
+            "PERMIT-ORANGE-AMB-1",
+            "AMB-01",
+            ambiguous_left_lon,
+            ambiguous_left_lat,
+        ),
+        (
+            "bts-ambiguous-right",
+            "PERMIT-ORANGE-AMB-2",
+            "AMB-02",
+            ambiguous_right_lon,
+            ambiguous_right_lat,
+        ),
+    ] {
+        insert_uke(
+            pool,
+            UkeSeed {
+                label,
+                permit_number: permit,
+                operator_id: Some(orange_id),
+                network_type: "LTE",
+                band_min_hz: 1_710_000_000,
+                band_max_hz: 1_880_000_000,
+                center_hz: 1_795_000_000,
+                site_ref,
+                lon,
+                lat,
+                location_name: "Poznań",
+                source_dataset: "LTE1800.xlsx",
+                status: "ACTIVE",
+                source_license: Some("CC BY 4.0"),
+            },
+        )
+        .await;
+    }
+
+    let fallback_uke_id = insert_uke(
+        pool,
+        UkeSeed {
+            label: "bts-fallback-licence",
+            permit_number: "PERMIT-PLUS-FALLBACK",
+            operator_id: Some(plus_id),
+            network_type: "LTE",
+            band_min_hz: 1_710_000_000,
+            band_max_hz: 1_880_000_000,
+            center_hz: 1_795_000_000,
+            site_ref: "WRO-FALLBACK",
+            lon: MIXED_LON,
+            lat: MIXED_LAT,
+            location_name: "Wrocław",
+            source_dataset: "LTE1800.xlsx",
+            status: "ACTIVE",
+            source_license: None,
+        },
+    )
+    .await;
+
+    let active_wins_id = insert_uke(
+        pool,
+        UkeSeed {
+            label: "bts-mixed-active",
+            permit_number: "PERMIT-MIX-ACTIVE",
+            operator_id: Some(orange_id),
+            network_type: "LTE",
+            band_min_hz: 1_710_000_000,
+            band_max_hz: 1_880_000_000,
+            center_hz: 1_795_000_000,
+            site_ref: "MIX-AE",
+            lon: MIXED_LON,
+            lat: MIXED_LAT,
+            location_name: "Wrocław",
+            source_dataset: "LTE1800.xlsx",
+            status: "ACTIVE",
+            source_license: Some("CC BY 4.0"),
+        },
+    )
+    .await;
+    insert_uke(
+        pool,
+        UkeSeed {
+            label: "bts-mixed-active-expired",
+            permit_number: "PERMIT-MIX-EXPIRED",
+            operator_id: Some(orange_id),
+            network_type: "NR",
+            band_min_hz: 1_920_000_000,
+            band_max_hz: 2_170_000_000,
+            center_hz: 2_045_000_000,
+            site_ref: "MIX-AE",
+            lon: MIXED_LON,
+            lat: MIXED_LAT,
+            location_name: "Wrocław",
+            source_dataset: "NR2100.xlsx",
+            status: "EXPIRED",
+            source_license: Some("CC BY 4.0"),
+        },
+    )
+    .await;
+
+    let expired_wins_id = insert_uke(
+        pool,
+        UkeSeed {
+            label: "bts-mixed-expired",
+            permit_number: "PERMIT-MIX-EXPIRED-WINS",
+            operator_id: Some(orange_id),
+            network_type: "LTE",
+            band_min_hz: 1_710_000_000,
+            band_max_hz: 1_880_000_000,
+            center_hz: 1_795_000_000,
+            site_ref: "MIX-ED",
+            lon: MIXED_LON,
+            lat: MIXED_LAT,
+            location_name: "Wrocław",
+            source_dataset: "LTE1800.xlsx",
+            status: "EXPIRED",
+            source_license: Some("CC BY 4.0"),
+        },
+    )
+    .await;
+    insert_uke(
+        pool,
+        UkeSeed {
+            label: "bts-mixed-expired-dead",
+            permit_number: "PERMIT-MIX-DEAD",
+            operator_id: Some(orange_id),
+            network_type: "NR",
+            band_min_hz: 1_920_000_000,
+            band_max_hz: 2_170_000_000,
+            center_hz: 2_045_000_000,
+            site_ref: "MIX-ED",
+            lon: MIXED_LON,
+            lat: MIXED_LAT,
+            location_name: "Wrocław",
+            source_dataset: "NR2100.xlsx",
+            status: "CONFIRMED_DEAD",
+            source_license: Some("CC BY 4.0"),
+        },
+    )
+    .await;
+
+    let dead_id = insert_uke(
+        pool,
+        UkeSeed {
+            label: "bts-mixed-dead",
+            permit_number: "PERMIT-MIX-DEAD-ONLY",
+            operator_id: Some(orange_id),
+            network_type: "LTE",
+            band_min_hz: 1_710_000_000,
+            band_max_hz: 1_880_000_000,
+            center_hz: 1_795_000_000,
+            site_ref: "MIX-D",
+            lon: MIXED_LON,
+            lat: MIXED_LAT,
+            location_name: "Wrocław",
+            source_dataset: "LTE1800.xlsx",
+            status: "CONFIRMED_DEAD",
+            source_license: Some("CC BY 4.0"),
         },
     )
     .await;
@@ -165,6 +369,17 @@ pub async fn seed_raw(pool: &PgPool) -> RawFixtures {
         Some(2),
     )
     .await;
+    let ambiguous_cell_id = insert_cell(
+        pool,
+        "BTS-LTE-AMBIGUOUS-3",
+        "LTE",
+        3,
+        3303,
+        Some((AMBIGUOUS_LON, AMBIGUOUS_LAT)),
+        Some(500),
+        Some(0),
+    )
+    .await;
 
     RawFixtures {
         orange_lte_id,
@@ -173,6 +388,11 @@ pub async fn seed_raw(pool: &PgPool) -> RawFixtures {
         matched_cell_id,
         cell_only_id,
         no_location_cell_id,
+        ambiguous_cell_id,
+        fallback_uke_id,
+        active_wins_id,
+        expired_wins_id,
+        dead_id,
     }
 }
 
@@ -255,6 +475,11 @@ async fn fixtures_for(pool: &PgPool, raw: &RawFixtures) -> BtsFixtures {
         plus_key: network_site_key(pool, raw.plus_id).await,
         cell_only_key: bts_matcher::cell_site_key(raw.cell_only_id),
         no_location_key: bts_matcher::cell_site_key(raw.no_location_cell_id),
+        ambiguous_key: bts_matcher::cell_site_key(raw.ambiguous_cell_id),
+        fallback_key: network_site_key(pool, raw.fallback_uke_id).await,
+        active_wins_key: network_site_key(pool, raw.active_wins_id).await,
+        expired_wins_key: network_site_key(pool, raw.expired_wins_id).await,
+        dead_key: network_site_key(pool, raw.dead_id).await,
         matched_cell_id: raw.matched_cell_id,
         cell_only_id: raw.cell_only_id,
     }
@@ -296,6 +521,8 @@ struct UkeSeed {
     lat: f64,
     location_name: &'static str,
     source_dataset: &'static str,
+    status: &'static str,
+    source_license: Option<&'static str>,
 }
 
 async fn insert_uke(pool: &PgPool, seed: UkeSeed) -> Uuid {
@@ -318,9 +545,9 @@ async fn insert_uke(pool: &PgPool, seed: UkeSeed) -> Uuid {
               retrieved_at, row_hash, site_category)
          VALUES ($1, 'GSM', $2, $3, $4, $5, $6, $7, $8,
                  ST_SetSRID(ST_MakePoint($9, $10), 4326)::geography,
-                 $11, '146501', 'ACTIVE'::station_status, $12, $13, $14,
+                 $11, '146501', $18::station_status, $12, $13, $14,
                  $15, 'https://api.dane.gov.pl/media/resources/20261205/' || $15,
-                 'CC BY 4.0', $16, $17, 'BTS')
+                 $19, $16, $17, 'BTS')
          RETURNING id",
     )
     .bind(business_key)
@@ -340,6 +567,8 @@ async fn insert_uke(pool: &PgPool, seed: UkeSeed) -> Uuid {
     .bind(seed.source_dataset)
     .bind(retrieved_at)
     .bind(row_hash)
+    .bind(seed.status)
+    .bind(seed.source_license)
     .fetch_one(pool)
     .await
     .expect("network site row")

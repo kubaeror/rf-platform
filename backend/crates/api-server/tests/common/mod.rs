@@ -13,6 +13,7 @@ pub mod bts;
 pub mod cell_sites;
 pub mod infra;
 pub mod maritime;
+pub mod mvt;
 
 use std::collections::BTreeMap;
 

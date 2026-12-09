@@ -22,7 +22,12 @@ use sqlx::PgPool;
 
 use api_server::app;
 
-use common::bts::{self, LOW_TILE_X, LOW_TILE_Y, LOW_TILE_Z, RAW_SENTINEL, TILE_X, TILE_Y, TILE_Z};
+use common::bts::{
+    self, AMBIGUOUS_LOW_TILE_X, AMBIGUOUS_LOW_TILE_Y, AMBIGUOUS_LOW_TILE_Z, AMBIGUOUS_TILE_X,
+    AMBIGUOUS_TILE_Y, AMBIGUOUS_TILE_Z, LOW_TILE_X, LOW_TILE_Y, LOW_TILE_Z, RAW_SENTINEL, TILE_X,
+    TILE_Y, TILE_Z,
+};
+use common::mvt::{MvtLayer, MvtValue, mvt_layers};
 use common::{CookieJar, body_bytes, login_as_admin, request, send, state};
 
 const IP_AUTH: &str = "198.51.100.247";
@@ -359,250 +364,74 @@ async fn bts_tile_hides_opencellid_only_sites_below_zoom_10(pool: PgPool) {
     );
 }
 
-/// Minimal MVT protobuf reader used to assert layer names, feature counts,
-/// property sets, and decoded values.
-struct MvtLayer {
-    name: String,
-    keys: Vec<String>,
-    values: Vec<MvtValue>,
-    features: Vec<Vec<u32>>,
-}
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_tile_includes_ambiguous_cluster_only_at_zoom_10(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LOW,
+        "bts-tile-ambiguous-admin",
+        "bts tile ambiguous password",
+    )
+    .await;
+    let fixtures = bts::seed(&state.db).await;
 
-#[derive(Debug, Clone, PartialEq)]
-enum MvtValue {
-    String(String),
-    Float(f32),
-    Double(f64),
-    Int(i64),
-    UInt(u64),
-    SInt(i64),
-    Bool(bool),
-}
+    let response = get(
+        &app,
+        &tile_uri(AMBIGUOUS_TILE_Z, AMBIGUOUS_TILE_X, AMBIGUOUS_TILE_Y),
+        &jar,
+        IP_LOW,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = body_bytes(response).await;
+    let layers = mvt_layers(&bytes);
+    let sites = layer(&layers, "bts_sites");
+    let (tags, ambiguous) = feature_with(sites, "site_key", &fixtures.ambiguous_key);
+    assert_eq!(
+        value(&ambiguous, "match_state").and_then(MvtValue::as_str),
+        Some("AMBIGUOUS")
+    );
+    assert_eq!(
+        value(&ambiguous, "status").and_then(MvtValue::as_str),
+        Some("OBSERVED")
+    );
+    assert_eq!(
+        value(&ambiguous, "has_uke").and_then(MvtValue::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        value(&ambiguous, "has_opencellid").and_then(MvtValue::as_bool),
+        Some(true)
+    );
+    assert_property_keys(sites, tags, &BTS_PROPERTIES);
 
-impl MvtValue {
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Int(value) | Self::SInt(value) => Some(*value),
-            Self::UInt(value) => i64::try_from(*value).ok(),
-            Self::Double(value) if value.fract() == 0.0 => Some(*value as i64),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-}
-
-impl MvtLayer {
-    fn properties<'a>(&'a self, tags: &[u32]) -> Vec<(&'a str, &'a MvtValue)> {
-        tags.as_chunks::<2>()
-            .0
-            .iter()
-            .filter_map(|pair| {
-                let key = self.keys.get(pair[0] as usize)?;
-                let value = self.values.get(pair[1] as usize)?;
-                Some((key.as_str(), value))
-            })
-            .collect()
-    }
-}
-
-fn mvt_layers(bytes: &[u8]) -> Vec<MvtLayer> {
-    let mut layers = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("tile field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        if field == 3 && wire == 2 {
-            let layer = read_length_delimited(bytes, &mut position).expect("layer");
-            layers.push(parse_mvt_layer(layer));
-        } else {
-            skip_field(bytes, &mut position, wire);
-        }
-    }
-
-    layers
-}
-
-fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
-    let mut name = String::new();
-    let mut keys = Vec::new();
-    let mut values = Vec::new();
-    let mut features = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("layer field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        match (field, wire) {
-            (1, 2) => {
-                name = String::from_utf8_lossy(
-                    read_length_delimited(bytes, &mut position).expect("layer name"),
-                )
-                .into_owned();
-            }
-            (2, 2) => {
-                let feature = read_length_delimited(bytes, &mut position).expect("feature");
-                features.push(parse_mvt_feature_tags(feature));
-            }
-            (3, 2) => {
-                keys.push(
-                    String::from_utf8_lossy(
-                        read_length_delimited(bytes, &mut position).expect("layer key"),
-                    )
-                    .into_owned(),
-                );
-            }
-            (4, 2) => {
-                let value = read_length_delimited(bytes, &mut position).expect("layer value");
-                values.push(parse_mvt_value(value));
-            }
-            _ => skip_field(bytes, &mut position, wire),
-        }
-    }
-
-    MvtLayer {
-        name,
-        keys,
-        values,
-        features,
-    }
-}
-
-fn parse_mvt_value(bytes: &[u8]) -> MvtValue {
-    let mut value = MvtValue::String(String::new());
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("value field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        match (field, wire) {
-            (1, 2) => {
-                value = MvtValue::String(
-                    String::from_utf8_lossy(
-                        read_length_delimited(bytes, &mut position).expect("string value"),
-                    )
-                    .into_owned(),
-                );
-            }
-            (2, 5) => {
-                value = MvtValue::Float(f32::from_le_bytes(
-                    read_fixed32(bytes, &mut position).expect("float value"),
-                ));
-            }
-            (3, 1) => {
-                value = MvtValue::Double(f64::from_le_bytes(
-                    read_fixed64(bytes, &mut position).expect("double value"),
-                ));
-            }
-            (4, 0) => {
-                value = MvtValue::Int(read_varint(bytes, &mut position).expect("int value") as i64);
-            }
-            (5, 0) => {
-                value = MvtValue::UInt(read_varint(bytes, &mut position).expect("uint value"));
-            }
-            (6, 0) => {
-                let raw = read_varint(bytes, &mut position).expect("sint value");
-                value = MvtValue::SInt(((raw >> 1) as i64) ^ -((raw & 1) as i64));
-            }
-            (7, 0) => {
-                value = MvtValue::Bool(read_varint(bytes, &mut position).expect("bool value") != 0);
-            }
-            _ => skip_field(bytes, &mut position, wire),
-        }
-    }
-
-    value
-}
-
-fn parse_mvt_feature_tags(bytes: &[u8]) -> Vec<u32> {
-    let mut tags = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("feature field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        if field == 2 && wire == 2 {
-            let packed = read_length_delimited(bytes, &mut position).expect("feature tags");
-            let mut packed_position = 0;
-            while packed_position < packed.len() {
-                tags.push(read_varint(packed, &mut packed_position).expect("packed tag") as u32);
-            }
-        } else {
-            skip_field(bytes, &mut position, wire);
-        }
-    }
-
-    tags
-}
-
-fn read_varint(bytes: &[u8], position: &mut usize) -> Option<u64> {
-    let mut value = 0_u64;
-    let mut shift = 0;
-    loop {
-        let byte = *bytes.get(*position)?;
-        *position += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-        shift += 7;
-        if shift >= 64 {
-            return None;
-        }
-    }
-}
-
-fn read_length_delimited<'a>(bytes: &'a [u8], position: &mut usize) -> Option<&'a [u8]> {
-    let length = read_varint(bytes, position)? as usize;
-    let end = position.checked_add(length)?;
-    let slice = bytes.get(*position..end)?;
-    *position = end;
-    Some(slice)
-}
-
-fn read_fixed32(bytes: &[u8], position: &mut usize) -> Option<[u8; 4]> {
-    let end = position.checked_add(4)?;
-    let slice = bytes.get(*position..end)?;
-    *position = end;
-    slice.try_into().ok()
-}
-
-fn read_fixed64(bytes: &[u8], position: &mut usize) -> Option<[u8; 8]> {
-    let end = position.checked_add(8)?;
-    let slice = bytes.get(*position..end)?;
-    *position = end;
-    slice.try_into().ok()
-}
-
-fn skip_field(bytes: &[u8], position: &mut usize, wire: u64) {
-    match wire {
-        0 => {
-            read_varint(bytes, position);
-        }
-        1 => *position = position.saturating_add(8),
-        2 => {
-            if let Some(length) = read_varint(bytes, position) {
-                *position = position.saturating_add(length as usize);
-            }
-        }
-        5 => *position = position.saturating_add(4),
-        _ => *position = bytes.len(),
-    }
+    let low = get(
+        &app,
+        &tile_uri(
+            AMBIGUOUS_LOW_TILE_Z,
+            AMBIGUOUS_LOW_TILE_X,
+            AMBIGUOUS_LOW_TILE_Y,
+        ),
+        &jar,
+        IP_LOW,
+    )
+    .await;
+    assert_eq!(low.status(), StatusCode::OK);
+    let low_bytes = body_bytes(low).await;
+    let low_layers = mvt_layers(&low_bytes);
+    let low_sites = layer(&low_layers, "bts_sites");
+    assert!(
+        !feature_keys(low_sites).contains(&fixtures.ambiguous_key),
+        "the ambiguous cell-only site is hidden below z=10"
+    );
+    assert_eq!(
+        low_sites.features.len(),
+        2,
+        "the two UKE-only ambiguity candidates remain at z=9"
+    );
 }

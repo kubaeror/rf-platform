@@ -23,10 +23,11 @@ use sqlx::PgPool;
 use api_server::app;
 
 use common::bts::{
-    self, BBOX, OPENCELLID_ATTRIBUTION, OPENCELLID_LICENSE, ORANGE_BBOX, RAW_SENTINEL,
-    UKE_ATTRIBUTION,
+    self, AMBIGUOUS_BBOX, BBOX, MIXED_BBOX, OPENCELLID_ATTRIBUTION, OPENCELLID_LICENSE,
+    ORANGE_BBOX, RAW_SENTINEL, UKE_ATTRIBUTION,
 };
 use common::{CookieJar, body_json, login_as_admin, request, send, state};
+use uuid::Uuid;
 
 const IP_AUTH: &str = "198.51.100.240";
 const IP_BBOX: &str = "198.51.100.241";
@@ -828,4 +829,230 @@ async fn bts_detail_is_404_for_unknown_key(pool: PgPool) {
         let response = get(&app, &detail_uri(key), &jar, IP_DETAIL).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{key}");
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_list_and_detail_include_ambiguous_cluster(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LIST,
+        "bts-ambiguous-admin",
+        "bts ambiguous password",
+    )
+    .await;
+    let fixtures = bts::seed(&state.db).await;
+
+    let ambiguous = get_json(
+        &app,
+        &list_uri(&format!("bbox={AMBIGUOUS_BBOX}&source=ambiguous")),
+        &jar,
+        IP_LIST,
+    )
+    .await;
+    assert_eq!(ambiguous["total"], 1);
+    let site = item(&ambiguous, &fixtures.ambiguous_key);
+    assert_eq!(site["match_state"], "AMBIGUOUS");
+    assert_eq!(site["status"], "OBSERVED");
+    assert_eq!(site["has_uke"], false);
+    assert_eq!(site["has_opencellid"], true);
+    assert_eq!(site["cell_count"], 1);
+    assert_eq!(site["permit_count"], 0);
+    assert_eq!(site["operator_key"], "orange");
+    assert_eq!(license_sources(site), vec!["OPENCELLID"]);
+
+    let all = get_json(
+        &app,
+        &list_uri(&format!("bbox={AMBIGUOUS_BBOX}")),
+        &jar,
+        IP_LIST,
+    )
+    .await;
+    assert_eq!(
+        all["total"], 3,
+        "two UKE-only candidates plus the ambiguous cell site"
+    );
+
+    let detail = get_json(&app, &detail_uri(&fixtures.ambiguous_key), &jar, IP_LIST).await;
+    assert_eq!(detail["site"]["match_state"], "AMBIGUOUS");
+    assert_eq!(detail["site"]["status"], "OBSERVED");
+    assert_eq!(detail["cell_count"], 1);
+    assert_eq!(detail["cells_truncated"], false);
+    assert_eq!(detail["uke"].as_array().expect("uke").len(), 0);
+    assert_eq!(detail["opencellid"].as_array().expect("cells").len(), 1);
+    assert_eq!(
+        detail["opencellid"][0]["external_id"],
+        "BTS-LTE-AMBIGUOUS-3"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_list_reports_refreshed_at_fallback_without_sites(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_REFRESH,
+        "bts-refresh-fallback-admin",
+        "bts refresh fallback password",
+    )
+    .await;
+
+    sqlx::query(
+        "UPDATE source_freshness
+         SET last_success_at = '2026-12-05T06:00:00Z'::timestamptz,
+             last_attempt_at = '2026-12-05T06:00:00Z'::timestamptz,
+             stale = false
+         WHERE source_key = 'BTS_MATCH'",
+    )
+    .execute(&state.db)
+    .await
+    .expect("BTS_MATCH freshness fallback");
+
+    let sites: i64 = sqlx::query_scalar("SELECT count(*) FROM bts_sites")
+        .fetch_one(&state.db)
+        .await
+        .expect("bts_sites count");
+    assert_eq!(sites, 0);
+
+    let body = get_json(&app, &list_uri(&format!("bbox={BBOX}")), &jar, IP_REFRESH).await;
+    assert_eq!(body["source_enabled"], true);
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["items"], serde_json::json!([]));
+    let refreshed_at = body["refreshed_at"]
+        .as_str()
+        .expect("refreshed_at from source_freshness");
+    assert_eq!(
+        DateTime::parse_from_rfc3339(refreshed_at).expect("RFC 3339 refreshed_at"),
+        DateTime::parse_from_rfc3339("2026-12-05T06:00:00Z").expect("expected instant")
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_detail_uses_uke_license_fallback(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DETAIL,
+        "bts-licence-fallback-admin",
+        "bts licence fallback password",
+    )
+    .await;
+    let fixtures = bts::seed(&state.db).await;
+
+    let body = get_json(&app, &detail_uri(&fixtures.fallback_key), &jar, IP_DETAIL).await;
+    assert_eq!(license_sources(&body["site"]), vec!["UKE"]);
+    let licence = license_for(&body["site"], "UKE");
+    assert_eq!(licence["license"], "CC BY 4.0");
+    assert_eq!(licence["attribution"], UKE_ATTRIBUTION);
+    assert_eq!(body["uke"].as_array().expect("uke").len(), 1);
+    assert!(
+        body["uke"][0]["source_license"].is_null(),
+        "the fixture row must have a null source_license"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_status_precedence_is_active_expired_dead_observed_unknown(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LIST,
+        "bts-status-admin",
+        "bts status password",
+    )
+    .await;
+    let fixtures = bts::seed(&state.db).await;
+
+    let mixed = get_json(
+        &app,
+        &list_uri(&format!("bbox={MIXED_BBOX}")),
+        &jar,
+        IP_LIST,
+    )
+    .await;
+    assert_eq!(item(&mixed, &fixtures.active_wins_key)["status"], "ACTIVE");
+    assert_eq!(
+        item(&mixed, &fixtures.expired_wins_key)["status"],
+        "EXPIRED"
+    );
+    assert_eq!(item(&mixed, &fixtures.dead_key)["status"], "CONFIRMED_DEAD");
+
+    let main = get_json(&app, &list_uri(&format!("bbox={BBOX}")), &jar, IP_LIST).await;
+    assert_eq!(item(&main, &fixtures.cell_only_key)["status"], "OBSERVED");
+
+    // `station_status` has no UNKNOWN value, so the final defensive branch is
+    // unreachable through a normal fixture. Widen the test-only column and set
+    // one derived member's raw status to UNKNOWN to exercise it.
+    let dead_network_site_id: Uuid = sqlx::query_scalar(
+        "SELECT network_site_id FROM bts_site_members
+         WHERE site_key = $1 AND source_key = 'UKE'",
+    )
+    .bind(&fixtures.dead_key)
+    .fetch_one(&state.db)
+    .await
+    .expect("dead site network id");
+    for statement in [
+        "ALTER TABLE network_sites DISABLE TRIGGER network_sites_record_state",
+        "ALTER TABLE network_sites ALTER COLUMN status DROP DEFAULT",
+        "ALTER TABLE network_sites ALTER COLUMN status TYPE text USING status::text",
+    ] {
+        sqlx::query(statement)
+            .execute(&state.db)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+    sqlx::query("UPDATE network_sites SET status = 'UNKNOWN' WHERE id = $1")
+        .bind(dead_network_site_id)
+        .execute(&state.db)
+        .await
+        .expect("unknown status fixture");
+
+    let unknown = get_json(
+        &app,
+        &list_uri(&format!("bbox={MIXED_BBOX}")),
+        &jar,
+        IP_LIST,
+    )
+    .await;
+    assert_eq!(item(&unknown, &fixtures.dead_key)["status"], "UNKNOWN");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_detail_pins_exact_opencellid_attribution_literal(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_DETAIL,
+        "bts-literal-admin",
+        "bts literal password",
+    )
+    .await;
+    let fixtures = bts::seed(&state.db).await;
+
+    let body = get_json(&app, &detail_uri(&fixtures.cell_only_key), &jar, IP_DETAIL).await;
+    let literal = "Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.";
+    assert_eq!(body["site"]["licenses"][0]["license"], "CC BY-SA 4.0");
+    assert_eq!(body["site"]["licenses"][0]["attribution"], literal);
+    assert_eq!(body["opencellid"][0]["license"], "CC BY-SA 4.0");
+    assert_eq!(body["opencellid"][0]["attribution"], literal);
 }
