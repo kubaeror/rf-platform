@@ -332,7 +332,10 @@ describe('BtsPage', () => {
     })
 
     fireEvent.change(input, { target: { value: 'O' } })
-    // The debounce is 250 ms; the first change alone must not issue a request.
+    // The debounce is 250 ms. Waiting 100 ms proves the request is not issued
+    // on the state change itself: a non-debounced implementation would have
+    // sent `q=O` by now.
+    await new Promise((resolve) => setTimeout(resolve, 100))
     expect(listRequests).toHaveLength(before)
 
     await waitFor(() => {
@@ -340,8 +343,9 @@ describe('BtsPage', () => {
     })
 
     fireEvent.change(input, { target: { value: 'Orange' } })
-    // The next debounce window has not elapsed, so the previous q is still the
-    // only one sent; the eventual request carries the final value.
+    // The second change restarts the 250 ms window; 100 ms later the previous
+    // `q=O` must still be the only request.
+    await new Promise((resolve) => setTimeout(resolve, 100))
     expect(listRequests.at(-1)?.searchParams.get('q')).toBe('O')
 
     await waitFor(() => {
