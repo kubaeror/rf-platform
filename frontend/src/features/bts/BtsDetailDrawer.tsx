@@ -341,6 +341,13 @@ export function BtsDetailDrawer({
 }) {
   const notFound = error instanceof ApiError && error.status === 404
 
+  // The detail query uses `keepPreviousData`: while a newly selected site is
+  // loading, `detail` still holds the previous site's body. Never paint it —
+  // compare the cached body's key with the selected key and show the loading
+  // placeholder instead.
+  const detailMatches = detail?.site.site_key === siteKey
+  const staleBody = detail !== undefined && !detailMatches
+
   return (
     <Sheet
       open={siteKey !== null}
@@ -359,7 +366,7 @@ export function BtsDetailDrawer({
           <>
             <SheetHeader>
               <SheetTitle>
-                {detail
+                {detailMatches
                   ? btsOperatorLabel(
                       detail.site.operator_key,
                       detail.site.operator_name,
@@ -371,7 +378,7 @@ export function BtsDetailDrawer({
               </SheetDescription>
             </SheetHeader>
 
-            {isPending ? (
+            {isPending || staleBody ? (
               <p
                 role="status"
                 className="px-4 text-sm text-muted-foreground"
@@ -412,7 +419,7 @@ export function BtsDetailDrawer({
               </div>
             ) : null}
 
-            {detail && !isPending && !isError ? (
+            {detail && detailMatches && !isPending && !isError ? (
               <DetailBody detail={detail} />
             ) : null}
           </>

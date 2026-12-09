@@ -366,6 +366,37 @@ async fn bts_tile_drops_opencellid_only_and_matched_cell_licence_when_opencellid
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn bts_tile_is_limited_to_5000_features(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_LOW,
+        "bts-tile-cap-admin",
+        "bts tile cap password",
+    )
+    .await;
+    bts::seed(&state.db).await;
+    bts::seed_cap_sites(&state.db, 5005).await;
+    bts::run_matcher(&state.db).await;
+
+    let response = get(&app, &render_uri(), &jar, IP_LOW).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = body_bytes(response).await;
+    assert_no_sentinel(&bytes);
+    let layers = mvt_layers(&bytes);
+    let sites = layer(&layers, "bts_sites");
+    assert_eq!(
+        sites.features.len(),
+        5000,
+        "tile output is capped at 5000 features"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn bts_tile_hides_opencellid_only_sites_below_zoom_10(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());

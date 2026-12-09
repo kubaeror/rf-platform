@@ -441,6 +441,39 @@ pub async fn seed_cap_cells(pool: &PgPool, count: i32) -> i64 {
     .expect("cap cells")
 }
 
+/// Inserts `count` extra unmatched cells on a ~200 m grid inside the main
+/// render tile. Each cell is its own DBSCAN cluster (the spacing exceeds the
+/// 150 m radius) and becomes one canonical OpenCelliD-only site, so `count`
+/// cells yield `count` visible tile features. Returns the smallest inserted
+/// cell id.
+pub async fn seed_cap_sites(pool: &PgPool, count: i32) -> i64 {
+    sqlx::query_scalar(
+        "WITH inserted AS (
+             INSERT INTO cell_sites
+                 (source_key, external_id, radio, mcc, mnc, lac, cid, location,
+                  range_m, samples, first_seen_at, updated_at, fetched_at, active,
+                  license, attribution, raw)
+             SELECT 'OPENCELLID', 'BTS-TILECAP:' || g, 'LTE', 260, 9, 100, g,
+                    ST_SetSRID(ST_MakePoint(
+                        20.76 + ((g - 1) % 91) * 0.003,
+                        52.12 + ((g - 1) / 91) * 0.0018
+                    ), 4326)::geography,
+                    100, 1, now() - interval '1 day', now() - interval '1 hour',
+                    now(), true, $1, $2, jsonb_build_object('marker', $3)
+             FROM generate_series(1, $4) AS g
+             RETURNING id
+         )
+         SELECT min(id) FROM inserted",
+    )
+    .bind(OPENCELLID_LICENSE)
+    .bind(OPENCELLID_ATTRIBUTION)
+    .bind(RAW_SENTINEL)
+    .bind(count)
+    .fetch_one(pool)
+    .await
+    .expect("cap sites")
+}
+
 /// Opens or closes the derived matcher gate.
 pub async fn set_bts_gate(pool: &PgPool, enabled: bool, license_status: &str) {
     sqlx::query(

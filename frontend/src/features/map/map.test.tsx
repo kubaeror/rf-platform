@@ -4712,6 +4712,32 @@ describe('OpenCelliD cell layer', () => {
     expect(legend).toHaveTextContent('OpenCellID')
   })
 
+  it('shows the BTS legend with the exact OpenCelliD attribution only while on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBtsSites: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('bts-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBtsSites: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('bts-map-legend')
+    expect(within(legend).getByText('BTS (połączone)')).toBeInTheDocument()
+    expect(legend).toHaveTextContent(BTS_OPENCELLID_ATTRIBUTION)
+    expect(legend).toHaveTextContent('CC BY-SA 4.0')
+  })
+
   it('opens a cell popup from the MVT fields with the estimate caveat and source link', async () => {
     mocks.map.queryRenderedFeatures.mockReturnValue([
       {

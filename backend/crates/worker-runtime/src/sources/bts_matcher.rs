@@ -462,6 +462,10 @@ async fn run_inner(
     Ok(Some(stats))
 }
 
+/// Records a rebuild failure on `source_freshness`. Failures update
+/// `last_attempt_at` and `last_error` but never flip `stale`; the freshness
+/// watchdog and the UI decide staleness from `last_success_at` (and
+/// `stale_after_secs`), which only a successful run advances.
 async fn record_failure(pool: &PgPool, error: &anyhow::Error) -> Result<()> {
     let message: String = error.to_string().chars().take(2_000).collect();
     sqlx::query(
@@ -768,12 +772,18 @@ async fn build_derived(
         .collect();
 
     if !clusterable.is_empty() {
+        // Clustering happens in a metric CRS (UTM 34N, EPSG:32634) so `eps`
+        // is a real distance in metres. EPSG:3857 units shrink with latitude
+        // (~0.61 m per unit at Poland's ~52° N), which silently shrank the
+        // intended 150 m radius to ~92 m. UTM 34N covers Poland with metre
+        // accuracy and needs no datum grid for WGS84 round-trips. The cluster
+        // centroid is transformed back to 4326 before it is stored.
         let clusters: Vec<ClusterRow> = sqlx::query_as(
             "WITH candidates AS (
                  SELECT c.id, c.mcc, COALESCE(c.mnc, -1::smallint) AS mnc_key,
                         c.first_seen_at, c.updated_at, c.fetched_at, c.location,
                         ST_ClusterDBSCAN(
-                            ST_Transform(c.location::geometry, 3857), 150, 1
+                            ST_Transform(c.location::geometry, 32634), 150, 1
                         ) OVER (
                             PARTITION BY c.mcc, COALESCE(c.mnc, -1::smallint)
                         ) AS cluster
@@ -789,11 +799,11 @@ async fn build_derived(
                     min(first_seen_at) AS first_seen_at,
                     max(coalesce(updated_at, fetched_at)) AS last_seen_at,
                     ST_Y(ST_Transform(
-                        ST_Centroid(ST_Collect(ST_Transform(location::geometry, 3857))),
+                        ST_Centroid(ST_Collect(ST_Transform(location::geometry, 32634))),
                         4326
                     )) AS lat,
                     ST_X(ST_Transform(
-                        ST_Centroid(ST_Collect(ST_Transform(location::geometry, 3857))),
+                        ST_Centroid(ST_Collect(ST_Transform(location::geometry, 32634))),
                         4326
                     )) AS lon
                FROM candidates

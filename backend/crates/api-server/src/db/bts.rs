@@ -387,10 +387,11 @@ fn push_sites_query(query: &mut QueryBuilder<Postgres>, filters: &BtsFilters) {
         query.push_bind(site_key.clone());
     }
 
-    // `location` and `location_precision` are not re-derived in v1: a
-    // UKE→cell-only transition (a gated OpenCelliD or a removed UKE member)
-    // can retain the stored UKE point until the next matcher rebuild. That is
-    // a documented residual of this wave, not a regression.
+    // `location` and `location_precision` are not re-derived in v1: only a
+    // removed UKE member causes a UKE→cell-only transition (a gated
+    // OpenCelliD yields `UKE_ONLY`, not a cell-only site), and that
+    // transition can retain the stored UKE point until the next matcher
+    // rebuild. That is a documented residual of this wave, not a regression.
     query.push(
         "), grouped AS (
              SELECT v.site_key, v.operator_key, v.location_precision, v.confidence,

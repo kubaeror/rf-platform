@@ -1216,9 +1216,10 @@ pub struct BtsSourceLicense {
 
 /// One canonical BTS site in the list endpoint.
 ///
-/// `match_state`, `has_uke`, `has_opencellid`, `cell_count`, and `licenses`
-/// are derived from the visible member set at read time, not copied from the
-/// stored `bts_sites.match_state`. `network_types` is sorted and deduplicated.
+/// `match_state`, `has_uke`, `has_opencellid`, `cell_count`, `confidence`, and
+/// `licenses` are derived from the visible member set at read time, not copied
+/// from the stored `bts_sites.match_state`. `network_types` is sorted and
+/// deduplicated.
 #[derive(Debug, Clone, Serialize)]
 pub struct BtsSiteSummary {
     /// Stable `uke:<16 hex>` or `cell:<id>` identifier. A UKE group without a

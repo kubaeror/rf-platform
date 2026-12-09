@@ -53,6 +53,7 @@ import {
   ATLAS_STATUS_LEGEND,
   atlasProbePopupHtml,
 } from '@/features/atlas/atlas'
+import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
 import {
   CELLS_APPROXIMATE_NOTE,
   CELLS_ATTRIBUTION,
@@ -854,33 +855,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 }
               }
 
-              // The unified BTS layer is the primary BTS entry point: a click
-              // on it opens the React popover (and selects the site) instead
-              // of the raw network-site tile popup. It still outranks the raw
-              // `networkSiteCircles` below it.
-              const btsSite = features.find((feature) =>
-                BTS_SITE_LAYERS.has(feature.layer?.id ?? ''),
-              )
-
-              if (btsSite) {
-                const siteKey = featureProperty(btsSite, 'site_key')
-
-                if (siteKey) {
-                  callbacksRef.current.onSelectBts(siteKey)
-                }
-                return
-              }
-
-              const networkSite = features.find(
-                (feature) =>
-                  feature.layer?.id === LAYER_IDS.networkSiteCircles,
-              )
-
-              if (networkSite) {
-                openPopup(networkSitePopupHtml(networkSite.properties ?? {}))
-                return
-              }
-
               const externalSite = features.find(
                 (feature) =>
                   feature.layer?.id === LAYER_IDS.externalSiteCircles,
@@ -1099,6 +1073,36 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (airport) {
                 openPopup(airportPopupHtml(airport.properties ?? {}))
+                return
+              }
+
+              // The unified BTS layer renders below the point layers checked
+              // above (external sites, broadband, airports, ...), so a click
+              // on overlapping features favours those first. The BTS layer is
+              // the primary BTS entry point: a click on it opens the React
+              // popover (and selects the site) instead of the raw network-site
+              // tile popup, and it still outranks the raw `networkSiteCircles`
+              // rendered below it.
+              const btsSite = features.find((feature) =>
+                BTS_SITE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (btsSite) {
+                const siteKey = featureProperty(btsSite, 'site_key')
+
+                if (siteKey) {
+                  callbacksRef.current.onSelectBts(siteKey)
+                }
+                return
+              }
+
+              const networkSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.networkSiteCircles,
+              )
+
+              if (networkSite) {
+                openPopup(networkSitePopupHtml(networkSite.properties ?? {}))
                 return
               }
 
@@ -1669,6 +1673,18 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             <p>{CELLS_APPROXIMATE_NOTE}</p>
             <p>{CELLS_SCOPE_NOTE}</p>
             <p>{CELLS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showBtsSites && asOf === null ? (
+          <div
+            data-testid="bts-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              BTS (połączone)
+            </p>
+            <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
           </div>
         ) : null}
 

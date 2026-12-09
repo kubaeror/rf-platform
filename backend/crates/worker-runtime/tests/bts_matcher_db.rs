@@ -808,6 +808,83 @@ async fn nearby_unmatched_cells_cluster_into_one_opencellid_site(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn same_mnc_cells_120m_apart_cluster_together(pool: PgPool) {
+    // MNC 9 is not a Polish operator MNC, so the cells never match a UKE
+    // permit and stay clusterable. 120 m is inside the intended 150 m
+    // DBSCAN radius, so both cells must share one OpenCelliD-only site.
+    insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:9:1:120a", "LTE", Some(9), Some((21.0, 52.2))),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:120b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(120.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(
+        sites.len(),
+        1,
+        "cells 120 m apart fall inside the 150 m DBSCAN radius"
+    );
+    assert_eq!(sites[0].2, "OPENCELLID_ONLY");
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn same_mnc_cells_180m_apart_stay_in_separate_clusters(pool: PgPool) {
+    // The DBSCAN radius is 150 m in real metres (EPSG:32634 at clustering
+    // time), not EPSG:3857 pseudo-units: 180 m must stay two sites. Under
+    // the old 3857 clustering this pair could have collapsed, since 3857
+    // units shrink to ~0.61 m at Poland's latitude.
+    insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:9:1:180a", "LTE", Some(9), Some((21.0, 52.2))),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:180b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(180.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(
+        sites.len(),
+        2,
+        "cells 180 m apart exceed the 150 m DBSCAN radius"
+    );
+    for site in &sites {
+        assert_eq!(site.2, "OPENCELLID_ONLY");
+        assert_eq!(member_count(&pool, &site.0, "OPENCELLID").await, 1);
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn different_mnc_cells_do_not_cluster(pool: PgPool) {
     insert_cell(
         &pool,
@@ -1115,6 +1192,78 @@ async fn matcher_records_source_freshness_success(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn samples_bonus_raises_match_confidence_by_ten(pool: PgPool) {
+    // Cross-generation pairs (GSM cell vs LTE permit) at 200 m of a 500 m
+    // range score 80 without the samples bonus; the same pair with
+    // samples >= 20 scores 90. The two UKE sites sit far apart so each cell
+    // has exactly one candidate.
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("SMP-A", "LTE", 52.2, 21.0).operator(orange, "SMP-A"),
+    )
+    .await;
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("SMP-B", "LTE", 52.6, 21.5).operator(plus, "SMP-B"),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "GSM:260:3:1:few",
+            "GSM",
+            Some(3),
+            Some((21.0, 52.2 + lat_offset(200.0))),
+        )
+        .range(500)
+        .samples(5),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "GSM:260:1:1:many",
+            "GSM",
+            Some(1),
+            Some((21.5, 52.6 + lat_offset(200.0))),
+        )
+        .range(500)
+        .samples(30),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 2, "both cells match their only candidate");
+    let few = sites
+        .iter()
+        .find(|site| site.1 == "orange")
+        .expect("the low-samples site");
+    let many = sites
+        .iter()
+        .find(|site| site.1 == "plus")
+        .expect("the high-samples site");
+    assert_eq!(few.2, "MATCHED");
+    assert_eq!(many.2, "MATCHED");
+    assert_eq!(
+        few.3, 80,
+        "200 m of a 500 m range cross-generation without the samples bonus"
+    );
+    assert_eq!(
+        many.3, 90,
+        "samples >= 20 adds exactly 10 points below the 99 cap"
+    );
+    assert_eq!(many.3 - few.3, 10, "the samples bonus is 10 points");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn disabled_bts_match_leaves_derived_rows_untouched(pool: PgPool) {
     let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
     insert_uke(
@@ -1155,4 +1304,86 @@ async fn disabled_bts_match_leaves_derived_rows_untouched(pool: PgPool) {
         before, after,
         "a disabled matcher leaves the old rows alone"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn unapproved_bts_match_leaves_derived_rows_untouched(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("WAW-01", "LTE", 52.2, 21.0).operator(plus, "WAW-01"),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+    let before: Vec<String> =
+        sqlx::query_scalar("SELECT site_key FROM bts_sites ORDER BY site_key")
+            .fetch_all(&pool)
+            .await
+            .expect("site keys");
+    assert_eq!(before.len(), 1);
+
+    sqlx::query("UPDATE source_catalog SET license_status = 'pending' WHERE key = 'BTS_MATCH'")
+        .execute(&pool)
+        .await
+        .expect("unapprove BTS_MATCH");
+    let policy = load_policy(&pool, bts_matcher::SOURCE)
+        .await
+        .expect("BTS_MATCH policy");
+    assert_eq!(policy.license_status, "pending");
+
+    let outcome = bts_matcher::run(&pool, &policy)
+        .await
+        .expect("an unapproved matcher is a clean skip");
+    assert!(outcome.is_none(), "an unapproved source returns Ok(None)");
+
+    let after: Vec<String> = sqlx::query_scalar("SELECT site_key FROM bts_sites ORDER BY site_key")
+        .fetch_all(&pool)
+        .await
+        .expect("site keys");
+    assert_eq!(
+        before, after,
+        "an unapproved matcher leaves the old rows alone"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn unapproved_opencellid_rebuilds_uke_only(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("WAW-01", "LTE", 52.2, 21.0).operator(plus, "WAW-01"),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:1:1:1", "LTE", Some(1), Some((21.0, 52.2))),
+    )
+    .await;
+    sqlx::query("UPDATE source_catalog SET license_status = 'pending' WHERE key = 'OPENCELLID'")
+        .execute(&pool)
+        .await
+        .expect("unapprove OPENCELLID");
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1, "only the UKE site remains");
+    assert!(sites[0].0.starts_with("uke:"));
+    assert_eq!(sites[0].2, "UKE_ONLY");
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 0);
+
+    let cell_members: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bts_site_members WHERE source_key = 'OPENCELLID'")
+            .fetch_one(&pool)
+            .await
+            .expect("cell member count");
+    assert_eq!(cell_members, 0);
 }

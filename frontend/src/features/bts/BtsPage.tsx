@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { Button } from '@/components/ui/button'
@@ -161,6 +161,18 @@ export function BtsPage() {
   const [selectedSiteKey, setSelectedSiteKey] = useState<string | null>(() =>
     readSiteParam(location.search),
   )
+
+  // Opening/closing the drawer uses `replaceState`, so the selected key never
+  // follows browser back/forward on its own. Re-read the `site` parameter on
+  // every history navigation while the page stays mounted.
+  useEffect(() => {
+    const handlePopState = () => {
+      setSelectedSiteKey(readSiteParam(window.location.search))
+    }
+
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
 
   const debouncedSearch = useDebouncedValue(search)
   const query = debouncedSearch.trim()

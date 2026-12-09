@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { Route, Routes, useLocation } from 'react-router-dom'
 
 import { BtsPage } from '@/features/bts/BtsPage'
+import { BtsDetailDrawer } from '@/features/bts/BtsDetailDrawer'
 import { CELLS_ATTRIBUTION, CELLS_LICENSE } from '@/features/cells/cells'
 import { POLAND_BOUNDS } from '@/features/map/mapConfig'
 import { useUiStore } from '@/stores/ui'
@@ -171,6 +172,20 @@ function btsDetailHandler(response: BtsSiteDetail) {
   return http.get('/api/v1/bts/:siteKey', ({ params }) => {
     detailRequests.push(String(params.siteKey))
     return HttpResponse.json(response)
+  })
+}
+
+function btsDetailHandlerForKey(details: Record<string, BtsSiteDetail>) {
+  return http.get('/api/v1/bts/:siteKey', ({ params }) => {
+    const siteKey = String(params.siteKey)
+    detailRequests.push(siteKey)
+    const detail = details[siteKey]
+    return detail
+      ? HttpResponse.json(detail)
+      : HttpResponse.json(
+          { error: { code: 'not_found', message: 'BTS site not found' } },
+          { status: 404 },
+        )
   })
 }
 
@@ -605,5 +620,156 @@ describe('BtsPage', () => {
     expect(
       screen.queryByText('Ładowanie szczegółów BTS…'),
     ).not.toBeInTheDocument()
+  })
+
+  it('sends operator, network type and status filters and resets offset', async () => {
+    const user = userEvent.setup()
+    server.use(btsListHandler(makeList([], { total: 120 })))
+
+    renderPage()
+
+    await screen.findByTestId('bts-empty-no-results')
+    expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+
+    await user.click(screen.getByRole('button', { name: 'Następna strona' }))
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('50')
+    })
+
+    await selectOption(user, 'Filtr operatora BTS', 'Orange')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('operator')).toBe('orange')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
+    await selectOption(user, 'Filtr technologii BTS', 'LTE')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('network_type')).toBe('LTE')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
+    await selectOption(user, 'Filtr statusu BTS', 'Aktywna')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('status')).toBe('ACTIVE')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+  })
+
+  it('resets every active filter with Wyczyść filtry', async () => {
+    const user = userEvent.setup()
+    server.use(btsListHandler(makeList([makeSite()])))
+
+    renderPage()
+
+    await screen.findByTestId('bts-row')
+
+    await selectOption(user, 'Filtr operatora BTS', 'Orange')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('operator')).toBe('orange')
+    })
+
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Szukaj stacji bazowych' }),
+      { target: { value: 'Orange' } },
+    )
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+
+    await waitFor(() => {
+      const params = listRequests.at(-1)?.searchParams
+      expect(params?.get('operator')).toBeNull()
+      expect(params?.get('q')).toBeNull()
+      expect(params?.get('offset')).toBe('0')
+    })
+    expect(
+      screen.queryByRole('button', { name: 'Wyczyść filtry' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows the list error state and retries the request', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('/api/v1/bts', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderPage()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nie udało się pobrać katalogu BTS.',
+    )
+
+    server.use(btsListHandler(makeList([makeSite()])))
+
+    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+
+    expect(await screen.findByTestId('bts-row')).toBeInTheDocument()
+  })
+
+  it('reopens the detail from browser history navigation', async () => {
+    const orange = makeSite()
+    const plus = makeSite({
+      site_key: PLUS_KEY,
+      operator_key: 'plus',
+      operator_name: 'Plus',
+      match_state: 'UKE_ONLY',
+      has_opencellid: false,
+      cell_count: 0,
+      licenses: [ukeLicense()],
+    })
+    server.use(
+      btsListHandler(makeList([orange, plus])),
+      btsDetailHandlerForKey({
+        [ORANGE_KEY]: makeDetail(orange),
+        [PLUS_KEY]: makeDetail(plus),
+      }),
+    )
+
+    renderPage()
+
+    await screen.findAllByTestId('bts-row')
+    expect(detailRequests).toHaveLength(0)
+
+    window.history.replaceState(
+      null,
+      '',
+      `/bts?site=${encodeURIComponent(PLUS_KEY)}`,
+    )
+    fireEvent(window, new PopStateEvent('popstate'))
+
+    const drawer = await screen.findByTestId('bts-detail-drawer')
+    expect(
+      await within(drawer).findByRole('heading', { name: 'Plus' }),
+    ).toBeInTheDocument()
+    expect(detailRequests).toContain(PLUS_KEY)
+    expect(detailRequests).not.toContain(ORANGE_KEY)
+  })
+
+  it('never paints the previous site body while a new site loads', async () => {
+    renderWithProviders(
+      <BtsDetailDrawer
+        siteKey={PLUS_KEY}
+        detail={makeDetail(makeSite())}
+        isPending={false}
+        isError={false}
+        error={null}
+        onRetry={() => {}}
+        onClose={() => {}}
+      />,
+    )
+
+    const drawer = await screen.findByTestId('bts-detail-drawer')
+    expect(
+      within(drawer).getByText('Ładowanie szczegółów BTS…'),
+    ).toBeInTheDocument()
+    expect(within(drawer).queryByText('Orange')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('PERMIT-ORANGE-LTE')).not.toBeInTheDocument()
   })
 })

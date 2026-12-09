@@ -16,6 +16,7 @@ use sqlx::PgPool;
 
 use api_server::app;
 
+use common::mvt::mvt_layers;
 use common::{CookieJar, login_as_admin, request, send, state};
 
 const IP_RENDER: &str = "198.51.100.203";
@@ -273,18 +274,19 @@ async fn air_quality_tile_omits_observed_at_for_null_value_aqi(pool: PgPool) {
         .iter()
         .find(|layer| layer.name == "air_quality")
         .expect("air_quality layer");
-    assert_eq!(layer.feature_keys.len(), 1);
-    let feature_keys = &layer.feature_keys[0];
+    assert_eq!(layer.features.len(), 1);
+    let tags = &layer.features[0];
+    let feature_keys = layer.properties(tags);
     assert!(
-        feature_keys.iter().any(|key| key == "name"),
+        feature_keys.iter().any(|(key, _)| *key == "name"),
         "the station feature must keep its name property"
     );
     assert!(
-        !feature_keys.iter().any(|key| key == "observed_at"),
+        !feature_keys.iter().any(|(key, _)| *key == "observed_at"),
         "a null AQI value must not emit an observed_at property"
     );
     assert!(
-        !feature_keys.iter().any(|key| key == "aqi"),
+        !feature_keys.iter().any(|(key, _)| *key == "aqi"),
         "a null AQI value must not emit an aqi property"
     );
 }
@@ -305,140 +307,4 @@ async fn air_quality_tile_requires_auth(pool: PgPool) {
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-/// Minimal MVT protobuf reader used to assert that null-valued properties are
-/// omitted from a feature's tags (ST_AsMVT still lists every column key).
-struct MvtLayer {
-    name: String,
-    feature_keys: Vec<Vec<String>>,
-}
-
-fn mvt_layers(bytes: &[u8]) -> Vec<MvtLayer> {
-    let mut layers = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("tile field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        if field == 3 && wire == 2 {
-            let layer = read_length_delimited(bytes, &mut position).expect("layer");
-            layers.push(parse_mvt_layer(layer));
-        } else {
-            skip_field(bytes, &mut position, wire);
-        }
-    }
-
-    layers
-}
-
-fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
-    let mut name = String::new();
-    let mut keys = Vec::new();
-    let mut tag_indices = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("layer field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        match (field, wire) {
-            (1, 2) => {
-                name = String::from_utf8_lossy(
-                    read_length_delimited(bytes, &mut position).expect("layer name"),
-                )
-                .into_owned();
-            }
-            (2, 2) => {
-                let feature = read_length_delimited(bytes, &mut position).expect("feature");
-                tag_indices.push(parse_mvt_feature_tags(feature));
-            }
-            (3, 2) => {
-                keys.push(
-                    String::from_utf8_lossy(
-                        read_length_delimited(bytes, &mut position).expect("layer key"),
-                    )
-                    .into_owned(),
-                );
-            }
-            _ => skip_field(bytes, &mut position, wire),
-        }
-    }
-
-    let feature_keys = tag_indices
-        .into_iter()
-        .map(|tags| {
-            tags.as_chunks::<2>()
-                .0
-                .iter()
-                .filter_map(|pair| keys.get(pair[0] as usize).cloned())
-                .collect()
-        })
-        .collect();
-
-    MvtLayer { name, feature_keys }
-}
-
-fn parse_mvt_feature_tags(bytes: &[u8]) -> Vec<u32> {
-    let mut tags = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("feature field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        if field == 2 && wire == 2 {
-            let packed = read_length_delimited(bytes, &mut position).expect("feature tags");
-            let mut packed_position = 0;
-            while packed_position < packed.len() {
-                tags.push(read_varint(packed, &mut packed_position).expect("packed tag") as u32);
-            }
-        } else {
-            skip_field(bytes, &mut position, wire);
-        }
-    }
-
-    tags
-}
-
-fn read_varint(bytes: &[u8], position: &mut usize) -> Option<u64> {
-    let mut value = 0_u64;
-    let mut shift = 0;
-    loop {
-        let byte = *bytes.get(*position)?;
-        *position += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-        shift += 7;
-        if shift >= 64 {
-            return None;
-        }
-    }
-}
-
-fn read_length_delimited<'a>(bytes: &'a [u8], position: &mut usize) -> Option<&'a [u8]> {
-    let length = read_varint(bytes, position)? as usize;
-    let end = position.checked_add(length)?;
-    let slice = bytes.get(*position..end)?;
-    *position = end;
-    Some(slice)
-}
-
-fn skip_field(bytes: &[u8], position: &mut usize, wire: u64) {
-    match wire {
-        0 => {
-            read_varint(bytes, position);
-        }
-        1 => *position = position.saturating_add(8),
-        2 => {
-            if let Some(length) = read_varint(bytes, position) {
-                *position = position.saturating_add(length as usize);
-            }
-        }
-        5 => *position = position.saturating_add(4),
-        _ => *position = bytes.len(),
-    }
 }
