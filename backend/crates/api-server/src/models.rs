@@ -1303,6 +1303,59 @@ pub struct StationHistoryQuery {
     pub offset: Option<u32>,
 }
 
+/// One UKE station and its current cross-referenced external points.
+#[derive(Debug, Clone, Serialize)]
+pub struct NearbyResponse {
+    pub station_id: Uuid,
+    pub radius_m: i64,
+    /// `None` when the station itself has no usable coordinate; `groups` is
+    /// then empty rather than an error.
+    pub station_location: Option<GeoPoint>,
+    pub groups: Vec<NearbyGroup>,
+}
+
+/// One external source group inside the radius.
+///
+/// `count` is the pre-cap group total; `truncated` is true when the global item
+/// cap removed rows. Zero-count groups are omitted.
+#[derive(Debug, Clone, Serialize)]
+pub struct NearbyGroup {
+    pub kind: String,
+    pub source: String,
+    pub license: String,
+    pub attribution: String,
+    pub count: i64,
+    pub truncated: bool,
+    pub items: Vec<NearbyItem>,
+}
+
+/// One stable external feature near a UKE station.
+///
+/// `id` is the source's `external_id`. `raw`, `tags`, `location_text`, contact
+/// fields, and IPs are never selected. OpenCelliD rows carry
+/// `precision = "estimated"` plus the published `range_m`/`samples`.
+#[derive(Debug, Clone, Serialize)]
+pub struct NearbyItem {
+    pub id: String,
+    pub name: Option<String>,
+    pub distance_m: f64,
+    pub source_url: Option<String>,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub precision: Option<String>,
+    pub range_m: Option<i32>,
+    pub samples: Option<i32>,
+}
+
+/// Radius and total item-cap parameters for a nearby request.
+#[derive(Debug, Deserialize)]
+pub struct NearbyQuery {
+    pub radius_m: Option<u32>,
+    pub limit: Option<u32>,
+    /// Current-only endpoint: any value is rejected by the route.
+    pub as_of: Option<String>,
+}
+
 /// One live repeater row as returned by the list endpoint.
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveRepeaterSummary {
