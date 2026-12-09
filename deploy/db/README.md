@@ -17,6 +17,7 @@ The checker and bootstrap run as the owner; `check-db-roles.sh` also needs
 | `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state`; `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, and `stations` (channel alerts read the current station row); `USAGE/SELECT` on sequences. No writes to `users` or `sessions`; no history or heartbeat writes. |
 | `rf_backup` | `pg_dump` | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view; `USAGE/SELECT` on sequences. No writes, no `TEMP`. |
 | `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences. No `TEMP`. |
+| `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`; `USAGE` on `bts_site_members_id_seq` and `worker_runs_id_seq` only. No DML on `network_sites`/`cell_sites`, no `TEMP`, no other sequence privileges. |
 
 `rf_ingestor` also reads the `city_centroid_unique` view used by geocoding.
 `rf_watchdog` reads `stations` for channel alert titles and coordinates.
@@ -77,8 +78,9 @@ Required environment:
 - `OWNER_DATABASE_URL` — owner/migration connection string. Never set it on a
   runtime resource. It is also used by `check-db-roles.sh`.
 - `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`,
-  `RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD` — one
-  generated password per role. A missing or empty value aborts the script.
+  `RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD`,
+  `RF_BTS_MATCHER_PASSWORD` — one generated password per role. A missing or
+  empty value aborts the script.
 
 ```bash
 set -a && . ./.env && set +a
@@ -160,7 +162,7 @@ insert/update/delete/truncate history, and runs `pg_dump --schema=public` as
 `scripts/backfill-role-smoke.sh` creates a scratch database, migrates it with
 `sqlx migrate run`, bootstraps the roles there, runs
 `api-server admin backfill-state` as `rf_maint`, and drops the scratch
-database. It requires `sqlx-cli` on `PATH`, `OWNER_DATABASE_URL`, all six role
+database. It requires `sqlx-cli` on `PATH`, `OWNER_DATABASE_URL`, all seven role
 passwords, and `API_SERVER_BIN`. It never truncates the main database.
 
 ## Rotation and new tables

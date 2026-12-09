@@ -144,7 +144,7 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), or a PeeringDB app (C13a seeds only a disabled/pending `c13-peeringdb` catalog row). `rf-opencellid-worker` is the only Phase C worker with a source API secret: it reads `OPENCELLID_API_KEY` from its app environment and never from CI, the repository, an image layer, or a log line. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, `bts-matcher`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), or a PeeringDB app (C13a seeds only a disabled/pending `c13-peeringdb` catalog row). `rf-opencellid-worker` is the only Phase C worker with a source API secret: it reads `OPENCELLID_API_KEY` from its app environment and never from CI, the repository, an image layer, or a log line. `rf-bts-matcher` is DB-only: it needs no network key and no `OPENCELLID_API_KEY`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
@@ -634,6 +634,55 @@ the file at most twice per day, with a one-hour retry gate between attempts.
   maritime table, and `infra_atlas_probe` count are unchanged from before the
   first run.
 
+### Phase C14b derived BTS matcher runbook
+
+Deploy migration `0040` and the API release first. Rerun
+`scripts/bootstrap-db-roles.sh` after the migration so `rf_bts_matcher` is
+converged with `LOGIN` and its exact grant matrix. The matcher is an image-only
+application using the shared `worker-runtime` image:
+
+| Setting | Value |
+| --- | --- |
+| App | `rf-bts-matcher` |
+| Image | `ghcr.io/kubaeror/rf-platform/worker-runtime` |
+| `WORKER_SOURCE` | `bts-matcher` |
+| `DATABASE_URL` | `postgres://rf_bts_matcher:<password>@<postgis-service>:5432/rf_platform` |
+| S3 environment | Same five `S3_*` variables as every other `worker-runtime` app |
+| Secrets | None: no `OPENCELLID_API_KEY`, no API token, no network key |
+| Replicas / port / domain | One replica, `restart always`, `ports_exposes=8080`, no domain |
+
+The worker is DB-only (`fetch_mode='DATABASE'`, `needs_network=false`,
+`needs_secrets=false`). It reads `network_sites`, `cell_sites`, `operators`, and
+the catalogs and writes only `bts_sites`/`bts_site_members` plus its own
+`worker_heartbeats`, `worker_runs`, and `source_freshness`. It must never write
+a raw `network_sites` or `cell_sites` row; the role has no DML privilege there.
+It runs on the catalog `3600s` schedule, and its run rebuilds the current-only
+derived layer in one transaction.
+
+After the first successful run, record the live snapshot:
+
+```sql
+SELECT count(*) FROM bts_sites;
+SELECT match_state, count(*) FROM bts_sites GROUP BY match_state ORDER BY match_state;
+SELECT count(*) FROM bts_site_members;
+SELECT last_success_at, last_attempt_at, stale FROM source_freshness
+  WHERE source_key = 'BTS_MATCH'; -- must be recent; stale=false
+SELECT key, category, license, enabled, license_status FROM source_catalog
+  WHERE key = 'BTS_MATCH'; -- DERIVED, CC BY-SA 4.0, enabled, approved
+SELECT worker, source_key, fetch_mode, enabled FROM worker_catalog
+  WHERE worker = 'bts-matcher'; -- BTS_MATCH, DATABASE, true
+SELECT count(*) FROM bts_sites WHERE site_key !~ '^(uke:[0-9a-f]{16}|cell:[0-9]+)$';
+  -- must be 0: site_key stays a single URL-safe path segment
+```
+
+`bts_sites` stores no licence/attribution. The API derives the visible UKE
+CC BY 4.0 and OpenCelliD CC BY-SA 4.0 entries from the members; keep the exact
+OpenCelliD attribution and the estimated-position caveat visible wherever the
+derived layer is served. A site with no usable point is detail-only, never
+mapped. The raw `network_sites`/`cell_sites` counts must be unchanged by a
+matcher run. To roll back, disable `BTS_MATCH` and stop this app; drop only
+`bts_site_members`/`bts_sites`, never a raw table or its catalog rows.
+
 ### Phase C4b satellite-position runbook
 
 The position layer needs no migration and no new worker: it reads the
@@ -1072,7 +1121,7 @@ an empty database is expected before the first deploy.
 
 Do not let any runtime resource connect as the owner/superuser role. The
 migration job creates the schema; immediately afterwards run
-`scripts/bootstrap-db-roles.sh` as the owner to create and converge six login
+`scripts/bootstrap-db-roles.sh` as the owner to create and converge seven login
 roles. The complete grant matrix is in
 [`deploy/db/README.md`](db/README.md).
 
@@ -1084,11 +1133,13 @@ roles. The complete grant matrix is in
 | Watchdog | `rf_watchdog` |
 | Backup job | `rf_backup` |
 | State-history backfill | `rf_maint` |
+| Derived BTS matcher | `rf_bts_matcher` |
 
-Generate six long random passwords and set them only in Coolify's secret store
+Generate seven long random passwords and set them only in Coolify's secret store
 as `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`,
-`RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, and `RF_MAINT_PASSWORD`. The
-one-off bootstrap job needs `OWNER_DATABASE_URL` plus those six variables in
+`RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD`, and
+`RF_BTS_MATCHER_PASSWORD`. The
+one-off bootstrap job needs `OWNER_DATABASE_URL` plus those seven variables in
 its own environment. Run it from a psql-capable one-off container (the
 migration image contains `sqlx` but not `psql`) or from a Coolify terminal on
 the PostGIS service. Both `psql` and `python3` are required: the pinned PostGIS
@@ -1318,7 +1369,9 @@ source/worker/freshness seeds, and `0038_phase_c13a_atlas_probes.sql` for the
 RIPE Atlas `infra_atlas_probe` table and the RIPE Atlas/PeeringDB
 source/worker/freshness seeds, and `0039_phase_c14a_opencellid.sql` for the
 `cell_sites` table, the `CELLULAR`/`CELL_SITES` catalog categories, and the
-OpenCelliD source/worker/freshness seeds). The deploy script
+OpenCelliD source/worker/freshness seeds, and `0040_bts_category.sql` for the
+derived `bts_sites`/`bts_site_members` tables, the `BTS_MATCH` source,
+the `bts-matcher` worker, and the `rf_bts_matcher` role). The deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2638,7 +2691,7 @@ the staging database.
    export RESTORE_CONFIRM=restore
    export RESTORE_CHECK_DIR="$PWD/scripts"
 
-   # bootstrap-db-roles.sh and check-db-roles.sh read the six role passwords
+   # bootstrap-db-roles.sh and check-db-roles.sh read the seven role passwords
    # from the environment. These must be the staging-only secrets, never the
    # production values.
    export RF_API_PASSWORD='<staging-rf_api-password>'
@@ -2647,6 +2700,7 @@ the staging database.
    export RF_WATCHDOG_PASSWORD='<staging-rf_watchdog-password>'
    export RF_BACKUP_PASSWORD='<staging-rf_backup-password>'
    export RF_MAINT_PASSWORD='<staging-rf_maint-password>'
+   export RF_BTS_MATCHER_PASSWORD='<staging-rf_bts_matcher-password>'
 
    ./deploy/backup/restore-postgis.sh
    ./scripts/bootstrap-db-roles.sh

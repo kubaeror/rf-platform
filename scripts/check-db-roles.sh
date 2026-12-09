@@ -47,7 +47,7 @@ DO $$
 DECLARE
     service_roles text[] := ARRAY[
         'rf_api', 'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup',
-        'rf_maint'
+        'rf_maint', 'rf_bts_matcher'
     ];
     missing_roles text[] := ARRAY[]::text[];
     failures text[] := ARRAY[]::text[];
@@ -96,7 +96,8 @@ DECLARE
         'external_maritime_features', 'external_bathymetry_contours',
         'external_seabed_habitats',
         'infra_atlas_probe',
-        'cell_sites'
+        'cell_sites',
+        'bts_sites', 'bts_site_members'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
@@ -116,6 +117,18 @@ DECLARE
     ];
     maint_read_tables text[] := ARRAY[
         'operators', 'station_history', 'network_sites'
+    ];
+    -- The BTS matcher reads the raw/source inputs and writes only derived
+    -- tables plus its own runtime bookkeeping.
+    bts_matcher_read_tables text[] := ARRAY[
+        'network_sites', 'cell_sites', 'operators', 'source_catalog',
+        'source_freshness', 'worker_catalog', 'worker_heartbeats'
+    ];
+    bts_matcher_write_tables text[] := ARRAY[
+        'worker_heartbeats', 'worker_runs', 'source_freshness'
+    ];
+    bts_matcher_dml_tables text[] := ARRAY[
+        'bts_sites', 'bts_site_members'
     ];
     city_read_tables text[] := ARRAY[
         'city_centroids', 'city_centroid_unique'
@@ -518,11 +531,93 @@ BEGIN
         END LOOP;
     END IF;
 
+    -- rf_bts_matcher: derived DML only, raw inputs SELECT-only, and no write
+    -- access to network_sites/cell_sites. The loop asserts every other public
+    -- relation is denied for this role.
+    IF NOT ('rf_bts_matcher' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY relation_names LOOP
+            IF relation_name = ANY (bts_matcher_dml_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+            ELSIF relation_name = ANY (bts_matcher_read_tables) THEN
+                expected := ARRAY['SELECT'];
+                IF relation_name = ANY (bts_matcher_write_tables) THEN
+                    expected := expected || ARRAY['INSERT', 'UPDATE'];
+                END IF;
+            ELSIF relation_name = ANY (bts_matcher_write_tables) THEN
+                expected := ARRAY['INSERT', 'UPDATE'];
+            ELSE
+                expected := ARRAY[]::text[];
+            END IF;
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF privilege_name = ANY (expected) THEN
+                    IF NOT has_table_privilege(
+                        'rf_bts_matcher', format('public.%I', relation_name),
+                        privilege_name
+                    ) THEN
+                        failures := failures || format(
+                            'rf_bts_matcher must have %s on %s',
+                            privilege_name, relation_name
+                        );
+                    END IF;
+                ELSE
+                    IF has_table_privilege(
+                        'rf_bts_matcher', format('public.%I', relation_name),
+                        privilege_name
+                    ) THEN
+                        failures := failures || format(
+                            'rf_bts_matcher must not have %s on %s',
+                            privilege_name, relation_name
+                        );
+                    END IF;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END IF;
+
     -- Every service role gets USAGE and SELECT on every sequence, and no
-    -- sequence UPDATE privilege.
+    -- sequence UPDATE privilege. The BTS matcher is the exception: it may use
+    -- only the derived member id and shared worker-run id sequences, and has
+    -- no other sequence privilege.
     FOREACH role_name IN ARRAY service_roles LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         FOREACH relation_name IN ARRAY sequence_names LOOP
+            IF role_name = 'rf_bts_matcher' THEN
+                IF relation_name IN (
+                    'bts_site_members_id_seq', 'worker_runs_id_seq'
+                ) THEN
+                    IF NOT has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'USAGE'
+                    ) THEN
+                        failures := failures || format(
+                            '%s must have USAGE on sequence %s',
+                            role_name, relation_name
+                        );
+                    END IF;
+                    IF has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'SELECT'
+                    ) OR has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'UPDATE'
+                    ) THEN
+                        failures := failures || format(
+                            '%s must not have SELECT or UPDATE on sequence %s',
+                            role_name, relation_name
+                        );
+                    END IF;
+                ELSE
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF has_sequence_privilege(
+                            role_name, format('public.%I', relation_name),
+                            privilege_name
+                        ) THEN
+                            failures := failures || format(
+                                '%s must not have %s on sequence %s',
+                                role_name, privilege_name, relation_name
+                            );
+                        END IF;
+                    END LOOP;
+                END IF;
+                CONTINUE;
+            END IF;
             FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
                 IF privilege_name = ANY (ARRAY['USAGE', 'SELECT']) THEN
                     IF NOT has_sequence_privilege(

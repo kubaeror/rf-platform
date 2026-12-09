@@ -248,6 +248,7 @@ jobs:
           RF_WATCHDOG_PASSWORD: rf_watchdog_ci_password
           RF_BACKUP_PASSWORD: rf_backup_ci_password
           RF_MAINT_PASSWORD: rf_maint_ci_password
+          RF_BTS_MATCHER_PASSWORD: rf_bts_matcher_ci_password
 
       - name: Check database role privileges
         run: ./scripts/check-db-roles.sh
@@ -276,6 +277,7 @@ jobs:
           RF_WATCHDOG_PASSWORD: rf_watchdog_ci_password
           RF_BACKUP_PASSWORD: rf_backup_ci_password
           RF_MAINT_PASSWORD: rf_maint_ci_password
+          RF_BTS_MATCHER_PASSWORD: rf_bts_matcher_ci_password
           API_SERVER_BIN: backend/target/debug/api-server
 
       - name: API runtime role smoke
@@ -343,6 +345,7 @@ jobs:
       RF_WATCHDOG_PASSWORD: rf_watchdog_ci_password
       RF_BACKUP_PASSWORD: rf_backup_ci_password
       RF_MAINT_PASSWORD: rf_maint_ci_password
+      RF_BTS_MATCHER_PASSWORD: rf_bts_matcher_ci_password
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

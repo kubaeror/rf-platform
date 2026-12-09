@@ -94,6 +94,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "BRANDMEISTER_TALKGROUPS",
         "BROADCAST_RADIO",
         "BROADCAST_TV",
+        "BTS_MATCH",
         "CELESTRAK",
         "DVREF",
         "EFIS",
@@ -167,8 +168,23 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
     .await
     .expect("worker catalog");
 
-    assert_eq!(workers.len(), 38, "all deployed workers are seeded");
+    assert_eq!(workers.len(), 39, "all deployed workers are seeded");
     let expected = [
+        (
+            "bts-matcher",
+            "BTS_MATCH",
+            "DERIVED",
+            "NETWORK_SITES",
+            "DERIVED",
+            "DATABASE",
+            "service",
+            "interval",
+            80,
+            true,
+            false,
+            false,
+            None,
+        ),
         (
             "allstar-nodes",
             "ALLSTAR",
@@ -792,8 +808,8 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 49);
-    assert_eq!(worker_count, 38);
+    assert_eq!(source_count, 50);
+    assert_eq!(worker_count, 39);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
 
@@ -880,6 +896,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             true,
             "approved",
             "DAILY",
+            true,
+        ),
+        (
+            "BTS_MATCH",
+            "DERIVED",
+            "NO_API",
+            true,
+            "approved",
+            "HOURLY",
             true,
         ),
         (
@@ -1253,11 +1278,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
         ),
     ];
 
-    assert_eq!(
-        rows.len(),
-        expected.len(),
-        "forty-nine source rows are seeded"
-    );
+    assert_eq!(rows.len(), expected.len(), "fifty source rows are seeded");
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
             (
@@ -1319,6 +1340,18 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("cellular source count");
     assert_eq!(cellular, 1, "one cellular source is seeded");
+    let derived: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'DERIVED'")
+            .fetch_one(&pool)
+            .await
+            .expect("derived source count");
+    assert_eq!(derived, 1, "one derived BTS source is seeded");
+    let derived_workers: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM worker_catalog WHERE category = 'DERIVED'")
+            .fetch_one(&pool)
+            .await
+            .expect("derived worker count");
+    assert_eq!(derived_workers, 1, "one derived BTS worker is seeded");
 
     #[allow(clippy::type_complexity)]
     let osm_source: (
@@ -1550,6 +1583,7 @@ async fn worker_list_defaults_to_category_priority_worker_and_shows_not_yet_run(
             "uke-dvb-worker",
             "opencellid",
             "derived-a",
+            "bts-matcher",
             "gios-air-quality",
             "noaa-swpc-worker",
             "radioid",
@@ -1875,6 +1909,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "uke-dab-worker",
             "uke-dvb-worker",
             "opencellid",
+            "bts-matcher",
             "gios-air-quality",
             "noaa-swpc-worker",
             "radioid",
@@ -1924,7 +1959,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        30
+        31
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

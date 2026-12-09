@@ -1,7 +1,8 @@
 \set ON_ERROR_STOP on
 
 -- Behavioral checks for the station key-collision rules, the state-history
--- triggers, and the amateur-network/maritime/Atlas write-isolation contract.
+-- triggers, and the amateur-network/maritime/Atlas/derived-BTS write-isolation
+-- contract.
 -- Runs inside a transaction that is always rolled back, so no test rows remain.
 
 BEGIN;
@@ -1693,6 +1694,161 @@ BEGIN
   IF (SELECT count(*) FROM infra_atlas_probe)
      <> v_infra_atlas_probe_before THEN
     RAISE EXCEPTION 'cell-site writes changed the infra_atlas_probe count';
+  END IF;
+END $$;
+
+-- C14b derived BTS constraints and source isolation. These rows never touch
+-- the raw UKE/OpenCelliD rows except to prove the member cascade.
+DO $$
+DECLARE
+  v_network_sites_seeded bigint;
+  v_cell_sites_seeded bigint;
+  v_network_site_id uuid;
+  v_cell_site_id bigint;
+BEGIN
+  INSERT INTO network_sites (business_key, source_type, network_type, row_hash)
+  VALUES (repeat('7', 64), 'TEST', 'LTE', repeat('8', 64))
+  RETURNING id INTO v_network_site_id;
+
+  INSERT INTO cell_sites
+      (source_key, external_id, radio, mcc, location, fetched_at, license,
+       attribution)
+  VALUES
+      ('OPENCELLID', 'LTE:260:9:900:901', 'LTE', 260,
+       ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography, now(),
+       'CC BY-SA 4.0',
+       'Cell tower data from OpenCellID (https://opencellid.org)')
+  RETURNING id INTO v_cell_site_id;
+
+  SELECT count(*) INTO v_network_sites_seeded FROM network_sites;
+  SELECT count(*) INTO v_cell_sites_seeded FROM cell_sites;
+
+  INSERT INTO bts_sites
+      (site_key, operator_key, location, location_precision, match_state,
+       confidence, match_method, refreshed_at, first_seen_at, last_seen_at)
+  VALUES
+      ('uke:bbbbbbbbbbbbbbbb', 'orange',
+       ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography,
+       'UKE_PERMIT', 'MATCHED', 95, 'operator_tech_distance', now(),
+       '2025-01-01T00:00:00Z', '2026-12-09T00:00:00Z');
+
+  BEGIN
+    INSERT INTO bts_sites
+        (site_key, operator_key, location_precision, match_state, confidence,
+         refreshed_at)
+    VALUES ('uke:dddddddddddddddd', 'orange', 'UKE_PERMIT', 'UNKNOWN_STATE',
+            100, now());
+    RAISE EXCEPTION 'invalid bts match_state accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_sites
+        (site_key, operator_key, location_precision, match_state, confidence,
+         refreshed_at)
+    VALUES ('uke:eeeeeeeeeeeeeeee', 'orange', 'EXACT', 'UKE_ONLY', 100,
+            now());
+    RAISE EXCEPTION 'invalid bts location_precision accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_sites
+        (site_key, operator_key, location_precision, match_state, confidence,
+         refreshed_at)
+    VALUES ('uke:ffffffffffffffff', 'orange', 'UKE_PERMIT', 'UKE_ONLY', 101,
+            now());
+    RAISE EXCEPTION 'out-of-range bts confidence accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO bts_site_members
+      (site_key, source_key, network_site_id, confidence, match_method)
+  VALUES
+      ('uke:bbbbbbbbbbbbbbbb', 'UKE', v_network_site_id, 95,
+       'operator_tech_distance');
+
+  INSERT INTO bts_site_members
+      (site_key, source_key, cell_site_id, confidence, match_method)
+  VALUES
+      ('uke:bbbbbbbbbbbbbbbb', 'OPENCELLID', v_cell_site_id, 90,
+       'operator_tech_distance');
+
+  INSERT INTO bts_sites
+      (site_key, operator_key, location_precision, match_state, confidence,
+       refreshed_at)
+  VALUES ('uke:cccccccccccccccc', 'orange', 'UKE_PERMIT', 'UKE_ONLY', 100,
+          now());
+
+  BEGIN
+    INSERT INTO bts_site_members
+        (site_key, source_key, network_site_id, match_method)
+    VALUES
+        ('uke:cccccccccccccccc', 'UKE', v_network_site_id, 'uke_only');
+    RAISE EXCEPTION 'duplicate UKE member accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_members
+        (site_key, source_key, network_site_id, cell_site_id, match_method)
+    VALUES
+        ('uke:cccccccccccccccc', 'UKE', v_network_site_id, v_cell_site_id,
+         'uke_only');
+    RAISE EXCEPTION 'UKE member with a cell_site_id accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_members
+        (site_key, source_key, match_method)
+    VALUES
+        ('uke:cccccccccccccccc', 'UKE', 'uke_only');
+    RAISE EXCEPTION 'member without a raw identity accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  IF (SELECT count(*) FROM network_sites) <> v_network_sites_seeded THEN
+    RAISE EXCEPTION 'BTS writes changed the UKE network_sites count';
+  END IF;
+  IF (SELECT count(*) FROM cell_sites) <> v_cell_sites_seeded THEN
+    RAISE EXCEPTION 'BTS writes changed the OpenCelliD cell_sites count';
+  END IF;
+
+  DELETE FROM network_sites WHERE id = v_network_site_id;
+
+  IF EXISTS (
+      SELECT 1 FROM bts_site_members
+      WHERE site_key = 'uke:bbbbbbbbbbbbbbbb' AND source_key = 'UKE'
+  ) THEN
+    RAISE EXCEPTION 'deleting a network_sites row did not cascade its member';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM bts_sites WHERE site_key = 'uke:bbbbbbbbbbbbbbbb')
+     OR NOT EXISTS (
+         SELECT 1 FROM bts_sites WHERE site_key = 'uke:cccccccccccccccc'
+     ) THEN
+    RAISE EXCEPTION 'a raw cascade deleted an unrelated derived site';
+  END IF;
+  IF NOT EXISTS (
+      SELECT 1 FROM bts_site_members
+      WHERE site_key = 'uke:bbbbbbbbbbbbbbbb' AND source_key = 'OPENCELLID'
+  ) THEN
+    RAISE EXCEPTION 'a raw cascade deleted an unrelated member';
+  END IF;
+
+  DELETE FROM cell_sites WHERE id = v_cell_site_id;
+
+  IF EXISTS (
+      SELECT 1 FROM bts_site_members
+      WHERE site_key = 'uke:bbbbbbbbbbbbbbbb' AND source_key = 'OPENCELLID'
+  ) THEN
+    RAISE EXCEPTION 'deleting a cell_sites row did not cascade its member';
   END IF;
 END $$;
 

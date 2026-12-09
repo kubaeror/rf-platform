@@ -66,7 +66,7 @@ after the drill.
 | `BACKUP_S3_BUCKET` | Bucket that holds the PostGIS dumps and SeaweedFS archives (for example `rf-backups`). |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Read-only credentials for the backup bucket during the drill. |
 | `RF_API_DATABASE_URL` | `rf_api` URL for the restored database, consumed by `role-smoke.sh`. |
-| `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`, `RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD` | Staging-only role passwords for `bootstrap-db-roles.sh`. Never the production values. |
+| `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`, `RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD`, `RF_BTS_MATCHER_PASSWORD` | Staging-only role passwords for `bootstrap-db-roles.sh`. Never the production values. |
 | `REDIS_URL` | Staging Redis used by `role-smoke.sh`. |
 | `API_SERVER_BIN` | Optional path to a built `api-server`; otherwise the smoke finds the workspace target. |
 | `SEAWEEDFS_DATA_DIR` | Scratch data directory for the extracted SeaweedFS archive. |
@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 39) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 40) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -234,6 +234,9 @@ UNION ALL SELECT 'external_maritime_features', count(*) FROM external_maritime_f
 UNION ALL SELECT 'external_bathymetry_contours', count(*) FROM external_bathymetry_contours
 UNION ALL SELECT 'external_seabed_habitats', count(*) FROM external_seabed_habitats
 UNION ALL SELECT 'infra_atlas_probe', count(*) FROM infra_atlas_probe
+UNION ALL SELECT 'cell_sites', count(*) FROM cell_sites
+UNION ALL SELECT 'bts_sites', count(*) FROM bts_sites
+UNION ALL SELECT 'bts_site_members', count(*) FROM bts_site_members
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
@@ -292,17 +295,21 @@ Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 39) and `success` is true;
+  (currently 40) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore;
-- `source_catalog` contains 49 sources including `UKE_DAB`, `UKE_DVB`, the
+- `source_catalog` contains 50 sources including `UKE_DAB`, `UKE_DVB`, the
   five amateur sources `PZK`, `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, `M17`, and
   `DVREF`, the maritime/spectrum sources `SIPAM`, `EMODNET_BATHY`,
   `EMODNET_HABITATS`, `EMODNET_HA`, `EFIS`, and `GFW`, the geospatial
-  sources `RIPE_ATLAS` and `PEERINGDB`, and the cellular source `OPENCELLID`;
-  the five `broadcast_*`, five `amateur_*`, three `external_*` maritime,
-  `infra_atlas_probe`, and `cell_sites` tables are present.
+  sources `RIPE_ATLAS` and `PEERINGDB`, the cellular source `OPENCELLID`, and
+  the derived `BTS_MATCH` source; the five `broadcast_*`, five `amateur_*`,
+  three `external_*` maritime, `infra_atlas_probe`, `cell_sites`, and derived
+  `bts_sites`/`bts_site_members` tables are present. `bts_sites` is a
+  rebuildable current-only layer: zero rows is valid before the first matcher
+  run, and a non-zero count must match `bts_site_members` plus the visible UKE
+  and OpenCelliD inputs. Never fabricate rows or copy raw rows into it.
 - The amateur counts are plausible for the dump date: PZK about 647 nodes (646
   with a point), AllStar about 66 nodes, BrandMeister about 1,851 talkgroups,
   and M17 about 234 reflectors (3 PL). `amateur_optouts` may be non-zero and
@@ -369,6 +376,7 @@ export RF_LIVE_PASSWORD='<staging-rf_live-password>'
 export RF_WATCHDOG_PASSWORD='<staging-rf_watchdog-password>'
 export RF_BACKUP_PASSWORD='<staging-rf_backup-password>'
 export RF_MAINT_PASSWORD='<staging-rf_maint-password>'
+export RF_BTS_MATCHER_PASSWORD='<staging-rf_bts_matcher-password>'
 
 ./scripts/bootstrap-db-roles.sh
 ./scripts/check-db-roles.sh

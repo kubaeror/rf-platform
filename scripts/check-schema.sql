@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0039_phase_c14a_opencellid.sql.
+-- 0040_bts_category.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -7298,6 +7298,303 @@ BEGIN
     IF (SELECT count(*) FROM source_freshness WHERE
         (source_key, data_freshness) IN (('OPENCELLID', 'DAILY'))) <> 1 THEN
         RAISE EXCEPTION 'the C14a source_freshness seed is missing';
+    END IF;
+END
+$$;
+
+-- 0040: derived BTS canonical tables, matcher role, and seeds.
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'bts_sites:site_key,operator_key,location,location_precision,match_state,confidence,match_method,refreshed_at,first_seen_at,last_seen_at,created_at,updated_at',
+        'bts_site_members:id,site_key,source_key,network_site_id,cell_site_id,confidence,match_method,created_at'
+    ];
+    tbl text;
+    cols text[];
+    col text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        IF to_regclass(format('public.%I', tbl)) IS NULL THEN
+            RAISE EXCEPTION 'missing table %', tbl;
+        END IF;
+        cols := string_to_array(split_part(spec, ':', 2), ',');
+        FOREACH col IN ARRAY cols LOOP
+            IF NOT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = tbl
+                  AND column_name = col
+            ) THEN
+                RAISE EXCEPTION 'missing column %.%', tbl, col;
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'bts_sites'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.bts_sites.location';
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_sites'
+          AND column_name = 'created_at'
+          AND is_nullable = 'NO'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'bts_sites.created_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_sites'
+          AND column_name = 'updated_at'
+          AND is_nullable = 'NO'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'bts_sites.updated_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_sites'
+          AND column_name = 'match_method'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'bts_sites.match_method must be nullable';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'bts_sites:bts_sites_location_gist:gist:location',
+        'bts_sites:bts_sites_match_state_idx:btree:match_state',
+        'bts_sites:bts_sites_operator_key_idx:btree:operator_key',
+        'bts_site_members:bts_site_members_site_key_idx:btree:site_key'
+    ];
+    tbl text;
+    idx text;
+    method text;
+    expected_cols text;
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        idx := split_part(spec, ':', 2);
+        method := split_part(spec, ':', 3);
+        expected_cols := substr(spec, length(tbl) + length(idx) + length(method) + 4);
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class tc ON tc.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE ic.relname = idx
+              AND tc.relname = tbl
+              AND tc.relnamespace = 'public'::regnamespace
+              AND am.amname = method
+              AND i.indisvalid
+              AND pg_get_indexdef(i.indexrelid, 0, true)
+                  LIKE '% USING ' || method || ' (' || expected_cols || ')'
+        ) THEN
+            RAISE EXCEPTION 'missing % index % on public.% (%)',
+                method, idx, tbl, expected_cols;
+        END IF;
+    END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'bts_site_members_network_uq'
+          AND tc.relname = 'bts_site_members'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisunique
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'network_site_id'
+          AND regexp_replace(
+                  pg_get_expr(i.indpred, i.indrelid), '\s+', ' ', 'g'
+              ) = '(source_key = ''UKE''::text)'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_members_network_uq must be a partial unique index on (network_site_id) WHERE source_key = ''UKE''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'bts_site_members_cell_uq'
+          AND tc.relname = 'bts_site_members'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisunique
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'cell_site_id'
+          AND regexp_replace(
+                  pg_get_expr(i.indpred, i.indrelid), '\s+', ' ', 'g'
+              ) = '(source_key = ''OPENCELLID''::text)'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_members_cell_uq must be a partial unique index on (cell_site_id) WHERE source_key = ''OPENCELLID''';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    spec text;
+    specs text[] := ARRAY[
+        'bts_sites:bts_sites_pkey:p',
+        'bts_sites:bts_sites_match_state_chk:c',
+        'bts_sites:bts_sites_location_precision_chk:c',
+        'bts_sites:bts_sites_confidence_chk:c',
+        'bts_site_members:bts_site_members_pkey:p',
+        'bts_site_members:bts_site_members_identity_chk:c',
+        'bts_site_members:bts_site_members_source_chk:c',
+        'bts_site_members:bts_site_members_confidence_chk:c',
+        'bts_site_members:bts_site_members_site_key_fkey:f',
+        'bts_site_members:bts_site_members_network_site_id_fkey:f',
+        'bts_site_members:bts_site_members_cell_site_id_fkey:f'
+    ];
+    tbl text;
+    con text;
+    con_type "char";
+BEGIN
+    FOREACH spec IN ARRAY specs LOOP
+        tbl := split_part(spec, ':', 1);
+        con := split_part(spec, ':', 2);
+        con_type := split_part(spec, ':', 3)::"char";
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = con
+              AND conrelid = to_regclass(format('public.%I', tbl))
+              AND contype = con_type
+        ) THEN
+            RAISE EXCEPTION 'missing constraint %.% of type %', tbl, con, con_type;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_site_members_site_key_fkey'
+          AND confdeltype = 'c'
+    ) OR NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_site_members_network_site_id_fkey'
+          AND confdeltype = 'c'
+    ) OR NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_site_members_cell_site_id_fkey'
+          AND confdeltype = 'c'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_members foreign keys must all cascade on delete';
+    END IF;
+END
+$$;
+
+DO $$
+DECLARE
+    seed record;
+    expected_attribution text := 'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.';
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM source_catalog s
+        WHERE s.key = 'BTS_MATCH'
+          AND s.name = 'Derived BTS sites'
+          AND s.category = 'DERIVED'
+          AND s.license = 'CC BY-SA 4.0'
+          AND s.attribution = expected_attribution
+          AND s.enabled
+          AND s.auth_mode = 'NO_API'
+          AND s.key_free
+          AND s.api_key_env IS NULL
+          AND s.terms_url IS NULL
+          AND s.license_status = 'approved'
+          AND s.data_freshness = 'HOURLY'
+          AND s.refresh_interval_secs = 3600
+          AND s.daily_budget IS NULL
+          AND s.stale_after_secs = 7200
+          AND s.confidence = 'HIGH'
+          AND s.acquisition_mode = 'AUTO_BULK'
+          AND s.privacy_review =
+              'Derived from public UKE permits and CC BY-SA 4.0 OpenCelliD observations; no personal data; cell positions are estimates.'
+    ) THEN
+        RAISE EXCEPTION 'the BTS_MATCH source seed is incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM worker_catalog w
+        WHERE w.worker = 'bts-matcher'
+          AND w.source_key = 'BTS_MATCH'
+          AND w.category = 'DERIVED'
+          AND w.data_category = 'NETWORK_SITES'
+          AND w.worker_kind = 'DERIVED'
+          AND w.fetch_mode = 'DATABASE'
+          AND w.deployment_kind = 'service'
+          AND w.health_mode = 'interval'
+          AND w.endpoint IS NULL
+          AND w.schedule = '3600s'
+          AND w.priority = 80
+          AND w.enabled
+          AND NOT w.needs_network
+          AND NOT w.needs_secrets
+          AND w.secret_env_prefix IS NULL
+          AND w.retention_days IS NULL
+    ) THEN
+        RAISE EXCEPTION 'the bts-matcher worker seed is incomplete';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM source_freshness
+        WHERE source_key = 'BTS_MATCH' AND data_freshness = 'HOURLY'
+    ) THEN
+        RAISE EXCEPTION 'the BTS_MATCH source_freshness seed is missing';
+    END IF;
+
+    IF (SELECT count(*) FROM source_catalog) <> 50 THEN
+        RAISE EXCEPTION 'expected 50 source_catalog rows, found %',
+            (SELECT count(*) FROM source_catalog);
+    END IF;
+
+    IF (SELECT count(*) FROM worker_catalog) <> 39 THEN
+        RAISE EXCEPTION 'expected 39 worker_catalog rows, found %',
+            (SELECT count(*) FROM worker_catalog);
     END IF;
 END
 $$;
