@@ -209,7 +209,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0039` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0040` first,
 then the API/frontend release, then the twenty-three deployable apps (plus the
 gated LoRaWAN row); deploy
 `rf-noaa-swpc-worker` (`WORKER_SOURCE=noaa-swpc`),
@@ -263,7 +263,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 39 for this release.
+report schema 40 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -275,7 +275,7 @@ stay `MISSING`, never 0, and the worker must respect the GIOŚ courtesy limit
 (no more than two requests per hour per resource; one station-index sweep per
 hour). Do not add retry storms or a second sweep.
 
-After migration `0039`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+After migration `0040`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
 enabled/approved and, after the worker's first run:
@@ -368,7 +368,7 @@ review. For NOAA SWPC, confirm after the worker's first run:
 
 ### Phase C8a amateur-network runbook
 
-Deploy migration `0039` and the API/frontend release first. Then create the
+Deploy migration `0040` and the API/frontend release first. Then create the
 four amateur worker apps (`rf-pzk-repeaters-worker`,
 `rf-brandmeister-talkgroups-worker`, `rf-allstar-nodes-worker`, and
 `rf-m17-reflectors-worker`) with the shared `DATABASE_URL`/`S3_*` environment,
@@ -423,7 +423,7 @@ SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'
 
 ### Phase C12a maritime open-data runbook
 
-Deploy migration `0039` and the API/frontend release first. Then create the four
+Deploy migration `0040` and the API/frontend release first. Then create the four
 maritime worker apps with the shared `DATABASE_URL`/`S3_*` environment, one
 replica, restart always, `ports_exposes=8080`, and no domain:
 
@@ -500,7 +500,7 @@ forcing the numbers above.
 
 ### Phase C13a RIPE Atlas probe runbook
 
-Deploy migration `0039` and the API/frontend release first. If the deployment
+Deploy migration `0040` and the API/frontend release first. If the deployment
 uses the least-privilege database roles, rerun `scripts/bootstrap-db-roles.sh`
 after the migration so `rf_api` receives DML on `infra_atlas_probe`; the
 current production connection uses `rf_owner`, which already has access. Then
@@ -562,7 +562,7 @@ valid row and must stay unmapped; never fabricate coordinates.
 
 ### Phase C14a OpenCelliD cell-site runbook
 
-Deploy migration `0039` and the API/frontend release first. If the deployment
+Deploy migration `0040` and the API/frontend release first. If the deployment
 uses the least-privilege database roles, rerun `scripts/bootstrap-db-roles.sh`
 after the migration so `rf_api` receives DML on `cell_sites`; the current
 production connection uses `rf_owner`, which already has access. Create one
@@ -607,12 +607,12 @@ the file at most twice per day, with a one-hour retry gate between attempts.
 
 - The exact attribution
   `Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.`
-  and the **estimated position** caveat stay visible in the `/open-data`
-  **Sieć komórkowa** tab, map legend, and popup. ShareAlike applies to the
-  derived cell layer. The string is reproduced verbatim; operationally, an
-  unusable coordinate becomes `location=NULL` (never moved or invented), and
-  the dedupe key is `radio:mcc:mnc:lac:cid[:unit]`, so PSC/PCI participates
-  when present.
+  and the **estimated position** caveat stay visible on `/bts` for the
+  canonical layer and in the raw OpenCelliD map legend and popup. ShareAlike
+  applies to the derived cell layer. The string is reproduced verbatim;
+  operationally, an unusable coordinate becomes `location=NULL` (never moved or
+  invented), and the dedupe key is `radio:mcc:mnc:lac:cid[:unit]`, so PSC/PCI
+  participates when present.
 - `GET /api/v1/cell-sites` requires `bbox`, accepts `radio`, `mcc`, `mnc`,
   `limit` (max 5,000), and `offset`, and rejects `as_of` with `400`. A disabled
   or pending source returns an empty page. Rows without a coordinate are
@@ -624,11 +624,10 @@ the file at most twice per day, with a one-hour retry gate between attempts.
   `radio`, `mcc`, `mnc`, `lac`, `range_m`, and `samples`; it rejects `as_of`,
   `category`, and `source` with `400`, never selects `raw`, and omits null
   optional fields.
-- `/open-data` → **Sieć komórkowa** lists the current map-view bbox (Poland
-  before the map reports a view) with radio/MNC filters, pagination, the
-  estimated-position caveat, and the exact CC BY-SA 4.0 attribution. Turn on
-  **Stacje bazowe (OpenCelliD)** above zoom 10 and confirm the radio-coloured
-  points and popup.
+- The raw **Stacje bazowe (OpenCelliD)** map layer is default off and renders
+  above zoom 10 with the estimated-position caveat and the exact CC BY-SA 4.0
+  attribution. `/bts` is the single cellular-site list for the canonical layer;
+  `/open-data` links to it instead of rendering a second OpenCelliD tab.
 - `stations`, `station_channels`, `station_sources`, `station_history`,
   `network_sites`, every C11 `broadcast_*`, every C8a `amateur_*`, every C12a
   maritime table, and `infra_atlas_probe` count are unchanged from before the
@@ -657,7 +656,11 @@ the catalogs and writes only `bts_sites`/`bts_site_members` plus its own
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. It must never write
 a raw `network_sites` or `cell_sites` row; the role has no DML privilege there.
 It runs on the catalog `3600s` schedule, and its run rebuilds the current-only
-derived layer in one transaction.
+derived layer in one transaction. The matcher is idempotent: every run rebuilds
+the whole derived snapshot, so repeated runs and a rerun after a failed run are
+safe. OpenCelliD and GSM may ingest before the first matcher pass; after that
+the hourly matcher cadence is independent of both source schedules and does not
+need to be chained to an individual ingest job.
 
 After the first successful run, record the live snapshot:
 
@@ -680,8 +683,26 @@ CC BY 4.0 and OpenCelliD CC BY-SA 4.0 entries from the members; keep the exact
 OpenCelliD attribution and the estimated-position caveat visible wherever the
 derived layer is served. A site with no usable point is detail-only, never
 mapped. The raw `network_sites`/`cell_sites` counts must be unchanged by a
-matcher run. To roll back, disable `BTS_MATCH` and stop this app; drop only
-`bts_site_members`/`bts_sites`, never a raw table or its catalog rows.
+matcher run.
+
+Verify the release after the first matcher run:
+
+- authenticated `GET /api/v1/bts?bbox=14.1,49.0,24.2,54.9&limit=5` returns
+  `source_enabled=true`, grouped UKE sites, and matched OpenCelliD cells;
+- `/bts` lists, filters, searches, and opens the same sites; a detail shows the
+  UKE and/or OpenCelliD provenance sections with the exact licence/attribution;
+- the default-off `bts_sites` MVT returns current, gated points for a Poland
+  tile and carries no licence property; licence and attribution come from the
+  detail response and the UI legend;
+- the raw `network_sites` BTS subtotal and active `cell_sites` count are the
+  same before and after the matcher run.
+
+To roll back, disable `BTS_MATCH` and stop this app; `/api/v1/bts` then returns
+an empty list and the BTS map layer disappears. Revert the API/frontend images
+and the `/bts` route first, then drop only `bts_site_members`/`bts_sites`;
+never drop or modify `network_sites`, `cell_sites`, their rows, or the
+`source_catalog` rows for UKE/OPENCELLID. Remove `rf-bts-matcher` only after
+`BTS_MATCH` is disabled and the BTS route is gone.
 
 ### Phase C4b satellite-position runbook
 
@@ -1247,7 +1268,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 39), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 40), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1339,7 +1360,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0039`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0040`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -2864,11 +2885,11 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 39). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 40). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0039_phase_c14a_opencellid.sql`.
+`0040_bts_category.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
@@ -2965,10 +2986,10 @@ layers render, and check the bathymetry **nie do nawigacji** warning. Open
 `/open-data` → **Infrastruktura sieci**, confirm the Atlas table, the `RIPE
 Atlas, RIPE NCC` attribution, the terms/non-commercial and approximate-location
 notes, and the PeeringDB pending note; turn on **RIPE Atlas probes** and confirm
-the status-coloured points and popup. Open `/open-data` → **Sieć komórkowa**,
-confirm the bbox-scoped list, radio/MNC filters, the estimated-position caveat,
-and the CC BY-SA 4.0 attribution; above zoom 10 turn on **Stacje bazowe
-(OpenCelliD)** and confirm the radio-coloured points and popup. Open
+the status-coloured points and popup. Open `/bts`, confirm the canonical list,
+filters, detail provenance, the estimated-position caveat, and the CC BY-SA
+4.0 attribution; above zoom 10 turn on **Stacje bazowe (OpenCelliD)** and
+confirm the raw radio-coloured points and popup. Open
 `/watchdogs`, confirm the watchdog list and recent alerts render, and queue a
 test alert to a test channel; open `/admin/alerts` and confirm the outbox row
 appears. A `401` means the login failed or the cookie jar is stale; a `403` on a

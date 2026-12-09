@@ -6,7 +6,7 @@ import type { DataStatusCounts, DataStatusQuality } from '@/types/api'
 
 interface SummaryCardProps {
   title: string
-  value: number
+  value: number | null | undefined
   testId: string
   children?: ReactNode
 }
@@ -42,12 +42,25 @@ export function DataStatusSummaryCards({ counts }: { counts: DataStatusCounts })
         <p>Potwierdzona likwidacja: {formatCount(counts.stations_confirmed_dead)}</p>
       </SummaryCard>
       <SummaryCard title="Kanały" value={counts.channels} testId="summary-channels" />
-      <SummaryCard
-        title="BTS / stacje bazowe"
-        value={counts.bts_sites}
-        testId="summary-bts"
-      >
+      <SummaryCard title="BTS UKE" value={counts.bts_sites} testId="summary-bts-uke">
         <p>Wszystkie sieci: {formatCount(counts.network_sites)}</p>
+      </SummaryCard>
+      <SummaryCard
+        title="BTS połączone"
+        value={counts.bts_canonical_sites}
+        testId="summary-bts-canonical"
+      >
+        <p>
+          Dopasowane: {formatCount(counts.bts_matched_sites)} · Wymagają
+          weryfikacji: {formatCount(counts.bts_ambiguous_sites)}
+        </p>
+      </SummaryCard>
+      <SummaryCard
+        title="OpenCelliD"
+        value={counts.opencellid_cells}
+        testId="summary-opencellid"
+      >
+        <p>Komórki MCC 260 (szacowane)</p>
       </SummaryCard>
       <SummaryCard title="Rejestr" value={counts.registry_entries} testId="summary-registry" />
       <SummaryCard
@@ -104,6 +117,13 @@ export function DataQualityCards({ quality }: { quality: DataStatusQuality }) {
       <p className="text-sm text-muted-foreground">
         Metryki jakości stacji dotyczą wyłącznie aktywnych stacji; błędy źródeł
         i importów liczone są osobno.
+      </p>
+      <p
+        data-testid="data-quality-bts-note"
+        className="text-sm text-muted-foreground"
+      >
+        Pozycje OpenCelliD są szacowane, a warstwa BTS połączonych zawiera dane
+        CC BY-SA 4.0.
       </p>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <QualityCard

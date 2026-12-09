@@ -125,6 +125,7 @@ it('does not expose the worker-only BROADCAST category as a source filter', () =
   expect(SOURCE_CATEGORIES).toContain('MARITIME')
   expect(SOURCE_CATEGORIES).toContain('SPECTRUM')
   expect(SOURCE_CATEGORIES).toContain('CELLULAR')
+  expect(SOURCE_CATEGORIES).toContain('DERIVED')
 })
 
 describe('AdminSourcesPage', () => {
@@ -153,6 +154,31 @@ describe('AdminSourcesPage', () => {
     expect(within(ukeGroup as HTMLElement).getByText('RRL')).toBeInTheDocument()
     expect(
       within(liveGroup as HTMLElement).getByText('BRANDMEISTER'),
+    ).toBeInTheDocument()
+  })
+
+  it('renders the derived BTS_MATCH source under DERIVED', async () => {
+    server.use(
+      sourcesHandler(() => [
+        makeSource({
+          key: 'BTS_MATCH',
+          name: 'Derived BTS sites',
+          category: 'DERIVED',
+          license: 'CC BY-SA 4.0',
+          attribution: 'OpenCelliD',
+          auth_mode: 'NO_API',
+        }),
+      ]),
+    )
+
+    renderPage()
+
+    const group = (await screen.findAllByTestId('source-category-group')).find(
+      (candidate) => candidate.textContent?.includes('DERIVED'),
+    )
+    expect(group).toBeDefined()
+    expect(
+      within(group as HTMLElement).getByText('BTS_MATCH'),
     ).toBeInTheDocument()
   })
 

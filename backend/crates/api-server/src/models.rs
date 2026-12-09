@@ -216,6 +216,14 @@ pub struct DataStatusCounts {
     pub channels: i64,
     pub network_sites: i64,
     pub bts_sites: i64,
+    /// Active physical OpenCelliD rows, counted regardless of the source gate.
+    pub opencellid_cells: i64,
+    /// All current derived BTS sites.
+    pub bts_canonical_sites: i64,
+    /// Derived BTS sites with a confident UKE/OpenCelliD match.
+    pub bts_matched_sites: i64,
+    /// Derived BTS sites that need operator review.
+    pub bts_ambiguous_sites: i64,
     pub registry_entries: i64,
     pub reference_channels: i64,
     pub live_repeaters: i64,

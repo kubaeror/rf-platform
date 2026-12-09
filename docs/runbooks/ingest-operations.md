@@ -21,7 +21,7 @@ Start here when an ingest looks slow, stuck, or missing.
 | Quality counters show `—` on an old run | Run date and the applied migration | Expected for runs recorded before migration 0018; `NULL` means “not recorded”, not zero. |
 | A full run did not expire missing rows | `rows_skipped` / skipped-row issues | A non-zero `rows_skipped` (a dropped row or validation error under `--skip-invalid`) disables expiration for that snapshot; warnings do not. |
 | “Źródła z błędem” differs from `failed_runs_7d` | Latest attempt per source versus all failed runs | They measure different things: current failing sources versus failed runs in the last 7 days. |
-| BTS card or map layer is empty | `network_sites.site_category` and the GSM run | BTS is a category over `network_sites`, not a separate source; check that a GSM run succeeded and wrote `BTS` rows. |
+| BTS card or map layer is empty | `network_sites.site_category`, `cell_sites.active`, and the `BTS_MATCH` gate | The card separates raw UKE `network_sites` from `bts_sites` and `cell_sites`; check the raw source runs and that the hourly `bts-matcher` has a successful run. The canonical layer stays empty until the first matcher success. |
 
 A run that is still `RUNNING` after 24 hours is treated as stuck by the
 watchdog (`WATCHDOG_INGEST_RUNNING_MAX_SECS`). A source with no successful run
@@ -112,23 +112,51 @@ and `PKP`. PKP has two datasets (`PKP_LINES`, `PKP_GSM_R`) and the registry
 source has several BIP documents; one source can therefore have more than one
 `ingest_runs` row per snapshot date.
 
-### BTS is a site category, not a source
+### BTS canonical layer (`BTS_MATCH`)
 
-Cellular sites are stored in `network_sites`. Migration `0018` added
-`network_sites.site_category` (`text NOT NULL DEFAULT 'BTS'`,
+Cellular sites stay source-isolated in two raw tables: UKE GSM permits in
+`network_sites` and OpenCelliD observations in `cell_sites`. Migration `0018`
+added `network_sites.site_category` (`text NOT NULL DEFAULT 'BTS'`,
 `CHECK (site_category IN ('BTS', 'OTHER'))`) plus an index. Existing and new
 GSM rows default to `BTS`; `OTHER` is reserved for future non-BTS site kinds.
+`network_type` still records the radio generation from the workbook: `GSM`,
+`GSM-R`, `UMTS`, `LTE`, `NR` (5G), `CDMA`, `IOT`, or `UNKNOWN`. `IOT900`
+imports as `IOT` with an 880–960 MHz band.
 
-- `site_category = 'BTS'` is what the data-status card and the map layer count:
-  `bts_sites` is the BTS subtotal, while `network_sites` is the total including
-  `OTHER`.
-- The map layer is labelled **BTS** and filters
-  `site_category = 'BTS'`; the popup shows `Kategoria`.
-- There is **no separate BTS source**: BTS is a classification of rows inside
-  `network_sites`, and a successful `GSM` run is what produces them.
-- `network_type` still records the radio generation from the workbook:
-  `GSM`, `GSM-R`, `UMTS`, `LTE`, `NR` (5G), `CDMA`, `IOT`, or `UNKNOWN`.
-  `IOT900` imports as `IOT` with an 880–960 MHz band.
+`BTS_MATCH` is a **derived source, not an external feed**. Its `bts-matcher`
+worker is DB-only: `fetch_mode='DATABASE'`, hourly (`3600s`), no network, no
+API key, and no secret. It reads `network_sites` (`site_category='BTS'`),
+active `cell_sites`, `operators`, and the catalogs, then rebuilds
+`bts_sites`/`bts_site_members` in one transaction. It never inserts, updates,
+or deletes a raw `network_sites` or `cell_sites` row; a full rebuild is
+idempotent and a failed run leaves the previous derived snapshot intact.
+
+- **Data status separates the layers.** `BTS UKE` is the raw
+  `network_sites.site_category='BTS'` subtotal; `BTS połączone` is
+  `bts_sites`; `OpenCelliD` is the active physical `cell_sites` inventory.
+  `Dopasowane`/`Wymagają weryfikacji` are the `MATCHED`/`AMBIGUOUS` derived
+  states. The OpenCelliD inventory is an admin count and does not depend on the
+  source gate.
+- **Reads are gated.** `/api/v1/bts` and the `bts_sites` MVT require
+  `BTS_MATCH` to be enabled and licence-approved. OpenCelliD members also
+  require `OPENCELLID` to be enabled and approved, so disabling either source
+  hides stale canonical members instead of leaking them.
+- **A site needs a visible member.** A site with no visible UKE or OpenCelliD
+  member disappears from the list and map. A cell with no usable coordinate
+  stays a detail-only `cell:{id}` site and is never mapped.
+- **Licence is per member.** `bts_sites` stores no licence or attribution. The
+  API derives the visible UKE **CC BY 4.0** and OpenCelliD **CC BY-SA 4.0**
+  entries from the members, and ShareAlike applies to the combined derived
+  layer. Keep both notices and the OpenCelliD estimated-position caveat visible
+  wherever the layer is shown or exported.
+- **`acquisition_mode` is nominal.** The catalog row uses `AUTO_BULK` for
+  consistency with other workers, but this DB-only worker performs no fetch and
+  has no URL, budget, or API key.
+- **The map layer is labelled BTS połączone** and filters the derived
+  `bts_sites` layer; the raw UKE BTS layer and the raw OpenCelliD layer remain
+  separate. A successful `GSM` run produces the raw UKE rows, and a successful
+  `opencellid` run produces the raw cells; neither is sufficient without a
+  matcher run.
 
 ### Missing coordinates
 
@@ -230,7 +258,8 @@ Both pages require the `admin` role. They are read-only.
   the `Zawieszony` badge. Use the status and source filters to find a specific
   run. Backed by `GET /api/v1/admin/ingest-runs`.
 - `/admin/data-status` — snapshot of database versions, summary counts,
-  including the BTS subtotal and total network sites, counts per source,
+  including the raw UKE BTS subtotal, the derived BTS canonical/matched/
+  ambiguous counts, and the active OpenCelliD inventory, counts per source,
   active-only data quality, per-source freshness (stale badge), active
   `RUNNING` runs with phase/progress/stalled state, source errors, and live
   worker health. The full snapshot refreshes every 60 s; active imports poll
@@ -271,13 +300,21 @@ ORDER BY started_at DESC
 LIMIT 20;
 ```
 
-Count BTS versus all network sites with:
+Count raw UKE BTS, the derived canonical layer, and OpenCelliD with:
 
 ```sql
 SELECT site_category, network_type, count(*)
 FROM network_sites
 GROUP BY site_category, network_type
 ORDER BY site_category, network_type;
+
+SELECT match_state, count(*)
+FROM bts_sites
+GROUP BY match_state
+ORDER BY match_state;
+
+SELECT count(*) FROM cell_sites
+WHERE source_key = 'OPENCELLID' AND active;
 ```
 
 ## Benchmark
@@ -404,8 +441,10 @@ Deploy in this order; do not start a full ingest before the limited run passes.
 6. **Full run** — run `--all --skip-invalid`. Warnings are expected for
    coordinate-less rows; a `FAILED` source must still be understood and fixed.
 7. **Verify** — run `scripts/verify-ingest-phase0.sql`; all ten sources should
-   have `last_success`, BTS should be greater than zero, and recent runs should
-   show populated counters. Check the BTS map layer and popup.
+   have `last_success`, the raw UKE BTS subtotal should be greater than zero,
+   and recent runs should show populated counters. Check the raw BTS map layer
+   and popup; the derived BTS połączone layer additionally needs a successful
+   `bts-matcher` run.
 8. **Cleanup** — repair or remove the stopped `rf-ingestor` resource; confirm
    `rf-migrate` is not needed as a permanent application.
 9. **Admin password** — rotate the admin password after the rollout.

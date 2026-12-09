@@ -30,6 +30,9 @@ const IP_SOURCES: &str = "203.0.113.98";
 const IP_SENSITIVE: &str = "203.0.113.99";
 const IP_FAILING: &str = "203.0.113.100";
 const IP_CANONICAL: &str = "203.0.113.101";
+const IP_BTS_COUNTS: &str = "203.0.113.102";
+const IP_BTS_ZERO: &str = "203.0.113.103";
+const IP_CELLS_GATED: &str = "203.0.113.104";
 
 const RESOURCE_URL: &str = "https://ingest.example.test/private/data-status.zip";
 const FILE_SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -144,6 +147,59 @@ async fn seed_network_site(pool: &PgPool, source_type: &str, site_category: &str
     .execute(pool)
     .await
     .expect("network site is seeded");
+}
+
+async fn seed_cell_site(pool: &PgPool, external_id: &str, active: bool) {
+    sqlx::query(
+        "INSERT INTO cell_sites
+             (source_key, external_id, radio, mcc, mnc, lac, cid, location,
+              fetched_at, active, license, attribution)
+         VALUES ('OPENCELLID', $1, 'LTE', 260, 1, 900, 100,
+                 ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography,
+                 now(), $2, 'CC BY-SA 4.0', 'OpenCelliD attribution')",
+    )
+    .bind(external_id)
+    .bind(active)
+    .execute(pool)
+    .await
+    .expect("cell site is seeded");
+}
+
+async fn seed_derived_bts_site(pool: &PgPool, site_key: &str, match_state: &str) {
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location_precision, match_state,
+              confidence, refreshed_at)
+         VALUES ($1, 'ORANGE', 'UKE_PERMIT', $2, 90, now())",
+    )
+    .bind(site_key)
+    .bind(match_state)
+    .execute(pool)
+    .await
+    .expect("derived BTS site is seeded");
+}
+
+async fn bts_item_keys(app: &Router, jar: &CookieJar, ip: &str) -> Vec<String> {
+    let response = send(
+        app,
+        request(
+            Method::GET,
+            "/api/v1/bts?bbox=20.9,52.1,21.2,52.3",
+            ip,
+            jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    body_json(response).await["items"]
+        .as_array()
+        .expect("bts items")
+        .iter()
+        .map(|item| item["site_key"].as_str().expect("bts site_key").to_string())
+        .collect()
 }
 
 async fn seed_registry_entry(pool: &PgPool) {
@@ -327,6 +383,10 @@ async fn data_status_empty_database(pool: PgPool) {
         "channels",
         "network_sites",
         "bts_sites",
+        "opencellid_cells",
+        "bts_canonical_sites",
+        "bts_matched_sites",
+        "bts_ambiguous_sites",
         "registry_entries",
         "reference_channels",
         "live_repeaters",
@@ -618,6 +678,103 @@ async fn data_status_counts_and_quality(pool: PgPool) {
             {"source_type": "PWP", "stations": 1, "channels": 0},
             {"source_type": "GSM", "stations": 1, "channels": 0},
         ])
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn data_status_counts_include_opencellid_and_canonical_bts(pool: PgPool) {
+    let state = state(pool.clone());
+    let app = app(state.clone());
+    let jar = admin(&app, &state, IP_BTS_COUNTS, "bts-counts-admin").await;
+
+    seed_cell_site(&pool, "CELL-ACTIVE-1", true).await;
+    seed_cell_site(&pool, "CELL-ACTIVE-2", true).await;
+    seed_cell_site(&pool, "CELL-INACTIVE", false).await;
+    seed_network_site(&pool, "GSM", "BTS").await;
+    seed_network_site(&pool, "GSM", "BTS").await;
+    seed_derived_bts_site(&pool, "uke:0000000000000001", "MATCHED").await;
+    seed_derived_bts_site(&pool, "uke:0000000000000002", "AMBIGUOUS").await;
+
+    let body = get_status(&app, &jar, IP_BTS_COUNTS).await;
+    let counts = &body["counts"];
+
+    assert_eq!(
+        counts["opencellid_cells"], 2,
+        "active OpenCelliD cells are counted even without the matcher"
+    );
+    assert_eq!(
+        counts["bts_canonical_sites"], 2,
+        "every derived BTS site is counted"
+    );
+    assert_eq!(counts["bts_matched_sites"], 1);
+    assert_eq!(counts["bts_ambiguous_sites"], 1);
+    assert_eq!(
+        counts["bts_sites"], 2,
+        "the raw UKE BTS subtotal keeps its network_sites semantics"
+    );
+    assert_eq!(counts["network_sites"], 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn data_status_bts_counts_are_zero_before_matcher_runs(pool: PgPool) {
+    let state = state(pool.clone());
+    let app = app(state.clone());
+    let jar = admin(&app, &state, IP_BTS_ZERO, "bts-zero-admin").await;
+
+    seed_cell_site(&pool, "CELL-PENDING-1", true).await;
+    seed_cell_site(&pool, "CELL-PENDING-2", true).await;
+    seed_network_site(&pool, "GSM", "BTS").await;
+    seed_network_site(&pool, "GSM", "BTS").await;
+
+    let body = get_status(&app, &jar, IP_BTS_ZERO).await;
+    let counts = &body["counts"];
+
+    assert_eq!(counts["bts_canonical_sites"], 0);
+    assert_eq!(counts["bts_matched_sites"], 0);
+    assert_eq!(counts["bts_ambiguous_sites"], 0);
+    assert_eq!(
+        counts["opencellid_cells"], 2,
+        "raw OpenCelliD inventory is visible before the first matcher run"
+    );
+    assert_eq!(counts["bts_sites"], 2);
+    assert_eq!(counts["network_sites"], 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn data_status_counts_active_cells_even_when_opencellid_is_disabled(pool: PgPool) {
+    let state = state(pool.clone());
+    let app = app(state.clone());
+    let jar = admin(&app, &state, IP_CELLS_GATED, "cells-gated-admin").await;
+
+    let fixtures = common::bts::seed(&pool).await;
+    let before = bts_item_keys(&app, &jar, IP_CELLS_GATED).await;
+    assert!(
+        before.iter().any(|key| key == &fixtures.cell_only_key),
+        "the cell-only canonical site is visible while OPENCELLID is enabled: {before:?}"
+    );
+
+    common::bts::set_opencellid_gate(&pool, false, "approved").await;
+
+    let body = get_status(&app, &jar, IP_CELLS_GATED).await;
+    assert_eq!(
+        body["counts"]["opencellid_cells"], 4,
+        "admin inventory counts the active physical cells regardless of the source gate"
+    );
+    assert!(
+        body["counts"]["bts_canonical_sites"]
+            .as_i64()
+            .unwrap_or_default()
+            > 0,
+        "the derived layer is still counted while OPENCELLID is gated"
+    );
+
+    let after = bts_item_keys(&app, &jar, IP_CELLS_GATED).await;
+    assert!(
+        !after.iter().any(|key| key == &fixtures.cell_only_key),
+        "the gated OpenCelliD-only site must not leak through /api/v1/bts: {after:?}"
     );
 }
 

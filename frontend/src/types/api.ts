@@ -1391,6 +1391,14 @@ export interface DataStatusCounts {
   channels: number
   network_sites: number
   bts_sites: number
+  /** Active physical OpenCelliD rows, counted regardless of the source gate. */
+  opencellid_cells: number
+  /** All current derived BTS sites. */
+  bts_canonical_sites: number
+  /** Derived BTS sites with a confident UKE/OpenCelliD match. */
+  bts_matched_sites: number
+  /** Derived BTS sites that need operator review. */
+  bts_ambiguous_sites: number
   registry_entries: number
   reference_channels: number
   live_repeaters: number
