@@ -74,10 +74,10 @@ function Bar({ percent }: { percent: number }) {
 
 function BandsTable({
   rows,
-  maxChannels,
+  totalChannels,
 }: {
   rows: BandCoverage[]
-  maxChannels: number
+  totalChannels: number
 }) {
   return (
     <Table data-testid="analytics-bands">
@@ -101,9 +101,11 @@ function BandsTable({
             </TableCell>
             <TableCell>
               <div className="flex items-center gap-2">
-                <Bar percent={coverageBarPercent(row.channels, maxChannels)} />
+                <Bar
+                  percent={coverageBarPercent(row.channels, totalChannels)}
+                />
                 <span className="w-12 text-right text-xs text-muted-foreground">
-                  {formatCoveragePercent(row.channels, maxChannels * 100)}
+                  {formatCoveragePercent(row.channels, totalChannels)}
                 </span>
               </div>
             </TableCell>
@@ -234,11 +236,6 @@ function Section({
 }
 
 function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
-  const maxChannels = Math.max(
-    1,
-    ...coverage.by_band.map((row) => row.channels),
-  )
-
   return (
     <>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
@@ -291,7 +288,10 @@ function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
           title="Pasma"
           description="Aktywne stacje i kanały według pasma częstotliwości."
         >
-          <BandsTable rows={coverage.by_band} maxChannels={maxChannels} />
+          <BandsTable
+            rows={coverage.by_band}
+            totalChannels={coverage.totals.channels}
+          />
         </Section>
 
         <Section
