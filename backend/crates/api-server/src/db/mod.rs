@@ -1,4 +1,5 @@
 pub mod amateur;
+pub mod analytics;
 pub mod aprs;
 pub mod aviation;
 pub mod broadcast;
@@ -15,6 +16,7 @@ pub mod los;
 pub mod manual_imports;
 pub mod maritime;
 pub mod mesh;
+pub mod nearby;
 pub mod propagation;
 pub mod satellite_positions;
 pub mod satellites;

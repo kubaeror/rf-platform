@@ -15,6 +15,7 @@ import { exportChirp } from '@/features/chirp/exportChirp'
 import { ApiError } from '@/lib/api'
 import {
   EMPTY_VALUE,
+  formatCount,
   formatDate,
   formatDateTime,
   formatDbm,
@@ -25,10 +26,20 @@ import {
   statusLabel,
 } from '@/lib/format'
 import { useUiStore } from '@/stores/ui'
-import type { ChannelSummary, GeoPoint, StationDetail } from '@/types/api'
+import type {
+  ChannelSummary,
+  GeoPoint,
+  NearbyGroup,
+  StationDetail,
+} from '@/types/api'
 
 import { StationHistory } from './StationHistory'
-import { useStationDetail } from './useStations'
+import {
+  formatNearbyDistance,
+  formatNearbyRadius,
+  nearbyKindLabel,
+} from './nearby'
+import { useNearby, useStationDetail } from './useStations'
 
 const LOCATION_PRECISION_LABELS: Record<string, string> = {
   EXACT: 'Dokładna',
@@ -79,6 +90,151 @@ function channelFrequency(channel: ChannelSummary): string {
   }
 
   return tx
+}
+
+function NearbyGroupList({ group }: { group: NearbyGroup }) {
+  return (
+    <div
+      data-testid={`nearby-group-${group.source}`}
+      className="flex flex-col gap-2 rounded-lg border border-border p-2"
+    >
+      <div className="flex flex-col gap-0.5">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <h4 className="text-sm font-semibold">{nearbyKindLabel(group.kind)}</h4>
+          <span className="text-xs text-muted-foreground">{group.source}</span>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Liczba: {formatCount(group.count)}
+        </p>
+        {group.truncated ? (
+          <p className="text-xs text-muted-foreground">
+            Pokazano {formatCount(group.items.length)} z{' '}
+            {formatCount(group.count)}
+          </p>
+        ) : null}
+        <p className="text-xs text-muted-foreground">
+          {group.license} · {group.attribution}
+        </p>
+      </div>
+
+      <ul className="flex flex-col gap-2">
+        {group.items.map((item) => {
+          const sourceUrl = safeExternalUrl(item.source_url)
+          const license = item.license ?? group.license
+          const attribution = item.attribution ?? group.attribution
+
+          return (
+            <li
+              key={item.id}
+              data-testid="nearby-item"
+              className="flex flex-col gap-0.5 border-t border-border pt-2 text-sm first:border-t-0 first:pt-0"
+            >
+              <p className="font-medium break-words">{item.name ?? item.id}</p>
+              <p className="text-xs text-muted-foreground">
+                {formatNearbyDistance(item.distance_m)}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Licencja: {license} · {attribution}
+              </p>
+              {item.precision === 'estimated' ? (
+                <p className="text-xs text-muted-foreground">
+                  Pozycja szacowana (OpenCelliD)
+                </p>
+              ) : null}
+              {item.range_m !== null ? (
+                <p className="text-xs text-muted-foreground">
+                  Zasięg: {formatNearbyDistance(item.range_m)}
+                </p>
+              ) : null}
+              {item.samples !== null ? (
+                <p className="text-xs text-muted-foreground">
+                  Próbki: {formatCount(item.samples)}
+                </p>
+              ) : null}
+              {sourceUrl ? (
+                <a
+                  href={sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs text-primary underline-offset-4 hover:underline"
+                >
+                  {item.source_url}
+                </a>
+              ) : null}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+function NearbySection({
+  stationId,
+  asOf,
+}: {
+  stationId: string
+  asOf: string | null
+}) {
+  const { data, isPending, isError, refetch } = useNearby(
+    stationId,
+    asOf === null,
+  )
+
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-sm font-semibold">W pobliżu</h3>
+
+      {asOf ? (
+        <p className="text-sm text-muted-foreground">
+          Dane bieżące niedostępne dla snapshotu
+        </p>
+      ) : null}
+
+      {!asOf && isPending ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Ładowanie danych w pobliżu…
+        </p>
+      ) : null}
+
+      {!asOf && isError ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+        >
+          <p>Nie udało się pobrać danych w pobliżu.</p>
+          <button
+            type="button"
+            className="mt-2 min-h-8 underline underline-offset-4"
+            onClick={() => void refetch()}
+          >
+            Spróbuj ponownie
+          </button>
+        </div>
+      ) : null}
+
+      {!asOf && data && data.station_location === null ? (
+        <p className="text-sm text-muted-foreground">
+          Stacja nie ma współrzędnych
+        </p>
+      ) : null}
+
+      {!asOf &&
+      data &&
+      data.station_location !== null &&
+      data.groups.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Brak danych w promieniu {formatNearbyRadius(data.radius_m)}
+        </p>
+      ) : null}
+
+      {!asOf && data
+        ? data.groups.map((group) => (
+            <NearbyGroupList key={group.source} group={group} />
+          ))
+        : null}
+    </section>
+  )
 }
 
 export function StationDetailPanel({
@@ -360,6 +516,8 @@ export function StationDetailPanel({
           </ul>
         )}
       </section>
+
+      <NearbySection stationId={stationId} asOf={asOf} />
 
       <StationHistory key={stationId} stationId={stationId} />
     </div>

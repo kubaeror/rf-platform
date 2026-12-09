@@ -2818,7 +2818,9 @@ then the PostGIS and Redis resources, then confirm the migration job ran
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
-history:
+history. Phase D adds no migration and no worker: deploy only `rf-api` and
+`rf-frontend` and do not rerun the migration job or restart the worker fleet for
+these endpoints.
 
 ```bash
 COOKIE_JAR=$(mktemp)
@@ -2874,6 +2876,15 @@ curl -fsS -b "$COOKIE_JAR" \
 curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-cells-novtile.mvt -w '%{http_code}\n' \
   https://<host>/api/v1/map/tiles/cell_sites/0/0/0.mvt
 
+# 200 with current UKE coverage aggregates (active stations/channels only;
+# source-gated worker freshness, no external layers).
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/analytics/coverage
+
+# 200 with the nearby cross-reference for one real station id. Replace
+# <station-id> with an active station UUID from /api/v1/stations or the UI.
+curl -fsS -b "$COOKIE_JAR" \
+  'https://<host>/api/v1/stations/<station-id>/nearby?radius_m=5000&limit=50'
+
 # 200 with live counts by source/status.
 curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/live/summary
 
@@ -2891,7 +2902,11 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/watchdogs/events
 
 Finally open `/admin/workers` and confirm the live worker heartbeats are
 recent, then `/map` → **Live** and confirm the four sections render. Open
-`/open-data` → **Morze**, confirm the five sections and the default-off map
+`/analytics` and confirm the six cards, band/operator/region/freshness tables,
+and the empty state when the dataset has no active stations. Open a current
+station detail and confirm **W pobliżu** groups/counts, then switch to a
+historical snapshot and confirm **Dane bieżące niedostępne dla snapshotu**.
+Open `/open-data` → **Morze**, confirm the five sections and the default-off map
 layers render, and check the bathymetry **nie do nawigacji** warning. Open
 `/open-data` → **Infrastruktura sieci**, confirm the Atlas table, the `RIPE
 Atlas, RIPE NCC` attribution, the terms/non-commercial and approximate-location

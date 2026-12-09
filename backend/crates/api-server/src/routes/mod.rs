@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod admin_alerts;
 pub mod amateur;
+pub mod analytics;
 pub mod aprs;
 pub mod auth;
 pub mod aviation;
@@ -18,6 +19,7 @@ pub mod manual_imports;
 pub mod map;
 pub mod maritime;
 pub mod mesh;
+pub mod nearby;
 pub mod propagation;
 pub mod satellites;
 pub mod scan;

@@ -205,11 +205,104 @@ export interface HistoryItem {
   created_at: string
 }
 
+/** One current external feature near a UKE station. */
+export interface NearbyItem {
+  id: string
+  name: string | null
+  distance_m: number
+  source_url: string | null
+  license: string | null
+  attribution: string | null
+  precision: string | null
+  range_m: number | null
+  samples: number | null
+}
+
+/** One external source group inside the nearby radius. */
+export interface NearbyGroup {
+  kind: string
+  source: string
+  license: string
+  attribution: string
+  /** Pre-cap group total. */
+  count: number
+  truncated: boolean
+  items: NearbyItem[]
+}
+
+/** Current nearby cross-reference for one UKE station. */
+export interface NearbyResponse {
+  station_id: string
+  radius_m: number
+  station_location: GeoPoint | null
+  groups: NearbyGroup[]
+}
+
 export interface Page<T> {
   items: T[]
   total: number
   limit: number
   offset: number
+}
+
+/** Current-state UKE coverage aggregate from `/api/v1/analytics/coverage`. */
+export interface CoverageResponse {
+  generated_at: string
+  totals: CoverageTotals
+  by_source: SourceCoverage[]
+  by_band: BandCoverage[]
+  by_operator: OperatorCoverage[]
+  by_region: RegionCoverage[]
+  quality: QualityCoverage
+  freshness: SourceFreshness[]
+}
+
+export interface CoverageTotals {
+  stations: number
+  geolocated: number
+  channels: number
+  operators: number
+  sources: number
+}
+
+export interface SourceCoverage {
+  source: string
+  stations: number
+  geolocated: number
+  channels: number
+}
+
+export interface BandCoverage {
+  band: string
+  stations: number
+  channels: number
+}
+
+export interface OperatorCoverage {
+  operator: string
+  stations: number
+  channels: number
+}
+
+export interface RegionCoverage {
+  teryt_code: string | null
+  name: string
+  stations: number
+  geolocated: number
+}
+
+export interface QualityCoverage {
+  missing_location: number
+  missing_operator: number
+  unknown_quality: number
+  stale_sources: number
+}
+
+export interface SourceFreshness {
+  source: string
+  data_freshness: string
+  last_success_at: string | null
+  stale: boolean
 }
 
 export interface ScanItem {

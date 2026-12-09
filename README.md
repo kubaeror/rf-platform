@@ -491,6 +491,21 @@ Git and must never be committed.
   colours points by radio, and opens a popup with radio/MCC/MNC/LAC/CID,
   `range_m`, `samples`, the estimated-position caveat, the external OpenCelliD
   link, and the same attribution.
+- The authenticated `/analytics` page (**Pokrycie**) shows current UKE coverage
+  only: active stations/channels per source, band, top operator, and the static
+  TERYT voivodeship map plus “Nieprzypisane”, with quality gaps and
+  enabled/approved worker freshness. It uses CSS bars and tables (no chart
+  library), and the empty state is based on zero active stations. The API is
+  `GET /api/v1/analytics/coverage`; historical `as_of` data and external layers
+  are out of scope.
+- The station detail drawer shows **W pobliżu** for current data: a 5 km
+  (bounded 100 m–50 km) cross-reference to OpenCelliD, UKE DAB+/DVB-T, PZK,
+  OurAirports, OSM, SIPAM, and EMODnet Human Activities points. Each group is
+  source-gated, lifecycle-filtered, and capped to 100 items total;
+  OpenCelliD rows keep the estimated-position caveat, and the panel never
+  fetches for a historical snapshot. The API is
+  `GET /api/v1/stations/{id}/nearby`; see
+  [`docs/phase-d-closure.md`](docs/phase-d-closure.md).
 - The map is MapLibre GL with the OpenFreeMap dark style from
   `VITE_MAP_STYLE_URL`. The style, glyph, sprite, and tile requests go to
   `tiles.openfreemap.org`; MapLibre workers are created from blob URLs.

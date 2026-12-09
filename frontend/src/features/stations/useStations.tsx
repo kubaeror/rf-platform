@@ -3,11 +3,14 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
 import type {
   HistoryItem,
+  NearbyResponse,
   Page,
   StationDetail,
   StationListParams,
   StationSummary,
 } from '@/types/api'
+
+import { NEARBY_LIMIT, NEARBY_RADIUS_M } from './nearby'
 
 export interface HistoryPageParams {
   limit: number
@@ -57,5 +60,21 @@ export function useStationHistory(
         signal,
       }),
     enabled: Boolean(id),
+  })
+}
+
+/**
+ * Current external features near one station. The endpoint is current-only, so
+ * historical detail mode disables the query instead of asking for a snapshot.
+ */
+export function useNearby(id: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ['station-nearby', id],
+    queryFn: ({ signal }) =>
+      apiFetch<NearbyResponse>(`/api/v1/stations/${id}/nearby`, {
+        query: { radius_m: NEARBY_RADIUS_M, limit: NEARBY_LIMIT },
+        signal,
+      }),
+    enabled: Boolean(id) && enabled,
   })
 }
