@@ -846,10 +846,12 @@ async fn same_mnc_cells_120m_apart_cluster_together(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn same_mnc_cells_180m_apart_stay_in_separate_clusters(pool: PgPool) {
-    // The DBSCAN radius is 150 m in real metres (EPSG:32634 at clustering
-    // time), not EPSG:3857 pseudo-units: 180 m must stay two sites. Under
-    // the old 3857 clustering this pair could have collapsed, since 3857
-    // units shrink to ~0.61 m at Poland's latitude.
+    // This pair pins the outer boundary of the new 150 m radius: 180 m must
+    // stay two sites under the metric EPSG:32634 clustering. The old 3857
+    // clustering also separated it (~294 pseudo-units at Poland's latitude,
+    // above the 150-unit eps), so this test guards the radius itself, not
+    // the old-vs-new behaviour; the 120 m case above is the discriminator
+    // (120 m ≈ 194 pseudo-units, which the old code wrongly separated).
     insert_cell(
         &pool,
         &CellSeed::new("LTE:260:9:1:180a", "LTE", Some(9), Some((21.0, 52.2))),
