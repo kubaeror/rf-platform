@@ -1194,6 +1194,141 @@ pub struct CellSiteDetailQuery {
     pub as_of: Option<String>,
 }
 
+/// One per-source licence/attribution entry on a derived BTS site.
+///
+/// Derived sites combine UKE permits and OpenCelliD observations, so the
+/// licence is never a property of `bts_sites` itself; it is listed here for
+/// every source with a visible member.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsSourceLicense {
+    pub source: String,
+    pub license: String,
+    pub attribution: String,
+}
+
+/// One canonical BTS site in the list endpoint.
+///
+/// `match_state`, `has_uke`, `has_opencellid`, `cell_count`, and `licenses`
+/// are derived from the visible member set at read time, not copied from the
+/// stored `bts_sites.match_state`. `network_types` is sorted and deduplicated.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsSiteSummary {
+    /// Stable `uke:<16 hex>` or `cell:<id>` identifier. A UKE group without a
+    /// `site_ref` is keyed by its normalized operator name plus coordinates
+    /// rounded to five decimals, so its key is stable only while those
+    /// coordinates do not drift between snapshots.
+    pub site_key: String,
+    pub operator_key: String,
+    pub operator_name: Option<String>,
+    pub match_state: String,
+    pub confidence: i16,
+    pub network_types: Vec<String>,
+    pub has_uke: bool,
+    pub has_opencellid: bool,
+    pub cell_count: i64,
+    pub permit_count: i64,
+    pub status: String,
+    pub location: Option<GeoPoint>,
+    pub location_precision: String,
+    pub location_name: Option<String>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub licenses: Vec<BtsSourceLicense>,
+}
+
+/// One canonical BTS site plus its visible raw UKE permits and OpenCelliD
+/// observations. `cell_count` is the full visible count; `opencellid` is
+/// capped at `MAX_BTS_DETAIL_CELLS`.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsSiteDetail {
+    pub site: BtsSiteSummary,
+    pub uke: Vec<BtsUkeMember>,
+    pub opencellid: Vec<BtsCellMember>,
+    pub cell_count: i64,
+    pub cells_truncated: bool,
+}
+
+/// One visible UKE permit row attached to a canonical BTS site.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsUkeMember {
+    pub network_site_id: Uuid,
+    pub permit_number: Option<String>,
+    pub site_ref: Option<String>,
+    pub operator_name: Option<String>,
+    pub network_type: String,
+    pub band_min_hz: Option<i64>,
+    pub band_max_hz: Option<i64>,
+    pub center_hz: Option<i64>,
+    pub status: String,
+    pub valid_from: Option<NaiveDate>,
+    pub valid_to: Option<NaiveDate>,
+    pub location: Option<GeoPoint>,
+    pub location_name: Option<String>,
+    pub teryt_code: Option<String>,
+    pub source_type: String,
+    pub source_dataset: Option<String>,
+    pub source_url: Option<String>,
+    pub source_license: Option<String>,
+    pub retrieved_at: Option<DateTime<Utc>>,
+}
+
+/// One visible OpenCelliD observation attached to a canonical BTS site.
+///
+/// `precision` is always `estimated`; `license`/`attribution` repeat the exact
+/// CC BY-SA 4.0 provenance. `raw` is never exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsCellMember {
+    pub cell_site_id: i64,
+    pub external_id: String,
+    pub radio: String,
+    pub mcc: i16,
+    pub mnc: Option<i16>,
+    pub lac: Option<i64>,
+    pub cid: Option<i64>,
+    pub pci_psc: Option<i32>,
+    pub range_m: Option<i32>,
+    pub samples: Option<i32>,
+    pub first_seen_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub fetched_at: DateTime<Utc>,
+    pub precision: String,
+    pub location: Option<GeoPoint>,
+    pub license: String,
+    pub attribution: String,
+}
+
+/// The BTS list page plus the matcher-run signal.
+///
+/// `refreshed_at` is null until the matcher has written a derived snapshot;
+/// `source_enabled` is false when `BTS_MATCH` is absent, disabled, or not
+/// licence-approved.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsListResponse {
+    pub items: Vec<BtsSiteSummary>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+    pub refreshed_at: Option<DateTime<Utc>>,
+    pub source_enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BtsQuery {
+    pub bbox: Option<String>,
+    pub source: Option<String>,
+    pub q: Option<String>,
+    pub operator: Option<String>,
+    pub network_type: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BtsDetailQuery {
+    pub as_of: Option<String>,
+}
+
 /// How well a scanned channel reaches the receiver.
 ///
 /// This mirrors `rf_engine::propagation::Audibility` on the wire without
