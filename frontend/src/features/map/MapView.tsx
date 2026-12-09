@@ -821,9 +821,43 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return popupRequestSeqRef.current
               }
 
+              // Station and live markers are drawn above the BTS/network
+              // circles, so they win a mixed click. This keeps the existing
+              // "station marker wins" invariant and matches LAYER_ORDER.
+              const station = features.find((feature) =>
+                STATION_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (station) {
+                const stationId = featureStationId(station)
+                if (stationId) {
+                  callbacksRef.current.onSelectStation(stationId)
+                }
+                return
+              }
+
+              const meshNode = features.find((feature) =>
+                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (meshNode) {
+                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
+                return
+              }
+
+              for (const feature of features) {
+                const selection = liveSelectionFromFeature(feature)
+
+                if (selection) {
+                  callbacksRef.current.onSelectLive(selection)
+                  return
+                }
+              }
+
               // The unified BTS layer is the primary BTS entry point: a click
               // on it opens the React popover (and selects the site) instead
-              // of the raw network-site tile popup.
+              // of the raw network-site tile popup. It still outranks the raw
+              // `networkSiteCircles` below it.
               const btsSite = features.find((feature) =>
                 BTS_SITE_LAYERS.has(feature.layer?.id ?? ''),
               )
@@ -992,42 +1026,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                     })
                 }
                 return
-              }
-
-              // A station marker wins over the area layers beneath it: a
-              // station inside an airspace must open the station, not the
-              // airspace popup.
-              const station = features.find((feature) =>
-                STATION_LAYERS.has(feature.layer?.id ?? ''),
-              )
-
-              if (station) {
-                const stationId = featureStationId(station)
-                if (stationId) {
-                  callbacksRef.current.onSelectStation(stationId)
-                }
-                return
-              }
-
-              // Live and mesh markers are rendered above the maritime layers
-              // in LAYER_ORDER; they must win a mixed click even if a
-              // maritime feature comes first in queryRenderedFeatures.
-              const meshNode = features.find((feature) =>
-                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
-              )
-
-              if (meshNode) {
-                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
-                return
-              }
-
-              for (const feature of features) {
-                const selection = liveSelectionFromFeature(feature)
-
-                if (selection) {
-                  callbacksRef.current.onSelectLive(selection)
-                  return
-                }
               }
 
               const atlasProbe = features.find(

@@ -400,6 +400,7 @@ beforeEach(() => {
     setData: vi.fn(),
   }
   mocks.map.queryRenderedFeatures.mockReturnValue([])
+  mocks.map.getZoom.mockReturnValue(7)
   mocks.popup.setHTML.mockClear()
   mocks.popup.addTo.mockClear()
 })
@@ -5076,6 +5077,88 @@ describe('BTS unified layer', () => {
     expect(mocks.popup.setHTML).not.toHaveBeenCalled()
   })
 
+  it('lets a station win a mixed click over a BTS circle', async () => {
+    const onSelectStation = vi.fn()
+    const onSelectBts = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+      {
+        properties: { id: 'station-1' },
+        layer: { id: LAYER_IDS.stationCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectStation, onSelectBts })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(onSelectStation).toHaveBeenCalledWith('station-1')
+    expect(onSelectBts).not.toHaveBeenCalled()
+  })
+
+  it('lets a live marker win a mixed click over a BTS circle', async () => {
+    const onSelectLive = vi.fn()
+    const onSelectBts = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+      {
+        properties: { id: 'repeater-1' },
+        layer: { id: LAYER_IDS.liveRepeaterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectLive, onSelectBts })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(onSelectLive).toHaveBeenCalledWith({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+    expect(onSelectBts).not.toHaveBeenCalled()
+  })
+
+  it('does not zoom out when a BTS circle is clicked at a high zoom', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+    mocks.map.getZoom.mockReturnValue(16)
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+    await waitForMap()
+
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY, match_state: 'MATCHED' },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+    ])
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    await waitFor(() => {
+      expect(mocks.map.flyTo).toHaveBeenCalledWith({
+        center: [21.0, 52.2],
+        zoom: 16,
+      })
+    })
+  })
+
   it('shows operator, match state, confidence, badges and attribution in the popover', async () => {
     server.use(btsDetailHandler(makeBtsDetail()))
 
@@ -5100,6 +5183,66 @@ describe('BTS unified layer', () => {
       'href',
       `/bts?site=${encodeURIComponent(BTS_SITE_KEY)}`,
     )
+  })
+
+  it('shows the explicit error state when the detail request fails', async () => {
+    server.use(
+      http.get('/api/v1/bts/:siteKey', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
+    )
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nie udało się pobrać szczegółów BTS.',
+    )
+  })
+
+  it('omits OpenCelliD attribution for a UKE-only site', async () => {
+    const site = makeBtsSite({
+      match_state: 'UKE_ONLY',
+      has_opencellid: false,
+      cell_count: 0,
+      licenses: [
+        {
+          source: 'UKE',
+          license: 'CC BY 4.0',
+          attribution: 'Urząd Komunikacji Elektronicznej',
+        },
+      ],
+    })
+    server.use(
+      btsDetailHandler(
+        makeBtsDetail({ site, uke: [], opencellid: [], cell_count: 0 }),
+      ),
+    )
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
+    )
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    expect(
+      await within(popover).findByText('Tylko pozwolenie (UKE)'),
+    ).toBeInTheDocument()
+    expect(within(popover).getByTestId('bts-map-uke-license')).toHaveTextContent(
+      'UKE: CC BY 4.0',
+    )
+    expect(
+      within(popover).queryByTestId('bts-map-opencellid-license'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(popover).queryByTestId('bts-map-opencellid-attribution'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(popover).queryByTestId('bts-map-estimated-note'),
+    ).not.toBeInTheDocument()
   })
 
   it('opens the popover after a map click on the BTS layer', async () => {
@@ -5166,6 +5309,15 @@ describe('BTS map deep link', () => {
     })
 
     expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
+    // The layer is default-off; the deep link must reveal the selected site.
+    expect(useUiStore.getState().filters.showBtsSites).toBe(true)
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsSiteCircles,
+        'visibility',
+        'visible',
+      )
+    })
     const popover = await screen.findByTestId('bts-map-popover')
     expect(within(popover).getByText('Orange')).toBeInTheDocument()
     expect(
@@ -5196,6 +5348,36 @@ describe('BTS map deep link', () => {
       expect(useUiStore.getState().selectedStationId).toBe('station-1')
     })
     expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).has('bts')).toBe(
+        false,
+      )
+    })
+  })
+
+  it('gives a live deep link precedence over bts and strips the bts param', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters/:id', () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'repeater not found' } },
+          { status: 404 },
+        ),
+      ),
+    )
+
+    renderMapPage(
+      `/map?live=repeater:repeater-1&bts=${encodeURIComponent(BTS_SITE_KEY)}`,
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    expect(useUiStore.getState().filters.showBtsSites).toBe(false)
     await waitFor(() => {
       expect(new URLSearchParams(window.location.search).has('bts')).toBe(
         false,

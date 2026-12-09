@@ -149,7 +149,10 @@ export function MapPage() {
     flownBtsSiteRef.current = selectedBtsSiteKey
 
     if (selectedBtsDetail.site.location) {
-      mapRef.current?.flyTo(selectedBtsDetail.site.location, 12)
+      // The handle defaults to `max(currentZoom, 12)`, so a click at a high
+      // zoom never zooms the user out; a deep link from the country view
+      // still lands at a readable zoom.
+      mapRef.current?.flyTo(selectedBtsDetail.site.location)
     }
   }, [asOf, selectedBtsDetail, selectedBtsSiteKey])
 

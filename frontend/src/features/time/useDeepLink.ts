@@ -318,6 +318,7 @@ export function useDeepLink(): void {
   const setSelectedBtsSiteKey = useUiStore(
     (state) => state.setSelectedBtsSiteKey,
   )
+  const setFilters = useUiStore((state) => state.setFilters)
   const setPanel = useUiStore((state) => state.setPanel)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
   const setMapView = useUiStore((state) => state.setMapView)
@@ -368,6 +369,14 @@ export function useDeepLink(): void {
       const next = readDeepLink(search)
       const params = new URLSearchParams(search)
       const state = useUiStore.getState()
+
+      // The unified BTS layer is default-off. A `bts` deep link (direct URL,
+      // refresh, bookmark) must reveal the canonical site it selects; this is
+      // the only place the URL forces the toggle, and a later user toggle-off
+      // stays untouched because it does not re-apply the search.
+      if (next.bts && !state.filters.showBtsSites) {
+        setFilters({ showBtsSites: true })
+      }
 
       // The address bar must not keep params the app cannot apply. Only the
       // offending keys are removed; unrelated params (`as_of`, `station`,
@@ -500,6 +509,7 @@ export function useDeepLink(): void {
     [
       requestMapView,
       setDeepLinkLiveFocus,
+      setFilters,
       setLiveSelection,
       setMapView,
       setMapViewFromUrl,
