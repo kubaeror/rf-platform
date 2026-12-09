@@ -459,6 +459,7 @@ describe('AuthProvider session cache', () => {
     showHumanActivities: false,
     showAtlasProbes: false,
     showCellSites: false,
+    showBtsSites: true,
     showSatellitePositions: false,
     showLabels: false,
   }
@@ -504,6 +505,7 @@ describe('AuthProvider session cache', () => {
     showHumanActivities: false,
     showAtlasProbes: false,
     showCellSites: false,
+    showBtsSites: false,
     showSatellitePositions: false,
     showLabels: true,
   }

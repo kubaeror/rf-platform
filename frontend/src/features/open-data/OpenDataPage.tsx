@@ -1,5 +1,6 @@
 import { Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -36,7 +37,6 @@ import { EMPTY_VALUE, formatCount, formatDate } from '@/lib/format'
 import { AirQualityList } from '@/features/environment/AirQualityList'
 import { AmateurPage } from '@/features/amateur/AmateurPage'
 import { AtlasPage } from '@/features/atlas/AtlasPage'
-import { CellsPage } from '@/features/cells/CellsPage'
 import { ExternalSourcesPage } from '@/features/external/ExternalSourcesPage'
 import { DabList } from '@/features/broadcast/DabList'
 import { DvbList } from '@/features/broadcast/DvbList'
@@ -1176,8 +1176,15 @@ export function OpenDataPage() {
           repeatery PZK i węzły AllStar, talkgrupy BrandMeister oraz reflektory
           M17, a także dane morskie SIPAM i EMODnet (strefy, porty,
           bezpieczeństwo, batymetria, siedliska i aktywność człowieka) oraz
-          próbniki RIPE Atlas z przybliżoną lokalizacją i stacje bazowe
-          OpenCelliD dla MCC 260 (pozycje szacowane).
+          próbniki RIPE Atlas z przybliżoną lokalizacją.
+        </p>
+        <p className="text-sm text-muted-foreground">
+          <Link
+            to="/bts"
+            className="underline underline-offset-4 hover:text-foreground"
+          >
+            BTS — stacje bazowe UKE i OpenCelliD
+          </Link>
         </p>
       </div>
 
@@ -1216,9 +1223,6 @@ export function OpenDataPage() {
           <TabsTrigger value="atlas" className="max-lg:min-h-11">
             Infrastruktura sieci
           </TabsTrigger>
-          <TabsTrigger value="cells" className="max-lg:min-h-11">
-            Sieć komórkowa
-          </TabsTrigger>
           <TabsTrigger value="external" className="max-lg:min-h-11">
             Link-outy
           </TabsTrigger>
@@ -1256,9 +1260,6 @@ export function OpenDataPage() {
         </TabsContent>
         <TabsContent value="atlas">
           <AtlasPage />
-        </TabsContent>
-        <TabsContent value="cells">
-          <CellsPage />
         </TabsContent>
         <TabsContent value="external">
           <ExternalSourcesPage />

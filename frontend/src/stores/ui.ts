@@ -93,6 +93,8 @@ export interface MapFilters {
   showAtlasProbes: boolean
   /** OpenCelliD cells; default off, current-state only, z >= 10. */
   showCellSites: boolean
+  /** Unified BTS layer; default off and current-state only. */
+  showBtsSites: boolean
   /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
   showSatellitePositions: boolean
   showLabels: boolean
@@ -213,6 +215,7 @@ const initialUiState = {
     showHumanActivities: false,
     showAtlasProbes: false,
     showCellSites: false,
+    showBtsSites: false,
     showSatellitePositions: false,
     showLabels: true,
   },

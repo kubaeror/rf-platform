@@ -238,6 +238,7 @@ const EMPTY_FILTERS: MapFilters = {
   showHumanActivities: true,
   showAtlasProbes: true,
   showCellSites: true,
+  showBtsSites: true,
   showSatellitePositions: true,
   showLabels: true,
 }

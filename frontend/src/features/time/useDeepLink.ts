@@ -17,6 +17,8 @@ export const PANEL_PARAM = 'panel'
 export const LAT_PARAM = 'lat'
 export const LON_PARAM = 'lon'
 export const ZOOM_PARAM = 'z'
+/** The BTS page detail selection; stripped on logout like the map params. */
+export const BTS_SITE_PARAM = 'site'
 
 /** URL params owned by the map/deep-link state, cleared when a session ends. */
 export const DEEP_LINK_PARAMS = [
@@ -26,6 +28,7 @@ export const DEEP_LINK_PARAMS = [
   LAT_PARAM,
   LON_PARAM,
   ZOOM_PARAM,
+  BTS_SITE_PARAM,
 ] as const
 
 const PANEL_TABS: readonly PanelTab[] = ['stations', 'live', 'scanner', 'los']

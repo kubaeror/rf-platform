@@ -2011,6 +2011,115 @@ export interface CellSitesParams {
   offset?: number
 }
 
+/** One per-source licence/attribution entry on a canonical BTS site. */
+export interface BtsSourceLicense {
+  source: string
+  license: string
+  attribution: string
+}
+
+/** One canonical BTS site from `GET /api/v1/bts`. */
+export interface BtsSiteSummary {
+  /** Stable `uke:<16 hex>` or `cell:<id>` identifier. */
+  site_key: string
+  operator_key: string
+  operator_name: string | null
+  /** `MATCHED`, `UKE_ONLY`, `OPENCELLID_ONLY`, or `AMBIGUOUS`. */
+  match_state: string
+  confidence: number
+  network_types: string[]
+  has_uke: boolean
+  has_opencellid: boolean
+  cell_count: number
+  permit_count: number
+  /** `ACTIVE`, `EXPIRED`, `CONFIRMED_DEAD`, `OBSERVED`, or `UNKNOWN`. */
+  status: string
+  location: GeoPoint | null
+  /** `UKE_PERMIT`, `ESTIMATED`, or `UNKNOWN`. */
+  location_precision: string
+  location_name: string | null
+  last_seen_at: string | null
+  licenses: BtsSourceLicense[]
+}
+
+/** One visible UKE permit row attached to a canonical BTS site. */
+export interface BtsUkeMember {
+  network_site_id: string
+  permit_number: string | null
+  site_ref: string | null
+  operator_name: string | null
+  network_type: string
+  band_min_hz: number | null
+  band_max_hz: number | null
+  center_hz: number | null
+  status: string
+  valid_from: string | null
+  valid_to: string | null
+  location: GeoPoint | null
+  location_name: string | null
+  teryt_code: string | null
+  source_type: string
+  source_dataset: string | null
+  source_url: string | null
+  source_license: string | null
+  retrieved_at: string | null
+}
+
+/** One visible OpenCelliD observation attached to a canonical BTS site. */
+export interface BtsCellMember {
+  cell_site_id: number
+  external_id: string
+  radio: string
+  mcc: number
+  mnc: number | null
+  lac: number | null
+  cid: number | null
+  pci_psc: number | null
+  range_m: number | null
+  samples: number | null
+  first_seen_at: string | null
+  updated_at: string | null
+  fetched_at: string
+  /** Always `estimated`; the coordinates are community observations. */
+  precision: string
+  location: GeoPoint | null
+  license: string
+  attribution: string
+}
+
+/** One canonical BTS site plus its visible raw UKE and OpenCelliD rows. */
+export interface BtsSiteDetail {
+  site: BtsSiteSummary
+  uke: BtsUkeMember[]
+  opencellid: BtsCellMember[]
+  cell_count: number
+  cells_truncated: boolean
+}
+
+/** The BTS list page plus the matcher-run signal. */
+export interface BtsListResponse {
+  items: BtsSiteSummary[]
+  total: number
+  limit: number
+  offset: number
+  /** Null until the matcher has written a derived snapshot. */
+  refreshed_at: string | null
+  /** False when `BTS_MATCH` is absent, disabled, or not licence-approved. */
+  source_enabled: boolean
+}
+
+export interface BtsListParams {
+  /** Required by the API: `minLon,minLat,maxLon,maxLat`. */
+  bbox: string
+  source?: string
+  q?: string
+  operator?: string
+  network_type?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
 /**
  * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
  * disabled/pending with `record_count=0` and must stay a notice only.
