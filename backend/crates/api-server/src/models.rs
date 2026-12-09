@@ -558,6 +558,86 @@ pub struct StationDetail {
     pub sources: Vec<SourceSummary>,
 }
 
+/// The current-state UKE coverage snapshot.
+///
+/// Every aggregate counts active stations and active channels under an active
+/// station. No `raw` column, external layer, or historical row is included.
+#[derive(Debug, Clone, Serialize)]
+pub struct CoverageResponse {
+    pub generated_at: DateTime<Utc>,
+    pub totals: CoverageTotals,
+    pub by_source: Vec<SourceCoverage>,
+    pub by_band: Vec<BandCoverage>,
+    pub by_operator: Vec<OperatorCoverage>,
+    pub by_region: Vec<RegionCoverage>,
+    pub quality: QualityCoverage,
+    pub freshness: Vec<SourceFreshness>,
+}
+
+/// Headline UKE current-state counts.
+#[derive(Debug, Clone, Copy, Serialize, Default)]
+pub struct CoverageTotals {
+    pub stations: i64,
+    pub geolocated: i64,
+    pub channels: i64,
+    pub operators: i64,
+    /// Distinct active `stations.source_type` values (UKE-only, ungated).
+    pub sources: i64,
+}
+
+/// Active station/channel counts per UKE source type.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SourceCoverage {
+    pub source: String,
+    pub stations: i64,
+    pub geolocated: i64,
+    pub channels: i64,
+}
+
+/// Active station/channel counts per frequency band.
+#[derive(Debug, Clone, Serialize)]
+pub struct BandCoverage {
+    pub band: String,
+    pub stations: i64,
+    pub channels: i64,
+}
+
+/// Active station/channel counts for one operator (top 20 by stations).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct OperatorCoverage {
+    pub operator: String,
+    pub stations: i64,
+    pub channels: i64,
+}
+
+/// Active station counts for one of the 16 voivodeships or the unassigned row.
+#[derive(Debug, Clone, Serialize)]
+pub struct RegionCoverage {
+    /// `None` is the final “Nieprzypisane” row.
+    pub teryt_code: Option<String>,
+    pub name: String,
+    pub stations: i64,
+    pub geolocated: i64,
+}
+
+/// Current-data quality gaps plus the stale worker-source count.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct QualityCoverage {
+    pub missing_location: i64,
+    pub missing_operator: i64,
+    pub unknown_quality: i64,
+    pub stale_sources: i64,
+}
+
+/// Freshness of one enabled/approved source that has an actual worker attempt.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SourceFreshness {
+    pub source: String,
+    pub data_freshness: String,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+}
+
 /// One `station_history` row as returned by the history endpoint.
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryItem {
