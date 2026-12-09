@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-09
 **Schema:** 39 (unchanged)
-**Status:** implemented locally; no migration, no worker, no new ingest.
+**Status:** implemented, reviewed, merged (`ef167d0`) and deployed; no migration, no worker, no new ingest.
 
 Phase D adds two read-only slices on top of the Phase C data: current-state
 UKE coverage analytics and a station-to-external “nearby” cross-reference.
@@ -97,6 +97,22 @@ Neither slice merges sources, writes UKE tables, adds a source key, or exposes
 - Empty radius: **„Brak danych w promieniu …”**. Missing station coordinate:
   **„Stacja nie ma współrzędnych”**. Fetch failure is retryable.
 
+## Review and merge record
+
+- Three plan reviews and one whole-branch implementation review. The final
+  review found **no critical defects** and marked the branch ready to merge.
+- Review follow-ups are non-blocking: analytics aggregates are seven separate
+  queries (no repeatable-read transaction), a few extra edge tests
+  (dense-group per-query cap, top-20 tie, UserMenu link), docs wording for the
+  SPA redirect, and composite nearby IDs for same-ID rows across sources.
+- PR **#100** merged to `ef167d0` on 2026-12-09; CI was green (test, frontend,
+  lighthouse, migrations, backup-restore, docker, e2e, audit,
+  dependency-review).
+- Deployed `rf-api` and `rf-frontend` at
+  `sha-ef167d0a76e0e40fd08fceda8ada24728f397bf8`. `/ready` is 200, the
+  authenticated `/analytics` route serves the SPA, and
+  `/api/v1/analytics/coverage` returns 401 without a session.
+
 ## Data and licensing notes
 
 - Phase D adds **no migration** and **no worker**. Schema stays at 39 and the
@@ -113,7 +129,8 @@ Neither slice merges sources, writes UKE tables, adds a source key, or exposes
 
 ## Gates
 
-Run from `/home/ubuntu/phase-d` with the local PostGIS/Redis services:
+Run from the repository root with the local PostGIS/Redis services (the
+isolated implementation worktree was removed after merge):
 
 ```bash
 export CARGO_TARGET_DIR=/home/ubuntu/.cache/phase-d-target
@@ -136,16 +153,21 @@ npm run build
 npm run size
 ```
 
-Results are recorded in the implementation report for this branch. Bundle
-budgets stay under 800 KB total and 500 KB for the MapLibre chunk.
+Results: backend analytics 4, nearby 7 and stations_api 11 ignored tests;
+api-server lib 91; workspace tests and clippy clean. Frontend 44 files / 698
+tests, typecheck, lint, build and size pass (760.1/800 KB total; map chunk
+295.9/500 KB). The implementation report remains in the SDD ledger for the
+merged branch.
 
 ## Deployment
 
-Phase D changes only the API and frontend. Deploy `rf-api` and `rf-frontend`;
-there is no migration job to rerun and no worker to create or restart. After the
-deploy, verify `/ready`, log in and open `/analytics`, then open a current
-station detail and confirm the “W pobliżu” section. The exact post-deploy
+Phase D changes only the API and frontend. `rf-api` and `rf-frontend` were
+deployed at `sha-ef167d0`; there is no migration job to rerun and no worker to
+create or restart. `/ready` returns 200. After login, `/analytics` and a current
+station’s “W pobliżu” section are the live checks; the exact post-deploy
 commands live in [`deploy/coolify.md`](../deploy/coolify.md#post-deploy-checks).
+The production data smoke is still an operator checklist item; CI and local
+gates cover the code paths.
 
 ## Deferred (not Phase D)
 

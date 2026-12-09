@@ -57,22 +57,23 @@
 
 ## Open items
 
-1. **C14a malformed-row diagnosis (next check 2026-12-09 00:14 UTC).**
-   The 2026-12-08 run still had 69,526 malformed records and
-   `thirteen_column=0`; the append-only 13-column fix did not match the data.
-   PR #94 adds a field-length histogram and tries both 13-column layouts
-   (missing trailing `averageSignal` and missing middle `unit`) behind the
-   existing coordinate validation. The next run will either recover the rows
-   or identify the exact rejected field counts. Until then the map serves the
-   38,274 confirmed cells.
+1. **C14a malformed-row diagnosis (next check 2026-12-09 13:28 UTC).**
+   The 13-column theory was wrong. The 2026-12-09 12:13 run logged
+   `malformed_lengths={14: 69537}` and `thirteen_column=0`: the rejected rows
+   have the documented 14 columns and fail a later field/layout validation.
+   PR #101 adds per-reason counters (`layout`, `mcc`, `mnc`, `lac`, `cid`,
+   `unit`) plus first examples; the worker is on `c9d2724`. Until the next
+   check, the map serves the 38,231 confirmed cells from that run.
 2. **Permission-gated sources.** OpenAIP, IMGW, PeeringDB, GPSJam,
    SOTA/POTA/IOTA, HamQTH, TGIF/FreeDMR/EchoLink/RadioID/NXDN, GFW, and EFIS
    stay disabled or link-out only until written terms are on file.
 3. **APRS / DVRef.** Both require a real licensed callsign; never invent one.
-4. **Optional C4b polish.** A Playwright smoke for the satellite toggle and a
-   future satellite detail panel; positions are predictions, not ephemerides.
-5. **Dependency PRs.** Dependabot has grouped cargo/npm/actions/docker PRs open;
-   triage them separately from Phase C behavior.
+4. **Optional C4b polish.** The Playwright smoke is delivered; a satellite
+   detail panel and richer position filtering remain future work. Positions are
+   predictions, not ephemerides.
+5. **Dependency PRs / fleet.** The Dependabot cargo/npm/actions/docker groups
+   were merged; all 25 deployed `worker-runtime` apps share `c3aae3d`. Phase D
+   is recorded separately in `docs/phase-d-closure.md`.
 
 ## Lessons
 
