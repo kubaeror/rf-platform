@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -42,6 +42,7 @@ beforeEach(() => {
   listRequests.length = 0
   detailRequests.length = 0
   useUiStore.getState().resetUiState()
+  window.history.replaceState(null, '', '/bts')
 })
 
 function ukeLicense() {
@@ -238,6 +239,10 @@ describe('BtsPage', () => {
     expect(params?.get('offset')).toBe('0')
     expect(params?.get('source')).toBeNull()
     expect(params?.has('as_of')).toBe(false)
+
+    const attribution = screen.getByTestId('bts-attribution')
+    expect(attribution).toHaveTextContent(CELLS_ATTRIBUTION)
+    expect(attribution).toHaveTextContent('CC BY-SA 4.0')
   })
 
   it('labels matched, UKE-only, and OpenCelliD-only sites', async () => {
@@ -290,6 +295,18 @@ describe('BtsPage', () => {
       expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('50')
     })
 
+    await selectOption(user, 'Filtr źródła BTS', 'Z pozwoleniem UKE')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('source')).toBe('uke')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
+    await selectOption(user, 'Filtr źródła BTS', 'Z obserwacją OpenCelliD')
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('source')).toBe('opencellid')
+      expect(listRequests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
     await selectOption(user, 'Filtr źródła BTS', 'Połączone')
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('source')).toBe('matched')
@@ -304,18 +321,28 @@ describe('BtsPage', () => {
   })
 
   it('debounces the search and sends it as q', async () => {
-    const user = userEvent.setup()
     server.use(btsListHandler(makeList([makeSite()])))
 
     renderPage()
 
     await screen.findByTestId('bts-row')
     const before = listRequests.length
+    const input = screen.getByRole('searchbox', {
+      name: 'Szukaj stacji bazowych',
+    })
 
-    await user.type(
-      screen.getByRole('searchbox', { name: 'Szukaj stacji bazowych' }),
-      'Orange',
-    )
+    fireEvent.change(input, { target: { value: 'O' } })
+    // The debounce is 250 ms; the first change alone must not issue a request.
+    expect(listRequests).toHaveLength(before)
+
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('O')
+    })
+
+    fireEvent.change(input, { target: { value: 'Orange' } })
+    // The next debounce window has not elapsed, so the previous q is still the
+    // only one sent; the eventual request carries the final value.
+    expect(listRequests.at(-1)?.searchParams.get('q')).toBe('O')
 
     await waitFor(() => {
       expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
@@ -363,6 +390,33 @@ describe('BtsPage', () => {
       await within(drawer).findByRole('heading', { name: 'Pozwolenia UKE' }),
     ).toBeInTheDocument()
     expect(detailRequests).toContain(ORANGE_KEY)
+  })
+
+  it('writes and removes the site query parameter when the drawer opens and closes', async () => {
+    const user = userEvent.setup()
+    const site = makeSite()
+    server.use(
+      btsListHandler(makeList([site])),
+      btsDetailHandler(makeDetail(site)),
+    )
+
+    renderPage()
+
+    const row = await screen.findByTestId('bts-row')
+    await user.click(within(row).getByRole('button', { name: 'Szczegóły' }))
+
+    const drawer = await screen.findByTestId('bts-detail-drawer')
+    expect(new URLSearchParams(window.location.search).get('site')).toBe(
+      ORANGE_KEY,
+    )
+
+    await user.click(within(drawer).getByRole('button', { name: 'Close' }))
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).has('site')).toBe(
+        false,
+      )
+    })
+    expect(window.location.pathname).toBe('/bts')
   })
 
   it('shows UKE attribution only for a UKE-only site', async () => {

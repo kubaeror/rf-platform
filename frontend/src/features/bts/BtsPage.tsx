@@ -9,7 +9,10 @@ import {
   SearchField,
 } from '@/features/broadcast/BroadcastListParts'
 import { POLAND_BOUNDS } from '@/features/map/mapConfig'
-import { useDebouncedValue } from '@/features/open-data/useOpenData'
+import {
+  OPEN_DATA_PAGE_SIZE,
+  useDebouncedValue,
+} from '@/features/open-data/useOpenData'
 import { useUiStore } from '@/stores/ui'
 import type { BtsListParams, BtsSiteSummary } from '@/types/api'
 
@@ -17,8 +20,8 @@ import { BtsDetailDrawer } from './BtsDetailDrawer'
 import { BtsTable } from './BtsTable'
 import {
   BTS_NETWORK_TYPES,
+  BTS_OPENCELLID_ATTRIBUTION,
   BTS_OPENCELLID_LICENSE,
-  BTS_PAGE_SIZE,
   BTS_SOURCE_OPTIONS,
   BTS_OPERATORS,
   BTS_STATUSES,
@@ -122,13 +125,15 @@ function QueryError({
           ? 'Nie udało się odświeżyć katalogu BTS. Pokazuję ostatnie znane dane.'
           : 'Nie udało się pobrać katalogu BTS.'}
       </p>
-      <button
+      <Button
         type="button"
-        className="mt-2 min-h-8 underline underline-offset-4"
+        variant="ghost"
+        size="sm"
+        className="mt-2 underline underline-offset-4"
         onClick={onRetry}
       >
         Spróbuj ponownie
-      </button>
+      </Button>
     </div>
   )
 }
@@ -169,7 +174,7 @@ export function BtsPage() {
       operator: operator === ALL ? undefined : operator,
       network_type: networkType === ALL ? undefined : networkType,
       status: status === ALL ? undefined : status,
-      limit: BTS_PAGE_SIZE,
+      limit: OPEN_DATA_PAGE_SIZE,
       offset,
     }),
     [bbox, networkType, offset, operator, query, source, status],
@@ -381,8 +386,13 @@ export function BtsPage() {
           {`Źródła: UKE — pozwolenia (${BTS_UKE_LICENSE}) · OpenCelliD — obserwacje (${BTS_OPENCELLID_LICENSE}).`}
         </p>
         <p>
+          Katalog połączony jest udostępniany na licencji CC BY-SA 4.0; źródła
+          zachowują własne warunki: UKE — CC BY 4.0, OpenCelliD — CC BY-SA 4.0.
+        </p>
+        <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
+        <p>
           Pozycje komórek OpenCelliD są szacowane; pełna atrybucja źródła
-          znajduje się w szczegółach stacji.
+          znajduje się również w szczegółach stacji.
         </p>
         <p>
           <a

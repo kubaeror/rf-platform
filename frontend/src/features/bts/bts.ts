@@ -26,9 +26,6 @@ export const BTS_OPENCELLID_LICENSE = CELLS_LICENSE
 export const BTS_OPENCELLID_ATTRIBUTION = CELLS_ATTRIBUTION
 export const BTS_ESTIMATED_NOTE = CELLS_APPROXIMATE_NOTE
 
-/** Rows requested per page; matches the shared Pagination component. */
-export const BTS_PAGE_SIZE = 50
-
 /** Every source filter accepted by `GET /api/v1/bts?source=`. */
 export const BTS_SOURCES = [
   'all',
@@ -45,8 +42,8 @@ export const BTS_SOURCE_OPTIONS: readonly {
   label: string
 }[] = [
   { value: 'all', label: 'Wszystkie źródła' },
-  { value: 'uke', label: 'Tylko pozwolenia UKE' },
-  { value: 'opencellid', label: 'Tylko obserwacje OpenCelliD' },
+  { value: 'uke', label: 'Z pozwoleniem UKE' },
+  { value: 'opencellid', label: 'Z obserwacją OpenCelliD' },
   { value: 'matched', label: 'Połączone' },
   { value: 'ambiguous', label: 'Wymagające weryfikacji' },
 ]
