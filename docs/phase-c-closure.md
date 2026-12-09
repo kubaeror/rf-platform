@@ -57,13 +57,16 @@
 
 ## Open items
 
-1. **C14a malformed-row diagnosis (next check 2026-12-09 13:28 UTC).**
+1. **C14a malformed-row diagnosis (next check 2026-12-10 02:18 UTC).**
    The 13-column theory was wrong. The 2026-12-09 12:13 run logged
    `malformed_lengths={14: 69537}` and `thirteen_column=0`: the rejected rows
    have the documented 14 columns and fail a later field/layout validation.
    PR #101 adds per-reason counters (`layout`, `mcc`, `mnc`, `lac`, `cid`,
-   `unit`) plus first examples; the worker is on `c9d2724`. Until the next
-   check, the map serves the 38,231 confirmed cells from that run.
+   `unit`) plus first examples; the worker is on `c9d2724`. The 13:20 restart
+   found the local daily budget exhausted until 2026-12-10 00:05, and the
+   upstream export is refreshed after 02:00 GMT. The next forced run is
+   02:10 with a log read at 02:18. Until then, the map serves the 38,231
+   confirmed cells from the 12:13 run.
 2. **Permission-gated sources.** OpenAIP, IMGW, PeeringDB, GPSJam,
    SOTA/POTA/IOTA, HamQTH, TGIF/FreeDMR/EchoLink/RadioID/NXDN, GFW, and EFIS
    stay disabled or link-out only until written terms are on file.
