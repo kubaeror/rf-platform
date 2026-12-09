@@ -205,6 +205,39 @@ export interface HistoryItem {
   created_at: string
 }
 
+/** One current external feature near a UKE station. */
+export interface NearbyItem {
+  id: string
+  name: string | null
+  distance_m: number
+  source_url: string | null
+  license: string | null
+  attribution: string | null
+  precision: string | null
+  range_m: number | null
+  samples: number | null
+}
+
+/** One external source group inside the nearby radius. */
+export interface NearbyGroup {
+  kind: string
+  source: string
+  license: string
+  attribution: string
+  /** Pre-cap group total. */
+  count: number
+  truncated: boolean
+  items: NearbyItem[]
+}
+
+/** Current nearby cross-reference for one UKE station. */
+export interface NearbyResponse {
+  station_id: string
+  radius_m: number
+  station_location: GeoPoint | null
+  groups: NearbyGroup[]
+}
+
 export interface Page<T> {
   items: T[]
   total: number

@@ -32,6 +32,19 @@ export const stationHandlers = [
   http.get('/api/v1/stations', () =>
     HttpResponse.json({ items: [], total: 0, limit: 100, offset: 0 }),
   ),
+  /**
+   * Every current station detail now loads its “W pobliżu” panel. A default
+   * empty response keeps unrelated station-detail tests from hitting an
+   * unhandled route; nearby-specific tests override it.
+   */
+  http.get('/api/v1/stations/:id/nearby', ({ params }) =>
+    HttpResponse.json({
+      station_id: params.id,
+      radius_m: 5000,
+      station_location: { lat: 52.2297, lon: 21.0122 },
+      groups: [],
+    }),
+  ),
 ]
 
 /**
