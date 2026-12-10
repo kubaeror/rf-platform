@@ -1,5 +1,5 @@
-//! Schema tests for migration 0040 derived BTS tables, catalog seeds, and the
-//! least-privilege matcher role.
+//! Schema tests for migrations 0040–0041 derived BTS tables, catalog seeds,
+//! and the least-privilege matcher role.
 //!
 //! Run with a local PostGIS database and Redis:
 //! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \

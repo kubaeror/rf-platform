@@ -1653,3 +1653,164 @@ async fn uke_site_changes_never_create_aliases(pool: PgPool) {
         "UKE keys are stable by design; a disappearing UKE site is not aliased"
     );
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn alias_retargets_when_the_same_old_key_disappears_again(pool: PgPool) {
+    set_cell_sequence(&pool, 1_000).await;
+    let first = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:9:1:retarget-a", "LTE", Some(9), Some((21.0, 52.2))),
+    )
+    .await;
+    let second = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:retarget-b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(40.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool).await.expect("run 1").expect("a run");
+    let old_key = bts_matcher::cell_site_key(first.min(second));
+
+    set_cell_sequence(&pool, 500).await;
+    let first_target = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:retarget-c",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(20.0))),
+        ),
+    )
+    .await;
+    let first_target_key = bts_matcher::cell_site_key(first_target);
+
+    run_matcher(&pool).await.expect("run 2").expect("a run");
+    assert_eq!(
+        alias_rows(&pool).await,
+        vec![(
+            old_key.clone(),
+            first_target_key.clone(),
+            "cluster_membership_changed".to_string(),
+        )]
+    );
+
+    // Make the old anchor a lone cell site again so the same alias key becomes
+    // a previous `cell:` site in the following rebuild.
+    sqlx::query(
+        "UPDATE cell_sites
+         SET location = ST_SetSRID(ST_MakePoint(21.0, 52.6), 4326)::geography
+         WHERE id = $1",
+    )
+    .bind(first)
+    .execute(&pool)
+    .await
+    .expect("move the old anchor away");
+    run_matcher(&pool).await.expect("run 3").expect("a run");
+    assert!(
+        site_rows(&pool).await.iter().any(|site| site.0 == old_key),
+        "the old anchor key is a current site again"
+    );
+    assert_eq!(
+        alias_rows(&pool).await,
+        vec![(
+            old_key.clone(),
+            first_target_key,
+            "cluster_membership_changed".to_string(),
+        )],
+        "the existing alias is untouched while its source key is a real site"
+    );
+
+    // A lower-id cell joins the reappeared cluster, so the same old key
+    // disappears again and must retarget instead of creating a second row.
+    set_cell_sequence(&pool, 300).await;
+    let new_anchor = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:retarget-d",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.6 + lat_offset(40.0))),
+        ),
+    )
+    .await;
+    let new_key = bts_matcher::cell_site_key(new_anchor);
+
+    run_matcher(&pool).await.expect("run 4").expect("a run");
+    assert!(
+        !site_rows(&pool).await.iter().any(|site| site.0 == old_key),
+        "the old key disappears again"
+    );
+    assert_eq!(
+        alias_rows(&pool).await,
+        vec![(old_key, new_key, "cluster_membership_changed".to_string(),)],
+        "ON CONFLICT updates the same alias row to the new target"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn cluster_matched_to_uke_does_not_create_a_uke_alias(pool: PgPool) {
+    set_cell_sequence(&pool, 1_000).await;
+    let first = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:uke-alias-a",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2)),
+        ),
+    )
+    .await;
+    let second = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:uke-alias-b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(40.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool).await.expect("run 1").expect("a run");
+    let old_key = bts_matcher::cell_site_key(first.min(second));
+    assert_eq!(member_count(&pool, &old_key, "OPENCELLID").await, 2);
+    assert!(alias_rows(&pool).await.is_empty());
+
+    // The cells later match a UKE permit: their site becomes a `uke:` key, so
+    // the old `cell:` key must not alias a non-cell target.
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-UKE", "LTE", 52.2, 21.0).operator(plus, "ALIAS-UKE"),
+    )
+    .await;
+    for cell_id in [first, second] {
+        sqlx::query("UPDATE cell_sites SET mnc = 1 WHERE id = $1")
+            .bind(cell_id)
+            .execute(&pool)
+            .await
+            .expect("retarget the cell to a verified MNC");
+    }
+
+    run_matcher(&pool).await.expect("run 2").expect("a run");
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1);
+    assert!(sites[0].0.starts_with("uke:"));
+    assert_eq!(sites[0].2, "MATCHED");
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 2);
+    assert!(
+        !sites.iter().any(|site| site.0 == old_key),
+        "the old cell key is gone"
+    );
+    assert!(
+        alias_rows(&pool).await.is_empty(),
+        "a cell cluster that now matches UKE must not create a cell-to-uke alias"
+    );
+}

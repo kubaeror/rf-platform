@@ -127,7 +127,8 @@ imports as `IOT` with an 880–960 MHz band.
 worker is DB-only: `fetch_mode='DATABASE'`, hourly (`3600s`), no network, no
 API key, and no secret. It reads `network_sites` (`site_category='BTS'`),
 active `cell_sites`, `operators`, and the catalogs, then rebuilds
-`bts_sites`/`bts_site_members` in one transaction. It never inserts, updates,
+`bts_sites`/`bts_site_members` and maintains `bts_site_aliases` (old `cell:`
+keys whose cells moved together) in one transaction. It never inserts, updates,
 or deletes a raw `network_sites` or `cell_sites` row; a full rebuild is
 idempotent and a failed run leaves the previous derived snapshot intact.
 

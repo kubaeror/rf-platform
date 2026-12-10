@@ -10,20 +10,22 @@ The checker and bootstrap run as the owner; `check-db-roles.sh` also needs
 **`CREATEROLE` prerequisite:** the owner/migration role must be able to create
 roles. Migration `0040` creates a NOLOGIN `rf_bts_matcher` skeleton so fresh
 `#[sqlx::test]` databases have the real role; `bootstrap-db-roles.sh` then
-converges its LOGIN and password. The Coolify owner is the PostGIS superuser,
-so this works there; a managed owner without `CREATEROLE` fails the migration.
+converges its LOGIN and password. Migration `0041` adds the
+`bts_site_aliases` stable-cluster table and its matcher/API grants. The Coolify
+owner is the PostGIS superuser, so this works there; a managed owner without
+`CREATEROLE` fails the migration.
 
 ## Roles
 
 | Role | Used by | Access |
 | --- | --- | --- |
-| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables; `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
+| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables and the SELECT-only `bts_site_aliases` alias table (migration 0041); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
 | `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids` and `city_centroid_unique`; `USAGE/SELECT` on sequences. No access to `users`, `sessions`, or `watchdogs`. |
 | `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
 | `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state`; `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, and `stations` (channel alerts read the current station row); `USAGE/SELECT` on sequences. No writes to `users` or `sessions`; no history or heartbeat writes. |
 | `rf_backup` | `pg_dump` | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view; `USAGE/SELECT` on sequences. No writes, no `TEMP`. |
 | `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences. No `TEMP`. |
-| `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`; `USAGE` on `bts_site_members_id_seq` and `worker_runs_id_seq` only. No DML on `network_sites`/`cell_sites`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
+| `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); `USAGE` on `bts_site_members_id_seq` and `worker_runs_id_seq` only. No DML on `network_sites`/`cell_sites`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
 
 `rf_ingestor` also reads the `city_centroid_unique` view used by geocoding.
 `rf_watchdog` reads `stations` for channel alert titles and coordinates.
