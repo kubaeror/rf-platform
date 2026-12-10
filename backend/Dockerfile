@@ -9,6 +9,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && apt-get upgrade -y \
+    && apt-get install -y --only-upgrade libc6 libc-bin \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home rf
 COPY --from=builder /app/target/release/api-server /usr/local/bin/api-server
