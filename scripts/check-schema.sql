@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0040_bts_category.sql.
+-- 0041_bts_site_aliases.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -7308,7 +7308,8 @@ DECLARE
     spec text;
     specs text[] := ARRAY[
         'bts_sites:site_key,operator_key,location,location_precision,match_state,confidence,match_method,refreshed_at,first_seen_at,last_seen_at,created_at,updated_at',
-        'bts_site_members:id,site_key,source_key,network_site_id,cell_site_id,confidence,match_method,created_at'
+        'bts_site_members:id,site_key,source_key,network_site_id,cell_site_id,confidence,match_method,created_at',
+        'bts_site_aliases:alias_key,site_key,reason,created_at'
     ];
     tbl text;
     cols text[];
@@ -7387,6 +7388,18 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'bts_sites.match_method must be nullable';
     END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_site_aliases'
+          AND column_name = 'created_at'
+          AND is_nullable = 'NO'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_aliases.created_at must default to now()';
+    END IF;
 END
 $$;
 
@@ -7397,7 +7410,8 @@ DECLARE
         'bts_sites:bts_sites_location_gist:gist:location',
         'bts_sites:bts_sites_match_state_idx:btree:match_state',
         'bts_sites:bts_sites_operator_key_idx:btree:operator_key',
-        'bts_site_members:bts_site_members_site_key_idx:btree:site_key'
+        'bts_site_members:bts_site_members_site_key_idx:btree:site_key',
+        'bts_site_aliases:bts_site_aliases_site_key_idx:btree:site_key'
     ];
     tbl text;
     idx text;
@@ -7484,7 +7498,9 @@ DECLARE
         'bts_site_members:bts_site_members_confidence_chk:c',
         'bts_site_members:bts_site_members_site_key_fkey:f',
         'bts_site_members:bts_site_members_network_site_id_fkey:f',
-        'bts_site_members:bts_site_members_cell_site_id_fkey:f'
+        'bts_site_members:bts_site_members_cell_site_id_fkey:f',
+        'bts_site_aliases:bts_site_aliases_pkey:p',
+        'bts_site_aliases:bts_site_aliases_not_self_chk:c'
     ];
     tbl text;
     con text;
@@ -7522,6 +7538,17 @@ BEGIN
           AND confdeltype = 'c'
     ) THEN
         RAISE EXCEPTION 'bts_site_members foreign keys must all cascade on delete';
+    END IF;
+
+    -- `bts_site_aliases` is a logical reference only. A foreign key (even
+    -- without cascade) would block the matcher's full `bts_sites` rebuild.
+    IF EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.bts_site_aliases')
+          AND contype = 'f'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_aliases must not have a foreign key to bts_sites';
     END IF;
 END
 $$;

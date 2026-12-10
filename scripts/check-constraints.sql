@@ -1856,6 +1856,43 @@ BEGIN
     NULL;
   END;
 
+  -- Stable cluster aliases have no foreign key: the derived-site rebuild must
+  -- never cascade an alias away. The self check rejects an alias of itself and
+  -- the primary key keeps one row per old cluster key.
+  INSERT INTO bts_sites
+      (site_key, operator_key, location_precision, match_state, confidence,
+       refreshed_at)
+  VALUES ('cell:777777', 'orange', 'ESTIMATED', 'OPENCELLID_ONLY', 0, now());
+
+  INSERT INTO bts_site_aliases (alias_key, site_key, reason)
+  VALUES ('cell:666666', 'cell:777777', 'cluster_membership_changed');
+
+  BEGIN
+    INSERT INTO bts_site_aliases (alias_key, site_key, reason)
+    VALUES ('cell:555555', 'cell:555555', 'cluster_membership_changed');
+    RAISE EXCEPTION 'self-referential bts alias accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_aliases (alias_key, site_key, reason)
+    VALUES ('cell:666666', 'cell:777777', 'cluster_membership_changed');
+    RAISE EXCEPTION 'duplicate bts alias accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  DELETE FROM bts_sites WHERE site_key = 'cell:777777';
+
+  IF NOT EXISTS (
+      SELECT 1 FROM bts_site_aliases WHERE alias_key = 'cell:666666'
+  ) THEN
+    RAISE EXCEPTION 'deleting a bts site cascaded its alias';
+  END IF;
+
+  DELETE FROM bts_site_aliases WHERE alias_key = 'cell:666666';
+
   IF (SELECT count(*) FROM network_sites) <> v_network_sites_seeded THEN
     RAISE EXCEPTION 'BTS writes changed the UKE network_sites count';
   END IF;

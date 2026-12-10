@@ -152,7 +152,8 @@ rf-platform/
     │   ├── 0037_phase_c12a_maritime.sql
     │   ├── 0038_phase_c13a_atlas_probes.sql
     │   ├── 0039_phase_c14a_opencellid.sql
-    │   └── 0040_bts_category.sql
+    │   ├── 0040_bts_category.sql
+    │   └── 0041_bts_site_aliases.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -675,7 +676,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0040` (`EXPECTED_SCHEMA_VERSION` 40).
+The current schema is migration `0041` (`EXPECTED_SCHEMA_VERSION` 41).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -711,12 +712,15 @@ feed**: a current-only layer over UKE `network_sites` and OpenCelliD
 `cell_sites`. Its `bts-matcher` worker is DB-only (`fetch_mode='DATABASE'`, no
 network, no secret); `acquisition_mode='AUTO_BULK'` is nominal for this DB-only
 worker and implies no fetch URL, budget, or key. It writes only
-`bts_sites`/`bts_site_members`, never a raw row. `bts_sites` stores no licence:
-per-source **UKE CC BY 4.0** and **OpenCelliD CC BY-SA 4.0** attribution is
-derived from the visible members at read time, and ShareAlike applies to the
-derived layer. The matcher runs hourly and reuses the stable
-`uke:<16 hex>`/`cell:<id>` `site_key`; `location_precision` is `UKE_PERMIT`,
-`ESTIMATED`, or `UNKNOWN`, never an exact antenna position. The data-status
+`bts_sites`/`bts_site_members`/`bts_site_aliases`, never a raw row. `bts_sites`
+stores no licence: per-source **UKE CC BY 4.0** and **OpenCelliD CC BY-SA 4.0**
+attribution is derived from the visible members at read time, and ShareAlike
+applies to the derived layer. The matcher runs hourly and reuses the stable
+`uke:<16 hex>`/`cell:<id>` `site_key`; when a cluster's anchor disappears but
+all of its cells move together, the old `cell:` key is kept as a stable alias
+in `bts_site_aliases`, while list/MVT never expose alias rows.
+`location_precision` is `UKE_PERMIT`, `ESTIMATED`, or `UNKNOWN`, never an exact
+antenna position. The data-status
 summary separates the raw UKE BTS subtotal, the derived canonical/matched/
 ambiguous counts, and the active OpenCelliD inventory. The shared
 fetch-budget engine reserves one unit per worker run, not per HTTP request: a
@@ -858,7 +862,7 @@ service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
 | `rf_watchdog` | Watchdog matcher and dispatcher. |
 | `rf_backup` | Read-only `pg_dump` job (`BACKUP_DATABASE_URL`). |
 | `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
-| `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, or `spatial_ref_sys`. |
+| `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `bts_site_aliases`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, or `spatial_ref_sys`. |
 
 Export the owner URL and seven role passwords, then bootstrap and assert the
 matrix:
@@ -1289,7 +1293,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0040`
+secrets and must never be baked into the image or CI. Deploy migration `0041`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1692,7 +1696,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `33`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `41`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is

@@ -6,6 +6,7 @@
 //!     REDIS_URL=redis://127.0.0.1:6379 \
 //!     cargo test -p api-server --test bts_schema -- --ignored`
 
+use api_server::EXPECTED_SCHEMA_VERSION;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -197,6 +198,204 @@ async fn bts_site_members_rejects_mismatched_source_identities(pool: PgPool) {
         .expect("rollback to savepoint");
 
     tx.rollback().await.expect("rollback");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_aliases_have_the_expected_shape(pool: PgPool) {
+    let columns: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'bts_site_aliases'
+         ORDER BY ordinal_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("bts_site_aliases columns");
+
+    assert_eq!(
+        columns,
+        vec![
+            (
+                "alias_key".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "site_key".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "reason".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "created_at".to_string(),
+                "timestamp with time zone".to_string(),
+                "NO".to_string(),
+                Some("now()".to_string()),
+            ),
+        ],
+        "the alias table shape must stay stable"
+    );
+
+    let primary_key: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid)
+         FROM pg_constraint
+         WHERE conname = 'bts_site_aliases_pkey'
+           AND conrelid = 'public.bts_site_aliases'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("alias primary key");
+    assert_eq!(primary_key, "PRIMARY KEY (alias_key)");
+
+    let self_check: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid)
+         FROM pg_constraint
+         WHERE conname = 'bts_site_aliases_not_self_chk'
+           AND conrelid = 'public.bts_site_aliases'::regclass
+           AND contype = 'c'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("alias self-check");
+    assert!(
+        self_check.contains("alias_key <> site_key"),
+        "the self-alias CHECK must compare both keys: {self_check}"
+    );
+
+    let index: (bool, String) = sqlx::query_as(
+        "SELECT i.indisunique, pg_get_indexdef(i.indexrelid, 1, true)
+         FROM pg_index i
+         JOIN pg_class ic ON ic.oid = i.indexrelid
+         JOIN pg_class tc ON tc.oid = i.indrelid
+         WHERE ic.relname = 'bts_site_aliases_site_key_idx'
+           AND tc.relname = 'bts_site_aliases'
+           AND tc.relnamespace = 'public'::regnamespace",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("alias site_key index");
+    assert_eq!(index, (false, "site_key".to_string()));
+
+    let foreign_keys: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM pg_constraint
+         WHERE conrelid = 'public.bts_site_aliases'::regclass AND contype = 'f'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("alias foreign keys");
+    assert_eq!(
+        foreign_keys, 0,
+        "bts_site_aliases must not reference bts_sites: the matcher rebuild deletes and recreates the target rows"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_aliases_reject_self_aliases_and_survive_a_target_delete(pool: PgPool) {
+    insert_bts_site(&pool, "cell:700", "OPENCELLID_ONLY").await;
+
+    let error = sqlx::query(
+        "INSERT INTO bts_site_aliases (alias_key, site_key, reason)
+         VALUES ('cell:700', 'cell:700', 'cluster_membership_changed')",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("an alias must not point at itself");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "the self-alias CHECK must reject alias_key = site_key: {error}"
+    );
+
+    sqlx::query(
+        "INSERT INTO bts_site_aliases (alias_key, site_key, reason)
+         VALUES ('cell:699', 'cell:700', 'cluster_membership_changed')",
+    )
+    .execute(&pool)
+    .await
+    .expect("a cluster alias");
+
+    sqlx::query("DELETE FROM bts_sites WHERE site_key = 'cell:700'")
+        .execute(&pool)
+        .await
+        .expect("delete the alias target");
+
+    let alias: (String, Option<String>) = sqlx::query_as(
+        "SELECT site_key, created_at::text
+         FROM bts_site_aliases WHERE alias_key = 'cell:699'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the alias survives a target delete because there is no foreign key");
+    assert_eq!(alias.0, "cell:700", "the orphan keeps its logical target");
+    assert!(alias.1.is_some(), "created_at is populated by default");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_aliases_grant_the_matcher_dml_and_the_api_select(pool: PgPool) {
+    for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(
+                 'rf_bts_matcher', 'public.bts_site_aliases', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("matcher alias privilege");
+        assert!(
+            granted,
+            "rf_bts_matcher must have {privilege} on bts_site_aliases"
+        );
+    }
+
+    for privilege in ["SELECT"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege('rf_api', 'public.bts_site_aliases', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("api alias privilege");
+        assert!(granted, "rf_api must have {privilege} on bts_site_aliases");
+    }
+    for privilege in ["INSERT", "UPDATE", "DELETE", "TRUNCATE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege('rf_api', 'public.bts_site_aliases', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("api alias denial");
+        assert!(
+            !granted,
+            "rf_api must not have {privilege} on bts_site_aliases: aliases are matcher-owned"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn schema_version_is_41(pool: PgPool) {
+    let applied: Option<i64> =
+        sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&pool)
+            .await
+            .expect("applied migration version");
+    assert_eq!(applied, Some(41), "migration 0041 must be applied");
+    assert_eq!(
+        EXPECTED_SCHEMA_VERSION, 41,
+        "the binary must require the alias migration"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -542,6 +741,32 @@ async fn bts_matcher_role_writes_derived_tables_but_not_raw_tables(pool: PgPool)
     .execute(&mut *tx)
     .await
     .expect("the matcher may delete a member");
+
+    sqlx::query(
+        "INSERT INTO bts_site_aliases (alias_key, site_key, reason)
+         VALUES ('cell:700008', 'uke:0000000000000007',
+                 'cluster_membership_changed')",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the matcher may insert a stable alias");
+    sqlx::query(
+        "UPDATE bts_site_aliases SET reason = 'cluster_membership_changed'
+         WHERE alias_key = 'cell:700008'",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the matcher may update a stable alias");
+    let alias_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bts_site_aliases WHERE alias_key = 'cell:700008'")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("the matcher may read its stable aliases");
+    assert_eq!(alias_rows, 1);
+    sqlx::query("DELETE FROM bts_site_aliases WHERE alias_key = 'cell:700008'")
+        .execute(&mut *tx)
+        .await
+        .expect("the matcher may delete a stable alias");
 
     sqlx::query(
         "INSERT INTO worker_heartbeats (worker, status, last_started_at)

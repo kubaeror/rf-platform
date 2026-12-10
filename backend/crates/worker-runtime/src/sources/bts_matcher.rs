@@ -2,8 +2,16 @@
 //!
 //! The matcher is DB-only. It reads the UKE `network_sites` BTS permits, the
 //! OpenCelliD `cell_sites` observations, the operator names, and the source
-//! gates. It writes only the disposable `bts_sites` / `bts_site_members`
-//! layer; the raw source tables are never inserted, updated, or deleted here.
+//! gates. It writes only the disposable `bts_sites` / `bts_site_members` /
+//! `bts_site_aliases` layer; the raw source tables are never inserted, updated,
+//! or deleted here.
+//!
+//! A cluster's `cell:{id}` key is its current minimum member id, so it can move
+//! when cluster membership changes. Before rebuilding, the matcher records the
+//! previous `cell:` sites and their member cells; after building, an old key
+//! that no longer exists becomes an alias only when every one of its cells now
+//! belongs to exactly one new `cell:` site. Aliases are never created for UKE
+//! keys, which are stable by design.
 //!
 //! Matching is deliberately conservative:
 //!   * only the four verified Polish MNCs resolve to an operator key; every
@@ -305,6 +313,20 @@ struct DerivedMember {
     match_method: &'static str,
 }
 
+/// One `cell:{id}` site and its member cells from the previous derived
+/// snapshot, captured before the rebuild deletes it.
+#[derive(Debug, sqlx::FromRow)]
+struct PreviousCellSite {
+    site_key: String,
+    cell_ids: Vec<i64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DerivedAlias {
+    alias_key: String,
+    site_key: String,
+}
+
 // ---------------------------------------------------------------------------
 // Run
 // ---------------------------------------------------------------------------
@@ -363,7 +385,10 @@ async fn run_inner(
 
     // A full rebuild: the derived rows are disposable and every run rewrites
     // them. The deletes stay inside the transaction so a later failure leaves
-    // the previous snapshot intact.
+    // the previous snapshot intact. Previous `cell:` sites are captured first,
+    // because the rebuild is the only place that still knows which cells used
+    // to share a cluster key.
+    let previous_cell_sites = load_previous_cell_sites(&mut tx).await?;
     sqlx::query("DELETE FROM bts_site_members")
         .execute(&mut *tx)
         .await?;
@@ -427,6 +452,9 @@ async fn run_inner(
     insert_sites(&mut tx, &sites, now).await?;
     insert_members(&mut tx, &members).await?;
 
+    let aliases = derive_cluster_aliases(&previous_cell_sites, &sites, &members);
+    insert_aliases(&mut tx, &aliases).await?;
+
     sqlx::query(
         "INSERT INTO source_freshness
              (source_key, last_success_at, last_attempt_at, last_error, stale,
@@ -457,6 +485,7 @@ async fn run_inner(
         cells = cells.len(),
         sites = sites.len(),
         members = members.len(),
+        aliases = aliases.len(),
         "derived BTS sites rebuilt"
     );
     Ok(Some(stats))
@@ -943,6 +972,98 @@ async fn insert_members(
                 .push_bind(member.confidence)
                 .push_bind(member.match_method);
         });
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Stable cluster aliases
+// ---------------------------------------------------------------------------
+
+async fn load_previous_cell_sites(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+) -> Result<Vec<PreviousCellSite>> {
+    sqlx::query_as(
+        "SELECT s.site_key,
+                array_agg(m.cell_site_id ORDER BY m.cell_site_id) AS cell_ids
+           FROM bts_sites s
+           JOIN bts_site_members m
+             ON m.site_key = s.site_key
+            AND m.source_key = 'OPENCELLID'
+          WHERE s.site_key LIKE 'cell:%'
+          GROUP BY s.site_key
+          ORDER BY s.site_key",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .context("failed to load previous derived cell sites")
+}
+
+/// An old `cell:` key becomes an alias only when it no longer exists and every
+/// one of its member cells now belongs to exactly one new `cell:` site. Missing
+/// members and split memberships deliberately produce no alias: the old URL
+/// cannot be represented by a single new cluster. UKE keys never qualify.
+fn derive_cluster_aliases(
+    previous: &[PreviousCellSite],
+    sites: &[DerivedSite],
+    members: &[DerivedMember],
+) -> Vec<DerivedAlias> {
+    let current_site_keys: BTreeSet<&str> =
+        sites.iter().map(|site| site.site_key.as_str()).collect();
+    let cell_to_site: HashMap<i64, &str> = members
+        .iter()
+        .filter(|member| member.source_key == "OPENCELLID")
+        .filter_map(|member| {
+            member
+                .cell_site_id
+                .map(|cell_site_id| (cell_site_id, member.site_key.as_str()))
+        })
+        .collect();
+
+    let mut aliases = Vec::new();
+    for old in previous {
+        if !old.site_key.starts_with("cell:") || current_site_keys.contains(old.site_key.as_str()) {
+            continue;
+        }
+        let Some((&first_cell, remaining)) = old.cell_ids.split_first() else {
+            continue;
+        };
+        let Some(&target) = cell_to_site.get(&first_cell) else {
+            continue;
+        };
+        if !target.starts_with("cell:") {
+            continue;
+        }
+        if remaining
+            .iter()
+            .any(|cell_id| cell_to_site.get(cell_id).copied() != Some(target))
+        {
+            continue;
+        }
+        aliases.push(DerivedAlias {
+            alias_key: old.site_key.clone(),
+            site_key: target.to_string(),
+        });
+    }
+    aliases.sort_by(|left, right| left.alias_key.cmp(&right.alias_key));
+    aliases
+}
+
+async fn insert_aliases(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    aliases: &[DerivedAlias],
+) -> Result<()> {
+    for chunk in aliases.chunks(BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO bts_site_aliases (alias_key, site_key, reason) ",
+        );
+        query.push_values(chunk.iter(), |mut row, alias| {
+            row.push_bind(&alias.alias_key)
+                .push_bind(&alias.site_key)
+                .push_bind("cluster_membership_changed");
+        });
+        query.push(" ON CONFLICT (alias_key) DO UPDATE SET site_key = EXCLUDED.site_key");
         query.build().execute(&mut **tx).await?;
     }
     Ok(())
