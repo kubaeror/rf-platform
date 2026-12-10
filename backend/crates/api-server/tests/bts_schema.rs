@@ -1,0 +1,599 @@
+//! Schema tests for migration 0040 derived BTS tables, catalog seeds, and the
+//! least-privilege matcher role.
+//!
+//! Run with a local PostGIS database and Redis:
+//! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
+//!     REDIS_URL=redis://127.0.0.1:6379 \
+//!     cargo test -p api-server --test bts_schema -- --ignored`
+
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use uuid::Uuid;
+
+const OPENCELLID_ATTRIBUTION: &str = "Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.";
+
+async fn insert_bts_site(pool: &PgPool, site_key: &str, match_state: &str) {
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location, location_precision, match_state,
+              confidence, match_method, refreshed_at)
+         VALUES ($1, 'orange',
+                 ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography,
+                 'UKE_PERMIT', $2, 100, 'uke_only', now())",
+    )
+    .bind(site_key)
+    .bind(match_state)
+    .execute(pool)
+    .await
+    .expect("insert bts site");
+}
+
+async fn insert_network_site(pool: &PgPool, business_key: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO network_sites (business_key, source_type, network_type, row_hash)
+         VALUES ($1, 'TEST', 'LTE', repeat('a', 64))
+         RETURNING id",
+    )
+    .bind(business_key)
+    .fetch_one(pool)
+    .await
+    .expect("insert network site")
+}
+
+async fn insert_cell_site(pool: &PgPool, external_id: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO cell_sites
+             (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+         VALUES ('OPENCELLID', $1, 'LTE', 260, now(), 'CC BY-SA 4.0', $2)
+         RETURNING id",
+    )
+    .bind(external_id)
+    .bind(OPENCELLID_ATTRIBUTION)
+    .fetch_one(pool)
+    .await
+    .expect("insert cell site")
+}
+
+async fn insert_member(
+    tx: &mut Transaction<'_, Postgres>,
+    site_key: &str,
+    source_key: &str,
+    network_site_id: Option<Uuid>,
+    cell_site_id: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    insert_member_with_confidence(tx, site_key, source_key, network_site_id, cell_site_id, 50).await
+}
+
+async fn insert_member_with_confidence(
+    tx: &mut Transaction<'_, Postgres>,
+    site_key: &str,
+    source_key: &str,
+    network_site_id: Option<Uuid>,
+    cell_site_id: Option<i64>,
+    confidence: i16,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO bts_site_members
+             (site_key, source_key, network_site_id, cell_site_id, confidence,
+              match_method)
+         VALUES ($1, $2, $3, $4, $5, 'operator_tech_distance')",
+    )
+    .bind(site_key)
+    .bind(source_key)
+    .bind(network_site_id)
+    .bind(cell_site_id)
+    .bind(confidence)
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
+
+fn database_code(error: &sqlx::Error) -> Option<String> {
+    error
+        .as_database_error()
+        .and_then(|database_error| database_error.code())
+        .map(|code| code.to_string())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_sites_rejects_invalid_match_state(pool: PgPool) {
+    insert_bts_site(&pool, "uke:0000000000000001", "MATCHED").await;
+
+    let error = sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location_precision, match_state, confidence,
+              refreshed_at)
+         VALUES ('uke:0000000000000002', 'orange', 'UKE_PERMIT',
+                 'MATCHED_BUT_UNKNOWN', 100, now())",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("an unknown match_state must be rejected");
+
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "match_state must be protected by a CHECK constraint: {error}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_members_rejects_mismatched_source_identities(pool: PgPool) {
+    let network_site_id = insert_network_site(&pool, "bts-member-uke").await;
+    let cell_site_id = insert_cell_site(&pool, "LTE:260:1:100:200:1").await;
+    insert_bts_site(&pool, "uke:0000000000000003", "MATCHED").await;
+
+    let mut tx = pool.begin().await.expect("begin");
+
+    sqlx::query("SAVEPOINT both_identities")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let error = insert_member(
+        &mut tx,
+        "uke:0000000000000003",
+        "UKE",
+        Some(network_site_id),
+        Some(cell_site_id),
+    )
+    .await
+    .expect_err("a member with two raw identities must be rejected");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "the exact-one-identity check must reject both ids: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT both_identities")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    sqlx::query("SAVEPOINT uke_with_cell")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let error = insert_member(
+        &mut tx,
+        "uke:0000000000000003",
+        "UKE",
+        None,
+        Some(cell_site_id),
+    )
+    .await
+    .expect_err("a UKE member must not use a cell_site_id");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "the source check must reject a UKE member with only a cell id: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT uke_with_cell")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    sqlx::query("SAVEPOINT cell_with_network")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let error = insert_member(
+        &mut tx,
+        "uke:0000000000000003",
+        "OPENCELLID",
+        Some(network_site_id),
+        None,
+    )
+    .await
+    .expect_err("an OpenCelliD member must not use a network_site_id");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "the source check must reject an OpenCelliD member with only a network id: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT cell_with_network")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    tx.rollback().await.expect("rollback");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_members_rejects_two_uke_rows_for_one_network_site(pool: PgPool) {
+    let network_site_id = insert_network_site(&pool, "bts-member-duplicate").await;
+    insert_bts_site(&pool, "uke:0000000000000004", "UKE_ONLY").await;
+    insert_bts_site(&pool, "uke:0000000000000005", "UKE_ONLY").await;
+
+    let mut tx = pool.begin().await.expect("begin");
+    insert_member(
+        &mut tx,
+        "uke:0000000000000004",
+        "UKE",
+        Some(network_site_id),
+        None,
+    )
+    .await
+    .expect("first UKE member");
+    let error = insert_member(
+        &mut tx,
+        "uke:0000000000000005",
+        "UKE",
+        Some(network_site_id),
+        None,
+    )
+    .await
+    .expect_err("one network site may belong to only one derived site");
+
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23505"),
+        "the partial unique index must reject a second UKE member: {error}"
+    );
+    tx.rollback().await.expect("rollback");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_members_rejects_duplicate_cell_and_invalid_confidence(pool: PgPool) {
+    let network_site_id = insert_network_site(&pool, "bts-member-cell-duplicate").await;
+    let cell_site_id = insert_cell_site(&pool, "LTE:260:1:100:200:4").await;
+    insert_bts_site(&pool, "uke:0000000000000008", "OPENCELLID_ONLY").await;
+    insert_bts_site(&pool, "uke:0000000000000009", "OPENCELLID_ONLY").await;
+
+    let mut tx = pool.begin().await.expect("begin");
+
+    sqlx::query("SAVEPOINT duplicate_cell")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    insert_member(
+        &mut tx,
+        "uke:0000000000000008",
+        "OPENCELLID",
+        None,
+        Some(cell_site_id),
+    )
+    .await
+    .expect("first OpenCelliD member");
+    let error = insert_member(
+        &mut tx,
+        "uke:0000000000000009",
+        "OPENCELLID",
+        None,
+        Some(cell_site_id),
+    )
+    .await
+    .expect_err("one cell site may belong to only one derived site");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23505"),
+        "the partial unique index must reject a second OpenCelliD member: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT duplicate_cell")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    sqlx::query("SAVEPOINT bad_confidence")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let error = insert_member_with_confidence(
+        &mut tx,
+        "uke:0000000000000008",
+        "UKE",
+        Some(network_site_id),
+        None,
+        101,
+    )
+    .await
+    .expect_err("member confidence above 100 must be rejected");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "the member confidence check must reject 101: {error}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT bad_confidence")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    tx.rollback().await.expect("rollback");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn deleting_a_raw_row_cascades_only_its_member(pool: PgPool) {
+    let network_site_id = insert_network_site(&pool, "bts-cascade-uke").await;
+    let cell_site_id = insert_cell_site(&pool, "LTE:260:1:100:200:2").await;
+    insert_bts_site(&pool, "uke:0000000000000006", "UKE_ONLY").await;
+    insert_bts_site(&pool, "cell:1", "OPENCELLID_ONLY").await;
+
+    let mut tx = pool.begin().await.expect("begin");
+    insert_member(
+        &mut tx,
+        "uke:0000000000000006",
+        "UKE",
+        Some(network_site_id),
+        None,
+    )
+    .await
+    .expect("UKE member");
+    insert_member(&mut tx, "cell:1", "OPENCELLID", None, Some(cell_site_id))
+        .await
+        .expect("OpenCelliD member");
+    tx.commit().await.expect("commit");
+
+    sqlx::query("DELETE FROM network_sites WHERE id = $1")
+        .bind(network_site_id)
+        .execute(&pool)
+        .await
+        .expect("delete network site");
+
+    let uke_members: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bts_site_members WHERE site_key = $1")
+            .bind("uke:0000000000000006")
+            .fetch_one(&pool)
+            .await
+            .expect("UKE member count");
+    let cell_members: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bts_site_members WHERE site_key = 'cell:1'")
+            .fetch_one(&pool)
+            .await
+            .expect("cell member count");
+    let sites: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM bts_sites
+         WHERE site_key IN ('uke:0000000000000006', 'cell:1')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("derived site count");
+
+    assert_eq!(uke_members, 0, "the raw cascade removes its member");
+    assert_eq!(cell_members, 1, "an unrelated member keeps its row");
+    assert_eq!(sites, 2, "derived sites survive until the matcher rebuilds");
+
+    sqlx::query("DELETE FROM cell_sites WHERE id = $1")
+        .bind(cell_site_id)
+        .execute(&pool)
+        .await
+        .expect("delete cell site");
+
+    let remaining_members: i64 = sqlx::query_scalar("SELECT count(*) FROM bts_site_members")
+        .fetch_one(&pool)
+        .await
+        .expect("member count");
+    assert_eq!(remaining_members, 0, "the cell cascade removes its member");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn source_catalog_has_the_bts_match_seed(pool: PgPool) {
+    let row: PgRow = sqlx::query(
+        "SELECT category, license, attribution, enabled, auth_mode, key_free,
+                data_freshness, refresh_interval_secs, daily_budget,
+                stale_after_secs, confidence, license_status, acquisition_mode,
+                terms_url, privacy_review
+         FROM source_catalog WHERE key = 'BTS_MATCH'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("BTS_MATCH source seed");
+
+    assert_eq!(row.get::<String, _>("category"), "DERIVED");
+    assert_eq!(row.get::<String, _>("license"), "CC BY-SA 4.0");
+    assert_eq!(row.get::<String, _>("attribution"), OPENCELLID_ATTRIBUTION);
+    assert!(
+        row.get::<String, _>("attribution").contains("OpenCellID"),
+        "the exact OpenCelliD attribution must be preserved"
+    );
+    assert!(row.get::<bool, _>("enabled"));
+    assert_eq!(row.get::<String, _>("auth_mode"), "NO_API");
+    assert!(row.get::<bool, _>("key_free"));
+    assert_eq!(row.get::<String, _>("data_freshness"), "HOURLY");
+    assert_eq!(row.get::<i32, _>("refresh_interval_secs"), 3600);
+    assert_eq!(row.get::<Option<i32>, _>("daily_budget"), None);
+    assert_eq!(row.get::<i32, _>("stale_after_secs"), 7200);
+    assert_eq!(row.get::<String, _>("confidence"), "HIGH");
+    assert_eq!(row.get::<String, _>("license_status"), "approved");
+    assert_eq!(row.get::<String, _>("acquisition_mode"), "AUTO_BULK");
+    assert_eq!(row.get::<Option<String>, _>("terms_url"), None);
+    assert_eq!(
+        row.get::<String, _>("privacy_review"),
+        "Derived from public UKE permits and CC BY-SA 4.0 OpenCelliD observations; no personal data; cell positions are estimates."
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_catalog_has_the_bts_matcher_seed(pool: PgPool) {
+    let row: PgRow = sqlx::query(
+        "SELECT source_key, category, data_category, worker_kind, fetch_mode,
+                deployment_kind, health_mode, endpoint, schedule, priority,
+                enabled, needs_network, needs_secrets, secret_env_prefix
+         FROM worker_catalog WHERE worker = 'bts-matcher'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("bts-matcher worker seed");
+
+    assert_eq!(row.get::<String, _>("source_key"), "BTS_MATCH");
+    assert_eq!(row.get::<String, _>("category"), "DERIVED");
+    assert_eq!(row.get::<String, _>("data_category"), "NETWORK_SITES");
+    assert_eq!(row.get::<String, _>("worker_kind"), "DERIVED");
+    assert_eq!(row.get::<String, _>("fetch_mode"), "DATABASE");
+    assert_eq!(row.get::<String, _>("deployment_kind"), "service");
+    assert_eq!(row.get::<String, _>("health_mode"), "interval");
+    assert_eq!(row.get::<Option<String>, _>("endpoint"), None);
+    assert_eq!(row.get::<String, _>("schedule"), "3600s");
+    assert_eq!(row.get::<i16, _>("priority"), 80);
+    assert!(row.get::<bool, _>("enabled"));
+    assert!(!row.get::<bool, _>("needs_network"));
+    assert!(!row.get::<bool, _>("needs_secrets"));
+    assert_eq!(row.get::<Option<String>, _>("secret_env_prefix"), None);
+
+    let freshness: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM source_freshness
+         WHERE source_key = 'BTS_MATCH' AND data_freshness = 'HOURLY'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("BTS_MATCH freshness seed");
+    assert_eq!(freshness, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_matcher_role_writes_derived_tables_but_not_raw_tables(pool: PgPool) {
+    let network_site_id = insert_network_site(&pool, "bts-role-uke").await;
+    let cell_site_id = insert_cell_site(&pool, "LTE:260:1:100:200:3").await;
+
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("SET LOCAL ROLE rf_bts_matcher")
+        .execute(&mut *tx)
+        .await
+        .expect("assume the matcher role");
+
+    // The matcher clusters unmatched cells with ST_Transform/ST_ClusterDBSCAN.
+    // Both resolve SRIDs through public.spatial_ref_sys, so the role must hold
+    // SELECT on it; migration 0040 also revokes the PostGIS PUBLIC default on
+    // spatial_ref_sys, which makes this assertion (and the transform below)
+    // fail if the grant ever disappears.
+    let srs_select: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege(
+             'rf_bts_matcher', 'public.spatial_ref_sys', 'SELECT')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("spatial_ref_sys privilege check");
+    assert!(
+        srs_select,
+        "the matcher role must have SELECT on spatial_ref_sys"
+    );
+
+    let transformed: String = sqlx::query_scalar(
+        "SELECT ST_AsText(
+             ST_Transform(ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326), 32634))",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("the matcher role can transform to UTM 34N under its own grants");
+    assert!(
+        transformed.starts_with("POINT("),
+        "the transform returned a point: {transformed}"
+    );
+
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location_precision, match_state, confidence,
+              match_method, refreshed_at)
+         VALUES ('uke:0000000000000007', 'orange', 'UKE_PERMIT', 'UKE_ONLY',
+                 100, 'uke_only', now())",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the matcher may insert a derived site");
+
+    sqlx::query("UPDATE bts_sites SET confidence = 90 WHERE site_key = 'uke:0000000000000007'")
+        .execute(&mut *tx)
+        .await
+        .expect("the matcher may update a derived site");
+
+    let derived_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bts_sites WHERE site_key = $1")
+            .bind("uke:0000000000000007")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("the matcher may read its derived sites");
+    assert_eq!(derived_rows, 1);
+
+    insert_member(
+        &mut tx,
+        "uke:0000000000000007",
+        "UKE",
+        Some(network_site_id),
+        None,
+    )
+    .await
+    .expect("the matcher may insert a UKE member");
+    insert_member(
+        &mut tx,
+        "uke:0000000000000007",
+        "OPENCELLID",
+        None,
+        Some(cell_site_id),
+    )
+    .await
+    .expect("the matcher may insert an OpenCelliD member");
+
+    sqlx::query(
+        "UPDATE bts_site_members SET confidence = 60
+         WHERE site_key = 'uke:0000000000000007' AND source_key = 'UKE'",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the matcher may update a member");
+    sqlx::query(
+        "DELETE FROM bts_site_members
+         WHERE site_key = 'uke:0000000000000007' AND source_key = 'OPENCELLID'",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the matcher may delete a member");
+
+    sqlx::query(
+        "INSERT INTO worker_heartbeats (worker, status, last_started_at)
+         VALUES ('bts-matcher', 'OK', now())
+         ON CONFLICT (worker) DO UPDATE SET status = EXCLUDED.status",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the matcher may record a heartbeat");
+
+    sqlx::query(
+        "INSERT INTO worker_runs (worker, started_at, finished_at, status)
+         VALUES ('bts-matcher', now(), now(), 'OK')",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the matcher may record a run");
+
+    sqlx::query(
+        "UPDATE source_freshness
+         SET last_success_at = now(), last_attempt_at = now(), stale = false
+         WHERE source_key = 'BTS_MATCH'",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("the matcher may update its source freshness");
+
+    for denied in [
+        "UPDATE network_sites SET source_type = source_type",
+        "INSERT INTO cell_sites
+             (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+         VALUES ('OPENCELLID', 'LTE:260:denied', 'LTE', 260, now(),
+                 'CC BY-SA 4.0', 'denied')",
+    ] {
+        sqlx::query("SAVEPOINT denied")
+            .execute(&mut *tx)
+            .await
+            .expect("savepoint");
+        let error = sqlx::query(denied)
+            .execute(&mut *tx)
+            .await
+            .expect_err("the matcher role must not write raw source tables");
+        assert_eq!(
+            database_code(&error).as_deref(),
+            Some("42501"),
+            "raw-table DML must fail with insufficient privilege: {error}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT denied")
+            .execute(&mut *tx)
+            .await
+            .expect("rollback to savepoint");
+    }
+
+    tx.rollback().await.expect("rollback");
+}

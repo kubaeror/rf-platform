@@ -17,6 +17,7 @@ use sqlx::PgPool;
 use api_server::app;
 
 use common::broadcast::{self, RAW_SENTINEL};
+use common::mvt::mvt_layers;
 use common::{CookieJar, login_as_admin, request, send, state};
 
 const IP_RENDER: &str = "198.51.100.120";
@@ -106,7 +107,7 @@ async fn broadcast_site_tiles_render_only_current_sites_from_an_approved_source(
         .find(|layer| layer.name == "broadcast_sites")
         .expect("broadcast_sites layer");
     assert_eq!(
-        layer.feature_keys.len(),
+        layer.features.len(),
         2,
         "only the two sites with current transmitters are rendered"
     );
@@ -124,10 +125,12 @@ async fn broadcast_site_tiles_render_only_current_sites_from_an_approved_source(
         "attribution",
     ] {
         assert!(
-            layer
-                .feature_keys
-                .iter()
-                .any(|keys| keys.iter().any(|candidate| candidate == key)),
+            layer.features.iter().any(|tags| {
+                layer
+                    .properties(tags)
+                    .iter()
+                    .any(|(candidate, _)| candidate == &key)
+            }),
             "broadcast_sites tile must expose {key}"
         );
     }
@@ -295,7 +298,7 @@ async fn broadcast_dvb_site_tiles_render_only_current_dvb_sites(pool: PgPool) {
         .find(|layer| layer.name == "broadcast_dvb_sites")
         .expect("broadcast_dvb_sites layer");
     assert_eq!(
-        layer.feature_keys.len(),
+        layer.features.len(),
         3,
         "only sites with current, non-5G DVB transmitters are rendered"
     );
@@ -313,10 +316,12 @@ async fn broadcast_dvb_site_tiles_render_only_current_dvb_sites(pool: PgPool) {
         "attribution",
     ] {
         assert!(
-            layer
-                .feature_keys
-                .iter()
-                .any(|keys| keys.iter().any(|candidate| candidate == key)),
+            layer.features.iter().any(|tags| {
+                layer
+                    .properties(tags)
+                    .iter()
+                    .any(|(candidate, _)| candidate == &key)
+            }),
             "broadcast_dvb_sites tile must expose {key}"
         );
     }
@@ -338,7 +343,7 @@ async fn broadcast_dvb_site_tiles_render_only_current_dvb_sites(pool: PgPool) {
         .iter()
         .find(|layer| layer.name == "broadcast_sites")
         .expect("broadcast_sites layer");
-    assert_eq!(dab_layer.feature_keys.len(), 2);
+    assert_eq!(dab_layer.features.len(), 2);
 
     broadcast::set_dvb_gate(&state.db, true, "pending").await;
     let pending = get(&app, DVB_TILE_URI, &jar, IP_DVB_RENDER, HeaderMap::new()).await;
@@ -417,140 +422,4 @@ async fn broadcast_dvb_site_tile_requires_authentication(pool: PgPool) {
 
     let response = get(&app, DVB_TILE_URI, &jar, IP_DVB_AUTH, HeaderMap::new()).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-/// Minimal MVT protobuf reader used to assert the layer name, feature count,
-/// and the property keys present on each feature.
-struct MvtLayer {
-    name: String,
-    feature_keys: Vec<Vec<String>>,
-}
-
-fn mvt_layers(bytes: &[u8]) -> Vec<MvtLayer> {
-    let mut layers = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("tile field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        if field == 3 && wire == 2 {
-            let layer = read_length_delimited(bytes, &mut position).expect("layer");
-            layers.push(parse_mvt_layer(layer));
-        } else {
-            skip_field(bytes, &mut position, wire);
-        }
-    }
-
-    layers
-}
-
-fn parse_mvt_layer(bytes: &[u8]) -> MvtLayer {
-    let mut name = String::new();
-    let mut keys = Vec::new();
-    let mut tag_indices = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("layer field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        match (field, wire) {
-            (1, 2) => {
-                name = String::from_utf8_lossy(
-                    read_length_delimited(bytes, &mut position).expect("layer name"),
-                )
-                .into_owned();
-            }
-            (2, 2) => {
-                let feature = read_length_delimited(bytes, &mut position).expect("feature");
-                tag_indices.push(parse_mvt_feature_tags(feature));
-            }
-            (3, 2) => {
-                keys.push(
-                    String::from_utf8_lossy(
-                        read_length_delimited(bytes, &mut position).expect("layer key"),
-                    )
-                    .into_owned(),
-                );
-            }
-            _ => skip_field(bytes, &mut position, wire),
-        }
-    }
-
-    let feature_keys = tag_indices
-        .into_iter()
-        .map(|tags| {
-            tags.as_chunks::<2>()
-                .0
-                .iter()
-                .filter_map(|pair| keys.get(pair[0] as usize).cloned())
-                .collect()
-        })
-        .collect();
-
-    MvtLayer { name, feature_keys }
-}
-
-fn parse_mvt_feature_tags(bytes: &[u8]) -> Vec<u32> {
-    let mut tags = Vec::new();
-    let mut position = 0;
-
-    while position < bytes.len() {
-        let header = read_varint(bytes, &mut position).expect("feature field header");
-        let field = header >> 3;
-        let wire = header & 7;
-        if field == 2 && wire == 2 {
-            let packed = read_length_delimited(bytes, &mut position).expect("feature tags");
-            let mut packed_position = 0;
-            while packed_position < packed.len() {
-                tags.push(read_varint(packed, &mut packed_position).expect("packed tag") as u32);
-            }
-        } else {
-            skip_field(bytes, &mut position, wire);
-        }
-    }
-
-    tags
-}
-
-fn read_varint(bytes: &[u8], position: &mut usize) -> Option<u64> {
-    let mut value = 0_u64;
-    let mut shift = 0;
-    loop {
-        let byte = *bytes.get(*position)?;
-        *position += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-        shift += 7;
-        if shift >= 64 {
-            return None;
-        }
-    }
-}
-
-fn read_length_delimited<'a>(bytes: &'a [u8], position: &mut usize) -> Option<&'a [u8]> {
-    let length = read_varint(bytes, position)? as usize;
-    let end = position.checked_add(length)?;
-    let slice = bytes.get(*position..end)?;
-    *position = end;
-    Some(slice)
-}
-
-fn skip_field(bytes: &[u8], position: &mut usize, wire: u64) {
-    match wire {
-        0 => {
-            read_varint(bytes, position);
-        }
-        1 => *position = position.saturating_add(8),
-        2 => {
-            if let Some(length) = read_varint(bytes, position) {
-                *position = position.saturating_add(length as usize);
-            }
-        }
-        5 => *position = position.saturating_add(4),
-        _ => *position = bytes.len(),
-    }
 }

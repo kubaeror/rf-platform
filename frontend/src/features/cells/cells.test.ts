@@ -36,7 +36,7 @@ describe('OpenCelliD constants', () => {
     )
     expect(CELLS_ATTRIBUTION).toContain('MCC 260')
     expect(CELLS_ATTRIBUTION).toContain('CC BY-SA 4.0')
-    expect(CELLS_LAYER_LABEL).toBe('Stacje bazowe (OpenCelliD)')
+    expect(CELLS_LAYER_LABEL).toBe('OpenCelliD (surowe)')
     expect(CELLS_LAYER_MIN_ZOOM).toBe(10)
     expect(CELLS_EXTERNAL_URL).toBe('https://opencellid.org/')
     expect(CELLS_ZOOM_NOTE).toContain(`poziomu zbliżenia ${CELLS_LAYER_MIN_ZOOM}`)

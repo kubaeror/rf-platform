@@ -53,6 +53,7 @@ import {
   ATLAS_STATUS_LEGEND,
   atlasProbePopupHtml,
 } from '@/features/atlas/atlas'
+import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
 import {
   CELLS_APPROXIMATE_NOTE,
   CELLS_ATTRIBUTION,
@@ -153,6 +154,7 @@ export interface MapViewProps {
   tool: 'none' | 'scan' | 'los'
   onSelectStation: (id: string) => void
   onSelectLive: (selection: LiveSelection) => void
+  onSelectBts: (siteKey: string) => void
   onMapPoint: (point: GeoPoint) => void
   onViewChange: (view: MapViewState) => void
 }
@@ -163,6 +165,8 @@ export interface MapHandle {
 
 const CLICKABLE_LAYERS = [
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.btsSiteCircles,
+  LAYER_IDS.btsSiteLabels,
   LAYER_IDS.externalSiteCircles,
   LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
@@ -249,6 +253,11 @@ const MESH_NODE_LAYERS = new Set<string>([
 const LIVE_WEBSDR_LAYERS = new Set<string>([
   LAYER_IDS.webSdrCircles,
   LAYER_IDS.webSdrLabels,
+])
+
+const BTS_SITE_LAYERS = new Set<string>([
+  LAYER_IDS.btsSiteCircles,
+  LAYER_IDS.btsSiteLabels,
 ])
 
 const MARITIME_FEATURE_LAYERS = new Set<string>([
@@ -596,6 +605,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     tool,
     onSelectStation,
     onSelectLive,
+    onSelectBts,
     onMapPoint,
     onViewChange,
   },
@@ -646,6 +656,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const callbacksRef = useRef({
     onSelectStation,
     onSelectLive,
+    onSelectBts,
     onMapPoint,
     onViewChange,
   })
@@ -660,6 +671,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   callbacksRef.current = {
     onSelectStation,
     onSelectLive,
+    onSelectBts,
     onMapPoint,
     onViewChange,
   }
@@ -810,14 +822,37 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return popupRequestSeqRef.current
               }
 
-              const networkSite = features.find(
-                (feature) =>
-                  feature.layer?.id === LAYER_IDS.networkSiteCircles,
+              // Station and live markers are drawn above the BTS/network
+              // circles, so they win a mixed click. This keeps the existing
+              // "station marker wins" invariant and matches LAYER_ORDER.
+              const station = features.find((feature) =>
+                STATION_LAYERS.has(feature.layer?.id ?? ''),
               )
 
-              if (networkSite) {
-                openPopup(networkSitePopupHtml(networkSite.properties ?? {}))
+              if (station) {
+                const stationId = featureStationId(station)
+                if (stationId) {
+                  callbacksRef.current.onSelectStation(stationId)
+                }
                 return
+              }
+
+              const meshNode = features.find((feature) =>
+                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (meshNode) {
+                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
+                return
+              }
+
+              for (const feature of features) {
+                const selection = liveSelectionFromFeature(feature)
+
+                if (selection) {
+                  callbacksRef.current.onSelectLive(selection)
+                  return
+                }
               }
 
               const externalSite = features.find(
@@ -967,42 +1002,6 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
                 return
               }
 
-              // A station marker wins over the area layers beneath it: a
-              // station inside an airspace must open the station, not the
-              // airspace popup.
-              const station = features.find((feature) =>
-                STATION_LAYERS.has(feature.layer?.id ?? ''),
-              )
-
-              if (station) {
-                const stationId = featureStationId(station)
-                if (stationId) {
-                  callbacksRef.current.onSelectStation(stationId)
-                }
-                return
-              }
-
-              // Live and mesh markers are rendered above the maritime layers
-              // in LAYER_ORDER; they must win a mixed click even if a
-              // maritime feature comes first in queryRenderedFeatures.
-              const meshNode = features.find((feature) =>
-                MESH_NODE_LAYERS.has(feature.layer?.id ?? ''),
-              )
-
-              if (meshNode) {
-                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
-                return
-              }
-
-              for (const feature of features) {
-                const selection = liveSelectionFromFeature(feature)
-
-                if (selection) {
-                  callbacksRef.current.onSelectLive(selection)
-                  return
-                }
-              }
-
               const atlasProbe = features.find(
                 (feature) =>
                   feature.layer?.id === LAYER_IDS.atlasProbeCircles,
@@ -1074,6 +1073,36 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
               if (airport) {
                 openPopup(airportPopupHtml(airport.properties ?? {}))
+                return
+              }
+
+              // The unified BTS layer renders below the point layers checked
+              // above (external sites, broadband, airports, ...), so a click
+              // on overlapping features favours those first. The BTS layer is
+              // the primary BTS entry point: a click on it opens the React
+              // popover (and selects the site) instead of the raw network-site
+              // tile popup, and it still outranks the raw `networkSiteCircles`
+              // rendered below it.
+              const btsSite = features.find((feature) =>
+                BTS_SITE_LAYERS.has(feature.layer?.id ?? ''),
+              )
+
+              if (btsSite) {
+                const siteKey = featureProperty(btsSite, 'site_key')
+
+                if (siteKey) {
+                  callbacksRef.current.onSelectBts(siteKey)
+                }
+                return
+              }
+
+              const networkSite = features.find(
+                (feature) =>
+                  feature.layer?.id === LAYER_IDS.networkSiteCircles,
+              )
+
+              if (networkSite) {
+                openPopup(networkSitePopupHtml(networkSite.properties ?? {}))
                 return
               }
 
@@ -1644,6 +1673,18 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             <p>{CELLS_APPROXIMATE_NOTE}</p>
             <p>{CELLS_SCOPE_NOTE}</p>
             <p>{CELLS_ATTRIBUTION}</p>
+          </div>
+        ) : null}
+
+        {filters.showBtsSites && asOf === null ? (
+          <div
+            data-testid="bts-map-legend"
+            className="pointer-events-none max-w-sm rounded-md border border-border bg-card/95 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="mb-1 font-semibold text-foreground">
+              BTS (połączone)
+            </p>
+            <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
           </div>
         ) : null}
 

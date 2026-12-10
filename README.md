@@ -151,7 +151,8 @@ rf-platform/
     │   ├── 0036_phase_c8a_amateur_networks.sql
     │   ├── 0037_phase_c12a_maritime.sql
     │   ├── 0038_phase_c13a_atlas_probes.sql
-    │   └── 0039_phase_c14a_opencellid.sql
+    │   ├── 0039_phase_c14a_opencellid.sql
+    │   └── 0040_bts_category.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -482,15 +483,14 @@ Git and must never be committed.
   probes** layer in the map group **Infrastruktura sieci** colours probes by
   status, opens the enriched popup with the approximate-location note, and is
   hidden in historical mode.
-- The `/open-data` **Sieć komórkowa** tab lists OpenCelliD MCC 260 cells for the
-  current map view (or Poland before the map reports a view) with radio and MNC
-  filters, 50-row pagination, an **estimated position** caveat, and the exact
-  CC BY-SA 4.0 attribution. The list requires a bbox, so rows without a
-  coordinate stay in the detail API only and are never mapped. The default-off
-  **Stacje bazowe (OpenCelliD)** layer renders only at zoom 10 or higher,
-  colours points by radio, and opens a popup with radio/MCC/MNC/LAC/CID,
-  `range_m`, `samples`, the estimated-position caveat, the external OpenCelliD
-  link, and the same attribution.
+- The `/bts` page is the single cellular-site list: the canonical BTS layer
+  with UKE/OpenCelliD provenance, filters, search, detail, the **estimated
+  position** caveat, and the exact CC BY-SA 4.0 attribution. The raw
+  **Stacje bazowe (OpenCelliD)** map layer stays default off and renders only
+  at zoom 10 or higher; it colours points by radio and opens a popup with
+  radio/MCC/MNC/LAC/CID, `range_m`, `samples`, the estimated-position caveat,
+  the external OpenCelliD link, and the same attribution. `/open-data` no
+  longer exposes a standalone OpenCelliD tab and links to `/bts` instead.
 - The authenticated `/analytics` page (**Pokrycie**) shows current UKE coverage
   only: active stations/channels per source, band, top operator, and the static
   TERYT voivodeship map plus “Nieprzypisane”, with quality gaps and
@@ -617,6 +617,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `RF_WATCHDOG_PASSWORD` | Password assigned to `rf_watchdog`; never commit a production value. |
 | `RF_BACKUP_PASSWORD` | Password assigned to `rf_backup`; never commit a production value. |
 | `RF_MAINT_PASSWORD` | Password assigned to `rf_maint`; never commit a production value. |
+| `RF_BTS_MATCHER_PASSWORD` | Password assigned to `rf_bts_matcher`; never commit a production value. |
 | `REDIS_URL` | Redis connection string for caching and readiness checks. |
 | `S3_ENDPOINT` | S3-compatible endpoint for raw snapshots and manual imports (SeaweedFS in local Compose and Coolify; any compatible provider). Required by the scheduled ingestor, the API manual-import store, and every `worker-runtime` process. |
 | `S3_REGION` | S3 region for the ingestor, API manual imports, and `worker-runtime`; SeaweedFS accepts `us-east-1`. |
@@ -674,9 +675,9 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0039` (`EXPECTED_SCHEMA_VERSION` 39).
-The seeded catalogs contain 49 `source_catalog` rows and 38 `worker_catalog`
-rows, and the `/admin/data-status` worker list has the same 38 rows; the
+The current schema is migration `0040` (`EXPECTED_SCHEMA_VERSION` 40).
+The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
+rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
 `enabled=true, license_status='approved'` (CC BY 4.0, key-free); the `PZK`,
 `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, and `M17` amateur sources are seeded
@@ -705,10 +706,22 @@ seeded enabled/approved as `CELLULAR`, `auth_mode='FREE_ACCOUNT'`,
 stays in the Coolify runtime environment and is never stored in the repository,
 database, `fetch_cache`, `raw`, or logs. Its `opencellid` worker is seeded
 enabled as `BATCH_INGEST`/`HTTP_ZIP` with the Poland MCC 260 export and 730-day
-retention. The shared fetch-budget engine
-reserves one unit per worker run, not per HTTP request: a SIPAM run makes 14
-first-page requests plus pagination/retries but consumes one of its 30 daily
-budget units. The `GIOS` source is seeded `enabled=true,
+retention. The C14b `BTS_MATCH` source is a **derived source, not an external
+feed**: a current-only layer over UKE `network_sites` and OpenCelliD
+`cell_sites`. Its `bts-matcher` worker is DB-only (`fetch_mode='DATABASE'`, no
+network, no secret); `acquisition_mode='AUTO_BULK'` is nominal for this DB-only
+worker and implies no fetch URL, budget, or key. It writes only
+`bts_sites`/`bts_site_members`, never a raw row. `bts_sites` stores no licence:
+per-source **UKE CC BY 4.0** and **OpenCelliD CC BY-SA 4.0** attribution is
+derived from the visible members at read time, and ShareAlike applies to the
+derived layer. The matcher runs hourly and reuses the stable
+`uke:<16 hex>`/`cell:<id>` `site_key`; `location_precision` is `UKE_PERMIT`,
+`ESTIMATED`, or `UNKNOWN`, never an exact antenna position. The data-status
+summary separates the raw UKE BTS subtotal, the derived canonical/matched/
+ambiguous counts, and the active OpenCelliD inventory. The shared
+fetch-budget engine reserves one unit per worker run, not per HTTP request: a
+SIPAM run makes 14 first-page requests plus pagination/retries but consumes one
+of its 30 daily budget units. The `GIOS` source is seeded `enabled=true,
 license_status='approved'` (CC BY 4.0, key-free), and the
 `NOAA_SWPC` source is also seeded `enabled=true, license_status='approved'`
 (public domain, key-free), while the `LORAWAN` source is seeded
@@ -828,7 +841,7 @@ psql "$DATABASE_URL" -f scripts/check-schema.sql
 
 Migrations use the owner role. One-off maintenance jobs use `rf_maint` (or the
 owner role in a separate job); runtime processes never connect as the owner.
-`scripts/bootstrap-db-roles.sh` creates the six service roles and applies the
+`scripts/bootstrap-db-roles.sh` creates the seven service roles and applies the
 least-privilege grants documented in
 [`deploy/db/README.md`](deploy/db/README.md). It is idempotent, converges role
 attributes (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
@@ -845,8 +858,9 @@ service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
 | `rf_watchdog` | Watchdog matcher and dispatcher. |
 | `rf_backup` | Read-only `pg_dump` job (`BACKUP_DATABASE_URL`). |
 | `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
+| `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, or `spatial_ref_sys`. |
 
-Export the owner URL and six role passwords, then bootstrap and assert the
+Export the owner URL and seven role passwords, then bootstrap and assert the
 matrix:
 
 ```bash
@@ -1087,9 +1101,11 @@ including validation drops under `--skip-invalid`) and `rows_deduplicated`
 (source rows collapsed or grouped into unique records, not only exact
 duplicates); runs recorded before migration 0018 keep `NULL` and the admin UI
 renders `—`. Cellular sites stay in `network_sites` with
-`site_category = 'BTS'` (or `OTHER`); BTS is a category and map layer, not a
-separate source, while `network_type` continues to distinguish GSM, LTE, NR
-(5G), IOT, and the other generations. GSM, PWP, broadcast radio/TV, and airport
+`site_category = 'BTS'` (or `OTHER`), and raw OpenCelliD observations stay in
+`cell_sites`; `BTS_MATCH` is a derived DB-only source that rebuilds the
+canonical `bts_sites` layer from both, while `network_type` continues to
+distinguish GSM, LTE, NR (5G), IOT, and the other generations. GSM, PWP,
+broadcast radio/TV, and airport
 rows with missing coordinates import with `location = NULL` and a warning;
 RADIOLINK link rows still require both endpoints and remain skipped when one is
 missing. See the [ingest operations runbook](docs/runbooks/ingest-operations.md)
@@ -1224,6 +1240,7 @@ regulatory `stations`/`network_sites` tables.
 | `emodnet-seabed-habitats` | `EMODNET_HABITATS` | 90 days (1 h retry) | EMODnet Seabed Habitats EUSeaMap 2025 EUNIS 2019 (800 m), layer `emodnet_view:eusm2025_eunis2019_800`, Polish Baltic bbox `14.2,53.8,19.0,54.9`; 410 modelled `MultiPolygon`s in the probe. CC BY 4.0, key-free; `MEDIUM` confidence because the map is modelled, not surveyed. The HELCOM layer is never requested because its sampled geometry was null. A run needs at least 300 polygons; prune only on a complete snapshot above 50% of current. Data stay in `external_seabed_habitats`. |
 | `emodnet-human-activities` | `EMODNET_HA` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers: `windfarms` (26 Polish points), `windfarmspoly` (7 polygons), `pipelines` (17 lines), and `portlocations` (6 ports), each fetched completely with its own country CQL filter. CC BY 4.0, key-free, `MEDIUM` confidence. Before enabling a layer, read its GeoNetwork metadata: EMODnet general terms are CC BY 4.0 “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored (`name`, `status`, `power_mw`, `n_turbines`, `area_sqkm`, `length_m`, `year`, `dist_coast`, `operator`); `notes` and place free text are dropped. Per-layer minimums and 50% guards apply; a failed layer keeps its rows. Data stay in `external_maritime_features` with `source='EMODNET_HA'` and never merge into SIPAM rows. |
 | `c13-atlas` | `RIPE_ATLAS` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`. The 2026-12-06 snapshot had 831 probes: 285 connected, 45 disconnected, 398 abandoned, 80 written off, and 23 never connected, with 14 connected anchors. The worker validates `count`/`results` and every positive `id`, rejects more than two pages (1,000 rows), requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times with backoff. Coordinates are the published approximate/obfuscated points stored with `precision='obfuscated'`; null geometry stays NULL and is never mapped or derived. Absent probes are marked `active=false`, never deleted. Owner `description` and address text are never parsed or stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements or results. Data stay in `infra_atlas_probe` and never write UKE/C11/C8a/C12a tables. |
+| `bts-matcher` | `BTS_MATCH` | 1 hour | DB-only derived BTS canonical layer. Reads UKE `network_sites` (`site_category='BTS'`) and active OpenCelliD `cell_sites`, matches by operator/technology/distance, and rebuilds `bts_sites`/`bts_site_members` in one transaction. Writes only the derived tables plus its own `worker_heartbeats`/`worker_runs`/`source_freshness`; never writes the raw UKE/OpenCelliD rows. No HTTP, no `OPENCELLID_API_KEY`, no secrets. |
 | `opencellid` | `OPENCELLID` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated) into `cell_sites`; at most two file downloads per day. The token comes only from `OPENCELLID_API_KEY`, and the real URL, token, and error URL are never logged or stored in `fetch_cache`/`raw`; conditional requests use the redacted key `opencellid:mcc:260`. The worker reads its endpoint from the `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. The production export is headerless and the 2026 export mixes 14-column rows with 13-column rows that omit the deprecated trailing `averageSignal`; the parser accepts an optional exact header, pads the 13-column variant only when its coordinates are usable, and filters to MCC 260. Coordinates are published estimates: values outside the Poland envelope keep `location=NULL` and are never mapped or derived. A run requires at least 25,000 valid rows and 50% of the current active count, batch-upserts in one transaction, marks absent cells `active=false` instead of deleting them, and keeps two years of retention. 401/429 gate the next attempt until the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries); a 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 with the exact attribution on every row; data stay in `cell_sites` and never write UKE/C11/C8a/C12a/C13a tables. The export covers only 18 months; about 1.6M logical cells exist all-time, an observed 2024 Poland export was about 96,348 rows, and the 2026-12-07 export had 107,795 rows; 38,274 were 14-column and the 13-column remainder is recovered by padding the omitted trailing `averageSignal`. |
 | `openaip` | `OPENAIP` | Daily (gated) | OpenAIP Poland airports, navaids, and airspaces. The source is **disabled** and `license_status='pending'` (CC BY-NC 4.0); the worker refuses to run until legal approval. Do not deploy an OpenAIP worker app. |
 | `lorawan-gateways` | `LORAWAN` | 3 hours (gated) | Packet Broker Mapper LoRaWAN gateways within a 500 km circle around central Poland, clipped to the national bbox. The worker scrubs `administrativeContact` and `technicalContact` before storing raw data and infers `frequency_plan='EU_863_870'` with source `inferred_pl` for rows inside the bbox; the upstream API publishes no frequency plan. The source is **disabled** and `license_status='pending'` because Packet Broker Mapper has no explicit data-reuse licence (its OpenAPI metadata is Apache-2.0 only). Written permission must be recorded from `ops@packetbroker.net` before flipping the row to enabled/approved. The worker exits before any network request while gated, and no API/MVT row is exposed. Do not deploy a LoRaWAN worker app while pending. |
@@ -1272,9 +1289,11 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0039`
-first, then the API/frontend release, then the twenty-three deployable Phase B/C
-worker apps. Deploy `rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
+secrets and must never be baked into the image or CI. Deploy migration `0040`
+first, then the API/frontend release, then the twenty-four deployable Phase B/C
+worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
+DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
+`rf-noaa-swpc-worker` with `WORKER_SOURCE=noaa-swpc`,
 `rf-gios-air-quality-worker` with `WORKER_SOURCE=gios-air-quality`,
 `rf-uke-dab-worker` with `WORKER_SOURCE=uke-dab`, and
 `rf-uke-dvb-worker` with `WORKER_SOURCE=uke-dvb` after the API and frontend so
@@ -1333,9 +1352,9 @@ the 18-month export has been observed at about 96,348 rows in 2024, while about
 rows, so the 25,000-row floor is deliberately conservative. Confirm the radio/MNC distribution, that `active` rows have
 `precision` exposed as `estimated` through the API with `range_m`/`samples`,
 and that null-location rows stay detail-only and unmapped. Confirm the
-default-off `cell_sites` MVT renders above zoom 10, the `/open-data` **Sieć
-komórkowa** tab and **Stacje bazowe (OpenCelliD)** layer show the exact CC
-BY-SA 4.0 attribution and estimated-position caveat, and UKE
+default-off `cell_sites` MVT renders above zoom 10, the `/bts` page shows the
+canonical BTS layer, and the raw **Stacje bazowe (OpenCelliD)** layer shows the
+exact CC BY-SA 4.0 attribution and estimated-position caveat; and UKE
 `stations`/`network_sites`, C11 `broadcast_*`, C8a `amateur_*`, C12a maritime,
 and C13a `infra_atlas_probe` counts are unchanged.
 After the GIOŚ worker's first run,
@@ -1997,7 +2016,10 @@ and GeoJSON `geometry`/`bbox`. Coordinates are estimates, never exact tower
 positions. A row without a usable coordinate is kept and returned by the
 detail route with null `lat`/`lon`/`geometry`/`bbox`; the bbox list cannot
 include it, and it is never mapped. The internal `raw` column is never
-returned.
+returned. The C14b canonical BTS layer combines these cells with UKE
+`network_sites` permits: UKE members stay **CC BY 4.0**, OpenCelliD members stay
+**CC BY-SA 4.0**, and the derived layer keeps both attribution entries with
+ShareAlike because it contains OpenCelliD data.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -2257,6 +2279,7 @@ attribution.
 | M17 reflectors | M17 Project host-file reflector directory (`https://raw.githubusercontent.com/M17-Project/hostfiles/main/M17Hosts.json`) | **CC BY 4.0** — attribute `M17 Project hostfiles (CC BY 4.0); data provided by DVRef`. Accept a snapshot only when `_metadata.license` is CC BY 4.0 and the attribution credits DVRef. About 234 reflectors (3 PL); public designator/name/modules/port/country/sponsor metadata only, with the public DNS hostname when present; raw IPv4 addresses are never stored or served, and there are no coordinates. Opt-outs are honored. |
 | RIPE Atlas probes | Poland probe directory (`https://atlas.ripe.net/api/v2/probes/?country_code=PL&page_size=500`) | **RIPE Atlas Service Terms v3.5** (https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/) — anonymous read; **research/non-commercial use only**, and commercial use requires prior permission from the RIPE NCC. Attribute `RIPE Atlas, RIPE NCC` wherever probes appear. C13a stores probes only: no measurements, measurement results, or probe results. Probe coordinates are approximate/obfuscated and stored with `precision='obfuscated'`; a null geometry is kept but never mapped, and coordinates are never fabricated. The owner-supplied `description` and address fields are never stored, and the public `is_public` flag is shown in the probe table. The 2026-12-06 snapshot had 831 probes (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Daily cadence with a one-hour retry; data stay in `infra_atlas_probe` and never write UKE/C11/C8a/C12a tables. |
 | PeeringDB | Infrastructure catalog (**disabled/pending**) | **PeeringDB AUP** (https://www.peeringdb.com/aup) — prior permission is required for reproduction/transmission and bulk pass-on is forbidden. The source is seeded `enabled=false`, `license_status='pending'`, and the `c13-peeringdb` worker row is disabled. C13a implements no PeeringDB worker, app, API, MVT, or UI data and no PeeringDB table; keep it absent until written permission is on file. C13a also stores no PeeringDB contact emails or phone numbers. |
+| BTS_MATCH (derived) | **Derived source, not an external feed**: canonical BTS sites built from UKE `network_sites` (`site_category='BTS'`) and OpenCelliD `cell_sites`, with `bts_sites`/`bts_site_members` rebuilt hourly in one transaction | **Derived — licence and attribution come from the members, not from a stored per-site column.** The visible UKE members carry **UKE CC BY 4.0**; visible OpenCelliD members carry the exact **CC BY-SA 4.0** attribution below, and ShareAlike applies to the combined derived layer. `bts_sites` deliberately stores no licence/attribution and the API derives it from members. UKE permit coordinates are labelled `UKE_PERMIT` (published permit position, not a surveyed antenna centre); OpenCelliD positions are `ESTIMATED`; a site with no usable point is `UNKNOWN` and detail-only. The matcher is DB-only and never writes a raw `network_sites` or `cell_sites` row; `acquisition_mode='AUTO_BULK'` is nominal because it performs no fetch. |
 | OpenCelliD | Poland cell/BTS observations (MCC 260), country export (`https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated) | **CC BY-SA 4.0** — exact attribution: `Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.` Cell positions are **estimated**, not exact tower coordinates; expose `range_m` and the estimated-position caveat, keep an unusable coordinate as `location=NULL`, and never map or derive a point from it. ShareAlike applies to the derived cell layer. The API token lives only in the Coolify runtime environment as `OPENCELLID_API_KEY`; never store it in the repository, database, `fetch_cache`, `raw`, logs, or CI. A run downloads the Poland export at most twice per day with a one-hour retry gate; a 304 still consumes one reservation. The 18-month export was observed at about 96,348 rows in 2024, while about 1.6M logical cells exist all-time; the 2026-12-07 export had 107,795 rows; 38,274 were 14-column and the 13-column remainder is recovered by padding the omitted trailing `averageSignal`. The snapshot guard requires at least 25,000 valid MCC-260 rows and 50% of the current active count, batch-upserts in one transaction, and marks absent rows `active=false` instead of deleting them. C14a stores data only in `cell_sites` and never writes UKE/C11/C8a/C12a/C13a tables. |
 | SIPAM | Official Polish maritime zones (EEZ, territorial sea, contiguous zone, baseline, coastline), ports/roadsteads/marinas, wrecks, restricted/traffic/safety zones, cable/pipeline permits, and offshore wind farms (`https://ogc.sipam.gov.pl/geoserver/SIPAM/ows`, 14 layers) | **CC BY 3.0 PL** — attribute `Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)`. Store factual identifiers, names, codes, dates, legal status, dimensions, and geometry only. SIPAM `description`, `comments`, `notes`, and `additional_description` are **CC BY-NC-SA 3.0 PL** and must never be stored, served, or shown; the worker and API drop those keys and `raw`. About 1,944 features in the 2026-12-06 live probe (allow for source growth). The zones API/MVT expose the coastline layer together with the legal zones. Monthly cadence with a one-hour retry; data stay in `external_maritime_features` and never write UKE/C11/C8a tables. |
 | EMODnet Bathymetry | DTM 2024 depth contours (`https://ows.emodnet-bathymetry.eu/wfs`, `emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) | **CC BY 4.0** — attribute `EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.` The DTM is **not for navigation**: never use it for route planning, safety-of-life, chart replacement, or engineering. About 27 contours in the probe. Quarterly cadence with a one-hour retry; data stay in `external_bathymetry_contours`. |

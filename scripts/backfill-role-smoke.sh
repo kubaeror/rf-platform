@@ -13,6 +13,7 @@ umask 077
 : "${RF_WATCHDOG_PASSWORD:?RF_WATCHDOG_PASSWORD must be set}"
 : "${RF_BACKUP_PASSWORD:?RF_BACKUP_PASSWORD must be set}"
 : "${RF_MAINT_PASSWORD:?RF_MAINT_PASSWORD must be set}"
+: "${RF_BTS_MATCHER_PASSWORD:?RF_BTS_MATCHER_PASSWORD must be set}"
 : "${API_SERVER_BIN:?API_SERVER_BIN must be set to the api-server executable}"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,6 +42,7 @@ fi
 
 export RF_API_PASSWORD RF_INGESTOR_PASSWORD RF_LIVE_PASSWORD
 export RF_WATCHDOG_PASSWORD RF_BACKUP_PASSWORD RF_MAINT_PASSWORD
+export RF_BTS_MATCHER_PASSWORD
 
 tmp_root="${TMPDIR:-/tmp/opencode}"
 mkdir -p "$tmp_root"

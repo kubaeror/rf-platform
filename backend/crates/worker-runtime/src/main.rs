@@ -84,6 +84,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "openaip" => Ok(WorkerSource::OpenAip),
         "pzk-repeaters" => Ok(WorkerSource::Pzk),
         "brandmeister-talkgroups" => Ok(WorkerSource::BrandmeisterTalkgroups),
+        "bts-matcher" => Ok(WorkerSource::BtsMatcher),
         "allstar-nodes" => Ok(WorkerSource::Allstar),
         "m17-reflectors" => Ok(WorkerSource::M17),
         "celestrak" => Ok(WorkerSource::Celestrak),
@@ -148,6 +149,16 @@ mod tests {
         assert_eq!(source, WorkerSource::BrandmeisterTalkgroups);
         assert_eq!(source.worker_name(), "brandmeister-talkgroups");
         assert_eq!(source.source_key(), "BRANDMEISTER_TALKGROUPS");
+    }
+
+    #[test]
+    fn bts_matcher_cli_name_maps_to_the_worker_and_source() {
+        let source = parse_source(" BTS-MATCHER ").expect("bts-matcher is a known source");
+        assert_eq!(source, WorkerSource::BtsMatcher);
+        assert_eq!(source.worker_name(), "bts-matcher");
+        assert_eq!(source.source_key(), "BTS_MATCH");
+        assert_eq!(source.interval().as_secs(), 3_600);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
     }
 
     #[test]

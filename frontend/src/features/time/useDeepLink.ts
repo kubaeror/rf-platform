@@ -13,19 +13,25 @@ import {
 
 export const STATION_PARAM = 'station'
 export const LIVE_PARAM = 'live'
+/** The unified-BTS map selection: the raw `site_key`, current-only. */
+export const BTS_PARAM = 'bts'
 export const PANEL_PARAM = 'panel'
 export const LAT_PARAM = 'lat'
 export const LON_PARAM = 'lon'
 export const ZOOM_PARAM = 'z'
+/** The BTS page detail selection; stripped on logout like the map params. */
+export const BTS_SITE_PARAM = 'site'
 
 /** URL params owned by the map/deep-link state, cleared when a session ends. */
 export const DEEP_LINK_PARAMS = [
   STATION_PARAM,
   LIVE_PARAM,
+  BTS_PARAM,
   PANEL_PARAM,
   LAT_PARAM,
   LON_PARAM,
   ZOOM_PARAM,
+  BTS_SITE_PARAM,
 ] as const
 
 const PANEL_TABS: readonly PanelTab[] = ['stations', 'live', 'scanner', 'los']
@@ -110,6 +116,10 @@ function invalidUrlParams(search: string): string[] {
     invalid.push(PANEL_PARAM)
   }
 
+  if (params.has(BTS_PARAM) && !params.get(BTS_PARAM)?.trim()) {
+    invalid.push(BTS_PARAM)
+  }
+
   const hasMapParam =
     params.has(LAT_PARAM) || params.has(LON_PARAM) || params.has(ZOOM_PARAM)
 
@@ -185,19 +195,25 @@ export function formatLiveParam(selection: LiveSelection): string {
 interface DeepLinkState {
   station: string | null
   live: LiveSelection | null
+  bts: string | null
 }
 
 /**
- * The URL carries at most one selection. A valid `live` value wins over a
- * stale `station` value, so switching from a station to a live item never
- * leaves both params behind.
+ * The URL carries at most one selection. Precedence is explicit and stable:
+ * `live` wins over `station`, which wins over the unified-BTS `bts` key. A
+ * lower-precedence param is stripped instead of leaving two selections live.
  */
 function readDeepLink(search: string): DeepLinkState {
   const params = new URLSearchParams(search)
   const live = parseLiveParam(params.get(LIVE_PARAM))
   const station = params.get(STATION_PARAM)?.trim() || null
+  const bts = params.get(BTS_PARAM)?.trim() || null
 
-  return live ? { station: null, live } : { station, live: null }
+  if (live) {
+    return { station: null, live, bts: null }
+  }
+
+  return { station, live: null, bts: station ? null : bts }
 }
 
 function updateLocation(mutate: (params: URLSearchParams) => void): void {
@@ -250,6 +266,16 @@ function writeLiveToLocation(live: LiveSelection | null): void {
   })
 }
 
+function writeBtsToLocation(siteKey: string | null): void {
+  updateLocation((params) => {
+    if (siteKey) {
+      params.set(BTS_PARAM, siteKey)
+    } else {
+      params.delete(BTS_PARAM)
+    }
+  })
+}
+
 function writePanelToLocation(panel: PanelTab): void {
   updateLocation((params) => {
     params.set(PANEL_PARAM, panel)
@@ -270,21 +296,29 @@ function writeMapViewToLocation(mapView: MapView): void {
 }
 
 /**
- * Keep the map query parameters (`station`, `live`, `panel`, `lat`, `lon`,
- * `z`) in sync with the UI store without a router navigation. The URL is the
- * entry point; store changes are written back with `history.replaceState` so
- * the back button is not polluted.
+ * Keep the map query parameters (`station`, `live`, `bts`, `panel`, `lat`,
+ * `lon`, `z`) in sync with the UI store without a router navigation. The URL
+ * is the entry point; store changes are written back with `replaceState` so
+ * the back button is not polluted. A `bts` value is the raw canonical
+ * `site_key` and is current-only.
  */
 export function useDeepLink(): void {
   const location = useLocation()
   const selectedStationId = useUiStore((state) => state.selectedStationId)
   const liveSelection = useUiStore((state) => state.liveSelection)
+  const selectedBtsSiteKey = useUiStore(
+    (state) => state.selectedBtsSiteKey,
+  )
   const panel = useUiStore((state) => state.panel)
   const resetNonce = useUiStore((state) => state.resetNonce)
   const setSelectedStationId = useUiStore(
     (state) => state.setSelectedStationId,
   )
   const setLiveSelection = useUiStore((state) => state.setLiveSelection)
+  const setSelectedBtsSiteKey = useUiStore(
+    (state) => state.setSelectedBtsSiteKey,
+  )
+  const setFilters = useUiStore((state) => state.setFilters)
   const setPanel = useUiStore((state) => state.setPanel)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
   const setMapView = useUiStore((state) => state.setMapView)
@@ -298,6 +332,7 @@ export function useDeepLink(): void {
   // the stale store value must not be written back to the URL.
   const pendingStation = useRef<string | null | undefined>(undefined)
   const pendingLive = useRef<LiveSelection | null | undefined>(undefined)
+  const pendingBts = useRef<string | null | undefined>(undefined)
   const pendingPanel = useRef<PanelTab | undefined>(undefined)
   const pendingMapView = useRef<UrlMapView | undefined>(undefined)
   // Do not add the default panel to an otherwise clean URL on mount; only an
@@ -335,6 +370,14 @@ export function useDeepLink(): void {
       const params = new URLSearchParams(search)
       const state = useUiStore.getState()
 
+      // The unified BTS layer is default-off. A `bts` deep link (direct URL,
+      // refresh, bookmark) must reveal the canonical site it selects; this is
+      // the only place the URL forces the toggle, and a later user toggle-off
+      // stays untouched because it does not re-apply the search.
+      if (next.bts && !state.filters.showBtsSites) {
+        setFilters({ showBtsSites: true })
+      }
+
       // The address bar must not keep params the app cannot apply. Only the
       // offending keys are removed; unrelated params (`as_of`, `station`,
       // `live`) are preserved.
@@ -342,7 +385,8 @@ export function useDeepLink(): void {
 
       // A selection owns the visible tab, so a `panel` beside `station`/`live`
       // can never win. Drop it instead of leaving a conflicting value to be
-      // restored on the next visit.
+      // restored on the next visit. A unified-BTS selection has no tab, so a
+      // `panel` beside `bts` remains a genuine user choice.
       if ((next.station || next.live) && params.has(PANEL_PARAM)) {
         removals.add(PANEL_PARAM)
       }
@@ -357,6 +401,7 @@ export function useDeepLink(): void {
 
       const stationMatches = state.selectedStationId === next.station
       const liveMatches = sameLiveSelection(state.liveSelection, next.live)
+      const btsMatches = state.selectedBtsSiteKey === next.bts
 
       // A selection owns the panel; a bare `panel` only applies without one.
       const urlPanel =
@@ -365,19 +410,28 @@ export function useDeepLink(): void {
           : parsePanelParam(params.get(PANEL_PARAM))
       const urlMapView = parseMapViewParam(search)
 
-      if (stationMatches && liveMatches) {
+      if (stationMatches && liveMatches && btsMatches) {
         // No re-render will clear the pending values below, so clear them now;
         // otherwise the next store change would be mistaken for a stale value.
         pendingStation.current = undefined
         pendingLive.current = undefined
+        pendingBts.current = undefined
         writeStationToLocation(next.station)
         writeLiveToLocation(next.live)
+        writeBtsToLocation(next.bts)
       } else {
         // Only the selection that is actually changing gets a pending value.
         // The matched selection's effect will not re-run, so leaving its ref
         // set would suppress every later URL write for that param.
         pendingStation.current = stationMatches ? undefined : next.station
         pendingLive.current = liveMatches ? undefined : next.live
+        pendingBts.current = btsMatches ? undefined : next.bts
+
+        // Apply low-precedence selections first: the higher-precedence setter
+        // clears the lower one, so the final store matches `readDeepLink`.
+        if (!btsMatches) {
+          setSelectedBtsSiteKey(next.bts)
+        }
 
         if (!stationMatches) {
           setSelectedStationId(next.station)
@@ -455,11 +509,13 @@ export function useDeepLink(): void {
     [
       requestMapView,
       setDeepLinkLiveFocus,
+      setFilters,
       setLiveSelection,
       setMapView,
       setMapViewFromUrl,
       setPanel,
       setPanelOpen,
+      setSelectedBtsSiteKey,
       setSelectedStationId,
     ],
   )
@@ -480,6 +536,7 @@ export function useDeepLink(): void {
     writtenPanel.current = state.panel
     pendingStation.current = undefined
     pendingLive.current = undefined
+    pendingBts.current = undefined
     pendingPanel.current = undefined
     pendingMapView.current = undefined
     suppressedMapView.current = undefined
@@ -607,6 +664,22 @@ export function useDeepLink(): void {
 
     writeLiveToLocation(liveSelection)
   }, [liveSelection, onMap])
+
+  useEffect(() => {
+    if (!onMap) {
+      return
+    }
+
+    if (pendingBts.current !== undefined) {
+      if (selectedBtsSiteKey !== pendingBts.current) {
+        return
+      }
+
+      pendingBts.current = undefined
+    }
+
+    writeBtsToLocation(selectedBtsSiteKey)
+  }, [onMap, selectedBtsSiteKey])
 
   useEffect(() => {
     if (!onMap) {

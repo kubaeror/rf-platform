@@ -178,6 +178,10 @@ function makeDataStatus(
       channels: 300,
       network_sites: 12,
       bts_sites: 10,
+      opencellid_cells: 240,
+      bts_canonical_sites: 7,
+      bts_matched_sites: 5,
+      bts_ambiguous_sites: 2,
       registry_entries: 5,
       reference_channels: 40,
       live_repeaters: 7,
@@ -308,7 +312,7 @@ describe('AdminDataStatusPage', () => {
     expect(within(database).getByText('1 GB')).toBeInTheDocument()
   })
 
-  it('renders the BTS card with the network total as secondary text', async () => {
+  it('renders raw UKE BTS, canonical BTS and OpenCelliD cards separately', async () => {
     server.use(
       dataStatusHandler(() => makeDataStatus()),
       ingestRunsHandler(() => pagePayload([])),
@@ -316,11 +320,59 @@ describe('AdminDataStatusPage', () => {
 
     renderPage()
 
-    const bts = await screen.findByTestId('summary-bts')
-    expect(within(bts).getByText('BTS / stacje bazowe')).toBeInTheDocument()
-    expect(within(bts).getByText('10')).toBeInTheDocument()
-    expect(within(bts).getByText('Wszystkie sieci: 12')).toBeInTheDocument()
-    expect(screen.queryByTestId('summary-networks')).not.toBeInTheDocument()
+    const uke = await screen.findByTestId('summary-bts-uke')
+    expect(within(uke).getByText('BTS UKE')).toBeInTheDocument()
+    expect(within(uke).getByText('10')).toBeInTheDocument()
+    expect(within(uke).getByText('Wszystkie sieci: 12')).toBeInTheDocument()
+
+    const canonical = screen.getByTestId('summary-bts-canonical')
+    expect(within(canonical).getByText('BTS połączone')).toBeInTheDocument()
+    expect(within(canonical).getByText('7')).toBeInTheDocument()
+    expect(
+      within(canonical).getByText('Dopasowane: 5 · Wymagają weryfikacji: 2'),
+    ).toBeInTheDocument()
+
+    const opencellid = screen.getByTestId('summary-opencellid')
+    expect(within(opencellid).getByText('OpenCelliD')).toBeInTheDocument()
+    expect(within(opencellid).getByText('240')).toBeInTheDocument()
+    expect(
+      within(opencellid).getByText('Komórki MCC 260 (szacowane)'),
+    ).toBeInTheDocument()
+
+    expect(screen.queryByText('BTS / stacje bazowe')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('summary-bts')).not.toBeInTheDocument()
+  })
+
+  it('renders zero counts as 0 and a missing count as an em dash', async () => {
+    const base = makeDataStatus()
+    server.use(
+      dataStatusHandler(() =>
+        makeDataStatus({
+          counts: {
+            ...base.counts,
+            bts_sites: 0,
+            opencellid_cells: 0,
+            bts_canonical_sites: null as unknown as number,
+            bts_matched_sites: 0,
+            bts_ambiguous_sites: 0,
+          },
+        }),
+      ),
+      ingestRunsHandler(() => pagePayload([])),
+    )
+
+    renderPage()
+
+    const uke = await screen.findByTestId('summary-bts-uke')
+    const canonical = screen.getByTestId('summary-bts-canonical')
+    const opencellid = screen.getByTestId('summary-opencellid')
+
+    expect(within(uke).getByText('0')).toBeInTheDocument()
+    expect(
+      within(canonical).getByText('Dopasowane: 0 · Wymagają weryfikacji: 0'),
+    ).toBeInTheDocument()
+    expect(within(canonical).getByText('—')).toBeInTheDocument()
+    expect(within(opencellid).getByText('0')).toBeInTheDocument()
   })
 
   it('renders active run progress and stalled badge', async () => {
@@ -518,6 +570,11 @@ describe('AdminDataStatusPage', () => {
         'Metryki jakości stacji dotyczą wyłącznie aktywnych stacji; błędy źródeł i importów liczone są osobno.',
       ),
     ).toBeInTheDocument()
+    expect(
+      within(quality).getByTestId('data-quality-bts-note'),
+    ).toHaveTextContent(
+      'Pozycje OpenCelliD są szacowane, a warstwa BTS połączonych zawiera dane CC BY-SA 4.0.',
+    )
     expect(within(quality).getByText('6')).toBeInTheDocument()
     expect(within(quality).getByText('4')).toBeInTheDocument()
     expect(within(quality).getByText('2')).toBeInTheDocument()

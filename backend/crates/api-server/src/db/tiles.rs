@@ -53,6 +53,7 @@ pub enum TileLayer {
     HumanActivities,
     AtlasProbes,
     CellSites,
+    BtsSites,
     SatellitePositions,
 }
 
@@ -85,6 +86,7 @@ impl TileLayer {
             Self::HumanActivities => "human_activities",
             Self::AtlasProbes => "atlas_probes",
             Self::CellSites => "cell_sites",
+            Self::BtsSites => "bts_sites",
             Self::SatellitePositions => "satellite_positions",
         }
     }
@@ -125,6 +127,7 @@ impl TileLayer {
                     | Self::HumanActivities
                     | Self::AtlasProbes
                     | Self::CellSites
+                    | Self::BtsSites
                     | Self::SatellitePositions
             )
     }
@@ -158,6 +161,7 @@ impl TileLayer {
             "human_activities" => Some(Self::HumanActivities),
             "atlas_probes" => Some(Self::AtlasProbes),
             "cell_sites" => Some(Self::CellSites),
+            "bts_sites" => Some(Self::BtsSites),
             "satellite_positions" => Some(Self::SatellitePositions),
             _ => None,
         }
@@ -260,6 +264,7 @@ pub async fn tile(
         (TileLayer::HumanActivities, false) => CURRENT_HUMAN_ACTIVITIES_SQL,
         (TileLayer::AtlasProbes, false) => CURRENT_ATLAS_PROBES_SQL,
         (TileLayer::CellSites, false) => CURRENT_CELL_SITES_SQL,
+        (TileLayer::BtsSites, false) => CURRENT_BTS_SITES_SQL,
         (TileLayer::SatellitePositions, false) => {
             unreachable!("satellite_positions is handled before the SQL match")
         }
@@ -294,6 +299,7 @@ pub async fn tile(
             | TileLayer::HumanActivities
             | TileLayer::AtlasProbes
             | TileLayer::CellSites
+            | TileLayer::BtsSites
             | TileLayer::SatellitePositions,
             true,
         ) => {
@@ -1236,6 +1242,122 @@ const CURRENT_CELL_SITES_SQL: &str = tile_sql!(
         LIMIT 5000 \
     ) \
     SELECT ST_AsMVT(features.*, 'cell_sites', 4096, 'geom') FROM features"
+);
+
+// Phase C14b canonical BTS sites are current-only and gated on BTS_MATCH being
+// enabled + approved. The effective match state, confidence, has_* flags, and
+// status are re-derived from the visible member set: UKE members are always
+// visible under the BTS gate, while OpenCelliD members require OPENCELLID
+// enabled + approved too. A site whose only member is a gated cell disappears.
+// At zooms below 10 only sites with a visible UKE member render, so a
+// country-wide view never attempts to draw every OpenCelliD-only cluster.
+// The property set is exactly site_key/operator_key/match_state/confidence/
+// has_uke/has_opencellid/network_types/status; network_types is comma-joined
+// because MVT values are scalar. Licence and attribution stay off the tile and
+// are fetched from the detail endpoint. `raw` is never selected and null
+// locations never render.
+//
+// Performance/correctness: the tile bounds join into `visible` and the
+// ST_DWithin/ST_Intersects prefilter on the indexed `bs.location` run BEFORE
+// members are joined and grouped, so a tile request only aggregates sites
+// inside the tile instead of grouping the whole derived layer. The final
+// ST_DWithin/ST_Intersects on the grouped point in `features` stays as the
+// exact geometry filter (the early circle is a slightly larger superset).
+// LIMIT 5000 bounds the output of a dense z=10 tile.
+const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
+    "visible AS ( \
+        SELECT bs.site_key, bs.operator_key, bs.confidence, \
+               bs.match_state AS stored_match_state, \
+               ST_Y(bs.location::geometry)::float8 AS lat, \
+               ST_X(bs.location::geometry)::float8 AS lon, \
+               n.id AS network_site_id, n.network_type, \
+               n.status::text AS uke_status, c.id AS cell_site_id, \
+               c.radio AS cell_radio \
+        FROM bts_sites bs \
+        JOIN source_catalog bts_gate ON bts_gate.key = 'BTS_MATCH' \
+         AND bts_gate.enabled AND bts_gate.license_status = 'approved' \
+        JOIN bts_site_members m ON m.site_key = bs.site_key \
+        LEFT JOIN network_sites n \
+               ON n.id = m.network_site_id AND m.source_key = 'UKE' \
+        LEFT JOIN cell_sites c \
+               ON c.id = m.cell_site_id AND m.source_key = 'OPENCELLID' \
+              AND c.active \
+              AND EXISTS ( \
+                  SELECT 1 FROM source_catalog opencellid \
+                  WHERE opencellid.key = 'OPENCELLID' \
+                    AND opencellid.enabled \
+                    AND opencellid.license_status = 'approved' \
+              ) \
+        CROSS JOIN bounds \
+        WHERE bs.location IS NOT NULL \
+          AND (n.id IS NOT NULL OR c.id IS NOT NULL) \
+          AND ST_DWithin(bs.location, bounds.center, bounds.radius) \
+          AND ST_Intersects(bs.location::geometry, bounds.geom4326) \
+    ), \
+    grouped AS ( \
+        SELECT v.site_key, v.operator_key, v.confidence, v.stored_match_state, \
+               v.lat, v.lon, \
+               count(v.network_site_id) > 0 AS has_uke, \
+               count(v.cell_site_id) > 0 AS has_opencellid, \
+               COALESCE( \
+                   ( \
+                       SELECT array_agg(DISTINCT tech ORDER BY tech) \
+                       FROM unnest( \
+                           COALESCE( \
+                               array_agg(v.network_type) \
+                                   FILTER (WHERE v.network_type IS NOT NULL), \
+                               ARRAY[]::text[] \
+                           ) \
+                           || COALESCE( \
+                               array_agg(v.cell_radio) \
+                                   FILTER (WHERE v.cell_radio IS NOT NULL), \
+                               ARRAY[]::text[] \
+                           ) \
+                       ) AS tech \
+                   ), \
+                   ARRAY[]::text[] \
+               ) AS network_types, \
+               count(*) FILTER (WHERE v.uke_status = 'ACTIVE') > 0 AS has_active, \
+               count(*) FILTER (WHERE v.uke_status = 'EXPIRED') > 0 AS has_expired, \
+               count(*) FILTER (WHERE v.uke_status = 'CONFIRMED_DEAD') > 0 AS has_dead \
+        FROM visible v \
+        GROUP BY v.site_key, v.operator_key, v.confidence, \
+                 v.stored_match_state, v.lat, v.lon \
+    ), \
+    features AS ( \
+        SELECT g.site_key, g.operator_key, \
+               CASE WHEN g.has_uke AND g.has_opencellid THEN 'MATCHED' \
+                    WHEN g.has_uke THEN 'UKE_ONLY' \
+                    WHEN g.stored_match_state = 'AMBIGUOUS' THEN 'AMBIGUOUS' \
+                    ELSE 'OPENCELLID_ONLY' END AS match_state, \
+               CASE WHEN g.has_uke AND g.has_opencellid THEN g.confidence \
+                    WHEN g.has_uke THEN 100::smallint \
+                    ELSE 0::smallint END AS confidence, \
+               g.has_uke, g.has_opencellid, \
+               array_to_string(g.network_types, ',') AS network_types, \
+               CASE WHEN g.has_active THEN 'ACTIVE' \
+                    WHEN g.has_expired THEN 'EXPIRED' \
+                    WHEN g.has_dead THEN 'CONFIRMED_DEAD' \
+                    WHEN g.has_opencellid THEN 'OBSERVED' \
+                    ELSE 'UNKNOWN' END AS status, \
+               ST_AsMVTGeom( \
+                   ST_Transform( \
+                       ST_SetSRID(ST_MakePoint(g.lon, g.lat), 4326), 3857 \
+                   ), bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM grouped g, bounds \
+        WHERE ($1 >= 10 OR g.has_uke) \
+          AND ST_DWithin( \
+              ST_SetSRID(ST_MakePoint(g.lon, g.lat), 4326)::geography, \
+              bounds.center, bounds.radius \
+          ) \
+          AND ST_Intersects( \
+              ST_SetSRID(ST_MakePoint(g.lon, g.lat), 4326), bounds.geom4326 \
+          ) \
+        ORDER BY g.site_key \
+        LIMIT 5000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'bts_sites', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {

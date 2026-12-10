@@ -1,8 +1,8 @@
 # Phase C Closure Report
 
-**Date:** 2026-12-07
-**Schema:** 39
-**Catalogs:** 49 sources / 38 workers / 38 data-status worker rows
+**Date:** 2026-12-07 (counts updated 2026-12-09 for C14b)
+**Schema:** 40
+**Catalogs:** 50 sources / 39 workers / 39 data-status worker rows
 **Status:** implemented and deployed; two verification items remain (see
 “Open items”).
 
@@ -25,22 +25,27 @@
 | C12a | SIPAM + EMODnet | enabled | SIPAM 1,944 features/14 layers; bathymetry 27; habitats 410; HA 26+7+17+6. EFIS/GFW disabled. |
 | C13a | RIPE Atlas | enabled | 831 probes, research/non-commercial, obfuscated coordinates; PeeringDB disabled/pending. |
 | C14a | OpenCelliD | enabled | Poland MCC 260, CC BY-SA 4.0, estimated positions; 38,274 valid cells loaded. |
+| C14b | BTS canonical layer | enabled | Derived `BTS_MATCH`, hourly DB-only matcher over UKE `network_sites` and OpenCelliD `cell_sites`; not an external feed; UKE CC BY 4.0 + OpenCelliD CC BY-SA 4.0. |
 | C15 | Link-outs | static UI | GPSJam, SOTA, POTA, IOTA, HamQTH, PeeringDB, OpenAIP, BeaconDB, IMGW, WWFF, QRZ; no ingestion. |
 
 ## Deployables
 
-- 23 deployable Phase B/C apps plus the worker fleet; Coolify currently runs
+- 24 deployable Phase B/C apps plus the worker fleet; Coolify currently runs
   25 `worker-runtime` apps, all on the same immutable tag (`c3aae3d` on
-  2026-12-08). The remaining `worker_catalog` rows are disabled/pending or run
-  in `live-workers`, not missing apps.
-- `scripts/coolify-worker-fleet.sh` discovers and updates those 25 apps
+  2026-12-08). The C14b release adds `rf-bts-matcher` as the 26th
+  `worker-runtime` app; the remaining `worker_catalog` rows are disabled/
+  pending or run in `live-workers`, not missing apps.
+- `scripts/coolify-worker-fleet.sh` discovers and updates those 26 apps
   sequentially without merging them into one process; `make worker-fleet-status`
   and `make worker-fleet-dry-run` are the safe entry points.
 - `rf-opencellid-worker` is the only Phase C worker with a source API secret;
   `OPENCELLID_API_KEY` is app-scoped and absent from CI, the repository,
   `fetch_cache`, `raw`, and logs.
 - Migration 0039 added `cell_sites`, CELLULAR/CELL_SITES, and the OpenCelliD
-  source/worker/freshness seeds. No later migration was needed for C4b/C15.
+  source/worker/freshness seeds. Migration 0040 adds the derived
+  `bts_sites`/`bts_site_members` tables, the `BTS_MATCH` source, the
+  `bts-matcher` worker, and the `rf_bts_matcher` role. No later migration was
+  needed for C4b/C15.
 
 ## Verification
 
@@ -50,8 +55,10 @@
   chunk keeps its 500 KB budget).
 - CI: test, frontend, lighthouse, migrations, backup-restore, docker, e2e,
   audit, dependency-review.
-- Ops: `bootstrap-db-roles.sh` + `check-db-roles.sh` passed on schema 39,
-  including `cell_sites`; `backup-restore-smoke.sh` restored a seeded database.
+- Ops: `bootstrap-db-roles.sh` + `check-db-roles.sh` passed on the C14a schema
+  and again on schema 40 with the C14b derived tables (including `cell_sites`,
+  `bts_sites`, and `bts_site_members`); `backup-restore-smoke.sh` restored a
+  seeded database.
 - Deployment: API `/ready` 200, frontend `/` 200, unauthenticated satellite/
   cell tiles 401.
 

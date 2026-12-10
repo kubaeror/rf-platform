@@ -11,6 +11,16 @@ export const MAP_MAX_ZOOM = 18
 
 export const TILE_SIZE = 512
 
+/**
+ * The unified BTS layer only renders from this zoom. The MVT SQL keeps
+ * OpenCelliD-only/ambiguous sites out below zoom 10, so the country view shows
+ * UKE-derived and matched sites only.
+ */
+export const BTS_SITES_LAYER_MIN_ZOOM = 6
+
+/** BTS site labels appear at the same zoom as the existing station labels. */
+export const BTS_SITES_LABEL_MIN_ZOOM = 10
+
 /** Poland's bounding box as `[west, south, east, north]`. */
 export const POLAND_BOUNDS: [number, number, number, number] = [
   14.1, 49.0, 24.2, 54.9,
@@ -50,5 +60,6 @@ export const SOURCE_IDS = {
   humanActivities: 'human_activities',
   atlasProbes: 'atlas_probes',
   cellSites: 'cell_sites',
+  btsSites: 'bts_sites',
   satellitePositions: 'satellite_positions',
 } as const

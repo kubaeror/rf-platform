@@ -11,9 +11,13 @@ import {
 } from '@/features/satellites/satellitePositions'
 import {
   CELLS_ATTRIBUTION,
-  CELLS_LAYER_LABEL,
   CELLS_LAYER_MIN_ZOOM,
 } from '@/features/cells/cells'
+import {
+  BTS_OPENCELLID_ATTRIBUTION,
+  BTS_OPENCELLID_LICENSE,
+  BTS_UKE_LICENSE,
+} from '@/features/bts/bts'
 import type { MapFilters } from '@/stores/ui'
 import { useUiStore } from '@/stores/ui'
 
@@ -22,6 +26,7 @@ interface LayerToggle {
     MapFilters,
     | 'showStations'
     | 'showLinks'
+    | 'showBtsSites'
     | 'showNetworkSites'
     | 'showLiveRepeaters'
     | 'showSondes'
@@ -61,7 +66,17 @@ interface LayerToggle {
 const LAYER_TOGGLES: LayerToggle[] = [
   { key: 'showStations', label: 'Stacje' },
   { key: 'showLinks', label: 'Łącza' },
-  { key: 'showNetworkSites', label: 'BTS' },
+  {
+    key: 'showBtsSites',
+    label: 'BTS (połączone)',
+    title: `BTS (połączone) — UKE (${BTS_UKE_LICENSE}) i OpenCelliD (${BTS_OPENCELLID_LICENSE}). ${BTS_OPENCELLID_ATTRIBUTION}`,
+  },
+  {
+    key: 'showNetworkSites',
+    label: 'BTS UKE (surowe / historyczne)',
+    title:
+      'UKE — surowe pozwolenia BTS (CC BY 4.0); warstwa diagnostyczna i historyczna',
+  },
   { key: 'showLiveRepeaters', label: 'Przemienniki' },
   { key: 'showSondes', label: 'Sondy' },
   { key: 'showAprs', label: 'APRS' },
@@ -152,7 +167,7 @@ const NETWORK_LAYER_TOGGLES: LayerToggle[] = [
   },
   {
     key: 'showCellSites',
-    label: CELLS_LAYER_LABEL,
+    label: 'OpenCelliD (surowe)',
     title: `${CELLS_ATTRIBUTION} — pozycje szacowane, widoczne od poziomu zbliżenia ${CELLS_LAYER_MIN_ZOOM}`,
   },
 ]

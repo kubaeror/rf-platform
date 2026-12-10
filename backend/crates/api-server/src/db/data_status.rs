@@ -117,6 +117,10 @@ struct CountsRow {
     channels: i64,
     network_sites: i64,
     bts_sites: i64,
+    opencellid_cells: i64,
+    bts_canonical_sites: i64,
+    bts_matched_sites: i64,
+    bts_ambiguous_sites: i64,
     registry_entries: i64,
     reference_channels: i64,
     live_repeaters: i64,
@@ -135,6 +139,13 @@ async fn load_counts(pool: &PgPool) -> Result<DataStatusCounts, ApiError> {
              (SELECT count(*) FROM station_channels) AS channels, \
              (SELECT count(*) FROM network_sites) AS network_sites, \
              (SELECT count(*) FROM network_sites WHERE site_category = 'BTS') AS bts_sites, \
+             (SELECT count(*) FROM cell_sites \
+              WHERE source_key = 'OPENCELLID' AND active) AS opencellid_cells, \
+             (SELECT count(*) FROM bts_sites) AS bts_canonical_sites, \
+             (SELECT count(*) FROM bts_sites WHERE match_state = 'MATCHED') \
+                 AS bts_matched_sites, \
+             (SELECT count(*) FROM bts_sites WHERE match_state = 'AMBIGUOUS') \
+                 AS bts_ambiguous_sites, \
              (SELECT count(*) FROM registry_entries) AS registry_entries, \
              (SELECT count(*) FROM reference_channels) AS reference_channels, \
              (SELECT count(*) FROM live_repeaters) AS live_repeaters, \
@@ -153,6 +164,10 @@ async fn load_counts(pool: &PgPool) -> Result<DataStatusCounts, ApiError> {
         channels: row.channels,
         network_sites: row.network_sites,
         bts_sites: row.bts_sites,
+        opencellid_cells: row.opencellid_cells,
+        bts_canonical_sites: row.bts_canonical_sites,
+        bts_matched_sites: row.bts_matched_sites,
+        bts_ambiguous_sites: row.bts_ambiguous_sites,
         registry_entries: row.registry_entries,
         reference_channels: row.reference_channels,
         live_repeaters: row.live_repeaters,

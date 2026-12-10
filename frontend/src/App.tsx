@@ -31,6 +31,11 @@ const OpenDataPage = lazy(() =>
     default: module.OpenDataPage,
   })),
 )
+const BtsPage = lazy(() =>
+  import('@/routes/BtsPage').then((module) => ({
+    default: module.BtsPage,
+  })),
+)
 const PropagationPage = lazy(() =>
   import('@/routes/PropagationPage').then((module) => ({
     default: module.PropagationPage,
@@ -112,6 +117,7 @@ function App() {
           <Route path="/analytics" element={lazyRoute(<AnalyticsPage />)} />
           <Route path="/watchdogs" element={lazyRoute(<WatchdogsPage />)} />
           <Route path="/open-data" element={lazyRoute(<OpenDataPage />)} />
+          <Route path="/bts" element={lazyRoute(<BtsPage />)} />
           <Route
             path="/propagation"
             element={lazyRoute(<PropagationPage />)}

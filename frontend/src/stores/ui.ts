@@ -93,6 +93,8 @@ export interface MapFilters {
   showAtlasProbes: boolean
   /** OpenCelliD cells; default off, current-state only, z >= 10. */
   showCellSites: boolean
+  /** Unified BTS layer; default off and current-state only. */
+  showBtsSites: boolean
   /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
   showSatellitePositions: boolean
   showLabels: boolean
@@ -127,6 +129,8 @@ export interface UiState {
   panelOpen: boolean
   selectedStationId: string | null
   liveSelection: LiveSelection | null
+  /** The unified-BTS site whose map popover is open; current-only. */
+  selectedBtsSiteKey: string | null
   /** A deep-linked live item that still needs a fly-to once its data loads. */
   deepLinkLiveFocus: LiveSelection | null
   filters: MapFilters
@@ -155,6 +159,7 @@ export interface UiState {
   setPanelOpen: (open: boolean) => void
   setSelectedStationId: (stationId: string | null) => void
   setLiveSelection: (selection: LiveSelection | null) => void
+  setSelectedBtsSiteKey: (siteKey: string | null) => void
   setDeepLinkLiveFocus: (selection: LiveSelection | null) => void
   setFilters: (filters: Partial<MapFilters>) => void
   setMapView: (mapView: MapView) => void
@@ -178,6 +183,7 @@ const initialUiState = {
   panelOpen: false,
   selectedStationId: null,
   liveSelection: null,
+  selectedBtsSiteKey: null,
   deepLinkLiveFocus: null,
   filters: {
     kinds: [],
@@ -213,6 +219,7 @@ const initialUiState = {
     showHumanActivities: false,
     showAtlasProbes: false,
     showCellSites: false,
+    showBtsSites: false,
     showSatellitePositions: false,
     showLabels: true,
   },
@@ -237,6 +244,7 @@ const initialUiState = {
   | 'setPanelOpen'
   | 'setSelectedStationId'
   | 'setLiveSelection'
+  | 'setSelectedBtsSiteKey'
   | 'setDeepLinkLiveFocus'
   | 'setFilters'
   | 'setMapView'
@@ -274,23 +282,27 @@ export const useUiStore = create<UiState>()((set) => ({
       ...createInitialUiState(),
       resetNonce: state.resetNonce + 1,
     })),
-  // Live data has no historical view, so travelling in time drops the live
-  // selection (and with it the detail popover and sonde track).
+  // Live and unified-BTS data have no historical view, so travelling in time
+  // drops the live/BTS selection (and with them their popovers and tracks).
   setAsOf: (asOf) =>
     set((state) => ({
       asOf,
       liveSelection: asOf === null ? state.liveSelection : null,
+      selectedBtsSiteKey:
+        asOf === null ? state.selectedBtsSiteKey : null,
       deepLinkLiveFocus: asOf === null ? state.deepLinkLiveFocus : null,
     })),
   setPanel: (panel) => set({ panel }),
   setPanelOpen: (panelOpen) => set({ panelOpen }),
   // The URL carries at most one selection, so choosing a station clears the
-  // live selection (and vice versa). Either change also cancels a deep-link
-  // fly that is still waiting for its detail query.
+  // live and unified-BTS selections (and vice versa). Either change also
+  // cancels a deep-link fly that is still waiting for its detail query.
   setSelectedStationId: (selectedStationId) =>
     set((state) => ({
       selectedStationId,
       liveSelection: selectedStationId === null ? state.liveSelection : null,
+      selectedBtsSiteKey:
+        selectedStationId === null ? state.selectedBtsSiteKey : null,
       deepLinkLiveFocus:
         selectedStationId === null ? state.deepLinkLiveFocus : null,
     })),
@@ -299,11 +311,26 @@ export const useUiStore = create<UiState>()((set) => ({
       liveSelection,
       selectedStationId:
         liveSelection === null ? state.selectedStationId : null,
+      selectedBtsSiteKey:
+        liveSelection === null ? state.selectedBtsSiteKey : null,
       deepLinkLiveFocus:
         state.deepLinkLiveFocus &&
         sameLiveSelection(state.deepLinkLiveFocus, liveSelection)
           ? state.deepLinkLiveFocus
           : null,
+    })),
+  // Selecting a unified-BTS site owns the popover: it clears the station and
+  // live selections (and any pending deep-link fly) so the URL can never hold
+  // two selections at once.
+  setSelectedBtsSiteKey: (selectedBtsSiteKey) =>
+    set((state) => ({
+      selectedBtsSiteKey,
+      selectedStationId:
+        selectedBtsSiteKey === null ? state.selectedStationId : null,
+      liveSelection:
+        selectedBtsSiteKey === null ? state.liveSelection : null,
+      deepLinkLiveFocus:
+        selectedBtsSiteKey === null ? state.deepLinkLiveFocus : null,
     })),
   setDeepLinkLiveFocus: (deepLinkLiveFocus) => set({ deepLinkLiveFocus }),
   setFilters: (filters) =>

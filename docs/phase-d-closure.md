@@ -1,7 +1,7 @@
 # Phase D Closure Report
 
 **Date:** 2026-12-09
-**Schema:** 39 (unchanged)
+**Schema:** 40 on this release (Phase D itself adds no migration)
 **Status:** implemented, reviewed, merged (`ef167d0`) and deployed; no migration, no worker, no new ingest.
 
 Phase D adds two read-only slices on top of the Phase C data: current-state
@@ -115,8 +115,9 @@ Neither slice merges sources, writes UKE tables, adds a source key, or exposes
 
 ## Data and licensing notes
 
-- Phase D adds **no migration** and **no worker**. Schema stays at 39 and the
-  existing tables, indexes, source gates, and GRANT matrix are unchanged.
+- Phase D adds **no migration** and **no worker**. The current release schema
+  is 40 after the C14b `0040_bts_category.sql` migration; the Phase D tables,
+  indexes, source gates, and GRANT matrix are unchanged.
 - PZK nearby inherits the PZK private/non-commercial exception. The deployment
   must disable PZK (and remove its layer) if it becomes public or commercial,
   until written permission is recorded.

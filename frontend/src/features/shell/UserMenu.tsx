@@ -90,6 +90,12 @@ export function UserMenu() {
             </Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
+            <Link to="/bts">
+              <RadioTower />
+              BTS
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
             <Link to="/propagation">
               <Sun />
               Propagacja

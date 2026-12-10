@@ -17,6 +17,7 @@ umask 077
 : "${RF_WATCHDOG_PASSWORD:?RF_WATCHDOG_PASSWORD must be set}"
 : "${RF_BACKUP_PASSWORD:?RF_BACKUP_PASSWORD must be set}"
 : "${RF_MAINT_PASSWORD:?RF_MAINT_PASSWORD must be set}"
+: "${RF_BTS_MATCHER_PASSWORD:?RF_BTS_MATCHER_PASSWORD must be set}"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
@@ -36,6 +37,7 @@ fi
 # as unexported shell variables. Exporting is not visible in argv.
 export RF_API_PASSWORD RF_INGESTOR_PASSWORD RF_LIVE_PASSWORD
 export RF_WATCHDOG_PASSWORD RF_BACKUP_PASSWORD RF_MAINT_PASSWORD
+export RF_BTS_MATCHER_PASSWORD
 
 # The owner connection is supplied through PG* environment variables, not as a
 # URL argument. The throwaway PostGIS client receives the same variable names,
@@ -61,6 +63,7 @@ psql_owner() {
       -e RF_WATCHDOG_PASSWORD \
       -e RF_BACKUP_PASSWORD \
       -e RF_MAINT_PASSWORD \
+      -e RF_BTS_MATCHER_PASSWORD \
       postgis/postgis:18-3.7 psql -X "$@"
   fi
 }
@@ -76,6 +79,7 @@ PGUSER="$owner_USER" PGPASSWORD="$owner_PASSWORD" \
 \getenv watchdog_password RF_WATCHDOG_PASSWORD
 \getenv backup_password RF_BACKUP_PASSWORD
 \getenv maint_password RF_MAINT_PASSWORD
+\getenv bts_matcher_password RF_BTS_MATCHER_PASSWORD
 
 -- Roles are cluster-wide, so create each one once and always converge its
 -- attributes and password. \gexec turns the generated CREATE ROLE rows into
@@ -110,6 +114,11 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_maint') \gexec
 ALTER ROLE rf_maint LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
     NOREPLICATION NOBYPASSRLS PASSWORD :'maint_password';
 
+SELECT format('CREATE ROLE %I LOGIN', 'rf_bts_matcher')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_bts_matcher') \gexec
+ALTER ROLE rf_bts_matcher LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'bts_matcher_password';
+
 -- A service role must not inherit privileges from any other role. Revoke every
 -- membership in both directions, including an owner membership that would
 -- otherwise bypass the whole matrix.
@@ -119,11 +128,11 @@ JOIN pg_roles granted ON granted.oid = am.roleid
 JOIN pg_roles member ON member.oid = am.member
 WHERE granted.rolname IN (
         'rf_api', 'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup',
-        'rf_maint'
+        'rf_maint', 'rf_bts_matcher'
       )
    OR member.rolname IN (
         'rf_api', 'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup',
-        'rf_maint'
+        'rf_maint', 'rf_bts_matcher'
       )
 \gexec
 
@@ -134,17 +143,20 @@ SELECT current_database() AS db_name \gset
 -- Converge from a clean slate on every run. This also removes privileges an
 -- earlier manual grant may have left behind.
 REVOKE ALL ON DATABASE :"db_name" FROM
-    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
 REVOKE ALL ON SCHEMA public FROM
-    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM
-    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
 
 -- Table and materialized-view privileges need a relation-by-relation revoke:
 -- ON ALL TABLES does not cover materialized views on every supported version.
 SELECT format(
     'REVOKE ALL ON TABLE public.%I FROM rf_api, rf_ingestor, rf_live, '
-    'rf_watchdog, rf_backup, rf_maint',
+    'rf_watchdog, rf_backup, rf_maint, rf_bts_matcher',
     c.relname
 )
 FROM pg_class c
@@ -154,9 +166,11 @@ WHERE n.nspname = 'public'
 \gexec
 
 GRANT CONNECT ON DATABASE :"db_name" TO
-    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
 GRANT USAGE ON SCHEMA public TO
-    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
 
 -- No service role may create schema objects, and PUBLIC must not either.
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
@@ -288,11 +302,47 @@ GRANT TRUNCATE ON TABLE
 TO rf_maint;
 GRANT SELECT ON TABLE operators, station_history, network_sites TO rf_maint;
 
--- Every service role may use every application sequence. Identity/uuid
--- defaults do not need a sequence; these support the bigserial history and
--- ingest tables.
+-- Keep in sync with the `rf_bts_matcher` grant matrix in migration 0040.
+-- The migration copy is required because `#[sqlx::test]` runs migrations only
+-- on a fresh database; this bootstrap copy is required after a restore because
+-- PostGIS dumps contain no roles. CI runs `bts_schema.rs` and
+-- `check-db-roles.sh`, which together catch drift.
+--
+-- rf_bts_matcher: the DB-only derived BTS matcher. It reads the raw UKE and
+-- OpenCelliD inputs plus the catalogs, writes only the two derived `bts_*`
+-- tables, and records its own heartbeat/run/freshness. It has no DML on
+-- `network_sites` or `cell_sites`; both are SELECT-only. `spatial_ref_sys` is
+-- the PostGIS SRID catalog that ST_Transform/ST_ClusterDBSCAN resolve SRIDs
+-- through, so it is SELECT-only here too.
+GRANT SELECT ON TABLE
+    network_sites,
+    cell_sites,
+    operators,
+    spatial_ref_sys,
+    source_catalog,
+    source_freshness,
+    worker_catalog,
+    worker_heartbeats
+TO rf_bts_matcher;
+GRANT INSERT, UPDATE ON TABLE
+    worker_heartbeats,
+    worker_runs,
+    source_freshness
+TO rf_bts_matcher;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    bts_sites,
+    bts_site_members
+TO rf_bts_matcher;
+
+-- Every service role except the BTS matcher may use every application
+-- sequence. Identity/uuid defaults do not need a sequence; these support the
+-- bigserial history and ingest tables. The matcher needs only the derived
+-- member id sequence and the shared worker-run id sequence.
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
+GRANT USAGE ON SEQUENCE
+    bts_site_members_id_seq, worker_runs_id_seq
+TO rf_bts_matcher;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011
 -- define them: SECURITY INVOKER. rf_ingestor holds INSERT on the derived

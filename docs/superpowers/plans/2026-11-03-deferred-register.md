@@ -114,13 +114,42 @@ register must not retain `planned` rows after the plan's final phase.
 | OpenAIP | out of scope | n/a | Excluded airband source; no loading or map layer is planned. |
 | DEM/terrain | out of scope | n/a | Excluded product scope; LOS remains geometric and does not use terrain tiles. |
 | Reference-channel map layer | out of scope | n/a | Reference-channel data may exist in the schema, but no map layer or API is planned. |
-| Network-site detail endpoints | out of scope | n/a | Explicit product exclusion: `network_sites` keeps its map popover only; no network-site detail page, endpoint, or history is planned. |
+| Raw network-site detail/history endpoints | out of scope | n/a | Superseded in part by C14b: the canonical BTS list/detail is delivered by `/api/v1/bts` and `/bts`, while raw `network_sites` rows keep only their map popover. No raw network-site detail page, endpoint, or history is planned. |
 | Automatic deploys/webhooks/previews | out of scope | n/a | Coolify deploys stay manual; no CD webhook, preview, or auto-deploy step may be added. |
+
+## BTS deferred items (C14b)
+
+These rows are the explicit C14b deferrals. Each has one register status and
+the trigger that would reopen it.
+
+| Item | Status | Owner | Evidence / residual risk |
+| --- | --- | --- | --- |
+| BTS-D01 Manual `merge`/`split` review queue for `AMBIGUOUS` cells and operator/technology conflicts | accepted risk | n/a | v1 exposes `AMBIGUOUS`, badges it, and never auto-merges; there is no override table or admin action. Residual: an operator cannot resolve an ambiguous site in the UI. Reopen after the first real match-quality report, with a persistent override table and admin actions. |
+| BTS-D02 Country-wide BTS search without a map bbox | out of scope | n/a | The API intentionally requires `bbox`; `/bts` is viewport-first. Reopen only with a server-side search design that bounds cost. |
+| BTS-D03 Canonical BTS `as_of` history / time travel | out of scope | n/a | The canonical layer is current-only; UKE raw history remains on the existing raw layer and `/bts` rejects `as_of`. Reopen when OpenCelliD history retention and matcher versioning are designed. |
+| BTS-D04 OpenCelliD observation history and diffing (`first_seen`/`last_seen` beyond current snapshots) | out of scope | n/a | `cell_sites` is current-only and marks absent rows `active=false`; full historical state is a retention/volume decision. Reopen only when an observation-history retention budget is approved. |
+| BTS-D05 Stable cluster aliases for `cell:{min id}` cluster keys | accepted risk | n/a | Matched cell aliases resolve, but cluster membership changes can change the key. Residual: a cluster permalink can break when its minimum member disappears. Reopen if users rely on cluster permalinks. |
+| BTS-D06 Additional BTS sources: OSM `external_sites` category BTS, future community reports, other operators/MVNO data | out of scope | n/a | Source isolation forbids merging them into `cell_sites`/`network_sites`; each source needs its own licence and matcher policy. Reopen only for a source with recorded written terms and its own isolation/matcher plan. |
+| BTS-D07 BTS watchdogs and alert event types (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`) | accepted risk | n/a | Existing watchdog event types cover stations/channels/live repeaters only. Residual: BTS changes produce no alert. Reopen with a migration, matcher diff events, and channel copy. |
+| BTS-D08 BTS CSV/GeoJSON export and bulk download | out of scope | n/a | CC BY-SA attribution/ShareAlike and raw-source isolation need a legal/export design first. Reopen only after that design and legal sign-off exist. |
+| BTS-D09 BTS coverage/nearest analytics and site-level aggregation beyond the existing `/nearby` cell list | out of scope | n/a | Current `/nearby` returns cells, not canonical sites; revisit after BTS matching stabilises. |
+| BTS-D10 Map clustering/heatmap and dense-urban BTS rendering | out of scope | n/a | v1 uses a zoom gate and MVT cap; clustering/aggregation needs a render/perf design. Reopen with measured dense-urban rendering data and a design. |
+| BTS-D11 Mobile card layout for the BTS table/detail beyond the shared responsive table | out of scope | n/a | The page follows existing table patterns; dedicated mobile cards can follow after usage data. |
+| BTS-D12 Admin-managed MNC/operator aliases (Aero2, CenterNet, MVNOs) | accepted risk | n/a | v1 uses a conservative constant map and never auto-matches unknown MNCs. Residual: an unlisted MNC stays unmatched. Reopen with an admin alias table backed by a source of truth and review. |
+| BTS-D13 Shared-mast / multi-operator physical-site grouping | out of scope | n/a | v1 groups by operator site; a shared physical mast needs a separate parent entity and explicit UI semantics. Reopen when a shared-mast parent entity is designed. |
+| BTS-D14 Legal sign-off and export policy for CC BY-SA ShareAlike | accepted risk | n/a | Required before public/commercial distribution. Residual: private internal use keeps attribution/notice but does not waive ShareAlike. Reopen before any public or commercial release/export. |
+| BTS-D15 BTS data-quality dashboard: unmatched ratio, ambiguous ratio, confidence distribution, location deltas, stale observation counts | out of scope | n/a | v1 exposes counts in Data status; a dedicated quality report needs historical matcher runs and thresholds. Reopen after several matcher runs provide a baseline. |
+| BTS-D16 Raw OpenCelliD/UKE observation debug UI | out of scope | n/a | v1 shows source members in detail but no raw payload; raw remains unexposed by policy. Reopen only if the raw-exposure policy changes. |
+| BTS-D17 `site_category='OTHER'` network sites in the BTS category | out of scope | n/a | `network_sites.OTHER` is still hidden/undefined; decide separately whether it is a separate layer or excluded. |
+| BTS-D18 Matcher chained immediately after each OpenCelliD/GSM ingest | out of scope | n/a | v1 runs hourly and is idempotent; event-driven cadence needs worker orchestration/idempotency guarantees. |
+| BTS-D19 BTS source/worker admin UX (quality badges, review actions, last match run) beyond Data status | out of scope | n/a | v1 shows the derived source/worker in existing admin lists; dedicated actions need API support. |
+| BTS-D20 BTS full UI audit follow-ups not specific to BTS: shared map/list filters, admin layout/nav, auth race, `as_of` history for BTS-adjacent panels | out of scope | n/a | These are tracked by the separate UI audit; they are not silently folded into this plan. |
 
 ## Closing note
 
 Closed on 2026-11-04 after the remediation branch's Phase 4 and updated on
-2026-11-07 for the Phase 5 city-geocoding reversal. Each later task updates its
+2026-11-07 for the Phase 5 city-geocoding reversal. The C14b BTS rows were
+added on 2026-12-09. Each later task updates its
 own rows with the evidence from its commit. At the end of
 `/home/ubuntu/.opencode/plan/2026-11-03-deferred-remediation.md`, no `planned`
 row may remain: every item must be `fixed`, `accepted risk`, or `out of scope`,

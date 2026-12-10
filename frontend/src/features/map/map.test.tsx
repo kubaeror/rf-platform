@@ -1,8 +1,13 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { createExpression } from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { BtsMapPopover } from '@/features/bts/BtsMapPopover'
+import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
+import { useDeepLink } from '@/features/time/useDeepLink'
+import { MapPage } from '@/routes/MapPage'
 
 import {
   AIR_QUALITY_ATTRIBUTION,
@@ -62,17 +67,21 @@ import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
+import { renderWithProviders } from '@/test/render'
 import { useUiStore, type MapFilters } from '@/stores/ui'
 import type {
+  BtsSiteDetail,
+  BtsSiteSummary,
   PropagationDrapFeatureCollection,
   SondePosition,
   StationDetail,
 } from '@/types/api'
 
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
-import { POLAND_BOUNDS } from './mapConfig'
+import { BTS_SITES_LAYER_MIN_ZOOM, POLAND_BOUNDS } from './mapConfig'
 import {
   applyVisibility,
+  BTS_MATCH_STATE_COLORS,
   LAYER_IDS,
   LAYER_ORDER,
   OVERLAY_SOURCE_IDS,
@@ -238,6 +247,7 @@ const EMPTY_FILTERS: MapFilters = {
   showHumanActivities: true,
   showAtlasProbes: true,
   showCellSites: true,
+  showBtsSites: true,
   showSatellitePositions: true,
   showLabels: true,
 }
@@ -283,6 +293,8 @@ const CURRENT_LAYER_IDS = [
   ...MARITIME_LAYER_IDS,
   LAYER_IDS.atlasProbeCircles,
   LAYER_IDS.cellSiteCircles,
+  LAYER_IDS.btsSiteCircles,
+  LAYER_IDS.btsSiteLabels,
 ]
 
 const LIVE_LAYER_IDS = [
@@ -316,6 +328,7 @@ function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
     tool: 'none',
     onSelectStation: vi.fn(),
     onSelectLive: vi.fn(),
+    onSelectBts: vi.fn(),
     onMapPoint: vi.fn(),
     onViewChange: vi.fn(),
     ...overrides,
@@ -350,6 +363,7 @@ async function waitForMap() {
 function addedLayers(): {
   id?: string
   paint?: Record<string, unknown>
+  filter?: unknown
   minzoom?: number
   maxzoom?: number
 }[] {
@@ -357,6 +371,7 @@ function addedLayers(): {
     layer: {
       id?: string
       paint?: Record<string, unknown>
+      filter?: unknown
       minzoom?: number
       maxzoom?: number
     },
@@ -385,6 +400,7 @@ beforeEach(() => {
     setData: vi.fn(),
   }
   mocks.map.queryRenderedFeatures.mockReturnValue([])
+  mocks.map.getZoom.mockReturnValue(7)
   mocks.popup.setHTML.mockClear()
   mocks.popup.addTo.mockClear()
 })
@@ -2767,11 +2783,18 @@ describe('MapView', () => {
     expect(mocks.popup.setHTML).not.toHaveBeenCalled()
   })
 
-  it('labels the network-site layer toggle as BTS', async () => {
+  it('labels the raw network-site layer toggle as UKE-only BTS', async () => {
     render(<MapView {...makeProps()} />)
     await waitForMap()
 
-    expect(screen.getByRole('checkbox', { name: 'BTS' })).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'BTS UKE (surowe / historyczne)',
+      }),
+    ).toBeChecked()
+    expect(
+      screen.queryByRole('checkbox', { name: 'BTS' }),
+    ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('checkbox', { name: 'Sieci' }),
     ).not.toBeInTheDocument()
@@ -4035,6 +4058,7 @@ describe('applyVisibility live layers', () => {
     ['showBroadcastDvbSites', [LAYER_IDS.broadcastDvbSiteCircles]],
     ['showAtlasProbes', [LAYER_IDS.atlasProbeCircles]],
     ['showCellSites', [LAYER_IDS.cellSiteCircles]],
+    ['showBtsSites', [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels]],
   ] as const)('hides only the %s layer', (toggle, hiddenLayers) => {
     const map = { setLayoutProperty: vi.fn() }
     const hidden = new Set<string>(hiddenLayers)
@@ -4620,12 +4644,12 @@ describe('OpenCelliD cell layer', () => {
     })
   })
 
-  it('toggles the Stacje bazowe (OpenCelliD) layer from the layer controls', async () => {
+  it('toggles the OpenCelliD (surowe) layer from the layer controls', async () => {
     const { rerender } = render(<MapView {...makeProps()} />)
     await waitForMap()
 
     const toggle = screen.getByRole('checkbox', {
-      name: CELLS_LAYER_LABEL,
+      name: 'OpenCelliD (surowe)',
     })
     expect(toggle).not.toBeChecked()
     expect(toggle.closest('label')?.getAttribute('title')).toContain(
@@ -4686,6 +4710,32 @@ describe('OpenCelliD cell layer', () => {
     expect(legend).toHaveTextContent(CELLS_SCOPE_NOTE)
     expect(legend).toHaveTextContent(CELLS_ATTRIBUTION)
     expect(legend).toHaveTextContent('OpenCellID')
+  })
+
+  it('shows the BTS legend with the exact OpenCelliD attribution only while on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBtsSites: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(screen.queryByTestId('bts-map-legend')).toBeNull()
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBtsSites: true },
+        })}
+      />,
+    )
+
+    const legend = await screen.findByTestId('bts-map-legend')
+    expect(within(legend).getByText('BTS (połączone)')).toBeInTheDocument()
+    expect(legend).toHaveTextContent(BTS_OPENCELLID_ATTRIBUTION)
+    expect(legend).toHaveTextContent('CC BY-SA 4.0')
   })
 
   it('opens a cell popup from the MVT fields with the estimate caveat and source link', async () => {
@@ -4768,5 +4818,698 @@ describe('OpenCelliD cell layer', () => {
     expect(html).not.toContain('<dt>Próbki')
     expect(html).toContain(CELLS_APPROXIMATE_NOTE)
     expect(html).toContain(CELLS_ATTRIBUTION)
+  })
+})
+
+// The canonical UKE key for `uke_site_key("id:42", "site:WAW-01")`:
+// SHA-256("id:42|site:WAW-01") first eight bytes, `uke:` prefixed.
+const BTS_SITE_KEY = 'uke:63003583b7e061f6'
+
+const btsDetailRequests: string[] = []
+
+function btsDetailHandler(response: BtsSiteDetail) {
+  return http.get('/api/v1/bts/:siteKey', ({ request }) => {
+    const pathname = new URL(request.url).pathname
+
+    btsDetailRequests.push(
+      decodeURIComponent(pathname.replace('/api/v1/bts/', '')),
+    )
+
+    return HttpResponse.json(response)
+  })
+}
+
+function makeBtsSite(
+  overrides: Partial<BtsSiteSummary> = {},
+): BtsSiteSummary {
+  return {
+    site_key: BTS_SITE_KEY,
+    operator_key: 'orange',
+    operator_name: 'Orange',
+    match_state: 'MATCHED',
+    confidence: 99,
+    network_types: ['LTE', 'NR'],
+    has_uke: true,
+    has_opencellid: true,
+    cell_count: 1,
+    permit_count: 2,
+    status: 'ACTIVE',
+    location: { lat: 52.2, lon: 21.0 },
+    location_precision: 'UKE_PERMIT',
+    location_name: 'Warszawa',
+    last_seen_at: null,
+    licenses: [
+      {
+        source: 'UKE',
+        license: 'CC BY 4.0',
+        attribution: 'Urząd Komunikacji Elektronicznej',
+      },
+      {
+        source: 'OPENCELLID',
+        license: 'CC BY-SA 4.0',
+        attribution: CELLS_ATTRIBUTION,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function makeBtsDetail(
+  overrides: Partial<BtsSiteDetail> = {},
+): BtsSiteDetail {
+  return {
+    site: makeBtsSite(),
+    uke: [],
+    opencellid: [],
+    cell_count: 1,
+    cells_truncated: false,
+    ...overrides,
+  }
+}
+
+function DeepLinkProbe() {
+  useDeepLink()
+
+  return <div data-testid="deep-link-probe" />
+}
+
+describe('BTS unified layer', () => {
+  it('keeps the unified layer off while the raw UKE layer stays on', () => {
+    const filters = useUiStore.getInitialState().filters
+
+    expect(filters.showBtsSites).toBe(false)
+    expect(filters.showNetworkSites).toBe(true)
+    expect(filters.showCellSites).toBe(false)
+  })
+
+  it('keeps station, live and unified-BTS selections mutually exclusive', () => {
+    const store = useUiStore.getState()
+
+    store.setSelectedStationId('station-1')
+    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
+    expect(useUiStore.getState().selectedStationId).toBeNull()
+    expect(useUiStore.getState().liveSelection).toBeNull()
+
+    store.setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+
+    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
+    store.setSelectedStationId('station-2')
+    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+
+    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
+    store.setAsOf('2026-09-30')
+    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+  })
+
+  it('builds the current-only bts_sites template without as_of', () => {
+    expect(buildCurrentTileUrl('bts_sites')).toBe(
+      '/api/v1/map/tiles/bts_sites/{z}/{x}/{y}.mvt',
+    )
+    expect(buildCurrentTileUrl('bts_sites')).not.toContain('as_of')
+  })
+
+  it('adds the current-only BTS source with a z6 circle and z10 label layer', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    expect(mocks.map.addSource).toHaveBeenCalledWith(
+      SOURCE_IDS.btsSites,
+      expect.objectContaining({
+        type: 'vector',
+        tiles: [buildCurrentTileUrl('bts_sites')],
+        tileSize: 512,
+        maxzoom: 14,
+        minzoom: BTS_SITES_LAYER_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.btsSiteCircles,
+        type: 'circle',
+        source: SOURCE_IDS.btsSites,
+        'source-layer': 'bts_sites',
+        minzoom: BTS_SITES_LAYER_MIN_ZOOM,
+      }),
+    )
+    expect(mocks.map.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: LAYER_IDS.btsSiteLabels,
+        type: 'symbol',
+        source: SOURCE_IDS.btsSites,
+        'source-layer': 'bts_sites',
+        minzoom: 10,
+      }),
+    )
+  })
+
+  it('colours sites by match_state with the documented BTS palette', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const sites = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.btsSiteCircles,
+    )
+    const circleColor = JSON.stringify(sites?.paint?.['circle-color'])
+
+    for (const [state, colour] of Object.entries(BTS_MATCH_STATE_COLORS)) {
+      expect(circleColor).toContain(state)
+      expect(circleColor).toContain(colour)
+    }
+
+    const compiled = createExpression(
+      sites?.paint?.['circle-color'] as never,
+      'circle-color',
+    )
+    expect(compiled.result).toBe('success')
+  })
+
+  it('renders the unified layer above the selected halo and below stations', () => {
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.btsSiteCircles)).toBeGreaterThan(
+      LAYER_ORDER.indexOf(LAYER_IDS.selectedHalo),
+    )
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.btsSiteCircles)).toBeLessThan(
+      LAYER_ORDER.indexOf(LAYER_IDS.stationCircles),
+    )
+    expect(LAYER_ORDER.indexOf(LAYER_IDS.btsSiteLabels)).toBeGreaterThan(
+      LAYER_ORDER.indexOf(LAYER_IDS.btsSiteCircles),
+    )
+  })
+
+  it('lets the server gate OpenCelliD-only sites below z10', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const sites = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.btsSiteCircles,
+    )
+
+    // The MVT SQL drops OPENCELLID_ONLY/AMBIGUOUS features below z=10; the
+    // client must not add a workaround filter that defeats that gate.
+    expect(sites?.minzoom).toBe(BTS_SITES_LAYER_MIN_ZOOM)
+    expect(sites?.filter).toBeUndefined()
+  })
+
+  it('hides the unified layer when its toggle is off and shows it when on', async () => {
+    const { rerender } = render(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBtsSites: false },
+        })}
+      />,
+    )
+    await waitForMap()
+
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.btsSiteCircles,
+      'visibility',
+      'none',
+    )
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.btsSiteLabels,
+      'visibility',
+      'none',
+    )
+
+    rerender(
+      <MapView
+        {...makeProps({
+          filters: { ...EMPTY_FILTERS, showBtsSites: true },
+        })}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsSiteCircles,
+        'visibility',
+        'visible',
+      )
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsSiteLabels,
+        'visibility',
+        'visible',
+      )
+    })
+  })
+
+  it('labels the unified and raw BTS toggles explicitly', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const unified = screen.getByRole('checkbox', {
+      name: 'BTS (połączone)',
+    })
+    expect(unified).not.toBeChecked()
+    expect(unified.closest('label')?.getAttribute('title')).toContain(
+      'CC BY-SA 4.0',
+    )
+    expect(unified.closest('label')?.getAttribute('title')).toContain(
+      BTS_OPENCELLID_ATTRIBUTION,
+    )
+
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'BTS UKE (surowe / historyczne)',
+      }),
+    ).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'OpenCelliD (surowe)' }),
+    ).not.toBeChecked()
+  })
+
+  it('selects a BTS site when its circle is clicked', async () => {
+    const onSelectBts = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY, match_state: 'MATCHED' },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectBts })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenLastCalledWith(
+      { x: 10, y: 12 },
+      { layers: expect.arrayContaining([LAYER_IDS.btsSiteCircles]) },
+    )
+    expect(onSelectBts).toHaveBeenCalledWith(BTS_SITE_KEY)
+    expect(mocks.popup.setHTML).not.toHaveBeenCalled()
+  })
+
+  it('lets a station win a mixed click over a BTS circle', async () => {
+    const onSelectStation = vi.fn()
+    const onSelectBts = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+      {
+        properties: { id: 'station-1' },
+        layer: { id: LAYER_IDS.stationCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectStation, onSelectBts })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(onSelectStation).toHaveBeenCalledWith('station-1')
+    expect(onSelectBts).not.toHaveBeenCalled()
+  })
+
+  it('lets a live marker win a mixed click over a BTS circle', async () => {
+    const onSelectLive = vi.fn()
+    const onSelectBts = vi.fn()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+      {
+        properties: { id: 'repeater-1' },
+        layer: { id: LAYER_IDS.liveRepeaterCircles },
+      },
+    ])
+
+    render(<MapView {...makeProps({ onSelectLive, onSelectBts })} />)
+    await waitForMap()
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    expect(onSelectLive).toHaveBeenCalledWith({
+      kind: 'repeater',
+      id: 'repeater-1',
+    })
+    expect(onSelectBts).not.toHaveBeenCalled()
+  })
+
+  it('does not zoom out when a BTS circle is clicked at a high zoom', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+    mocks.map.getZoom.mockReturnValue(16)
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+    await waitForMap()
+
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY, match_state: 'MATCHED' },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+    ])
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    await waitFor(() => {
+      expect(mocks.map.flyTo).toHaveBeenCalledWith({
+        center: [21.0, 52.2],
+        zoom: 16,
+      })
+    })
+  })
+
+  it('shows operator, match state, confidence, badges and attribution in the popover', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
+    )
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    expect(
+      await within(popover).findByText('Orange'),
+    ).toBeInTheDocument()
+    expect(within(popover).getByText('Połączone')).toBeInTheDocument()
+    expect(within(popover).getByText('99%')).toBeInTheDocument()
+    expect(within(popover).getByText('UKE — pozwolenie')).toBeInTheDocument()
+    expect(
+      within(popover).getByText('OpenCelliD — obserwacja'),
+    ).toBeInTheDocument()
+    expect(within(popover).getByText(CELLS_ATTRIBUTION)).toBeInTheDocument()
+    expect(
+      within(popover).getByRole('link', { name: 'Otwórz w BTS' }),
+    ).toHaveAttribute(
+      'href',
+      `/bts?site=${encodeURIComponent(BTS_SITE_KEY)}`,
+    )
+  })
+
+  it('shows the explicit error state when the detail request fails', async () => {
+    server.use(
+      http.get('/api/v1/bts/:siteKey', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
+    )
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nie udało się pobrać szczegółów BTS.',
+    )
+  })
+
+  it('omits OpenCelliD attribution for a UKE-only site', async () => {
+    const site = makeBtsSite({
+      match_state: 'UKE_ONLY',
+      has_opencellid: false,
+      cell_count: 0,
+      licenses: [
+        {
+          source: 'UKE',
+          license: 'CC BY 4.0',
+          attribution: 'Urząd Komunikacji Elektronicznej',
+        },
+      ],
+    })
+    server.use(
+      btsDetailHandler(
+        makeBtsDetail({ site, uke: [], opencellid: [], cell_count: 0 }),
+      ),
+    )
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
+    )
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    expect(
+      await within(popover).findByText('Tylko pozwolenie (UKE)'),
+    ).toBeInTheDocument()
+    expect(within(popover).getByTestId('bts-map-uke-license')).toHaveTextContent(
+      'UKE: CC BY 4.0',
+    )
+    expect(
+      within(popover).queryByTestId('bts-map-opencellid-license'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(popover).queryByTestId('bts-map-opencellid-attribution'),
+    ).not.toBeInTheDocument()
+    expect(
+      within(popover).queryByTestId('bts-map-estimated-note'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows an explicit catalog-only message for a site without coordinates', async () => {
+    const site = makeBtsSite({
+      match_state: 'OPENCELLID_ONLY',
+      has_uke: false,
+      permit_count: 0,
+      status: 'OBSERVED',
+      network_types: ['LTE'],
+      location: null,
+      location_precision: 'UNKNOWN',
+      location_name: null,
+      licenses: [
+        {
+          source: 'OPENCELLID',
+          license: 'CC BY-SA 4.0',
+          attribution: CELLS_ATTRIBUTION,
+        },
+      ],
+    })
+    server.use(
+      btsDetailHandler(
+        makeBtsDetail({
+          site,
+          uke: [],
+          opencellid: [
+            {
+              cell_site_id: 7,
+              external_id: 'LTE:260:1:1:7',
+              radio: 'LTE',
+              mcc: 260,
+              mnc: 1,
+              lac: null,
+              cid: 7,
+              pci_psc: null,
+              range_m: null,
+              samples: null,
+              first_seen_at: null,
+              updated_at: null,
+              fetched_at: '2026-12-05T00:00:00Z',
+              precision: 'estimated',
+              location: null,
+              license: 'CC BY-SA 4.0',
+              attribution: CELLS_ATTRIBUTION,
+            },
+          ],
+          cell_count: 1,
+        }),
+      ),
+    )
+
+    renderWithProviders(
+      <BtsMapPopover siteKey={BTS_SITE_KEY} onClose={vi.fn()} />,
+    )
+
+    const popover = await screen.findByTestId('bts-map-popover')
+    expect(
+      await within(popover).findByTestId('bts-map-no-location'),
+    ).toHaveTextContent('Brak współrzędnych — BTS dostępny tylko w katalogu.')
+    expect(
+      within(popover).getByRole('link', { name: 'Otwórz w BTS' }),
+    ).toHaveAttribute('href', `/bts?site=${encodeURIComponent(BTS_SITE_KEY)}`)
+  })
+
+  it('opens the popover after a map click on the BTS layer', async () => {
+    server.use(btsDetailHandler(makeBtsDetail()))
+
+    renderWithProviders(<MapPage />, { route: '/map' })
+    await waitForMap()
+
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY, match_state: 'MATCHED' },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+    ])
+
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lng: 21.0 },
+    })
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
+    })
+    const popover = await screen.findByTestId('bts-map-popover')
+    expect(
+      await within(popover).findByText('Orange'),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('BTS map deep link', () => {
+  beforeEach(() => {
+    btsDetailRequests.length = 0
+    useUiStore.setState(useUiStore.getInitialState(), true)
+    server.use(btsDetailHandler(makeBtsDetail()))
+  })
+
+  const btsRoute = `/map?bts=${encodeURIComponent(BTS_SITE_KEY)}`
+
+  function renderMapPage(route: string) {
+    window.history.replaceState(null, '', route)
+
+    return renderWithProviders(
+      <>
+        <MapPage />
+        <DeepLinkProbe />
+      </>,
+      { route },
+    )
+  }
+
+  it('fetches the detail, flies to the site and opens the popover', async () => {
+    renderMapPage(btsRoute)
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(btsDetailRequests).toEqual([BTS_SITE_KEY])
+    })
+    await waitFor(() => {
+      expect(mocks.map.flyTo).toHaveBeenCalledWith({
+        center: [21.0, 52.2],
+        zoom: 12,
+      })
+    })
+
+    expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
+    // The layer is default-off; the deep link must reveal the selected site.
+    expect(useUiStore.getState().filters.showBtsSites).toBe(true)
+    await waitFor(() => {
+      expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+        LAYER_IDS.btsSiteCircles,
+        'visibility',
+        'visible',
+      )
+    })
+    const popover = await screen.findByTestId('bts-map-popover')
+    expect(within(popover).getByText('Orange')).toBeInTheDocument()
+    expect(
+      new URLSearchParams(window.location.search).get('bts'),
+    ).toBe(BTS_SITE_KEY)
+  })
+
+  it('clears a historical view to live before showing the popover', async () => {
+    useUiStore.setState({ asOf: '2026-09-30' })
+    renderMapPage(
+      `/map?as_of=2026-09-30&bts=${encodeURIComponent(BTS_SITE_KEY)}`,
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().asOf).toBeNull()
+    })
+    expect(await screen.findByTestId('bts-map-popover')).toBeInTheDocument()
+  })
+
+  it('gives a station deep link precedence over bts and strips the bts param', async () => {
+    renderMapPage(
+      `/map?station=station-1&bts=${encodeURIComponent(BTS_SITE_KEY)}`,
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).has('bts')).toBe(
+        false,
+      )
+    })
+  })
+
+  it('gives a live deep link precedence over bts and strips the bts param', async () => {
+    server.use(
+      http.get('/api/v1/live/repeaters/:id', () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'repeater not found' } },
+          { status: 404 },
+        ),
+      ),
+    )
+
+    renderMapPage(
+      `/map?live=repeater:repeater-1&bts=${encodeURIComponent(BTS_SITE_KEY)}`,
+    )
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().liveSelection).toEqual({
+        kind: 'repeater',
+        id: 'repeater-1',
+      })
+    })
+    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    expect(useUiStore.getState().filters.showBtsSites).toBe(false)
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).has('bts')).toBe(
+        false,
+      )
+    })
+  })
+
+  it('clears the station selection and its param when a BTS site is selected', async () => {
+    renderMapPage('/map?station=station-1')
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    })
+
+    act(() => {
+      useUiStore.getState().setSelectedBtsSiteKey(BTS_SITE_KEY)
+    })
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('bts')).toBe(BTS_SITE_KEY)
+      expect(params.has('station')).toBe(false)
+    })
+    expect(useUiStore.getState().selectedStationId).toBeNull()
+    expect(useUiStore.getState().liveSelection).toBeNull()
+  })
+
+  it('removes the bts param when the selection is cleared', async () => {
+    renderMapPage(btsRoute)
+    await waitForMap()
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
+    })
+
+    act(() => {
+      useUiStore.getState().setSelectedBtsSiteKey(null)
+    })
+
+    await waitFor(() => {
+      expect(
+        new URLSearchParams(window.location.search).has('bts'),
+      ).toBe(false)
+    })
   })
 })

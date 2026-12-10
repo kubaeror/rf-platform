@@ -5,7 +5,12 @@ import type { MapFilters } from '@/stores/ui'
 import { CELLS_LAYER_MIN_ZOOM } from '@/features/cells/cells'
 import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'
 
-import { MAX_ZOOM, SOURCE_IDS, TILE_SIZE } from './mapConfig'
+import {
+  BTS_SITES_LAYER_MIN_ZOOM,
+  MAX_ZOOM,
+  SOURCE_IDS,
+  TILE_SIZE,
+} from './mapConfig'
 import {
   addLayerForTileLayer,
   applyFilters,
@@ -43,6 +48,7 @@ export type CurrentTileLayer =
   | 'human_activities'
   | 'atlas_probes'
   | 'cell_sites'
+  | 'bts_sites'
   | 'satellite_positions'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
@@ -84,6 +90,7 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'human_activities',
   'atlas_probes',
   'cell_sites',
+  'bts_sites',
   'satellite_positions',
 ]
 
@@ -115,6 +122,7 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   human_activities: SOURCE_IDS.humanActivities,
   atlas_probes: SOURCE_IDS.atlasProbes,
   cell_sites: SOURCE_IDS.cellSites,
+  bts_sites: SOURCE_IDS.btsSites,
   satellite_positions: SOURCE_IDS.satellitePositions,
 }
 
@@ -142,8 +150,8 @@ export function buildLiveTileUrl(
 /**
  * Build the static template for a current-only open-data layer. The hotspot
  * tile route requires a category, the OSM layer renders from the same
- * `external_sites` tile layer but is filtered to `source=OSM`, and broadband is
- * archived whole.
+ * `external_sites` tile layer but is filtered to `source=OSM`, broadband is
+ * archived whole, and the unified BTS layer never accepts `as_of`.
  */
 export function buildCurrentTileUrl(layer: CurrentTileLayer): string {
   const path = `/api/v1/map/tiles/${layer}/{z}/{x}/{y}.mvt`
@@ -203,9 +211,11 @@ export function addDataSources(
         buildCurrentTileUrl(layer),
         layer === 'cell_sites'
           ? CELLS_LAYER_MIN_ZOOM
-          : layer === 'satellite_positions'
-            ? SATELLITE_POSITIONS_MIN_ZOOM
-            : undefined,
+          : layer === 'bts_sites'
+            ? BTS_SITES_LAYER_MIN_ZOOM
+            : layer === 'satellite_positions'
+              ? SATELLITE_POSITIONS_MIN_ZOOM
+              : undefined,
       ),
     )
   }
