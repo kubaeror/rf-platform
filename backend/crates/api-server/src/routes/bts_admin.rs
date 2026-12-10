@@ -10,6 +10,10 @@
 //! `POST /admin/bts/overrides` + `DELETE /admin/bts/overrides/{id}` manage the
 //! match overrides the matcher applies on its next run. Override DELETE is a
 //! soft revoke (`revoked_at`/`revoked_by`), keeping the audit trail.
+//!
+//! D19 adds the read-only overview: `GET /admin/bts/overview` (GET only)
+//! summarises the `BTS_MATCH` source, the `bts-matcher` worker and its last
+//! runs, derived counts, and active override/alias totals.
 
 use axum::Extension;
 use axum::Json;
@@ -26,7 +30,7 @@ use crate::error::ApiError;
 use crate::models::{
     BtsAmbiguousResponse, BtsMatchOverride, BtsMatchOverrideCreateRequest,
     BtsMatchOverridesResponse, BtsOperatorAlias, BtsOperatorAliasCreateRequest,
-    BtsOperatorAliasUpdateRequest, BtsOperatorAliasesResponse, CurrentUser,
+    BtsOperatorAliasUpdateRequest, BtsOperatorAliasesResponse, BtsOverviewResponse, CurrentUser,
 };
 
 const MCC_DEFAULT: i16 = 260;
@@ -47,6 +51,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/bts/operator-aliases/{mcc}/{mnc}",
             axum::routing::patch(update_operator_alias).delete(delete_operator_alias),
         )
+        .route("/api/v1/admin/bts/overview", get(get_overview))
         .route("/api/v1/admin/bts/ambiguous", get(list_ambiguous))
         .route(
             "/api/v1/admin/bts/overrides",
@@ -162,6 +167,14 @@ pub async fn delete_operator_alias(
     );
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The read-only BTS overview: `BTS_MATCH` source state, `bts-matcher`
+/// worker/run state, derived counts, and active admin decision totals.
+pub async fn get_overview(
+    State(state): State<AppState>,
+) -> Result<Json<BtsOverviewResponse>, ApiError> {
+    Ok(Json(bts_admin::load_bts_overview(&state.db).await?))
 }
 
 /// The ambiguous review queue: gated-visible AMBIGUOUS cells and their

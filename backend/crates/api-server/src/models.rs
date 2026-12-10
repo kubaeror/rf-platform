@@ -1451,6 +1451,60 @@ pub struct BtsAmbiguousResponse {
     pub cells: Vec<BtsAmbiguousCell>,
 }
 
+/// The `BTS_MATCH` source row behind the admin overview. `enabled` is the raw
+/// catalog flag and `license_status` the raw licence state (`null` only when
+/// the catalog row is absent); the gated-visible state is `enabled &&
+/// license_status == "approved"`, mirroring `db::bts::bts_source_enabled`.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsOverviewSource {
+    pub key: String,
+    pub enabled: bool,
+    pub license_status: Option<String>,
+}
+
+/// The `bts-matcher` worker behind the admin overview: catalog enablement
+/// joined with its latest heartbeat, mirroring `WorkerStatus` semantics.
+/// `status` is `UNKNOWN` and `has_run` is false until the first heartbeat.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsOverviewWorker {
+    pub worker: String,
+    pub status: String,
+    pub enabled: bool,
+    pub has_run: bool,
+    pub last_started_at: Option<DateTime<Utc>>,
+    pub last_finished_at: Option<DateTime<Utc>>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+}
+
+/// Derived BTS counts with the same semantics as `DataStatusCounts`: every
+/// current `bts_sites` row is canonical, matched/ambiguous split by
+/// `match_state`, and OpenCelliD cells are the active physical rows counted
+/// regardless of the source gate.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsOverviewCounts {
+    pub bts_canonical_sites: i64,
+    pub bts_matched_sites: i64,
+    pub bts_ambiguous_sites: i64,
+    pub opencellid_cells: i64,
+}
+
+/// Read-only admin BTS overview (D19): source and worker/run state, derived
+/// counts, and active admin decisions. `last_matcher_success_at` /
+/// `last_matcher_failure_at` come from the `worker_runs` history (newest
+/// finished `OK` / `FAILED` run), falling back to the heartbeat/freshness
+/// timestamps when no run row exists. No raw source fields are exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsOverviewResponse {
+    pub source: BtsOverviewSource,
+    pub worker: BtsOverviewWorker,
+    pub counts: BtsOverviewCounts,
+    pub active_overrides: i64,
+    pub active_operator_aliases: i64,
+    pub last_matcher_success_at: Option<DateTime<Utc>>,
+    pub last_matcher_failure_at: Option<DateTime<Utc>>,
+}
+
 /// How well a scanned channel reaches the receiver.
 ///
 /// This mirrors `rf_engine::propagation::Audibility` on the wire without

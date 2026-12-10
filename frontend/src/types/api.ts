@@ -2217,6 +2217,46 @@ export interface BtsAmbiguousResponse {
   cells: BtsAmbiguousCell[]
 }
 
+/** The `BTS_MATCH` source row behind the admin BTS overview. */
+export interface BtsOverviewSource {
+  key: string
+  /** Raw catalog flag; gated-visible also requires an approved licence. */
+  enabled: boolean
+  license_status: string | null
+}
+
+/** The `bts-matcher` worker behind the admin BTS overview. */
+export interface BtsOverviewWorker {
+  worker: string
+  status: string
+  enabled: boolean
+  /** `false` until the first heartbeat. */
+  has_run: boolean
+  last_started_at: string | null
+  last_finished_at: string | null
+  last_success_at: string | null
+  last_error: string | null
+}
+
+/** Derived BTS counts with `DataStatusCounts` semantics. */
+export interface BtsOverviewCounts {
+  bts_canonical_sites: number
+  bts_matched_sites: number
+  bts_ambiguous_sites: number
+  opencellid_cells: number
+}
+
+/** Read-only admin BTS overview: source/worker/run state and counts. */
+export interface BtsOverviewResponse {
+  source: BtsOverviewSource
+  worker: BtsOverviewWorker
+  counts: BtsOverviewCounts
+  active_overrides: number
+  active_operator_aliases: number
+  last_matcher_success_at: string | null
+  last_matcher_failure_at: string | null
+}
+
 /**
  * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
  * disabled/pending with `record_count=0` and must stay a notice only.

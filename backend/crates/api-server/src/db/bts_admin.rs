@@ -14,9 +14,15 @@
 //! `LEAVE_CELL_ONLY`); `DELETE` here is a soft revoke via `revoked_at`/
 //! `revoked_by`, so the audit trail survives. The ambiguous listing derives
 //! candidates from the current derived layer and never selects raw fields.
+//!
+//! The third surface is the D19 read-only overview: `BTS_MATCH` source state,
+//! the `bts-matcher` heartbeat and run history, derived counts with
+//! `DataStatusCounts` semantics, and active override/alias totals. It writes
+//! nothing and never selects raw payloads.
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
@@ -24,7 +30,8 @@ use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
     BtsAmbiguousCandidate, BtsAmbiguousCell, BtsAmbiguousResponse, BtsMatchOverride,
-    BtsOperatorAlias, GeoPoint,
+    BtsOperatorAlias, BtsOverviewCounts, BtsOverviewResponse, BtsOverviewSource, BtsOverviewWorker,
+    GeoPoint,
 };
 
 /// The only operator keys the matcher knows. `unknown` is deliberately absent:
@@ -574,5 +581,122 @@ pub async fn list_ambiguous_cells(pool: &PgPool) -> Result<BtsAmbiguousResponse,
 
     Ok(BtsAmbiguousResponse {
         cells: response_cells,
+    })
+}
+
+/// The derived source key of the admin overview.
+pub const OVERVIEW_SOURCE_KEY: &str = "BTS_MATCH";
+/// The matcher worker key of the admin overview.
+pub const OVERVIEW_WORKER_KEY: &str = "bts-matcher";
+
+#[derive(Debug, sqlx::FromRow)]
+struct OverviewRow {
+    source_enabled: bool,
+    license_status: Option<String>,
+    worker_enabled: bool,
+    worker_status: String,
+    has_run: bool,
+    last_started_at: Option<DateTime<Utc>>,
+    last_finished_at: Option<DateTime<Utc>>,
+    worker_last_success_at: Option<DateTime<Utc>>,
+    worker_last_error: Option<String>,
+    bts_canonical_sites: i64,
+    bts_matched_sites: i64,
+    bts_ambiguous_sites: i64,
+    opencellid_cells: i64,
+    active_overrides: i64,
+    active_operator_aliases: i64,
+    last_matcher_success_at: Option<DateTime<Utc>>,
+    last_matcher_failure_at: Option<DateTime<Utc>>,
+}
+
+/// The read-only admin BTS overview (D19) in one snapshot query.
+///
+/// The anchor row always exists, so an empty database answers with a disabled
+/// source, an `UNKNOWN` worker that has never run, and zero counts instead of
+/// a 404. Counts reuse `DataStatusCounts` semantics: all current `bts_sites`
+/// rows, matched/ambiguous by `match_state`, and active physical OpenCelliD
+/// rows regardless of the source gate. Worker state mirrors `WorkerStatus`
+/// (catalog joined with the latest heartbeat). The top-level success/failure
+/// timestamps come from the `worker_runs` history — the newest finished `OK`
+/// resp. `FAILED` run — falling back to the heartbeat/freshness timestamps
+/// when no run row exists. Only derived counts and worker/source metadata are
+/// selected; raw `cell_sites.raw` and `network_sites` payloads never are.
+pub async fn load_bts_overview(pool: &PgPool) -> Result<BtsOverviewResponse, ApiError> {
+    let row = sqlx::query_as::<_, OverviewRow>(
+        "SELECT \
+             COALESCE((SELECT enabled FROM source_catalog WHERE key = 'BTS_MATCH'), false) \
+                 AS source_enabled, \
+             (SELECT license_status FROM source_catalog WHERE key = 'BTS_MATCH') \
+                 AS license_status, \
+             COALESCE(w.enabled, false) AS worker_enabled, \
+             COALESCE(h.status, 'UNKNOWN') AS worker_status, \
+             (h.worker IS NOT NULL) AS has_run, \
+             h.last_started_at, h.last_finished_at, \
+             h.last_success_at AS worker_last_success_at, \
+             h.last_error AS worker_last_error, \
+             (SELECT count(*) FROM bts_sites) AS bts_canonical_sites, \
+             (SELECT count(*) FROM bts_sites WHERE match_state = 'MATCHED') \
+                 AS bts_matched_sites, \
+             (SELECT count(*) FROM bts_sites WHERE match_state = 'AMBIGUOUS') \
+                 AS bts_ambiguous_sites, \
+             (SELECT count(*) FROM cell_sites \
+              WHERE source_key = 'OPENCELLID' AND active) AS opencellid_cells, \
+             (SELECT count(*) FROM bts_match_overrides WHERE revoked_at IS NULL) \
+                 AS active_overrides, \
+             (SELECT count(*) FROM bts_operator_mnc_aliases WHERE is_active) \
+                 AS active_operator_aliases, \
+             COALESCE( \
+                 (SELECT max(COALESCE(finished_at, started_at)) FROM worker_runs \
+                  WHERE worker = 'bts-matcher' AND status = 'OK'), \
+                 h.last_success_at, f.last_success_at \
+             ) AS last_matcher_success_at, \
+             COALESCE( \
+                 (SELECT max(COALESCE(finished_at, started_at)) FROM worker_runs \
+                  WHERE worker = 'bts-matcher' AND status = 'FAILED'), \
+                 CASE WHEN h.status = 'FAILED' THEN h.last_finished_at END \
+             ) AS last_matcher_failure_at \
+         FROM (SELECT 1 AS anchor) a \
+         LEFT JOIN source_freshness f ON f.source_key = 'BTS_MATCH' \
+         LEFT JOIN worker_catalog w ON w.worker = 'bts-matcher' \
+         LEFT JOIN worker_heartbeats h ON h.worker = 'bts-matcher'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts overview",
+            "BTS overview query failed",
+            "nie udało się pobrać przeglądu BTS",
+            error,
+        )
+    })?;
+
+    Ok(BtsOverviewResponse {
+        source: BtsOverviewSource {
+            key: OVERVIEW_SOURCE_KEY.to_string(),
+            enabled: row.source_enabled,
+            license_status: row.license_status,
+        },
+        worker: BtsOverviewWorker {
+            worker: OVERVIEW_WORKER_KEY.to_string(),
+            status: row.worker_status,
+            enabled: row.worker_enabled,
+            has_run: row.has_run,
+            last_started_at: row.last_started_at,
+            last_finished_at: row.last_finished_at,
+            last_success_at: row.worker_last_success_at,
+            last_error: row.worker_last_error,
+        },
+        counts: BtsOverviewCounts {
+            bts_canonical_sites: row.bts_canonical_sites,
+            bts_matched_sites: row.bts_matched_sites,
+            bts_ambiguous_sites: row.bts_ambiguous_sites,
+            opencellid_cells: row.opencellid_cells,
+        },
+        active_overrides: row.active_overrides,
+        active_operator_aliases: row.active_operator_aliases,
+        last_matcher_success_at: row.last_matcher_success_at,
+        last_matcher_failure_at: row.last_matcher_failure_at,
     })
 }

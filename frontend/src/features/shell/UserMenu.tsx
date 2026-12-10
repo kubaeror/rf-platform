@@ -9,6 +9,7 @@ import {
   Database,
   Gauge,
   KeyRound,
+  LayoutDashboard,
   ListChecks,
   LogOut,
   Radio,
@@ -153,6 +154,12 @@ export function UserMenu() {
                 <Link to="/admin/alerts">
                   <BellRing />
                   Alerty
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/bts">
+                  <LayoutDashboard />
+                  Przegląd BTS
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>

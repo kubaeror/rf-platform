@@ -1206,3 +1206,349 @@ async fn override_routes_are_admin_only(pool: PgPool) {
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+const OVERVIEW_URI: &str = "/api/v1/admin/bts/overview";
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn overview_empty_database_reports_zero_counts_and_unknown_worker(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        "198.51.100.80",
+        "overview-empty-admin",
+        "overview empty admin password",
+    )
+    .await;
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            OVERVIEW_URI,
+            "198.51.100.80",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+
+    assert_eq!(body["source"]["key"], "BTS_MATCH");
+    assert_eq!(body["source"]["enabled"], true);
+    assert_eq!(body["source"]["license_status"], "approved");
+
+    assert_eq!(body["worker"]["worker"], "bts-matcher");
+    assert_eq!(body["worker"]["status"], "UNKNOWN");
+    assert_eq!(body["worker"]["enabled"], true);
+    assert_eq!(body["worker"]["has_run"], false);
+    assert!(body["worker"]["last_started_at"].is_null());
+    assert!(body["worker"]["last_finished_at"].is_null());
+    assert!(body["worker"]["last_success_at"].is_null());
+    assert!(body["worker"]["last_error"].is_null());
+
+    assert_eq!(body["counts"]["bts_canonical_sites"], 0);
+    assert_eq!(body["counts"]["bts_matched_sites"], 0);
+    assert_eq!(body["counts"]["bts_ambiguous_sites"], 0);
+    assert_eq!(body["counts"]["opencellid_cells"], 0);
+    assert_eq!(body["active_overrides"], 0);
+    assert_eq!(body["active_operator_aliases"], 0);
+    assert!(body["last_matcher_success_at"].is_null());
+    assert!(body["last_matcher_failure_at"].is_null());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn overview_reports_counts_and_last_matcher_run_error(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        "198.51.100.81",
+        "overview-admin",
+        "overview admin password",
+    )
+    .await;
+
+    // One UKE-only site (canonical), one matched site with an attached cell,
+    // and one ambiguous cell site: canonical 3, matched 1, ambiguous 1.
+    insert_uke_site(
+        &state.db,
+        "uke:aaaaaaaaaaaaaaaa",
+        "play",
+        "LTE",
+        "PERMIT-OV1",
+        "SITE-OV1",
+        52.2,
+        21.0,
+    )
+    .await;
+
+    let matched_cell_id = insert_cell(
+        &state.db,
+        "LTE:260:6:100:400",
+        "LTE",
+        Some(6),
+        true,
+        52.2,
+        21.0,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location_precision, match_state, confidence,
+              match_method, refreshed_at)
+         VALUES ('uke:bbbbbbbbbbbbbbbb', 'play', 'UKE_PERMIT', 'MATCHED', 90,
+                 'operator_tech_distance', now())",
+    )
+    .execute(&state.db)
+    .await
+    .expect("matched overview site");
+    sqlx::query(
+        "INSERT INTO bts_site_members
+             (site_key, source_key, cell_site_id, confidence, match_method)
+         VALUES ('uke:bbbbbbbbbbbbbbbb', 'OPENCELLID', $1, 90, 'operator_tech_distance')",
+    )
+    .bind(matched_cell_id)
+    .execute(&state.db)
+    .await
+    .expect("matched overview member");
+
+    let ambiguous_cell_id = insert_cell(
+        &state.db,
+        "LTE:260:6:100:401",
+        "LTE",
+        Some(6),
+        true,
+        52.2,
+        21.0,
+    )
+    .await;
+    insert_ambiguous_cell(&state.db, ambiguous_cell_id, "play").await;
+
+    // An inactive physical cell must stay out of the OpenCelliD count.
+    insert_cell(
+        &state.db,
+        "LTE:260:6:100:402",
+        "LTE",
+        Some(6),
+        false,
+        52.2,
+        21.0,
+    )
+    .await;
+
+    // One active and one inactive alias; one active and one revoked override.
+    sqlx::query(
+        "INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key, is_active)
+         VALUES (260, 6, 'play', true), (260, 9, 'orange', false)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("overview aliases");
+    sqlx::query(
+        "INSERT INTO bts_match_overrides (cell_site_id, action, reason)
+         VALUES ($1, 'LEAVE_CELL_ONLY', 'przegląd rano')",
+    )
+    .bind(ambiguous_cell_id)
+    .execute(&state.db)
+    .await
+    .expect("active overview override");
+    sqlx::query(
+        "INSERT INTO bts_match_overrides
+             (cell_site_id, action, target_site_key, reason, revoked_at)
+         VALUES ($1, 'MATCH', 'uke:bbbbbbbbbbbbbbbb', 'stara decyzja', now())",
+    )
+    .bind(matched_cell_id)
+    .execute(&state.db)
+    .await
+    .expect("revoked overview override");
+
+    // The newest heartbeat is a failure carrying the matcher error; the run
+    // history holds an earlier OK run and that FAILED run.
+    sqlx::query(
+        "INSERT INTO worker_heartbeats
+             (worker, status, expected_interval_secs, last_started_at,
+              last_finished_at, last_success_at, last_error, items_seen, items_changed)
+         VALUES ('bts-matcher', 'FAILED', 3600,
+                 '2026-12-09T10:00:00Z', '2026-12-09T10:05:00Z',
+                 '2026-12-08T10:05:00Z', 'matcher boom', 3, 1)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("matcher heartbeat");
+    sqlx::query(
+        "INSERT INTO worker_runs (worker, started_at, finished_at, status, error)
+         VALUES ('bts-matcher', '2026-12-08T10:00:00Z', '2026-12-08T10:04:00Z', 'OK', NULL),
+                ('bts-matcher', '2026-12-09T10:00:00Z', '2026-12-09T10:05:00Z',
+                 'FAILED', 'matcher boom')",
+    )
+    .execute(&state.db)
+    .await
+    .expect("matcher runs");
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            OVERVIEW_URI,
+            "198.51.100.81",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+
+    assert_eq!(body["source"]["enabled"], true);
+    assert_eq!(body["source"]["license_status"], "approved");
+
+    assert_eq!(body["worker"]["status"], "FAILED");
+    assert_eq!(body["worker"]["has_run"], true);
+    assert_eq!(body["worker"]["last_error"], "matcher boom");
+    assert!(
+        body["worker"]["last_finished_at"]
+            .as_str()
+            .expect("last finished")
+            .starts_with("2026-12-09T10:05:00"),
+        "last_finished_at is the newest heartbeat finish: {body}"
+    );
+    assert!(
+        body["worker"]["last_success_at"]
+            .as_str()
+            .expect("worker last success")
+            .starts_with("2026-12-08T10:05:00"),
+        "worker last_success_at mirrors the heartbeat: {body}"
+    );
+
+    assert!(
+        body["last_matcher_success_at"]
+            .as_str()
+            .expect("matcher success")
+            .starts_with("2026-12-08T10:04:00"),
+        "last matcher success is the newest finished OK run: {body}"
+    );
+    assert!(
+        body["last_matcher_failure_at"]
+            .as_str()
+            .expect("matcher failure")
+            .starts_with("2026-12-09T10:05:00"),
+        "last matcher failure is the newest finished FAILED run: {body}"
+    );
+
+    assert_eq!(body["counts"]["bts_canonical_sites"], 3);
+    assert_eq!(body["counts"]["bts_matched_sites"], 1);
+    assert_eq!(body["counts"]["bts_ambiguous_sites"], 1);
+    assert_eq!(body["counts"]["opencellid_cells"], 2);
+    assert_eq!(body["active_overrides"], 1);
+    assert_eq!(body["active_operator_aliases"], 1);
+
+    let serialized = body.to_string();
+    assert!(
+        !serialized.contains("external_id") && !serialized.contains("\"raw\""),
+        "the overview must not expose raw source fields: {serialized}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn overview_is_admin_only_and_get_only(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        "198.51.100.82",
+        "overview-guard-admin",
+        "overview guard admin password",
+    )
+    .await;
+
+    seed_user(
+        &state.db,
+        "overview-user",
+        "overview user password",
+        Role::User,
+        true,
+    )
+    .await;
+    let mut user_jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut user_jar,
+        "198.51.100.83",
+        "overview-user",
+        "overview user password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            OVERVIEW_URI,
+            "198.51.100.83",
+            &user_jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let anonymous = CookieJar::default();
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            OVERVIEW_URI,
+            "198.51.100.83",
+            &anonymous,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // The overview is read-only: even an admin POST (with CSRF) is refused.
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            OVERVIEW_URI,
+            "198.51.100.82",
+            &jar,
+            true,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            OVERVIEW_URI,
+            "198.51.100.82",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}

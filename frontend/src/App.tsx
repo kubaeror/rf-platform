@@ -81,6 +81,11 @@ const AdminAlertEventsPage = lazy(() =>
     default: module.AdminAlertEventsPage,
   })),
 )
+const AdminBtsPage = lazy(() =>
+  import('@/routes/AdminBtsPage').then((module) => ({
+    default: module.AdminBtsPage,
+  })),
+)
 const AdminBtsOperatorAliasesPage = lazy(() =>
   import('@/routes/AdminBtsOperatorAliasesPage').then((module) => ({
     default: module.AdminBtsOperatorAliasesPage,
@@ -162,6 +167,10 @@ function App() {
             <Route
               path="/admin/alerts"
               element={lazyRoute(<AdminAlertEventsPage />)}
+            />
+            <Route
+              path="/admin/bts"
+              element={lazyRoute(<AdminBtsPage />)}
             />
             <Route
               path="/admin/bts/operator-aliases"
