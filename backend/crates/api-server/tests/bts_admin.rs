@@ -18,9 +18,51 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use api_server::db::bts_admin::{
+    CANDIDATE_RADIUS_M as API_CANDIDATE_RADIUS_M,
+    technologies_compatible as api_technologies_compatible,
+};
 use api_server::{Role, app};
+use worker_runtime::sources::bts_matcher::{
+    CANDIDATE_RADIUS_M as MATCHER_CANDIDATE_RADIUS_M,
+    technologies_compatible as matcher_technologies_compatible,
+};
 
 use common::{CookieJar, body_json, login_as_admin, login_ok, request, seed_user, send, state};
+
+#[test]
+#[ignore]
+fn api_candidate_radius_and_technology_policy_match_the_matcher() {
+    assert_eq!(
+        API_CANDIDATE_RADIUS_M, MATCHER_CANDIDATE_RADIUS_M,
+        "the ambiguous listing must use the matcher's search window"
+    );
+    assert_eq!(
+        API_CANDIDATE_RADIUS_M, 500.0,
+        "the shared candidate window is pinned at 500 m"
+    );
+
+    let technologies = [
+        "GSM", "UMTS", "LTE", "NR", "GSM-R", "CDMA", "IOT", "UNKNOWN", "",
+    ];
+    for uke in technologies {
+        for cell in technologies {
+            assert_eq!(
+                api_technologies_compatible(uke, cell),
+                matcher_technologies_compatible(uke, cell),
+                "API and matcher disagree on technology compatibility ({uke:?}, {cell:?})"
+            );
+        }
+    }
+
+    // Pin the intent independently of the two implementations.
+    assert!(api_technologies_compatible("LTE", "NR"));
+    assert!(api_technologies_compatible("GSM", "UMTS"));
+    assert!(!api_technologies_compatible("GSM-R", "LTE"));
+    assert!(!api_technologies_compatible("CDMA", "LTE"));
+    assert!(!api_technologies_compatible("IOT", "LTE"));
+    assert!(!api_technologies_compatible("UNKNOWN", "LTE"));
+}
 
 const IP_ALIAS_CRUD: &str = "198.51.100.60";
 const IP_ALIAS_FORBIDDEN: &str = "198.51.100.61";

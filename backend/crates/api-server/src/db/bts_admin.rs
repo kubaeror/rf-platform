@@ -35,13 +35,15 @@ const ALIAS_COLUMNS: &str = "mcc, mnc, operator_key, operator_name, source_key, 
      is_active, created_by, created_at, updated_at";
 
 /// The matcher's fixed candidate search window; ambiguous-listing candidates
-/// must come from the same radius the matcher scores.
-const CANDIDATE_RADIUS_M: f64 = 500.0;
+/// must come from the same radius the matcher scores. Public so the parity test
+/// can compare it with `worker_runtime::sources::bts_matcher`.
+pub const CANDIDATE_RADIUS_M: f64 = 500.0;
 
 /// `GSM`/`UMTS`/`LTE`/`NR` may cross-match at one mast; `GSM-R`, `CDMA`, and
 /// `IOT` are isolated; `UNKNOWN` never matches. Mirrors the matcher's policy so
-/// a listed candidate can actually be attached by a `MATCH` override.
-fn technologies_compatible(uke: &str, cell: &str) -> bool {
+/// a listed candidate can actually be attached by a `MATCH` override. The
+/// parity test cross-checks this function against the matcher's copy.
+pub fn technologies_compatible(uke: &str, cell: &str) -> bool {
     let uke = uke.trim().to_ascii_uppercase();
     let cell = cell.trim().to_ascii_uppercase();
     if uke.is_empty() || cell.is_empty() || uke == "UNKNOWN" || cell == "UNKNOWN" {

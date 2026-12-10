@@ -73,8 +73,9 @@ pub const ATTRIBUTION: &str = "Cell tower data from OpenCellID (https://opencell
 pub const CELL_CAP: i64 = 250_000;
 
 /// The largest supported match radius, and the fixed search window for the
-/// spatial candidate query.
-const CANDIDATE_RADIUS_M: f64 = 500.0;
+/// spatial candidate query. Exposed so the API's ambiguous-candidate listing
+/// can pin parity with a test instead of duplicating a drifting constant.
+pub const CANDIDATE_RADIUS_M: f64 = 500.0;
 /// The default OpenCelliD range is around 1-2 km; a small radius that no
 /// observation can support would fabricate false matches.
 const DEFAULT_RANGE_M: i32 = 150;
@@ -259,11 +260,11 @@ fn match_confidence(
 }
 
 /// Great-circle distance in metres between two WGS84 points.
-fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
+pub fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
     const EARTH_RADIUS_M: f64 = 6_371_000.0;
     let lat_a = lat_a.to_radians();
     let lat_b = lat_b.to_radians();
-    let delta_lat = (lat_b - lat_a).to_radians();
+    let delta_lat = lat_b - lat_a;
     let delta_lon = (lon_b - lon_a).to_radians();
     let a = (delta_lat / 2.0).sin().powi(2)
         + lat_a.cos() * lat_b.cos() * (delta_lon / 2.0).sin().powi(2);
@@ -1021,11 +1022,12 @@ async fn build_derived(
         } else {
             100
         };
-        let match_method = if group
-            .matched
-            .iter()
-            .any(|(cell_idx, _)| outcome.manual_matches.contains(cell_idx))
-        {
+        let all_matched_are_manual = matched
+            && group
+                .matched
+                .iter()
+                .all(|(cell_idx, _)| outcome.manual_matches.contains(cell_idx));
+        let match_method = if all_matched_are_manual {
             MANUAL_OVERRIDE_METHOD
         } else if matched {
             "operator_tech_distance"

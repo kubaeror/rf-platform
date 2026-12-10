@@ -2165,6 +2165,129 @@ async fn match_override_attaches_an_ambiguous_cell_to_the_chosen_uke_site(pool: 
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn match_override_confidence_uses_the_true_north_distance(pool: PgPool) {
+    let play = seed_operator(&pool, "P4 sp. z o.o.").await;
+    let target_lat = 52.2 + lat_offset(5_000.0);
+    insert_uke(
+        &pool,
+        &UkeSeed::new("OVR-FAR", "LTE", target_lat, 21.0).operator(play, "OVR-FAR"),
+    )
+    .await;
+    let target_key = bts_matcher::uke_group_key(
+        Some(play),
+        Some("P4 sp. z o.o."),
+        Some("OVR-FAR"),
+        target_lat,
+        21.0,
+    );
+    let cell_id = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:6:1:far", "LTE", Some(6), Some((21.0, 52.2)))
+            .range(500)
+            .samples(30),
+    )
+    .await;
+    insert_override(&pool, cell_id, "MATCH", Some(&target_key)).await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with a 5 km northward override")
+        .expect("a run");
+
+    let site = site_rows(&pool)
+        .await
+        .into_iter()
+        .find(|site| site.0 == target_key)
+        .expect("the chosen UKE site");
+    assert_eq!(site.2, "MATCHED");
+    assert_eq!(site.4.as_deref(), Some("manual_override"));
+    assert_eq!(
+        site.3, 0,
+        "5 km due north with a 500 m range must clamp confidence to 0, got {}",
+        site.3
+    );
+
+    let (_, method, confidence) = cell_member(&pool, cell_id).await;
+    assert_eq!(method, "manual_override");
+    assert_eq!(
+        confidence, 0,
+        "the member uses the same true-distance score"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn mixed_manual_and_automatic_members_keep_the_automatic_site_label(pool: PgPool) {
+    let play = seed_operator(&pool, "P4 sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("OVR-MIX", "LTE", 52.2, 21.0).operator(play, "OVR-MIX"),
+    )
+    .await;
+    let target_key = bts_matcher::uke_group_key(
+        Some(play),
+        Some("P4 sp. z o.o."),
+        Some("OVR-MIX"),
+        52.2,
+        21.0,
+    );
+
+    let manual_cell = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:6:1:mix-manual",
+            "LTE",
+            Some(6),
+            Some((21.0, 52.2 + lat_offset(10.0))),
+        )
+        .range(500)
+        .samples(30),
+    )
+    .await;
+    let automatic_cell = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:6:1:mix-auto",
+            "LTE",
+            Some(6),
+            Some((21.0, 52.2 + lat_offset(20.0))),
+        )
+        .range(500)
+        .samples(30),
+    )
+    .await;
+    insert_override(&pool, manual_cell, "MATCH", Some(&target_key)).await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with mixed manual and automatic members")
+        .expect("a run");
+
+    let site = site_rows(&pool)
+        .await
+        .into_iter()
+        .find(|site| site.0 == target_key)
+        .expect("the mixed UKE site");
+    assert_eq!(site.2, "MATCHED");
+    assert_eq!(
+        site.4.as_deref(),
+        Some("operator_tech_distance"),
+        "a group with an automatic member is not labelled wholly manual"
+    );
+    assert_eq!(
+        member_count(&pool, &target_key, "OPENCELLID").await,
+        2,
+        "both cells attach to the same UKE site"
+    );
+
+    let (_, manual_method, _) = cell_member(&pool, manual_cell).await;
+    assert_eq!(manual_method, "manual_override");
+    let (_, automatic_method, _) = cell_member(&pool, automatic_cell).await;
+    assert_eq!(automatic_method, "operator_tech_distance");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn leave_cell_only_override_removes_ambiguity_without_a_uke_match(pool: PgPool) {
     let (_play, cell_id) = seed_ambiguous_pair(&pool).await;
     insert_override(&pool, cell_id, "LEAVE_CELL_ONLY", None).await;

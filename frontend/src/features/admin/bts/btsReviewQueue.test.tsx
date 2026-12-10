@@ -276,6 +276,22 @@ describe('AdminBtsReviewQueuePage', () => {
     expect(
       within(override).getByText(/korekta po przeglądzie/),
     ).toBeInTheDocument()
+    expect(
+      within(row).getByText(
+        'Najpierw cofnij aktywne nadpisanie, aby podjąć nową decyzję.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(row).queryByRole('button', { name: /Połącz z tym BTS:/ }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(row).queryByRole('button', {
+        name: 'Zostaw komórkę 42 jako OpenCelliD',
+      }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(row).queryByText('Kandydaci UKE w promieniu matchera:'),
+    ).not.toBeInTheDocument()
 
     await user.click(
       within(override).getByRole('button', { name: 'Cofnij nadpisanie komórki 42' }),
@@ -291,6 +307,20 @@ describe('AdminBtsReviewQueuePage', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('active-override')).not.toBeInTheDocument()
     })
+    expect(
+      (await screen.findAllByRole('button', { name: /Połącz z tym BTS:/ }))
+        .length,
+    ).toBeGreaterThan(0)
+    expect(
+      screen.getByRole('button', {
+        name: 'Zostaw komórkę 42 jako OpenCelliD',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(
+        'Najpierw cofnij aktywne nadpisanie, aby podjąć nową decyzję.',
+      ),
+    ).not.toBeInTheDocument()
     expect(toast.success).toHaveBeenCalled()
   })
 

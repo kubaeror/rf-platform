@@ -476,14 +476,19 @@ function CellCard({
       </div>
 
       {cell.active_override ? (
-        <ActiveOverride
-          cell={cell}
-          override={cell.active_override}
-          onRevoke={onRevoke}
-        />
+        <>
+          <ActiveOverride
+            cell={cell}
+            override={cell.active_override}
+            onRevoke={onRevoke}
+          />
+          <p className="text-sm text-muted-foreground">
+            Najpierw cofnij aktywne nadpisanie, aby podjąć nową decyzję.
+          </p>
+        </>
       ) : null}
 
-      {cell.candidates.length > 0 ? (
+      {!cell.active_override && cell.candidates.length > 0 ? (
         <>
           <p className="text-sm text-muted-foreground">
             Kandydaci UKE w promieniu matchera:
@@ -501,24 +506,28 @@ function CellCard({
             ))}
           </ul>
         </>
-      ) : (
+      ) : null}
+
+      {!cell.active_override && cell.candidates.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           Brak kompatybilnych kandydatów UKE w promieniu matchera.
         </p>
-      )}
+      ) : null}
 
       <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-label={`Zostaw komórkę ${cell.cell_site_id} jako OpenCelliD`}
-          onClick={() =>
-            onDecision({ cell, action: 'LEAVE_CELL_ONLY', target: null })
-          }
-        >
-          Zostaw jako OpenCelliD
-        </Button>
+        {!cell.active_override ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={`Zostaw komórkę ${cell.cell_site_id} jako OpenCelliD`}
+            onClick={() =>
+              onDecision({ cell, action: 'LEAVE_CELL_ONLY', target: null })
+            }
+          >
+            Zostaw jako OpenCelliD
+          </Button>
+        ) : null}
         <Button asChild variant="ghost" size="sm">
           <Link to={`/map?bts=${encodeURIComponent(`cell:${cell.cell_site_id}`)}`}>
             Zobacz komórkę na mapie
