@@ -9,6 +9,7 @@ import {
   Database,
   Gauge,
   KeyRound,
+  ListChecks,
   LogOut,
   Radio,
   RadioTower,
@@ -158,6 +159,12 @@ export function UserMenu() {
                 <Link to="/admin/bts/operator-aliases">
                   <RadioTower />
                   Aliasy BTS
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/bts/review-queue">
+                  <ListChecks />
+                  Kolejka BTS
                 </Link>
               </DropdownMenuItem>
             </>

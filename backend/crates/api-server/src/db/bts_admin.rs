@@ -8,13 +8,24 @@
 //! `DELETE` is a hard delete by contract: the primary key is the operator
 //! identity `(mcc, mnc)`, and the next rebuild immediately falls back to the
 //! built-in map. Inactive rows are kept for admins to re-enable.
+//!
+//! The second surface is the D01 match-override review queue. Overrides steer
+//! one AMBIGUOUS cell on the next matcher run (`MATCH` to a chosen UKE site or
+//! `LEAVE_CELL_ONLY`); `DELETE` here is a soft revoke via `revoked_at`/
+//! `revoked_by`, so the audit trail survives. The ambiguous listing derives
+//! candidates from the current derived layer and never selects raw fields.
+
+use std::collections::BTreeMap;
 
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
 use super::query_error;
 use crate::error::ApiError;
-use crate::models::BtsOperatorAlias;
+use crate::models::{
+    BtsAmbiguousCandidate, BtsAmbiguousCell, BtsAmbiguousResponse, BtsMatchOverride,
+    BtsOperatorAlias, GeoPoint,
+};
 
 /// The only operator keys the matcher knows. `unknown` is deliberately absent:
 /// an alias must never turn an unknown MNC into an automatic match.
@@ -22,6 +33,26 @@ pub const OPERATOR_KEYS: [&str; 4] = ["plus", "t-mobile", "orange", "play"];
 
 const ALIAS_COLUMNS: &str = "mcc, mnc, operator_key, operator_name, source_key, \
      is_active, created_by, created_at, updated_at";
+
+/// The matcher's fixed candidate search window; ambiguous-listing candidates
+/// must come from the same radius the matcher scores.
+const CANDIDATE_RADIUS_M: f64 = 500.0;
+
+/// `GSM`/`UMTS`/`LTE`/`NR` may cross-match at one mast; `GSM-R`, `CDMA`, and
+/// `IOT` are isolated; `UNKNOWN` never matches. Mirrors the matcher's policy so
+/// a listed candidate can actually be attached by a `MATCH` override.
+fn technologies_compatible(uke: &str, cell: &str) -> bool {
+    let uke = uke.trim().to_ascii_uppercase();
+    let cell = cell.trim().to_ascii_uppercase();
+    if uke.is_empty() || cell.is_empty() || uke == "UNKNOWN" || cell == "UNKNOWN" {
+        return false;
+    }
+    if uke == cell {
+        return true;
+    }
+    const CELLULAR: [&str; 4] = ["GSM", "UMTS", "LTE", "NR"];
+    CELLULAR.contains(&uke.as_str()) && CELLULAR.contains(&cell.as_str())
+}
 
 /// A validated create/upsert payload.
 pub struct NewOperatorAlias {
@@ -195,4 +226,351 @@ pub async fn delete_operator_alias(pool: &PgPool, mcc: i16, mnc: i16) -> Result<
         .rows_affected();
 
     Ok(deleted > 0)
+}
+
+/// A validated create payload for a match override.
+pub struct NewMatchOverride {
+    pub cell_site_id: i64,
+    pub action: &'static str,
+    pub target_site_key: Option<String>,
+    pub reason: String,
+    pub created_by: Option<uuid::Uuid>,
+}
+
+/// Every active override, newest first. Revoked rows are audit history and
+/// stay out of the list.
+pub async fn list_active_match_overrides(pool: &PgPool) -> Result<Vec<BtsMatchOverride>, ApiError> {
+    sqlx::query_as::<_, BtsMatchOverride>(
+        "SELECT id, cell_site_id, action, target_site_key, reason, created_by,
+                created_at, revoked_at, revoked_by
+           FROM bts_match_overrides
+          WHERE revoked_at IS NULL
+          ORDER BY id DESC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts match override list",
+            "BTS match override list failed",
+            "nie udało się pobrać nadpisań BTS",
+            error,
+        )
+    })
+}
+
+/// Create an active override. One active override per cell is enforced by the
+/// partial unique index; a conflict becomes a 409 so the admin first revokes
+/// the existing decision.
+pub async fn create_match_override(
+    pool: &PgPool,
+    override_row: &NewMatchOverride,
+) -> Result<BtsMatchOverride, ApiError> {
+    sqlx::query_as::<_, BtsMatchOverride>(
+        "INSERT INTO bts_match_overrides
+             (cell_site_id, action, target_site_key, reason, created_by)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, cell_site_id, action, target_site_key, reason,
+                   created_by, created_at, revoked_at, revoked_by",
+    )
+    .bind(override_row.cell_site_id)
+    .bind(override_row.action)
+    .bind(override_row.target_site_key.as_deref())
+    .bind(&override_row.reason)
+    .bind(override_row.created_by)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .and_then(|database_error| database_error.code())
+            .is_some_and(|code| code == "23505")
+        {
+            return ApiError::conflict(
+                "aktywne nadpisanie dla tej komórki już istnieje — najpierw je cofnij",
+            );
+        }
+        query_error(
+            "admin bts match override create",
+            "BTS match override create failed",
+            "nie udało się zapisać nadpisania BTS",
+            error,
+        )
+    })
+}
+
+/// Soft-revoke one active override. Returns `false` when it does not exist or
+/// is already revoked.
+pub async fn revoke_match_override(
+    pool: &PgPool,
+    id: i64,
+    revoked_by: uuid::Uuid,
+) -> Result<bool, ApiError> {
+    let revoked = sqlx::query(
+        "UPDATE bts_match_overrides
+            SET revoked_at = now(), revoked_by = $2
+          WHERE id = $1 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(revoked_by)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts match override revoke",
+            "BTS match override revoke failed",
+            "nie udało się cofnąć nadpisania BTS",
+            error,
+        )
+    })?
+    .rows_affected();
+
+    Ok(revoked > 0)
+}
+
+/// Returns true when `cell_site_id` is an active OpenCelliD observation.
+pub async fn active_opencellid_cell_exists(
+    pool: &PgPool,
+    cell_site_id: i64,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM cell_sites
+             WHERE id = $1 AND source_key = 'OPENCELLID' AND active
+         )",
+    )
+    .bind(cell_site_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts override cell check",
+            "BTS override cell check failed",
+            "nie udało się sprawdzić komórki BTS",
+            error,
+        )
+    })
+}
+
+/// Returns true when `site_key` is a current derived UKE site (a `uke:` key
+/// present in `bts_sites`). The matcher applies the same existence check
+/// against its freshly built UKE groups at the next rebuild.
+pub async fn current_uke_site_exists(pool: &PgPool, site_key: &str) -> Result<bool, ApiError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM bts_sites
+             WHERE site_key = $1 AND site_key LIKE 'uke:%'
+         )",
+    )
+    .bind(site_key)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts override target check",
+            "BTS override target check failed",
+            "nie udało się sprawdzić celu nadpisania BTS",
+            error,
+        )
+    })
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct AmbiguousCellRow {
+    cell_site_id: i64,
+    radio: String,
+    mcc: i16,
+    mnc: Option<i16>,
+    lac: Option<i64>,
+    cid: Option<i64>,
+    range_m: Option<i32>,
+    samples: Option<i32>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    operator_key: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct AmbiguousCandidateRow {
+    cell_site_id: i64,
+    site_key: String,
+    operator_key: String,
+    distance_m: f64,
+    network_types: Vec<String>,
+    permit_number: Option<String>,
+    site_ref: Option<String>,
+}
+
+/// The ambiguous review queue: every gated-visible AMBIGUOUS cell with its
+/// compatible candidate UKE sites inside the matcher radius and its active
+/// override, if any. Gating the BTS or OpenCelliD source empties the list;
+/// `cell_sites.raw` and raw `network_sites` fields are never selected.
+pub async fn list_ambiguous_cells(pool: &PgPool) -> Result<BtsAmbiguousResponse, ApiError> {
+    let cells: Vec<AmbiguousCellRow> = sqlx::query_as(
+        "SELECT c.id AS cell_site_id, c.radio, c.mcc, c.mnc, c.lac, c.cid,
+                c.range_m, c.samples,
+                ST_Y(c.location::geometry)::float8 AS lat,
+                ST_X(c.location::geometry)::float8 AS lon,
+                s.operator_key
+           FROM bts_sites s
+           JOIN bts_site_members m
+             ON m.site_key = s.site_key AND m.source_key = 'OPENCELLID'
+           JOIN cell_sites c ON c.id = m.cell_site_id AND c.active
+          WHERE s.match_state = 'AMBIGUOUS'
+            AND c.location IS NOT NULL
+            AND EXISTS (
+                SELECT 1 FROM source_catalog bts
+                WHERE bts.key = 'BTS_MATCH'
+                  AND bts.enabled
+                  AND bts.license_status = 'approved'
+            )
+            AND EXISTS (
+                SELECT 1 FROM source_catalog opencellid
+                WHERE opencellid.key = 'OPENCELLID'
+                  AND opencellid.enabled
+                  AND opencellid.license_status = 'approved'
+            )
+          ORDER BY c.id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts ambiguous cells",
+            "BTS ambiguous cell query failed",
+            "nie udało się pobrać kolejki BTS",
+            error,
+        )
+    })?;
+
+    let cell_ids: Vec<i64> = cells.iter().map(|cell| cell.cell_site_id).collect();
+    if cell_ids.is_empty() {
+        return Ok(BtsAmbiguousResponse { cells: Vec::new() });
+    }
+
+    let candidates: Vec<AmbiguousCandidateRow> = sqlx::query_as(
+        "SELECT c.id AS cell_site_id,
+                s.site_key,
+                s.operator_key,
+                ST_Distance(s.location, c.location)::float8 AS distance_m,
+                COALESCE(
+                    (SELECT array_agg(DISTINCT tech ORDER BY tech)
+                       FROM (
+                           SELECT n.network_type AS tech
+                             FROM bts_site_members m
+                             JOIN network_sites n ON n.id = m.network_site_id
+                            WHERE m.site_key = s.site_key
+                              AND m.source_key = 'UKE'
+                              AND n.status IN ('ACTIVE', 'EXPIRED')
+                       ) live_techs),
+                    ARRAY[]::text[]
+                ) AS network_types,
+                (SELECT n.permit_number
+                   FROM bts_site_members m
+                   JOIN network_sites n ON n.id = m.network_site_id
+                  WHERE m.site_key = s.site_key AND m.source_key = 'UKE'
+                  ORDER BY n.id LIMIT 1) AS permit_number,
+                (SELECT n.site_ref
+                   FROM bts_site_members m
+                   JOIN network_sites n ON n.id = m.network_site_id
+                  WHERE m.site_key = s.site_key AND m.source_key = 'UKE'
+                  ORDER BY n.id LIMIT 1) AS site_ref
+           FROM cell_sites c
+           JOIN bts_sites s
+             ON s.site_key LIKE 'uke:%'
+            AND s.location IS NOT NULL
+            AND ST_DWithin(s.location, c.location, $2)
+          WHERE c.id = ANY($1)
+            AND c.active
+          ORDER BY c.id, ST_Distance(s.location, c.location) ASC, s.site_key",
+    )
+    .bind(cell_ids.as_slice())
+    .bind(CANDIDATE_RADIUS_M)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts ambiguous candidates",
+            "BTS ambiguous candidate query failed",
+            "nie udało się pobrać kandydatów BTS",
+            error,
+        )
+    })?;
+
+    let overrides: Vec<BtsMatchOverride> = sqlx::query_as::<_, BtsMatchOverride>(
+        "SELECT id, cell_site_id, action, target_site_key, reason, created_by,
+                created_at, revoked_at, revoked_by
+           FROM bts_match_overrides
+          WHERE revoked_at IS NULL AND cell_site_id = ANY($1)
+          ORDER BY id",
+    )
+    .bind(cell_ids.as_slice())
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts ambiguous overrides",
+            "BTS ambiguous override query failed",
+            "nie udało się pobrać nadpisań BTS",
+            error,
+        )
+    })?;
+
+    let candidates_by_cell: BTreeMap<i64, Vec<AmbiguousCandidateRow>> = candidates
+        .into_iter()
+        .fold(BTreeMap::new(), |mut map, row| {
+            map.entry(row.cell_site_id).or_default().push(row);
+            map
+        });
+    let override_by_cell: BTreeMap<i64, BtsMatchOverride> = overrides
+        .into_iter()
+        .map(|override_row| (override_row.cell_site_id, override_row))
+        .collect();
+
+    let mut response_cells = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let compatible: Vec<BtsAmbiguousCandidate> = candidates_by_cell
+            .get(&cell.cell_site_id)
+            .into_iter()
+            .flatten()
+            .filter(|candidate| {
+                candidate.operator_key == cell.operator_key
+                    && candidate
+                        .network_types
+                        .iter()
+                        .any(|tech| technologies_compatible(tech, &cell.radio))
+            })
+            .map(|candidate| BtsAmbiguousCandidate {
+                site_key: candidate.site_key.clone(),
+                operator_key: candidate.operator_key.clone(),
+                distance_m: candidate.distance_m.round() as i64,
+                network_types: candidate.network_types.clone(),
+                permit_number: candidate.permit_number.clone(),
+                site_ref: candidate.site_ref.clone(),
+            })
+            .collect();
+
+        let location = match (cell.lat, cell.lon) {
+            (Some(lat), Some(lon)) => Some(GeoPoint { lat, lon }),
+            _ => None,
+        };
+
+        response_cells.push(BtsAmbiguousCell {
+            cell_site_id: cell.cell_site_id,
+            mcc: cell.mcc,
+            mnc: cell.mnc,
+            lac: cell.lac,
+            cid: cell.cid,
+            radio: cell.radio,
+            range_m: cell.range_m,
+            samples: cell.samples,
+            location,
+            active_override: override_by_cell.get(&cell.cell_site_id).cloned(),
+            candidates: compatible,
+        });
+    }
+
+    Ok(BtsAmbiguousResponse {
+        cells: response_cells,
+    })
 }

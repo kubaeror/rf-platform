@@ -2006,4 +2006,105 @@ BEGIN
   DELETE FROM bts_operator_mnc_aliases WHERE mcc = 260 AND mnc = 9;
 END $$;
 
+-- 0043 admin match overrides: the database enforces the MATCH/LEAVE_CELL_ONLY
+-- action set, ties the target to the action, requires a reason, keeps exactly
+-- one active override per cell, frees the slot on a soft revoke, cascades on
+-- cell delete, and only nulls the audit identities on user delete.
+DO $$
+DECLARE
+  v_owner uuid;
+  v_cell_site_id bigint;
+  v_override_id bigint;
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('bts-override-check', 'not-a-real-hash', 'admin')
+  RETURNING id INTO v_owner;
+
+  INSERT INTO cell_sites
+      (source_key, external_id, radio, mcc, fetched_at, license, attribution)
+  VALUES
+      ('OPENCELLID', 'LTE:260:6:100:900', 'LTE', 260, now(),
+       'CC BY-SA 4.0',
+       'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.')
+  RETURNING id INTO v_cell_site_id;
+
+  BEGIN
+    INSERT INTO bts_match_overrides (cell_site_id, action, reason)
+    VALUES (v_cell_site_id, 'BOGUS', 'check');
+    RAISE EXCEPTION 'unknown bts override action accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_match_overrides (cell_site_id, action, reason)
+    VALUES (v_cell_site_id, 'MATCH', 'check');
+    RAISE EXCEPTION 'MATCH override without a target accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_match_overrides
+        (cell_site_id, action, target_site_key, reason)
+    VALUES (v_cell_site_id, 'LEAVE_CELL_ONLY', 'uke:aaaaaaaaaaaaaaaa', 'check');
+    RAISE EXCEPTION 'LEAVE_CELL_ONLY override with a target accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_match_overrides (cell_site_id, action)
+    VALUES (v_cell_site_id, 'LEAVE_CELL_ONLY');
+    RAISE EXCEPTION 'override without a reason accepted';
+  EXCEPTION WHEN not_null_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO bts_match_overrides
+      (cell_site_id, action, target_site_key, reason, created_by)
+  VALUES (v_cell_site_id, 'MATCH', 'uke:aaaaaaaaaaaaaaaa', 'check', v_owner)
+  RETURNING id INTO v_override_id;
+
+  BEGIN
+    INSERT INTO bts_match_overrides (cell_site_id, action, reason)
+    VALUES (v_cell_site_id, 'LEAVE_CELL_ONLY', 'check');
+    RAISE EXCEPTION 'second active override for one cell accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  UPDATE bts_match_overrides
+  SET revoked_at = now(), revoked_by = v_owner
+  WHERE id = v_override_id;
+
+  INSERT INTO bts_match_overrides (cell_site_id, action, reason)
+  VALUES (v_cell_site_id, 'LEAVE_CELL_ONLY', 'check');
+
+  DELETE FROM users WHERE id = v_owner;
+
+  IF NOT EXISTS (
+      SELECT 1 FROM bts_match_overrides WHERE cell_site_id = v_cell_site_id
+  ) THEN
+    RAISE EXCEPTION 'deleting a user deleted bts match overrides';
+  END IF;
+  IF EXISTS (
+      SELECT 1 FROM bts_match_overrides
+      WHERE cell_site_id = v_cell_site_id AND created_by IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'deleting a user did not null bts override created_by';
+  END IF;
+  IF (SELECT revoked_by FROM bts_match_overrides WHERE id = v_override_id) IS NOT NULL THEN
+    RAISE EXCEPTION 'deleting a user did not null bts override revoked_by';
+  END IF;
+
+  DELETE FROM cell_sites WHERE id = v_cell_site_id;
+
+  IF EXISTS (
+      SELECT 1 FROM bts_match_overrides WHERE cell_site_id = v_cell_site_id
+  ) THEN
+    RAISE EXCEPTION 'deleting a cell did not cascade to its bts match overrides';
+  END IF;
+END $$;
+
 ROLLBACK;

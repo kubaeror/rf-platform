@@ -131,9 +131,13 @@ active `cell_sites`, `operators`, the catalogs, and the active admin
 `bts_sites`/`bts_site_members` and maintains `bts_site_aliases` (old `cell:`
 keys whose cells moved together) in one transaction. The admin map overrides
 the built-in verified MNC constants on the next run; unknown/null MNCs remain
-unmatched, and it never stores `unknown`. It never inserts, updates, or deletes
-a raw `network_sites` or `cell_sites` row; a full rebuild is idempotent and a
-failed run leaves the previous derived snapshot intact.
+unmatched, and it never stores `unknown`. Active admin `bts_match_overrides`
+are applied during scoring: `MATCH` pins an AMBIGUOUS cell to the chosen UKE
+site (`match_method='manual_override'`, confidence from distance/range capped
+at 99), `LEAVE_CELL_ONLY` keeps it OpenCelliD-only, and a target that no
+longer exists is skipped, never silently re-attached. It never inserts,
+updates, or deletes a raw `network_sites` or `cell_sites` row; a full rebuild
+is idempotent and a failed run leaves the previous derived snapshot intact.
 
 - **Data status separates the layers.** `BTS UKE` is the raw
   `network_sites.site_category='BTS'` subtotal; `BTS połączone` is

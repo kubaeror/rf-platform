@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0042_bts_operator_aliases.sql.
+-- 0043_bts_match_overrides.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -7302,8 +7302,8 @@ BEGIN
 END
 $$;
 
--- 0040-0042: derived BTS canonical tables, admin operator aliases, matcher
--- role, and seeds.
+-- 0040-0043: derived BTS canonical tables, admin operator aliases, admin match
+-- overrides, matcher role, and seeds.
 DO $$
 DECLARE
     spec text;
@@ -7311,7 +7311,8 @@ DECLARE
         'bts_sites:site_key,operator_key,location,location_precision,match_state,confidence,match_method,refreshed_at,first_seen_at,last_seen_at,created_at,updated_at',
         'bts_site_members:id,site_key,source_key,network_site_id,cell_site_id,confidence,match_method,created_at',
         'bts_site_aliases:alias_key,site_key,reason,created_at',
-        'bts_operator_mnc_aliases:mcc,mnc,operator_key,operator_name,source_key,is_active,created_by,created_at,updated_at'
+        'bts_operator_mnc_aliases:mcc,mnc,operator_key,operator_name,source_key,is_active,created_by,created_at,updated_at',
+        'bts_match_overrides:id,cell_site_id,action,target_site_key,reason,created_by,created_at,revoked_at,revoked_by'
     ];
     tbl text;
     cols text[];
@@ -7480,6 +7481,109 @@ BEGIN
 END
 $$;
 
+-- 0043: the match override table keeps one active decision per cell, a
+-- NOT NULL reason, audit identities for create and revoke, and a
+-- revoke-as-soft-delete shape.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_match_overrides'
+          AND column_name = 'cell_site_id'
+          AND data_type = 'bigint'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.cell_site_id must be bigint NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_match_overrides'
+          AND column_name = 'action'
+          AND data_type = 'text'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.action must be text NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_match_overrides'
+          AND column_name = 'target_site_key'
+          AND data_type = 'text'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.target_site_key must be nullable text';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_match_overrides'
+          AND column_name = 'reason'
+          AND data_type = 'text'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.reason must be text NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_match_overrides'
+          AND column_name = 'created_by'
+          AND data_type = 'uuid'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.created_by must be a nullable uuid';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_match_overrides'
+          AND column_name = 'created_at'
+          AND is_nullable = 'NO'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.created_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_match_overrides'
+          AND column_name = 'revoked_at'
+          AND data_type = 'timestamp with time zone'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.revoked_at must be a nullable timestamptz';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_match_overrides'
+          AND column_name = 'revoked_by'
+          AND data_type = 'uuid'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.revoked_by must be a nullable uuid';
+    END IF;
+END
+$$;
+
 DO $$
 DECLARE
     spec text;
@@ -7580,7 +7684,13 @@ DECLARE
         'bts_site_aliases:bts_site_aliases_not_self_chk:c',
         'bts_operator_mnc_aliases:bts_operator_mnc_aliases_pkey:p',
         'bts_operator_mnc_aliases:bts_operator_mnc_aliases_operator_chk:c',
-        'bts_operator_mnc_aliases:bts_operator_mnc_aliases_created_by_fkey:f'
+        'bts_operator_mnc_aliases:bts_operator_mnc_aliases_created_by_fkey:f',
+        'bts_match_overrides:bts_match_overrides_pkey:p',
+        'bts_match_overrides:bts_match_overrides_action_chk:c',
+        'bts_match_overrides:bts_match_overrides_target_chk:c',
+        'bts_match_overrides:bts_match_overrides_cell_site_id_fkey:f',
+        'bts_match_overrides:bts_match_overrides_created_by_fkey:f',
+        'bts_match_overrides:bts_match_overrides_revoked_by_fkey:f'
     ];
     tbl text;
     con text;
@@ -7672,6 +7782,97 @@ BEGIN
               'FOREIGN KEY (created_by) REFERENCES users(id)%'
     ) THEN
         RAISE EXCEPTION 'bts_operator_mnc_aliases.created_by must reference users(id) ON DELETE SET NULL';
+    END IF;
+
+    -- D01: MATCH requires a target, LEAVE_CELL_ONLY forbids one, the cell FK
+    -- cascades, the audit FKs null out, and `target_site_key` has no FK to
+    -- the rebuilt `bts_sites` layer.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_match_overrides_action_chk'
+          AND conrelid = to_regclass('public.bts_match_overrides')
+          AND contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(
+                  pg_get_constraintdef(oid), '''([A-Z_]+)''', 'g'
+              ) AS m
+          ) = ARRAY['LEAVE_CELL_ONLY', 'MATCH']
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides_action_chk must allow exactly MATCH and LEAVE_CELL_ONLY';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_match_overrides_target_chk'
+          AND conrelid = to_regclass('public.bts_match_overrides')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%target_site_key IS NOT NULL%'
+          AND pg_get_constraintdef(oid) LIKE '%target_site_key IS NULL%'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides_target_chk must tie the target to the MATCH action';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_match_overrides_cell_site_id_fkey'
+          AND conrelid = to_regclass('public.bts_match_overrides')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.cell_sites')
+          AND confdeltype = 'c'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides.cell_site_id must reference cell_sites(id) ON DELETE CASCADE';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_match_overrides_created_by_fkey'
+          AND conrelid = to_regclass('public.bts_match_overrides')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'n'
+    ) OR NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_match_overrides_revoked_by_fkey'
+          AND conrelid = to_regclass('public.bts_match_overrides')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'n'
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides audit columns must reference users(id) ON DELETE SET NULL';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.bts_match_overrides')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.bts_sites')
+    ) THEN
+        RAISE EXCEPTION 'bts_match_overrides must not have a foreign key to bts_sites';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        WHERE ic.relname = 'bts_match_overrides_active_cell_uq'
+          AND tc.relname = 'bts_match_overrides'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND i.indisunique
+          AND i.indpred IS NOT NULL
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'cell_site_id'
+          AND regexp_replace(
+                  pg_get_expr(i.indpred, i.indrelid), '\s+', ' ', 'g'
+              ) = '(revoked_at IS NULL)'
+    ) THEN
+        RAISE EXCEPTION 'missing the active-cell partial unique index bts_match_overrides_active_cell_uq';
     END IF;
 END
 $$;

@@ -1,5 +1,6 @@
-//! Schema tests for migrations 0040–0042 derived BTS tables, admin operator
-//! aliases, catalog seeds, and the least-privilege matcher role.
+//! Schema tests for migrations 0040–0043 derived BTS tables, admin operator
+//! aliases, admin match overrides, catalog seeds, and the least-privilege
+//! matcher role.
 //!
 //! Run with a local PostGIS database and Redis:
 //! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
@@ -385,16 +386,16 @@ async fn bts_site_aliases_grant_the_matcher_dml_and_the_api_select(pool: PgPool)
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn schema_version_is_42(pool: PgPool) {
+async fn schema_version_is_43(pool: PgPool) {
     let applied: Option<i64> =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(&pool)
             .await
             .expect("applied migration version");
-    assert_eq!(applied, Some(42), "migration 0042 must be applied");
+    assert_eq!(applied, Some(43), "migration 0043 must be applied");
     assert_eq!(
-        EXPECTED_SCHEMA_VERSION, 42,
-        "the binary must require the operator-alias migration"
+        EXPECTED_SCHEMA_VERSION, 43,
+        "the binary must require the match-override migration"
     );
 }
 
@@ -1091,4 +1092,431 @@ async fn bts_matcher_role_writes_derived_tables_but_not_raw_tables(pool: PgPool)
     }
 
     tx.rollback().await.expect("rollback");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_match_overrides_have_the_expected_shape(pool: PgPool) {
+    let columns: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'bts_match_overrides'
+         ORDER BY ordinal_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("bts_match_overrides columns");
+
+    assert_eq!(
+        columns,
+        vec![
+            (
+                "id".to_string(),
+                "bigint".to_string(),
+                "NO".to_string(),
+                Some("nextval('bts_match_overrides_id_seq'::regclass)".to_string()),
+            ),
+            (
+                "cell_site_id".to_string(),
+                "bigint".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "action".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "target_site_key".to_string(),
+                "text".to_string(),
+                "YES".to_string(),
+                None
+            ),
+            (
+                "reason".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "created_by".to_string(),
+                "uuid".to_string(),
+                "YES".to_string(),
+                None
+            ),
+            (
+                "created_at".to_string(),
+                "timestamp with time zone".to_string(),
+                "NO".to_string(),
+                Some("now()".to_string()),
+            ),
+            (
+                "revoked_at".to_string(),
+                "timestamp with time zone".to_string(),
+                "YES".to_string(),
+                None
+            ),
+            (
+                "revoked_by".to_string(),
+                "uuid".to_string(),
+                "YES".to_string(),
+                None
+            ),
+        ],
+        "the match override table shape must stay stable"
+    );
+
+    let primary_key: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid)
+         FROM pg_constraint
+         WHERE conname = 'bts_match_overrides_pkey'
+           AND conrelid = 'public.bts_match_overrides'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("override primary key");
+    assert_eq!(primary_key, "PRIMARY KEY (id)");
+
+    let action_check: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid)
+         FROM pg_constraint
+         WHERE conname = 'bts_match_overrides_action_chk'
+           AND conrelid = 'public.bts_match_overrides'::regclass
+           AND contype = 'c'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("override action check");
+    for action in ["MATCH", "LEAVE_CELL_ONLY"] {
+        assert!(
+            action_check.contains(&format!("'{action}'")),
+            "the action check must allow {action}: {action_check}"
+        );
+    }
+
+    let target_check: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid)
+         FROM pg_constraint
+         WHERE conname = 'bts_match_overrides_target_chk'
+           AND conrelid = 'public.bts_match_overrides'::regclass
+           AND contype = 'c'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("override target check");
+    assert!(
+        target_check.contains("target_site_key IS NOT NULL"),
+        "MATCH must require a target: {target_check}"
+    );
+    assert!(
+        target_check.contains("target_site_key IS NULL"),
+        "LEAVE_CELL_ONLY must forbid a target: {target_check}"
+    );
+
+    let cell_fk: (String, String) = sqlx::query_as(
+        "SELECT pg_get_constraintdef(oid), confdeltype::text
+         FROM pg_constraint
+         WHERE conname = 'bts_match_overrides_cell_site_id_fkey'
+           AND conrelid = 'public.bts_match_overrides'::regclass
+           AND contype = 'f'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("override cell foreign key");
+    assert!(
+        cell_fk
+            .0
+            .contains("FOREIGN KEY (cell_site_id) REFERENCES cell_sites(id)"),
+        "cell_site_id must reference cell_sites: {}",
+        cell_fk.0
+    );
+    assert_eq!(
+        cell_fk.1, "c",
+        "deleting a cell must cascade-delete its overrides"
+    );
+
+    for (constraint, column) in [
+        ("bts_match_overrides_created_by_fkey", "created_by"),
+        ("bts_match_overrides_revoked_by_fkey", "revoked_by"),
+    ] {
+        let user_fk: (String, String) = sqlx::query_as(
+            "SELECT pg_get_constraintdef(oid), confdeltype::text
+             FROM pg_constraint
+             WHERE conname = $1
+               AND conrelid = 'public.bts_match_overrides'::regclass
+               AND contype = 'f'",
+        )
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("override user foreign key");
+        assert!(
+            user_fk
+                .0
+                .contains(&format!("FOREIGN KEY ({column}) REFERENCES users(id)")),
+            "{column} must reference users: {}",
+            user_fk.0
+        );
+        assert_eq!(
+            user_fk.1, "n",
+            "deleting a user must set {column} to NULL, not delete the override"
+        );
+    }
+
+    let bts_fks: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM pg_constraint
+         WHERE conrelid = 'public.bts_match_overrides'::regclass
+           AND contype = 'f'
+           AND confrelid = 'public.bts_sites'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("override bts_sites foreign keys");
+    assert_eq!(
+        bts_fks, 0,
+        "target_site_key must not reference bts_sites: the matcher rebuilds that table"
+    );
+
+    let index: (bool, String) = sqlx::query_as(
+        "SELECT i.indisunique, pg_get_indexdef(i.indexrelid, 1, true)
+         FROM pg_index i
+         JOIN pg_class ic ON ic.oid = i.indexrelid
+         JOIN pg_class tc ON tc.oid = i.indrelid
+         WHERE ic.relname = 'bts_match_overrides_active_cell_uq'
+           AND tc.relname = 'bts_match_overrides'
+           AND tc.relnamespace = 'public'::regnamespace",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("active override unique index");
+    assert!(index.0, "the active index must be unique");
+    assert_eq!(
+        index.1, "cell_site_id",
+        "the active index must cover cell_site_id"
+    );
+
+    let partial: String = sqlx::query_scalar(
+        "SELECT pg_get_expr(i.indpred, i.indrelid)
+         FROM pg_index i
+         JOIN pg_class ic ON ic.oid = i.indexrelid
+         WHERE ic.relname = 'bts_match_overrides_active_cell_uq'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("active override index predicate");
+    assert!(
+        partial.contains("revoked_at IS NULL"),
+        "uniqueness must apply only to active overrides: {partial}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_match_overrides_enforce_actions_targets_and_one_active_override_per_cell(
+    pool: PgPool,
+) {
+    let cell_site_id = insert_cell_site(&pool, "LTE:260:6:1:200:1").await;
+    let owner_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role)
+         VALUES ('override-owner', 'not-a-real-hash', 'admin')
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("override owner");
+
+    for (action, target) in [
+        ("UNKNOWN_ACTION", None),
+        ("MATCH", None),
+        ("LEAVE_CELL_ONLY", Some("uke:0000000000000001")),
+    ] {
+        let error = sqlx::query(
+            "INSERT INTO bts_match_overrides
+                 (cell_site_id, action, target_site_key, reason)
+             VALUES ($1, $2, $3, 'test')",
+        )
+        .bind(cell_site_id)
+        .bind(action)
+        .bind(target)
+        .execute(&pool)
+        .await
+        .expect_err("an invalid action/target combination must be rejected");
+        assert_eq!(
+            database_code(&error).as_deref(),
+            Some("23514"),
+            "the action/target checks must reject {action:?} + {target:?}: {error}"
+        );
+    }
+
+    let missing_reason = sqlx::query(
+        "INSERT INTO bts_match_overrides (cell_site_id, action, target_site_key)
+         VALUES ($1, 'LEAVE_CELL_ONLY', NULL)",
+    )
+    .bind(cell_site_id)
+    .execute(&pool)
+    .await
+    .expect_err("an override without a reason must be rejected");
+    assert_eq!(
+        database_code(&missing_reason).as_deref(),
+        Some("23502"),
+        "reason is NOT NULL: {missing_reason}"
+    );
+
+    let created: i64 = sqlx::query_scalar(
+        "INSERT INTO bts_match_overrides
+             (cell_site_id, action, target_site_key, reason, created_by)
+         VALUES ($1, 'MATCH', 'uke:0000000000000001', 'review decision', $2)
+         RETURNING id",
+    )
+    .bind(cell_site_id)
+    .bind(owner_id)
+    .fetch_one(&pool)
+    .await
+    .expect("a valid MATCH override");
+
+    let duplicate = sqlx::query(
+        "INSERT INTO bts_match_overrides (cell_site_id, action, reason)
+         VALUES ($1, 'LEAVE_CELL_ONLY', 'test')",
+    )
+    .bind(cell_site_id)
+    .execute(&pool)
+    .await
+    .expect_err("one active override per cell");
+    assert_eq!(
+        database_code(&duplicate).as_deref(),
+        Some("23505"),
+        "the partial unique index must reject a second active override: {duplicate}"
+    );
+
+    sqlx::query("UPDATE bts_match_overrides SET revoked_at = now(), revoked_by = $1 WHERE id = $2")
+        .bind(owner_id)
+        .bind(created)
+        .execute(&pool)
+        .await
+        .expect("revoke the override");
+
+    let second: i64 = sqlx::query_scalar(
+        "INSERT INTO bts_match_overrides (cell_site_id, action, reason)
+         VALUES ($1, 'LEAVE_CELL_ONLY', 'new decision')
+         RETURNING id",
+    )
+    .bind(cell_site_id)
+    .fetch_one(&pool)
+    .await
+    .expect("a revoked row frees the active slot");
+
+    let active: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bts_match_overrides WHERE revoked_at IS NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("active override count");
+    assert_eq!(active, 1);
+
+    sqlx::query("DELETE FROM cell_sites WHERE id = $1")
+        .bind(cell_site_id)
+        .execute(&pool)
+        .await
+        .expect("delete the cell");
+    let surviving: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bts_match_overrides WHERE cell_site_id = $1")
+            .bind(cell_site_id)
+            .fetch_one(&pool)
+            .await
+            .expect("override count after cell delete");
+    assert_eq!(surviving, 0, "deleting a cell cascades to its overrides");
+
+    let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM bts_match_overrides WHERE id = $1")
+        .bind(second)
+        .fetch_one(&pool)
+        .await
+        .expect("the second override is gone with the cell");
+    assert_eq!(audit, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_match_overrides_grant_the_matcher_select_and_the_api_crud(pool: PgPool) {
+    let matcher_select: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege(
+             'rf_bts_matcher', 'public.bts_match_overrides', 'SELECT')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("matcher override select");
+    assert!(
+        matcher_select,
+        "rf_bts_matcher must be able to read active match overrides"
+    );
+
+    for privilege in ["INSERT", "UPDATE", "DELETE", "TRUNCATE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(
+                 'rf_bts_matcher', 'public.bts_match_overrides', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("matcher override denial");
+        assert!(
+            !granted,
+            "rf_bts_matcher must not have {privilege} on bts_match_overrides"
+        );
+    }
+
+    for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(
+                 'rf_api', 'public.bts_match_overrides', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("api override privilege");
+        assert!(
+            granted,
+            "rf_api must have {privilege} on bts_match_overrides for admin CRUD"
+        );
+    }
+
+    let truncate: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege(
+             'rf_api', 'public.bts_match_overrides', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("api override truncate");
+    assert!(
+        !truncate,
+        "rf_api must not have TRUNCATE on match overrides"
+    );
+
+    for privilege in ["USAGE", "SELECT"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_sequence_privilege(
+                 'rf_api', 'public.bts_match_overrides_id_seq', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("api override sequence privilege");
+        assert!(
+            granted,
+            "rf_api must have {privilege} on bts_match_overrides_id_seq for INSERT"
+        );
+    }
+
+    let matcher_sequence: bool = sqlx::query_scalar(
+        "SELECT has_sequence_privilege(
+             'rf_bts_matcher', 'public.bts_match_overrides_id_seq', 'USAGE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("matcher override sequence denial");
+    assert!(
+        !matcher_sequence,
+        "rf_bts_matcher only reads overrides and must not use their id sequence"
+    );
 }

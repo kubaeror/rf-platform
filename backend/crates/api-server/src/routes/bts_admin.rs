@@ -4,20 +4,29 @@
 //! protected layer also enforces CSRF on mutations. The map is an override
 //! over the matcher's built-in Polish MNC constants, not raw source data.
 //! `DELETE` is a hard delete by contract (see `db::bts_admin`).
+//!
+//! D01 adds the ambiguous review queue: `GET /admin/bts/ambiguous` lists
+//! gated-visible AMBIGUOUS cells with compatible candidate UKE sites, and
+//! `POST /admin/bts/overrides` + `DELETE /admin/bts/overrides/{id}` manage the
+//! match overrides the matcher applies on its next run. Override DELETE is a
+//! soft revoke (`revoked_at`/`revoked_by`), keeping the audit trail.
 
 use axum::Extension;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{delete, get};
 
 use crate::AppState;
-use crate::db::bts_admin::{self, NewOperatorAlias, OPERATOR_KEYS, OperatorAliasChanges};
+use crate::db::bts_admin::{
+    self, NewMatchOverride, NewOperatorAlias, OPERATOR_KEYS, OperatorAliasChanges,
+};
 use crate::error::ApiError;
 use crate::models::{
-    BtsOperatorAlias, BtsOperatorAliasCreateRequest, BtsOperatorAliasUpdateRequest,
-    BtsOperatorAliasesResponse, CurrentUser,
+    BtsAmbiguousResponse, BtsMatchOverride, BtsMatchOverrideCreateRequest,
+    BtsMatchOverridesResponse, BtsOperatorAlias, BtsOperatorAliasCreateRequest,
+    BtsOperatorAliasUpdateRequest, BtsOperatorAliasesResponse, CurrentUser,
 };
 
 const MCC_DEFAULT: i16 = 260;
@@ -26,6 +35,7 @@ const MCC_MAX: i16 = 999;
 const MNC_MIN: i16 = 0;
 const MNC_MAX: i16 = 999;
 const MAX_OPERATOR_NAME_CHARS: usize = 120;
+const MAX_REASON_CHARS: usize = 500;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -37,6 +47,12 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/bts/operator-aliases/{mcc}/{mnc}",
             axum::routing::patch(update_operator_alias).delete(delete_operator_alias),
         )
+        .route("/api/v1/admin/bts/ambiguous", get(list_ambiguous))
+        .route(
+            "/api/v1/admin/bts/overrides",
+            get(list_overrides).post(create_override),
+        )
+        .route("/api/v1/admin/bts/overrides/{id}", delete(revoke_override))
 }
 
 /// Every alias, active or inactive, so admins can re-enable a deactivated row.
@@ -148,6 +164,136 @@ pub async fn delete_operator_alias(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The ambiguous review queue: gated-visible AMBIGUOUS cells and their
+/// compatible candidate UKE sites.
+pub async fn list_ambiguous(
+    State(state): State<AppState>,
+) -> Result<Json<BtsAmbiguousResponse>, ApiError> {
+    Ok(Json(bts_admin::list_ambiguous_cells(&state.db).await?))
+}
+
+/// Every active match override, newest first.
+pub async fn list_overrides(
+    State(state): State<AppState>,
+) -> Result<Json<BtsMatchOverridesResponse>, ApiError> {
+    Ok(Json(BtsMatchOverridesResponse {
+        overrides: bts_admin::list_active_match_overrides(&state.db).await?,
+    }))
+}
+
+/// Create one active match override. Validates the cell, the action/target
+/// pair, and a current `uke:` target; the partial unique index rejects a
+/// second active override for the same cell with a 409.
+pub async fn create_override(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<BtsMatchOverrideCreateRequest>,
+) -> Result<(StatusCode, Json<BtsMatchOverride>), ApiError> {
+    let action = normalize_override_action(&payload.action)?;
+    let target_site_key = match action {
+        "MATCH" => {
+            let target = payload.target_site_key.as_deref().ok_or_else(|| {
+                ApiError::bad_request("MATCH wymaga target_site_key (obecnego BTS uke:)")
+            })?;
+            if !target.starts_with("uke:")
+                || !bts_admin::current_uke_site_exists(&state.db, target).await?
+            {
+                return Err(ApiError::bad_request(
+                    "target_site_key musi wskazywać obecny BTS uke:",
+                ));
+            }
+            Some(target.to_string())
+        }
+        "LEAVE_CELL_ONLY" => {
+            if payload.target_site_key.is_some() {
+                return Err(ApiError::bad_request(
+                    "LEAVE_CELL_ONLY nie przyjmuje target_site_key",
+                ));
+            }
+            None
+        }
+        _ => unreachable!("normalize_override_action only returns the two actions"),
+    };
+    let reason = normalize_reason(&payload.reason)?;
+
+    if !bts_admin::active_opencellid_cell_exists(&state.db, payload.cell_site_id).await? {
+        return Err(ApiError::bad_request(
+            "nie znaleziono aktywnej komórki OpenCelliD",
+        ));
+    }
+
+    let saved = bts_admin::create_match_override(
+        &state.db,
+        &NewMatchOverride {
+            cell_site_id: payload.cell_site_id,
+            action,
+            target_site_key,
+            reason,
+            created_by: Some(user.id),
+        },
+    )
+    .await?;
+
+    tracing::info!(
+        admin_user_id = %user.id,
+        override_id = saved.id,
+        cell_site_id = saved.cell_site_id,
+        action = %saved.action,
+        target_site_key = ?saved.target_site_key,
+        "admin BTS match override created"
+    );
+
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+/// Soft-revoke one active override: the row keeps its audit trail and the next
+/// matcher run falls back to the automatic result.
+pub async fn revoke_override(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    if !bts_admin::revoke_match_override(&state.db, id, user.id).await? {
+        return Err(ApiError::not_found(
+            "nie znaleziono aktywnego nadpisania BTS",
+        ));
+    }
+
+    tracing::info!(
+        admin_user_id = %user.id,
+        override_id = id,
+        "admin BTS match override revoked"
+    );
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Canonicalizes the override action and rejects anything the matcher does not
+/// understand.
+fn normalize_override_action(raw: &str) -> Result<&'static str, ApiError> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "MATCH" => Ok("MATCH"),
+        "LEAVE_CELL_ONLY" => Ok("LEAVE_CELL_ONLY"),
+        _ => Err(ApiError::bad_request(
+            "action musi być MATCH lub LEAVE_CELL_ONLY",
+        )),
+    }
+}
+
+/// A short, non-empty reason is mandatory for every override decision.
+fn normalize_reason(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request("podaj krótkie uzasadnienie"));
+    }
+    if trimmed.chars().count() > MAX_REASON_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "uzasadnienie może mieć najwyżej {MAX_REASON_CHARS} znaków"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
 fn validate_mcc(mcc: i16) -> Result<(), ApiError> {
     if (MCC_MIN..=MCC_MAX).contains(&mcc) {
         Ok(())
@@ -213,7 +359,42 @@ fn normalize_operator_name_update(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_operator_key, normalize_operator_name, validate_mcc, validate_mnc};
+    use super::{
+        normalize_operator_key, normalize_operator_name, normalize_override_action,
+        normalize_reason, validate_mcc, validate_mnc,
+    };
+
+    #[test]
+    fn override_actions_are_uppercased_and_allowlisted() {
+        assert_eq!(normalize_override_action("MATCH").expect("match"), "MATCH");
+        assert_eq!(
+            normalize_override_action(" leave_cell_only ").expect("leave"),
+            "LEAVE_CELL_ONLY"
+        );
+        for action in ["UNKNOWN", "leave", ""] {
+            assert!(
+                normalize_override_action(action).is_err(),
+                "unsupported action {action:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn override_reasons_are_trimmed_required_and_bounded() {
+        assert_eq!(normalize_reason("  korekta  ").expect("reason"), "korekta");
+        assert!(
+            normalize_reason("   ").is_err(),
+            "a blank reason is rejected"
+        );
+        assert!(
+            normalize_reason(&"x".repeat(501)).is_err(),
+            "an over-long reason must be rejected"
+        );
+        assert_eq!(
+            normalize_reason(&"x".repeat(500)).expect("500 chars"),
+            "x".repeat(500)
+        );
+    }
 
     #[test]
     fn operator_keys_are_lowercased_and_allowlisted() {

@@ -28,6 +28,24 @@
 //! inactive/deleted alias takes effect on the next run. The matcher only reads
 //! `bts_operator_mnc_aliases`; it never writes it.
 //!
+//! Admin match overrides (`bts_match_overrides`) are loaded the same way, once
+//! at the start of the run, active rows only (`revoked_at IS NULL`):
+//!   * `LEAVE_CELL_ONLY` removes the cell from UKE matching entirely and
+//!     ensures it is never marked `AMBIGUOUS`; it may join the same-MNC cell
+//!     cluster or stay its own `cell:{id}` OpenCelliD-only site;
+//!   * `MATCH` attaches the cell to `target_site_key` only when that key
+//!     exists in the current UKE groups and the operator/technology policy is
+//!     compatible; otherwise the override is logged and skipped without
+//!     crashing the rebuild, and the cell keeps its normal result. A manual
+//!     match is stamped `match_method='manual_override'`, `match_state
+//!     ='MATCHED'`, with a confidence derived from the cell's distance to the
+//!     target against its own range (the `match_confidence` formula with the
+//!     samples and exact-radio bonuses) capped at 99; a cell without a usable
+//!     point uses the documented fixed value `MANUAL_OVERRIDE_FALLBACK
+//!     _CONFIDENCE`. Overrides are idempotent across rebuilds and a target
+//!     key that no longer exists is never silently attached to another site.
+//!     The matcher only reads `bts_match_overrides`; it never writes it.
+//!
 //! Candidate generation is one PostGIS query joining the UKE permit points to
 //! nearby cell estimates, so the matcher never scores an in-memory cells × UKE
 //! product. A UKE site's canonical point is its first published permit point;
@@ -70,6 +88,14 @@ const UKE_PERMIT_PRECISION: &str = "UKE_PERMIT";
 const ESTIMATED_PRECISION: &str = "ESTIMATED";
 const UNKNOWN_PRECISION: &str = "UNKNOWN";
 
+/// `match_method` stamped on sites/members attached by an admin override.
+const MANUAL_OVERRIDE_METHOD: &str = "manual_override";
+/// A `MATCH` override whose distance cannot be computed (the cell has no
+/// point) uses this fixed, documented confidence instead of the
+/// distance/range formula. Distance-based overrides reuse `match_confidence`
+/// and its 99 cap.
+const MANUAL_OVERRIDE_FALLBACK_CONFIDENCE: i16 = 90;
+
 /// The only Polish MNCs with a verified operator alias. A new entry requires a
 /// verified operator alias first; MVNOs and every other MNC stay `unknown`.
 const POLISH_MNCS: [(i16, &str); 4] = [(1, "plus"), (2, "t-mobile"), (3, "orange"), (6, "play")];
@@ -77,6 +103,23 @@ const POLISH_MNCS: [(i16, &str); 4] = [(1, "plus"), (2, "t-mobile"), (3, "orange
 /// Active admin overrides: MNC -> verified operator key for MCC 260. The admin
 /// API and DB check only allow the four keys from `POLISH_MNCS`.
 type OperatorAliases = HashMap<i16, String>;
+
+/// Active admin match overrides: cell id -> the decision the next rebuild
+/// applies. Only `revoked_at IS NULL` rows are loaded.
+type MatchOverrides = HashMap<i64, CellOverride>;
+
+/// One active match override row.
+struct CellOverride {
+    action: String,
+    target_site_key: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct OverrideRow {
+    cell_site_id: i64,
+    action: String,
+    target_site_key: Option<String>,
+}
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -213,6 +256,41 @@ fn match_confidence(
         confidence += 10.0;
     }
     confidence.clamp(0.0, 99.0).round() as i16
+}
+
+/// Great-circle distance in metres between two WGS84 points.
+fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
+    const EARTH_RADIUS_M: f64 = 6_371_000.0;
+    let lat_a = lat_a.to_radians();
+    let lat_b = lat_b.to_radians();
+    let delta_lat = (lat_b - lat_a).to_radians();
+    let delta_lon = (lon_b - lon_a).to_radians();
+    let a = (delta_lat / 2.0).sin().powi(2)
+        + lat_a.cos() * lat_b.cos() * (delta_lon / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * a.sqrt().atan2((1.0 - a).sqrt())
+}
+
+/// Confidence for an admin `MATCH` override.
+///
+/// Documented formula: the same distance/range scoring as an automatic match
+/// (`match_confidence`, capped at 99) with the samples and exact-radio
+/// bonuses, using the haversine distance from the cell estimate to the target
+/// group point against the cell's own range. A cell without a usable point
+/// uses the fixed `MANUAL_OVERRIDE_FALLBACK_CONFIDENCE`. The override
+/// deliberately ignores the distance/radius *gate*: the admin decision stands
+/// even for a distant cell, and the low derived confidence documents the weak
+/// geometric support.
+fn manual_override_confidence(group: &UkeGroup, cell: &CellRow, exact_radio: bool) -> i16 {
+    let Some((cell_lon, cell_lat)) = cell.point() else {
+        return MANUAL_OVERRIDE_FALLBACK_CONFIDENCE;
+    };
+    let distance_m = haversine_m(group.lon, group.lat, cell_lon, cell_lat);
+    match_confidence(
+        distance_m,
+        match_radius_m(cell.range_m),
+        cell.samples,
+        exact_radio,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -411,6 +489,7 @@ async fn run_inner(
     .unwrap_or(false);
 
     let operator_aliases = load_operator_aliases(&mut tx).await?;
+    let match_overrides = load_match_overrides(&mut tx).await?;
 
     // A full rebuild: the derived rows are disposable and every run rewrites
     // them. The deletes stay inside the transaction so a later failure leaves
@@ -481,6 +560,7 @@ async fn run_inner(
         &cells,
         &network_site_index,
         &operator_aliases,
+        &match_overrides,
     )
     .await?;
     let (sites, members) =
@@ -574,6 +654,47 @@ async fn load_operator_aliases(
     Ok(aliases)
 }
 
+/// Loads the active admin match overrides once at the start of a run.
+///
+/// Only `revoked_at IS NULL` rows apply. A missing table (an older database
+/// that has not applied migration 0043) is a clean no-op via `to_regclass`, so
+/// an override-free database behaves exactly like a pre-D01 one. The DB CHECKs
+/// already constrain `action`; the loader stores the row shape verbatim and
+/// the scoring step ignores anything unexpected.
+async fn load_match_overrides(tx: &mut sqlx::Transaction<'_, Postgres>) -> Result<MatchOverrides> {
+    let table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.bts_match_overrides') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await
+            .context("failed to check the BTS match override table")?;
+    if !table_exists {
+        tracing::warn!("bts_match_overrides is missing; ignoring admin match overrides");
+        return Ok(HashMap::new());
+    }
+
+    let rows: Vec<OverrideRow> = sqlx::query_as(
+        "SELECT cell_site_id, action, target_site_key
+           FROM bts_match_overrides
+          WHERE revoked_at IS NULL
+          ORDER BY id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .context("failed to load active BTS match overrides")?;
+
+    let mut overrides = HashMap::with_capacity(rows.len());
+    for row in rows {
+        overrides.insert(
+            row.cell_site_id,
+            CellOverride {
+                action: row.action,
+                target_site_key: row.target_site_key,
+            },
+        );
+    }
+    Ok(overrides)
+}
+
 /// Records a rebuild failure on `source_freshness`. Failures update
 /// `last_attempt_at` and `last_error` but never flip `stale`; the freshness
 /// watchdog and the UI decide staleness from `last_success_at` (and
@@ -648,6 +769,9 @@ fn build_groups(rows: Vec<UkeRow>) -> Vec<UkeGroup> {
 struct ScoreOutcome {
     matched_confidence: Vec<Option<i16>>,
     ambiguous: Vec<bool>,
+    /// Cell indices attached by an admin `MATCH` override, stamped
+    /// `manual_override` instead of `operator_tech_distance`.
+    manual_matches: BTreeSet<usize>,
 }
 
 /// Generates candidate pairs in one PostGIS query and scores only those pairs.
@@ -661,13 +785,86 @@ async fn score_candidates(
     cells: &[CellRow],
     network_site_groups: &HashMap<Uuid, usize>,
     operator_aliases: &OperatorAliases,
+    overrides: &MatchOverrides,
 ) -> Result<ScoreOutcome> {
     let mut outcome = ScoreOutcome {
         matched_confidence: vec![None; cells.len()],
         ambiguous: vec![false; cells.len()],
+        manual_matches: BTreeSet::new(),
     };
     if groups.is_empty() || cells.is_empty() {
         return Ok(outcome);
+    }
+
+    // Active admin overrides are applied before the automatic candidate
+    // scoring. A successful MATCH fills the cell's confidence slot and the
+    // group's member list; a LEAVE_CELL_ONLY cell simply never joins the
+    // automatic scoring below. A MATCH whose target is missing or violates
+    // the operator/technology policy is logged and left to the normal result.
+    let group_by_key: HashMap<String, usize> = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| (group.site_key.clone(), index))
+        .collect();
+    for (cell_idx, cell) in cells.iter().enumerate() {
+        let Some(override_row) = overrides.get(&cell.id) else {
+            continue;
+        };
+        match override_row.action.as_str() {
+            "LEAVE_CELL_ONLY" => {
+                // Never joins UKE matching and never becomes AMBIGUOUS; it
+                // may cluster with same-MNC cells or stay its own cell site.
+                continue;
+            }
+            "MATCH" => {
+                let Some(target_site_key) = override_row.target_site_key.as_deref() else {
+                    tracing::warn!(
+                        cell_site_id = cell.id,
+                        "ignoring a MATCH override without a target site key"
+                    );
+                    continue;
+                };
+                let Some(&group_idx) = group_by_key.get(target_site_key) else {
+                    tracing::warn!(
+                        cell_site_id = cell.id,
+                        %target_site_key,
+                        "ignoring a MATCH override whose target is not a current UKE group"
+                    );
+                    continue;
+                };
+                let group = &groups[group_idx];
+                let cell_operator = operator_key_for_cell(cell.mnc, operator_aliases);
+                let cell_radio = cell.radio.trim().to_ascii_uppercase();
+                let compatible = cell_operator != UNKNOWN_OPERATOR
+                    && group.operator_key == cell_operator
+                    && group
+                        .live_techs
+                        .iter()
+                        .any(|tech| technologies_compatible(tech, &cell_radio));
+                if !compatible {
+                    tracing::warn!(
+                        cell_site_id = cell.id,
+                        %target_site_key,
+                        %cell_operator,
+                        group_operator = %group.operator_key,
+                        "ignoring a MATCH override with an incompatible operator/technology policy"
+                    );
+                    continue;
+                }
+                let exact_radio = group.live_techs.contains(&cell_radio);
+                let confidence = manual_override_confidence(group, cell, exact_radio);
+                outcome.matched_confidence[cell_idx] = Some(confidence);
+                groups[group_idx].matched.push((cell_idx, confidence));
+                outcome.manual_matches.insert(cell_idx);
+            }
+            other => {
+                tracing::warn!(
+                    cell_site_id = cell.id,
+                    %other,
+                    "ignoring a match override with an unknown action"
+                );
+            }
+        }
     }
 
     // The built-in MNCs stay candidates even when an active alias remaps one of
@@ -725,6 +922,18 @@ async fn score_candidates(
     let mut by_cell: HashMap<usize, Vec<(i16, f64, usize)>> = HashMap::new();
     for (cell_idx, group_idx, distance_m) in pairs {
         let cell = &cells[cell_idx];
+        if let Some(override_row) = overrides.get(&cell.id) {
+            // A LEAVE_CELL_ONLY cell never joins UKE matching, and a MATCH
+            // override that already attached must not be scored twice. A
+            // skipped MATCH (missing/incompatible target) falls through to
+            // the automatic scoring, which is the "leave the normal result"
+            // path.
+            if override_row.action == "LEAVE_CELL_ONLY"
+                || outcome.matched_confidence[cell_idx].is_some()
+            {
+                continue;
+            }
+        }
         let cell_operator = operator_key_for_cell(cell.mnc, operator_aliases);
         if cell_operator == UNKNOWN_OPERATOR {
             continue;
@@ -812,7 +1021,13 @@ async fn build_derived(
         } else {
             100
         };
-        let match_method = if matched {
+        let match_method = if group
+            .matched
+            .iter()
+            .any(|(cell_idx, _)| outcome.manual_matches.contains(cell_idx))
+        {
+            MANUAL_OVERRIDE_METHOD
+        } else if matched {
             "operator_tech_distance"
         } else {
             "uke_only"
@@ -841,13 +1056,18 @@ async fn build_derived(
             });
         }
         for (cell_idx, confidence) in &group.matched {
+            let member_method = if outcome.manual_matches.contains(cell_idx) {
+                MANUAL_OVERRIDE_METHOD
+            } else {
+                "operator_tech_distance"
+            };
             members.push(DerivedMember {
                 site_key: group.site_key.clone(),
                 source_key: "OPENCELLID",
                 network_site_id: None,
                 cell_site_id: Some(cells[*cell_idx].id),
                 confidence: *confidence,
-                match_method: "operator_tech_distance",
+                match_method: member_method,
             });
         }
     }

@@ -1,4 +1,5 @@
-//! Admin BTS operator-alias endpoint tests.
+//! Admin BTS endpoint tests: operator-alias CRUD and the D01 ambiguous
+//! review queue with match overrides.
 //!
 //! Run with a local PostGIS database and Redis:
 //! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
@@ -7,7 +8,9 @@
 //!
 //! The admin MNC alias map is a curated override over the matcher's built-in
 //! Polish MNC map. These tests pin validation, CSRF/admin enforcement, the
-//! upsert-on-duplicate contract, and hard delete.
+//! upsert-on-duplicate contract, and hard delete. The match-override tests pin
+//! the gated ambiguous listing, candidate compatibility, validation, one
+//! active decision per cell, and the soft revoke.
 
 mod common;
 
@@ -383,6 +386,776 @@ async fn operator_alias_admin_routes_are_admin_only(pool: PgPool) {
             Method::GET,
             LIST_URI,
             IP_ALIAS_FORBIDDEN,
+            &anonymous,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+const AMBIGUOUS_URI: &str = "/api/v1/admin/bts/ambiguous";
+const OVERRIDES_URI: &str = "/api/v1/admin/bts/overrides";
+
+const OPENCELLID_ATTRIBUTION: &str = "Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.";
+
+fn metres_to_lat(metres: f64) -> f64 {
+    metres / 111_195.0
+}
+
+async fn insert_cell(
+    pool: &PgPool,
+    external_id: &str,
+    radio: &str,
+    mnc: Option<i16>,
+    active: bool,
+    lat: f64,
+    lon: f64,
+) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO cell_sites
+             (source_key, external_id, radio, mcc, mnc, lac, cid, location, active,
+              license, attribution, fetched_at)
+         VALUES ('OPENCELLID', $1, $2, 260, $3, 100, 200,
+                 ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography, $4,
+                 'CC BY-SA 4.0', $7, now())
+         RETURNING id",
+    )
+    .bind(external_id)
+    .bind(radio)
+    .bind(mnc)
+    .bind(active)
+    .bind(lat)
+    .bind(lon)
+    .bind(OPENCELLID_ATTRIBUTION)
+    .fetch_one(pool)
+    .await
+    .expect("cell site row")
+}
+
+/// Seeds one UKE permit plus its derived `bts_sites`/`bts_site_members` rows.
+/// Deliberately 8 parameters: the helper mirrors the raw UKE permit shape
+/// one-to-one so the seeded rows stay readable next to the API assertions.
+#[allow(clippy::too_many_arguments)]
+async fn insert_uke_site(
+    pool: &PgPool,
+    site_key: &str,
+    operator_key: &str,
+    network_type: &str,
+    permit_number: &str,
+    site_ref: &str,
+    lat: f64,
+    lon: f64,
+) {
+    let business_key = format!("{permit_number:0<64}");
+    let row_hash = format!("{permit_number:0<64}");
+    let network_site_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO network_sites
+             (business_key, source_type, permit_number, network_type, site_ref,
+              location, status, source_dataset, source_url, source_license,
+              retrieved_at, row_hash)
+         VALUES ($1, 'UKE_RRL', $2, $3, $4,
+                 ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography,
+                 'ACTIVE'::station_status, 'RRL', 'https://example.test/rrl',
+                 'CC BY 4.0', now(), $7)
+         RETURNING id",
+    )
+    .bind(business_key)
+    .bind(permit_number)
+    .bind(network_type)
+    .bind(site_ref)
+    .bind(lat)
+    .bind(lon)
+    .bind(row_hash)
+    .fetch_one(pool)
+    .await
+    .expect("network site row");
+
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location, location_precision, match_state,
+              confidence, match_method, refreshed_at)
+         VALUES ($1, $2, ST_SetSRID(ST_MakePoint($4, $3), 4326)::geography,
+                 'UKE_PERMIT', 'UKE_ONLY', 100, 'uke_only', now())",
+    )
+    .bind(site_key)
+    .bind(operator_key)
+    .bind(lat)
+    .bind(lon)
+    .execute(pool)
+    .await
+    .expect("uke bts site");
+
+    sqlx::query(
+        "INSERT INTO bts_site_members
+             (site_key, source_key, network_site_id, confidence, match_method)
+         VALUES ($1, 'UKE', $2, 100, 'uke_only')",
+    )
+    .bind(site_key)
+    .bind(network_site_id)
+    .execute(pool)
+    .await
+    .expect("uke member");
+}
+
+async fn insert_ambiguous_cell(pool: &PgPool, cell_site_id: i64, operator_key: &str) {
+    let site_key = format!("cell:{cell_site_id}");
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location_precision, match_state, confidence,
+              match_method, refreshed_at)
+         VALUES ($1, $2, 'ESTIMATED', 'AMBIGUOUS', 0, 'multiple_candidates', now())",
+    )
+    .bind(&site_key)
+    .bind(operator_key)
+    .execute(pool)
+    .await
+    .expect("ambiguous bts site");
+
+    sqlx::query(
+        "INSERT INTO bts_site_members
+             (site_key, source_key, cell_site_id, confidence, match_method)
+         VALUES ($1, 'OPENCELLID', $2, 0, 'multiple_candidates')",
+    )
+    .bind(&site_key)
+    .bind(cell_site_id)
+    .execute(pool)
+    .await
+    .expect("ambiguous cell member");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ambiguous_listing_returns_only_visible_cells_with_compatible_candidates(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        "198.51.100.70",
+        "amb-admin",
+        "ambiguous admin password",
+    )
+    .await;
+
+    // Two same-operator UKE candidates inside the matcher radius and one
+    // different-operator site that must never appear as a candidate.
+    insert_uke_site(
+        &state.db,
+        "uke:aaaaaaaaaaaaaaaa",
+        "play",
+        "LTE",
+        "PERMIT-A",
+        "SITE-A",
+        52.2,
+        21.0,
+    )
+    .await;
+    insert_uke_site(
+        &state.db,
+        "uke:bbbbbbbbbbbbbbbb",
+        "play",
+        "LTE",
+        "PERMIT-B",
+        "SITE-B",
+        52.2 + metres_to_lat(30.0),
+        21.0,
+    )
+    .await;
+    insert_uke_site(
+        &state.db,
+        "uke:cccccccccccccccc",
+        "orange",
+        "LTE",
+        "PERMIT-C",
+        "SITE-C",
+        52.2 + metres_to_lat(10.0),
+        21.0,
+    )
+    .await;
+    // Same operator but outside the matcher's 500 m candidate radius.
+    insert_uke_site(
+        &state.db,
+        "uke:1111111111111111",
+        "play",
+        "LTE",
+        "PERMIT-D",
+        "SITE-D",
+        52.2 + metres_to_lat(600.0),
+        21.0,
+    )
+    .await;
+    // Same operator and inside the radius, but isolated GSM-R never matches LTE.
+    insert_uke_site(
+        &state.db,
+        "uke:2222222222222222",
+        "play",
+        "GSM-R",
+        "PERMIT-E",
+        "SITE-E",
+        52.2 + metres_to_lat(10.0),
+        21.0,
+    )
+    .await;
+
+    let cell_id = insert_cell(
+        &state.db,
+        "LTE:260:6:100:200",
+        "LTE",
+        Some(6),
+        true,
+        52.2 + metres_to_lat(10.0),
+        21.0,
+    )
+    .await;
+    insert_ambiguous_cell(&state.db, cell_id, "play").await;
+
+    // An inactive cell with an ambiguous site row must stay invisible.
+    let hidden_id = insert_cell(
+        &state.db,
+        "LTE:260:6:100:201",
+        "LTE",
+        Some(6),
+        false,
+        52.2 + metres_to_lat(10.0),
+        21.0,
+    )
+    .await;
+    insert_ambiguous_cell(&state.db, hidden_id, "play").await;
+
+    // A cell attached to a UKE site is no longer ambiguous.
+    let matched_id = insert_cell(
+        &state.db,
+        "LTE:260:6:100:202",
+        "LTE",
+        Some(6),
+        true,
+        52.2 + metres_to_lat(10.0),
+        21.0,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO bts_sites
+             (site_key, operator_key, location_precision, match_state, confidence,
+              match_method, refreshed_at)
+         VALUES ('uke:dddddddddddddddd', 'play', 'UKE_PERMIT', 'MATCHED', 90,
+                 'operator_tech_distance', now())",
+    )
+    .execute(&state.db)
+    .await
+    .expect("matched site");
+    sqlx::query(
+        "INSERT INTO bts_site_members
+             (site_key, source_key, cell_site_id, confidence, match_method)
+         VALUES ('uke:dddddddddddddddd', 'OPENCELLID', $1, 90, 'operator_tech_distance')",
+    )
+    .bind(matched_id)
+    .execute(&state.db)
+    .await
+    .expect("matched member");
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            AMBIGUOUS_URI,
+            "198.51.100.70",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let cells = body["cells"].as_array().expect("cells array");
+    assert_eq!(cells.len(), 1, "only the visible ambiguous cell is listed");
+
+    let cell = &cells[0];
+    assert_eq!(cell["cell_site_id"], cell_id);
+    assert_eq!(cell["mcc"], 260);
+    assert_eq!(cell["mnc"], 6);
+    assert_eq!(cell["lac"], 100);
+    assert_eq!(cell["cid"], 200);
+    assert_eq!(cell["radio"], "LTE");
+    assert_eq!(cell["location"]["lat"], 52.2 + metres_to_lat(10.0));
+    assert!(cell["active_override"].is_null());
+    assert!(
+        cell.get("raw").is_none() && cell.get("external_id").is_none(),
+        "no raw OpenCelliD fields are exposed"
+    );
+
+    let candidates = cell["candidates"].as_array().expect("candidates array");
+    assert_eq!(candidates.len(), 2, "two compatible candidates");
+    assert_eq!(candidates[0]["site_key"], "uke:aaaaaaaaaaaaaaaa");
+    assert_eq!(candidates[0]["operator_key"], "play");
+    assert_eq!(candidates[0]["distance_m"], 10);
+    assert_eq!(candidates[0]["network_types"][0], "LTE");
+    assert_eq!(candidates[0]["permit_number"], "PERMIT-A");
+    assert_eq!(candidates[0]["site_ref"], "SITE-A");
+    assert_eq!(candidates[1]["site_key"], "uke:bbbbbbbbbbbbbbbb");
+    assert_eq!(candidates[1]["distance_m"], 20);
+    for candidate in candidates {
+        assert_ne!(
+            candidate["site_key"], "uke:cccccccccccccccc",
+            "a different-operator site is never a candidate"
+        );
+        assert_ne!(
+            candidate["site_key"], "uke:1111111111111111",
+            "a site outside the matcher radius is never a candidate"
+        );
+        assert_ne!(
+            candidate["site_key"], "uke:2222222222222222",
+            "a technology-incompatible site is never a candidate"
+        );
+    }
+
+    // Gating the OpenCelliD source hides every ambiguous cell.
+    sqlx::query("UPDATE source_catalog SET enabled = false WHERE key = 'OPENCELLID'")
+        .execute(&state.db)
+        .await
+        .expect("disable OPENCELLID");
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            AMBIGUOUS_URI,
+            "198.51.100.70",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        body_json(response).await["cells"]
+            .as_array()
+            .expect("cells")
+            .is_empty(),
+        "a gated OpenCelliD source must not leak ambiguous cells"
+    );
+
+    // Gating the derived BTS_MATCH source also empties the queue.
+    sqlx::query("UPDATE source_catalog SET enabled = true WHERE key = 'OPENCELLID'")
+        .execute(&state.db)
+        .await
+        .expect("re-enable OPENCELLID");
+    sqlx::query("UPDATE source_catalog SET enabled = false WHERE key = 'BTS_MATCH'")
+        .execute(&state.db)
+        .await
+        .expect("disable BTS_MATCH");
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            AMBIGUOUS_URI,
+            "198.51.100.70",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        body_json(response).await["cells"]
+            .as_array()
+            .expect("cells")
+            .is_empty(),
+        "a gated BTS_MATCH source must not leak ambiguous cells"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn override_admin_crud_validates_requires_csrf_and_soft_revokes(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        "198.51.100.71",
+        "override-admin",
+        "override admin password",
+    )
+    .await;
+
+    insert_uke_site(
+        &state.db,
+        "uke:aaaaaaaaaaaaaaaa",
+        "play",
+        "LTE",
+        "PERMIT-A",
+        "SITE-A",
+        52.2,
+        21.0,
+    )
+    .await;
+    let cell_id = insert_cell(
+        &state.db,
+        "LTE:260:6:100:300",
+        "LTE",
+        Some(6),
+        true,
+        52.2,
+        21.0,
+    )
+    .await;
+    insert_ambiguous_cell(&state.db, cell_id, "play").await;
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            OVERRIDES_URI,
+            "198.51.100.71",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        body_json(response).await["overrides"]
+            .as_array()
+            .expect("overrides")
+            .is_empty(),
+        "the override list starts empty"
+    );
+
+    // Mutations require the CSRF token even for an authenticated admin.
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            OVERRIDES_URI,
+            "198.51.100.71",
+            &jar,
+            false,
+            Some(json!({
+                "cell_site_id": cell_id,
+                "action": "LEAVE_CELL_ONLY",
+                "reason": "one"
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    for payload in [
+        json!({"cell_site_id": cell_id, "action": "BOGUS", "reason": "one"}),
+        json!({"cell_site_id": cell_id, "action": "MATCH", "reason": "one"}),
+        json!({
+            "cell_site_id": cell_id,
+            "action": "LEAVE_CELL_ONLY",
+            "target_site_key": "uke:aaaaaaaaaaaaaaaa",
+            "reason": "one",
+        }),
+        json!({
+            "cell_site_id": cell_id,
+            "action": "MATCH",
+            "target_site_key": "uke:aaaaaaaaaaaaaaaa",
+            "reason": "   ",
+        }),
+        json!({
+            "cell_site_id": cell_id,
+            "action": "MATCH",
+            "target_site_key": "uke:aaaaaaaaaaaaaaaa",
+            "reason": "x".repeat(501),
+        }),
+        json!({"cell_site_id": 999_999, "action": "LEAVE_CELL_ONLY", "reason": "one"}),
+        json!({
+            "cell_site_id": cell_id,
+            "action": "MATCH",
+            "target_site_key": "cell:5",
+            "reason": "one",
+        }),
+        json!({
+            "cell_site_id": cell_id,
+            "action": "MATCH",
+            "target_site_key": "uke:ffffffffffffffff",
+            "reason": "one",
+        }),
+    ] {
+        let response = send(
+            &app,
+            request(
+                Method::POST,
+                OVERRIDES_URI,
+                "198.51.100.71",
+                &jar,
+                true,
+                Some(payload.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "payload must be rejected: {payload}"
+        );
+    }
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            OVERRIDES_URI,
+            "198.51.100.71",
+            &jar,
+            true,
+            Some(json!({
+                "cell_site_id": cell_id,
+                "action": "MATCH",
+                "target_site_key": "uke:aaaaaaaaaaaaaaaa",
+                "reason": "  korekta po przeglądzie  ",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = body_json(response).await;
+    let override_id = created["id"].as_i64().expect("override id");
+    assert_eq!(created["cell_site_id"], cell_id);
+    assert_eq!(created["action"], "MATCH");
+    assert_eq!(created["target_site_key"], "uke:aaaaaaaaaaaaaaaa");
+    assert_eq!(created["reason"], "korekta po przeglądzie");
+    assert_eq!(created["created_by"], admin_id.to_string());
+    assert!(created["revoked_at"].is_null());
+    assert!(created["revoked_by"].is_null());
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            OVERRIDES_URI,
+            "198.51.100.71",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listed = body_json(response).await;
+    let overrides = listed["overrides"].as_array().expect("overrides array");
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0]["id"], override_id);
+    assert_eq!(overrides[0]["action"], "MATCH");
+
+    // The active override also shows up on the ambiguous queue row.
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            AMBIGUOUS_URI,
+            "198.51.100.71",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let queue = body_json(response).await;
+    let cells = queue["cells"].as_array().expect("cells array");
+    assert!(
+        cells.iter().any(|cell| {
+            cell["cell_site_id"] == cell_id && cell["active_override"]["id"] == override_id
+        }),
+        "an overridden cell stays in the queue with its active override"
+    );
+
+    // One active override per cell.
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            OVERRIDES_URI,
+            "198.51.100.71",
+            &jar,
+            true,
+            Some(json!({
+                "cell_site_id": cell_id,
+                "action": "LEAVE_CELL_ONLY",
+                "reason": "one",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    // DELETE requires CSRF and soft-revokes with the audit identity.
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("{OVERRIDES_URI}/{override_id}"),
+            "198.51.100.71",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("{OVERRIDES_URI}/{override_id}"),
+            "198.51.100.71",
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let revoked: (Option<chrono::DateTime<chrono::Utc>>, Option<uuid::Uuid>) =
+        sqlx::query_as("SELECT revoked_at, revoked_by FROM bts_match_overrides WHERE id = $1")
+            .bind(override_id)
+            .fetch_one(&state.db)
+            .await
+            .expect("revoked override row");
+    assert!(revoked.0.is_some(), "a revoke is a soft delete");
+    assert_eq!(revoked.1, Some(admin_id), "revoked_by records the admin");
+
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            OVERRIDES_URI,
+            "198.51.100.71",
+            &jar,
+            false,
+            None,
+        ),
+    )
+    .await;
+    assert!(
+        body_json(response).await["overrides"]
+            .as_array()
+            .expect("overrides")
+            .is_empty(),
+        "the list shows only active overrides"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("{OVERRIDES_URI}/{override_id}"),
+            "198.51.100.71",
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // Revoking frees the active slot for the same cell.
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            OVERRIDES_URI,
+            "198.51.100.71",
+            &jar,
+            true,
+            Some(json!({
+                "cell_site_id": cell_id,
+                "action": "LEAVE_CELL_ONLY",
+                "reason": "po ponownym przeglądzie",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(body_json(response).await["action"], "LEAVE_CELL_ONLY");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn override_routes_are_admin_only(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    seed_user(
+        &state.db,
+        "override-user",
+        "override user password",
+        Role::User,
+        true,
+    )
+    .await;
+    let mut jar = CookieJar::default();
+    let response = login_ok(
+        &state,
+        &app,
+        &mut jar,
+        "198.51.100.72",
+        "override-user",
+        "override user password",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for uri in [AMBIGUOUS_URI, OVERRIDES_URI] {
+        let response = send(
+            &app,
+            request(Method::GET, uri, "198.51.100.72", &jar, false, None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "GET {uri}");
+    }
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            OVERRIDES_URI,
+            "198.51.100.72",
+            &jar,
+            true,
+            Some(json!({
+                "cell_site_id": 1,
+                "action": "LEAVE_CELL_ONLY",
+                "reason": "one",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = send(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("{OVERRIDES_URI}/1"),
+            "198.51.100.72",
+            &jar,
+            true,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let anonymous = CookieJar::default();
+    let response = send(
+        &app,
+        request(
+            Method::GET,
+            AMBIGUOUS_URI,
+            "198.51.100.72",
             &anonymous,
             false,
             None,

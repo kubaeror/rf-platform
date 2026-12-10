@@ -1383,6 +1383,74 @@ pub struct BtsOperatorAliasUpdateRequest {
     pub is_active: Option<bool>,
 }
 
+/// One admin-created match override for an AMBIGUOUS cell, applied by the
+/// matcher on its next run. `MATCH` pins the cell to `target_site_key`;
+/// `LEAVE_CELL_ONLY` removes it from UKE matching. Revoking is a soft delete:
+/// the row keeps its audit trail and only `revoked_at`/`revoked_by` change.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsMatchOverride {
+    pub id: i64,
+    pub cell_site_id: i64,
+    pub action: String,
+    pub target_site_key: Option<String>,
+    pub reason: String,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_by: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BtsMatchOverridesResponse {
+    pub overrides: Vec<BtsMatchOverride>,
+}
+
+/// Create a match override. `action` is `MATCH` (with `target_site_key`) or
+/// `LEAVE_CELL_ONLY` (without one); `reason` is required and short.
+#[derive(Debug, Deserialize)]
+pub struct BtsMatchOverrideCreateRequest {
+    pub cell_site_id: i64,
+    pub action: String,
+    pub target_site_key: Option<String>,
+    pub reason: String,
+}
+
+/// One candidate UKE site for an ambiguous cell: inside the matcher radius,
+/// sharing the cell's operator and a compatible technology. `distance_m` is
+/// the rounded haversine distance from the cell estimate to the site point.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsAmbiguousCandidate {
+    pub site_key: String,
+    pub operator_key: String,
+    pub distance_m: i64,
+    pub network_types: Vec<String>,
+    pub permit_number: Option<String>,
+    pub site_ref: Option<String>,
+}
+
+/// One AMBIGUOUS OpenCelliD cell waiting for a review decision, with its
+/// candidate UKE sites and its active override, if any. Only gated-visible,
+/// active cells are listed; raw OpenCelliD fields are never exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsAmbiguousCell {
+    pub cell_site_id: i64,
+    pub mcc: i16,
+    pub mnc: Option<i16>,
+    pub lac: Option<i64>,
+    pub cid: Option<i64>,
+    pub radio: String,
+    pub range_m: Option<i32>,
+    pub samples: Option<i32>,
+    pub location: Option<GeoPoint>,
+    pub active_override: Option<BtsMatchOverride>,
+    pub candidates: Vec<BtsAmbiguousCandidate>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BtsAmbiguousResponse {
+    pub cells: Vec<BtsAmbiguousCell>,
+}
+
 /// How well a scanned channel reaches the receiver.
 ///
 /// This mirrors `rf_engine::propagation::Audibility` on the wire without

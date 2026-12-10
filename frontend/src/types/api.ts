@@ -2162,6 +2162,61 @@ export interface BtsOperatorAliasUpdateInput {
   is_active?: boolean
 }
 
+/** One admin match override applied by the matcher on its next run. */
+export interface BtsMatchOverride {
+  id: number
+  cell_site_id: number
+  action: BtsOverrideAction
+  target_site_key: string | null
+  reason: string
+  created_by: string | null
+  created_at: string
+  revoked_at: string | null
+  revoked_by: string | null
+}
+
+export type BtsOverrideAction = 'MATCH' | 'LEAVE_CELL_ONLY'
+
+export interface BtsMatchOverridesResponse {
+  overrides: BtsMatchOverride[]
+}
+
+export interface BtsMatchOverrideCreateInput {
+  cell_site_id: number
+  action: BtsOverrideAction
+  target_site_key?: string | null
+  reason: string
+}
+
+/** One candidate UKE site for an ambiguous cell, inside the matcher radius. */
+export interface BtsAmbiguousCandidate {
+  site_key: string
+  operator_key: string
+  distance_m: number
+  network_types: string[]
+  permit_number: string | null
+  site_ref: string | null
+}
+
+/** One ambiguous OpenCelliD cell waiting for a review decision. */
+export interface BtsAmbiguousCell {
+  cell_site_id: number
+  mcc: number
+  mnc: number | null
+  lac: number | null
+  cid: number | null
+  radio: string
+  range_m: number | null
+  samples: number | null
+  location: GeoPoint | null
+  active_override: BtsMatchOverride | null
+  candidates: BtsAmbiguousCandidate[]
+}
+
+export interface BtsAmbiguousResponse {
+  cells: BtsAmbiguousCell[]
+}
+
 /**
  * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
  * disabled/pending with `record_count=0` and must stay a notice only.
