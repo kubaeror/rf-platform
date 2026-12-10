@@ -32,6 +32,30 @@ function licenseLabel(status: string | null): string {
   return LICENSE_LABELS[status] ?? status
 }
 
+/**
+ * The source is only visibly "enabled" when gated on: enabled in the catalog
+ * AND with an approved licence. An enabled source whose licence is still
+ * pending or rejected must not read as plain "Włączone".
+ */
+function sourceBadgeLabel(
+  enabled: boolean,
+  licenseStatus: string | null,
+): string {
+  if (!enabled) {
+    return 'Wyłączone'
+  }
+  if (licenseStatus === 'approved') {
+    return 'Włączone'
+  }
+  if (licenseStatus === 'pending') {
+    return 'Włączone, oczekuje na licencję'
+  }
+  if (licenseStatus === 'rejected') {
+    return 'Włączone, licencja odrzucona'
+  }
+  return 'Włączone, licencja niezatwierdzona'
+}
+
 /** The read-only D19 overview snapshot for the admin BTS page. */
 export function useBtsOverview() {
   return useQuery<BtsOverviewResponse>({
@@ -152,8 +176,18 @@ export function BtsAdminPage() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <OverviewCard testId="bts-overview-source-card" title="Źródło BTS_MATCH">
             <p>
-              <Badge variant={data.source.enabled ? 'secondary' : 'outline'}>
-                {data.source.enabled ? 'Włączone' : 'Wyłączone'}
+              <Badge
+                variant={
+                  data.source.enabled &&
+                  data.source.license_status === 'approved'
+                    ? 'secondary'
+                    : 'outline'
+                }
+              >
+                {sourceBadgeLabel(
+                  data.source.enabled,
+                  data.source.license_status,
+                )}
               </Badge>
             </p>
             <DetailLine

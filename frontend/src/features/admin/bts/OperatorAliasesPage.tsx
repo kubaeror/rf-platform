@@ -405,9 +405,16 @@ function AliasTable({
               {alias.operator_name ?? EMPTY_VALUE}
             </TableCell>
             <TableCell>
-              <Badge variant={alias.is_active ? 'secondary' : 'outline'}>
-                {alias.is_active ? 'Aktywny' : 'Nieaktywny'}
-              </Badge>
+              <div className="flex flex-wrap gap-1">
+                <Badge variant={alias.is_active ? 'secondary' : 'outline'}>
+                  {alias.is_active ? 'Aktywny' : 'Nieaktywny'}
+                </Badge>
+                {alias.mcc !== DEFAULT_MCC ? (
+                  <Badge variant="outline">
+                    Nie stosowany przez matcher (tylko MCC 260)
+                  </Badge>
+                ) : null}
+              </div>
             </TableCell>
             <TableCell className="text-muted-foreground">
               {formatDateTime(alias.updated_at)}
@@ -526,7 +533,8 @@ export function OperatorAliasesPage() {
             Mapowanie MNC na zweryfikowanego operatora dla matchera BTS.
             Aktywny alias nadpisuje wbudowaną mapę; nieznany MNC pozostaje
             nieprzypisany. Zmiany zaczną obowiązywać przy następnym uruchomieniu
-            matchera BTS (co godzinę).
+            matchera BTS (co godzinę). Matcher stosuje wyłącznie aliasy z MCC
+            260 — alias z innym MCC nie jest stosowany przez matcher.
           </p>
         </div>
         <Button type="button" onClick={openCreate}>

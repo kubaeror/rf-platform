@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
+import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
 import { ApiError, apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import type {
@@ -584,6 +585,12 @@ export function BtsReviewQueuePage() {
           (oznaczone jako AMBIGUOUS). Połącz komórkę z wybranym BTS UKE albo
           pozostaw ją jako OpenCelliD. Decyzja zostanie zastosowana przy
           następnym uruchomieniu matchera BTS (co godzinę).
+        </p>
+        <p
+          data-testid="bts-review-queue-opencellid-attribution"
+          className="max-w-3xl text-xs text-muted-foreground"
+        >
+          {BTS_OPENCELLID_ATTRIBUTION}
         </p>
       </div>
 

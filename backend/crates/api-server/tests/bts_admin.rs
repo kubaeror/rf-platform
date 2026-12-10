@@ -31,7 +31,6 @@ use worker_runtime::sources::bts_matcher::{
 use common::{CookieJar, body_json, login_as_admin, login_ok, request, seed_user, send, state};
 
 #[test]
-#[ignore]
 fn api_candidate_radius_and_technology_policy_match_the_matcher() {
     assert_eq!(
         API_CANDIDATE_RADIUS_M, MATCHER_CANDIDATE_RADIUS_M,

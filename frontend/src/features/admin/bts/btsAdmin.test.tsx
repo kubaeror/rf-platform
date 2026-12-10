@@ -114,6 +114,55 @@ describe('AdminBtsPage', () => {
     expect(screen.queryByText(/raw/i)).not.toBeInTheDocument()
   })
 
+  it('does not show a plain enabled badge when the licence is pending', async () => {
+    server.use(
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            source: {
+              key: 'BTS_MATCH',
+              enabled: true,
+              license_status: 'pending',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const sourceCard = await screen.findByTestId('bts-overview-source-card')
+    expect(
+      within(sourceCard).getByText('Włączone, oczekuje na licencję'),
+    ).toBeInTheDocument()
+    expect(within(sourceCard).queryByText('Włączone')).not.toBeInTheDocument()
+    expect(within(sourceCard).getByText(/Oczekująca/)).toBeInTheDocument()
+  })
+
+  it('does not show a plain enabled badge when the licence is rejected', async () => {
+    server.use(
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            source: {
+              key: 'BTS_MATCH',
+              enabled: true,
+              license_status: 'rejected',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const sourceCard = await screen.findByTestId('bts-overview-source-card')
+    expect(
+      within(sourceCard).getByText('Włączone, licencja odrzucona'),
+    ).toBeInTheDocument()
+    expect(within(sourceCard).queryByText('Włączone')).not.toBeInTheDocument()
+  })
+
   it('shows the loading state while the overview is fetched', async () => {
     server.use(
       http.get(OVERVIEW_URI, async () => {

@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
 import { AdminBtsReviewQueuePage } from '@/routes/AdminBtsReviewQueuePage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -155,6 +156,20 @@ describe('AdminBtsReviewQueuePage', () => {
     expect(
       within(rows[1]).getByText(/Brak kompatybilnych kandydatów UKE/i),
     ).toBeInTheDocument()
+  })
+
+  it('shows the exact OpenCelliD CC BY-SA attribution', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+    )
+
+    renderPage()
+
+    const attribution = await screen.findByTestId(
+      'bts-review-queue-opencellid-attribution',
+    )
+    expect(attribution).toHaveTextContent(BTS_OPENCELLID_ATTRIBUTION)
+    expect(attribution).toHaveTextContent('CC BY-SA 4.0')
   })
 
   it('creates a MATCH override with a required reason and confirms', async () => {

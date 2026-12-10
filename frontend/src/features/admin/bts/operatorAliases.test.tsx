@@ -135,6 +135,31 @@ describe('AdminBtsOperatorAliasesPage', () => {
     expect(within(rows[1]).getByText('—')).toBeInTheDocument()
   })
 
+  it('notes the MCC 260 matcher scope and marks a non-260 alias as not applied', async () => {
+    server.use(
+      listHandler(() => [
+        makeAlias(),
+        makeAlias({ mcc: 262, mnc: 1, operator_key: 'plus' }),
+      ]),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByText(/Matcher stosuje wyłącznie aliasy z MCC\s+260/),
+    ).toBeInTheDocument()
+
+    const rows = await screen.findAllByTestId('operator-alias-row')
+    expect(rows).toHaveLength(2)
+    expect(
+      within(rows[0]).queryByText(/Nie stosowany przez matcher/),
+    ).not.toBeInTheDocument()
+    expect(
+      within(rows[1]).getByText(/Nie stosowany przez matcher/),
+    ).toBeInTheDocument()
+    expect(within(rows[1]).getByText('262')).toBeInTheDocument()
+  })
+
   it('shows the empty state and validates the create form before posting', async () => {
     let aliases: BtsOperatorAlias[] = []
     let getCount = 0

@@ -657,8 +657,9 @@ application using the shared `worker-runtime` image:
 
 The worker is DB-only (`fetch_mode='DATABASE'`, `needs_network=false`,
 `needs_secrets=false`). It reads `network_sites`, `cell_sites`, `operators`,
-the catalogs, and the active admin `bts_operator_mnc_aliases` map, and writes
-only `bts_sites`/`bts_site_members`/`bts_site_aliases` plus its own
+the catalogs, the active admin `bts_operator_mnc_aliases` map, and the active
+`bts_match_overrides` review decisions, and writes only
+`bts_sites`/`bts_site_members`/`bts_site_aliases` plus its own
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. It must never write
 a raw `network_sites` or `cell_sites` row or the operator alias map; the role
 has no DML privilege there. An active alias wins over the built-in verified MNC
@@ -704,6 +705,10 @@ Verify the release after the first matcher run:
   detail response and the UI legend;
 - the raw `network_sites` BTS subtotal and active `cell_sites` count are the
   same before and after the matcher run;
+- `/admin/bts` shows the read-only BTS overview (the `BTS_MATCH` source and
+  its licence status, the `bts-matcher` worker and its recent runs, the
+  derived-layer counts, and the active admin overrides/aliases) and links to
+  the operator-alias and review-queue pages below.
 - `/admin/bts/operator-aliases` lists, creates, edits, deactivates, and deletes
   MNC overrides; `unknown` is rejected, and the next matcher run applies an
   active override or falls back to the built-in map after a deactivation.
@@ -2912,7 +2917,8 @@ the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 43). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0042_bts_operator_aliases.sql` and `0043_bts_match_overrides.sql`.
+`0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`, and
+`0043_bts_match_overrides.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
