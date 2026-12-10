@@ -532,8 +532,9 @@ BEGIN
     END IF;
 
     -- rf_bts_matcher: derived DML only, raw inputs SELECT-only, and no write
-    -- access to network_sites/cell_sites. The loop asserts every other public
-    -- relation is denied for this role.
+    -- access to network_sites/cell_sites. `spatial_ref_sys` is SELECT-only
+    -- because ST_Transform/ST_ClusterDBSCAN resolve SRIDs through it; the
+    -- loop asserts every other public relation is denied for this role.
     IF NOT ('rf_bts_matcher' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (bts_matcher_dml_tables) THEN
@@ -545,6 +546,9 @@ BEGIN
                 END IF;
             ELSIF relation_name = ANY (bts_matcher_write_tables) THEN
                 expected := ARRAY['INSERT', 'UPDATE'];
+            ELSIF relation_name = 'spatial_ref_sys' THEN
+                -- The PostGIS SRID catalog: read-only, never DML.
+                expected := ARRAY['SELECT'];
             ELSE
                 expected := ARRAY[]::text[];
             END IF;

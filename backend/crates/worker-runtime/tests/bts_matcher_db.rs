@@ -1119,6 +1119,30 @@ async fn matcher_runs_under_the_least_privilege_role(pool: PgPool) {
         ),
     )
     .await;
+    // Two unmatched cells (MNC 9 is not a Polish operator MNC) 120 m apart
+    // force the ST_Transform/ST_ClusterDBSCAN clustering path under the least
+    // privilege role: the role must read public.spatial_ref_sys to resolve
+    // SRIDs, or this run fails with insufficient privilege.
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:role-a",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(1000.0))),
+        ),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:role-b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(1120.0))),
+        ),
+    )
+    .await;
 
     let options = pool.connect_options().clone();
     let role_pool = sqlx::postgres::PgPoolOptions::new()
@@ -1142,17 +1166,31 @@ async fn matcher_runs_under_the_least_privilege_role(pool: PgPool) {
         .await
         .expect("the matcher role can rebuild the derived layer")
         .expect("a run");
-    assert_eq!(stats.changed, 3, "one site plus two members");
-
-    let site: (String, i16) = sqlx::query_as("SELECT match_state, confidence FROM bts_sites")
-        .fetch_one(&pool)
-        .await
-        .expect("matched site");
-    assert_eq!(site.0, "MATCHED");
     assert_eq!(
-        site.1, 93,
+        stats.changed, 6,
+        "the matched site plus three members, and one two-cell cluster plus two members"
+    );
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 2, "one matched site and one cell cluster");
+    let matched = sites
+        .iter()
+        .find(|site| site.0.starts_with("uke:"))
+        .expect("the matched UKE site");
+    let cluster = sites
+        .iter()
+        .find(|site| site.0.starts_with("cell:"))
+        .expect("the clustered cell site");
+    assert_eq!(matched.2, "MATCHED");
+    assert_eq!(
+        matched.3, 93,
         "50 m at the default 150 m radius with an exact radio match"
     );
+    assert_eq!(
+        cluster.2, "OPENCELLID_ONLY",
+        "the unmatched cells cluster under the role's spatial_ref_sys grant"
+    );
+    assert_eq!(member_count(&pool, &cluster.0, "OPENCELLID").await, 2);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

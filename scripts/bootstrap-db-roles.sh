@@ -311,11 +311,14 @@ GRANT SELECT ON TABLE operators, station_history, network_sites TO rf_maint;
 -- rf_bts_matcher: the DB-only derived BTS matcher. It reads the raw UKE and
 -- OpenCelliD inputs plus the catalogs, writes only the two derived `bts_*`
 -- tables, and records its own heartbeat/run/freshness. It has no DML on
--- `network_sites` or `cell_sites`; both are SELECT-only.
+-- `network_sites` or `cell_sites`; both are SELECT-only. `spatial_ref_sys` is
+-- the PostGIS SRID catalog that ST_Transform/ST_ClusterDBSCAN resolve SRIDs
+-- through, so it is SELECT-only here too.
 GRANT SELECT ON TABLE
     network_sites,
     cell_sites,
     operators,
+    spatial_ref_sys,
     source_catalog,
     source_freshness,
     worker_catalog,

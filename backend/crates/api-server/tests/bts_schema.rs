@@ -456,6 +456,35 @@ async fn bts_matcher_role_writes_derived_tables_but_not_raw_tables(pool: PgPool)
         .await
         .expect("assume the matcher role");
 
+    // The matcher clusters unmatched cells with ST_Transform/ST_ClusterDBSCAN.
+    // Both resolve SRIDs through public.spatial_ref_sys, so the role must hold
+    // SELECT on it; migration 0040 also revokes the PostGIS PUBLIC default on
+    // spatial_ref_sys, which makes this assertion (and the transform below)
+    // fail if the grant ever disappears.
+    let srs_select: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege(
+             'rf_bts_matcher', 'public.spatial_ref_sys', 'SELECT')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("spatial_ref_sys privilege check");
+    assert!(
+        srs_select,
+        "the matcher role must have SELECT on spatial_ref_sys"
+    );
+
+    let transformed: String = sqlx::query_scalar(
+        "SELECT ST_AsText(
+             ST_Transform(ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326), 32634))",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("the matcher role can transform to UTM 34N under its own grants");
+    assert!(
+        transformed.starts_with("POINT("),
+        "the transform returned a point: {transformed}"
+    );
+
     sqlx::query(
         "INSERT INTO bts_sites
              (site_key, operator_key, location_precision, match_state, confidence,

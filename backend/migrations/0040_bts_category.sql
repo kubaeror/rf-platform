@@ -182,10 +182,20 @@ FROM rf_bts_matcher;
 -- Read the raw/source inputs. No DML on network_sites or cell_sites: the
 -- matcher is a derived reader only. `worker_heartbeats` needs SELECT because
 -- the shared runtime upsert preserves `last_success_at` on failure.
+-- `spatial_ref_sys` is the PostGIS SRID catalog: ST_Transform and
+-- ST_ClusterDBSCAN resolve SRIDs through it, so the matcher needs SELECT on it
+-- too (the bootstrap also revokes the PostGIS default PUBLIC grant on it, so
+-- this role grant is the only read path).
 GRANT SELECT ON TABLE
-    network_sites, cell_sites, operators,
+    network_sites, cell_sites, operators, spatial_ref_sys,
     source_catalog, source_freshness, worker_catalog, worker_heartbeats
 TO rf_bts_matcher;
+
+-- PostGIS installs spatial_ref_sys readable by PUBLIC. The bootstrap revokes
+-- that on the main database; mirror it here so a fresh `#[sqlx::test]`
+-- database has the same state and the matcher role's SELECT grant above is
+-- genuinely exercised instead of being masked by the PUBLIC default.
+REVOKE ALL ON TABLE spatial_ref_sys FROM PUBLIC;
 
 -- Runtime bookkeeping and the matcher's own freshness write.
 GRANT INSERT, UPDATE ON TABLE

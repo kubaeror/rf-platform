@@ -858,7 +858,7 @@ service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
 | `rf_watchdog` | Watchdog matcher and dispatcher. |
 | `rf_backup` | Read-only `pg_dump` job (`BACKUP_DATABASE_URL`). |
 | `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
-| `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs and catalogs; writes only `bts_sites`, `bts_site_members`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites` or `cell_sites`. |
+| `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, or `spatial_ref_sys`. |
 
 Export the owner URL and seven role passwords, then bootstrap and assert the
 matrix:
