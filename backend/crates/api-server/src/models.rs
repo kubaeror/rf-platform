@@ -1338,6 +1338,51 @@ pub struct BtsDetailQuery {
     pub as_of: Option<String>,
 }
 
+/// One admin-curated MNC -> operator override used by the BTS matcher.
+///
+/// The matcher prefers an active row over its built-in Polish MNC map. Unknown
+/// and null MNCs never auto-match, and `unknown` is not a valid stored key.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsOperatorAlias {
+    pub mcc: i16,
+    pub mnc: i16,
+    pub operator_key: String,
+    pub operator_name: Option<String>,
+    pub source_key: String,
+    pub is_active: bool,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BtsOperatorAliasesResponse {
+    pub aliases: Vec<BtsOperatorAlias>,
+}
+
+/// Create-or-upsert an operator alias. `mcc` defaults to 260; `is_active`
+/// defaults to true. `operator_key` must be one of the four verified keys.
+#[derive(Debug, Deserialize)]
+pub struct BtsOperatorAliasCreateRequest {
+    pub mcc: Option<i16>,
+    pub mnc: i16,
+    pub operator_key: String,
+    pub operator_name: Option<String>,
+    pub is_active: Option<bool>,
+}
+
+/// A partial operator-alias update.
+///
+/// `operator_name` uses a double option so a JSON `null` clears the name while
+/// an omitted key leaves it unchanged.
+#[derive(Debug, Deserialize)]
+pub struct BtsOperatorAliasUpdateRequest {
+    pub operator_key: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub operator_name: Option<Option<String>>,
+    pub is_active: Option<bool>,
+}
+
 /// How well a scanned channel reaches the receiver.
 ///
 /// This mirrors `rf_engine::propagation::Audibility` on the wire without

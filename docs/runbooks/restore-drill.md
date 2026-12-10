@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 41) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 42) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -238,6 +238,7 @@ UNION ALL SELECT 'cell_sites', count(*) FROM cell_sites
 UNION ALL SELECT 'bts_sites', count(*) FROM bts_sites
 UNION ALL SELECT 'bts_site_members', count(*) FROM bts_site_members
 UNION ALL SELECT 'bts_site_aliases', count(*) FROM bts_site_aliases
+UNION ALL SELECT 'bts_operator_mnc_aliases', count(*) FROM bts_operator_mnc_aliases
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
@@ -296,7 +297,7 @@ Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 41) and `success` is true;
+  (currently 42) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore;
@@ -307,13 +308,16 @@ Accept the restore only when:
   sources `RIPE_ATLAS` and `PEERINGDB`, the cellular source `OPENCELLID`, and
   the derived `BTS_MATCH` source; the five `broadcast_*`, five `amateur_*`,
   three `external_*` maritime, `infra_atlas_probe`, `cell_sites`, and derived
-  `bts_sites`/`bts_site_members`/`bts_site_aliases` tables are present.
+  `bts_sites`/`bts_site_members`/`bts_site_aliases` tables are present, plus
+  the API-owned `bts_operator_mnc_aliases` admin map.
   `bts_sites` is a rebuildable current-only layer: zero rows is valid before
   the first matcher run, and a non-zero count must match `bts_site_members`
   plus the visible UKE and OpenCelliD inputs. `bts_site_aliases` may validly be
   empty: it records only old `cell:` keys, and an alias may point at a target
-  that no longer exists (the API then returns 404). Never fabricate rows or
-  copy raw rows into `bts_sites`.
+  that no longer exists (the API then returns 404). `bts_operator_mnc_aliases`
+  may validly be empty (the matcher then uses its built-in MNC constants);
+  restore its rows exactly as dumped, never invent an `unknown` operator key.
+  Never fabricate rows or copy raw rows into `bts_sites`.
 - The amateur counts are plausible for the dump date: PZK about 647 nodes (646
   with a point), AllStar about 66 nodes, BrandMeister about 1,851 talkgroups,
   and M17 about 234 reflectors (3 PL). `amateur_optouts` may be non-zero and

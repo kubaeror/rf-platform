@@ -118,11 +118,12 @@ DECLARE
     maint_read_tables text[] := ARRAY[
         'operators', 'station_history', 'network_sites'
     ];
-    -- The BTS matcher reads the raw/source inputs and writes only the derived
-    -- tables plus its own runtime bookkeeping.
+    -- The BTS matcher reads the raw/source inputs, the admin MNC alias map,
+    -- and writes only the derived tables plus its own runtime bookkeeping.
     bts_matcher_read_tables text[] := ARRAY[
         'network_sites', 'cell_sites', 'operators', 'source_catalog',
-        'source_freshness', 'worker_catalog', 'worker_heartbeats'
+        'source_freshness', 'worker_catalog', 'worker_heartbeats',
+        'bts_operator_mnc_aliases'
     ];
     bts_matcher_write_tables text[] := ARRAY[
         'worker_heartbeats', 'worker_runs', 'source_freshness'
@@ -301,8 +302,9 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- rf_api: DML on every application relation; SELECT-only bookkeeping and
-    -- matcher-owned stable aliases.
+    -- rf_api: DML on every application relation, including the API-owned
+    -- `bts_operator_mnc_aliases` admin map; SELECT-only bookkeeping and
+    -- matcher-owned stable cluster aliases.
     IF NOT ('rf_api' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (bookkeeping_tables)

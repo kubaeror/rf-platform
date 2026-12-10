@@ -1,5 +1,5 @@
-//! Schema tests for migrations 0040–0041 derived BTS tables, catalog seeds,
-//! and the least-privilege matcher role.
+//! Schema tests for migrations 0040–0042 derived BTS tables, admin operator
+//! aliases, catalog seeds, and the least-privilege matcher role.
 //!
 //! Run with a local PostGIS database and Redis:
 //! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
@@ -385,16 +385,286 @@ async fn bts_site_aliases_grant_the_matcher_dml_and_the_api_select(pool: PgPool)
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn schema_version_is_41(pool: PgPool) {
+async fn schema_version_is_42(pool: PgPool) {
     let applied: Option<i64> =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(&pool)
             .await
             .expect("applied migration version");
-    assert_eq!(applied, Some(41), "migration 0041 must be applied");
+    assert_eq!(applied, Some(42), "migration 0042 must be applied");
     assert_eq!(
-        EXPECTED_SCHEMA_VERSION, 41,
-        "the binary must require the alias migration"
+        EXPECTED_SCHEMA_VERSION, 42,
+        "the binary must require the operator-alias migration"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_operator_mnc_aliases_have_the_expected_shape(pool: PgPool) {
+    let columns: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'bts_operator_mnc_aliases'
+         ORDER BY ordinal_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("bts_operator_mnc_aliases columns");
+
+    assert_eq!(
+        columns,
+        vec![
+            (
+                "mcc".to_string(),
+                "smallint".to_string(),
+                "NO".to_string(),
+                Some("260".to_string()),
+            ),
+            (
+                "mnc".to_string(),
+                "smallint".to_string(),
+                "NO".to_string(),
+                None,
+            ),
+            (
+                "operator_key".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None,
+            ),
+            (
+                "operator_name".to_string(),
+                "text".to_string(),
+                "YES".to_string(),
+                None,
+            ),
+            (
+                "source_key".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                Some("'ADMIN'::text".to_string()),
+            ),
+            (
+                "is_active".to_string(),
+                "boolean".to_string(),
+                "NO".to_string(),
+                Some("true".to_string()),
+            ),
+            (
+                "created_by".to_string(),
+                "uuid".to_string(),
+                "YES".to_string(),
+                None,
+            ),
+            (
+                "created_at".to_string(),
+                "timestamp with time zone".to_string(),
+                "NO".to_string(),
+                Some("now()".to_string()),
+            ),
+            (
+                "updated_at".to_string(),
+                "timestamp with time zone".to_string(),
+                "NO".to_string(),
+                Some("now()".to_string()),
+            ),
+        ],
+        "the operator alias table shape must stay stable"
+    );
+
+    let primary_key: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid)
+         FROM pg_constraint
+         WHERE conname = 'bts_operator_mnc_aliases_pkey'
+           AND conrelid = 'public.bts_operator_mnc_aliases'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("operator alias primary key");
+    assert_eq!(primary_key, "PRIMARY KEY (mcc, mnc)");
+
+    let operator_check: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid)
+         FROM pg_constraint
+         WHERE conname = 'bts_operator_mnc_aliases_operator_chk'
+           AND conrelid = 'public.bts_operator_mnc_aliases'::regclass
+           AND contype = 'c'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("operator key check");
+    for allowed in ["plus", "t-mobile", "orange", "play"] {
+        assert!(
+            operator_check.contains(&format!("'{allowed}'")),
+            "the operator check must allow {allowed}: {operator_check}"
+        );
+    }
+    assert!(
+        !operator_check.contains("unknown"),
+        "the operator check must reject unknown: {operator_check}"
+    );
+
+    let creator_fk: (String, String) = sqlx::query_as(
+        "SELECT pg_get_constraintdef(oid), confdeltype::text
+         FROM pg_constraint
+         WHERE conname = 'bts_operator_mnc_aliases_created_by_fkey'
+           AND conrelid = 'public.bts_operator_mnc_aliases'::regclass
+           AND contype = 'f'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("operator alias created_by foreign key");
+    assert!(
+        creator_fk
+            .0
+            .contains("FOREIGN KEY (created_by) REFERENCES users(id)"),
+        "created_by must reference users: {}",
+        creator_fk.0
+    );
+    assert_eq!(
+        creator_fk.1, "n",
+        "deleting a user must set created_by to NULL, not delete the alias"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_operator_mnc_aliases_reject_unknown_keys_and_duplicates(pool: PgPool) {
+    sqlx::query(
+        "INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key)
+         VALUES (260, 9, 'orange')",
+    )
+    .execute(&pool)
+    .await
+    .expect("a valid alias");
+
+    let owner_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role)
+         VALUES ('alias-owner', 'not-a-real-hash', 'admin')
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("alias owner");
+    sqlx::query(
+        "INSERT INTO bts_operator_mnc_aliases
+             (mnc, operator_key, operator_name, created_by)
+         VALUES (10, 'plus', 'Plus (domyślny MCC)', $1)",
+    )
+    .bind(owner_id)
+    .execute(&pool)
+    .await
+    .expect("a default-MCC alias with an owner");
+
+    let defaults: (i16, String, bool) = sqlx::query_as(
+        "SELECT mcc, source_key, is_active
+         FROM bts_operator_mnc_aliases WHERE mnc = 10",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("alias defaults");
+    assert_eq!(defaults, (260, "ADMIN".to_string(), true));
+
+    for operator_key in ["unknown", "nokia", "Orange"] {
+        let error = sqlx::query(
+            "INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key)
+             VALUES (260, 11, $1)",
+        )
+        .bind(operator_key)
+        .execute(&pool)
+        .await
+        .expect_err("an unsupported operator key must be rejected");
+        assert_eq!(
+            database_code(&error).as_deref(),
+            Some("23514"),
+            "the operator check must reject {operator_key}: {error}"
+        );
+    }
+
+    let duplicate = sqlx::query(
+        "INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key)
+         VALUES (260, 9, 'play')",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("one alias per (mcc, mnc)");
+    assert_eq!(
+        database_code(&duplicate).as_deref(),
+        Some("23505"),
+        "the primary key must reject a duplicate MNC: {duplicate}"
+    );
+
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .expect("delete the alias owner");
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT created_by FROM bts_operator_mnc_aliases WHERE mnc = 10")
+            .fetch_one(&pool)
+            .await
+            .expect("alias owner after user delete");
+    assert_eq!(
+        owner, None,
+        "deleting a user must keep the alias and only null created_by"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_operator_mnc_aliases_grant_the_matcher_select_and_the_api_crud(pool: PgPool) {
+    let matcher_select: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege(
+             'rf_bts_matcher', 'public.bts_operator_mnc_aliases', 'SELECT')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("matcher alias select");
+    assert!(
+        matcher_select,
+        "rf_bts_matcher must be able to read active operator aliases"
+    );
+
+    for privilege in ["INSERT", "UPDATE", "DELETE", "TRUNCATE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(
+                 'rf_bts_matcher', 'public.bts_operator_mnc_aliases', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("matcher alias denial");
+        assert!(
+            !granted,
+            "rf_bts_matcher must not have {privilege} on bts_operator_mnc_aliases"
+        );
+    }
+
+    for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(
+                 'rf_api', 'public.bts_operator_mnc_aliases', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("api alias privilege");
+        assert!(
+            granted,
+            "rf_api must have {privilege} on bts_operator_mnc_aliases for admin CRUD"
+        );
+    }
+
+    let truncate: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege(
+             'rf_api', 'public.bts_operator_mnc_aliases', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("api alias truncate");
+    assert!(
+        !truncate,
+        "rf_api must not have TRUNCATE on operator aliases"
     );
 }
 

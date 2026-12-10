@@ -4,6 +4,7 @@ pub mod aprs;
 pub mod aviation;
 pub mod broadcast;
 pub mod bts;
+pub mod bts_admin;
 pub mod cell_sites;
 pub mod chirp;
 pub mod data_status;

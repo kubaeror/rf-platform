@@ -1931,4 +1931,79 @@ BEGIN
   END IF;
 END $$;
 
+-- 0042 admin MNC aliases: the database refuses `unknown` and every other
+-- unsupported operator key, keeps one row per (mcc, mnc), applies the MCC 260
+-- default, supports the admin upsert, and clears created_by when its user is
+-- deleted without deleting the mapping.
+DO $$
+DECLARE
+  v_owner uuid;
+  v_mcc smallint;
+BEGIN
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('bts-alias-check', 'not-a-real-hash', 'admin')
+  RETURNING id INTO v_owner;
+
+  INSERT INTO bts_operator_mnc_aliases
+      (mnc, operator_key, operator_name, created_by)
+  VALUES
+      (9, 'orange', 'Orange test', v_owner)
+  RETURNING mcc INTO v_mcc;
+
+  IF v_mcc <> 260 THEN
+    RAISE EXCEPTION 'bts_operator_mnc_aliases.mcc did not default to 260';
+  END IF;
+
+  BEGIN
+    INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key)
+    VALUES (260, 10, 'unknown');
+    RAISE EXCEPTION 'unknown bts operator alias accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key)
+    VALUES (260, 11, 'nokia');
+    RAISE EXCEPTION 'unsupported bts operator alias accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key)
+    VALUES (260, 9, 'play');
+    RAISE EXCEPTION 'duplicate bts operator alias accepted';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key)
+  VALUES (260, 9, 'play')
+  ON CONFLICT (mcc, mnc) DO UPDATE SET
+      operator_key = EXCLUDED.operator_key,
+      updated_at = now();
+
+  IF NOT EXISTS (
+      SELECT 1 FROM bts_operator_mnc_aliases
+      WHERE mcc = 260 AND mnc = 9 AND operator_key = 'play'
+  ) THEN
+    RAISE EXCEPTION 'bts operator alias upsert did not replace the row';
+  END IF;
+
+  DELETE FROM users WHERE id = v_owner;
+
+  IF NOT EXISTS (
+      SELECT 1 FROM bts_operator_mnc_aliases WHERE mcc = 260 AND mnc = 9
+  ) THEN
+    RAISE EXCEPTION 'deleting a user deleted a bts operator alias';
+  END IF;
+  IF (SELECT created_by FROM bts_operator_mnc_aliases
+      WHERE mcc = 260 AND mnc = 9) IS NOT NULL THEN
+    RAISE EXCEPTION 'deleting a user did not null bts operator alias created_by';
+  END IF;
+
+  DELETE FROM bts_operator_mnc_aliases WHERE mcc = 260 AND mnc = 9;
+END $$;
+
 ROLLBACK;

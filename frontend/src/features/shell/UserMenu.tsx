@@ -154,6 +154,12 @@ export function UserMenu() {
                   Alerty
                 </Link>
               </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/bts/operator-aliases">
+                  <RadioTower />
+                  Aliasy BTS
+                </Link>
+              </DropdownMenuItem>
             </>
           ) : null}
 

@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0041_bts_site_aliases.sql.
+-- 0042_bts_operator_aliases.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -7302,14 +7302,16 @@ BEGIN
 END
 $$;
 
--- 0040: derived BTS canonical tables, matcher role, and seeds.
+-- 0040-0042: derived BTS canonical tables, admin operator aliases, matcher
+-- role, and seeds.
 DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
         'bts_sites:site_key,operator_key,location,location_precision,match_state,confidence,match_method,refreshed_at,first_seen_at,last_seen_at,created_at,updated_at',
         'bts_site_members:id,site_key,source_key,network_site_id,cell_site_id,confidence,match_method,created_at',
-        'bts_site_aliases:alias_key,site_key,reason,created_at'
+        'bts_site_aliases:alias_key,site_key,reason,created_at',
+        'bts_operator_mnc_aliases:mcc,mnc,operator_key,operator_name,source_key,is_active,created_by,created_at,updated_at'
     ];
     tbl text;
     cols text[];
@@ -7399,6 +7401,81 @@ BEGIN
           AND column_default = 'now()'
     ) THEN
         RAISE EXCEPTION 'bts_site_aliases.created_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_operator_mnc_aliases'
+          AND column_name = 'mcc'
+          AND data_type = 'smallint'
+          AND is_nullable = 'NO'
+          AND column_default = '260'
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases.mcc must be smallint NOT NULL DEFAULT 260';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_operator_mnc_aliases'
+          AND column_name = 'source_key'
+          AND data_type = 'text'
+          AND is_nullable = 'NO'
+          AND column_default = '''ADMIN''::text'
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases.source_key must be text NOT NULL DEFAULT ''ADMIN''';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_operator_mnc_aliases'
+          AND column_name = 'is_active'
+          AND data_type = 'boolean'
+          AND is_nullable = 'NO'
+          AND column_default = 'true'
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases.is_active must be boolean NOT NULL DEFAULT true';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_operator_mnc_aliases'
+          AND column_name = 'created_by'
+          AND data_type = 'uuid'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases.created_by must be a nullable uuid';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_operator_mnc_aliases'
+          AND column_name = 'created_at'
+          AND is_nullable = 'NO'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases.created_at must default to now()';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_operator_mnc_aliases'
+          AND column_name = 'updated_at'
+          AND is_nullable = 'NO'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases.updated_at must default to now()';
     END IF;
 END
 $$;
@@ -7500,7 +7577,10 @@ DECLARE
         'bts_site_members:bts_site_members_network_site_id_fkey:f',
         'bts_site_members:bts_site_members_cell_site_id_fkey:f',
         'bts_site_aliases:bts_site_aliases_pkey:p',
-        'bts_site_aliases:bts_site_aliases_not_self_chk:c'
+        'bts_site_aliases:bts_site_aliases_not_self_chk:c',
+        'bts_operator_mnc_aliases:bts_operator_mnc_aliases_pkey:p',
+        'bts_operator_mnc_aliases:bts_operator_mnc_aliases_operator_chk:c',
+        'bts_operator_mnc_aliases:bts_operator_mnc_aliases_created_by_fkey:f'
     ];
     tbl text;
     con text;
@@ -7549,6 +7629,49 @@ BEGIN
           AND contype = 'f'
     ) THEN
         RAISE EXCEPTION 'bts_site_aliases must not have a foreign key to bts_sites';
+    END IF;
+
+    -- D12: one alias per (mcc, mnc), exactly the four verified operator keys,
+    -- and a user delete must only null the audit identity.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_operator_mnc_aliases_pkey'
+          AND conrelid = to_regclass('public.bts_operator_mnc_aliases')
+          AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (mcc, mnc)'
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases_pkey must be PRIMARY KEY (mcc, mnc)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'bts_operator_mnc_aliases_operator_chk'
+          AND c.conrelid = to_regclass('public.bts_operator_mnc_aliases')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(
+                  pg_get_constraintdef(c.oid), '''([a-z-]+)''', 'g'
+              ) AS m
+          ) = ARRAY['orange', 'play', 'plus', 't-mobile']
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases_operator_chk must allow exactly orange, play, plus, and t-mobile';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'bts_operator_mnc_aliases_created_by_fkey'
+          AND conrelid = to_regclass('public.bts_operator_mnc_aliases')
+          AND contype = 'f'
+          AND confrelid = to_regclass('public.users')
+          AND confdeltype = 'n'
+          AND pg_get_constraintdef(oid) ILIKE
+              'FOREIGN KEY (created_by) REFERENCES users(id)%'
+    ) THEN
+        RAISE EXCEPTION 'bts_operator_mnc_aliases.created_by must reference users(id) ON DELETE SET NULL';
     END IF;
 END
 $$;

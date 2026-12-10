@@ -180,6 +180,30 @@ async fn insert_cell(pool: &PgPool, seed: &CellSeed) -> i64 {
     query.fetch_one(pool).await.expect("cell site row")
 }
 
+async fn insert_operator_alias(
+    pool: &PgPool,
+    mcc: i16,
+    mnc: i16,
+    operator_key: &str,
+    is_active: bool,
+) {
+    sqlx::query(
+        "INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key, is_active)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (mcc, mnc) DO UPDATE SET
+             operator_key = EXCLUDED.operator_key,
+             is_active = EXCLUDED.is_active,
+             updated_at = now()",
+    )
+    .bind(mcc)
+    .bind(mnc)
+    .bind(operator_key)
+    .bind(is_active)
+    .execute(pool)
+    .await
+    .expect("operator MNC alias row");
+}
+
 async fn site_rows(pool: &PgPool) -> Vec<(String, String, String, i16, Option<String>)> {
     sqlx::query_as(
         "SELECT site_key, operator_key, match_state, confidence, match_method
@@ -1813,4 +1837,211 @@ async fn cluster_matched_to_uke_does_not_create_a_uke_alias(pool: PgPool) {
         alias_rows(&pool).await.is_empty(),
         "a cell cluster that now matches UKE must not create a cell-to-uke alias"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn active_db_alias_matches_a_cell_with_an_otherwise_unknown_mnc(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-A", "LTE", 52.2, 21.0).operator(orange, "ALIAS-DB-A"),
+    )
+    .await;
+    insert_operator_alias(&pool, 260, 9, "orange", true).await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:db-alias",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1, "the aliased cell belongs to the UKE site");
+    assert_eq!(sites[0].1, "orange");
+    assert_eq!(sites[0].2, "MATCHED");
+    assert_eq!(member_count(&pool, &sites[0].0, "UKE").await, 1);
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn cell_without_db_alias_keeps_an_unknown_mnc_opencellid_only(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-B", "LTE", 52.2, 21.0).operator(orange, "ALIAS-DB-B"),
+    )
+    .await;
+    let cell_id = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:no-db-alias",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 2, "one UKE site and one cell-only site");
+    let uke = sites
+        .iter()
+        .find(|site| site.0.starts_with("uke:"))
+        .expect("UKE site");
+    assert_eq!(uke.2, "UKE_ONLY");
+    let cell = sites
+        .iter()
+        .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+        .expect("cell-only site");
+    assert_eq!(cell.1, "unknown");
+    assert_eq!(cell.2, "OPENCELLID_ONLY");
+    assert_eq!(member_count(&pool, &uke.0, "OPENCELLID").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn active_db_alias_overrides_the_constant_mnc_map(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-C", "LTE", 52.2, 21.0).operator(orange, "ALIAS-DB-C"),
+    )
+    .await;
+    // The built-in map resolves MNC 1 as Plus. This alias deliberately remaps
+    // it to Orange, so only the DB map can produce a match here.
+    insert_operator_alias(&pool, 260, 1, "orange", true).await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:db-override",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].1, "orange", "the active DB alias wins");
+    assert_eq!(sites[0].2, "MATCHED");
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn inactive_db_alias_falls_back_to_the_constant_mnc_map(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-D", "LTE", 52.2, 21.0).operator(plus, "ALIAS-DB-D"),
+    )
+    .await;
+    insert_operator_alias(&pool, 260, 1, "orange", false).await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:inactive-alias",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1);
+    assert_eq!(
+        sites[0].1, "plus",
+        "an inactive alias must not override the built-in map"
+    );
+    assert_eq!(sites[0].2, "MATCHED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn deleted_db_alias_falls_back_to_the_constant_mnc_map(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-E", "LTE", 52.2, 21.0).operator(plus, "ALIAS-DB-E"),
+    )
+    .await;
+    insert_operator_alias(&pool, 260, 1, "orange", true).await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:deleted-alias",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    // The active alias remaps MNC 1 to Orange, but there is no Orange UKE site,
+    // so the cell stays OpenCelliD-only even though the built-in plus match
+    // would succeed.
+    run_matcher(&pool)
+        .await
+        .expect("first matcher run")
+        .expect("a run");
+    let first = site_rows(&pool).await;
+    let cell = first
+        .iter()
+        .find(|site| site.0.starts_with("cell:"))
+        .expect("an OpenCelliD-only cell site");
+    assert_eq!(cell.1, "orange");
+    assert_eq!(cell.2, "OPENCELLID_ONLY");
+
+    sqlx::query("DELETE FROM bts_operator_mnc_aliases WHERE mcc = 260 AND mnc = 1")
+        .execute(&pool)
+        .await
+        .expect("delete the DB alias");
+
+    run_matcher(&pool)
+        .await
+        .expect("second matcher run")
+        .expect("a run");
+    let second = site_rows(&pool).await;
+    assert_eq!(second.len(), 1, "the cell now matches the plus UKE site");
+    assert_eq!(second[0].1, "plus");
+    assert_eq!(second[0].2, "MATCHED");
+    assert_eq!(member_count(&pool, &second[0].0, "OPENCELLID").await, 1);
 }

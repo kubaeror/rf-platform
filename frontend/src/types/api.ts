@@ -2128,6 +2128,40 @@ export interface BtsListParams {
   offset?: number
 }
 
+/** The only operator keys the matcher accepts; `unknown` is never stored. */
+export type BtsOperatorKey = 'plus' | 't-mobile' | 'orange' | 'play'
+
+/** One admin-curated MNC -> operator override used by the BTS matcher. */
+export interface BtsOperatorAlias {
+  mcc: number
+  mnc: number
+  operator_key: BtsOperatorKey
+  operator_name: string | null
+  source_key: string
+  is_active: boolean
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BtsOperatorAliasesResponse {
+  aliases: BtsOperatorAlias[]
+}
+
+export interface BtsOperatorAliasCreateInput {
+  mcc?: number
+  mnc: number
+  operator_key: BtsOperatorKey
+  operator_name?: string | null
+  is_active?: boolean
+}
+
+export interface BtsOperatorAliasUpdateInput {
+  operator_key?: BtsOperatorKey
+  operator_name?: string | null
+  is_active?: boolean
+}
+
 /**
  * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
  * disabled/pending with `record_count=0` and must stay a notice only.

@@ -126,11 +126,14 @@ imports as `IOT` with an 880–960 MHz band.
 `BTS_MATCH` is a **derived source, not an external feed**. Its `bts-matcher`
 worker is DB-only: `fetch_mode='DATABASE'`, hourly (`3600s`), no network, no
 API key, and no secret. It reads `network_sites` (`site_category='BTS'`),
-active `cell_sites`, `operators`, and the catalogs, then rebuilds
+active `cell_sites`, `operators`, the catalogs, and the active admin
+`bts_operator_mnc_aliases` map, then rebuilds
 `bts_sites`/`bts_site_members` and maintains `bts_site_aliases` (old `cell:`
-keys whose cells moved together) in one transaction. It never inserts, updates,
-or deletes a raw `network_sites` or `cell_sites` row; a full rebuild is
-idempotent and a failed run leaves the previous derived snapshot intact.
+keys whose cells moved together) in one transaction. The admin map overrides
+the built-in verified MNC constants on the next run; unknown/null MNCs remain
+unmatched, and it never stores `unknown`. It never inserts, updates, or deletes
+a raw `network_sites` or `cell_sites` row; a full rebuild is idempotent and a
+failed run leaves the previous derived snapshot intact.
 
 - **Data status separates the layers.** `BTS UKE` is the raw
   `network_sites.site_category='BTS'` subtotal; `BTS połączone` is
