@@ -55,6 +55,11 @@ function makeOverview(
 ): BtsOverviewResponse {
   return {
     source: { key: 'BTS_MATCH', enabled: true, license_status: 'approved' },
+    opencellid_source: {
+      key: 'OPENCELLID',
+      enabled: true,
+      license_status: 'approved',
+    },
     worker: {
       worker: 'bts-matcher',
       status: 'OK',
@@ -494,6 +499,109 @@ describe('AdminBtsReviewQueuePage', () => {
     expect(
       screen.queryByText(/Brak niejednoznacznych komórek/i),
     ).not.toBeInTheDocument()
+  })
+
+  it('shows the OpenCelliD-gated notice instead of the resolved empty state', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            opencellid_source: {
+              key: 'OPENCELLID',
+              enabled: false,
+              license_status: 'approved',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const notice = await screen.findByTestId(
+      'bts-review-queue-opencellid-gated',
+    )
+    expect(notice).toHaveTextContent(/Źródło OPENCELLID jest wyłączone/i)
+    expect(
+      within(notice).getByRole('link', { name: 'Przejdź do przeglądu BTS' }),
+    ).toHaveAttribute('href', '/admin/bts')
+    expect(
+      screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows the matcher failure warning with the last error', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            worker: {
+              worker: 'bts-matcher',
+              status: 'FAILED',
+              enabled: true,
+              has_run: true,
+              last_started_at: '2026-12-09T10:00:00Z',
+              last_finished_at: '2026-12-09T10:05:00Z',
+              last_success_at: '2026-12-08T10:05:00Z',
+              last_error: 'matcher boom',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const notice = await screen.findByTestId(
+      'bts-review-queue-matcher-failed',
+    )
+    expect(notice).toHaveTextContent(/zakończył się niepowodzeniem/i)
+    expect(notice).toHaveTextContent(/matcher boom/)
+    expect(
+      within(notice).getByRole('link', { name: 'Przejdź do przeglądu BTS' }),
+    ).toHaveAttribute('href', '/admin/bts')
+    expect(
+      screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows a neutral state and retries when the overview fails', async () => {
+    let overviewCalls = 0
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERVIEW_URI, () => {
+        overviewCalls += 1
+        if (overviewCalls === 1) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'boom' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json(makeOverview())
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+
+    const notice = await screen.findByTestId(
+      'bts-review-queue-overview-error',
+    )
+    expect(notice).toHaveTextContent(/Nie można ustalić stanu źródła BTS/i)
+    expect(
+      screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(notice).getByRole('button', { name: 'Spróbuj ponownie' }),
+    )
+
+    expect(
+      await screen.findByText(/Brak niejednoznacznych komórek/i),
+    ).toBeInTheDocument()
+    expect(overviewCalls).toBeGreaterThan(1)
   })
 
   it('shows a not-run notice while the matcher has not run yet', async () => {

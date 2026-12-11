@@ -1446,6 +1446,17 @@ async fn overview_empty_database_reports_zero_counts_and_unknown_worker(pool: Pg
     )
     .await;
 
+    // Gate OpenCelliD only: the derived BTS source stays approved, and the
+    // overview must report both source states independently.
+    sqlx::query(
+        "UPDATE source_catalog
+            SET enabled = false, license_status = 'pending'
+          WHERE key = 'OPENCELLID'",
+    )
+    .execute(&state.db)
+    .await
+    .expect("gate opencellid source");
+
     let response = send(
         &app,
         request(
@@ -1464,6 +1475,10 @@ async fn overview_empty_database_reports_zero_counts_and_unknown_worker(pool: Pg
     assert_eq!(body["source"]["key"], "BTS_MATCH");
     assert_eq!(body["source"]["enabled"], true);
     assert_eq!(body["source"]["license_status"], "approved");
+
+    assert_eq!(body["opencellid_source"]["key"], "OPENCELLID");
+    assert_eq!(body["opencellid_source"]["enabled"], false);
+    assert_eq!(body["opencellid_source"]["license_status"], "pending");
 
     assert_eq!(body["worker"]["worker"], "bts-matcher");
     assert_eq!(body["worker"]["status"], "UNKNOWN");
@@ -1636,6 +1651,10 @@ async fn overview_reports_counts_and_last_matcher_run_error(pool: PgPool) {
 
     assert_eq!(body["source"]["enabled"], true);
     assert_eq!(body["source"]["license_status"], "approved");
+
+    assert_eq!(body["opencellid_source"]["key"], "OPENCELLID");
+    assert_eq!(body["opencellid_source"]["enabled"], true);
+    assert_eq!(body["opencellid_source"]["license_status"], "approved");
 
     assert_eq!(body["worker"]["status"], "FAILED");
     assert_eq!(body["worker"]["has_run"], true);

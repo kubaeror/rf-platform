@@ -23,6 +23,11 @@ function makeOverview(
 ): BtsOverviewResponse {
   return {
     source: { key: 'BTS_MATCH', enabled: true, license_status: 'approved' },
+    opencellid_source: {
+      key: 'OPENCELLID',
+      enabled: true,
+      license_status: 'approved',
+    },
     worker: {
       worker: 'bts-matcher',
       status: 'FAILED',

@@ -1451,10 +1451,11 @@ pub struct BtsAmbiguousResponse {
     pub cells: Vec<BtsAmbiguousCell>,
 }
 
-/// The `BTS_MATCH` source row behind the admin overview. `enabled` is the raw
-/// catalog flag and `license_status` the raw licence state (`null` only when
-/// the catalog row is absent); the gated-visible state is `enabled &&
-/// license_status == "approved"`, mirroring `db::bts::bts_source_enabled`.
+/// One gating source row behind the admin overview (`BTS_MATCH` in `source`,
+/// `OPENCELLID` in `opencellid_source`). `enabled` is the raw catalog flag and
+/// `license_status` the raw licence state (`null` only when the catalog row is
+/// absent); the gated-visible state is `enabled && license_status ==
+/// "approved"`, mirroring `db::bts::bts_source_enabled`.
 #[derive(Debug, Clone, Serialize)]
 pub struct BtsOverviewSource {
     pub key: String,
@@ -1489,14 +1490,17 @@ pub struct BtsOverviewCounts {
     pub opencellid_cells: i64,
 }
 
-/// Read-only admin BTS overview (D19): source and worker/run state, derived
-/// counts, and active admin decisions. `last_matcher_success_at` /
-/// `last_matcher_failure_at` come from the `worker_runs` history (newest
-/// finished `OK` / `FAILED` run), falling back to the heartbeat/freshness
-/// timestamps when no run row exists. No raw source fields are exposed.
+/// Read-only admin BTS overview (D19): both gating sources, worker/run state,
+/// derived counts, and active admin decisions. `source` is `BTS_MATCH`;
+/// `opencellid_source` exposes the `OPENCELLID` gate the ambiguous queue also
+/// depends on. `last_matcher_success_at` / `last_matcher_failure_at` come from
+/// the `worker_runs` history (newest finished `OK` / `FAILED` run), falling
+/// back to the heartbeat/freshness timestamps when no run row exists. No raw
+/// source fields are exposed.
 #[derive(Debug, Clone, Serialize)]
 pub struct BtsOverviewResponse {
     pub source: BtsOverviewSource,
+    pub opencellid_source: BtsOverviewSource,
     pub worker: BtsOverviewWorker,
     pub counts: BtsOverviewCounts,
     pub active_overrides: i64,

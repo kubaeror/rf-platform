@@ -28,6 +28,17 @@ export function isBtsSourceGated(
 }
 
 /**
+ * `true` when the physical OpenCelliD source is not gated-visible. The
+ * ambiguous queue requires both sources, so disabling or unapproving only
+ * OpenCelliD still empties the API response.
+ */
+export function isOpenCellIdSourceGated(
+  source: BtsOverviewResponse['opencellid_source'],
+): boolean {
+  return !source.enabled || source.license_status !== 'approved'
+}
+
+/**
  * `true` when the matcher is enabled but has not completed a run yet, so an
  * empty queue only means the derived layer is still empty.
  */

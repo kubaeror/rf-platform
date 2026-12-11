@@ -2217,7 +2217,7 @@ export interface BtsAmbiguousResponse {
   cells: BtsAmbiguousCell[]
 }
 
-/** The `BTS_MATCH` source row behind the admin BTS overview. */
+/** The gating source rows behind the admin BTS overview. */
 export interface BtsOverviewSource {
   key: string
   /** Raw catalog flag; gated-visible also requires an approved licence. */
@@ -2249,6 +2249,7 @@ export interface BtsOverviewCounts {
 /** Read-only admin BTS overview: source/worker/run state and counts. */
 export interface BtsOverviewResponse {
   source: BtsOverviewSource
+  opencellid_source: BtsOverviewSource
   worker: BtsOverviewWorker
   counts: BtsOverviewCounts
   active_overrides: number

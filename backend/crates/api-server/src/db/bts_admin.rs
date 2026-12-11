@@ -15,10 +15,11 @@
 //! `revoked_by`, so the audit trail survives. The ambiguous listing derives
 //! candidates from the current derived layer and never selects raw fields.
 //!
-//! The third surface is the D19 read-only overview: `BTS_MATCH` source state,
-//! the `bts-matcher` heartbeat and run history, derived counts with
-//! `DataStatusCounts` semantics, and active override/applied MCC 260 alias
-//! totals. It writes nothing and never selects raw payloads.
+//! The third surface is the D19 read-only overview: `BTS_MATCH` and
+//! `OPENCELLID` source state, the `bts-matcher` heartbeat and run history,
+//! derived counts with `DataStatusCounts` semantics, and active
+//! override/applied MCC 260 alias totals. It writes nothing and never selects
+//! raw payloads.
 
 use std::collections::BTreeMap;
 
@@ -703,6 +704,8 @@ pub async fn list_ambiguous_cells(pool: &PgPool) -> Result<BtsAmbiguousResponse,
 
 /// The derived source key of the admin overview.
 pub const OVERVIEW_SOURCE_KEY: &str = "BTS_MATCH";
+/// The physical-observation source the ambiguous queue also gates on.
+pub const OVERVIEW_OPENCELLID_KEY: &str = "OPENCELLID";
 /// The matcher worker key of the admin overview.
 pub const OVERVIEW_WORKER_KEY: &str = "bts-matcher";
 
@@ -710,6 +713,8 @@ pub const OVERVIEW_WORKER_KEY: &str = "bts-matcher";
 struct OverviewRow {
     source_enabled: bool,
     license_status: Option<String>,
+    opencellid_enabled: bool,
+    opencellid_license_status: Option<String>,
     worker_enabled: bool,
     worker_status: String,
     has_run: bool,
@@ -731,7 +736,9 @@ struct OverviewRow {
 ///
 /// The anchor row always exists, so an empty database answers with a disabled
 /// source, an `UNKNOWN` worker that has never run, and zero counts instead of
-/// a 404. Counts reuse `DataStatusCounts` semantics: all current `bts_sites`
+/// a 404. Both gates are read raw from `source_catalog`: `BTS_MATCH` in
+/// `source` and the physical `OPENCELLID` source in `opencellid_source`.
+/// Counts reuse `DataStatusCounts` semantics: all current `bts_sites`
 /// rows, matched/ambiguous by `match_state`, and active physical OpenCelliD
 /// rows regardless of the source gate. Worker state mirrors `WorkerStatus`
 /// (catalog joined with the latest heartbeat). The top-level success/failure
@@ -746,6 +753,10 @@ pub async fn load_bts_overview(pool: &PgPool) -> Result<BtsOverviewResponse, Api
                  AS source_enabled, \
              (SELECT license_status FROM source_catalog WHERE key = 'BTS_MATCH') \
                  AS license_status, \
+             COALESCE((SELECT enabled FROM source_catalog WHERE key = 'OPENCELLID'), false) \
+                 AS opencellid_enabled, \
+             (SELECT license_status FROM source_catalog WHERE key = 'OPENCELLID') \
+                 AS opencellid_license_status, \
              COALESCE(w.enabled, false) AS worker_enabled, \
              COALESCE(h.status, 'UNKNOWN') AS worker_status, \
              (h.worker IS NOT NULL) AS has_run, \
@@ -795,6 +806,11 @@ pub async fn load_bts_overview(pool: &PgPool) -> Result<BtsOverviewResponse, Api
             key: OVERVIEW_SOURCE_KEY.to_string(),
             enabled: row.source_enabled,
             license_status: row.license_status,
+        },
+        opencellid_source: BtsOverviewSource {
+            key: OVERVIEW_OPENCELLID_KEY.to_string(),
+            enabled: row.opencellid_enabled,
+            license_status: row.opencellid_license_status,
         },
         worker: BtsOverviewWorker {
             worker: OVERVIEW_WORKER_KEY.to_string(),

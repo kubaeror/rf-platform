@@ -35,6 +35,7 @@ import type {
 import {
   isBtsMatcherNotRun,
   isBtsSourceGated,
+  isOpenCellIdSourceGated,
   useBtsOverview,
 } from './btsOverview'
 
@@ -564,10 +565,21 @@ export function BtsReviewQueuePage() {
   const activeOverrides = overridesData?.overrides ?? []
   const sourceGated =
     overview.data !== undefined && isBtsSourceGated(overview.data.source)
+  const opencellidGated =
+    overview.data !== undefined &&
+    isOpenCellIdSourceGated(overview.data.opencellid_source)
   const matcherNotRun =
     overview.data !== undefined &&
     !sourceGated &&
+    !opencellidGated &&
     isBtsMatcherNotRun(overview.data.worker)
+  const matcherFailed =
+    overview.data !== undefined &&
+    !sourceGated &&
+    !opencellidGated &&
+    !matcherNotRun &&
+    (overview.data.worker.status === 'FAILED' ||
+      overview.data.worker.last_error !== null)
   const [decision, setDecision] = useState<PendingDecision | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<BtsMatchOverride | null>(null)
   const [revokeError, setRevokeError] = useState<string | null>(null)
@@ -662,6 +674,24 @@ export function BtsReviewQueuePage() {
               Przejdź do przeglądu BTS
             </Link>
           </div>
+        ) : opencellidGated ? (
+          <div
+            role="status"
+            data-testid="bts-review-queue-opencellid-gated"
+            className="max-w-3xl rounded-lg border p-3 text-sm"
+          >
+            <p>
+              Źródło OPENCELLID jest wyłączone albo jego licencja nie jest
+              zatwierdzona — kolejka jest ukryta, dopóki źródło nie zostanie
+              włączone i zatwierdzone.
+            </p>
+            <Link
+              to="/admin/bts"
+              className="mt-2 inline-block underline underline-offset-4"
+            >
+              Przejdź do przeglądu BTS
+            </Link>
+          </div>
         ) : matcherNotRun ? (
           <div
             role="status"
@@ -679,6 +709,44 @@ export function BtsReviewQueuePage() {
             >
               Przejdź do przeglądu BTS
             </Link>
+          </div>
+        ) : matcherFailed ? (
+          <div
+            role="alert"
+            data-testid="bts-review-queue-matcher-failed"
+            className="max-w-3xl rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+          >
+            <p>
+              Ostatni przebieg matchera BTS zakończył się niepowodzeniem —
+              kolejka może być nieaktualna.
+            </p>
+            <p className="mt-1 break-words">
+              Błąd: {overview.data?.worker.last_error ?? 'brak szczegółów'}
+            </p>
+            <Link
+              to="/admin/bts"
+              className="mt-2 inline-block underline underline-offset-4"
+            >
+              Przejdź do przeglądu BTS
+            </Link>
+          </div>
+        ) : overview.isError ? (
+          <div
+            role="status"
+            data-testid="bts-review-queue-overview-error"
+            className="max-w-3xl rounded-lg border p-3 text-sm"
+          >
+            <p>
+              Nie można ustalić stanu źródła BTS — spróbuj ponownie, aby
+              sprawdzić, czy kolejka jest rzeczywiście pusta.
+            </p>
+            <button
+              type="button"
+              className="mt-2 min-h-8 underline underline-offset-4"
+              onClick={() => void overview.refetch()}
+            >
+              Spróbuj ponownie
+            </button>
           </div>
         ) : (
           <p role="status" className="text-sm text-muted-foreground">
