@@ -138,8 +138,11 @@ pub async fn list_bts_sites(
 }
 
 /// Returns one canonical site, or `None` for an unknown, gated, or entirely
-/// hidden key. A legacy `cell:{id}` alias resolves through
-/// `bts_site_members` when that cell is matched to a visible site.
+/// hidden key. Resolution order is the exact `bts_sites.site_key`, then a
+/// stable `bts_site_aliases.alias_key`, then the legacy `cell:{id}` alias
+/// through `bts_site_members` when that cell is matched to a visible site. An
+/// alias whose target no longer exists is an orphan and resolves to `None`;
+/// it never falls through to the legacy lookup.
 pub async fn get_bts_site(
     pool: &PgPool,
     site_key: &str,
@@ -211,6 +214,26 @@ async fn resolve_site_key(pool: &PgPool, site_key: &str) -> Result<Option<String
             })?;
     if direct.is_some() {
         return Ok(direct);
+    }
+
+    // A stable cluster alias is authoritative when the row exists: an orphan
+    // target must yield 404 instead of silently falling through to the legacy
+    // `cell:{id}` member lookup, which may point at a different current site.
+    let alias: Option<String> =
+        sqlx::query_scalar("SELECT site_key FROM bts_site_aliases WHERE alias_key = $1")
+            .bind(site_key)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| {
+                query_error(
+                    "bts stable alias",
+                    "BTS stable alias query failed",
+                    "BTS data unavailable",
+                    error,
+                )
+            })?;
+    if alias.is_some() {
+        return Ok(alias);
     }
 
     let Some(cell_site_id) = site_key

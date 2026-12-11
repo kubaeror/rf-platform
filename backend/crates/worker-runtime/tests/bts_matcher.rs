@@ -4,9 +4,24 @@
 //! `cargo test -p worker-runtime bts_matcher`
 
 use worker_runtime::sources::bts_matcher::{
-    ATTRIBUTION, LICENSE, SOURCE, cell_site_key, match_radius_m, operator_key_for_mnc,
+    ATTRIBUTION, LICENSE, SOURCE, cell_site_key, haversine_m, match_radius_m, operator_key_for_mnc,
     operator_key_for_uke_name, technologies_compatible, uke_group_key, uke_site_key,
 };
+
+const METRES_PER_DEGREE_LAT: f64 = 111_195.0;
+
+#[test]
+fn bts_matcher_haversine_measures_a_north_south_offset_in_metres() {
+    let lon = 21.0;
+    let lat = 52.2;
+    let north = lat + 500.0 / METRES_PER_DEGREE_LAT;
+
+    let distance = haversine_m(lon, lat, lon, north);
+    assert!(
+        (distance - 500.0).abs() < 0.5,
+        "500 m due north must measure ~500 m, got {distance}"
+    );
+}
 
 #[test]
 fn bts_matcher_source_constants_are_pinned() {

@@ -2128,6 +2128,136 @@ export interface BtsListParams {
   offset?: number
 }
 
+/** The only operator keys the matcher accepts; `unknown` is never stored. */
+export type BtsOperatorKey = 'plus' | 't-mobile' | 'orange' | 'play'
+
+/** One admin-curated MNC -> operator override used by the BTS matcher. */
+export interface BtsOperatorAlias {
+  mcc: number
+  mnc: number
+  operator_key: BtsOperatorKey
+  operator_name: string | null
+  source_key: string
+  is_active: boolean
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BtsOperatorAliasesResponse {
+  aliases: BtsOperatorAlias[]
+}
+
+export interface BtsOperatorAliasCreateInput {
+  mcc?: number
+  mnc: number
+  operator_key: BtsOperatorKey
+  operator_name?: string | null
+  is_active?: boolean
+}
+
+export interface BtsOperatorAliasUpdateInput {
+  operator_key?: BtsOperatorKey
+  operator_name?: string | null
+  is_active?: boolean
+}
+
+/** One admin match override applied by the matcher on its next run. */
+export interface BtsMatchOverride {
+  id: number
+  cell_site_id: number
+  action: BtsOverrideAction
+  target_site_key: string | null
+  reason: string
+  created_by: string | null
+  created_at: string
+  revoked_at: string | null
+  revoked_by: string | null
+}
+
+export type BtsOverrideAction = 'MATCH' | 'LEAVE_CELL_ONLY'
+
+export interface BtsMatchOverridesResponse {
+  overrides: BtsMatchOverride[]
+}
+
+export interface BtsMatchOverrideCreateInput {
+  cell_site_id: number
+  action: BtsOverrideAction
+  target_site_key?: string | null
+  reason: string
+}
+
+/** One candidate UKE site for an ambiguous cell, inside the matcher radius. */
+export interface BtsAmbiguousCandidate {
+  site_key: string
+  operator_key: string
+  distance_m: number
+  network_types: string[]
+  permit_number: string | null
+  site_ref: string | null
+}
+
+/** One ambiguous OpenCelliD cell waiting for a review decision. */
+export interface BtsAmbiguousCell {
+  cell_site_id: number
+  mcc: number
+  mnc: number | null
+  lac: number | null
+  cid: number | null
+  radio: string
+  range_m: number | null
+  samples: number | null
+  location: GeoPoint | null
+  active_override: BtsMatchOverride | null
+  candidates: BtsAmbiguousCandidate[]
+}
+
+export interface BtsAmbiguousResponse {
+  cells: BtsAmbiguousCell[]
+}
+
+/** The gating source rows behind the admin BTS overview. */
+export interface BtsOverviewSource {
+  key: string
+  /** Raw catalog flag; gated-visible also requires an approved licence. */
+  enabled: boolean
+  license_status: string | null
+}
+
+/** The `bts-matcher` worker behind the admin BTS overview. */
+export interface BtsOverviewWorker {
+  worker: string
+  status: string
+  enabled: boolean
+  /** `false` until the first heartbeat. */
+  has_run: boolean
+  last_started_at: string | null
+  last_finished_at: string | null
+  last_success_at: string | null
+  last_error: string | null
+}
+
+/** Derived BTS counts with `DataStatusCounts` semantics. */
+export interface BtsOverviewCounts {
+  bts_canonical_sites: number
+  bts_matched_sites: number
+  bts_ambiguous_sites: number
+  opencellid_cells: number
+}
+
+/** Read-only admin BTS overview: source/worker/run state and counts. */
+export interface BtsOverviewResponse {
+  source: BtsOverviewSource
+  opencellid_source: BtsOverviewSource
+  worker: BtsOverviewWorker
+  counts: BtsOverviewCounts
+  active_overrides: number
+  active_operator_aliases: number
+  last_matcher_success_at: string | null
+  last_matcher_failure_at: string | null
+}
+
 /**
  * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
  * disabled/pending with `record_count=0` and must stay a notice only.

@@ -208,6 +208,16 @@ REVOKE ALL ON TABLE _sqlx_migrations, spatial_ref_sys FROM PUBLIC;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE
     ON TABLE _sqlx_migrations, spatial_ref_sys FROM rf_api;
 GRANT SELECT ON TABLE _sqlx_migrations, spatial_ref_sys TO rf_api;
+-- D05 stable cluster aliases are matcher-owned. The API resolves them on
+-- detail reads only and never writes them; keep the table SELECT-only for
+-- rf_api even though the generic loop above grants DML on application tables.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE bts_site_aliases FROM rf_api;
+GRANT SELECT ON TABLE bts_site_aliases TO rf_api;
+-- D12 admin MNC aliases are the opposite: the API owns the admin CRUD. The
+-- generic loop above already grants rf_api SELECT/INSERT/UPDATE/DELETE; the
+-- matcher only reads the table (see its grant list below). The D01 admin
+-- match overrides follow the same shape: API-owned CRUD (including the soft
+-- revoke UPDATE) with the generic-loop DML grant, matcher SELECT only.
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.
@@ -302,18 +312,20 @@ GRANT TRUNCATE ON TABLE
 TO rf_maint;
 GRANT SELECT ON TABLE operators, station_history, network_sites TO rf_maint;
 
--- Keep in sync with the `rf_bts_matcher` grant matrix in migration 0040.
--- The migration copy is required because `#[sqlx::test]` runs migrations only
--- on a fresh database; this bootstrap copy is required after a restore because
--- PostGIS dumps contain no roles. CI runs `bts_schema.rs` and
--- `check-db-roles.sh`, which together catch drift.
+-- Keep in sync with the `rf_bts_matcher` grant matrix in migrations 0040,
+-- 0041, 0042, and 0043. The migration copy is required because `#[sqlx::test]`
+-- runs migrations only on a fresh database; this bootstrap copy is required
+-- after a restore because PostGIS dumps contain no roles. CI runs
+-- `bts_schema.rs` and `check-db-roles.sh`, which together catch drift.
 --
 -- rf_bts_matcher: the DB-only derived BTS matcher. It reads the raw UKE and
--- OpenCelliD inputs plus the catalogs, writes only the two derived `bts_*`
--- tables, and records its own heartbeat/run/freshness. It has no DML on
--- `network_sites` or `cell_sites`; both are SELECT-only. `spatial_ref_sys` is
--- the PostGIS SRID catalog that ST_Transform/ST_ClusterDBSCAN resolve SRIDs
--- through, so it is SELECT-only here too.
+-- OpenCelliD inputs, the catalogs, the admin MNC alias map, and the admin
+-- match overrides, writes only the three derived `bts_*` tables, and records
+-- its own heartbeat/run/freshness. It has no DML on `network_sites`,
+-- `cell_sites`, `bts_operator_mnc_aliases`, or `bts_match_overrides`; all are
+-- SELECT-only. `spatial_ref_sys` is the PostGIS SRID catalog that
+-- ST_Transform/ST_ClusterDBSCAN resolve SRIDs through, so it is SELECT-only
+-- here too.
 GRANT SELECT ON TABLE
     network_sites,
     cell_sites,
@@ -322,7 +334,9 @@ GRANT SELECT ON TABLE
     source_catalog,
     source_freshness,
     worker_catalog,
-    worker_heartbeats
+    worker_heartbeats,
+    bts_operator_mnc_aliases,
+    bts_match_overrides
 TO rf_bts_matcher;
 GRANT INSERT, UPDATE ON TABLE
     worker_heartbeats,
@@ -331,7 +345,8 @@ GRANT INSERT, UPDATE ON TABLE
 TO rf_bts_matcher;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     bts_sites,
-    bts_site_members
+    bts_site_members,
+    bts_site_aliases
 TO rf_bts_matcher;
 
 -- Every service role except the BTS matcher may use every application

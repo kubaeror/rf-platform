@@ -81,6 +81,21 @@ const AdminAlertEventsPage = lazy(() =>
     default: module.AdminAlertEventsPage,
   })),
 )
+const AdminBtsPage = lazy(() =>
+  import('@/routes/AdminBtsPage').then((module) => ({
+    default: module.AdminBtsPage,
+  })),
+)
+const AdminBtsOperatorAliasesPage = lazy(() =>
+  import('@/routes/AdminBtsOperatorAliasesPage').then((module) => ({
+    default: module.AdminBtsOperatorAliasesPage,
+  })),
+)
+const AdminBtsReviewQueuePage = lazy(() =>
+  import('@/routes/AdminBtsReviewQueuePage').then((module) => ({
+    default: module.AdminBtsReviewQueuePage,
+  })),
+)
 
 function RouteFallback() {
   return (
@@ -152,6 +167,18 @@ function App() {
             <Route
               path="/admin/alerts"
               element={lazyRoute(<AdminAlertEventsPage />)}
+            />
+            <Route
+              path="/admin/bts"
+              element={lazyRoute(<AdminBtsPage />)}
+            />
+            <Route
+              path="/admin/bts/operator-aliases"
+              element={lazyRoute(<AdminBtsOperatorAliasesPage />)}
+            />
+            <Route
+              path="/admin/bts/review-queue"
+              element={lazyRoute(<AdminBtsReviewQueuePage />)}
             />
           </Route>
 

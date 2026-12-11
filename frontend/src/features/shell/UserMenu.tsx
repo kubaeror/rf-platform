@@ -9,6 +9,8 @@ import {
   Database,
   Gauge,
   KeyRound,
+  LayoutDashboard,
+  ListChecks,
   LogOut,
   Radio,
   RadioTower,
@@ -152,6 +154,24 @@ export function UserMenu() {
                 <Link to="/admin/alerts">
                   <BellRing />
                   Alerty
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/bts">
+                  <LayoutDashboard />
+                  Przegląd BTS
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/bts/operator-aliases">
+                  <RadioTower />
+                  Aliasy BTS
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link to="/admin/bts/review-queue">
+                  <ListChecks />
+                  Kolejka BTS
                 </Link>
               </DropdownMenuItem>
             </>

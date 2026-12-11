@@ -24,9 +24,10 @@ use api_server::app;
 
 use common::bts::{
     self, AMBIGUOUS_BBOX, BBOX, MIXED_BBOX, OPENCELLID_ATTRIBUTION, OPENCELLID_LICENSE,
-    ORANGE_BBOX, RAW_SENTINEL, UKE_ATTRIBUTION,
+    ORANGE_BBOX, RAW_SENTINEL, TILE_X, TILE_Y, TILE_Z, UKE_ATTRIBUTION,
 };
-use common::{CookieJar, body_json, login_as_admin, request, send, state};
+use common::mvt::{MvtValue, mvt_layers};
+use common::{CookieJar, body_bytes, body_json, login_as_admin, request, send, state};
 use uuid::Uuid;
 
 const IP_AUTH: &str = "198.51.100.240";
@@ -36,9 +37,12 @@ const IP_DETAIL: &str = "198.51.100.243";
 const IP_GATE: &str = "198.51.100.244";
 const IP_CAP: &str = "198.51.100.245";
 const IP_REFRESH: &str = "198.51.100.246";
+const IP_ALIAS: &str = "198.51.100.251";
+const IP_ALIAS_TILE: &str = "198.51.100.252";
 
 const LIST: &str = "/api/v1/bts";
 const MAX_DETAIL_CELLS: usize = 1000;
+const MVT_CONTENT_TYPE: &str = "application/vnd.mapbox-vector-tile";
 
 fn list_uri(query: &str) -> String {
     if query.is_empty() {
@@ -1081,4 +1085,147 @@ async fn bts_detail_pins_exact_opencellid_attribution_literal(pool: PgPool) {
     assert_eq!(body["site"]["licenses"][0]["attribution"], literal);
     assert_eq!(body["opencellid"][0]["license"], "CC BY-SA 4.0");
     assert_eq!(body["opencellid"][0]["attribution"], literal);
+}
+
+async fn insert_alias(pool: &PgPool, alias_key: &str, site_key: &str) {
+    sqlx::query(
+        "INSERT INTO bts_site_aliases (alias_key, site_key, reason)
+         VALUES ($1, $2, 'cluster_membership_changed')",
+    )
+    .bind(alias_key)
+    .bind(site_key)
+    .execute(pool)
+    .await
+    .expect("insert a stable cluster alias");
+}
+
+fn tile_feature_site_keys(bytes: &[u8]) -> Vec<String> {
+    let layers = mvt_layers(bytes);
+    let sites = layers
+        .iter()
+        .find(|layer| layer.name == "bts_sites")
+        .expect("bts_sites tile layer");
+    sites
+        .features
+        .iter()
+        .filter_map(|tags| {
+            sites
+                .properties(tags)
+                .into_iter()
+                .find(|(key, _)| *key == "site_key")
+                .and_then(|(_, value)| match value {
+                    MvtValue::String(value) => Some(value.clone()),
+                    _ => None,
+                })
+        })
+        .collect()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_detail_resolves_stable_alias_and_404s_for_orphans(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ALIAS,
+        "bts-stable-alias-admin",
+        "bts stable alias password",
+    )
+    .await;
+    let fixtures = bts::seed(&state.db).await;
+
+    insert_alias(&state.db, "cell:700001", &fixtures.cell_only_key).await;
+    let body = get_json(&app, &detail_uri("cell:700001"), &jar, IP_ALIAS).await;
+    assert_eq!(
+        body["site"]["site_key"], fixtures.cell_only_key,
+        "an alias returns the current target site with its normal detail shape"
+    );
+    assert_eq!(body["site"]["match_state"], "OPENCELLID_ONLY");
+    assert_eq!(body["cell_count"], 1);
+    assert_no_raw(&body);
+
+    // An exact site key always wins over an alias row with the same key.
+    insert_alias(&state.db, &fixtures.cell_only_key, &fixtures.orange_key).await;
+    let exact = get_json(&app, &detail_uri(&fixtures.cell_only_key), &jar, IP_ALIAS).await;
+    assert_eq!(exact["site"]["site_key"], fixtures.cell_only_key);
+
+    // An orphan alias must 404 and must not fall through to the legacy
+    // `cell:{id}` member lookup, even when that cell currently belongs to a
+    // visible site.
+    insert_alias(
+        &state.db,
+        &format!("cell:{}", fixtures.matched_cell_id),
+        "cell:99999999",
+    )
+    .await;
+    let orphan = get(
+        &app,
+        &detail_uri(&format!("cell:{}", fixtures.matched_cell_id)),
+        &jar,
+        IP_ALIAS,
+    )
+    .await;
+    assert_eq!(
+        orphan.status(),
+        StatusCode::NOT_FOUND,
+        "an alias whose target no longer exists is an orphan, not a legacy cell alias"
+    );
+
+    for key in ["cell:799999", "uke:0000000000000000", "not-a-site-key"] {
+        let response = get(&app, &detail_uri(key), &jar, IP_ALIAS).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{key}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_aliases_are_not_list_items_or_tile_features(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        IP_ALIAS_TILE,
+        "bts-alias-tile-admin",
+        "bts alias tile password",
+    )
+    .await;
+    let fixtures = bts::seed(&state.db).await;
+    insert_alias(&state.db, "cell:700002", &fixtures.cell_only_key).await;
+
+    let list = get_json(
+        &app,
+        &list_uri(&format!("bbox={BBOX}")),
+        &jar,
+        IP_ALIAS_TILE,
+    )
+    .await;
+    assert!(
+        !item_keys(&list).contains(&"cell:700002".to_string()),
+        "aliases never become list items: {list}"
+    );
+
+    let tile_uri = format!("/api/v1/map/tiles/bts_sites/{TILE_Z}/{TILE_X}/{TILE_Y}.mvt");
+    let response = get(&app, &tile_uri, &jar, IP_ALIAS_TILE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some(MVT_CONTENT_TYPE)
+    );
+    let keys = tile_feature_site_keys(&body_bytes(response).await);
+    assert!(
+        !keys.contains(&"cell:700002".to_string()),
+        "aliases never become tile features: {keys:?}"
+    );
+    assert!(
+        keys.contains(&fixtures.cell_only_key),
+        "the real target still renders: {keys:?}"
+    );
 }

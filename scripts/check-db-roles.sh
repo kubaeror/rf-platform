@@ -97,7 +97,7 @@ DECLARE
         'external_seabed_habitats',
         'infra_atlas_probe',
         'cell_sites',
-        'bts_sites', 'bts_site_members'
+        'bts_sites', 'bts_site_members', 'bts_site_aliases'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
@@ -118,17 +118,19 @@ DECLARE
     maint_read_tables text[] := ARRAY[
         'operators', 'station_history', 'network_sites'
     ];
-    -- The BTS matcher reads the raw/source inputs and writes only derived
-    -- tables plus its own runtime bookkeeping.
+    -- The BTS matcher reads the raw/source inputs, the admin MNC alias map,
+    -- the admin match overrides, and writes only the derived tables plus its
+    -- own runtime bookkeeping.
     bts_matcher_read_tables text[] := ARRAY[
         'network_sites', 'cell_sites', 'operators', 'source_catalog',
-        'source_freshness', 'worker_catalog', 'worker_heartbeats'
+        'source_freshness', 'worker_catalog', 'worker_heartbeats',
+        'bts_operator_mnc_aliases', 'bts_match_overrides'
     ];
     bts_matcher_write_tables text[] := ARRAY[
         'worker_heartbeats', 'worker_runs', 'source_freshness'
     ];
     bts_matcher_dml_tables text[] := ARRAY[
-        'bts_sites', 'bts_site_members'
+        'bts_sites', 'bts_site_members', 'bts_site_aliases'
     ];
     city_read_tables text[] := ARRAY[
         'city_centroids', 'city_centroid_unique'
@@ -301,10 +303,14 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- rf_api: DML on every application relation; SELECT-only bookkeeping.
+    -- rf_api: DML on every application relation, including the API-owned
+    -- `bts_operator_mnc_aliases` admin map and the API-owned
+    -- `bts_match_overrides` review decisions; SELECT-only bookkeeping and
+    -- matcher-owned stable cluster aliases.
     IF NOT ('rf_api' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
-            IF relation_name = ANY (bookkeeping_tables) THEN
+            IF relation_name = ANY (bookkeeping_tables)
+               OR relation_name = 'bts_site_aliases' THEN
                 expected := ARRAY['SELECT'];
             ELSE
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];

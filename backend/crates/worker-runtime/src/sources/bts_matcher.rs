@@ -2,17 +2,49 @@
 //!
 //! The matcher is DB-only. It reads the UKE `network_sites` BTS permits, the
 //! OpenCelliD `cell_sites` observations, the operator names, and the source
-//! gates. It writes only the disposable `bts_sites` / `bts_site_members`
-//! layer; the raw source tables are never inserted, updated, or deleted here.
+//! gates. It writes only the disposable `bts_sites` / `bts_site_members` /
+//! `bts_site_aliases` layer; the raw source tables are never inserted, updated,
+//! or deleted here.
+//!
+//! A cluster's `cell:{id}` key is its current minimum member id, so it can move
+//! when cluster membership changes. Before rebuilding, the matcher records the
+//! previous `cell:` sites and their member cells; after building, an old key
+//! that no longer exists becomes an alias only when every one of its cells now
+//! belongs to exactly one new `cell:` site. Aliases are never created for UKE
+//! keys, which are stable by design.
 //!
 //! Matching is deliberately conservative:
-//!   * only the four verified Polish MNCs resolve to an operator key; every
-//!     other MNC (including MVNOs) stays `unknown` and never auto-matches;
+//!   * an active admin MNC alias wins over the four verified Polish MNC
+//!     constants; every other MNC (including MVNOs) stays `unknown` and never
+//!     auto-matches, and an alias can never store `unknown`;
 //!   * a UKE group and a cell must share the same non-unknown operator key and
 //!     a compatible radio generation;
 //!   * `CONFIRMED_DEAD` UKE rows never match an observation;
 //!   * the nearest candidate must score at least 60 and beat the runner-up by
 //!     at least 15 points, otherwise the cell is `AMBIGUOUS`.
+//!
+//! The DB alias map is loaded once at the start of a run, inside the rebuild
+//! transaction. A missing or empty table falls back to the constants, and an
+//! inactive/deleted alias takes effect on the next run. The matcher only reads
+//! `bts_operator_mnc_aliases`; it never writes it.
+//!
+//! Admin match overrides (`bts_match_overrides`) are loaded the same way, once
+//! at the start of the run, active rows only (`revoked_at IS NULL`):
+//!   * `LEAVE_CELL_ONLY` removes the cell from UKE matching entirely and
+//!     ensures it is never marked `AMBIGUOUS`; it may join the same-MNC cell
+//!     cluster or stay its own `cell:{id}` OpenCelliD-only site;
+//!   * `MATCH` attaches the cell to `target_site_key` only when that key
+//!     exists in the current UKE groups and the operator/technology policy is
+//!     compatible; otherwise the override is logged and skipped without
+//!     crashing the rebuild, and the cell keeps its normal result. A manual
+//!     match is stamped `match_method='manual_override'`, `match_state
+//!     ='MATCHED'`, with a confidence derived from the cell's distance to the
+//!     target against its own range (the `match_confidence` formula with the
+//!     samples and exact-radio bonuses) capped at 99; a cell without a usable
+//!     point uses the documented fixed value `MANUAL_OVERRIDE_FALLBACK
+//!     _CONFIDENCE`. Overrides are idempotent across rebuilds and a target
+//!     key that no longer exists is never silently attached to another site.
+//!     The matcher only reads `bts_match_overrides`; it never writes it.
 //!
 //! Candidate generation is one PostGIS query joining the UKE permit points to
 //! nearby cell estimates, so the matcher never scores an in-memory cells × UKE
@@ -41,8 +73,9 @@ pub const ATTRIBUTION: &str = "Cell tower data from OpenCellID (https://opencell
 pub const CELL_CAP: i64 = 250_000;
 
 /// The largest supported match radius, and the fixed search window for the
-/// spatial candidate query.
-const CANDIDATE_RADIUS_M: f64 = 500.0;
+/// spatial candidate query. Exposed so the API's ambiguous-candidate listing
+/// can pin parity with a test instead of duplicating a drifting constant.
+pub const CANDIDATE_RADIUS_M: f64 = 500.0;
 /// The default OpenCelliD range is around 1-2 km; a small radius that no
 /// observation can support would fabricate false matches.
 const DEFAULT_RANGE_M: i32 = 150;
@@ -56,9 +89,38 @@ const UKE_PERMIT_PRECISION: &str = "UKE_PERMIT";
 const ESTIMATED_PRECISION: &str = "ESTIMATED";
 const UNKNOWN_PRECISION: &str = "UNKNOWN";
 
+/// `match_method` stamped on sites/members attached by an admin override.
+const MANUAL_OVERRIDE_METHOD: &str = "manual_override";
+/// A `MATCH` override whose distance cannot be computed (the cell has no
+/// point) uses this fixed, documented confidence instead of the
+/// distance/range formula. Distance-based overrides reuse `match_confidence`
+/// and its 99 cap.
+const MANUAL_OVERRIDE_FALLBACK_CONFIDENCE: i16 = 90;
+
 /// The only Polish MNCs with a verified operator alias. A new entry requires a
 /// verified operator alias first; MVNOs and every other MNC stay `unknown`.
 const POLISH_MNCS: [(i16, &str); 4] = [(1, "plus"), (2, "t-mobile"), (3, "orange"), (6, "play")];
+
+/// Active admin overrides: MNC -> verified operator key for MCC 260. The admin
+/// API and DB check only allow the four keys from `POLISH_MNCS`.
+type OperatorAliases = HashMap<i16, String>;
+
+/// Active admin match overrides: cell id -> the decision the next rebuild
+/// applies. Only `revoked_at IS NULL` rows are loaded.
+type MatchOverrides = HashMap<i64, CellOverride>;
+
+/// One active match override row.
+struct CellOverride {
+    action: String,
+    target_site_key: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct OverrideRow {
+    cell_site_id: i64,
+    action: String,
+    target_site_key: Option<String>,
+}
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -77,6 +139,23 @@ pub fn operator_key_for_mnc(mnc: Option<i16>) -> &'static str {
         .find(|(candidate, _)| *candidate == mnc)
         .map(|(_, key)| *key)
         .unwrap_or(UNKNOWN_OPERATOR)
+}
+
+/// Resolves a cell MNC against the active admin alias map first, then the
+/// built-in verified map. A missing alias never widens matching: unknown and
+/// null MNCs still resolve to `unknown`.
+fn operator_key_for_cell(mnc: Option<i16>, aliases: &OperatorAliases) -> String {
+    let Some(mnc) = mnc else {
+        return UNKNOWN_OPERATOR.to_string();
+    };
+    aliases
+        .get(&mnc)
+        .cloned()
+        .unwrap_or_else(|| operator_key_for_mnc(Some(mnc)).to_string())
+}
+
+fn is_known_operator_key(key: &str) -> bool {
+    POLISH_MNCS.iter().any(|(_, known)| *known == key)
 }
 
 pub fn operator_key_for_uke_name(name: Option<&str>) -> &'static str {
@@ -180,6 +259,41 @@ fn match_confidence(
     confidence.clamp(0.0, 99.0).round() as i16
 }
 
+/// Great-circle distance in metres between two WGS84 points.
+pub fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
+    const EARTH_RADIUS_M: f64 = 6_371_000.0;
+    let lat_a = lat_a.to_radians();
+    let lat_b = lat_b.to_radians();
+    let delta_lat = lat_b - lat_a;
+    let delta_lon = (lon_b - lon_a).to_radians();
+    let a = (delta_lat / 2.0).sin().powi(2)
+        + lat_a.cos() * lat_b.cos() * (delta_lon / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * a.sqrt().atan2((1.0 - a).sqrt())
+}
+
+/// Confidence for an admin `MATCH` override.
+///
+/// Documented formula: the same distance/range scoring as an automatic match
+/// (`match_confidence`, capped at 99) with the samples and exact-radio
+/// bonuses, using the haversine distance from the cell estimate to the target
+/// group point against the cell's own range. A cell without a usable point
+/// uses the fixed `MANUAL_OVERRIDE_FALLBACK_CONFIDENCE`. The override
+/// deliberately ignores the distance/radius *gate*: the admin decision stands
+/// even for a distant cell, and the low derived confidence documents the weak
+/// geometric support.
+fn manual_override_confidence(group: &UkeGroup, cell: &CellRow, exact_radio: bool) -> i16 {
+    let Some((cell_lon, cell_lat)) = cell.point() else {
+        return MANUAL_OVERRIDE_FALLBACK_CONFIDENCE;
+    };
+    let distance_m = haversine_m(group.lon, group.lat, cell_lon, cell_lat);
+    match_confidence(
+        distance_m,
+        match_radius_m(cell.range_m),
+        cell.samples,
+        exact_radio,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Loaded rows
 // ---------------------------------------------------------------------------
@@ -224,7 +338,7 @@ struct UkeRow {
 
 struct UkeGroup {
     site_key: String,
-    operator_key: &'static str,
+    operator_key: String,
     lon: f64,
     lat: f64,
     rows: Vec<UkeRow>,
@@ -286,7 +400,7 @@ struct ClusterRow {
 
 struct DerivedSite {
     site_key: String,
-    operator_key: &'static str,
+    operator_key: String,
     location: Option<(f64, f64)>,
     location_precision: &'static str,
     match_state: &'static str,
@@ -303,6 +417,20 @@ struct DerivedMember {
     cell_site_id: Option<i64>,
     confidence: i16,
     match_method: &'static str,
+}
+
+/// One `cell:{id}` site and its member cells from the previous derived
+/// snapshot, captured before the rebuild deletes it.
+#[derive(Debug, sqlx::FromRow)]
+struct PreviousCellSite {
+    site_key: String,
+    cell_ids: Vec<i64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DerivedAlias {
+    alias_key: String,
+    site_key: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -361,9 +489,15 @@ async fn run_inner(
     .await?
     .unwrap_or(false);
 
+    let operator_aliases = load_operator_aliases(&mut tx).await?;
+    let match_overrides = load_match_overrides(&mut tx).await?;
+
     // A full rebuild: the derived rows are disposable and every run rewrites
     // them. The deletes stay inside the transaction so a later failure leaves
-    // the previous snapshot intact.
+    // the previous snapshot intact. Previous `cell:` sites are captured first,
+    // because the rebuild is the only place that still knows which cells used
+    // to share a cluster key.
+    let previous_cell_sites = load_previous_cell_sites(&mut tx).await?;
     sqlx::query("DELETE FROM bts_site_members")
         .execute(&mut *tx)
         .await?;
@@ -421,11 +555,23 @@ async fn run_inner(
 
     let mut groups = build_groups(uke_rows);
     let network_site_index = network_site_group_index(&groups);
-    let outcome = score_candidates(&mut tx, &mut groups, &cells, &network_site_index).await?;
-    let (sites, members) = build_derived(&mut tx, &groups, &cells, &outcome).await?;
+    let outcome = score_candidates(
+        &mut tx,
+        &mut groups,
+        &cells,
+        &network_site_index,
+        &operator_aliases,
+        &match_overrides,
+    )
+    .await?;
+    let (sites, members) =
+        build_derived(&mut tx, &groups, &cells, &outcome, &operator_aliases).await?;
 
     insert_sites(&mut tx, &sites, now).await?;
     insert_members(&mut tx, &members).await?;
+
+    let aliases = derive_cluster_aliases(&previous_cell_sites, &sites, &members);
+    insert_aliases(&mut tx, &aliases).await?;
 
     sqlx::query(
         "INSERT INTO source_freshness
@@ -457,9 +603,97 @@ async fn run_inner(
         cells = cells.len(),
         sites = sites.len(),
         members = members.len(),
+        aliases = aliases.len(),
         "derived BTS sites rebuilt"
     );
     Ok(Some(stats))
+}
+
+/// Loads the active admin MNC aliases once at the start of a run.
+///
+/// Only MCC 260 is relevant to the Polish OpenCelliD input. A missing table
+/// (an older database that has not applied migration 0042) and an empty table
+/// both fall back to the built-in map; `to_regclass` avoids aborting the
+/// rebuild transaction with an undefined-table error. Unsupported keys are
+/// ignored defensively so a malformed row can never turn into a match.
+async fn load_operator_aliases(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+) -> Result<OperatorAliases> {
+    let table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.bts_operator_mnc_aliases') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await
+            .context("failed to check the BTS operator alias table")?;
+    if !table_exists {
+        tracing::warn!("bts_operator_mnc_aliases is missing; using the built-in operator MNC map");
+        return Ok(HashMap::new());
+    }
+
+    let rows: Vec<(i16, String)> = sqlx::query_as(
+        "SELECT mnc, operator_key
+           FROM bts_operator_mnc_aliases
+          WHERE mcc = 260 AND is_active
+          ORDER BY mnc",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .context("failed to load active BTS operator aliases")?;
+
+    let mut aliases = HashMap::with_capacity(rows.len());
+    for (mnc, operator_key) in rows {
+        if is_known_operator_key(&operator_key) {
+            aliases.insert(mnc, operator_key);
+        } else {
+            tracing::warn!(
+                mnc,
+                %operator_key,
+                "ignoring BTS operator alias with an unsupported operator key"
+            );
+        }
+    }
+
+    Ok(aliases)
+}
+
+/// Loads the active admin match overrides once at the start of a run.
+///
+/// Only `revoked_at IS NULL` rows apply. A missing table (an older database
+/// that has not applied migration 0043) is a clean no-op via `to_regclass`, so
+/// an override-free database behaves exactly like a pre-D01 one. The DB CHECKs
+/// already constrain `action`; the loader stores the row shape verbatim and
+/// the scoring step ignores anything unexpected.
+async fn load_match_overrides(tx: &mut sqlx::Transaction<'_, Postgres>) -> Result<MatchOverrides> {
+    let table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.bts_match_overrides') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await
+            .context("failed to check the BTS match override table")?;
+    if !table_exists {
+        tracing::warn!("bts_match_overrides is missing; ignoring admin match overrides");
+        return Ok(HashMap::new());
+    }
+
+    let rows: Vec<OverrideRow> = sqlx::query_as(
+        "SELECT cell_site_id, action, target_site_key
+           FROM bts_match_overrides
+          WHERE revoked_at IS NULL
+          ORDER BY id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .context("failed to load active BTS match overrides")?;
+
+    let mut overrides = HashMap::with_capacity(rows.len());
+    for row in rows {
+        overrides.insert(
+            row.cell_site_id,
+            CellOverride {
+                action: row.action,
+                target_site_key: row.target_site_key,
+            },
+        );
+    }
+    Ok(overrides)
 }
 
 /// Records a rebuild failure on `source_freshness`. Failures update
@@ -499,7 +733,7 @@ fn build_groups(rows: Vec<UkeRow>) -> Vec<UkeGroup> {
         let operator_key = operator_key_for_uke_name(row.operator_name.as_deref());
         let group = groups.entry(site_key.clone()).or_insert_with(|| UkeGroup {
             site_key,
-            operator_key,
+            operator_key: operator_key.to_string(),
             lon: row.lon,
             lat: row.lat,
             rows: Vec::new(),
@@ -536,28 +770,109 @@ fn build_groups(rows: Vec<UkeRow>) -> Vec<UkeGroup> {
 struct ScoreOutcome {
     matched_confidence: Vec<Option<i16>>,
     ambiguous: Vec<bool>,
+    /// Cell indices attached by an admin `MATCH` override, stamped
+    /// `manual_override` instead of `operator_tech_distance`.
+    manual_matches: BTreeSet<usize>,
 }
 
 /// Generates candidate pairs in one PostGIS query and scores only those pairs.
 /// The query joins the raw UKE permit points to nearby cell estimates through
 /// the existing GiST indexes and needs no temporary table (the matcher role
-/// has no TEMP privilege). Cells whose MNC is not one of the verified Polish
-/// MNCs are filtered out before scoring.
+/// has no TEMP privilege). Cells whose MNC is neither a verified Polish MNC nor
+/// covered by an active admin alias are filtered out before scoring.
 async fn score_candidates(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     groups: &mut [UkeGroup],
     cells: &[CellRow],
     network_site_groups: &HashMap<Uuid, usize>,
+    operator_aliases: &OperatorAliases,
+    overrides: &MatchOverrides,
 ) -> Result<ScoreOutcome> {
     let mut outcome = ScoreOutcome {
         matched_confidence: vec![None; cells.len()],
         ambiguous: vec![false; cells.len()],
+        manual_matches: BTreeSet::new(),
     };
     if groups.is_empty() || cells.is_empty() {
         return Ok(outcome);
     }
 
-    let known_mncs: Vec<i16> = POLISH_MNCS.iter().map(|(mnc, _)| *mnc).collect();
+    // Active admin overrides are applied before the automatic candidate
+    // scoring. A successful MATCH fills the cell's confidence slot and the
+    // group's member list; a LEAVE_CELL_ONLY cell simply never joins the
+    // automatic scoring below. A MATCH whose target is missing or violates
+    // the operator/technology policy is logged and left to the normal result.
+    let group_by_key: HashMap<String, usize> = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| (group.site_key.clone(), index))
+        .collect();
+    for (cell_idx, cell) in cells.iter().enumerate() {
+        let Some(override_row) = overrides.get(&cell.id) else {
+            continue;
+        };
+        match override_row.action.as_str() {
+            "LEAVE_CELL_ONLY" => {
+                // Never joins UKE matching and never becomes AMBIGUOUS; it
+                // may cluster with same-MNC cells or stay its own cell site.
+                continue;
+            }
+            "MATCH" => {
+                let Some(target_site_key) = override_row.target_site_key.as_deref() else {
+                    tracing::warn!(
+                        cell_site_id = cell.id,
+                        "ignoring a MATCH override without a target site key"
+                    );
+                    continue;
+                };
+                let Some(&group_idx) = group_by_key.get(target_site_key) else {
+                    tracing::warn!(
+                        cell_site_id = cell.id,
+                        %target_site_key,
+                        "ignoring a MATCH override whose target is not a current UKE group"
+                    );
+                    continue;
+                };
+                let group = &groups[group_idx];
+                let cell_operator = operator_key_for_cell(cell.mnc, operator_aliases);
+                let cell_radio = cell.radio.trim().to_ascii_uppercase();
+                let compatible = cell_operator != UNKNOWN_OPERATOR
+                    && group.operator_key == cell_operator
+                    && group
+                        .live_techs
+                        .iter()
+                        .any(|tech| technologies_compatible(tech, &cell_radio));
+                if !compatible {
+                    tracing::warn!(
+                        cell_site_id = cell.id,
+                        %target_site_key,
+                        %cell_operator,
+                        group_operator = %group.operator_key,
+                        "ignoring a MATCH override with an incompatible operator/technology policy"
+                    );
+                    continue;
+                }
+                let exact_radio = group.live_techs.contains(&cell_radio);
+                let confidence = manual_override_confidence(group, cell, exact_radio);
+                outcome.matched_confidence[cell_idx] = Some(confidence);
+                groups[group_idx].matched.push((cell_idx, confidence));
+                outcome.manual_matches.insert(cell_idx);
+            }
+            other => {
+                tracing::warn!(
+                    cell_site_id = cell.id,
+                    %other,
+                    "ignoring a match override with an unknown action"
+                );
+            }
+        }
+    }
+
+    // The built-in MNCs stay candidates even when an active alias remaps one of
+    // them to another operator, and every aliased MNC joins the SQL filter.
+    let mut known_mnc_set: BTreeSet<i16> = POLISH_MNCS.iter().map(|(mnc, _)| *mnc).collect();
+    known_mnc_set.extend(operator_aliases.keys().copied());
+    let known_mncs: Vec<i16> = known_mnc_set.into_iter().collect();
     let candidates: Vec<CandidateRow> = sqlx::query_as(
         "SELECT n.id AS network_site_id, c.id AS cell_site_id,
                 ST_Distance(n.location, c.location) AS distance_m
@@ -608,7 +923,19 @@ async fn score_candidates(
     let mut by_cell: HashMap<usize, Vec<(i16, f64, usize)>> = HashMap::new();
     for (cell_idx, group_idx, distance_m) in pairs {
         let cell = &cells[cell_idx];
-        let cell_operator = operator_key_for_mnc(cell.mnc);
+        if let Some(override_row) = overrides.get(&cell.id) {
+            // A LEAVE_CELL_ONLY cell never joins UKE matching, and a MATCH
+            // override that already attached must not be scored twice. A
+            // skipped MATCH (missing/incompatible target) falls through to
+            // the automatic scoring, which is the "leave the normal result"
+            // path.
+            if override_row.action == "LEAVE_CELL_ONLY"
+                || outcome.matched_confidence[cell_idx].is_some()
+            {
+                continue;
+            }
+        }
+        let cell_operator = operator_key_for_cell(cell.mnc, operator_aliases);
         if cell_operator == UNKNOWN_OPERATOR {
             continue;
         }
@@ -678,6 +1005,7 @@ async fn build_derived(
     groups: &[UkeGroup],
     cells: &[CellRow],
     outcome: &ScoreOutcome,
+    operator_aliases: &OperatorAliases,
 ) -> Result<(Vec<DerivedSite>, Vec<DerivedMember>)> {
     let mut sites: Vec<DerivedSite> = Vec::new();
     let mut members: Vec<DerivedMember> = Vec::new();
@@ -694,14 +1022,21 @@ async fn build_derived(
         } else {
             100
         };
-        let match_method = if matched {
+        let all_matched_are_manual = matched
+            && group
+                .matched
+                .iter()
+                .all(|(cell_idx, _)| outcome.manual_matches.contains(cell_idx));
+        let match_method = if all_matched_are_manual {
+            MANUAL_OVERRIDE_METHOD
+        } else if matched {
             "operator_tech_distance"
         } else {
             "uke_only"
         };
         sites.push(DerivedSite {
             site_key: group.site_key.clone(),
-            operator_key: group.operator_key,
+            operator_key: group.operator_key.clone(),
             location: Some((group.lon, group.lat)),
             location_precision: UKE_PERMIT_PRECISION,
             match_state: if matched { "MATCHED" } else { "UKE_ONLY" },
@@ -723,13 +1058,18 @@ async fn build_derived(
             });
         }
         for (cell_idx, confidence) in &group.matched {
+            let member_method = if outcome.manual_matches.contains(cell_idx) {
+                MANUAL_OVERRIDE_METHOD
+            } else {
+                "operator_tech_distance"
+            };
             members.push(DerivedMember {
                 site_key: group.site_key.clone(),
                 source_key: "OPENCELLID",
                 network_site_id: None,
                 cell_site_id: Some(cells[*cell_idx].id),
                 confidence: *confidence,
-                match_method: "operator_tech_distance",
+                match_method: member_method,
             });
         }
     }
@@ -741,7 +1081,7 @@ async fn build_derived(
         let site_key = cell_site_key(cell.id);
         sites.push(DerivedSite {
             site_key: site_key.clone(),
-            operator_key: operator_key_for_mnc(cell.mnc),
+            operator_key: operator_key_for_cell(cell.mnc, operator_aliases),
             location: cell.point(),
             location_precision: ESTIMATED_PRECISION,
             match_state: "AMBIGUOUS",
@@ -820,7 +1160,7 @@ async fn build_derived(
             let mnc = (cluster.mnc_key >= 0).then_some(cluster.mnc_key);
             sites.push(DerivedSite {
                 site_key: site_key.clone(),
-                operator_key: operator_key_for_mnc(mnc),
+                operator_key: operator_key_for_cell(mnc, operator_aliases),
                 location: Some((cluster.lon, cluster.lat)),
                 location_precision: ESTIMATED_PRECISION,
                 match_state: "OPENCELLID_ONLY",
@@ -852,7 +1192,7 @@ async fn build_derived(
         let site_key = cell_site_key(cell.id);
         sites.push(DerivedSite {
             site_key: site_key.clone(),
-            operator_key: operator_key_for_mnc(cell.mnc),
+            operator_key: operator_key_for_cell(cell.mnc, operator_aliases),
             location: None,
             location_precision: UNKNOWN_PRECISION,
             match_state: "OPENCELLID_ONLY",
@@ -899,7 +1239,7 @@ async fn insert_sites(
                   confidence, match_method, refreshed_at, first_seen_at, last_seen_at) ",
         );
         query.push_values(chunk.iter(), |mut row, site| {
-            row.push_bind(&site.site_key).push_bind(site.operator_key);
+            row.push_bind(&site.site_key).push_bind(&site.operator_key);
             match site.location {
                 Some((lon, lat)) => {
                     row.push("ST_SetSRID(ST_MakePoint(")
@@ -943,6 +1283,98 @@ async fn insert_members(
                 .push_bind(member.confidence)
                 .push_bind(member.match_method);
         });
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Stable cluster aliases
+// ---------------------------------------------------------------------------
+
+async fn load_previous_cell_sites(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+) -> Result<Vec<PreviousCellSite>> {
+    sqlx::query_as(
+        "SELECT s.site_key,
+                array_agg(m.cell_site_id ORDER BY m.cell_site_id) AS cell_ids
+           FROM bts_sites s
+           JOIN bts_site_members m
+             ON m.site_key = s.site_key
+            AND m.source_key = 'OPENCELLID'
+          WHERE s.site_key LIKE 'cell:%'
+          GROUP BY s.site_key
+          ORDER BY s.site_key",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .context("failed to load previous derived cell sites")
+}
+
+/// An old `cell:` key becomes an alias only when it no longer exists and every
+/// one of its member cells now belongs to exactly one new `cell:` site. Missing
+/// members and split memberships deliberately produce no alias: the old URL
+/// cannot be represented by a single new cluster. UKE keys never qualify.
+fn derive_cluster_aliases(
+    previous: &[PreviousCellSite],
+    sites: &[DerivedSite],
+    members: &[DerivedMember],
+) -> Vec<DerivedAlias> {
+    let current_site_keys: BTreeSet<&str> =
+        sites.iter().map(|site| site.site_key.as_str()).collect();
+    let cell_to_site: HashMap<i64, &str> = members
+        .iter()
+        .filter(|member| member.source_key == "OPENCELLID")
+        .filter_map(|member| {
+            member
+                .cell_site_id
+                .map(|cell_site_id| (cell_site_id, member.site_key.as_str()))
+        })
+        .collect();
+
+    let mut aliases = Vec::new();
+    for old in previous {
+        if !old.site_key.starts_with("cell:") || current_site_keys.contains(old.site_key.as_str()) {
+            continue;
+        }
+        let Some((&first_cell, remaining)) = old.cell_ids.split_first() else {
+            continue;
+        };
+        let Some(&target) = cell_to_site.get(&first_cell) else {
+            continue;
+        };
+        if !target.starts_with("cell:") {
+            continue;
+        }
+        if remaining
+            .iter()
+            .any(|cell_id| cell_to_site.get(cell_id).copied() != Some(target))
+        {
+            continue;
+        }
+        aliases.push(DerivedAlias {
+            alias_key: old.site_key.clone(),
+            site_key: target.to_string(),
+        });
+    }
+    aliases.sort_by(|left, right| left.alias_key.cmp(&right.alias_key));
+    aliases
+}
+
+async fn insert_aliases(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    aliases: &[DerivedAlias],
+) -> Result<()> {
+    for chunk in aliases.chunks(BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO bts_site_aliases (alias_key, site_key, reason) ",
+        );
+        query.push_values(chunk.iter(), |mut row, alias| {
+            row.push_bind(&alias.alias_key)
+                .push_bind(&alias.site_key)
+                .push_bind("cluster_membership_changed");
+        });
+        query.push(" ON CONFLICT (alias_key) DO UPDATE SET site_key = EXCLUDED.site_key");
         query.build().execute(&mut **tx).await?;
     }
     Ok(())

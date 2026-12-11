@@ -209,7 +209,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0040` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0043` first,
 then the API/frontend release, then the twenty-four deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
@@ -266,7 +266,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 40 for this release.
+report schema 43 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -278,7 +278,7 @@ stay `MISSING`, never 0, and the worker must respect the GIOŚ courtesy limit
 (no more than two requests per hour per resource; one station-index sweep per
 hour). Do not add retry storms or a second sweep.
 
-After migration `0040`, confirm `GET /api/v1/lorawan/gateways` returns an empty
+After migration `0043`, confirm `GET /api/v1/lorawan/gateways` returns an empty
 page and `GET /api/v1/lorawan/gateways/{external_id}` returns `404`, and that
 the LoRaWAN map toggle stays off. For GIOŚ, confirm the `GIOS` source row is
 enabled/approved and, after the worker's first run:
@@ -371,7 +371,7 @@ review. For NOAA SWPC, confirm after the worker's first run:
 
 ### Phase C8a amateur-network runbook
 
-Deploy migration `0040` and the API/frontend release first. Then create the
+Deploy migration `0043` and the API/frontend release first. Then create the
 four amateur worker apps (`rf-pzk-repeaters-worker`,
 `rf-brandmeister-talkgroups-worker`, `rf-allstar-nodes-worker`, and
 `rf-m17-reflectors-worker`) with the shared `DATABASE_URL`/`S3_*` environment,
@@ -426,7 +426,7 @@ SELECT count(*) FROM amateur_reflectors WHERE network_id = 'M17'
 
 ### Phase C12a maritime open-data runbook
 
-Deploy migration `0040` and the API/frontend release first. Then create the four
+Deploy migration `0043` and the API/frontend release first. Then create the four
 maritime worker apps with the shared `DATABASE_URL`/`S3_*` environment, one
 replica, restart always, `ports_exposes=8080`, and no domain:
 
@@ -503,7 +503,7 @@ forcing the numbers above.
 
 ### Phase C13a RIPE Atlas probe runbook
 
-Deploy migration `0040` and the API/frontend release first. If the deployment
+Deploy migration `0043` and the API/frontend release first. If the deployment
 uses the least-privilege database roles, rerun `scripts/bootstrap-db-roles.sh`
 after the migration so `rf_api` receives DML on `infra_atlas_probe`; the
 current production connection uses `rf_owner`, which already has access. Then
@@ -565,7 +565,7 @@ valid row and must stay unmapped; never fabricate coordinates.
 
 ### Phase C14a OpenCelliD cell-site runbook
 
-Deploy migration `0040` and the API/frontend release first. If the deployment
+Deploy migration `0043` and the API/frontend release first. If the deployment
 uses the least-privilege database roles, rerun `scripts/bootstrap-db-roles.sh`
 after the migration so `rf_api` receives DML on `cell_sites`; the current
 production connection uses `rf_owner`, which already has access. Create one
@@ -638,7 +638,7 @@ the file at most twice per day, with a one-hour retry gate between attempts.
 
 ### Phase C14b derived BTS matcher runbook
 
-Deploy migration `0040` first, then the API/frontend release: the BTS page,
+Deploy migration `0043` first, then the API/frontend release: the BTS page,
 map layer, and popover all need the frontend, so the runbook verification
 below cannot pass with an API-only deploy. Rerun
 `scripts/bootstrap-db-roles.sh` after the migration so `rf_bts_matcher` is
@@ -656,10 +656,14 @@ application using the shared `worker-runtime` image:
 | Replicas / port / domain | One replica, `restart always`, `ports_exposes=8080`, no domain |
 
 The worker is DB-only (`fetch_mode='DATABASE'`, `needs_network=false`,
-`needs_secrets=false`). It reads `network_sites`, `cell_sites`, `operators`, and
-the catalogs and writes only `bts_sites`/`bts_site_members` plus its own
+`needs_secrets=false`). It reads `network_sites`, `cell_sites`, `operators`,
+the catalogs, the active admin `bts_operator_mnc_aliases` map, and the active
+`bts_match_overrides` review decisions, and writes only
+`bts_sites`/`bts_site_members`/`bts_site_aliases` plus its own
 `worker_heartbeats`, `worker_runs`, and `source_freshness`. It must never write
-a raw `network_sites` or `cell_sites` row; the role has no DML privilege there.
+a raw `network_sites` or `cell_sites` row or the operator alias map; the role
+has no DML privilege there. An active alias wins over the built-in verified MNC
+constants on the same run; an inactive/deleted alias falls back to them.
 It runs on the catalog `3600s` schedule, and its run rebuilds the current-only
 derived layer in one transaction. The matcher is idempotent: every run rebuilds
 the whole derived snapshot, so repeated runs and a rerun after a failed run are
@@ -700,11 +704,24 @@ Verify the release after the first matcher run:
   tile and carries no licence property; licence and attribution come from the
   detail response and the UI legend;
 - the raw `network_sites` BTS subtotal and active `cell_sites` count are the
-  same before and after the matcher run.
+  same before and after the matcher run;
+- `/admin/bts` shows the read-only BTS overview (the `BTS_MATCH` source and
+  its licence status, the `bts-matcher` worker and its recent runs, the
+  derived-layer counts, and the active admin overrides/aliases) and links to
+  the operator-alias and review-queue pages below.
+- `/admin/bts/operator-aliases` lists, creates, edits, deactivates, and deletes
+  MNC overrides; `unknown` is rejected, and the next matcher run applies an
+  active override or falls back to the built-in map after a deactivation.
+- `/admin/bts/review-queue` lists visible AMBIGUOUS cells with compatible UKE
+  candidates, records a reasoned `MATCH`/`LEAVE_CELL_ONLY` decision, and
+  revokes active overrides; the next matcher run applies a `MATCH` as
+  `match_method='manual_override'` and keeps a `LEAVE_CELL_ONLY` cell
+  OpenCelliD-only.
 
 To roll back, disable `BTS_MATCH` and stop this app; `/api/v1/bts` then returns
 an empty list and the BTS map layer disappears. Revert the API/frontend images
-and the `/bts` route first, then drop only `bts_site_members`/`bts_sites`;
+and the `/bts` route first, then drop only
+`bts_match_overrides`/`bts_operator_mnc_aliases`/`bts_site_aliases`/`bts_site_members`/`bts_sites`;
 never drop or modify `network_sites`, `cell_sites`, their rows, or the
 `source_catalog` rows for UKE/OPENCELLID. Remove `rf-bts-matcher` only after
 `BTS_MATCH` is disabled and the BTS route is gone.
@@ -1273,7 +1290,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 40), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 43), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1365,7 +1382,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0040`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0043`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1395,9 +1412,15 @@ source/worker/freshness seeds, and `0038_phase_c13a_atlas_probes.sql` for the
 RIPE Atlas `infra_atlas_probe` table and the RIPE Atlas/PeeringDB
 source/worker/freshness seeds, and `0039_phase_c14a_opencellid.sql` for the
 `cell_sites` table, the `CELLULAR`/`CELL_SITES` catalog categories, and the
-OpenCelliD source/worker/freshness seeds, and `0040_bts_category.sql` for the
+OpenCelliD source/worker/freshness seeds, `0040_bts_category.sql` for the
 derived `bts_sites`/`bts_site_members` tables, the `BTS_MATCH` source,
-the `bts-matcher` worker, and the `rf_bts_matcher` role). The deploy script
+the `bts-matcher` worker, and the `rf_bts_matcher` role, and
+`0041_bts_site_aliases.sql` for the `bts_site_aliases` stable-cluster table
+and its matcher/API grants, `0042_bts_operator_aliases.sql` for the
+API-owned `bts_operator_mnc_aliases` admin map and its matcher/API grants, and
+`0043_bts_match_overrides.sql` for the API-owned `bts_match_overrides` review
+decisions (API CRUD, matcher SELECT only) and its grants). The
+deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
 not proof of the schema: the API `/ready` gate returns `503` when the database
@@ -2890,11 +2913,12 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 40). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 43). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0040_bts_category.sql`.
+`0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`, and
+`0043_bts_match_overrides.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

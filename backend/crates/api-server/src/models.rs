@@ -1338,6 +1338,177 @@ pub struct BtsDetailQuery {
     pub as_of: Option<String>,
 }
 
+/// One admin-curated MNC -> operator override used by the BTS matcher.
+///
+/// The matcher prefers an active row over its built-in Polish MNC map. Unknown
+/// and null MNCs never auto-match, and `unknown` is not a valid stored key.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsOperatorAlias {
+    pub mcc: i16,
+    pub mnc: i16,
+    pub operator_key: String,
+    pub operator_name: Option<String>,
+    pub source_key: String,
+    pub is_active: bool,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BtsOperatorAliasesResponse {
+    pub aliases: Vec<BtsOperatorAlias>,
+}
+
+/// Create-or-upsert an operator alias. `mcc` defaults to 260; `is_active`
+/// defaults to true. `operator_key` must be one of the four verified keys.
+#[derive(Debug, Deserialize)]
+pub struct BtsOperatorAliasCreateRequest {
+    pub mcc: Option<i16>,
+    pub mnc: i16,
+    pub operator_key: String,
+    pub operator_name: Option<String>,
+    pub is_active: Option<bool>,
+}
+
+/// A partial operator-alias update.
+///
+/// `operator_name` uses a double option so a JSON `null` clears the name while
+/// an omitted key leaves it unchanged.
+#[derive(Debug, Deserialize)]
+pub struct BtsOperatorAliasUpdateRequest {
+    pub operator_key: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub operator_name: Option<Option<String>>,
+    pub is_active: Option<bool>,
+}
+
+/// One admin-created match override for an AMBIGUOUS cell, applied by the
+/// matcher on its next run. `MATCH` pins the cell to `target_site_key`;
+/// `LEAVE_CELL_ONLY` removes it from UKE matching. Revoking is a soft delete:
+/// the row keeps its audit trail and only `revoked_at`/`revoked_by` change.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BtsMatchOverride {
+    pub id: i64,
+    pub cell_site_id: i64,
+    pub action: String,
+    pub target_site_key: Option<String>,
+    pub reason: String,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_by: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BtsMatchOverridesResponse {
+    pub overrides: Vec<BtsMatchOverride>,
+}
+
+/// Create a match override. `action` is `MATCH` (with `target_site_key`) or
+/// `LEAVE_CELL_ONLY` (without one); `reason` is required and short.
+#[derive(Debug, Deserialize)]
+pub struct BtsMatchOverrideCreateRequest {
+    pub cell_site_id: i64,
+    pub action: String,
+    pub target_site_key: Option<String>,
+    pub reason: String,
+}
+
+/// One candidate UKE site for an ambiguous cell: inside the matcher radius,
+/// sharing the cell's operator and a compatible technology. `distance_m` is
+/// the rounded haversine distance from the cell estimate to the site point.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsAmbiguousCandidate {
+    pub site_key: String,
+    pub operator_key: String,
+    pub distance_m: i64,
+    pub network_types: Vec<String>,
+    pub permit_number: Option<String>,
+    pub site_ref: Option<String>,
+}
+
+/// One AMBIGUOUS OpenCelliD cell waiting for a review decision, with its
+/// candidate UKE sites and its active override, if any. Only gated-visible,
+/// active cells are listed; raw OpenCelliD fields are never exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsAmbiguousCell {
+    pub cell_site_id: i64,
+    pub mcc: i16,
+    pub mnc: Option<i16>,
+    pub lac: Option<i64>,
+    pub cid: Option<i64>,
+    pub radio: String,
+    pub range_m: Option<i32>,
+    pub samples: Option<i32>,
+    pub location: Option<GeoPoint>,
+    pub active_override: Option<BtsMatchOverride>,
+    pub candidates: Vec<BtsAmbiguousCandidate>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BtsAmbiguousResponse {
+    pub cells: Vec<BtsAmbiguousCell>,
+}
+
+/// One gating source row behind the admin overview (`BTS_MATCH` in `source`,
+/// `OPENCELLID` in `opencellid_source`). `enabled` is the raw catalog flag and
+/// `license_status` the raw licence state (`null` only when the catalog row is
+/// absent); the gated-visible state is `enabled && license_status ==
+/// "approved"`, mirroring `db::bts::bts_source_enabled`.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsOverviewSource {
+    pub key: String,
+    pub enabled: bool,
+    pub license_status: Option<String>,
+}
+
+/// The `bts-matcher` worker behind the admin overview: catalog enablement
+/// joined with its latest heartbeat, mirroring `WorkerStatus` semantics.
+/// `status` is `UNKNOWN` and `has_run` is false until the first heartbeat.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsOverviewWorker {
+    pub worker: String,
+    pub status: String,
+    pub enabled: bool,
+    pub has_run: bool,
+    pub last_started_at: Option<DateTime<Utc>>,
+    pub last_finished_at: Option<DateTime<Utc>>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+}
+
+/// Derived BTS counts with the same semantics as `DataStatusCounts`: every
+/// current `bts_sites` row is canonical, matched/ambiguous split by
+/// `match_state`, and OpenCelliD cells are the active physical rows counted
+/// regardless of the source gate.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsOverviewCounts {
+    pub bts_canonical_sites: i64,
+    pub bts_matched_sites: i64,
+    pub bts_ambiguous_sites: i64,
+    pub opencellid_cells: i64,
+}
+
+/// Read-only admin BTS overview (D19): both gating sources, worker/run state,
+/// derived counts, and active admin decisions. `source` is `BTS_MATCH`;
+/// `opencellid_source` exposes the `OPENCELLID` gate the ambiguous queue also
+/// depends on. `last_matcher_success_at` / `last_matcher_failure_at` come from
+/// the `worker_runs` history (newest finished `OK` / `FAILED` run), falling
+/// back to the heartbeat/freshness timestamps when no run row exists. No raw
+/// source fields are exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsOverviewResponse {
+    pub source: BtsOverviewSource,
+    pub opencellid_source: BtsOverviewSource,
+    pub worker: BtsOverviewWorker,
+    pub counts: BtsOverviewCounts,
+    pub active_overrides: i64,
+    pub active_operator_aliases: i64,
+    pub last_matcher_success_at: Option<DateTime<Utc>>,
+    pub last_matcher_failure_at: Option<DateTime<Utc>>,
+}
+
 /// How well a scanned channel reaches the receiver.
 ///
 /// This mirrors `rf_engine::propagation::Audibility` on the wire without

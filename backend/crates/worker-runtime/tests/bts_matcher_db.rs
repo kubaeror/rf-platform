@@ -180,6 +180,30 @@ async fn insert_cell(pool: &PgPool, seed: &CellSeed) -> i64 {
     query.fetch_one(pool).await.expect("cell site row")
 }
 
+async fn insert_operator_alias(
+    pool: &PgPool,
+    mcc: i16,
+    mnc: i16,
+    operator_key: &str,
+    is_active: bool,
+) {
+    sqlx::query(
+        "INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key, is_active)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (mcc, mnc) DO UPDATE SET
+             operator_key = EXCLUDED.operator_key,
+             is_active = EXCLUDED.is_active,
+             updated_at = now()",
+    )
+    .bind(mcc)
+    .bind(mnc)
+    .bind(operator_key)
+    .bind(is_active)
+    .execute(pool)
+    .await
+    .expect("operator MNC alias row");
+}
+
 async fn site_rows(pool: &PgPool) -> Vec<(String, String, String, i16, Option<String>)> {
     sqlx::query_as(
         "SELECT site_key, operator_key, match_state, confidence, match_method
@@ -1426,4 +1450,1099 @@ async fn unapproved_opencellid_rebuilds_uke_only(pool: PgPool) {
             .await
             .expect("cell member count");
     assert_eq!(cell_members, 0);
+}
+
+async fn set_cell_sequence(pool: &PgPool, value: i64) {
+    sqlx::query("SELECT setval(pg_get_serial_sequence('cell_sites', 'id'), $1)")
+        .bind(value)
+        .execute(pool)
+        .await
+        .expect("cell_sites id sequence");
+}
+
+async fn alias_rows(pool: &PgPool) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        "SELECT alias_key, site_key, reason
+         FROM bts_site_aliases ORDER BY alias_key",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("alias rows")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn cluster_membership_change_creates_one_stable_alias(pool: PgPool) {
+    // A gap around the first ids lets a later-inserted cell become the new,
+    // lower-id cluster anchor without reusing an id.
+    set_cell_sequence(&pool, 1_000).await;
+    let first = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:9:1:alias-a", "LTE", Some(9), Some((21.0, 52.2))),
+    )
+    .await;
+    let second = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:alias-b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(40.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("first matcher run")
+        .expect("a run");
+
+    let old_key = bts_matcher::cell_site_key(first.min(second));
+    assert_eq!(
+        site_rows(&pool)
+            .await
+            .iter()
+            .filter(|site| site.0 == old_key)
+            .count(),
+        1,
+        "the two nearby cells start in one cell site"
+    );
+    assert_eq!(member_count(&pool, &old_key, "OPENCELLID").await, 2);
+    assert!(alias_rows(&pool).await.is_empty());
+
+    // A new cell joins the cluster with a lower id, so it becomes the anchor
+    // and the previous `cell:{anchor}` key disappears even though both old
+    // member cells remain.
+    set_cell_sequence(&pool, 500).await;
+    let new_anchor = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:alias-c",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(20.0))),
+        ),
+    )
+    .await;
+    let new_key = bts_matcher::cell_site_key(new_anchor);
+    assert_ne!(new_key, old_key);
+
+    run_matcher(&pool)
+        .await
+        .expect("second matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert!(
+        sites.iter().any(|site| site.0 == new_key),
+        "the rebuilt cluster is anchored by the new cell"
+    );
+    assert!(
+        !sites.iter().any(|site| site.0 == old_key),
+        "the old anchor key disappears"
+    );
+    assert_eq!(member_count(&pool, &new_key, "OPENCELLID").await, 3);
+    assert_eq!(
+        alias_rows(&pool).await,
+        vec![(
+            old_key.clone(),
+            new_key.clone(),
+            "cluster_membership_changed".to_string(),
+        )],
+        "the old cluster key aliases the new cluster because every old member moved together"
+    );
+
+    run_matcher(&pool)
+        .await
+        .expect("third matcher run")
+        .expect("a run");
+    assert_eq!(
+        alias_rows(&pool).await,
+        vec![(old_key, new_key, "cluster_membership_changed".to_string(),)],
+        "a rerun is idempotent: exactly one alias with a stable target"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn split_cluster_does_not_create_an_alias(pool: PgPool) {
+    set_cell_sequence(&pool, 2_000).await;
+    let anchor = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:9:1:split-a", "LTE", Some(9), Some((21.0, 52.2))),
+    )
+    .await;
+    let second = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:split-b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(40.0))),
+        ),
+    )
+    .await;
+    let third = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:split-c",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(80.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("first matcher run")
+        .expect("a run");
+    let old_key = bts_matcher::cell_site_key(anchor.min(second).min(third));
+    assert_eq!(member_count(&pool, &old_key, "OPENCELLID").await, 3);
+
+    // Remove the old anchor and split the remaining cells far apart, so the
+    // old cluster's members no longer belong to one new `cell:` site.
+    sqlx::query("DELETE FROM cell_sites WHERE id = $1")
+        .bind(anchor)
+        .execute(&pool)
+        .await
+        .expect("delete the old anchor cell");
+    sqlx::query(
+        "UPDATE cell_sites
+         SET location = ST_SetSRID(ST_MakePoint(21.0, 52.4), 4326)::geography
+         WHERE id = $1",
+    )
+    .bind(third)
+    .execute(&pool)
+    .await
+    .expect("move the third cell away");
+
+    run_matcher(&pool)
+        .await
+        .expect("second matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert!(
+        !sites.iter().any(|site| site.0 == old_key),
+        "the old cluster key is gone"
+    );
+    assert!(
+        sites
+            .iter()
+            .any(|site| site.0 == bts_matcher::cell_site_key(second)),
+        "the middle cell is its own site"
+    );
+    assert!(
+        sites
+            .iter()
+            .any(|site| site.0 == bts_matcher::cell_site_key(third)),
+        "the moved cell is its own site"
+    );
+    assert!(
+        alias_rows(&pool).await.is_empty(),
+        "a split cluster must not create an alias"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn uke_site_changes_never_create_aliases(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    let network_site_id = insert_uke(
+        &pool,
+        &UkeSeed::new("WAW-ALIAS", "LTE", 52.2, 21.0).operator(plus, "WAW-ALIAS"),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("first matcher run")
+        .expect("a run");
+    assert_eq!(site_rows(&pool).await.len(), 1);
+
+    sqlx::query("DELETE FROM network_sites WHERE id = $1")
+        .bind(network_site_id)
+        .execute(&pool)
+        .await
+        .expect("remove the UKE permit");
+
+    run_matcher(&pool)
+        .await
+        .expect("second matcher run")
+        .expect("a run");
+    assert!(site_rows(&pool).await.is_empty());
+    assert!(
+        alias_rows(&pool).await.is_empty(),
+        "UKE keys are stable by design; a disappearing UKE site is not aliased"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn alias_retargets_when_the_same_old_key_disappears_again(pool: PgPool) {
+    set_cell_sequence(&pool, 1_000).await;
+    let first = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:9:1:retarget-a", "LTE", Some(9), Some((21.0, 52.2))),
+    )
+    .await;
+    let second = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:retarget-b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(40.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool).await.expect("run 1").expect("a run");
+    let old_key = bts_matcher::cell_site_key(first.min(second));
+
+    set_cell_sequence(&pool, 500).await;
+    let first_target = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:retarget-c",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(20.0))),
+        ),
+    )
+    .await;
+    let first_target_key = bts_matcher::cell_site_key(first_target);
+
+    run_matcher(&pool).await.expect("run 2").expect("a run");
+    assert_eq!(
+        alias_rows(&pool).await,
+        vec![(
+            old_key.clone(),
+            first_target_key.clone(),
+            "cluster_membership_changed".to_string(),
+        )]
+    );
+
+    // Make the old anchor a lone cell site again so the same alias key becomes
+    // a previous `cell:` site in the following rebuild.
+    sqlx::query(
+        "UPDATE cell_sites
+         SET location = ST_SetSRID(ST_MakePoint(21.0, 52.6), 4326)::geography
+         WHERE id = $1",
+    )
+    .bind(first)
+    .execute(&pool)
+    .await
+    .expect("move the old anchor away");
+    run_matcher(&pool).await.expect("run 3").expect("a run");
+    assert!(
+        site_rows(&pool).await.iter().any(|site| site.0 == old_key),
+        "the old anchor key is a current site again"
+    );
+    assert_eq!(
+        alias_rows(&pool).await,
+        vec![(
+            old_key.clone(),
+            first_target_key,
+            "cluster_membership_changed".to_string(),
+        )],
+        "the existing alias is untouched while its source key is a real site"
+    );
+
+    // A lower-id cell joins the reappeared cluster, so the same old key
+    // disappears again and must retarget instead of creating a second row.
+    set_cell_sequence(&pool, 300).await;
+    let new_anchor = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:retarget-d",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.6 + lat_offset(40.0))),
+        ),
+    )
+    .await;
+    let new_key = bts_matcher::cell_site_key(new_anchor);
+
+    run_matcher(&pool).await.expect("run 4").expect("a run");
+    assert!(
+        !site_rows(&pool).await.iter().any(|site| site.0 == old_key),
+        "the old key disappears again"
+    );
+    assert_eq!(
+        alias_rows(&pool).await,
+        vec![(old_key, new_key, "cluster_membership_changed".to_string(),)],
+        "ON CONFLICT updates the same alias row to the new target"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn cluster_matched_to_uke_does_not_create_a_uke_alias(pool: PgPool) {
+    set_cell_sequence(&pool, 1_000).await;
+    let first = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:uke-alias-a",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2)),
+        ),
+    )
+    .await;
+    let second = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:uke-alias-b",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(40.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool).await.expect("run 1").expect("a run");
+    let old_key = bts_matcher::cell_site_key(first.min(second));
+    assert_eq!(member_count(&pool, &old_key, "OPENCELLID").await, 2);
+    assert!(alias_rows(&pool).await.is_empty());
+
+    // The cells later match a UKE permit: their site becomes a `uke:` key, so
+    // the old `cell:` key must not alias a non-cell target.
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-UKE", "LTE", 52.2, 21.0).operator(plus, "ALIAS-UKE"),
+    )
+    .await;
+    for cell_id in [first, second] {
+        sqlx::query("UPDATE cell_sites SET mnc = 1 WHERE id = $1")
+            .bind(cell_id)
+            .execute(&pool)
+            .await
+            .expect("retarget the cell to a verified MNC");
+    }
+
+    run_matcher(&pool).await.expect("run 2").expect("a run");
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1);
+    assert!(sites[0].0.starts_with("uke:"));
+    assert_eq!(sites[0].2, "MATCHED");
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 2);
+    assert!(
+        !sites.iter().any(|site| site.0 == old_key),
+        "the old cell key is gone"
+    );
+    assert!(
+        alias_rows(&pool).await.is_empty(),
+        "a cell cluster that now matches UKE must not create a cell-to-uke alias"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn active_db_alias_matches_a_cell_with_an_otherwise_unknown_mnc(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-A", "LTE", 52.2, 21.0).operator(orange, "ALIAS-DB-A"),
+    )
+    .await;
+    insert_operator_alias(&pool, 260, 9, "orange", true).await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:db-alias",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1, "the aliased cell belongs to the UKE site");
+    assert_eq!(sites[0].1, "orange");
+    assert_eq!(sites[0].2, "MATCHED");
+    assert_eq!(member_count(&pool, &sites[0].0, "UKE").await, 1);
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn cell_without_db_alias_keeps_an_unknown_mnc_opencellid_only(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-B", "LTE", 52.2, 21.0).operator(orange, "ALIAS-DB-B"),
+    )
+    .await;
+    let cell_id = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:no-db-alias",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 2, "one UKE site and one cell-only site");
+    let uke = sites
+        .iter()
+        .find(|site| site.0.starts_with("uke:"))
+        .expect("UKE site");
+    assert_eq!(uke.2, "UKE_ONLY");
+    let cell = sites
+        .iter()
+        .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+        .expect("cell-only site");
+    assert_eq!(cell.1, "unknown");
+    assert_eq!(cell.2, "OPENCELLID_ONLY");
+    assert_eq!(member_count(&pool, &uke.0, "OPENCELLID").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn active_db_alias_overrides_the_constant_mnc_map(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-C", "LTE", 52.2, 21.0).operator(orange, "ALIAS-DB-C"),
+    )
+    .await;
+    // The built-in map resolves MNC 1 as Plus. This alias deliberately remaps
+    // it to Orange, so only the DB map can produce a match here.
+    insert_operator_alias(&pool, 260, 1, "orange", true).await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:db-override",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].1, "orange", "the active DB alias wins");
+    assert_eq!(sites[0].2, "MATCHED");
+    assert_eq!(member_count(&pool, &sites[0].0, "OPENCELLID").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn inactive_db_alias_falls_back_to_the_constant_mnc_map(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-D", "LTE", 52.2, 21.0).operator(plus, "ALIAS-DB-D"),
+    )
+    .await;
+    insert_operator_alias(&pool, 260, 1, "orange", false).await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:inactive-alias",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 1);
+    assert_eq!(
+        sites[0].1, "plus",
+        "an inactive alias must not override the built-in map"
+    );
+    assert_eq!(sites[0].2, "MATCHED");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn deleted_db_alias_falls_back_to_the_constant_mnc_map(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("ALIAS-DB-E", "LTE", 52.2, 21.0).operator(plus, "ALIAS-DB-E"),
+    )
+    .await;
+    insert_operator_alias(&pool, 260, 1, "orange", true).await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:deleted-alias",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+
+    // The active alias remaps MNC 1 to Orange, but there is no Orange UKE site,
+    // so the cell stays OpenCelliD-only even though the built-in plus match
+    // would succeed.
+    run_matcher(&pool)
+        .await
+        .expect("first matcher run")
+        .expect("a run");
+    let first = site_rows(&pool).await;
+    let cell = first
+        .iter()
+        .find(|site| site.0.starts_with("cell:"))
+        .expect("an OpenCelliD-only cell site");
+    assert_eq!(cell.1, "orange");
+    assert_eq!(cell.2, "OPENCELLID_ONLY");
+
+    sqlx::query("DELETE FROM bts_operator_mnc_aliases WHERE mcc = 260 AND mnc = 1")
+        .execute(&pool)
+        .await
+        .expect("delete the DB alias");
+
+    run_matcher(&pool)
+        .await
+        .expect("second matcher run")
+        .expect("a run");
+    let second = site_rows(&pool).await;
+    assert_eq!(second.len(), 1, "the cell now matches the plus UKE site");
+    assert_eq!(second[0].1, "plus");
+    assert_eq!(second[0].2, "MATCHED");
+    assert_eq!(member_count(&pool, &second[0].0, "OPENCELLID").await, 1);
+}
+
+async fn insert_override(
+    pool: &PgPool,
+    cell_site_id: i64,
+    action: &str,
+    target_site_key: Option<&str>,
+) {
+    sqlx::query(
+        "INSERT INTO bts_match_overrides (cell_site_id, action, target_site_key, reason)
+         VALUES ($1, $2, $3, 'test decision')",
+    )
+    .bind(cell_site_id)
+    .bind(action)
+    .bind(target_site_key)
+    .execute(pool)
+    .await
+    .expect("match override row");
+}
+
+async fn cell_member(pool: &PgPool, cell_site_id: i64) -> (String, String, i16) {
+    sqlx::query_as(
+        "SELECT site_key, match_method, confidence
+         FROM bts_site_members WHERE cell_site_id = $1",
+    )
+    .bind(cell_site_id)
+    .fetch_one(pool)
+    .await
+    .expect("cell member row")
+}
+
+async fn seed_ambiguous_pair(pool: &PgPool) -> (i32, i64) {
+    let play = seed_operator(pool, "P4 sp. z o.o.").await;
+    insert_uke(
+        pool,
+        &UkeSeed::new("OVR-A", "LTE", 52.2, 21.0).operator(play, "OVR-A"),
+    )
+    .await;
+    insert_uke(
+        pool,
+        &UkeSeed::new("OVR-B", "LTE", 52.2 + lat_offset(50.0), 21.0).operator(play, "OVR-B"),
+    )
+    .await;
+    let cell_id = insert_cell(
+        pool,
+        &CellSeed::new(
+            "LTE:260:6:1:ovr",
+            "LTE",
+            Some(6),
+            Some((21.0, 52.2 + lat_offset(25.0))),
+        ),
+    )
+    .await;
+    (play, cell_id)
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn match_override_attaches_an_ambiguous_cell_to_the_chosen_uke_site(pool: PgPool) {
+    let (play, cell_id) = seed_ambiguous_pair(&pool).await;
+    let target_key =
+        bts_matcher::uke_group_key(Some(play), Some("P4 sp. z o.o."), Some("OVR-A"), 52.2, 21.0);
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+    let before = site_rows(&pool).await;
+    let ambiguous = before
+        .iter()
+        .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+        .expect("the cell starts ambiguous");
+    assert_eq!(ambiguous.2, "AMBIGUOUS");
+
+    insert_override(&pool, cell_id, "MATCH", Some(&target_key)).await;
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with override")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(
+        sites.len(),
+        2,
+        "the override removes the standalone ambiguous site"
+    );
+    let matched = sites
+        .iter()
+        .find(|site| site.0 == target_key)
+        .expect("the chosen UKE site");
+    assert_eq!(matched.2, "MATCHED");
+    assert_eq!(
+        matched.4.as_deref(),
+        Some("manual_override"),
+        "the site is labelled as an admin manual override"
+    );
+    assert!(
+        matched.3 >= 90 && matched.3 <= 99,
+        "confidence {matched3} must stay within the derived 0-99 cap",
+        matched3 = matched.3
+    );
+    let other = sites
+        .iter()
+        .find(|site| site.0.starts_with("uke:") && site.0 != target_key)
+        .expect("the second UKE site");
+    assert_eq!(other.2, "UKE_ONLY");
+    assert_eq!(member_count(&pool, &other.0, "OPENCELLID").await, 0);
+
+    let (member_site, member_method, member_confidence) = cell_member(&pool, cell_id).await;
+    assert_eq!(member_site, target_key);
+    assert_eq!(member_method, "manual_override");
+    assert_eq!(
+        member_confidence, matched.3,
+        "the member confidence equals the site confidence"
+    );
+    assert_eq!(member_count(&pool, &target_key, "UKE").await, 1);
+    assert_eq!(member_count(&pool, &target_key, "OPENCELLID").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn match_override_confidence_uses_the_true_north_distance(pool: PgPool) {
+    let play = seed_operator(&pool, "P4 sp. z o.o.").await;
+    let target_lat = 52.2 + lat_offset(5_000.0);
+    insert_uke(
+        &pool,
+        &UkeSeed::new("OVR-FAR", "LTE", target_lat, 21.0).operator(play, "OVR-FAR"),
+    )
+    .await;
+    let target_key = bts_matcher::uke_group_key(
+        Some(play),
+        Some("P4 sp. z o.o."),
+        Some("OVR-FAR"),
+        target_lat,
+        21.0,
+    );
+    let cell_id = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:6:1:far", "LTE", Some(6), Some((21.0, 52.2)))
+            .range(500)
+            .samples(30),
+    )
+    .await;
+    insert_override(&pool, cell_id, "MATCH", Some(&target_key)).await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with a 5 km northward override")
+        .expect("a run");
+
+    let site = site_rows(&pool)
+        .await
+        .into_iter()
+        .find(|site| site.0 == target_key)
+        .expect("the chosen UKE site");
+    assert_eq!(site.2, "MATCHED");
+    assert_eq!(site.4.as_deref(), Some("manual_override"));
+    assert_eq!(
+        site.3, 0,
+        "5 km due north with a 500 m range must clamp confidence to 0, got {}",
+        site.3
+    );
+
+    let (_, method, confidence) = cell_member(&pool, cell_id).await;
+    assert_eq!(method, "manual_override");
+    assert_eq!(
+        confidence, 0,
+        "the member uses the same true-distance score"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn mixed_manual_and_automatic_members_keep_the_automatic_site_label(pool: PgPool) {
+    let play = seed_operator(&pool, "P4 sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("OVR-MIX", "LTE", 52.2, 21.0).operator(play, "OVR-MIX"),
+    )
+    .await;
+    let target_key = bts_matcher::uke_group_key(
+        Some(play),
+        Some("P4 sp. z o.o."),
+        Some("OVR-MIX"),
+        52.2,
+        21.0,
+    );
+
+    let manual_cell = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:6:1:mix-manual",
+            "LTE",
+            Some(6),
+            Some((21.0, 52.2 + lat_offset(10.0))),
+        )
+        .range(500)
+        .samples(30),
+    )
+    .await;
+    let automatic_cell = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:6:1:mix-auto",
+            "LTE",
+            Some(6),
+            Some((21.0, 52.2 + lat_offset(20.0))),
+        )
+        .range(500)
+        .samples(30),
+    )
+    .await;
+    insert_override(&pool, manual_cell, "MATCH", Some(&target_key)).await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with mixed manual and automatic members")
+        .expect("a run");
+
+    let site = site_rows(&pool)
+        .await
+        .into_iter()
+        .find(|site| site.0 == target_key)
+        .expect("the mixed UKE site");
+    assert_eq!(site.2, "MATCHED");
+    assert_eq!(
+        site.4.as_deref(),
+        Some("operator_tech_distance"),
+        "a group with an automatic member is not labelled wholly manual"
+    );
+    assert_eq!(
+        member_count(&pool, &target_key, "OPENCELLID").await,
+        2,
+        "both cells attach to the same UKE site"
+    );
+
+    let (_, manual_method, _) = cell_member(&pool, manual_cell).await;
+    assert_eq!(manual_method, "manual_override");
+    let (_, automatic_method, _) = cell_member(&pool, automatic_cell).await;
+    assert_eq!(automatic_method, "operator_tech_distance");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn leave_cell_only_override_removes_ambiguity_without_a_uke_match(pool: PgPool) {
+    let (_play, cell_id) = seed_ambiguous_pair(&pool).await;
+    insert_override(&pool, cell_id, "LEAVE_CELL_ONLY", None).await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(sites.len(), 3, "two UKE sites and one cell-only site");
+    assert!(
+        sites.iter().all(|site| site.2 != "AMBIGUOUS"),
+        "LEAVE_CELL_ONLY must never leave the cell ambiguous"
+    );
+    let cell_site = sites
+        .iter()
+        .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+        .expect("the cell keeps its own OpenCelliD-only site");
+    assert_eq!(cell_site.2, "OPENCELLID_ONLY");
+    assert_eq!(cell_site.4.as_deref(), Some("cell_cluster"));
+    for site in sites.iter().filter(|site| site.0.starts_with("uke:")) {
+        assert_eq!(site.2, "UKE_ONLY");
+        assert_eq!(
+            member_count(&pool, &site.0, "OPENCELLID").await,
+            0,
+            "a LEAVE_CELL_ONLY cell is never attached to a UKE site"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn revoked_override_restores_the_normal_ambiguous_result(pool: PgPool) {
+    let (play, cell_id) = seed_ambiguous_pair(&pool).await;
+    let target_key =
+        bts_matcher::uke_group_key(Some(play), Some("P4 sp. z o.o."), Some("OVR-A"), 52.2, 21.0);
+    insert_override(&pool, cell_id, "MATCH", Some(&target_key)).await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run")
+        .expect("a run");
+    assert_eq!(
+        site_rows(&pool)
+            .await
+            .iter()
+            .find(|site| site.0 == target_key)
+            .expect("the matched site")
+            .2,
+        "MATCHED"
+    );
+
+    sqlx::query("UPDATE bts_match_overrides SET revoked_at = now() WHERE cell_site_id = $1")
+        .bind(cell_id)
+        .execute(&pool)
+        .await
+        .expect("revoke the override");
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run after revoke")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    assert_eq!(
+        sites.len(),
+        3,
+        "the revoked override restores the ambiguous standalone site"
+    );
+    let ambiguous = sites
+        .iter()
+        .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+        .expect("the ambiguous cell site");
+    assert_eq!(ambiguous.2, "AMBIGUOUS");
+    assert_eq!(member_count(&pool, &target_key, "OPENCELLID").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn missing_or_incompatible_override_targets_are_skipped(pool: PgPool) {
+    let (_play, cell_id) = seed_ambiguous_pair(&pool).await;
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("OVR-ORG", "LTE", 52.6, 21.5).operator(orange, "OVR-ORG"),
+    )
+    .await;
+    let other_operator_key = bts_matcher::uke_group_key(
+        Some(orange),
+        Some("Orange Polska"),
+        Some("OVR-ORG"),
+        52.6,
+        21.5,
+    );
+
+    // A target that does not exist in the current UKE groups is skipped.
+    insert_override(&pool, cell_id, "MATCH", Some("uke:ffffffffffffffff")).await;
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with a missing target")
+        .expect("a run");
+    assert_eq!(
+        site_rows(&pool)
+            .await
+            .iter()
+            .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+            .expect("the cell keeps its ambiguous site")
+            .2,
+        "AMBIGUOUS",
+        "a missing target must not crash the rebuild nor attach the cell"
+    );
+
+    // A target of another operator violates the operator policy and is skipped.
+    sqlx::query("DELETE FROM bts_match_overrides WHERE cell_site_id = $1")
+        .bind(cell_id)
+        .execute(&pool)
+        .await
+        .expect("replace the override");
+    insert_override(&pool, cell_id, "MATCH", Some(&other_operator_key)).await;
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with an incompatible target")
+        .expect("a run");
+    let sites = site_rows(&pool).await;
+    assert_eq!(
+        sites
+            .iter()
+            .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+            .expect("the cell keeps its ambiguous site")
+            .2,
+        "AMBIGUOUS",
+        "an operator-incompatible target must fall back to the normal result"
+    );
+    assert_eq!(
+        member_count(&pool, &other_operator_key, "OPENCELLID").await,
+        0,
+        "the incompatible target never gains the cell"
+    );
+
+    // A same-operator target whose live technology is isolated (GSM-R never
+    // matches LTE) violates the technology policy and is skipped the same way.
+    sqlx::query("DELETE FROM bts_match_overrides WHERE cell_site_id = $1")
+        .bind(cell_id)
+        .execute(&pool)
+        .await
+        .expect("replace the override");
+    let play = seed_operator(&pool, "P4 sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("OVR-GSMR", "GSM-R", 52.7, 21.6).operator(play, "OVR-GSMR"),
+    )
+    .await;
+    let gsmr_key = bts_matcher::uke_group_key(
+        Some(play),
+        Some("P4 sp. z o.o."),
+        Some("OVR-GSMR"),
+        52.7,
+        21.6,
+    );
+    insert_override(&pool, cell_id, "MATCH", Some(&gsmr_key)).await;
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with a technology-incompatible target")
+        .expect("a run");
+    assert_eq!(
+        site_rows(&pool)
+            .await
+            .iter()
+            .find(|site| site.0 == bts_matcher::cell_site_key(cell_id))
+            .expect("the cell keeps its ambiguous site")
+            .2,
+        "AMBIGUOUS",
+        "a technology-incompatible target must fall back to the normal result"
+    );
+    assert_eq!(
+        member_count(&pool, &gsmr_key, "OPENCELLID").await,
+        0,
+        "the GSM-R target never gains the LTE cell"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn match_override_is_idempotent_across_rebuilds(pool: PgPool) {
+    let (play, cell_id) = seed_ambiguous_pair(&pool).await;
+    let target_key =
+        bts_matcher::uke_group_key(Some(play), Some("P4 sp. z o.o."), Some("OVR-A"), 52.2, 21.0);
+    insert_override(&pool, cell_id, "MATCH", Some(&target_key)).await;
+
+    run_matcher(&pool).await.expect("run 1").expect("a run");
+    let first_keys: Vec<String> =
+        sqlx::query_scalar("SELECT site_key FROM bts_sites ORDER BY site_key")
+            .fetch_all(&pool)
+            .await
+            .expect("first site keys");
+    let first_members = total_member_count(&pool).await;
+
+    run_matcher(&pool).await.expect("run 2").expect("a run");
+    let second_keys: Vec<String> =
+        sqlx::query_scalar("SELECT site_key FROM bts_sites ORDER BY site_key")
+            .fetch_all(&pool)
+            .await
+            .expect("second site keys");
+    let second_members = total_member_count(&pool).await;
+
+    assert_eq!(
+        first_keys, second_keys,
+        "overrides are stable across rebuilds"
+    );
+    assert_eq!(first_members, second_members);
+    let (member_site, member_method, _) = cell_member(&pool, cell_id).await;
+    assert_eq!(member_site, target_key);
+    assert_eq!(
+        member_method, "manual_override",
+        "the manual method survives the second rebuild"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn override_applies_under_the_least_privilege_role(pool: PgPool) {
+    let (play, cell_id) = seed_ambiguous_pair(&pool).await;
+    let target_key =
+        bts_matcher::uke_group_key(Some(play), Some("P4 sp. z o.o."), Some("OVR-A"), 52.2, 21.0);
+    insert_override(&pool, cell_id, "MATCH", Some(&target_key)).await;
+
+    let options = pool.connect_options().clone();
+    let role_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _metadata| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE rf_bts_matcher")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*options).clone())
+        .await
+        .expect("a pool running as rf_bts_matcher");
+
+    let policy = load_policy(&pool, bts_matcher::SOURCE)
+        .await
+        .expect("BTS_MATCH policy");
+    bts_matcher::run(&role_pool, &policy)
+        .await
+        .expect("the matcher role can read active overrides and rebuild")
+        .expect("a run");
+
+    let sites = site_rows(&pool).await;
+    let matched = sites
+        .iter()
+        .find(|site| site.0 == target_key)
+        .expect("the chosen UKE site");
+    assert_eq!(matched.2, "MATCHED");
+    assert_eq!(matched.4.as_deref(), Some("manual_override"));
 }
