@@ -108,7 +108,7 @@ describe('AdminBtsPage', () => {
       within(adminCard).getByText(/Aktywne nadpisania/),
     ).toBeInTheDocument()
     expect(
-      within(adminCard).getByText(/Aktywne aliasy operatorów/),
+      within(adminCard).getByText(/Aktywne aliasy \(MCC 260\)/),
     ).toBeInTheDocument()
 
     expect(screen.queryByText(/raw/i)).not.toBeInTheDocument()

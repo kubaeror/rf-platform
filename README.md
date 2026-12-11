@@ -1838,8 +1838,23 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `PATCH` | `/api/v1/admin/web-sdrs/{id}` | Update name, URL, location, bands, notes, or active state. |
 | `DELETE` | `/api/v1/admin/web-sdrs/{id}` | Delete a receiver and its checks. |
 | `GET` | `/api/v1/admin/alert-events` | Alert outbox with status filter; no endpoints, payloads, or dedupe keys. |
+| `GET` | `/api/v1/admin/bts/overview` | Read-only `BTS_MATCH` source, `bts-matcher` worker/run state, derived counts, and active admin decisions. |
+| `GET` | `/api/v1/admin/bts/operator-aliases` | Every MNC → operator alias, active or inactive. |
+| `POST` | `/api/v1/admin/bts/operator-aliases` | Create/upsert `{"mcc","mnc","operator_key","operator_name","is_active"}`; `mcc` defaults to 260. |
+| `PATCH` | `/api/v1/admin/bts/operator-aliases/{mcc}/{mnc}` | Update `operator_key`, `operator_name`, or `is_active`. |
+| `DELETE` | `/api/v1/admin/bts/operator-aliases/{mcc}/{mnc}` | Hard-delete an alias; the matcher falls back to its built-in map. |
+| `GET` | `/api/v1/admin/bts/ambiguous` | Gated-visible AMBIGUOUS cells with compatible UKE candidates and active overrides. |
+| `GET` | `/api/v1/admin/bts/overrides` | Every active match override. |
+| `POST` | `/api/v1/admin/bts/overrides` | Create `{"cell_site_id","action","target_site_key","reason"}`; `MATCH` validates the target with the matcher's operator/technology policy. |
+| `DELETE` | `/api/v1/admin/bts/overrides/{id}` | Soft-revoke an override; the next matcher run uses the automatic result. |
 
 An admin cannot deactivate or demote their own account.
+
+BTS admin routes require the `admin` role and mutations require CSRF. The
+overview and review queue expose derived summaries only — never raw payloads
+or source tokens. The matcher applies operator aliases only for
+MCC 260, and the overview counts that applied set; `MATCH` override targets
+must be current `uke:` sites compatible with the cell operator and technology.
 
 Password create/update/reset paths enforce 12–128 characters, reject a blank
 password, and reject a password equal to the target username (Unicode-aware,

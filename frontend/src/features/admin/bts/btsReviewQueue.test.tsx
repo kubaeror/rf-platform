@@ -4,7 +4,11 @@ import { http, HttpResponse } from 'msw'
 import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
+import {
+  BTS_OPENCELLID_ATTRIBUTION,
+  BTS_UKE_ATTRIBUTION,
+  BTS_UKE_LICENSE,
+} from '@/features/bts/bts'
 import { AdminBtsReviewQueuePage } from '@/routes/AdminBtsReviewQueuePage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -12,6 +16,7 @@ import type {
   BtsAmbiguousCandidate,
   BtsAmbiguousCell,
   BtsMatchOverride,
+  BtsOverviewResponse,
 } from '@/types/api'
 
 vi.mock('sonner', () => ({
@@ -23,6 +28,7 @@ vi.mock('sonner', () => ({
 
 const AMBIGUOUS_URI = '/api/v1/admin/bts/ambiguous'
 const OVERRIDES_URI = '/api/v1/admin/bts/overrides'
+const OVERVIEW_URI = '/api/v1/admin/bts/overview'
 
 beforeAll(() => {
   // Radix Dialog uses pointer-capture and scroll APIs that jsdom lacks.
@@ -36,12 +42,42 @@ beforeEach(() => {
   vi.clearAllMocks()
   server.use(
     http.get(OVERRIDES_URI, () => HttpResponse.json({ overrides: [] })),
+    http.get(OVERVIEW_URI, () => HttpResponse.json(makeOverview())),
   )
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
 })
+
+function makeOverview(
+  overrides: Partial<BtsOverviewResponse> = {},
+): BtsOverviewResponse {
+  return {
+    source: { key: 'BTS_MATCH', enabled: true, license_status: 'approved' },
+    worker: {
+      worker: 'bts-matcher',
+      status: 'OK',
+      enabled: true,
+      has_run: true,
+      last_started_at: '2026-12-09T10:00:00Z',
+      last_finished_at: '2026-12-09T10:05:00Z',
+      last_success_at: '2026-12-09T10:05:00Z',
+      last_error: null,
+    },
+    counts: {
+      bts_canonical_sites: 0,
+      bts_matched_sites: 0,
+      bts_ambiguous_sites: 0,
+      opencellid_cells: 0,
+    },
+    active_overrides: 0,
+    active_operator_aliases: 0,
+    last_matcher_success_at: '2026-12-09T10:05:00Z',
+    last_matcher_failure_at: null,
+    ...overrides,
+  }
+}
 
 function makeCandidate(
   overrides: Partial<BtsAmbiguousCandidate> = {},
@@ -158,14 +194,21 @@ describe('AdminBtsReviewQueuePage', () => {
     ).toBeInTheDocument()
   })
 
-  it('shows the exact OpenCelliD CC BY-SA attribution', async () => {
+  it('shows the exact UKE CC BY 4.0 and OpenCelliD CC BY-SA attribution', async () => {
     server.use(
       http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
     )
 
     renderPage()
 
-    const attribution = await screen.findByTestId(
+    const uke = await screen.findByTestId('bts-review-queue-uke-attribution')
+    expect(uke).toHaveTextContent(BTS_UKE_LICENSE)
+    expect(uke).toHaveTextContent(BTS_UKE_ATTRIBUTION)
+    expect(uke).toHaveTextContent(
+      `UKE — CC BY 4.0 (Urząd Komunikacji Elektronicznej)`,
+    )
+
+    const attribution = screen.getByTestId(
       'bts-review-queue-opencellid-attribution',
     )
     expect(attribution).toHaveTextContent(BTS_OPENCELLID_ATTRIBUTION)
@@ -381,7 +424,7 @@ describe('AdminBtsReviewQueuePage', () => {
     expect(toast.success).toHaveBeenCalled()
   })
 
-  it('shows the empty state when the queue is resolved', async () => {
+  it('shows the empty state when an enabled queue is genuinely empty', async () => {
     server.use(
       http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
     )
@@ -391,6 +434,99 @@ describe('AdminBtsReviewQueuePage', () => {
     expect(
       await screen.findByText(/Brak niejednoznacznych komórek/i),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('bts-review-queue-gated'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('bts-review-queue-not-run'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows a gated notice for a disabled source instead of the resolved empty state', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            source: {
+              key: 'BTS_MATCH',
+              enabled: false,
+              license_status: 'approved',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const notice = await screen.findByTestId('bts-review-queue-gated')
+    expect(notice).toHaveTextContent(/kolejka jest ukryta/i)
+    expect(
+      within(notice).getByRole('link', { name: 'Przejdź do przeglądu BTS' }),
+    ).toHaveAttribute('href', '/admin/bts')
+    expect(
+      screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows the gated notice when the licence is not approved', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            source: {
+              key: 'BTS_MATCH',
+              enabled: true,
+              license_status: 'pending',
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    expect(
+      await screen.findByTestId('bts-review-queue-gated'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows a not-run notice while the matcher has not run yet', async () => {
+    server.use(
+      http.get(AMBIGUOUS_URI, () => HttpResponse.json({ cells: [] })),
+      http.get(OVERVIEW_URI, () =>
+        HttpResponse.json(
+          makeOverview({
+            worker: {
+              worker: 'bts-matcher',
+              status: 'UNKNOWN',
+              enabled: true,
+              has_run: false,
+              last_started_at: null,
+              last_finished_at: null,
+              last_success_at: null,
+              last_error: null,
+            },
+          }),
+        ),
+      ),
+    )
+
+    renderPage()
+
+    const notice = await screen.findByTestId('bts-review-queue-not-run')
+    expect(notice).toHaveTextContent(/nie wykonał jeszcze żadnego przebiegu/i)
+    expect(
+      within(notice).getByRole('link', { name: 'Przejdź do przeglądu BTS' }),
+    ).toHaveAttribute('href', '/admin/bts')
+    expect(
+      screen.queryByText(/Brak niejednoznacznych komórek/i),
+    ).not.toBeInTheDocument()
   })
 
   it('shows an error state with retry when the queue fails', async () => {

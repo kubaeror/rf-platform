@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -11,13 +10,9 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { workerStatusLabel } from '@/features/admin/workers/useWorkers'
-import { apiFetch } from '@/lib/api'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
-import type { BtsOverviewResponse } from '@/types/api'
 
-export const BTS_OVERVIEW_QUERY_KEY = ['admin-bts-overview'] as const
-
-const OVERVIEW_URI = '/api/v1/admin/bts/overview'
+import { useBtsOverview } from './btsOverview'
 
 const LICENSE_LABELS: Record<string, string> = {
   approved: 'Zatwierdzona',
@@ -54,15 +49,6 @@ function sourceBadgeLabel(
     return 'Włączone, licencja odrzucona'
   }
   return 'Włączone, licencja niezatwierdzona'
-}
-
-/** The read-only D19 overview snapshot for the admin BTS page. */
-export function useBtsOverview() {
-  return useQuery<BtsOverviewResponse>({
-    queryKey: BTS_OVERVIEW_QUERY_KEY,
-    queryFn: ({ signal }) =>
-      apiFetch<BtsOverviewResponse>(OVERVIEW_URI, { signal }),
-  })
 }
 
 function OverviewCard({
@@ -264,7 +250,7 @@ export function BtsAdminPage() {
               value={formatCount(data.active_overrides)}
             />
             <DetailLine
-              label="Aktywne aliasy operatorów"
+              label="Aktywne aliasy (MCC 260)"
               value={formatCount(data.active_operator_aliases)}
             />
             <div className="mt-1 flex flex-wrap gap-2">

@@ -15,7 +15,11 @@ import {
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
-import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
+import {
+  BTS_OPENCELLID_ATTRIBUTION,
+  BTS_UKE_ATTRIBUTION,
+  BTS_UKE_LICENSE,
+} from '@/features/bts/bts'
 import { ApiError, apiFetch } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import type {
@@ -27,6 +31,12 @@ import type {
   BtsAmbiguousResponse,
   BtsOverrideAction,
 } from '@/types/api'
+
+import {
+  isBtsMatcherNotRun,
+  isBtsSourceGated,
+  useBtsOverview,
+} from './btsOverview'
 
 export const BTS_REVIEW_QUEUE_QUERY_KEY = ['admin-bts-review-queue'] as const
 export const BTS_ACTIVE_OVERRIDES_QUERY_KEY = [
@@ -541,6 +551,7 @@ function CellCard({
 
 export function BtsReviewQueuePage() {
   const { data, isPending, isError, refetch } = useAmbiguousCells()
+  const overview = useBtsOverview()
   const {
     data: overridesData,
     isPending: overridesPending,
@@ -551,6 +562,12 @@ export function BtsReviewQueuePage() {
 
   const cells = data?.cells ?? []
   const activeOverrides = overridesData?.overrides ?? []
+  const sourceGated =
+    overview.data !== undefined && isBtsSourceGated(overview.data.source)
+  const matcherNotRun =
+    overview.data !== undefined &&
+    !sourceGated &&
+    isBtsMatcherNotRun(overview.data.worker)
   const [decision, setDecision] = useState<PendingDecision | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<BtsMatchOverride | null>(null)
   const [revokeError, setRevokeError] = useState<string | null>(null)
@@ -587,6 +604,12 @@ export function BtsReviewQueuePage() {
           następnym uruchomieniu matchera BTS (co godzinę).
         </p>
         <p
+          data-testid="bts-review-queue-uke-attribution"
+          className="max-w-3xl text-xs text-muted-foreground"
+        >
+          {`UKE — ${BTS_UKE_LICENSE} (${BTS_UKE_ATTRIBUTION})`}
+        </p>
+        <p
           data-testid="bts-review-queue-opencellid-attribution"
           className="max-w-3xl text-xs text-muted-foreground"
         >
@@ -617,10 +640,52 @@ export function BtsReviewQueuePage() {
       ) : null}
 
       {!isPending && !isError && cells.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak niejednoznacznych komórek. Matcher dopasował wszystko albo
-          kolejka jest już rozpatrzona.
-        </p>
+        overview.isPending ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Sprawdzanie stanu źródła BTS…
+          </p>
+        ) : sourceGated ? (
+          <div
+            role="status"
+            data-testid="bts-review-queue-gated"
+            className="max-w-3xl rounded-lg border p-3 text-sm"
+          >
+            <p>
+              Źródło BTS_MATCH jest wyłączone albo jego licencja nie jest
+              zatwierdzona — kolejka jest ukryta, dopóki źródło nie zostanie
+              włączone i zatwierdzone.
+            </p>
+            <Link
+              to="/admin/bts"
+              className="mt-2 inline-block underline underline-offset-4"
+            >
+              Przejdź do przeglądu BTS
+            </Link>
+          </div>
+        ) : matcherNotRun ? (
+          <div
+            role="status"
+            data-testid="bts-review-queue-not-run"
+            className="max-w-3xl rounded-lg border p-3 text-sm"
+          >
+            <p>
+              Matcher BTS jest wyłączony albo nie wykonał jeszcze żadnego
+              przebiegu — kolejka pojawi się po pierwszym uruchomieniu
+              matchera.
+            </p>
+            <Link
+              to="/admin/bts"
+              className="mt-2 inline-block underline underline-offset-4"
+            >
+              Przejdź do przeglądu BTS
+            </Link>
+          </div>
+        ) : (
+          <p role="status" className="text-sm text-muted-foreground">
+            Brak niejednoznacznych komórek. Matcher dopasował wszystko albo
+            kolejka jest już rozpatrzona.
+          </p>
+        )
       ) : null}
 
       {!isError && cells.length > 0 ? (

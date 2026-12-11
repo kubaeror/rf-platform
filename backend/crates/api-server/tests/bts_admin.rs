@@ -19,19 +19,20 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use api_server::db::bts_admin::{
-    CANDIDATE_RADIUS_M as API_CANDIDATE_RADIUS_M,
+    CANDIDATE_RADIUS_M as API_CANDIDATE_RADIUS_M, operator_key_for_mnc as api_operator_key_for_mnc,
     technologies_compatible as api_technologies_compatible,
 };
 use api_server::{Role, app};
 use worker_runtime::sources::bts_matcher::{
     CANDIDATE_RADIUS_M as MATCHER_CANDIDATE_RADIUS_M,
+    operator_key_for_mnc as matcher_operator_key_for_mnc,
     technologies_compatible as matcher_technologies_compatible,
 };
 
 use common::{CookieJar, body_json, login_as_admin, login_ok, request, seed_user, send, state};
 
 #[test]
-fn api_candidate_radius_and_technology_policy_match_the_matcher() {
+fn api_candidate_radius_technology_and_operator_policy_match_the_matcher() {
     assert_eq!(
         API_CANDIDATE_RADIUS_M, MATCHER_CANDIDATE_RADIUS_M,
         "the ambiguous listing must use the matcher's search window"
@@ -61,6 +62,36 @@ fn api_candidate_radius_and_technology_policy_match_the_matcher() {
     assert!(!api_technologies_compatible("CDMA", "LTE"));
     assert!(!api_technologies_compatible("IOT", "LTE"));
     assert!(!api_technologies_compatible("UNKNOWN", "LTE"));
+
+    // The override validator resolves the cell operator with the matcher's
+    // alias-first/built-in-map fallback, so both copies must agree for every
+    // MNC the admin API accepts.
+    for mnc in [
+        None,
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(6),
+        Some(9),
+        Some(260),
+    ] {
+        assert_eq!(
+            api_operator_key_for_mnc(mnc),
+            matcher_operator_key_for_mnc(mnc),
+            "API and matcher disagree on the built-in operator key for {mnc:?}"
+        );
+    }
+    for mnc in 0..=999 {
+        assert_eq!(
+            api_operator_key_for_mnc(Some(mnc)),
+            matcher_operator_key_for_mnc(Some(mnc)),
+            "API and matcher disagree on the built-in operator key for MNC {mnc}"
+        );
+    }
+    assert_eq!(api_operator_key_for_mnc(Some(6)), "play");
+    assert_eq!(api_operator_key_for_mnc(Some(9)), "unknown");
+    assert_eq!(api_operator_key_for_mnc(None), "unknown");
 }
 
 const IP_ALIAS_CRUD: &str = "198.51.100.60";
@@ -848,6 +879,31 @@ async fn override_admin_crud_validates_requires_csrf_and_soft_revokes(pool: PgPo
     .await;
     insert_ambiguous_cell(&state.db, cell_id, "play").await;
 
+    // Two current UKE targets the matcher would skip for this cell: a
+    // different operator and an isolated technology.
+    insert_uke_site(
+        &state.db,
+        "uke:dddddddddddddddd",
+        "orange",
+        "LTE",
+        "PERMIT-D",
+        "SITE-D",
+        52.2,
+        21.0,
+    )
+    .await;
+    insert_uke_site(
+        &state.db,
+        "uke:eeeeeeeeeeeeeeee",
+        "play",
+        "GSM-R",
+        "PERMIT-E",
+        "SITE-E",
+        52.2,
+        21.0,
+    )
+    .await;
+
     let response = send(
         &app,
         request(
@@ -922,6 +978,18 @@ async fn override_admin_crud_validates_requires_csrf_and_soft_revokes(pool: PgPo
             "target_site_key": "uke:ffffffffffffffff",
             "reason": "one",
         }),
+        json!({
+            "cell_site_id": cell_id,
+            "action": "MATCH",
+            "target_site_key": "uke:dddddddddddddddd",
+            "reason": "one",
+        }),
+        json!({
+            "cell_site_id": cell_id,
+            "action": "MATCH",
+            "target_site_key": "uke:eeeeeeeeeeeeeeee",
+            "reason": "one",
+        }),
     ] {
         let response = send(
             &app,
@@ -941,6 +1009,12 @@ async fn override_admin_crud_validates_requires_csrf_and_soft_revokes(pool: PgPo
             "payload must be rejected: {payload}"
         );
     }
+
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM bts_match_overrides")
+        .fetch_one(&state.db)
+        .await
+        .expect("override count");
+    assert_eq!(rows, 0, "a rejected MATCH target must not write a row");
 
     let response = send(
         &app,
@@ -1122,6 +1196,155 @@ async fn override_admin_crud_validates_requires_csrf_and_soft_revokes(pool: PgPo
     .await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(body_json(response).await["action"], "LEAVE_CELL_ONLY");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn match_override_target_uses_the_alias_first_operator_policy(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _admin_id) = login_as_admin(
+        &state.db,
+        &state,
+        &app,
+        "198.51.100.73",
+        "override-policy-admin",
+        "override policy admin password",
+    )
+    .await;
+
+    insert_uke_site(
+        &state.db,
+        "uke:1111111111111111",
+        "play",
+        "LTE",
+        "PERMIT-PLA",
+        "SITE-PLA",
+        52.2,
+        21.0,
+    )
+    .await;
+    insert_uke_site(
+        &state.db,
+        "uke:2222222222222222",
+        "orange",
+        "LTE",
+        "PERMIT-ORA",
+        "SITE-ORA",
+        52.2,
+        21.0,
+    )
+    .await;
+    insert_uke_site(
+        &state.db,
+        "uke:3333333333333333",
+        "play",
+        "GSM-R",
+        "PERMIT-GSR",
+        "SITE-GSR",
+        52.2,
+        21.0,
+    )
+    .await;
+    let cell_id = insert_cell(
+        &state.db,
+        "LTE:260:6:100:500",
+        "LTE",
+        Some(6),
+        true,
+        52.2,
+        21.0,
+    )
+    .await;
+    insert_ambiguous_cell(&state.db, cell_id, "play").await;
+
+    // The built-in MNC 6 map says `play`: a different operator and an
+    // isolated technology are both rejected before any row is written.
+    for target in ["uke:2222222222222222", "uke:3333333333333333"] {
+        let response = send(
+            &app,
+            request(
+                Method::POST,
+                OVERRIDES_URI,
+                "198.51.100.73",
+                &jar,
+                true,
+                Some(json!({
+                    "cell_site_id": cell_id,
+                    "action": "MATCH",
+                    "target_site_key": target,
+                    "reason": "test polityki",
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "an incompatible MATCH target must be rejected: {target}"
+        );
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM bts_match_overrides")
+        .fetch_one(&state.db)
+        .await
+        .expect("override count");
+    assert_eq!(rows, 0, "rejected targets must not write a row");
+
+    // An active MCC 260 alias takes precedence over the built-in map, exactly
+    // like the matcher: the orange site becomes the compatible target and the
+    // built-in `play` site no longer is.
+    sqlx::query(
+        "INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key, is_active)
+         VALUES (260, 6, 'orange', true)",
+    )
+    .execute(&state.db)
+    .await
+    .expect("active MCC 260 alias");
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            OVERRIDES_URI,
+            "198.51.100.73",
+            &jar,
+            true,
+            Some(json!({
+                "cell_site_id": cell_id,
+                "action": "MATCH",
+                "target_site_key": "uke:1111111111111111",
+                "reason": "test polityki",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "the alias remaps MNC 6 to orange, so the play target is incompatible"
+    );
+
+    let response = send(
+        &app,
+        request(
+            Method::POST,
+            OVERRIDES_URI,
+            "198.51.100.73",
+            &jar,
+            true,
+            Some(json!({
+                "cell_site_id": cell_id,
+                "action": "MATCH",
+                "target_site_key": "uke:2222222222222222",
+                "reason": "test polityki",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = body_json(response).await;
+    assert_eq!(created["target_site_key"], "uke:2222222222222222");
+    assert_eq!(created["action"], "MATCH");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -1344,10 +1567,13 @@ async fn overview_reports_counts_and_last_matcher_run_error(pool: PgPool) {
     )
     .await;
 
-    // One active and one inactive alias; one active and one revoked override.
+    // Only active MCC 260 aliases are applied by the matcher and counted: an
+    // active foreign-MCC row and an inactive MCC 260 row stay out. One active
+    // and one revoked override.
     sqlx::query(
         "INSERT INTO bts_operator_mnc_aliases (mcc, mnc, operator_key, is_active)
-         VALUES (260, 6, 'play', true), (260, 9, 'orange', false)",
+         VALUES (260, 6, 'play', true), (262, 9, 'orange', true),
+                (260, 12, 'plus', false)",
     )
     .execute(&state.db)
     .await

@@ -13,7 +13,7 @@
 //!
 //! D19 adds the read-only overview: `GET /admin/bts/overview` (GET only)
 //! summarises the `BTS_MATCH` source, the `bts-matcher` worker and its last
-//! runs, derived counts, and active override/alias totals.
+//! runs, derived counts, and active override/applied MCC 260 alias totals.
 
 use axum::Extension;
 use axum::Json;
@@ -195,8 +195,9 @@ pub async fn list_overrides(
 }
 
 /// Create one active match override. Validates the cell, the action/target
-/// pair, and a current `uke:` target; the partial unique index rejects a
-/// second active override for the same cell with a 409.
+/// pair, and that a `MATCH` target is a current `uke:` site compatible with
+/// the cell under the matcher's operator/technology policy; the partial unique
+/// index rejects a second active override for the same cell with a 409.
 pub async fn create_override(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
@@ -204,19 +205,9 @@ pub async fn create_override(
 ) -> Result<(StatusCode, Json<BtsMatchOverride>), ApiError> {
     let action = normalize_override_action(&payload.action)?;
     let target_site_key = match action {
-        "MATCH" => {
-            let target = payload.target_site_key.as_deref().ok_or_else(|| {
-                ApiError::bad_request("MATCH wymaga target_site_key (obecnego BTS uke:)")
-            })?;
-            if !target.starts_with("uke:")
-                || !bts_admin::current_uke_site_exists(&state.db, target).await?
-            {
-                return Err(ApiError::bad_request(
-                    "target_site_key musi wskazywać obecny BTS uke:",
-                ));
-            }
-            Some(target.to_string())
-        }
+        "MATCH" => Some(payload.target_site_key.as_deref().ok_or_else(|| {
+            ApiError::bad_request("MATCH wymaga target_site_key (obecnego BTS uke:)")
+        })?),
         "LEAVE_CELL_ONLY" => {
             if payload.target_site_key.is_some() {
                 return Err(ApiError::bad_request(
@@ -227,20 +218,40 @@ pub async fn create_override(
         }
         _ => unreachable!("normalize_override_action only returns the two actions"),
     };
-    let reason = normalize_reason(&payload.reason)?;
 
-    if !bts_admin::active_opencellid_cell_exists(&state.db, payload.cell_site_id).await? {
-        return Err(ApiError::bad_request(
-            "nie znaleziono aktywnej komórki OpenCelliD",
-        ));
+    let cell = bts_admin::active_opencellid_cell(&state.db, payload.cell_site_id)
+        .await?
+        .ok_or_else(|| ApiError::bad_request("nie znaleziono aktywnej komórki OpenCelliD"))?;
+
+    if let Some(target) = target_site_key {
+        if !target.starts_with("uke:") {
+            return Err(ApiError::bad_request(
+                "target_site_key musi wskazywać obecny BTS uke:",
+            ));
+        }
+        match bts_admin::check_match_override_target(&state.db, &cell, target).await? {
+            bts_admin::MatchOverrideTarget::Compatible => {}
+            bts_admin::MatchOverrideTarget::Missing => {
+                return Err(ApiError::bad_request(
+                    "target_site_key musi wskazywać obecny BTS uke:",
+                ));
+            }
+            bts_admin::MatchOverrideTarget::Incompatible => {
+                return Err(ApiError::bad_request(
+                    "target_site_key jest niekompatybilny z komórką (operator lub technologia) — wybierz kandydata z kolejki",
+                ));
+            }
+        }
     }
+
+    let reason = normalize_reason(&payload.reason)?;
 
     let saved = bts_admin::create_match_override(
         &state.db,
         &NewMatchOverride {
             cell_site_id: payload.cell_site_id,
             action,
-            target_site_key,
+            target_site_key: target_site_key.map(str::to_string),
             reason,
             created_by: Some(user.id),
         },

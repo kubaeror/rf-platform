@@ -17,8 +17,8 @@
 //!
 //! The third surface is the D19 read-only overview: `BTS_MATCH` source state,
 //! the `bts-matcher` heartbeat and run history, derived counts with
-//! `DataStatusCounts` semantics, and active override/alias totals. It writes
-//! nothing and never selects raw payloads.
+//! `DataStatusCounts` semantics, and active override/applied MCC 260 alias
+//! totals. It writes nothing and never selects raw payloads.
 
 use std::collections::BTreeMap;
 
@@ -37,6 +37,24 @@ use crate::models::{
 /// The only operator keys the matcher knows. `unknown` is deliberately absent:
 /// an alias must never turn an unknown MNC into an automatic match.
 pub const OPERATOR_KEYS: [&str; 4] = ["plus", "t-mobile", "orange", "play"];
+
+/// The matcher's verified built-in Polish MNC map. Public so the parity test
+/// can pin this API copy against `worker_runtime::sources::bts_matcher`.
+pub const POLISH_MNCS: [(i16, &str); 4] =
+    [(1, "plus"), (2, "t-mobile"), (3, "orange"), (6, "play")];
+
+/// The built-in operator key for a cell MNC: the fallback the matcher uses
+/// when no active MCC 260 admin alias applies.
+pub fn operator_key_for_mnc(mnc: Option<i16>) -> &'static str {
+    let Some(mnc) = mnc else {
+        return "unknown";
+    };
+    POLISH_MNCS
+        .iter()
+        .find(|(candidate, _)| *candidate == mnc)
+        .map(|(_, key)| *key)
+        .unwrap_or("unknown")
+}
 
 const ALIAS_COLUMNS: &str = "mcc, mnc, operator_key, operator_name, source_key, \
      is_active, created_by, created_at, updated_at";
@@ -337,19 +355,36 @@ pub async fn revoke_match_override(
     Ok(revoked > 0)
 }
 
-/// Returns true when `cell_site_id` is an active OpenCelliD observation.
-pub async fn active_opencellid_cell_exists(
+/// One active OpenCelliD observation, reduced to the fields the override
+/// validator and the matcher use to resolve operator/radio compatibility.
+pub struct OverrideCell {
+    pub radio: String,
+    pub mnc: Option<i16>,
+}
+
+/// Whether a `MATCH` override target is applicable under the matcher's
+/// operator/technology policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchOverrideTarget {
+    Compatible,
+    /// Not a current derived `uke:` site.
+    Missing,
+    /// A current `uke:` site the matcher would always skip.
+    Incompatible,
+}
+
+/// The active OpenCelliD observation behind an override, or `None` when the id
+/// is unknown or inactive.
+pub async fn active_opencellid_cell(
     pool: &PgPool,
     cell_site_id: i64,
-) -> Result<bool, ApiError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM cell_sites
-             WHERE id = $1 AND source_key = 'OPENCELLID' AND active
-         )",
+) -> Result<Option<OverrideCell>, ApiError> {
+    let row: Option<(String, Option<i16>)> = sqlx::query_as(
+        "SELECT radio, mnc FROM cell_sites
+          WHERE id = $1 AND source_key = 'OPENCELLID' AND active",
     )
     .bind(cell_site_id)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
     .map_err(|error| {
         query_error(
@@ -358,21 +393,59 @@ pub async fn active_opencellid_cell_exists(
             "nie udało się sprawdzić komórki BTS",
             error,
         )
-    })
+    })?;
+
+    Ok(row.map(|(radio, mnc)| OverrideCell { radio, mnc }))
 }
 
-/// Returns true when `site_key` is a current derived UKE site (a `uke:` key
-/// present in `bts_sites`). The matcher applies the same existence check
-/// against its freshly built UKE groups at the next rebuild.
-pub async fn current_uke_site_exists(pool: &PgPool, site_key: &str) -> Result<bool, ApiError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM bts_sites
-             WHERE site_key = $1 AND site_key LIKE 'uke:%'
-         )",
+/// The cell operator as the matcher resolves it: an active MCC 260 admin alias
+/// first, then the verified built-in map. Unsupported alias keys are ignored
+/// defensively, exactly like the matcher's loader.
+async fn cell_operator_key(pool: &PgPool, mnc: Option<i16>) -> Result<String, ApiError> {
+    let Some(mnc) = mnc else {
+        return Ok("unknown".to_string());
+    };
+
+    let alias: Option<String> = sqlx::query_scalar(
+        "SELECT operator_key FROM bts_operator_mnc_aliases
+          WHERE mcc = 260 AND mnc = $1 AND is_active",
     )
-    .bind(site_key)
-    .fetch_one(pool)
+    .bind(mnc)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts override cell operator",
+            "BTS override cell operator check failed",
+            "nie udało się sprawdzić operatora komórki BTS",
+            error,
+        )
+    })?;
+
+    if let Some(alias) = alias.filter(|key| OPERATOR_KEYS.contains(&key.as_str())) {
+        return Ok(alias);
+    }
+
+    Ok(operator_key_for_mnc(Some(mnc)).to_string())
+}
+
+/// Validates a `MATCH` target with the same policy the matcher applies: the
+/// target must be a current `uke:` site whose operator key equals the cell
+/// operator (active MCC 260 alias first, built-in map fallback) and whose live
+/// UKE technologies are compatible with the cell radio. Distance is not gated:
+/// the matcher deliberately applies a manual match at any distance and only
+/// uses the distance/range formula for its confidence.
+pub async fn check_match_override_target(
+    pool: &PgPool,
+    cell: &OverrideCell,
+    target_site_key: &str,
+) -> Result<MatchOverrideTarget, ApiError> {
+    let target_operator: Option<String> = sqlx::query_scalar(
+        "SELECT operator_key FROM bts_sites
+          WHERE site_key = $1 AND site_key LIKE 'uke:%'",
+    )
+    .bind(target_site_key)
+    .fetch_optional(pool)
     .await
     .map_err(|error| {
         query_error(
@@ -381,6 +454,50 @@ pub async fn current_uke_site_exists(pool: &PgPool, site_key: &str) -> Result<bo
             "nie udało się sprawdzić celu nadpisania BTS",
             error,
         )
+    })?;
+
+    let Some(target_operator) = target_operator else {
+        return Ok(MatchOverrideTarget::Missing);
+    };
+
+    let live_techs: Vec<String> = sqlx::query_scalar(
+        "SELECT COALESCE(
+                    (SELECT array_agg(DISTINCT tech ORDER BY tech)
+                       FROM (
+                           SELECT n.network_type AS tech
+                             FROM bts_site_members m
+                             JOIN network_sites n ON n.id = m.network_site_id
+                            WHERE m.site_key = $1
+                              AND m.source_key = 'UKE'
+                              AND n.status IN ('ACTIVE', 'EXPIRED')
+                       ) live_techs),
+                    ARRAY[]::text[]
+                )",
+    )
+    .bind(target_site_key)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        query_error(
+            "admin bts override target technologies",
+            "BTS override target technology check failed",
+            "nie udało się sprawdzić technologii celu nadpisania BTS",
+            error,
+        )
+    })?;
+
+    let cell_operator = cell_operator_key(pool, cell.mnc).await?;
+    let cell_radio = cell.radio.trim().to_ascii_uppercase();
+    let compatible = cell_operator != "unknown"
+        && target_operator == cell_operator
+        && live_techs
+            .iter()
+            .any(|tech| technologies_compatible(tech, &cell_radio));
+
+    Ok(if compatible {
+        MatchOverrideTarget::Compatible
+    } else {
+        MatchOverrideTarget::Incompatible
     })
 }
 
@@ -644,7 +761,8 @@ pub async fn load_bts_overview(pool: &PgPool) -> Result<BtsOverviewResponse, Api
               WHERE source_key = 'OPENCELLID' AND active) AS opencellid_cells, \
              (SELECT count(*) FROM bts_match_overrides WHERE revoked_at IS NULL) \
                  AS active_overrides, \
-             (SELECT count(*) FROM bts_operator_mnc_aliases WHERE is_active) \
+             (SELECT count(*) FROM bts_operator_mnc_aliases \
+              WHERE is_active AND mcc = 260) \
                  AS active_operator_aliases, \
              COALESCE( \
                  (SELECT max(COALESCE(finished_at, started_at)) FROM worker_runs \
