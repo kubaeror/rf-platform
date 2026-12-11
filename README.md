@@ -1838,7 +1838,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `PATCH` | `/api/v1/admin/web-sdrs/{id}` | Update name, URL, location, bands, notes, or active state. |
 | `DELETE` | `/api/v1/admin/web-sdrs/{id}` | Delete a receiver and its checks. |
 | `GET` | `/api/v1/admin/alert-events` | Alert outbox with status filter; no endpoints, payloads, or dedupe keys. |
-| `GET` | `/api/v1/admin/bts/overview` | Read-only `BTS_MATCH` source, `bts-matcher` worker/run state, derived counts, and active admin decisions. |
+| `GET` | `/api/v1/admin/bts/overview` | Read-only source state for `BTS_MATCH` and `OPENCELLID`, `bts-matcher` worker/run state, derived counts, and active admin decisions. |
 | `GET` | `/api/v1/admin/bts/operator-aliases` | Every MNC → operator alias, active or inactive. |
 | `POST` | `/api/v1/admin/bts/operator-aliases` | Create/upsert `{"mcc","mnc","operator_key","operator_name","is_active"}`; `mcc` defaults to 260. |
 | `PATCH` | `/api/v1/admin/bts/operator-aliases/{mcc}/{mnc}` | Update `operator_key`, `operator_name`, or `is_active`. |
