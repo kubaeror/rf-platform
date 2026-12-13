@@ -213,6 +213,11 @@ GRANT SELECT ON TABLE _sqlx_migrations, spatial_ref_sys TO rf_api;
 -- rf_api even though the generic loop above grants DML on application tables.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE bts_site_aliases FROM rf_api;
 GRANT SELECT ON TABLE bts_site_aliases TO rf_api;
+-- 0044 BTS site events are matcher-owned history. The API reads the change
+-- stream but never inserts or prunes it; keep it SELECT-only for rf_api even
+-- though the generic loop above grants DML on application tables.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE bts_site_events FROM rf_api;
+GRANT SELECT ON TABLE bts_site_events TO rf_api;
 -- D12 admin MNC aliases are the opposite: the API owns the admin CRUD. The
 -- generic loop above already grants rf_api SELECT/INSERT/UPDATE/DELETE; the
 -- matcher only reads the table (see its grant list below). The D01 admin
@@ -288,7 +293,8 @@ GRANT SELECT ON TABLE
     live_repeater_history,
     live_repeaters,
     ingest_runs,
-    stations
+    stations,
+    bts_site_events
 TO rf_watchdog;
 
 -- rf_backup: read-only access for pg_dump, including materialized views.
@@ -316,19 +322,20 @@ TO rf_maint;
 GRANT SELECT ON TABLE operators, station_history, network_sites TO rf_maint;
 
 -- Keep in sync with the `rf_bts_matcher` grant matrix in migrations 0040,
--- 0041, 0042, and 0043. The migration copy is required because `#[sqlx::test]`
+-- 0041, 0042, 0043, and 0044. The migration copy is required because `#[sqlx::test]`
 -- runs migrations only on a fresh database; this bootstrap copy is required
 -- after a restore because PostGIS dumps contain no roles. CI runs
 -- `bts_schema.rs` and `check-db-roles.sh`, which together catch drift.
 --
 -- rf_bts_matcher: the DB-only derived BTS matcher. It reads the raw UKE and
--- OpenCelliD inputs, the catalogs, the admin MNC alias map, and the admin
--- match overrides, writes only the three derived `bts_*` tables, and records
--- its own heartbeat/run/freshness. It has no DML on `network_sites`,
--- `cell_sites`, `bts_operator_mnc_aliases`, or `bts_match_overrides`; all are
--- SELECT-only. `spatial_ref_sys` is the PostGIS SRID catalog that
--- ST_Transform/ST_ClusterDBSCAN resolve SRIDs through, so it is SELECT-only
--- here too.
+-- OpenCelliD inputs, the catalogs, the admin MNC alias map, the admin match
+-- overrides, and its `alert_scan_state` cursor, writes the three derived
+-- `bts_*` tables, appends/prunes the `bts_site_events` history stream, and
+-- records its own heartbeat/run/freshness. It has no DML on `network_sites`,
+-- `cell_sites`, `bts_operator_mnc_aliases`, `bts_match_overrides`, or
+-- `alert_scan_state`; all are SELECT-only. `spatial_ref_sys` is the PostGIS
+-- SRID catalog that ST_Transform/ST_ClusterDBSCAN resolve SRIDs through, so it
+-- is SELECT-only here too.
 GRANT SELECT ON TABLE
     network_sites,
     cell_sites,
@@ -339,7 +346,8 @@ GRANT SELECT ON TABLE
     worker_catalog,
     worker_heartbeats,
     bts_operator_mnc_aliases,
-    bts_match_overrides
+    bts_match_overrides,
+    alert_scan_state
 TO rf_bts_matcher;
 GRANT INSERT, UPDATE ON TABLE
     worker_heartbeats,
@@ -351,15 +359,18 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     bts_site_members,
     bts_site_aliases
 TO rf_bts_matcher;
+-- The event log is append-only history: the matcher may read, append, and
+-- prune by the retained cursor, but never UPDATE an event.
+GRANT SELECT, INSERT, DELETE ON TABLE bts_site_events TO rf_bts_matcher;
 
 -- Every service role except the BTS matcher may use every application
 -- sequence. Identity/uuid defaults do not need a sequence; these support the
 -- bigserial history and ingest tables. The matcher needs only the derived
--- member id sequence and the shared worker-run id sequence.
+-- member id, site-event id, and shared worker-run id sequences.
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
 GRANT USAGE ON SEQUENCE
-    bts_site_members_id_seq, worker_runs_id_seq
+    bts_site_members_id_seq, bts_site_events_id_seq, worker_runs_id_seq
 TO rf_bts_matcher;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011

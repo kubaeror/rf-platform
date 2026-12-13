@@ -2107,4 +2107,131 @@ BEGIN
   END IF;
 END $$;
 
+-- 0044 BTS site events: a valid event persists, every named check rejects its
+-- invalid value, the log survives a derived-site rebuild (no FK), and a
+-- BTS_SITE alert entity is accepted while an unknown entity type is not.
+DO $$
+DECLARE
+  v_site_key constant text := 'uke:bbbbbbbbbbbbbbbb';
+  v_rebuild_key constant text := 'uke:1234567890abcdef';
+  v_event_id bigint;
+  v_rebuild_event_id bigint;
+  v_user uuid;
+  v_watchdog uuid;
+BEGIN
+  INSERT INTO bts_site_events
+      (event_type, site_key, operator_key, match_state, confidence,
+       location, match_method, summary)
+  VALUES
+      ('BTS_NEW', v_site_key, 'orange', 'MATCHED', 95,
+       ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography,
+       'operator_tech_distance', '{"reason":"check"}'::jsonb)
+  RETURNING id INTO v_event_id;
+
+  IF NOT EXISTS (SELECT 1 FROM bts_site_events WHERE id = v_event_id) THEN
+    RAISE EXCEPTION 'a valid bts site event was not persisted';
+  END IF;
+
+  BEGIN
+    INSERT INTO bts_site_events
+        (event_type, site_key, operator_key, match_state, confidence)
+    VALUES ('BTS_UNKNOWN', v_site_key, 'orange', 'MATCHED', 95);
+    RAISE EXCEPTION 'unknown bts site event type accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_events
+        (event_type, site_key, operator_key, match_state, confidence)
+    VALUES ('BTS_NEW', v_site_key, 'orange', 'MATCHED', 101);
+    RAISE EXCEPTION 'out-of-range bts site event confidence accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_events
+        (event_type, site_key, operator_key, match_state, confidence)
+    VALUES ('BTS_NEW', v_site_key, 'orange', 'UNKNOWN', 95);
+    RAISE EXCEPTION 'unknown bts site match state accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_events
+        (event_type, site_key, operator_key, match_state, confidence)
+    VALUES ('BTS_NEW', 'uke:XYZ', 'orange', 'MATCHED', 95);
+    RAISE EXCEPTION 'malformed bts site key accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO bts_site_events
+        (event_type, site_key, operator_key, match_state, confidence, summary)
+    VALUES ('BTS_NEW', v_site_key, 'orange', 'MATCHED', 95, '[]'::jsonb);
+    RAISE EXCEPTION 'non-object bts site event summary accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- The event log must outlive the derived site it describes. A foreign key
+  -- here would either block the matcher's rebuild or cascade away history.
+  INSERT INTO bts_sites
+      (site_key, operator_key, location_precision, match_state, confidence,
+       refreshed_at)
+  VALUES (v_rebuild_key, 'orange', 'UKE_PERMIT', 'UKE_ONLY', 100, now());
+
+  INSERT INTO bts_site_events
+      (event_type, site_key, operator_key, match_state, confidence,
+       match_method, summary)
+  VALUES
+      ('BTS_NEW', v_rebuild_key, 'orange', 'UKE_ONLY', 100, 'uke_only',
+       '{"reason":"rebuild"}'::jsonb)
+  RETURNING id INTO v_rebuild_event_id;
+
+  DELETE FROM bts_sites WHERE site_key = v_rebuild_key;
+
+  IF NOT EXISTS (
+      SELECT 1 FROM bts_site_events WHERE id = v_rebuild_event_id
+  ) THEN
+    RAISE EXCEPTION 'deleting a derived bts site deleted its event history';
+  END IF;
+
+  INSERT INTO users (username, password_hash, role)
+  VALUES ('bts-site-event-check', 'not-a-real-hash', 'admin')
+  RETURNING id INTO v_user;
+
+  -- `watchdogs_target_chk` (0005) also requires one of center_point,
+  -- teryt_code, or freq_min_hz; teryt_code is the smallest value that keeps
+  -- the documented webhook watchdog valid.
+  INSERT INTO watchdogs
+      (user_id, name, channel_type, target_endpoint, teryt_code, event_types)
+  VALUES
+      (v_user, 'BTS check', 'DISCORD_WEBHOOK',
+       'https://discord.com/api/webhooks/1/token', '1465', ARRAY['BTS_NEW'])
+  RETURNING id INTO v_watchdog;
+
+  INSERT INTO alert_events
+      (watchdog_id, user_id, event_type, entity_type, entity_id, title, body,
+       dedupe_key)
+  VALUES
+      (v_watchdog, v_user, 'BTS_NEW', 'BTS_SITE', v_site_key,
+       'BTS site event', 'A BTS site changed state', repeat('a', 64));
+
+  BEGIN
+    INSERT INTO alert_events
+        (watchdog_id, user_id, event_type, entity_type, entity_id, title, body,
+         dedupe_key)
+    VALUES
+        (v_watchdog, v_user, 'BTS_NEW', 'BTS_UNKNOWN', v_site_key,
+         'BTS site event', 'A BTS site changed state', repeat('b', 64));
+    RAISE EXCEPTION 'unknown alert entity type accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
 ROLLBACK;

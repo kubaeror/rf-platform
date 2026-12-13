@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0043_bts_match_overrides.sql.
+-- 0044_bts_site_events.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -1505,9 +1505,9 @@ BEGIN
           AND (
               SELECT array_agg(m[1] ORDER BY m[1])
               FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
-          ) = ARRAY['CHANNEL', 'REPEATER', 'STATION', 'TEST']
+          ) = ARRAY['BTS_SITE', 'CHANNEL', 'REPEATER', 'STATION', 'TEST']
     ) THEN
-        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, and TEST only';
+        RAISE EXCEPTION 'alert_events_entity_chk must allow STATION, CHANNEL, REPEATER, TEST, and BTS_SITE only';
     END IF;
 
     IF NOT EXISTS (
@@ -1736,7 +1736,8 @@ DECLARE
     specs text[] := ARRAY[
         'station_history:station_history:false',
         'station_channel_state_history:station_channel_state_history:false',
-        'live_repeater_history:live_repeater_history:true'
+        'live_repeater_history:live_repeater_history:true',
+        'bts_site_events:bts_site_events:true'
     ];
     stream_name text;
     tbl text;
@@ -7302,8 +7303,8 @@ BEGIN
 END
 $$;
 
--- 0040-0043: derived BTS canonical tables, admin operator aliases, admin match
--- overrides, matcher role, and seeds.
+-- 0040-0044: derived BTS canonical tables, admin operator aliases, admin match
+-- overrides, the append-only site-event log, matcher role, and seeds.
 DO $$
 DECLARE
     spec text;
@@ -7312,7 +7313,8 @@ DECLARE
         'bts_site_members:id,site_key,source_key,network_site_id,cell_site_id,confidence,match_method,created_at',
         'bts_site_aliases:alias_key,site_key,reason,created_at',
         'bts_operator_mnc_aliases:mcc,mnc,operator_key,operator_name,source_key,is_active,created_by,created_at,updated_at',
-        'bts_match_overrides:id,cell_site_id,action,target_site_key,reason,created_by,created_at,revoked_at,revoked_by'
+        'bts_match_overrides:id,cell_site_id,action,target_site_key,reason,created_by,created_at,revoked_at,revoked_by',
+        'bts_site_events:id,event_type,site_key,operator_key,match_state,confidence,location,match_method,summary,created_at'
     ];
     tbl text;
     cols text[];
@@ -7351,6 +7353,18 @@ BEGIN
           AND type = 'Point'
     ) THEN
         RAISE EXCEPTION 'missing geography(Point,4326) column public.bts_sites.location';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM geography_columns
+        WHERE f_table_schema = 'public'
+          AND f_table_name = 'bts_site_events'
+          AND f_geography_column = 'location'
+          AND srid = 4326
+          AND type = 'Point'
+    ) THEN
+        RAISE EXCEPTION 'missing geography(Point,4326) column public.bts_site_events.location';
     END IF;
 END
 $$;
@@ -7584,11 +7598,81 @@ BEGIN
 END
 $$;
 
+-- 0044: the BTS site-event log. `summary` is a sanitized JSONB object, not a
+-- raw source payload, and the event log carries no FK to the rebuilt layer.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_site_events'
+          AND column_name = 'confidence'
+          AND data_type = 'smallint'
+          AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events.confidence must be smallint NOT NULL';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_site_events'
+          AND column_name = 'location'
+          AND udt_name = 'geography'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events.location must be a nullable geography';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_site_events'
+          AND column_name = 'match_method'
+          AND data_type = 'text'
+          AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events.match_method must be nullable text';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_site_events'
+          AND column_name = 'summary'
+          AND data_type = 'jsonb'
+          AND is_nullable = 'NO'
+          AND column_default = '''{}''::jsonb'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events.summary must be jsonb NOT NULL DEFAULT ''{}''::jsonb';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'bts_site_events'
+          AND column_name = 'created_at'
+          AND data_type = 'timestamp with time zone'
+          AND is_nullable = 'NO'
+          AND column_default = 'now()'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events.created_at must default to now()';
+    END IF;
+END
+$$;
+
 DO $$
 DECLARE
     spec text;
     specs text[] := ARRAY[
         'bts_sites:bts_sites_location_gist:gist:location',
+        'bts_site_events:bts_site_events_created_at_idx:btree:created_at',
+        'bts_site_events:bts_site_events_site_key_idx:btree:site_key, id DESC',
         'bts_sites:bts_sites_match_state_idx:btree:match_state',
         'bts_sites:bts_sites_operator_key_idx:btree:operator_key',
         'bts_site_members:bts_site_members_site_key_idx:btree:site_key',
@@ -7622,6 +7706,27 @@ BEGIN
                 method, idx, tbl, expected_cols;
         END IF;
     END LOOP;
+
+    -- The change stream is read in id order per site; pin the descending
+    -- second key explicitly because pg_get_indexdef omits ASC but not DESC.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class tc ON tc.oid = i.indrelid
+        JOIN pg_am am ON am.oid = ic.relam
+        WHERE ic.relname = 'bts_site_events_site_key_idx'
+          AND tc.relname = 'bts_site_events'
+          AND tc.relnamespace = 'public'::regnamespace
+          AND am.amname = 'btree'
+          AND i.indisvalid
+          AND i.indnkeyatts = 2
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'site_key'
+          AND pg_get_indexdef(i.indexrelid, 2, true) = 'id'
+          AND pg_get_indexdef(i.indexrelid) LIKE '%id DESC%'
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events_site_key_idx must be (site_key, id DESC)';
+    END IF;
 END
 $$;
 
@@ -7690,7 +7795,13 @@ DECLARE
         'bts_match_overrides:bts_match_overrides_target_chk:c',
         'bts_match_overrides:bts_match_overrides_cell_site_id_fkey:f',
         'bts_match_overrides:bts_match_overrides_created_by_fkey:f',
-        'bts_match_overrides:bts_match_overrides_revoked_by_fkey:f'
+        'bts_match_overrides:bts_match_overrides_revoked_by_fkey:f',
+        'bts_site_events:bts_site_events_pkey:p',
+        'bts_site_events:bts_site_events_event_type_chk:c',
+        'bts_site_events:bts_site_events_match_state_chk:c',
+        'bts_site_events:bts_site_events_confidence_chk:c',
+        'bts_site_events:bts_site_events_site_key_chk:c',
+        'bts_site_events:bts_site_events_summary_object_chk:c'
     ];
     tbl text;
     con text;
@@ -7855,6 +7966,50 @@ BEGIN
           AND confrelid = to_regclass('public.bts_sites')
     ) THEN
         RAISE EXCEPTION 'bts_match_overrides must not have a foreign key to bts_sites';
+    END IF;
+
+    -- 0044: the event log is the historical stream, so it must not reference
+    -- the rebuilt derived tables. Its closed label sets are part of the
+    -- watchdog contract; compare the sorted label set for dump stability.
+    IF EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.bts_site_events')
+          AND contype = 'f'
+          AND confrelid IN (
+              to_regclass('public.bts_sites'),
+              to_regclass('public.bts_site_members')
+          )
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events must not have a foreign key to the rebuilt bts layer';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'bts_site_events_event_type_chk'
+          AND c.conrelid = to_regclass('public.bts_site_events')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['BTS_CHANGED', 'BTS_EXPIRED', 'BTS_MATCH_CHANGED', 'BTS_NEW']
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events_event_type_chk must allow exactly BTS_NEW, BTS_CHANGED, BTS_MATCH_CHANGED, and BTS_EXPIRED';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        WHERE c.conname = 'bts_site_events_match_state_chk'
+          AND c.conrelid = to_regclass('public.bts_site_events')
+          AND c.contype = 'c'
+          AND (
+              SELECT array_agg(m[1] ORDER BY m[1])
+              FROM regexp_matches(pg_get_constraintdef(c.oid), '''([A-Z_]+)''', 'g') AS m
+          ) = ARRAY['AMBIGUOUS', 'MATCHED', 'OPENCELLID_ONLY', 'UKE_ONLY']
+    ) THEN
+        RAISE EXCEPTION 'bts_site_events_match_state_chk must allow exactly MATCHED, UKE_ONLY, OPENCELLID_ONLY, and AMBIGUOUS';
     END IF;
 
     IF NOT EXISTS (

@@ -104,7 +104,8 @@ DECLARE
     ];
     watchdog_read_tables text[] := ARRAY[
         'worker_heartbeats', 'station_history', 'station_channel_state_history',
-        'live_repeater_history', 'live_repeaters', 'ingest_runs', 'stations'
+        'live_repeater_history', 'live_repeaters', 'ingest_runs', 'stations',
+        'bts_site_events'
     ];
     maint_dml_tables text[] := ARRAY[
         'station_history', 'station_state_history',
@@ -119,18 +120,24 @@ DECLARE
         'operators', 'station_history', 'network_sites'
     ];
     -- The BTS matcher reads the raw/source inputs, the admin MNC alias map,
-    -- the admin match overrides, and writes only the derived tables plus its
-    -- own runtime bookkeeping.
+    -- the admin match overrides, and its shared alert cursor, and writes the
+    -- derived tables, the append-only site-event log, plus its own runtime
+    -- bookkeeping.
     bts_matcher_read_tables text[] := ARRAY[
         'network_sites', 'cell_sites', 'operators', 'source_catalog',
         'source_freshness', 'worker_catalog', 'worker_heartbeats',
-        'bts_operator_mnc_aliases', 'bts_match_overrides'
+        'bts_operator_mnc_aliases', 'bts_match_overrides', 'alert_scan_state'
     ];
     bts_matcher_write_tables text[] := ARRAY[
         'worker_heartbeats', 'worker_runs', 'source_freshness'
     ];
     bts_matcher_dml_tables text[] := ARRAY[
         'bts_sites', 'bts_site_members', 'bts_site_aliases'
+    ];
+    -- Append-only history: INSERT and DELETE (retention) but never UPDATE.
+    bts_matcher_append_tables text[] := ARRAY['bts_site_events'];
+    api_read_only_tables text[] := ARRAY[
+        'bts_site_aliases', 'bts_site_events'
     ];
     -- Reference data the ingestor may read; `spatial_ref_sys` is the PostGIS
     -- SRID catalog behind the permit-coordinate transform in RADIOLINK.
@@ -307,12 +314,12 @@ BEGIN
 
     -- rf_api: DML on every application relation, including the API-owned
     -- `bts_operator_mnc_aliases` admin map and the API-owned
-    -- `bts_match_overrides` review decisions; SELECT-only bookkeeping and
-    -- matcher-owned stable cluster aliases.
+    -- `bts_match_overrides` review decisions; SELECT-only bookkeeping and the
+    -- matcher-owned stable cluster aliases and site-event log.
     IF NOT ('rf_api' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (bookkeeping_tables)
-               OR relation_name = 'bts_site_aliases' THEN
+               OR relation_name = ANY (api_read_only_tables) THEN
                 expected := ARRAY['SELECT'];
             ELSE
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
@@ -545,7 +552,21 @@ BEGIN
     -- loop asserts every other public relation is denied for this role.
     IF NOT ('rf_bts_matcher' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
-            IF relation_name = ANY (bts_matcher_dml_tables) THEN
+            IF relation_name = ANY (bts_matcher_append_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'DELETE'];
+                IF has_table_privilege(
+                    'rf_bts_matcher', format('public.%I', relation_name),
+                    'UPDATE'
+                ) OR has_table_privilege(
+                    'rf_bts_matcher', format('public.%I', relation_name),
+                    'TRUNCATE'
+                ) THEN
+                    failures := failures || format(
+                        'rf_bts_matcher must not have UPDATE or TRUNCATE on %',
+                        relation_name
+                    );
+                END IF;
+            ELSIF relation_name = ANY (bts_matcher_dml_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
             ELSIF relation_name = ANY (bts_matcher_read_tables) THEN
                 expected := ARRAY['SELECT'];
@@ -595,7 +616,8 @@ BEGIN
         FOREACH relation_name IN ARRAY sequence_names LOOP
             IF role_name = 'rf_bts_matcher' THEN
                 IF relation_name IN (
-                    'bts_site_members_id_seq', 'worker_runs_id_seq'
+                    'bts_site_members_id_seq', 'bts_site_events_id_seq',
+                    'worker_runs_id_seq'
                 ) THEN
                     IF NOT has_sequence_privilege(
                         role_name, format('public.%I', relation_name), 'USAGE'
