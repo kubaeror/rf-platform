@@ -81,14 +81,21 @@ class Handler(BaseHTTPRequestHandler):
             app = next((item for item in apps if item["uuid"] == uuid), None)
             self.send_json(200, app) if app else self.send_json(404, {"message": "not found"})
             return
-        if parsed.path == "/api/v1/deploy":
-            uuid = parse_qs(parsed.query).get("uuid", [""])[0]
-            self.send_json(200, {"deployments": [{"deployment_uuid": f"dep-{uuid}"}]})
-            return
         if parsed.path.startswith("/api/v1/deployments/"):
             dep = parsed.path.rsplit("/", 1)[-1]
             failed = open(scenario_file).read().strip() == "fail-b" and dep == "dep-b-uuid"
             self.send_json(200, {"status": "failed" if failed else "finished"})
+            return
+        self.send_json(404, {"message": "not found"})
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        length = int(self.headers.get("content-length", "0"))
+        body = self.rfile.read(length).decode()
+        log(f"POST {self.path} {body}")
+        if parsed.path == "/api/v1/deploy":
+            uuid = parse_qs(parsed.query).get("uuid", [""])[0]
+            self.send_json(200, {"deployments": [{"deployment_uuid": f"dep-{uuid}"}]})
             return
         self.send_json(404, {"message": "not found"})
 
@@ -143,9 +150,9 @@ pass "dry-run"
 grep -q "PATCH /api/v1/applications/a-uuid" "$log_file" || fail "alpha not patched"
 grep -q "PATCH /api/v1/applications/b-uuid" "$log_file" || fail "beta not patched"
 ! grep -q "PATCH /api/v1/applications/c-uuid" "$log_file" || fail "live-workers must not be patched"
-! grep -q "GET /api/v1/deploy?uuid=c-uuid" "$log_file" || fail "live-workers must not be deployed"
-grep -q "GET /api/v1/deploy?uuid=a-uuid" "$log_file" || fail "alpha not deployed"
-grep -q "GET /api/v1/deploy?uuid=b-uuid" "$log_file" || fail "beta not deployed"
+! grep -q "POST /api/v1/deploy?uuid=c-uuid" "$log_file" || fail "live-workers must not be deployed"
+grep -q "POST /api/v1/deploy?uuid=a-uuid" "$log_file" || fail "alpha not deployed"
+grep -q "POST /api/v1/deploy?uuid=b-uuid" "$log_file" || fail "beta not deployed"
 pass "fleet update"
 
 printf 'fail-b' >"$scenario_file"
