@@ -157,6 +157,36 @@ is idempotent and a failed run leaves the previous derived snapshot intact.
   entries from the members, and ShareAlike applies to the combined derived
   layer. Keep both notices and the OpenCelliD estimated-position caveat visible
   wherever the layer is shown or exported.
+- **The change stream is append-only.** The hourly matcher diffs the rebuilt
+  snapshot against the previous one and appends at most one event per site to
+  `bts_site_events` (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, or
+  `BTS_EXPIRED`) in the same transaction as the rebuild. The table has no
+  foreign key to `bts_sites`/`bts_site_members`, so events survive rebuilds;
+  `site_key` is a logical reference and may describe a site that no longer
+  exists. `summary` holds only sanitized old/new comparison fields, never a raw
+  source payload. Retention is 30 days by `created_at`, and pruning deletes a
+  row only while `id <= alert_scan_state.last_id` for the `bts_site_events`
+  stream; a missing cursor deletes nothing, so a lagging watchdog never loses
+  an unconsumed event. The watchdog scans this stream as its fourth history
+  stream with that cursor.
+- **The first successful snapshot is baselined.** When the previous
+  `bts_sites` snapshot and `bts_site_events` are both empty and `BTS_MATCH`
+  has no `source_freshness.last_success_at`, the run rebuilds normally but
+  writes zero events. This is the deliberate flood guard: a fresh deployment
+  does not announce every existing site as `BTS_NEW`. After that durable
+  marker, later sites emit `BTS_NEW` normally; a matcher rerun with unchanged
+  inputs emits zero events.
+- **Quality is admin-only and aggregate-only.** `/admin/bts/quality` and
+  `GET /api/v1/admin/bts/quality` show the current snapshot: totals and ratios,
+  confidence and location-delta buckets, freshness, and the newest ten matcher
+  runs. Location delta uses the nearest UKE/OpenCelliD member pair (best case,
+  not worst case), confidence covers `MATCHED` only, and the percentages are
+  independently rounded, so they may not sum exactly to 100.0. The endpoint
+  never returns raw payloads or source tokens.
+- **BTS watchdog alerts are area-only.** A derived site has no TERYT code and
+  no channel frequency, so only the area filter can match a `BTS_SITE` event;
+  TERYT/frequency-only watchdogs never fire. The `/watchdogs` dialog states
+  this limitation.
 - **`acquisition_mode` is nominal.** The catalog row uses `AUTO_BULK` for
   consistency with other workers, but this DB-only worker performs no fetch and
   has no URL, budget, or API key.
@@ -320,6 +350,10 @@ SELECT match_state, count(*)
 FROM bts_sites
 GROUP BY match_state
 ORDER BY match_state;
+
+SELECT count(*) FROM bts_site_events;
+
+SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events';
 
 SELECT count(*) FROM cell_sites
 WHERE source_key = 'OPENCELLID' AND active;

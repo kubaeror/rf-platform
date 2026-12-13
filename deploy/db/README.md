@@ -54,7 +54,7 @@ change stream: `BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, and
   rows with `id <= alert_scan_state.last_id` for the `bts_site_events` stream.
   The cursor is seeded at zero, so a fresh database starts at the beginning of
   the stream, and a lagging watchdog can never lose an unconsumed event to
-  retention.
+  retention. If the cursor row is missing, the retention pass deletes nothing.
 - `summary` is sanitized JSONB (a JSON object, checked by
   `bts_site_events_summary_object_chk`). Raw source payloads are never copied
   into it; the raw UKE/OpenCelliD rows remain in their source tables.

@@ -1,6 +1,6 @@
 //! Database loading, event construction, and alert insertion.
 //!
-//! The matcher owns three history streams. For each stream it advances an
+//! The matcher owns four history streams. For each stream it advances an
 //! `alert_scan_state` cursor in the same transaction that inserts the matched
 //! alerts, so a crash can never acknowledge rows whose alerts were not
 //! written.
