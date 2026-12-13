@@ -132,8 +132,10 @@ DECLARE
     bts_matcher_dml_tables text[] := ARRAY[
         'bts_sites', 'bts_site_members', 'bts_site_aliases'
     ];
-    city_read_tables text[] := ARRAY[
-        'city_centroids', 'city_centroid_unique'
+    -- Reference data the ingestor may read; `spatial_ref_sys` is the PostGIS
+    -- SRID catalog behind the permit-coordinate transform in RADIOLINK.
+    ingestor_read_tables text[] := ARRAY[
+        'city_centroids', 'city_centroid_unique', 'spatial_ref_sys'
     ];
     bookkeeping_tables text[] := ARRAY[
         '_sqlx_migrations', 'spatial_ref_sys'
@@ -346,7 +348,7 @@ BEGIN
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
             ELSIF relation_name = ANY (history_tables) THEN
                 expected := ARRAY['INSERT'];
-            ELSIF relation_name = ANY (city_read_tables) THEN
+            ELSIF relation_name = ANY (ingestor_read_tables) THEN
                 expected := ARRAY['SELECT'];
             ELSE
                 expected := ARRAY[]::text[];
