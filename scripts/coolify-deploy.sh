@@ -28,6 +28,9 @@
 # Optional environment:
 #   COOLIFY_APP_INGESTOR_UUID      patch the image tag only; never deploy
 #   COOLIFY_APP_BACKUP_UUID        patch the image tag only; never deploy
+#   POST_MIGRATE_SCRIPT            optional executable to run after migrate and
+#                                  before the API PATCH; a non-zero exit stops
+#                                  the deploy. Never runs in --dry-run.
 #   IMAGE_DIGEST_DIR               default: image-digests
 #   COOLIFY_DEPLOY_TIMEOUT_SECS    default: 900 (15 minutes)
 #   COOLIFY_POLL_INTERVAL_SECS     default: 5
@@ -58,6 +61,7 @@ DEPLOY_TIMEOUT_SECS="${COOLIFY_DEPLOY_TIMEOUT_SECS:-900}"
 POLL_INTERVAL_SECS="${COOLIFY_POLL_INTERVAL_SECS:-5}"
 HEALTH_TIMEOUT_SECS="${COOLIFY_HEALTH_TIMEOUT_SECS:-120}"
 HEALTH_INTERVAL_SECS="${COOLIFY_HEALTH_INTERVAL_SECS:-5}"
+POST_MIGRATE_SCRIPT="${POST_MIGRATE_SCRIPT:-}"
 
 TMP_DIR=""
 DEPLOYMENT_UUID=""
@@ -308,7 +312,8 @@ trigger_deploy() {
         return 0
     fi
     log "DEPLOY ${url}"
-    request_api GET "$url"
+    # Coolify 4.7.x changed the deploy endpoint from GET to POST.
+    request_api POST "$url" '{}'
     expect_2xx "deploy trigger for ${name} (${uuid})"
     validate_json_response "deploy trigger for ${name} (${uuid})"
 
@@ -567,6 +572,18 @@ verify_digests() {
     done
 }
 
+run_post_migrate() {
+    [[ -n "$POST_MIGRATE_SCRIPT" ]] || return 0
+    if ((DRY_RUN)); then
+        log "POST-MIGRATE ${POST_MIGRATE_SCRIPT} (dry-run: not run)"
+        return 0
+    fi
+    [[ -x "$POST_MIGRATE_SCRIPT" ]] || \
+        fail "POST_MIGRATE_SCRIPT is not executable: ${POST_MIGRATE_SCRIPT}"
+    log "POST-MIGRATE ${POST_MIGRATE_SCRIPT}"
+    "$POST_MIGRATE_SCRIPT" || fail "POST_MIGRATE_SCRIPT failed: ${POST_MIGRATE_SCRIPT}"
+}
+
 main() {
     local -a images=(migrate api frontend live-workers watchdog)
 
@@ -604,6 +621,7 @@ main() {
     fi
 
     deploy_app 1 migrate "$COOLIFY_APP_MIGRATE_UUID" "${GHCR_IMAGE_PREFIX}/migrate"
+    run_post_migrate
     if ! (
         deploy_app 2 api "$COOLIFY_APP_API_UUID" "${GHCR_IMAGE_PREFIX}/api"
         health_check api "${API_PUBLIC_URL}/ready"

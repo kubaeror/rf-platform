@@ -198,7 +198,8 @@ trigger_deploy() {
     local url="${BASE_URL}/api/v1/deploy?uuid=${uuid}"
 
     log "  DEPLOY ${url}"
-    request_api GET "$url" || fail "deploy ${uuid} failed"
+    # Coolify 4.7.x changed the deploy endpoint from GET to POST.
+    request_api POST "$url" '{}' || fail "deploy ${uuid} failed"
     expect_2xx "deploy ${uuid}" || return 1
     json
     DEPLOYMENT_UUID=$(jq -r '

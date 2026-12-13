@@ -64,6 +64,7 @@ set_dummy_env() {
     unset COOLIFY_APP_INGESTOR_UUID COOLIFY_APP_BACKUP_UUID
     unset COOLIFY_DEPLOY_TIMEOUT_SECS COOLIFY_POLL_INTERVAL_SECS
     unset COOLIFY_HEALTH_TIMEOUT_SECS COOLIFY_HEALTH_INTERVAL_SECS
+    unset POST_MIGRATE_SCRIPT
 }
 
 fake_server="$tmp_dir/fake-coolify.py"
@@ -111,17 +112,12 @@ class Handler(BaseHTTPRequestHandler):
         record(f"PATCH {self.path} {body}")
         self.send_json(200, {"ok": True})
 
-    def do_GET(self):
+    def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        record(f"GET {self.path}")
-
-        if path == "/ready":
-            self.send_status(503 if SCENARIO == "ready-fail" else 200)
-            return
-        if path == "/":
-            self.send_status(200)
-            return
+        length = int(self.headers.get("content-length", "0"))
+        body = self.rfile.read(length).decode()
+        record(f"POST {self.path} {body}")
 
         if path == "/api/v1/deploy":
             uuid = parse_qs(parsed.query).get("uuid", [""])[0]
@@ -135,6 +131,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"deployments": [
                 {"deployment_uuid": f"dep-{uuid}-{deploy_counts[uuid]}"}
             ]})
+            return
+
+        self.send_json(404, {"message": "not found"})
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        record(f"GET {self.path}")
+
+        if path == "/ready":
+            self.send_status(503 if SCENARIO == "ready-fail" else 200)
+            return
+        if path == "/":
+            self.send_status(200)
             return
 
         if path.startswith("/api/v1/deployments/"):
@@ -265,6 +275,7 @@ run_fake_scenario() {
         COOLIFY_APP_FRONTEND_UUID='frontenduuid' \
         COOLIFY_APP_LIVE_WORKERS_UUID='liveworkersuuid' \
         COOLIFY_APP_WATCHDOG_UUID='watchdoguuid' \
+        POST_MIGRATE_SCRIPT="${POST_MIGRATE_SCRIPT:-}" \
         API_PUBLIC_URL="http://127.0.0.1:${FAKE_PORT}" \
         FRONTEND_PUBLIC_URL="http://127.0.0.1:${FAKE_PORT}" \
         COOLIFY_POLL_INTERVAL_SECS=1 \
@@ -397,7 +408,7 @@ if [[ "$FAKE_RC" != "0" ]]; then
 fi
 [[ "$(count_lines_in_file '^PATCH ' "$FAKE_LOG")" == "5" ]] \
     || fail "normal fake deploy did not patch five apps"
-[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=' "$FAKE_LOG")" == "5" ]] \
+[[ "$(count_fixed_in_file 'POST /api/v1/deploy?uuid=' "$FAKE_LOG")" == "5" ]] \
     || fail "normal fake deploy did not trigger five deployments"
 [[ "$(count_fixed_in_file 'PATCH /api/v1/applications/apiuuid' "$FAKE_LOG")" == "1" ]] \
     || fail "normal fake deploy unexpectedly rolled back the API"
@@ -414,7 +425,7 @@ fi
 grep -Fq 'no deployment UUID' "$FAKE_OUT" || fail "missing migration deployment UUID error"
 [[ "$(count_fixed_in_file 'PATCH /api/v1/applications/apiuuid' "$FAKE_LOG")" == "0" ]] \
     || fail "the API was patched after the migration trigger returned no deployment UUID"
-[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=apiuuid' "$FAKE_LOG")" == "0" ]] \
+[[ "$(count_fixed_in_file 'POST /api/v1/deploy?uuid=apiuuid' "$FAKE_LOG")" == "0" ]] \
     || fail "the API was deployed after the migration trigger returned no deployment UUID"
 pass "fake server: migration requires a deployment UUID"
 
@@ -429,7 +440,7 @@ grep -Fq 'no deployment UUID' "$FAKE_OUT" || fail "missing service deployment UU
     || fail "live-workers was patched after the frontend trigger returned no deployment UUID"
 [[ "$(count_fixed_in_file 'PATCH /api/v1/applications/watchdoguuid' "$FAKE_LOG")" == "0" ]] \
     || fail "watchdog was patched after the frontend trigger returned no deployment UUID"
-[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=liveworkersuuid' "$FAKE_LOG")" == "0" ]] \
+[[ "$(count_fixed_in_file 'POST /api/v1/deploy?uuid=liveworkersuuid' "$FAKE_LOG")" == "0" ]] \
     || fail "live-workers was deployed after the frontend trigger returned no deployment UUID"
 pass "fake server: every app requires a deployment UUID"
 
@@ -441,7 +452,7 @@ grep -Fq 'not a Docker-image application' "$FAKE_OUT" \
     || fail "missing Git-source rejection error"
 [[ "$(count_lines_in_file '^PATCH ' "$FAKE_LOG")" == "0" ]] \
     || fail "a Git-sourced application was patched before failing"
-[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=' "$FAKE_LOG")" == "0" ]] \
+[[ "$(count_fixed_in_file 'POST /api/v1/deploy?uuid=' "$FAKE_LOG")" == "0" ]] \
     || fail "a Git-sourced application was deployed before failing"
 pass "fake server: Git-sourced applications fail before PATCH"
 
@@ -452,11 +463,33 @@ fi
 grep -Fq 'ROLLBACK api' "$FAKE_OUT" || fail "missing API rollback log"
 [[ "$(count_fixed_in_file 'PATCH /api/v1/applications/apiuuid' "$FAKE_LOG")" == "2" ]] \
     || fail "the API was not patched back to the previous tag"
-[[ "$(count_fixed_in_file 'GET /api/v1/deploy?uuid=apiuuid' "$FAKE_LOG")" == "2" ]] \
+[[ "$(count_fixed_in_file 'POST /api/v1/deploy?uuid=apiuuid' "$FAKE_LOG")" == "2" ]] \
     || fail "the API rollback deployment was not triggered"
 grep -Fq "$previous_tag" "$FAKE_LOG" || fail "the rollback did not use the previous tag"
 [[ "$(count_fixed_in_file 'PATCH /api/v1/applications/frontenduuid' "$FAKE_LOG")" == "0" ]] \
     || fail "the frontend was patched after the API /ready failure"
 pass "fake server: API /ready failure rolls back and stops"
+
+hook_ok="$tmp_dir/hook-ok"
+hook_marker="$tmp_dir/hook-ran"
+printf '#!/usr/bin/env bash\ntouch %q\n' "$hook_marker" >"$hook_ok"
+chmod +x "$hook_ok"
+if ! output=$(set_dummy_env; POST_MIGRATE_SCRIPT="$hook_ok" "$script" --dry-run 2>&1); then
+    fail "dry run with POST_MIGRATE_SCRIPT failed: $output"
+fi
+[[ ! -e "$hook_marker" ]] || fail "POST_MIGRATE_SCRIPT ran during dry-run"
+pass "dry run skips the post-migrate hook"
+
+hook_fail="$tmp_dir/hook-fail"
+printf '#!/usr/bin/env bash\nexit 7\n' >"$hook_fail"
+chmod +x "$hook_fail"
+POST_MIGRATE_SCRIPT="$hook_fail" run_fake_scenario post-migrate-fail
+if [[ "$FAKE_RC" == "0" ]]; then
+    fail "a POST_MIGRATE_SCRIPT failure was accepted"
+fi
+grep -Fq 'POST-MIGRATE' "$FAKE_OUT" || fail "missing post-migrate hook log"
+[[ "$(count_fixed_in_file 'POST /api/v1/deploy?uuid=apiuuid' "$FAKE_LOG")" == "0" ]] \
+    || fail "the API was deployed after the post-migrate hook failed"
+pass "fake server: post-migrate hook failure stops before the API"
 
 printf 'coolify deploy tests ok\n'
