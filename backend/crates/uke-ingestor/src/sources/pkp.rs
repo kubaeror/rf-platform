@@ -136,7 +136,7 @@ fn parse_rows<T>(
         let columns = header_columns(&sheet.rows[header]);
 
         for (offset, row) in sheet.rows[header + 1..].iter().enumerate() {
-            if row.iter().all(Cell::is_blank) {
+            if row.iter().all(Cell::is_blank) || is_repeated_english_header(row) {
                 continue;
             }
             if reached_limit(rows_read, ctx.limit) {
@@ -243,6 +243,24 @@ fn read_dane_sheet(archive: &RawArchive, file: &str, bytes: &[u8]) -> Result<Dan
 }
 
 /// Finds the first row whose normalized cells contain every marker.
+/// The PLK workbooks repeat the header in English on the row after the
+/// Polish header. It is table chrome, not a data row.
+fn is_repeated_english_header(row: &[Cell]) -> bool {
+    const LABELS: [&str; 8] = [
+        "line no.",
+        "line name",
+        "km of starting point",
+        "km of end point",
+        "plk railway line department",
+        "gsm-r baseline",
+        "gsm-r area starting point",
+        "gsm-r area final point",
+    ];
+    row.iter()
+        .map(normalized_cell)
+        .any(|cell| LABELS.contains(&cell.as_str()))
+}
+
 fn find_header_row(rows: &[Vec<Cell>], required: &[&str]) -> Option<usize> {
     rows.iter().position(|row| {
         let headers = row.iter().map(normalized_cell).collect::<Vec<_>>();

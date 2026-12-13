@@ -1032,3 +1032,40 @@ fn rejects_unknown_dataset() {
     assert!(matches!(error, IngestError::Parse(_)), "got {error:?}");
     assert!(error.to_string().contains("BIP_UNKNOWN"), "got {error}");
 }
+
+#[test]
+fn joins_wrapped_aircraft_type_and_callsign_lines() {
+    let text = "\
+DZC.WML.5101.1308.2016.2 22.11.2016 21.11.2026
+Śmigłowiec Airbus Helicopters
+SPGRY Aktualna Pozwolenie
+DZC.WML.5101.1363.2016.2 29.11.2016 28.11.2026 Samolot Beechcraft B200GT SPKKS Aktualna Pozwolenie
+";
+    let ctx = context("BIP_AIRCRAFT", "stacje_pokladowe.txt", date(2026, 11, 17));
+    let result = registry::parse_text(text, "BIP_AIRCRAFT", &ctx);
+
+    assert_eq!(result.rows_read, 2);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 2);
+
+    assert_eq!(
+        entries[0].permit_number.as_deref(),
+        Some("DZC.WML.5101.1308.2016.2")
+    );
+    assert_eq!(
+        entries[0].aircraft_type.as_deref(),
+        Some("Śmigłowiec Airbus Helicopters")
+    );
+    assert_eq!(entries[0].callsign.as_deref(), Some("SPGRY"));
+
+    assert_eq!(
+        entries[1].aircraft_type.as_deref(),
+        Some("Samolot Beechcraft B200GT")
+    );
+    assert_eq!(entries[1].callsign.as_deref(), Some("SPKKS"));
+}
