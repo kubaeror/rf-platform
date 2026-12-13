@@ -1915,6 +1915,13 @@ mod tests {
         lat + metres / 111_195.0
     }
 
+    /// A meridian offset derived from `haversine_m`'s own Earth radius. At the
+    /// equator, a 100.0 m offset round-trips to exactly 100.0 m, so the
+    /// boundary case can distinguish the strict `>` comparison from `>=`.
+    fn exact_metres_north(metres: f64) -> f64 {
+        (metres / 6_371_000.0).to_degrees()
+    }
+
     #[test]
     fn diff_emits_new_for_an_unseen_site() {
         let site = derived("uke:0000000000000001");
@@ -2107,9 +2114,21 @@ mod tests {
     fn location_threshold_is_strictly_greater_than_100_metres() {
         let key = "uke:0000000000000007";
         for (metres, expected_event) in [(99.9, false), (100.0, false), (100.1, true)] {
-            let old = previous(key, 1);
+            let new_lat = exact_metres_north(metres);
+            if metres == 100.0 {
+                assert_eq!(
+                    haversine_m(21.0, 0.0, 21.0, new_lat),
+                    100.0,
+                    "the boundary fixture must compute to exactly 100.0 m; a `>=` comparison \
+                     would otherwise not be caught"
+                );
+            }
+            let old = PreviousSite {
+                lat: Some(0.0),
+                ..previous(key, 1)
+            };
             let mut new = derived(key);
-            new.location = Some((21.0, metres_north(52.2, metres)));
+            new.location = Some((21.0, new_lat));
             let events = diff_events(&[old], &[new], &[uke_member(key)], &[]);
             assert_eq!(
                 !events.is_empty(),

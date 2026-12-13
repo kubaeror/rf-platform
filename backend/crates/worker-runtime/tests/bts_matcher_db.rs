@@ -3132,6 +3132,39 @@ async fn retention_prunes_only_events_at_or_below_the_watchdog_cursor(pool: PgPo
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn retention_keeps_old_events_when_the_cursor_is_missing(pool: PgPool) {
+    let old_event = insert_site_event(
+        &pool,
+        "uke:0000000000000004",
+        Utc::now() - chrono::Duration::days(31),
+    )
+    .await;
+    sqlx::query("DELETE FROM alert_scan_state WHERE stream = 'bts_site_events'")
+        .execute(&pool)
+        .await
+        .expect("remove the watchdog cursor");
+    let cursor_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("watchdog cursor count");
+    assert_eq!(cursor_rows, 0, "the fixture must have no cursor row");
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run on the empty layer")
+        .expect("a run");
+
+    assert_eq!(
+        site_event_ids(&pool).await,
+        vec![old_event],
+        "retention must delete nothing when the watchdog cursor is missing"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn matcher_skips_events_when_the_table_is_missing(pool: PgPool) {
     let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
     insert_uke(
