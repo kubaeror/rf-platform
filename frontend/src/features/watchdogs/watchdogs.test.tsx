@@ -8,6 +8,7 @@ import {
   WATCHDOG_EVENT_TYPES,
 } from '@/features/watchdogs/useWatchdogs'
 import { WATCHDOG_VALIDATION_MESSAGES } from '@/features/watchdogs/WatchdogDialog'
+import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import App from '@/App'
 import { WatchdogsPage } from '@/routes/WatchdogsPage'
 import { server } from '@/test/msw'
@@ -729,6 +730,156 @@ describe('WatchdogsPage', () => {
       'watchdog-event-types-error',
     )
     expect(posted).toBeNull()
+  })
+
+  it('labels_and_groups_cover_all_thirteen_event_types', () => {
+    expect(WATCHDOG_EVENT_TYPES).toHaveLength(13)
+    expect(
+      WATCHDOG_EVENT_GROUPS.flatMap((group) => [...group.types]).sort(),
+    ).toEqual([...WATCHDOG_EVENT_TYPES].sort())
+    expect(WATCHDOG_EVENT_TYPES).not.toContain('TEST')
+    expect(WATCHDOG_EVENT_LABELS).toMatchObject({
+      BTS_NEW: 'Nowy BTS',
+      BTS_CHANGED: 'Zmiana BTS',
+      BTS_MATCH_CHANGED: 'Zmiana dopasowania BTS',
+      BTS_EXPIRED: 'BTS wygasł',
+    })
+  })
+
+  it('renders_the_bts_group_and_area_only_hint', async () => {
+    server.use(watchdogsHandler([]), eventsHandler([]))
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+
+    expect(
+      await screen.findByText('BTS (warstwa pochodna)'),
+    ).toBeInTheDocument()
+    for (const label of [
+      'Nowy BTS',
+      'Zmiana BTS',
+      'Zmiana dopasowania BTS',
+      'BTS wygasł',
+    ]) {
+      expect(screen.getByRole('checkbox', { name: label })).toBeInTheDocument()
+    }
+    expect(
+      screen.getByText(
+        'Alerty BTS działają tylko z filtrem obszaru — filtry TERYT i częstotliwości ich nie obejmują.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('submits_bts_event_types_on_create', async () => {
+    let posted: Record<string, unknown> | null = null
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(makeWatchdog(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog BTS')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+    await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
+    await user.type(screen.getByLabelText('Szerokość geograficzna'), '52.2297')
+    await user.type(screen.getByLabelText('Długość geograficzna'), '21.0122')
+
+    for (const type of WATCHDOG_EVENT_TYPES) {
+      await user.click(
+        screen.getByRole('checkbox', { name: WATCHDOG_EVENT_LABELS[type] }),
+      )
+    }
+
+    for (const label of [
+      'Nowy BTS',
+      'Zmiana BTS',
+      'Zmiana dopasowania BTS',
+      'BTS wygasł',
+      'Nowa stacja',
+    ]) {
+      await user.click(screen.getByRole('checkbox', { name: label }))
+    }
+
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    await waitFor(() => {
+      expect(posted?.event_types).toEqual([
+        'STATION_NEW',
+        'BTS_NEW',
+        'BTS_CHANGED',
+        'BTS_MATCH_CHANGED',
+        'BTS_EXPIRED',
+      ])
+    })
+  })
+
+  it('still_rejects_an_empty_event_type_selection', async () => {
+    let posted: unknown = null
+
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = await request.json()
+        return HttpResponse.json(makeWatchdog(), { status: 201 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+    await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
+    await user.type(screen.getByLabelText('Szerokość geograficzna'), '52.2297')
+    await user.type(screen.getByLabelText('Długość geograficzna'), '21.0122')
+
+    for (const type of WATCHDOG_EVENT_TYPES) {
+      await user.click(
+        screen.getByRole('checkbox', { name: WATCHDOG_EVENT_LABELS[type] }),
+      )
+    }
+
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.eventTypeRequired),
+    ).toBeInTheDocument()
+    expect(posted).toBeNull()
+  })
+
+  it('renders_bts_event_labels_in_the_watchdog_list', async () => {
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({ event_types: ['BTS_NEW', 'BTS_EXPIRED'] }),
+      ]),
+      eventsHandler([]),
+    )
+
+    renderPage()
+
+    expect(await screen.findByText('Nowy BTS')).toBeInTheDocument()
+    expect(screen.getByText('BTS wygasł')).toBeInTheDocument()
   })
 
   it('edits a masked watchdog without sending its hidden endpoint', async () => {

@@ -725,6 +725,10 @@ export type WatchdogEventType =
   | 'REPEATER_NEW'
   | 'REPEATER_CHANGED'
   | 'REPEATER_STATUS'
+  | 'BTS_NEW'
+  | 'BTS_CHANGED'
+  | 'BTS_MATCH_CHANGED'
+  | 'BTS_EXPIRED'
 
 /** One watchdog owned by the current user. */
 export interface WatchdogSummary {
