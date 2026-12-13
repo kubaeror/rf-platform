@@ -3,7 +3,7 @@
 # deploy/coolify.md; do not rely on the mutable tags.
 services:
   postgis:
-    image: postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87
+    image: postgis/postgis:18-3.7@sha256:d15ce49573815bae77db4299ef43571efe5cb334eb9002a761492b6ce3f21269
     environment:
       POSTGRES_USER: rf
       POSTGRES_PASSWORD: rf_dev_password
@@ -19,7 +19,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
@@ -31,7 +31,7 @@ services:
       retries: 20
 
   seaweedfs:
-    image: chrislusf/seaweedfs@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    image: chrislusf/seaweedfs@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
     command: mini -dir=/data
     environment:
       AWS_ACCESS_KEY_ID: admin
