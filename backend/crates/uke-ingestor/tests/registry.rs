@@ -1069,3 +1069,32 @@ DZC.WML.5101.1363.2016.2 29.11.2016 28.11.2026 Samolot Beechcraft B200GT SPKKS A
     );
     assert_eq!(entries[1].callsign.as_deref(), Some("SPKKS"));
 }
+
+#[test]
+fn joins_wrapped_ship_name_before_the_dated_row() {
+    let text = "\
+Znak wywoławczy
+Ważna do Nazwa statku              statek            MMSI      ATIS
+ 1.12.2026 DIABEŁEK                SPG3024           261011860
+           SKUTER WODNY YAMAHA EX
+ 7.08.2035 LIMITED                  SPG6262           261009420
+";
+    let ctx = context("BIP_SHIP", "stacje_statkowe_12_2026.txt", date(2026, 12, 1));
+    let result = registry::parse_text(text, "BIP_SHIP", &ctx);
+
+    assert_eq!(result.rows_read, 2);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let entries = entries(&result);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].name.as_deref(), Some("DIABEŁEK"));
+    assert_eq!(
+        entries[1].name.as_deref(),
+        Some("SKUTER WODNY YAMAHA EX LIMITED")
+    );
+    assert_eq!(entries[1].callsign.as_deref(), Some("SPG6262"));
+    assert_eq!(entries[1].mmsi.as_deref(), Some("261009420"));
+}
