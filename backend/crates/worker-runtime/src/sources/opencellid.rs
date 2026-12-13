@@ -224,7 +224,9 @@ fn parse_record(record: &csv::StringRecord) -> Result<CellSite, Skipped> {
         .ok_or(Skipped::Malformed("cid"))?;
 
     let unit_raw = field(&fields, 5);
-    let pci_psc = if unit_raw.is_empty() {
+    // `-1` is the export's sentinel for an unknown PSC/PCI; treat it like an
+    // empty column so the cell is kept without a unit component in its key.
+    let pci_psc = if unit_raw.is_empty() || unit_raw == "-1" {
         None
     } else {
         Some(parse_i32_positive(unit_raw).ok_or(Skipped::Malformed("unit"))?)

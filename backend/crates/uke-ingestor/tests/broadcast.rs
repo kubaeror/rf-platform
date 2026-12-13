@@ -702,3 +702,51 @@ fn malformed_row_values_respect_skip_invalid() {
     assert!(stations(&result).is_empty());
     assert_eq!(result.issues.len(), 1);
 }
+
+#[test]
+fn blank_longwave_separator_rows_do_not_fail_the_snapshot() {
+    let blank = vec![String::new(); ukf_headers().len()];
+    let bytes = ukf_csv(&[
+        blank.clone(),
+        ukf_row_named("Radio Łódź", "POZ/BLANK/1"),
+        blank,
+    ]);
+    let result = parse_archive(
+        archive(&[("pozwolenia_faledlugie_2026.csv", bytes.as_bytes())]),
+        &context("723-radio.zip"),
+    )
+    .expect("blank rows are skipped");
+
+    assert_eq!(result.rows_read, 1);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    assert_eq!(stations(&result).len(), 1);
+}
+
+#[test]
+fn east_latitude_is_read_as_north() {
+    let mut row = ukf_row_named("Radio Łódź", "POZ/EAST/1");
+    row[3] = "14E56'04\"".to_string();
+    row[4] = "53E01'11\"".to_string();
+    let bytes = ukf_csv(&[row]);
+    let result = parse_archive(
+        archive(&[("pozwolenie_ukf_r_2026.csv", bytes.as_bytes())]),
+        &context("723-radio.zip"),
+    )
+    .expect("east latitude is normalized");
+
+    assert_eq!(result.rows_read, 1);
+    assert!(
+        result.issues.is_empty(),
+        "unexpected issues: {:?}",
+        result.issues
+    );
+    let station = &stations(&result)[0].station;
+    let location = station.location.expect("station location");
+    approx(location.lat(), 53.0 + 1.0 / 60.0 + 11.0 / 3600.0);
+    approx(location.lon(), 14.0 + 56.0 / 60.0 + 4.0 / 3600.0);
+    assert_eq!(station.location_precision, LocationPrecision::Exact);
+}

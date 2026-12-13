@@ -615,7 +615,8 @@ the file at most twice per day, with a one-hour retry gate between attempts.
   applies to the derived cell layer. The string is reproduced verbatim;
   operationally, an unusable coordinate becomes `location=NULL` (never moved or
   invented), and the dedupe key is `radio:mcc:mnc:lac:cid[:unit]`, so PSC/PCI
-  participates when present.
+  participates when present; the export's `-1` unit sentinel is treated as
+  absent, not malformed.
 - `GET /api/v1/cell-sites` requires `bbox`, accepts `radio`, `mcc`, `mnc`,
   `limit` (max 5,000), and `offset`, and rejects `as_of` with `400`. A disabled
   or pending source returns an empty page. Rows without a coordinate are

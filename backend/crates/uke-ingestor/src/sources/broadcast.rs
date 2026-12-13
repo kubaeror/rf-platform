@@ -68,6 +68,11 @@ pub fn parse(archive: &RawArchive, ctx: &ParseContext) -> Result<ParseResult> {
         let layout = BroadcastLayout::new(&table)?;
 
         for (index, row) in table.rows.iter().enumerate() {
+            // The published long-wave export ends with blank separator rows;
+            // they carry no data and must not fail the whole snapshot.
+            if row.iter().all(|cell| cell.trim().is_empty()) {
+                continue;
+            }
             if reached_limit(rows_read, ctx.limit) {
                 break;
             }
@@ -560,13 +565,30 @@ pub(crate) fn parse_broadcast_coordinate(
     longitude: &str,
     latitude: &str,
 ) -> std::result::Result<Coordinate, String> {
-    if let Ok(coordinate) = parse_coordinate_dms(latitude, longitude) {
+    let latitude = normalize_broadcast_latitude(latitude);
+    if let Ok(coordinate) = parse_coordinate_dms(&latitude, longitude) {
         return Ok(coordinate);
     }
 
-    let latitude = parse_decimal_degrees(latitude)?;
+    let latitude = parse_decimal_degrees(&latitude)?;
     let longitude = parse_decimal_degrees(longitude)?;
     Coordinate::new(latitude, longitude).map_err(|error| error.to_string())
+}
+
+/// The UKE UKF export prints positive latitudes with an `E` hemisphere
+/// (`53E01'11"`), not `N`. Latitude cannot be east/west, so rewrite a
+/// trailing `E` to `N` before the strict DMS parser; negative latitudes still
+/// use `S`.
+fn normalize_broadcast_latitude(value: &str) -> String {
+    let trimmed = value.trim();
+    if let Some(index) = trimmed.find(|character: char| character.is_ascii_alphabetic())
+        && trimmed[index..].starts_with(['E', 'e'])
+    {
+        let mut normalized = trimmed.to_string();
+        normalized.replace_range(index..index + 1, "N");
+        return normalized;
+    }
+    trimmed.to_string()
 }
 
 fn parse_decimal_degrees(value: &str) -> std::result::Result<f64, String> {

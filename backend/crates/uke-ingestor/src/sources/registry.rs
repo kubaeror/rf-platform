@@ -316,9 +316,65 @@ fn parse_coast_line(
 }
 
 fn parse_aircraft(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
-    parse_line_records(lines, file, ctx, |line| {
-        parse_aircraft_line(line, file, ctx)
-    })
+    let mut entries = Vec::new();
+    let mut issues = Vec::new();
+    let mut rows_read = 0;
+    let mut rows_skipped = 0;
+    let mut current: Option<(usize, String)> = None;
+
+    let finish = |record: (usize, String),
+                  entries: &mut Vec<RegistryEntryDraft>,
+                  issues: &mut Vec<ParseIssue>,
+                  rows_skipped: &mut usize| {
+        match parse_aircraft_line(&record.1, file, ctx) {
+            Ok(entry) => entries.push(entry),
+            Err(message) => {
+                *rows_skipped += 1;
+                issues.push(ParseIssue::skipped(file, record.0 + 1, message));
+            }
+        }
+    };
+
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_page_or_header(trimmed) {
+            continue;
+        }
+
+        let first = trimmed.split_whitespace().next().unwrap_or_default();
+        if is_aircraft_document(first) {
+            if let Some(record) = current.take() {
+                finish(record, &mut entries, &mut issues, &mut rows_skipped);
+            }
+            if reached_limit(rows_read, ctx.limit) {
+                break;
+            }
+            rows_read += 1;
+            current = Some((index, trimmed.to_string()));
+        } else if let Some((_, record)) = current.as_mut() {
+            // `pdftotext -layout` wraps a long aircraft type and the callsign
+            // onto separate lines; join them until the next document number.
+            record.push(' ');
+            record.push_str(trimmed);
+        }
+    }
+    if let Some(record) = current {
+        finish(record, &mut entries, &mut issues, &mut rows_skipped);
+    }
+
+    ParseResult {
+        data: ParsedData::Registry(entries),
+        rows_read,
+        rows_skipped,
+        issues,
+    }
+}
+
+/// A UKE aircraft document number starts with `DC.`/`DZC.` and contains at
+/// least three dotted components. Callsigns and aircraft-type words do not.
+fn is_aircraft_document(token: &str) -> bool {
+    let upper = token.to_ascii_uppercase();
+    (upper.starts_with("DC.") || upper.starts_with("DZC.")) && upper.split('.').count() >= 4
 }
 
 /// Parses one aircraft row: document, date, aircraft type, callsign,
@@ -342,10 +398,20 @@ fn parse_aircraft_line(
     }
 
     let permit_number = tokens[0].to_string();
-    let valid_to = parse_valid_to(tokens[1])?;
+    // The real aircraft PDF prints both the signature date and the validity
+    // date. Use the last consecutive date token as `valid_to`; the older
+    // single-date text fixtures keep working through the same loop.
+    let mut date_end = 1;
+    while date_end < tokens.len() && is_date_token(tokens[date_end]) {
+        date_end += 1;
+    }
+    if date_end == 1 {
+        return Err(format!("aircraft record is missing a date: {line:?}"));
+    }
+    let valid_to = parse_valid_to(tokens[date_end - 1])?;
     let callsign_index = tokens.len() - 3;
     let callsign = tokens[callsign_index].to_string();
-    let aircraft_type = tokens[2..callsign_index].join(" ");
+    let aircraft_type = tokens[date_end..callsign_index].join(" ");
     let aircraft_type = (!aircraft_type.is_empty()).then_some(aircraft_type);
 
     let mut entry = RegistryEntryDraft::new(RegistryType::AviationAircraft, SourceType::Registry);
