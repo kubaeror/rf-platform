@@ -1509,6 +1509,103 @@ pub struct BtsOverviewResponse {
     pub last_matcher_failure_at: Option<DateTime<Utc>>,
 }
 
+/// Derived BTS totals for the D15 quality snapshot: every current
+/// `bts_sites` row is canonical, matched/ambiguous/single-source split by
+/// `match_state`, and OpenCelliD cells are the active physical rows counted
+/// regardless of the source gate.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsQualityTotals {
+    pub canonical_sites: i64,
+    pub matched_sites: i64,
+    pub ambiguous_sites: i64,
+    pub uke_only_sites: i64,
+    pub opencellid_only_sites: i64,
+    pub opencellid_cells_active: i64,
+}
+
+/// D15 ratios over `canonical_sites`. `unmatched_pct` is
+/// `(uke_only + opencellid_only) / canonical`; the two component ratios overlap
+/// with it and are not additional disjoint categories. Every ratio is rounded
+/// to one decimal independently, so the headline three can sum to 99.9 or
+/// 100.1.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsQualityRatios {
+    pub matched_pct: f64,
+    pub ambiguous_pct: f64,
+    pub unmatched_pct: f64,
+    pub uke_only_pct: f64,
+    pub opencellid_only_pct: f64,
+}
+
+/// Confidence buckets over `match_state = 'MATCHED'` sites: fixed integer
+/// boundaries, and the five counts sum to `matched_sites`.
+#[derive(Debug, Clone, Default, Serialize, sqlx::FromRow)]
+pub struct BtsQualityConfidence {
+    pub under_20: i64,
+    pub from_20_to_39: i64,
+    pub from_40_to_59: i64,
+    pub from_60_to_79: i64,
+    pub from_80_to_100: i64,
+}
+
+/// Distance between the nearest UKE member point and the nearest OpenCelliD
+/// member point of each matched site. A site missing either side is `unknown`;
+/// the five counts sum to `matched_sites`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BtsQualityLocationDelta {
+    pub under_100_m: i64,
+    pub from_100_to_499_m: i64,
+    pub from_500_to_999_m: i64,
+    pub at_least_1000_m: i64,
+    pub unknown: i64,
+}
+
+/// Derived-layer freshness. `bts_refreshed_at` is `MAX(bts_sites.refreshed_at)`
+/// and `bts_stale` compares it with the `BTS_MATCH` freshness window.
+/// `opencellid_stale` is the ingest flag from `source_freshness.last_success_at`;
+/// `opencellid_stale_cells` is the distinct stale-observation count over active
+/// OpenCelliD rows.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsQualityFreshness {
+    pub bts_refreshed_at: Option<DateTime<Utc>>,
+    pub bts_stale: bool,
+    pub bts_stale_after_secs: i64,
+    pub opencellid_last_success_at: Option<DateTime<Utc>>,
+    pub opencellid_stale: bool,
+    pub opencellid_stale_cells: i64,
+}
+
+/// One `bts-matcher` run in the quality snapshot. `error` is bounded to 500
+/// characters by SQL; `duration_ms` exists only for finished runs.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsQualityRun {
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub duration_ms: Option<i64>,
+    pub items_seen: i64,
+    pub items_changed: i64,
+    pub error: Option<String>,
+}
+
+/// Read-only D15 BTS quality snapshot (current derived layer only): totals,
+/// ratios, confidence and location-delta buckets, freshness, and the newest
+/// `bts-matcher` runs. `source` is `BTS_MATCH`; gating it does not empty the
+/// snapshot, it only reports the raw catalog state. No raw source fields are
+/// exposed.
+#[derive(Debug, Clone, Serialize)]
+pub struct BtsQualityResponse {
+    pub generated_at: DateTime<Utc>,
+    pub source: BtsOverviewSource,
+    pub opencellid_source: BtsOverviewSource,
+    pub totals: BtsQualityTotals,
+    pub ratios: BtsQualityRatios,
+    pub confidence: BtsQualityConfidence,
+    pub location_delta: BtsQualityLocationDelta,
+    pub freshness: BtsQualityFreshness,
+    pub recent_runs: Vec<BtsQualityRun>,
+}
+
 /// How well a scanned channel reaches the receiver.
 ///
 /// This mirrors `rf_engine::propagation::Audibility` on the wire without

@@ -95,6 +95,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::sources::router())
         .merge(routes::manual_imports::router())
         .merge(routes::bts_admin::router())
+        .merge(routes::bts_quality::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
 
     let protected = Router::new()
