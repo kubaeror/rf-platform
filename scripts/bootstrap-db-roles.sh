@@ -247,7 +247,10 @@ GRANT INSERT ON TABLE
     network_site_state_history,
     station_source_state_history
 TO rf_ingestor;
-GRANT SELECT ON TABLE city_centroids, city_centroid_unique TO rf_ingestor;
+-- The ingestor resolves permit coordinates through PostGIS SRIDs; the
+-- bootstrap revokes the default PUBLIC grant above, so this read must be
+-- explicit. SELECT only; the SRID catalog is never written by a service role.
+GRANT SELECT ON TABLE city_centroids, city_centroid_unique, spatial_ref_sys TO rf_ingestor;
 
 -- rf_live: live tables, heartbeats, the worker catalog (read-only), and
 -- append-only run history. It needs no source_catalog access. External
