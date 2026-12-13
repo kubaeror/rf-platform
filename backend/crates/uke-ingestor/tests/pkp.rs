@@ -84,7 +84,12 @@ fn single_file_archive(dataset: &str, bytes: Vec<u8>) -> RawArchive {
 }
 
 /// Builds a workbook with five metadata rows, then `headers`, then `rows`.
-fn build_workbook(sheet_name: &str, headers: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
+fn build_workbook(
+    sheet_name: &str,
+    headers: &[&str],
+    english_headers: Option<&[&str]>,
+    rows: &[Vec<&str>],
+) -> Vec<u8> {
     let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet();
     sheet.set_name(sheet_name).expect("name worksheet");
@@ -105,8 +110,19 @@ fn build_workbook(sheet_name: &str, headers: &[&str], rows: &[Vec<&str>]) -> Vec
             .expect("write header");
     }
 
+    let data_start = if let Some(english) = english_headers {
+        for (column, header) in english.iter().enumerate() {
+            sheet
+                .write_string(METADATA_ROWS + 1, column as u16, *header)
+                .expect("write English header");
+        }
+        METADATA_ROWS + 2
+    } else {
+        METADATA_ROWS + 1
+    };
+
     for (offset, row) in rows.iter().enumerate() {
-        let row_index = METADATA_ROWS + 1 + offset as u32;
+        let row_index = data_start + offset as u32;
         for (column, value) in row.iter().enumerate() {
             let column = column as u16;
             if value.is_empty() {
@@ -148,7 +164,7 @@ fn lines_workbook() -> Vec<u8> {
             "line two note",
         ],
     ];
-    build_workbook("dane", &LINE_HEADERS, &rows)
+    build_workbook("dane", &LINE_HEADERS, None, &rows)
 }
 
 fn gsm_r_workbook() -> Vec<u8> {
@@ -160,7 +176,7 @@ fn gsm_r_workbook() -> Vec<u8> {
         "70.55",
         "note",
     ]];
-    build_workbook("dane", &GSM_R_HEADERS, &rows)
+    build_workbook("dane", &GSM_R_HEADERS, None, &rows)
 }
 
 fn parse_lines() -> ParseResult {
@@ -295,7 +311,10 @@ fn skips_malformed_rows_as_issues() {
         ],
         vec!["2", "BROKEN LINE", "", "not-a-number", "", "", "broken"],
     ];
-    let archive = archive_for(PKP_LINES, build_workbook("dane", &LINE_HEADERS, &rows));
+    let archive = archive_for(
+        PKP_LINES,
+        build_workbook("dane", &LINE_HEADERS, None, &rows),
+    );
     let result = pkp::parse_lines(&archive, &context(PKP_LINES)).expect("parse PKP lines");
 
     assert_eq!(result.rows_read, 2);
@@ -304,6 +323,68 @@ fn skips_malformed_rows_as_issues() {
     assert_eq!(result.issues[0].row, 8);
     assert!(result.issues[0].message.contains("km początku"));
     assert_eq!(lines(result).len(), 1);
+}
+
+#[test]
+fn skips_the_repeated_english_header_row() {
+    let rows = vec![vec![
+        "1",
+        "WARSZAWA ZACHODNIA - KATOWICE",
+        "WARSZAWA ZACHODNIA",
+        "2.405",
+        "KATOWICE",
+        "318.686",
+        "ok",
+    ]];
+    let english = [
+        "Line No.",
+        "Line name",
+        "Name of line starting point",
+        "Km of starting point",
+        "Name of line end point",
+        "Km of end point",
+        "Notes",
+    ];
+    let archive = archive_for(
+        PKP_LINES,
+        build_workbook("dane", &LINE_HEADERS, Some(&english), &rows),
+    );
+    let result = pkp::parse_lines(&archive, &context(PKP_LINES)).expect("parse PKP lines");
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(result.issues.is_empty(), "issue: {:?}", result.issues);
+    assert_eq!(lines(result).len(), 1);
+}
+
+#[test]
+fn skips_the_repeated_english_gsm_r_header_row() {
+    let rows = vec![vec![
+        "IZ WARSZAWA",
+        "9",
+        "Baseline 1",
+        "16.79",
+        "70.55",
+        "note",
+    ]];
+    let english = [
+        "PLK Railway Line department",
+        "Line No.",
+        "GSM-R baseline",
+        "GSM-R area starting point",
+        "GSM-R area final point",
+        "Comments",
+    ];
+    let archive = archive_for(
+        PKP_GSM_R,
+        build_workbook("dane", &GSM_R_HEADERS, Some(&english), &rows),
+    );
+    let result = pkp::parse_gsm_r(&archive, &context(PKP_GSM_R)).expect("parse PKP GSM-R");
+
+    assert_eq!(result.rows_read, 1);
+    assert_eq!(result.rows_skipped, 0);
+    assert!(result.issues.is_empty(), "issue: {:?}", result.issues);
+    assert_eq!(segments(result).len(), 1);
 }
 
 #[test]
@@ -325,6 +406,7 @@ fn requires_a_dane_sheet() {
         build_workbook(
             "Arkusz1",
             &LINE_HEADERS,
+            None,
             &[vec!["1", "LINE", "", "", "", "", ""]],
         ),
     );
