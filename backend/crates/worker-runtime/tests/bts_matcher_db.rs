@@ -2546,3 +2546,619 @@ async fn override_applies_under_the_least_privilege_role(pool: PgPool) {
     assert_eq!(matched.2, "MATCHED");
     assert_eq!(matched.4.as_deref(), Some("manual_override"));
 }
+
+#[derive(Debug, sqlx::FromRow)]
+struct SiteEventRow {
+    event_type: String,
+    site_key: String,
+    match_state: String,
+    match_method: Option<String>,
+    summary: serde_json::Value,
+    location_is_null: bool,
+}
+
+async fn site_event_rows(pool: &PgPool) -> Vec<SiteEventRow> {
+    sqlx::query_as(
+        "SELECT event_type, site_key, match_state, match_method, summary,
+                location IS NULL AS location_is_null
+           FROM bts_site_events
+          ORDER BY site_key, event_type",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("BTS site event rows")
+}
+
+async fn site_event_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM bts_site_events")
+        .fetch_one(pool)
+        .await
+        .expect("BTS site event count")
+}
+
+async fn site_event_ids(pool: &PgPool) -> Vec<i64> {
+    sqlx::query_scalar("SELECT id FROM bts_site_events ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .expect("BTS site event ids")
+}
+
+async fn insert_site_event(pool: &PgPool, site_key: &str, created_at: DateTime<Utc>) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO bts_site_events
+             (event_type, site_key, operator_key, match_state, confidence,
+              match_method, summary, created_at)
+         VALUES ('BTS_NEW', $1, 'orange', 'UKE_ONLY', 100, 'uke_only',
+                 '{}'::jsonb, $2)
+         RETURNING id",
+    )
+    .bind(site_key)
+    .bind(created_at)
+    .fetch_one(pool)
+    .await
+    .expect("manual BTS site event")
+}
+
+const EVENT_SUMMARY_KEYS: [&str; 12] = [
+    "location_delta_m",
+    "new_confidence",
+    "new_match_method",
+    "new_match_state",
+    "new_member_count",
+    "new_operator_key",
+    "old_confidence",
+    "old_match_method",
+    "old_match_state",
+    "old_member_count",
+    "old_operator_key",
+    "previous_site_key",
+];
+
+fn assert_summary_shape(summary: &serde_json::Value) {
+    let object = summary.as_object().expect("summary is a JSON object");
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys, EVENT_SUMMARY_KEYS,
+        "summary carries exactly the sanitized diff fields"
+    );
+    for forbidden in ["raw", "payload", "url"] {
+        assert!(
+            !object.contains_key(forbidden),
+            "summary must not contain {forbidden}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn initial_snapshot_is_baselined_and_unchanged_runs_emit_zero_events(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-BASE", "LTE", 52.2, 21.0).operator(orange, "EVT-BASE"),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:evt-base",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(400.0))),
+        ),
+    )
+    .await;
+
+    run_matcher(&pool)
+        .await
+        .expect("first matcher run")
+        .expect("a run");
+    assert_eq!(
+        site_event_count(&pool).await,
+        0,
+        "the initial snapshot is baselined without an event flood"
+    );
+    assert_eq!(
+        site_rows(&pool).await.len(),
+        2,
+        "the baseline still rebuilds the derived sites"
+    );
+
+    run_matcher(&pool)
+        .await
+        .expect("second matcher run")
+        .expect("a run");
+    assert_eq!(
+        site_event_count(&pool).await,
+        0,
+        "an unchanged run writes zero events"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn a_new_site_after_baseline_emits_one_new_event(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-NEW-A", "LTE", 52.2, 21.0).operator(orange, "EVT-NEW-A"),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:evt-new",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2 + lat_offset(400.0))),
+        ),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("baseline run")
+        .expect("a run");
+    assert_eq!(site_event_count(&pool).await, 0);
+
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-NEW-B", "LTE", 52.7, 21.6).operator(plus, "EVT-NEW-B"),
+    )
+    .await;
+    let new_key = bts_matcher::uke_group_key(
+        Some(plus),
+        Some("Polkomtel sp. z o.o."),
+        Some("EVT-NEW-B"),
+        52.7,
+        21.6,
+    );
+
+    let before_network = table_fingerprint(&pool, "network_sites").await;
+    let before_cells = table_fingerprint(&pool, "cell_sites").await;
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with a new UKE site")
+        .expect("a run");
+
+    let events = site_event_rows(&pool).await;
+    assert_eq!(events.len(), 1, "exactly one new site appears");
+    let event = &events[0];
+    assert_eq!(event.event_type, "BTS_NEW");
+    assert_eq!(event.site_key, new_key);
+    assert_eq!(event.match_state, "UKE_ONLY");
+    assert_eq!(event.match_method.as_deref(), Some("uke_only"));
+    assert!(!event.location_is_null, "the new permit has a point");
+    assert_summary_shape(&event.summary);
+    assert_eq!(event.summary["previous_site_key"], serde_json::Value::Null);
+    assert_eq!(event.summary["old_match_state"], serde_json::Value::Null);
+    assert_eq!(event.summary["new_match_state"], "UKE_ONLY");
+
+    assert_eq!(
+        table_fingerprint(&pool, "network_sites").await,
+        before_network,
+        "the event writer never writes network_sites"
+    );
+    assert_eq!(
+        table_fingerprint(&pool, "cell_sites").await,
+        before_cells,
+        "the event writer never writes cell_sites"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn match_state_change_emits_match_changed_not_changed(pool: PgPool) {
+    let orange = seed_operator(&pool, "Orange Polska").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-STATE", "LTE", 52.2, 21.0).operator(orange, "EVT-STATE"),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("baseline run")
+        .expect("a run");
+    assert_eq!(site_event_count(&pool).await, 0);
+
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:3:1:evt-state",
+            "LTE",
+            Some(3),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500)
+        .samples(50),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with a matching cell")
+        .expect("a run");
+
+    let events = site_event_rows(&pool).await;
+    assert_eq!(events.len(), 1, "the matched site is one changed site");
+    let event = &events[0];
+    assert_eq!(event.event_type, "BTS_MATCH_CHANGED");
+    assert_eq!(event.match_state, "MATCHED");
+    assert!(
+        events.iter().all(|row| row.event_type != "BTS_CHANGED"),
+        "BTS_MATCH_CHANGED takes precedence over BTS_CHANGED"
+    );
+    assert_eq!(event.summary["old_match_state"], "UKE_ONLY");
+    assert_eq!(event.summary["new_match_state"], "MATCHED");
+    assert_summary_shape(&event.summary);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn member_count_change_emits_changed(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-MEMBER-A", "LTE", 52.2, 21.0).operator(plus, "EVT-MEMBER"),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("baseline run")
+        .expect("a run");
+    assert_eq!(site_event_count(&pool).await, 0);
+
+    insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-MEMBER-B", "NR", 52.2, 21.0).operator(plus, "EVT-MEMBER"),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with a second band")
+        .expect("a run");
+
+    let events = site_event_rows(&pool).await;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.event_type, "BTS_CHANGED");
+    assert_eq!(event.summary["old_member_count"], 1);
+    assert_eq!(event.summary["new_member_count"], 2);
+    assert_summary_shape(&event.summary);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn confidence_change_of_at_least_five_emits_changed(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-CONF", "LTE", 52.2, 21.0).operator(plus, "EVT-CONF"),
+    )
+    .await;
+    let cell_id = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:1:1:evt-conf", "LTE", Some(1), Some((21.0, 52.2))).range(500),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("baseline run")
+        .expect("a run");
+    let baseline = site_rows(&pool)
+        .await
+        .into_iter()
+        .find(|site| site.0.starts_with("uke:"))
+        .expect("the matched UKE site");
+    assert_eq!(baseline.2, "MATCHED");
+    assert_eq!(baseline.3, 99);
+
+    sqlx::query(
+        "UPDATE cell_sites
+         SET location = ST_SetSRID(ST_MakePoint(21.0, $2), 4326)::geography
+         WHERE id = $1",
+    )
+    .bind(cell_id)
+    .bind(52.2 + lat_offset(200.0))
+    .execute(&pool)
+    .await
+    .expect("move the cell 200 m away");
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run after the move")
+        .expect("a run");
+
+    let events = site_event_rows(&pool).await;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.event_type, "BTS_CHANGED");
+    assert_eq!(event.match_state, "MATCHED");
+    assert_eq!(
+        event.match_method.as_deref(),
+        Some("operator_tech_distance"),
+        "the match method is unchanged, so this is not BTS_MATCH_CHANGED"
+    );
+    let old_confidence = event.summary["old_confidence"]
+        .as_i64()
+        .expect("old confidence");
+    let new_confidence = event.summary["new_confidence"]
+        .as_i64()
+        .expect("new confidence");
+    assert!(
+        (new_confidence - old_confidence).abs() >= 5,
+        "confidence moved by {old_confidence} -> {new_confidence}"
+    );
+    assert_summary_shape(&event.summary);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn location_move_over_one_hundred_metres_emits_changed(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    let network_site_id = insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-LOC", "LTE", 52.2, 21.0).operator(plus, "EVT-LOC"),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:evt-loc",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("baseline run")
+        .expect("a run");
+    assert_eq!(site_event_count(&pool).await, 0);
+
+    sqlx::query(
+        "UPDATE network_sites
+         SET location = ST_SetSRID(ST_MakePoint(21.0, $2), 4326)::geography
+         WHERE id = $1",
+    )
+    .bind(network_site_id)
+    .bind(52.2 + lat_offset(150.0))
+    .execute(&pool)
+    .await
+    .expect("move the UKE permit 150 m north");
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run after the UKE move")
+        .expect("a run");
+
+    let events = site_event_rows(&pool).await;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.event_type, "BTS_CHANGED");
+    assert_eq!(event.match_state, "MATCHED");
+    assert_eq!(
+        event.match_method.as_deref(),
+        Some("operator_tech_distance"),
+        "the cell stays inside the matcher radius, so this is not BTS_MATCH_CHANGED"
+    );
+    let delta = event.summary["location_delta_m"]
+        .as_i64()
+        .expect("a location delta");
+    assert!(delta >= 150, "the site moved {delta} m");
+    assert_summary_shape(&event.summary);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn cluster_key_move_through_the_alias_emits_one_changed_event(pool: PgPool) {
+    set_cell_sequence(&pool, 1_000).await;
+    let inactive_lower_id = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:evt-alias-low",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2)),
+        ),
+    )
+    .await;
+    sqlx::query("UPDATE cell_sites SET active = false WHERE id = $1")
+        .bind(inactive_lower_id)
+        .execute(&pool)
+        .await
+        .expect("keep the lower-id cell inactive");
+    let active_higher_id = insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:9:1:evt-alias-high",
+            "LTE",
+            Some(9),
+            Some((21.0, 52.2)),
+        ),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("baseline run")
+        .expect("a run");
+
+    let old_key = bts_matcher::cell_site_key(active_higher_id);
+    assert!(
+        site_rows(&pool).await.iter().any(|site| site.0 == old_key),
+        "the active higher-id cell anchors the baseline cluster"
+    );
+
+    sqlx::query("UPDATE cell_sites SET active = true WHERE id = $1")
+        .bind(inactive_lower_id)
+        .execute(&pool)
+        .await
+        .expect("activate the lower-id cell");
+    let new_key = bts_matcher::cell_site_key(inactive_lower_id);
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run after the anchor move")
+        .expect("a run");
+
+    let events = site_event_rows(&pool).await;
+    assert_eq!(events.len(), 1, "the alias continuation is one event");
+    let event = &events[0];
+    assert_eq!(event.event_type, "BTS_CHANGED");
+    assert_eq!(event.site_key, new_key);
+    assert_eq!(event.summary["previous_site_key"], old_key);
+    assert!(
+        events
+            .iter()
+            .all(|row| row.event_type != "BTS_NEW" && row.event_type != "BTS_EXPIRED"),
+        "an aliased cluster move is neither new nor expired"
+    );
+    assert_summary_shape(&event.summary);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn a_disappearing_cluster_emits_expired_with_its_old_location(pool: PgPool) {
+    let cell_id = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:9:1:evt-expire", "LTE", Some(9), Some((21.0, 52.2))),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("baseline run")
+        .expect("a run");
+    assert_eq!(site_event_count(&pool).await, 0);
+
+    sqlx::query("UPDATE cell_sites SET active = false WHERE id = $1")
+        .bind(cell_id)
+        .execute(&pool)
+        .await
+        .expect("deactivate the only cell");
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with no active cells")
+        .expect("a run");
+
+    let events = site_event_rows(&pool).await;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.event_type, "BTS_EXPIRED");
+    assert_eq!(event.site_key, bts_matcher::cell_site_key(cell_id));
+    assert_eq!(event.match_state, "OPENCELLID_ONLY");
+    assert!(
+        !event.location_is_null,
+        "the expired event keeps the old point"
+    );
+    assert_summary_shape(&event.summary);
+    assert_eq!(event.summary["new_match_state"], serde_json::Value::Null);
+    assert_eq!(event.summary["old_match_state"], "OPENCELLID_ONLY");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn a_site_without_location_emits_an_event_with_null_location(pool: PgPool) {
+    run_matcher(&pool)
+        .await
+        .expect("baseline run on an empty layer")
+        .expect("a run");
+    assert_eq!(site_event_count(&pool).await, 0);
+    assert!(site_rows(&pool).await.is_empty());
+
+    let cell_id = insert_cell(
+        &pool,
+        &CellSeed::new("LTE:260:9:1:evt-null", "LTE", Some(9), None),
+    )
+    .await;
+    run_matcher(&pool)
+        .await
+        .expect("matcher run with a null-location cell")
+        .expect("a run");
+
+    let events = site_event_rows(&pool).await;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.event_type, "BTS_NEW");
+    assert_eq!(event.site_key, bts_matcher::cell_site_key(cell_id));
+    assert!(
+        event.location_is_null,
+        "a site without a point keeps a null event location"
+    );
+    assert_summary_shape(&event.summary);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn retention_prunes_only_events_at_or_below_the_watchdog_cursor(pool: PgPool) {
+    let now = Utc::now();
+    let event_a = insert_site_event(
+        &pool,
+        "uke:0000000000000001",
+        now - chrono::Duration::days(31),
+    )
+    .await;
+    let event_b = insert_site_event(
+        &pool,
+        "uke:0000000000000002",
+        now - chrono::Duration::days(31),
+    )
+    .await;
+    let event_c = insert_site_event(
+        &pool,
+        "uke:0000000000000003",
+        now - chrono::Duration::hours(1),
+    )
+    .await;
+    sqlx::query("UPDATE alert_scan_state SET last_id = $1 WHERE stream = 'bts_site_events'")
+        .bind(event_a)
+        .execute(&pool)
+        .await
+        .expect("set the watchdog cursor to the first old event");
+
+    run_matcher(&pool)
+        .await
+        .expect("matcher run on the empty layer")
+        .expect("a run");
+
+    assert_eq!(
+        site_event_ids(&pool).await,
+        vec![event_b, event_c],
+        "retention deletes only old events the watchdog has consumed"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn matcher_skips_events_when_the_table_is_missing(pool: PgPool) {
+    let plus = seed_operator(&pool, "Polkomtel sp. z o.o.").await;
+    insert_uke(
+        &pool,
+        &UkeSeed::new("EVT-MISSING", "LTE", 52.2, 21.0).operator(plus, "EVT-MISSING"),
+    )
+    .await;
+    insert_cell(
+        &pool,
+        &CellSeed::new(
+            "LTE:260:1:1:evt-missing",
+            "LTE",
+            Some(1),
+            Some((21.0, 52.2 + lat_offset(50.0))),
+        )
+        .range(500),
+    )
+    .await;
+    sqlx::query("DROP TABLE bts_site_events")
+        .execute(&pool)
+        .await
+        .expect("drop the event table to emulate an older schema");
+
+    let stats = run_matcher(&pool)
+        .await
+        .expect("the rebuild still succeeds without the event table")
+        .expect("a run");
+    assert_eq!(stats.changed, 3, "one site plus two members are rebuilt");
+    assert_eq!(site_rows(&pool).await.len(), 1);
+}
