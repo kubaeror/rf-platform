@@ -14,9 +14,10 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::matcher::{
-    AlertCandidate, ChannelFields, EventKind, GeoPoint, WatchdogRow, channel_event_kind,
-    format_frequency, json_location, json_string, modulation_label, repeater_deep_link,
-    repeater_event_kind, station_deep_link, station_event_kind, status_label,
+    AlertCandidate, ChannelFields, EventKind, GeoPoint, WatchdogRow, bts_deep_link,
+    channel_event_kind, format_frequency, json_location, json_string, match_method_label,
+    match_state_label, modulation_label, operator_label, repeater_deep_link, repeater_event_kind,
+    station_deep_link, station_event_kind, status_label,
 };
 
 /// Rows read per matcher batch. One transaction covers one batch.
@@ -28,6 +29,8 @@ pub const STATION_STREAM: &str = "station_history";
 pub const CHANNEL_STREAM: &str = "station_channel_state_history";
 /// Cursor name for `live_repeater_history`.
 pub const REPEATER_STREAM: &str = "live_repeater_history";
+/// Cursor name for `bts_site_events`.
+pub const BTS_STREAM: &str = "bts_site_events";
 
 const STATION_BATCH_SQL: &str = r"
 SELECT id, station_id, action::text AS action, snapshot_date, after
@@ -107,6 +110,18 @@ ORDER BY h.id
 LIMIT $2
 ";
 
+const BTS_BATCH_SQL: &str = r"
+SELECT id, event_type, site_key, operator_key, match_state, confidence,
+       match_method,
+       ST_Y(location::geometry) AS lat,
+       ST_X(location::geometry) AS lon,
+       summary
+FROM bts_site_events
+WHERE id > $1
+ORDER BY id
+LIMIT $2
+";
+
 const WATCHDOG_SQL: &str = r"
 SELECT id,
        user_id,
@@ -148,7 +163,10 @@ pub async fn run_matcher(pool: &PgPool, config: &Config) -> anyhow::Result<usize
     let repeaters = process_repeater_history(pool, config)
         .await
         .context("matching live repeater history")?;
-    Ok(stations + channels + repeaters)
+    let bts = process_bts_events(pool, config)
+        .await
+        .context("matching BTS site events")?;
+    Ok(stations + channels + repeaters + bts)
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -205,6 +223,20 @@ struct RepeaterHistoryRow {
     current_freq_tx_hz: Option<i64>,
     current_lat: Option<f64>,
     current_lon: Option<f64>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct BtsEventRow {
+    id: i64,
+    event_type: String,
+    site_key: String,
+    operator_key: String,
+    match_state: String,
+    confidence: i16,
+    match_method: Option<String>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    summary: Value,
 }
 
 #[derive(sqlx::FromRow)]
@@ -392,6 +424,60 @@ async fn process_repeater_history(pool: &PgPool, config: &Config) -> anyhow::Res
     }
 
     Ok(inserted)
+}
+
+async fn process_bts_events(pool: &PgPool, config: &Config) -> anyhow::Result<usize> {
+    if !bts_site_events_table_exists(pool).await? {
+        tracing::warn!(
+            "bts_site_events is missing; run migration 0044 to enable the BTS watchdog stream"
+        );
+        return Ok(0);
+    }
+
+    let mut inserted = 0;
+
+    loop {
+        let mut tx = pool.begin().await?;
+        let last_id = scan_state_for_update(&mut tx, BTS_STREAM).await?;
+        let rows: Vec<BtsEventRow> = sqlx::query_as(BTS_BATCH_SQL)
+            .bind(last_id)
+            .bind(BATCH_SIZE)
+            .fetch_all(&mut *tx)
+            .await
+            .context("loading BTS site events")?;
+
+        if rows.is_empty() {
+            tx.commit().await?;
+            break;
+        }
+
+        let watchdogs = load_active_watchdogs(&mut tx).await?;
+        for row in &rows {
+            if let Some(candidate) = bts_candidate(row, config) {
+                inserted += insert_matches(&mut tx, &watchdogs, &candidate).await?;
+            }
+        }
+
+        let max_id = rows.last().map(|row| row.id).expect("batch is non-empty");
+        set_scan_state(&mut tx, BTS_STREAM, max_id).await?;
+        let full_batch = rows.len() as i64 == BATCH_SIZE;
+        tx.commit().await?;
+
+        if !full_batch {
+            break;
+        }
+    }
+
+    Ok(inserted)
+}
+
+/// A watchdog process can start before migration `0044`. `to_regclass` keeps
+/// the missing table from aborting the matcher pass.
+async fn bts_site_events_table_exists(pool: &PgPool) -> anyhow::Result<bool> {
+    sqlx::query_scalar("SELECT to_regclass('public.bts_site_events') IS NOT NULL")
+        .fetch_one(pool)
+        .await
+        .context("checking the BTS site event table")
 }
 
 async fn scan_state_for_update(
@@ -641,6 +727,75 @@ fn repeater_candidate(row: &RepeaterHistoryRow, config: &Config) -> Option<Alert
         location,
         teryt_code: None,
         frequencies,
+        change_id: row.id,
+    })
+}
+
+fn bts_candidate(row: &BtsEventRow, config: &Config) -> Option<AlertCandidate> {
+    let event_kind = EventKind::from_str(&row.event_type)?;
+    if !event_kind.is_bts() {
+        return None;
+    }
+
+    let (title, summary) = match event_kind {
+        EventKind::BtsNew => (
+            format!("Nowy BTS: {}", row.site_key),
+            "Pojawił się nowy BTS w warstwie pochodnej.",
+        ),
+        EventKind::BtsChanged => (
+            format!("Zmiana BTS: {}", row.site_key),
+            "Dane BTS zostały zaktualizowane.",
+        ),
+        EventKind::BtsMatchChanged => (
+            format!("Zmiana dopasowania BTS: {}", row.site_key),
+            "Zmienił się stan dopasowania BTS.",
+        ),
+        EventKind::BtsExpired => (
+            format!("BTS wygasł: {}", row.site_key),
+            "BTS zniknął z warstwy pochodnej.",
+        ),
+        _ => return None,
+    };
+
+    let details = format!(
+        "Operator: {}. Stan dopasowania: {}. Pewność: {}%. Metoda: {}.",
+        operator_label(&row.operator_key),
+        match_state_label(&row.match_state),
+        row.confidence,
+        match_method_label(row.match_method.as_deref().unwrap_or_default()),
+    );
+    let link = bts_deep_link(&config.public_base_url, &row.site_key);
+    let body = join_body(&[summary.to_string(), details, link.clone()]);
+    let location = match (row.lat, row.lon) {
+        (Some(lat), Some(lon)) => Some(GeoPoint { lat, lon }),
+        _ => None,
+    };
+    let previous_site_key = row
+        .summary
+        .get("previous_site_key")
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    Some(AlertCandidate {
+        event_kind,
+        entity_type: "BTS_SITE",
+        entity_id: row.site_key.clone(),
+        title,
+        body,
+        payload: json!({
+            "site_key": row.site_key,
+            "event_type": row.event_type,
+            "event_id": row.id,
+            "operator_key": row.operator_key,
+            "match_state": row.match_state,
+            "confidence": row.confidence,
+            "match_method": row.match_method,
+            "previous_site_key": previous_site_key,
+            "link": link,
+        }),
+        location,
+        teryt_code: None,
+        frequencies: vec![],
         change_id: row.id,
     })
 }
@@ -913,6 +1068,164 @@ mod tests {
         assert!(debug.contains("<redacted>"));
     }
 
+    fn bts_config() -> Config {
+        Config::from_lookup(|key| {
+            if key == "PUBLIC_BASE_URL" {
+                Some("https://rf.example".to_string())
+            } else {
+                None
+            }
+        })
+        .expect("bts config")
+    }
+
+    fn bts_row(event_type: &str) -> BtsEventRow {
+        BtsEventRow {
+            id: 11,
+            event_type: event_type.to_string(),
+            site_key: "uke:0123456789abcdef".to_string(),
+            operator_key: "orange".to_string(),
+            match_state: "MATCHED".to_string(),
+            confidence: 90,
+            match_method: Some("operator_tech_distance".to_string()),
+            lat: Some(52.2297),
+            lon: Some(21.0122),
+            summary: json!({"previous_site_key": "cell:1"}),
+        }
+    }
+
+    #[test]
+    fn bts_candidate_builds_polish_titles_and_bodies() {
+        let config = bts_config();
+        for (event_type, title, summary) in [
+            (
+                "BTS_NEW",
+                "Nowy BTS: uke:0123456789abcdef",
+                "Pojawił się nowy BTS w warstwie pochodnej.",
+            ),
+            (
+                "BTS_CHANGED",
+                "Zmiana BTS: uke:0123456789abcdef",
+                "Dane BTS zostały zaktualizowane.",
+            ),
+            (
+                "BTS_MATCH_CHANGED",
+                "Zmiana dopasowania BTS: uke:0123456789abcdef",
+                "Zmienił się stan dopasowania BTS.",
+            ),
+            (
+                "BTS_EXPIRED",
+                "BTS wygasł: uke:0123456789abcdef",
+                "BTS zniknął z warstwy pochodnej.",
+            ),
+        ] {
+            let candidate = bts_candidate(&bts_row(event_type), &config).expect("candidate");
+
+            assert_eq!(
+                candidate.event_kind,
+                EventKind::from_str(event_type).expect("known event type")
+            );
+            assert_eq!(candidate.title, title);
+            assert!(candidate.body.contains(summary), "{}", candidate.body);
+            assert!(
+                candidate.body.contains("Operator: Orange."),
+                "{}",
+                candidate.body
+            );
+            assert!(
+                candidate.body.contains("Stan dopasowania: Dopasowany."),
+                "{}",
+                candidate.body
+            );
+            assert!(
+                candidate.body.contains("Pewność: 90%."),
+                "{}",
+                candidate.body
+            );
+            assert!(
+                candidate.body.contains("Metoda: odległość i technologia."),
+                "{}",
+                candidate.body
+            );
+            assert!(
+                candidate
+                    .body
+                    .contains("https://rf.example/bts?site=uke%3A0123456789abcdef"),
+                "{}",
+                candidate.body
+            );
+            assert_eq!(candidate.entity_type, "BTS_SITE");
+            assert_eq!(candidate.entity_id, "uke:0123456789abcdef");
+            assert!(candidate.frequencies.is_empty());
+            assert!(candidate.teryt_code.is_none());
+            assert_eq!(candidate.location, Some(warsaw()));
+            assert_eq!(candidate.change_id, 11);
+        }
+    }
+
+    #[test]
+    fn bts_candidate_payload_has_exactly_the_contract_keys() {
+        let candidate = bts_candidate(&bts_row("BTS_CHANGED"), &bts_config()).expect("candidate");
+        let payload = candidate.payload.as_object().expect("payload object");
+        let mut keys: Vec<&str> = payload.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "confidence",
+                "event_id",
+                "event_type",
+                "link",
+                "match_method",
+                "match_state",
+                "operator_key",
+                "previous_site_key",
+                "site_key",
+            ]
+        );
+        assert_eq!(candidate.payload["site_key"], json!("uke:0123456789abcdef"));
+        assert_eq!(candidate.payload["event_type"], json!("BTS_CHANGED"));
+        assert_eq!(candidate.payload["event_id"], json!(11));
+        assert_eq!(candidate.payload["operator_key"], json!("orange"));
+        assert_eq!(candidate.payload["match_state"], json!("MATCHED"));
+        assert_eq!(candidate.payload["confidence"], json!(90));
+        assert_eq!(
+            candidate.payload["match_method"],
+            json!("operator_tech_distance")
+        );
+        assert_eq!(candidate.payload["previous_site_key"], json!("cell:1"));
+        assert_eq!(
+            candidate.payload["link"],
+            json!("https://rf.example/bts?site=uke%3A0123456789abcdef")
+        );
+
+        let mut row = bts_row("BTS_NEW");
+        row.summary = json!({});
+        let candidate = bts_candidate(&row, &bts_config()).expect("candidate");
+        assert_eq!(candidate.payload["previous_site_key"], Value::Null);
+    }
+
+    #[test]
+    fn bts_candidate_without_location_has_no_point() {
+        let mut row = bts_row("BTS_EXPIRED");
+        row.lat = None;
+        row.lon = None;
+        let candidate = bts_candidate(&row, &bts_config()).expect("candidate");
+        assert_eq!(candidate.location, None);
+
+        row.lat = Some(52.2297);
+        row.lon = None;
+        let candidate = bts_candidate(&row, &bts_config()).expect("candidate");
+        assert_eq!(candidate.location, None, "both coordinates are required");
+    }
+
+    #[test]
+    fn bts_candidate_rejects_unknown_event_types() {
+        let config = bts_config();
+        assert!(bts_candidate(&bts_row("UNKNOWN"), &config).is_none());
+        assert!(bts_candidate(&bts_row("STATION_NEW"), &config).is_none());
+    }
+
     fn warsaw() -> GeoPoint {
         GeoPoint {
             lat: 52.2297,
@@ -1114,6 +1427,42 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("repeater history is inserted")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_bts_event(
+        pool: &PgPool,
+        event_type: &str,
+        site_key: &str,
+        match_state: &str,
+        confidence: i16,
+        match_method: Option<&str>,
+        point: Option<GeoPoint>,
+        summary: &Value,
+    ) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO bts_site_events \
+             (event_type, site_key, operator_key, match_state, confidence, \
+              match_method, location, summary) \
+             VALUES ($1, $2, 'orange', $3, $4, $5, \
+                     CASE WHEN $6::double precision IS NULL OR $7::double precision IS NULL \
+                          THEN NULL \
+                          ELSE ST_SetSRID(ST_MakePoint($7::double precision, $6::double precision), 4326)::geography \
+                     END, \
+                     $8) \
+             RETURNING id",
+        )
+        .bind(event_type)
+        .bind(site_key)
+        .bind(match_state)
+        .bind(confidence)
+        .bind(match_method)
+        .bind(point.map(|point| point.lat))
+        .bind(point.map(|point| point.lon))
+        .bind(summary)
+        .fetch_one(pool)
+        .await
+        .expect("bts site event is inserted")
     }
 
     async fn set_scan_state(pool: &PgPool, stream: &str, last_id: i64) {
@@ -1607,5 +1956,289 @@ mod tests {
             Some(fired),
             "a deduplicated replay must not change last_fired_at"
         );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn bts_site_event_alerts_in_the_watchdog_area(pool: PgPool) {
+        let user = create_user(&pool, "bts-area").await;
+        create_watchdog(
+            &pool,
+            user,
+            &["BTS_NEW"],
+            Some(warsaw()),
+            Some(50_000),
+            None,
+            None,
+            None,
+        )
+        .await;
+
+        let site_key = "uke:0123456789abcdef";
+        let event_id = insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            site_key,
+            "MATCHED",
+            90,
+            Some("operator_tech_distance"),
+            Some(warsaw()),
+            &json!({"previous_site_key": null}),
+        )
+        .await;
+
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(inserted, 1);
+
+        let (event_type, entity_type, entity_id, title, body, payload): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            Value,
+        ) = sqlx::query_as(
+            "SELECT event_type, entity_type, entity_id, title, body, payload \
+             FROM alert_events WHERE event_type = 'BTS_NEW'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("alert is loaded");
+
+        assert_eq!(event_type, "BTS_NEW");
+        assert_eq!(entity_type, "BTS_SITE");
+        assert_eq!(entity_id, site_key);
+        assert_eq!(title, format!("Nowy BTS: {site_key}"));
+        assert!(
+            body.contains("Pojawił się nowy BTS w warstwie pochodnej."),
+            "{body}"
+        );
+        assert!(body.contains("Operator: Orange."), "{body}");
+        assert!(body.contains("Stan dopasowania: Dopasowany."), "{body}");
+        assert!(body.contains("Pewność: 90%."), "{body}");
+        assert!(body.contains("Metoda: odległość i technologia."), "{body}");
+        assert!(
+            body.contains("https://rf.example/bts?site=uke%3A0123456789abcdef"),
+            "{body}"
+        );
+        assert_eq!(payload["site_key"], json!(site_key));
+        assert_eq!(payload["event_id"], json!(event_id));
+        assert_eq!(payload["previous_site_key"], Value::Null);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn bts_site_event_without_location_skips_area_watchdogs(pool: PgPool) {
+        let user = create_user(&pool, "bts-null-location").await;
+        create_watchdog(
+            &pool,
+            user,
+            &["BTS_NEW"],
+            Some(warsaw()),
+            Some(50_000),
+            None,
+            None,
+            None,
+        )
+        .await;
+
+        insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            "uke:0123456789abcdef",
+            "MATCHED",
+            90,
+            Some("operator_tech_distance"),
+            None,
+            &json!({}),
+        )
+        .await;
+
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(
+            inserted, 0,
+            "an area watchdog must reject a null-location event"
+        );
+        assert_eq!(alert_count(&pool).await, 0);
+
+        // `watchdogs_target_chk` normally requires a center, TERYT code or
+        // frequency. Drop it in this isolated test database so the matcher's
+        // "no area filter" path can be exercised directly.
+        sqlx::query("ALTER TABLE watchdogs DROP CONSTRAINT watchdogs_target_chk")
+            .execute(&pool)
+            .await
+            .expect("watchdog target constraint is dropped");
+        create_watchdog(&pool, user, &["BTS_NEW"], None, None, None, None, None).await;
+
+        set_scan_state(&pool, BTS_STREAM, 0).await;
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(
+            inserted, 1,
+            "a watchdog without an area filter receives a null-location event"
+        );
+        assert_eq!(alert_count(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn bts_site_event_skips_frequency_and_teryt_watchdogs(pool: PgPool) {
+        let user = create_user(&pool, "bts-filters").await;
+        create_watchdog(
+            &pool,
+            user,
+            &["BTS_NEW"],
+            None,
+            None,
+            None,
+            Some(1_000_000),
+            Some(2_000_000),
+        )
+        .await;
+        create_watchdog(
+            &pool,
+            user,
+            &["BTS_NEW"],
+            None,
+            None,
+            Some("1465"),
+            None,
+            None,
+        )
+        .await;
+
+        insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            "uke:0123456789abcdef",
+            "MATCHED",
+            90,
+            Some("operator_tech_distance"),
+            Some(warsaw()),
+            &json!({}),
+        )
+        .await;
+
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(
+            inserted, 0,
+            "BTS alerts fail closed for frequency and TERYT filters"
+        );
+        assert_eq!(alert_count(&pool).await, 0);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn bts_site_event_replay_dedupes(pool: PgPool) {
+        let user = create_user(&pool, "bts-replay").await;
+        create_watchdog(
+            &pool,
+            user,
+            &["BTS_NEW"],
+            Some(warsaw()),
+            Some(50_000),
+            None,
+            None,
+            None,
+        )
+        .await;
+        insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            "uke:0123456789abcdef",
+            "MATCHED",
+            90,
+            Some("operator_tech_distance"),
+            Some(warsaw()),
+            &json!({}),
+        )
+        .await;
+
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(inserted, 1);
+        let dedupe_key: String = sqlx::query_scalar("SELECT dedupe_key FROM alert_events")
+            .fetch_one(&pool)
+            .await
+            .expect("dedupe key is loaded");
+
+        set_scan_state(&pool, BTS_STREAM, 0).await;
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(
+            inserted, 0,
+            "replaying the BTS stream must not duplicate alerts"
+        );
+        assert_eq!(alert_count(&pool).await, 1);
+        let replayed_key: String = sqlx::query_scalar("SELECT dedupe_key FROM alert_events")
+            .fetch_one(&pool)
+            .await
+            .expect("dedupe key is loaded");
+        assert_eq!(replayed_key, dedupe_key);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn bts_stream_is_skipped_when_the_event_table_is_missing(pool: PgPool) {
+        insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            "uke:0123456789abcdef",
+            "MATCHED",
+            90,
+            Some("operator_tech_distance"),
+            Some(warsaw()),
+            &json!({}),
+        )
+        .await;
+
+        sqlx::query("DROP TABLE bts_site_events")
+            .execute(&pool)
+            .await
+            .expect("bts site event table is dropped");
+
+        let inserted = process_bts_events(&pool, &bts_config())
+            .await
+            .expect("the BTS stream is skipped");
+        assert_eq!(inserted, 0);
+
+        let inserted = run_matcher(&pool, &bts_config())
+            .await
+            .expect("the matcher does not error without the event table");
+        assert_eq!(inserted, 0);
+        assert_eq!(alert_count(&pool).await, 0);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn bts_alert_uses_the_bts_site_entity_type(pool: PgPool) {
+        let user = create_user(&pool, "bts-entity").await;
+        create_watchdog(
+            &pool,
+            user,
+            &["BTS_NEW"],
+            Some(warsaw()),
+            Some(50_000),
+            None,
+            None,
+            None,
+        )
+        .await;
+        insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            "uke:0123456789abcdef",
+            "MATCHED",
+            90,
+            Some("operator_tech_distance"),
+            Some(warsaw()),
+            &json!({}),
+        )
+        .await;
+
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(inserted, 1);
+        let entity_type: String = sqlx::query_scalar("SELECT entity_type FROM alert_events")
+            .fetch_one(&pool)
+            .await
+            .expect("alert entity type is loaded");
+        assert_eq!(entity_type, "BTS_SITE");
     }
 }
