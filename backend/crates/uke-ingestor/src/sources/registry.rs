@@ -218,6 +218,8 @@ fn is_page_or_header(line: &str) -> bool {
         "statek",
         "samolot",
         "radiolokacja",
+        "znak",
+        "wywoławczy",
     ];
     HEADER_KEYWORDS
         .iter()
@@ -232,7 +234,72 @@ fn is_page_number(value: &str) -> bool {
 }
 
 fn parse_ship(lines: &[String], file: &str, ctx: &ParseContext) -> ParseResult {
-    parse_line_records(lines, file, ctx, |line| parse_ship_line(line, file, ctx))
+    let mut entries = Vec::new();
+    let mut issues = Vec::new();
+    let mut rows_read = 0;
+    let mut rows_skipped = 0;
+    let mut pending: Option<(usize, String)> = None;
+
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_page_or_header(trimmed) {
+            continue;
+        }
+
+        let first = trimmed.split_whitespace().next().unwrap_or_default();
+        if !is_date_token(first) {
+            // The ship PDF wraps a long vessel name onto the line before the
+            // dated row; keep it and prepend it to the next date line.
+            match pending.as_mut() {
+                Some((_, prefix)) => {
+                    prefix.push(' ');
+                    prefix.push_str(trimmed);
+                }
+                None => pending = Some((index, trimmed.to_string())),
+            }
+            continue;
+        }
+
+        if reached_limit(rows_read, ctx.limit) {
+            break;
+        }
+        rows_read += 1;
+
+        let joined = match pending.take() {
+            Some((_, prefix)) => match trimmed.split_once(char::is_whitespace) {
+                Some((date, rest)) => format!("{date} {prefix} {rest}"),
+                None => format!("{trimmed} {prefix}"),
+            },
+            None => trimmed.to_string(),
+        };
+        match parse_ship_line(&joined, file, ctx) {
+            Ok(entry) => entries.push(entry),
+            Err(message) => {
+                rows_skipped += 1;
+                issues.push(ParseIssue::skipped(file, index + 1, message));
+            }
+        }
+    }
+
+    if let Some((index, orphan)) = pending {
+        // A trailing non-date line has no dated row to attach to; preserve the
+        // old behavior and report it as a skipped malformed ship row.
+        rows_read += 1;
+        match parse_ship_line(&orphan, file, ctx) {
+            Ok(entry) => entries.push(entry),
+            Err(message) => {
+                rows_skipped += 1;
+                issues.push(ParseIssue::skipped(file, index + 1, message));
+            }
+        }
+    }
+
+    ParseResult {
+        data: ParsedData::Registry(entries),
+        rows_read,
+        rows_skipped,
+        issues,
+    }
 }
 
 /// Parses one ship row: date, free-text name, callsign, optional MMSI, and
