@@ -23,7 +23,7 @@ use crate::models::{
     WatchdogQuery, WatchdogSummary, WatchdogUpdateRequest,
 };
 
-const KNOWN_EVENT_TYPES: [&str; 9] = [
+const KNOWN_EVENT_TYPES: [&str; 13] = [
     "STATION_NEW",
     "STATION_CHANGED",
     "STATION_EXPIRED",
@@ -33,6 +33,10 @@ const KNOWN_EVENT_TYPES: [&str; 9] = [
     "REPEATER_NEW",
     "REPEATER_CHANGED",
     "REPEATER_STATUS",
+    "BTS_NEW",
+    "BTS_CHANGED",
+    "BTS_MATCH_CHANGED",
+    "BTS_EXPIRED",
 ];
 
 const MAX_NAME_CHARS: usize = 100;
