@@ -96,6 +96,11 @@ const AdminBtsReviewQueuePage = lazy(() =>
     default: module.AdminBtsReviewQueuePage,
   })),
 )
+const AdminBtsQualityPage = lazy(() =>
+  import('@/routes/AdminBtsQualityPage').then((module) => ({
+    default: module.AdminBtsQualityPage,
+  })),
+)
 
 function RouteFallback() {
   return (
@@ -179,6 +184,10 @@ function App() {
             <Route
               path="/admin/bts/review-queue"
               element={lazyRoute(<AdminBtsReviewQueuePage />)}
+            />
+            <Route
+              path="/admin/bts/quality"
+              element={lazyRoute(<AdminBtsQualityPage />)}
             />
           </Route>
 

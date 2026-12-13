@@ -188,3 +188,12 @@ export function formatCount(value: number | null | undefined): string {
 
   return NUMBER_FORMAT.format(value)
 }
+
+/** Format a percentage with one Polish decimal place. */
+export function formatPercent(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return EMPTY_VALUE
+  }
+
+  return `${DECIMAL_FORMAT.format(value)}%`
+}

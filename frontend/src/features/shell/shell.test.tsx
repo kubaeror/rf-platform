@@ -266,6 +266,9 @@ describe('admin navigation', () => {
     expect(
       screen.getByRole('menuitem', { name: 'Workery' }),
     ).toHaveAttribute('href', '/admin/workers')
+    expect(
+      screen.getByRole('menuitem', { name: 'Jakość BTS' }),
+    ).toHaveAttribute('href', '/admin/bts/quality')
   })
 
   it('hides admin links for a normal user', async () => {

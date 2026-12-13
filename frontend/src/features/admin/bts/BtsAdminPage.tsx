@@ -122,6 +122,9 @@ export function BtsAdminPage() {
         <Button asChild variant="outline" size="sm">
           <Link to="/admin/bts/review-queue">Kolejka przeglądu</Link>
         </Button>
+        <Button asChild variant="outline" size="sm">
+          <Link to="/admin/bts/quality">Jakość dopasowań</Link>
+        </Button>
       </div>
 
       {isError ? (

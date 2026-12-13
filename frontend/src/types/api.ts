@@ -2258,6 +2258,85 @@ export interface BtsOverviewResponse {
   last_matcher_failure_at: string | null
 }
 
+/** D15 derived BTS totals over the current `bts_sites` snapshot. */
+export interface BtsQualityTotals {
+  canonical_sites: number
+  matched_sites: number
+  ambiguous_sites: number
+  uke_only_sites: number
+  opencellid_only_sites: number
+  opencellid_cells_active: number
+}
+
+/**
+ * D15 ratios over `canonical_sites`. `unmatched_pct` is
+ * `(uke_only + opencellid_only) / canonical`; the two component ratios overlap
+ * with it and are not additional disjoint categories.
+ */
+export interface BtsQualityRatios {
+  matched_pct: number
+  ambiguous_pct: number
+  unmatched_pct: number
+  uke_only_pct: number
+  opencellid_only_pct: number
+}
+
+/** Confidence buckets over `MATCHED` sites; the five counts sum to matched. */
+export interface BtsQualityConfidence {
+  under_20: number
+  from_20_to_39: number
+  from_40_to_59: number
+  from_60_to_79: number
+  from_80_to_100: number
+}
+
+/** Distance buckets between nearest UKE and OpenCelliD member points. */
+export interface BtsQualityLocationDelta {
+  under_100_m: number
+  from_100_to_499_m: number
+  from_500_to_999_m: number
+  at_least_1000_m: number
+  unknown: number
+}
+
+/** Derived-layer and OpenCelliD ingest freshness for the quality view. */
+export interface BtsQualityFreshness {
+  bts_refreshed_at: string | null
+  bts_stale: boolean
+  bts_stale_after_secs: number
+  opencellid_last_success_at: string | null
+  opencellid_stale: boolean
+  opencellid_stale_cells: number
+}
+
+/** One `bts-matcher` run in the quality snapshot. */
+export interface BtsQualityRun {
+  status: string
+  started_at: string
+  finished_at: string | null
+  duration_ms: number | null
+  items_seen: number
+  items_changed: number
+  error: string | null
+}
+
+/**
+ * Read-only D15 BTS quality snapshot for the current derived layer. `source`
+ * is `BTS_MATCH`; gating it does not empty the snapshot, it only reports the
+ * raw catalog state. No raw source fields are exposed.
+ */
+export interface BtsQualityResponse {
+  generated_at: string
+  source: BtsOverviewSource
+  opencellid_source: BtsOverviewSource
+  totals: BtsQualityTotals
+  ratios: BtsQualityRatios
+  confidence: BtsQualityConfidence
+  location_delta: BtsQualityLocationDelta
+  freshness: BtsQualityFreshness
+  recent_runs: BtsQualityRun[]
+}
+
 /**
  * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
  * disabled/pending with `record_count=0` and must stay a notice only.
