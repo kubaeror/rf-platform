@@ -67,9 +67,15 @@ describe('Breadcrumbs', () => {
       'Przegląd BTS',
       'Jakość BTS',
     ])
-    expect(
-      within(nav).getByRole('link', { name: 'Przegląd BTS' }),
-    ).toHaveAttribute('href', '/admin/bts')
+    const overviewLink = within(nav).getByRole('link', {
+      name: 'Przegląd BTS',
+    })
+    expect(overviewLink).toHaveAttribute('href', '/admin/bts')
+    expect(overviewLink).toHaveClass(
+      'inline-flex',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
     expect(
       within(nav).queryByRole('link', { name: 'Administracja' }),
     ).not.toBeInTheDocument()
@@ -259,10 +265,50 @@ describe('Breadcrumbs', () => {
     expect(
       within(nav).queryByRole('link', { name: 'Przegląd BTS' }),
     ).not.toBeInTheDocument()
+    expect(
+      within(nav).queryByText('Administracja'),
+    ).not.toBeInTheDocument()
     expect(within(nav).getByText('Jakość BTS')).toHaveAttribute(
       'aria-current',
       'page',
     )
+  })
+
+  it('does not expose the Administracja section label to regular users', async () => {
+    renderWithDataRouter(
+      [
+        {
+          element: <BreadcrumbLayout />,
+          children: [
+            {
+              path: '/admin/users',
+              element: <div>Użytkownicy</div>,
+              handle: { title: 'Użytkownicy', breadcrumb: 'Użytkownicy' },
+            },
+          ],
+        },
+      ],
+      {
+        initialEntries: ['/admin/users'],
+        user: REGULAR_USER,
+      },
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-role')).toHaveTextContent('user')
+    })
+    const nav = screen.getByRole('navigation', {
+      name: 'Ścieżka nawigacji',
+    })
+
+    expect(
+      within(nav)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(['Użytkownicy'])
+    expect(
+      within(nav).queryByText('Administracja'),
+    ).not.toBeInTheDocument()
   })
 
   it('renders no admin link for an admin on nested admin routes', async () => {

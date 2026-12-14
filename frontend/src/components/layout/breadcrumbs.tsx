@@ -2,7 +2,6 @@ import { ChevronRight } from 'lucide-react'
 import { Link, useLocation, useMatches } from 'react-router-dom'
 
 import {
-  NAV_GROUPS,
   getVisibleNavGroups,
   isPathActive,
   normalizePathname,
@@ -66,8 +65,11 @@ function flattenItems(groups: NavGroup[]): NavItem[] {
   ])
 }
 
-function findSectionLabel(pathname: string): string | null {
-  for (const group of NAV_GROUPS) {
+function findSectionLabel(
+  pathname: string,
+  role: Role | null | undefined,
+): string | null {
+  for (const group of getVisibleNavGroups(role)) {
     if (group.id === 'map') {
       continue
     }
@@ -87,8 +89,8 @@ function findFallbackLabel(
   role: Role | null | undefined,
 ): string | null {
   const normalized = normalizePathname(pathname)
-  const allItems = flattenItems(NAV_GROUPS)
-  const exact = allItems.find(
+  const visible = flattenItems(getVisibleNavGroups(role))
+  const exact = visible.find(
     (item) => normalizePathname(item.to) === normalized,
   )
 
@@ -96,7 +98,6 @@ function findFallbackLabel(
     return exact.label
   }
 
-  const visible = flattenItems(getVisibleNavGroups(role))
   const active = visible
     .filter((item) => isPathActive(normalized, item.to))
     .sort((left, right) => right.to.length - left.to.length)[0]
@@ -176,7 +177,7 @@ export function buildBreadcrumbs({
     [...routeLabels.values()].at(-1) ??
     'Strona'
 
-  const sectionLabel = findSectionLabel(normalizedPath)
+  const sectionLabel = findSectionLabel(normalizedPath, role)
   const crumbs: BreadcrumbCrumb[] = []
 
   if (
@@ -227,7 +228,7 @@ export function Breadcrumbs({ className }: BreadcrumbsProps) {
             {crumb.to && !crumb.current ? (
               <Link
                 to={crumb.to}
-                className="truncate rounded-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="inline-flex items-center truncate rounded-sm outline-none transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 {crumb.label}
               </Link>
