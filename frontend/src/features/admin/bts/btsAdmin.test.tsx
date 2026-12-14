@@ -81,6 +81,11 @@ describe('AdminBtsPage', () => {
     })) {
       expect(link).toHaveAttribute('href', '/admin/bts/review-queue')
     }
+    for (const link of screen.getAllByRole('link', {
+      name: 'Jakość dopasowań',
+    })) {
+      expect(link).toHaveAttribute('href', '/admin/bts/quality')
+    }
 
     const sourceCard = await screen.findByTestId('bts-overview-source-card')
     expect(within(sourceCard).getByText('Włączone')).toBeInTheDocument()

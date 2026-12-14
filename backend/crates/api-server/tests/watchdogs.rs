@@ -41,6 +41,7 @@ const IP_ADMIN_TEST: &str = "203.0.113.107";
 const IP_LEGACY: &str = "203.0.113.108";
 const IP_REDIS: &str = "203.0.113.109";
 const IP_CONCURRENT: &str = "203.0.113.110";
+const IP_BTS_EVENTS: &str = "203.0.113.121";
 
 const DISCORD_WEBHOOK: &str =
     "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_123456";
@@ -577,6 +578,73 @@ async fn watchdog_validates_scalar_fields(pool: PgPool) {
         json!({"event_types": []}),
     )
     .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bad_request");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn watchdog_accepts_bts_event_types(pool: PgPool) {
+    let state = state(pool);
+    let app = app(state.clone());
+    let (jar, _) = login_as_user(
+        &state.db,
+        &state,
+        &app,
+        IP_BTS_EVENTS,
+        "watchdog-bts-events",
+        "watchdog bts events password",
+    )
+    .await;
+
+    // Area filter only: the default body has center + radius and no teryt or
+    // frequency bounds.
+    let mut body = watchdog_body("bts all");
+    body["event_types"] = json!(["BTS_NEW", "BTS_CHANGED", "BTS_MATCH_CHANGED", "BTS_EXPIRED"]);
+
+    let created = create_ok(&app, &jar, IP_BTS_EVENTS, body).await;
+    assert_eq!(
+        created["event_types"],
+        json!(["BTS_NEW", "BTS_CHANGED", "BTS_MATCH_CHANGED", "BTS_EXPIRED"])
+    );
+    let id = created["id"].as_str().expect("id").to_string();
+
+    let response = patch_json(
+        &app,
+        &jar,
+        IP_BTS_EVENTS,
+        &format!("/api/v1/watchdogs/{id}"),
+        json!({"event_types": ["BTS_MATCH_CHANGED", "BTS_EXPIRED"]}),
+    )
+    .await;
+    let status = response.status();
+    let updated = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "patch failed: {updated}");
+    assert_eq!(
+        updated["event_types"],
+        json!(["BTS_MATCH_CHANGED", "BTS_EXPIRED"])
+    );
+
+    let mut duplicate = watchdog_body("bts duplicates");
+    duplicate["event_types"] = json!([
+        "BTS_NEW",
+        "BTS_CHANGED",
+        "BTS_MATCH_CHANGED",
+        "BTS_EXPIRED",
+        "BTS_NEW"
+    ]);
+    let created = create_ok(&app, &jar, IP_BTS_EVENTS, duplicate).await;
+    assert_eq!(
+        created["event_types"],
+        json!(["BTS_NEW", "BTS_CHANGED", "BTS_MATCH_CHANGED", "BTS_EXPIRED"]),
+        "duplicate BTS event types must collapse while keeping the first order"
+    );
+
+    let mut unknown = watchdog_body("bts unknown");
+    unknown["event_types"] = json!(["BTS_NEW", "NOT_AN_EVENT"]);
+    let response = create_watchdog(&app, &jar, IP_BTS_EVENTS, unknown).await;
     let status = response.status();
     let body = body_json(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

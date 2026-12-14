@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { WATCHDOG_EVENT_GROUPS } from '@/lib/watchdogLabels'
 import type {
   WatchdogChannelType,
   WatchdogCreateInput,
@@ -993,19 +994,30 @@ export function WatchdogDialog({
             <legend className="mb-1 text-sm font-medium">
               Typy zdarzeń
             </legend>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {WATCHDOG_EVENT_TYPES.map((type) => (
-                <CheckboxField
-                  key={type}
-                  id={`watchdog-event-${type}`}
-                  label={WATCHDOG_EVENT_LABELS[type] ?? type}
-                  checked={eventTypes.includes(type)}
-                  onCheckedChange={(checked) =>
-                    toggleEventType(type, checked)
-                  }
-                />
-              ))}
-            </div>
+            {WATCHDOG_EVENT_GROUPS.map((group) => (
+              <div key={group.label} className="flex flex-col gap-2">
+                <p className="text-sm font-medium">{group.label}</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {group.types.map((type) => (
+                    <CheckboxField
+                      key={type}
+                      id={`watchdog-event-${type}`}
+                      label={WATCHDOG_EVENT_LABELS[type] ?? type}
+                      checked={eventTypes.includes(type)}
+                      onCheckedChange={(checked) =>
+                        toggleEventType(type, checked)
+                      }
+                    />
+                  ))}
+                </div>
+                {group.label === 'BTS (warstwa pochodna)' ? (
+                  <p className="text-xs text-muted-foreground">
+                    Alerty BTS działają tylko z filtrem obszaru — filtry TERYT
+                    i częstotliwości ich nie obejmują.
+                  </p>
+                ) : null}
+              </div>
+            ))}
             <FieldError
               id="watchdog-event-types-error"
               message={fieldErrors.eventTypes}

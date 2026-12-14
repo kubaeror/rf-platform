@@ -14,7 +14,10 @@ converges its LOGIN and password. Migration `0041` adds the
 `bts_site_aliases` stable-cluster table and its matcher/API grants; migration
 `0042` adds the API-owned `bts_operator_mnc_aliases` admin map (API CRUD,
 matcher SELECT only); migration `0043` adds the API-owned
-`bts_match_overrides` review decisions (API CRUD, matcher SELECT only). The
+`bts_match_overrides` review decisions (API CRUD, matcher SELECT only);
+migration `0044` adds the append-only `bts_site_events` history stream, its
+`alert_scan_state` cursor, and the `BTS_SITE` alert entity type (matcher
+append/prune, watchdog and API SELECT only). The
 Coolify
 owner is the PostGIS superuser, so this works there; a managed owner without
 `CREATEROLE` fails the migration.
@@ -23,19 +26,46 @@ owner is the PostGIS superuser, so this works there; a managed owner without
 
 | Role | Used by | Access |
 | --- | --- | --- |
-| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables and the SELECT-only `bts_site_aliases` alias table (migration 0041); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
+| `rf_api` | API server | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on every public table, view, and materialized view except the bookkeeping tables, the SELECT-only `bts_site_aliases` alias table (migration 0041), and the SELECT-only `bts_site_events` history stream (migration 0044); the DML set includes the API-owned `bts_operator_mnc_aliases` admin map (migration 0042) and the API-owned `bts_match_overrides` review decisions (migration 0043); `SELECT` on `_sqlx_migrations` and `spatial_ref_sys`; `USAGE/SELECT` on sequences. No `CREATE`, no `TRUNCATE`, no `TEMP`. |
 | `rf_ingestor` | Scheduled ingest | `CONNECT`; `USAGE` on `public`; `TEMP`; DML on `stations`, `station_channels`, `station_sources`, `station_history`, `network_sites`, `operators`, `admin_boundaries`, `ingest_runs`, `registry_entries`, `reference_channels`, `reference_sectors`, `pkp_lines`, `pkp_gsm_r_segments`; `INSERT` on `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `station_source_state_history`; `SELECT` on `city_centroids`, `city_centroid_unique`, and `spatial_ref_sys` (the PostGIS SRID catalog used to transform RADIOLINK permit coordinates); `USAGE/SELECT` on sequences. No access to `users`, `sessions`, or `watchdogs`. |
 | `rf_live` | Live workers | `CONNECT`; `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on `live_repeaters`, `live_repeater_history`, `live_sondes`, `sonde_positions`, `web_sdr_receivers`, `web_sdr_checks`, `worker_heartbeats`; `SELECT` on `worker_catalog`; `SELECT/INSERT/DELETE` on `worker_runs`; `USAGE/SELECT` on sequences. No access to `source_catalog`, `users`, or `sessions`; no station history writes. |
-| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state`; `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, and `stations` (channel alerts read the current station row); `USAGE/SELECT` on sequences. No writes to `users` or `sessions`; no history or heartbeat writes. |
+| `rf_watchdog` | Watchdog | `CONNECT`; `USAGE` on `public`; DML on `watchdogs`, `alert_events`, `alert_scan_state`; `SELECT` on `worker_heartbeats`, `station_history`, `station_channel_state_history`, `live_repeater_history`, `live_repeaters`, `ingest_runs`, `stations` (channel alerts read the current station row), and `bts_site_events` (migration 0044); `USAGE/SELECT` on sequences. No writes to `users` or `sessions`; no history, BTS-event, or heartbeat writes. |
 | `rf_backup` | `pg_dump` | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view; `USAGE/SELECT` on sequences. No writes, no `TEMP`. |
 | `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences. No `TEMP`. |
-| `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`), `bts_operator_mnc_aliases` (SELECT only, migration 0042), and `bts_match_overrides` (SELECT only, migration 0043); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); `USAGE` on `bts_site_members_id_seq` and `worker_runs_id_seq` only. No DML on `network_sites`/`cell_sites`/`bts_operator_mnc_aliases`/`bts_match_overrides`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
+| `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`), `bts_operator_mnc_aliases` (SELECT only, migration 0042), `bts_match_overrides` (SELECT only, migration 0043), and `alert_scan_state` (SELECT only, migration 0044); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); append-only `SELECT/INSERT/DELETE` on `bts_site_events` (migration 0044, never `UPDATE`); `USAGE` on `bts_site_members_id_seq`, `bts_site_events_id_seq`, and `worker_runs_id_seq` only. No DML on `network_sites`/`cell_sites`/`bts_operator_mnc_aliases`/`bts_match_overrides`/`alert_scan_state`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
 
 `rf_ingestor` also reads the `city_centroid_unique` view used by geocoding.
 `rf_watchdog` reads `stations` for channel alert titles and coordinates.
 Everything else follows the platform grant matrix, including the denials; the
 checker iterates every public relation (`r`, `p`, `v`, `f`, `m`), so a missing
 or extra privilege fails CI.
+
+## BTS site events
+
+`bts_site_events` (migration `0044`) is the matcher's append-only BTS
+change stream: `BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, and
+`BTS_EXPIRED` rows keyed by `site_key`. It is history, not a derived snapshot:
+
+- There is deliberately **no foreign key** to `bts_sites` or
+  `bts_site_members`. The matcher deletes and rebuilds that derived layer on
+  every run; an FK would either block the rebuild or cascade the history away.
+  A `site_key` that no longer exists is simply an old event.
+- Retention is **30 days by `created_at`**, and the pruning job may delete only
+  rows with `id <= alert_scan_state.last_id` for the `bts_site_events` stream.
+  The cursor is seeded at zero, so a fresh database starts at the beginning of
+  the stream, and a lagging watchdog can never lose an unconsumed event to
+  retention. If the cursor row is missing, the retention pass deletes nothing.
+- `summary` is sanitized JSONB (a JSON object, checked by
+  `bts_site_events_summary_object_chk`). Raw source payloads are never copied
+  into it; the raw UKE/OpenCelliD rows remain in their source tables.
+- The matcher gets `SELECT/INSERT/DELETE` on the table plus `USAGE` on
+  `bts_site_events_id_seq`, and `SELECT` on `alert_scan_state`. It cannot
+  `UPDATE` the table. `rf_watchdog` and `rf_api` get `SELECT` only; `rf_backup`
+  gets the generic `SELECT`; `rf_ingestor`, `rf_live`, and `rf_maint` get
+  nothing.
+- `alert_events_entity_chk` accepts `BTS_SITE`; watchdog alerts for this stream
+  use that entity type. Both the migration and `bootstrap-db-roles.sh` carry
+  the grant matrix, and `check-db-roles.sh` asserts it.
 
 ## Role convergence
 

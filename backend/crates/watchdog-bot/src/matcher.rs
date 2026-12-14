@@ -27,6 +27,10 @@ pub enum EventKind {
     RepeaterNew,
     RepeaterChanged,
     RepeaterStatus,
+    BtsNew,
+    BtsChanged,
+    BtsMatchChanged,
+    BtsExpired,
     Test,
 }
 
@@ -43,8 +47,20 @@ impl EventKind {
             Self::RepeaterNew => "REPEATER_NEW",
             Self::RepeaterChanged => "REPEATER_CHANGED",
             Self::RepeaterStatus => "REPEATER_STATUS",
+            Self::BtsNew => "BTS_NEW",
+            Self::BtsChanged => "BTS_CHANGED",
+            Self::BtsMatchChanged => "BTS_MATCH_CHANGED",
+            Self::BtsExpired => "BTS_EXPIRED",
             Self::Test => "TEST",
         }
+    }
+
+    /// Whether this is a derived BTS site event.
+    pub fn is_bts(self) -> bool {
+        matches!(
+            self,
+            Self::BtsNew | Self::BtsChanged | Self::BtsMatchChanged | Self::BtsExpired
+        )
     }
 
     /// Whether this is a channel event.
@@ -76,6 +92,10 @@ impl EventKind {
             "REPEATER_NEW" => Some(Self::RepeaterNew),
             "REPEATER_CHANGED" => Some(Self::RepeaterChanged),
             "REPEATER_STATUS" => Some(Self::RepeaterStatus),
+            "BTS_NEW" => Some(Self::BtsNew),
+            "BTS_CHANGED" => Some(Self::BtsChanged),
+            "BTS_MATCH_CHANGED" => Some(Self::BtsMatchChanged),
+            "BTS_EXPIRED" => Some(Self::BtsExpired),
             "TEST" => Some(Self::Test),
             _ => None,
         }
@@ -284,6 +304,19 @@ pub fn repeater_deep_link(public_base_url: &str, repeater_id: Uuid) -> String {
     )
 }
 
+/// Build the derived BTS site deep link used by alert bodies.
+///
+/// The site key contains a colon (`uke:...`/`cell:...`), so the query pair is
+/// encoded by [`url::Url`] to match the `/bts?site=` route.
+pub fn bts_deep_link(public_base_url: &str, site_key: &str) -> String {
+    let base = public_base_url.trim_end_matches('/');
+    let Ok(mut link) = url::Url::parse(&format!("{base}/bts")) else {
+        return format!("{base}/bts?site={site_key}");
+    };
+    link.query_pairs_mut().append_pair("site", site_key);
+    link.to_string()
+}
+
 /// Format a frequency in Hz as MHz with three decimals.
 pub fn format_frequency(hz: i64) -> String {
     format!("{:.3} MHz", hz as f64 / 1_000_000.0)
@@ -313,6 +346,40 @@ pub fn modulation_label(modulation: &str) -> &'static str {
         "OFDM" => "OFDM",
         "DIGITAL" => "Cyfrowa",
         _ => "Nieznana",
+    }
+}
+
+/// Polish label for a derived BTS match state.
+pub fn match_state_label(state: &str) -> &'static str {
+    match state.trim().to_ascii_uppercase().as_str() {
+        "MATCHED" => "Dopasowany",
+        "UKE_ONLY" => "Tylko UKE",
+        "OPENCELLID_ONLY" => "Tylko OpenCelliD",
+        "AMBIGUOUS" => "Niejednoznaczny",
+        _ => "Nieznany",
+    }
+}
+
+/// Polish label for a derived BTS match method.
+pub fn match_method_label(method: &str) -> &'static str {
+    match method.trim().to_ascii_lowercase().as_str() {
+        "operator_tech_distance" => "odległość i technologia",
+        "uke_only" => "tylko pozwolenie UKE",
+        "manual_override" => "nadpisanie administratora",
+        "multiple_candidates" => "wielu kandydatów",
+        "cell_cluster" => "klaster komórek",
+        _ => "Nieznana",
+    }
+}
+
+/// Polish label for a derived BTS operator key.
+pub fn operator_label(operator_key: &str) -> &'static str {
+    match operator_key.trim().to_ascii_lowercase().as_str() {
+        "plus" => "Plus",
+        "t-mobile" => "T-Mobile",
+        "orange" => "Orange",
+        "play" => "Play",
+        _ => "Nieznany",
     }
 }
 
@@ -542,6 +609,10 @@ mod tests {
             EventKind::RepeaterNew,
             EventKind::RepeaterChanged,
             EventKind::RepeaterStatus,
+            EventKind::BtsNew,
+            EventKind::BtsChanged,
+            EventKind::BtsMatchChanged,
+            EventKind::BtsExpired,
             EventKind::Test,
         ] {
             assert_eq!(EventKind::from_str(kind.as_str()), Some(kind));
@@ -551,12 +622,74 @@ mod tests {
             EventKind::from_str("station_new"),
             Some(EventKind::StationNew)
         );
+        assert_eq!(
+            EventKind::from_str(" bts_match_changed "),
+            Some(EventKind::BtsMatchChanged)
+        );
         assert!(EventKind::from_str("SONDE_NEW").is_none());
 
         assert!(EventKind::ChannelNew.is_channel());
         assert!(!EventKind::StationNew.is_channel());
         assert!(EventKind::RepeaterStatus.is_repeater());
         assert!(!EventKind::Test.is_repeater());
+
+        for kind in [
+            EventKind::BtsNew,
+            EventKind::BtsChanged,
+            EventKind::BtsMatchChanged,
+            EventKind::BtsExpired,
+        ] {
+            assert!(kind.is_bts(), "{kind} must be a BTS event");
+        }
+        assert!(!EventKind::StationNew.is_bts());
+        assert!(!EventKind::Test.is_bts());
+    }
+
+    #[test]
+    fn bts_labels_are_polish() {
+        assert_eq!(match_state_label("MATCHED"), "Dopasowany");
+        assert_eq!(match_state_label("UKE_ONLY"), "Tylko UKE");
+        assert_eq!(match_state_label("OPENCELLID_ONLY"), "Tylko OpenCelliD");
+        assert_eq!(match_state_label("AMBIGUOUS"), "Niejednoznaczny");
+        assert_eq!(match_state_label("matched"), "Dopasowany");
+        assert_eq!(match_state_label("UNKNOWN"), "Nieznany");
+
+        assert_eq!(
+            match_method_label("operator_tech_distance"),
+            "odległość i technologia"
+        );
+        assert_eq!(match_method_label("uke_only"), "tylko pozwolenie UKE");
+        assert_eq!(
+            match_method_label("manual_override"),
+            "nadpisanie administratora"
+        );
+        assert_eq!(
+            match_method_label("multiple_candidates"),
+            "wielu kandydatów"
+        );
+        assert_eq!(match_method_label("cell_cluster"), "klaster komórek");
+        assert_eq!(match_method_label(""), "Nieznana");
+        assert_eq!(match_method_label("unknown"), "Nieznana");
+
+        assert_eq!(operator_label("plus"), "Plus");
+        assert_eq!(operator_label("t-mobile"), "T-Mobile");
+        assert_eq!(operator_label("orange"), "Orange");
+        assert_eq!(operator_label("play"), "Play");
+        assert_eq!(operator_label("T-Mobile"), "T-Mobile");
+        assert_eq!(operator_label("unknown"), "Nieznany");
+        assert_eq!(operator_label(""), "Nieznany");
+    }
+
+    #[test]
+    fn bts_deep_link_encodes_the_site_key() {
+        assert_eq!(
+            bts_deep_link("https://rf.example", "uke:0123456789abcdef"),
+            "https://rf.example/bts?site=uke%3A0123456789abcdef"
+        );
+        assert_eq!(
+            bts_deep_link("https://rf.example/", "cell:42"),
+            "https://rf.example/bts?site=cell%3A42"
+        );
     }
 
     #[test]

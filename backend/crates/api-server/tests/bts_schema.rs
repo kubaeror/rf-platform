@@ -1,6 +1,6 @@
-//! Schema tests for migrations 0040–0043 derived BTS tables, admin operator
-//! aliases, admin match overrides, catalog seeds, and the least-privilege
-//! matcher role.
+//! Schema tests for migrations 0040–0044 derived BTS tables, admin operator
+//! aliases, admin match overrides, the append-only BTS site-event log, catalog
+//! seeds, and the least-privilege matcher role.
 //!
 //! Run with a local PostGIS database and Redis:
 //! `DATABASE_URL=postgres://rf:rf_dev_password@localhost:5432/rf_platform \
@@ -386,16 +386,520 @@ async fn bts_site_aliases_grant_the_matcher_dml_and_the_api_select(pool: PgPool)
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn schema_version_is_43(pool: PgPool) {
+async fn schema_version_is_44(pool: PgPool) {
     let applied: Option<i64> =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(&pool)
             .await
             .expect("applied migration version");
-    assert_eq!(applied, Some(43), "migration 0043 must be applied");
+    assert_eq!(applied, Some(44), "migration 0044 must be applied");
     assert_eq!(
-        EXPECTED_SCHEMA_VERSION, 43,
-        "the binary must require the match-override migration"
+        EXPECTED_SCHEMA_VERSION, 44,
+        "the binary must require the BTS site-event migration"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_events_have_the_expected_shape(pool: PgPool) {
+    let columns: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'bts_site_events'
+         ORDER BY ordinal_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("bts_site_events columns");
+
+    assert_eq!(
+        columns,
+        vec![
+            (
+                "id".to_string(),
+                "bigint".to_string(),
+                "NO".to_string(),
+                Some("nextval('bts_site_events_id_seq'::regclass)".to_string()),
+            ),
+            (
+                "event_type".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "site_key".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "operator_key".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "match_state".to_string(),
+                "text".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "confidence".to_string(),
+                "smallint".to_string(),
+                "NO".to_string(),
+                None
+            ),
+            (
+                "location".to_string(),
+                "USER-DEFINED".to_string(),
+                "YES".to_string(),
+                None
+            ),
+            (
+                "match_method".to_string(),
+                "text".to_string(),
+                "YES".to_string(),
+                None
+            ),
+            (
+                "summary".to_string(),
+                "jsonb".to_string(),
+                "NO".to_string(),
+                Some("'{}'::jsonb".to_string()),
+            ),
+            (
+                "created_at".to_string(),
+                "timestamp with time zone".to_string(),
+                "NO".to_string(),
+                Some("now()".to_string()),
+            ),
+        ],
+        "the site-event table shape must stay stable"
+    );
+
+    let location: (i32, String) = sqlx::query_as(
+        "SELECT srid, type FROM geography_columns
+         WHERE f_table_schema = 'public'
+           AND f_table_name = 'bts_site_events'
+           AND f_geography_column = 'location'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("bts_site_events location typmod");
+    assert_eq!(location, (4326, "Point".to_string()));
+
+    let primary_key: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid)
+         FROM pg_constraint
+         WHERE conname = 'bts_site_events_pkey'
+           AND conrelid = 'public.bts_site_events'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("site-event primary key");
+    assert_eq!(primary_key, "PRIMARY KEY (id)");
+
+    for constraint in [
+        "bts_site_events_event_type_chk",
+        "bts_site_events_match_state_chk",
+        "bts_site_events_confidence_chk",
+        "bts_site_events_site_key_chk",
+        "bts_site_events_summary_object_chk",
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_constraint
+                 WHERE conname = $1
+                   AND conrelid = 'public.bts_site_events'::regclass
+                   AND contype = 'c'
+             )",
+        )
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("site-event check");
+        assert!(exists, "missing CHECK constraint {constraint}");
+    }
+
+    let event_type_check: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+         WHERE conname = 'bts_site_events_event_type_chk'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("event type check");
+    for event_type in ["BTS_NEW", "BTS_CHANGED", "BTS_MATCH_CHANGED", "BTS_EXPIRED"] {
+        assert!(
+            event_type_check.contains(&format!("'{event_type}'")),
+            "the event type check must allow {event_type}: {event_type_check}"
+        );
+    }
+
+    let match_state_check: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+         WHERE conname = 'bts_site_events_match_state_chk'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("match state check");
+    for match_state in ["MATCHED", "UKE_ONLY", "OPENCELLID_ONLY", "AMBIGUOUS"] {
+        assert!(
+            match_state_check.contains(&format!("'{match_state}'")),
+            "the match state check must allow {match_state}: {match_state_check}"
+        );
+    }
+
+    let created_index: (String, String) = sqlx::query_as(
+        "SELECT am.amname, pg_get_indexdef(i.indexrelid, 1, true)
+         FROM pg_index i
+         JOIN pg_class ic ON ic.oid = i.indexrelid
+         JOIN pg_class tc ON tc.oid = i.indrelid
+         JOIN pg_am am ON am.oid = ic.relam
+         WHERE ic.relname = 'bts_site_events_created_at_idx'
+           AND tc.relname = 'bts_site_events'
+           AND tc.relnamespace = 'public'::regnamespace",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("site-event created_at index");
+    assert_eq!(
+        created_index,
+        ("btree".to_string(), "created_at".to_string())
+    );
+
+    let site_key_index: (String, i16, String, String, bool) = sqlx::query_as(
+        "SELECT am.amname, i.indnkeyatts,
+                pg_get_indexdef(i.indexrelid, 1, true),
+                pg_get_indexdef(i.indexrelid, 2, true),
+                pg_get_indexdef(i.indexrelid) LIKE '%id DESC%'
+         FROM pg_index i
+         JOIN pg_class ic ON ic.oid = i.indexrelid
+         JOIN pg_class tc ON tc.oid = i.indrelid
+         JOIN pg_am am ON am.oid = ic.relam
+         WHERE ic.relname = 'bts_site_events_site_key_idx'
+           AND tc.relname = 'bts_site_events'
+           AND tc.relnamespace = 'public'::regnamespace",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("site-event site_key index");
+    assert_eq!(site_key_index.0, "btree");
+    assert_eq!(site_key_index.1, 2);
+    assert_eq!(site_key_index.2, "site_key");
+    assert_eq!(site_key_index.3, "id");
+    assert!(site_key_index.4, "the second index key must sort id DESC");
+
+    let bts_foreign_keys: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint
+         WHERE conrelid = 'public.bts_site_events'::regclass
+           AND contype = 'f'
+           AND confrelid IN (
+               'public.bts_sites'::regclass,
+               'public.bts_site_members'::regclass
+           )",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("site-event foreign keys");
+    assert_eq!(
+        bts_foreign_keys, 0,
+        "the event log must not reference the rebuilt bts_sites layer"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_events_reject_invalid_values(pool: PgPool) {
+    let valid = sqlx::query(
+        "INSERT INTO bts_site_events
+             (event_type, site_key, operator_key, match_state, confidence,
+              location, match_method, summary)
+         VALUES ('BTS_NEW', 'uke:bbbbbbbbbbbbbbbb', 'orange', 'MATCHED', 95,
+                 ST_SetSRID(ST_MakePoint(21.0, 52.2), 4326)::geography,
+                 'operator_tech_distance', '{\"reason\":\"check\"}'::jsonb)",
+    )
+    .execute(&pool)
+    .await;
+    assert!(valid.is_ok(), "a valid event must be accepted: {valid:?}");
+
+    let invalid_rows = [
+        (
+            "BTS_UNKNOWN",
+            "uke:bbbbbbbbbbbbbbbb",
+            "MATCHED",
+            95_i16,
+            serde_json::json!({"reason": "check"}),
+        ),
+        (
+            "BTS_NEW",
+            "uke:bbbbbbbbbbbbbbbb",
+            "MATCHED",
+            101_i16,
+            serde_json::json!({"reason": "check"}),
+        ),
+        (
+            "BTS_NEW",
+            "uke:bbbbbbbbbbbbbbbb",
+            "UNKNOWN",
+            95_i16,
+            serde_json::json!({"reason": "check"}),
+        ),
+        (
+            "BTS_NEW",
+            "uke:XYZ",
+            "MATCHED",
+            95_i16,
+            serde_json::json!({"reason": "check"}),
+        ),
+        (
+            "BTS_NEW",
+            "uke:bbbbbbbbbbbbbbbb",
+            "MATCHED",
+            95_i16,
+            serde_json::json!(["not", "an", "object"]),
+        ),
+    ];
+
+    for (event_type, site_key, match_state, confidence, summary) in invalid_rows {
+        let error = sqlx::query(
+            "INSERT INTO bts_site_events
+                 (event_type, site_key, operator_key, match_state, confidence,
+                  summary)
+             VALUES ($1, $2, 'orange', $3, $4, $5)",
+        )
+        .bind(event_type)
+        .bind(site_key)
+        .bind(match_state)
+        .bind(confidence)
+        .bind(summary)
+        .execute(&pool)
+        .await
+        .expect_err("an invalid site event must be rejected");
+        assert_eq!(
+            database_code(&error).as_deref(),
+            Some("23514"),
+            "CHECK violation expected for {event_type}/{site_key}/{match_state}/{confidence}: {error}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_events_survive_a_derived_rebuild(pool: PgPool) {
+    insert_bts_site(&pool, "uke:1234567890abcdef", "UKE_ONLY").await;
+
+    sqlx::query(
+        "INSERT INTO bts_site_events
+             (event_type, site_key, operator_key, match_state, confidence,
+              match_method, summary)
+         VALUES ('BTS_NEW', 'uke:1234567890abcdef', 'orange', 'UKE_ONLY', 100,
+                 'uke_only', '{\"reason\":\"rebuilt\"}'::jsonb)",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert an event for the derived site");
+
+    sqlx::query("DELETE FROM bts_sites WHERE site_key = 'uke:1234567890abcdef'")
+        .execute(&pool)
+        .await
+        .expect("simulate the matcher rebuild deleting the derived site");
+
+    let surviving: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM bts_site_events WHERE site_key = 'uke:1234567890abcdef'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("site-event count after the derived rebuild");
+    assert_eq!(
+        surviving, 1,
+        "the event log is historical and must survive a derived-layer rebuild"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_events_grants_are_append_only(pool: PgPool) {
+    for privilege in ["SELECT", "INSERT", "DELETE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(
+                 'rf_bts_matcher', 'public.bts_site_events', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("matcher site-event privilege");
+        assert!(
+            granted,
+            "rf_bts_matcher must have {privilege} on bts_site_events"
+        );
+    }
+    for privilege in ["UPDATE", "TRUNCATE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(
+                 'rf_bts_matcher', 'public.bts_site_events', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("matcher site-event denial");
+        assert!(
+            !granted,
+            "rf_bts_matcher must not have {privilege} on bts_site_events"
+        );
+    }
+
+    for role in ["rf_watchdog", "rf_api"] {
+        let select: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege($1, 'public.bts_site_events', 'SELECT')",
+        )
+        .bind(role)
+        .fetch_one(&pool)
+        .await
+        .expect("site-event reader");
+        assert!(select, "{role} must be able to read bts_site_events");
+
+        for privilege in ["INSERT", "UPDATE", "DELETE", "TRUNCATE"] {
+            let granted: bool =
+                sqlx::query_scalar("SELECT has_table_privilege($1, 'public.bts_site_events', $2)")
+                    .bind(role)
+                    .bind(privilege)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("site-event reader denial");
+            assert!(
+                !granted,
+                "{role} must not have {privilege} on bts_site_events"
+            );
+        }
+    }
+
+    let sequence_usage: bool = sqlx::query_scalar(
+        "SELECT has_sequence_privilege(
+             'rf_bts_matcher', 'public.bts_site_events_id_seq', 'USAGE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("matcher site-event sequence privilege");
+    assert!(
+        sequence_usage,
+        "rf_bts_matcher must be able to allocate event ids"
+    );
+    for privilege in ["SELECT", "UPDATE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_sequence_privilege(
+                 'rf_bts_matcher', 'public.bts_site_events_id_seq', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("matcher site-event sequence denial");
+        assert!(
+            !granted,
+            "rf_bts_matcher must not have {privilege} on bts_site_events_id_seq"
+        );
+    }
+
+    let scan_select: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege(
+             'rf_bts_matcher', 'public.alert_scan_state', 'SELECT')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("matcher scan-state privilege");
+    assert!(
+        scan_select,
+        "rf_bts_matcher must read its bts_site_events cursor"
+    );
+    for privilege in ["INSERT", "UPDATE", "DELETE", "TRUNCATE"] {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(
+                 'rf_bts_matcher', 'public.alert_scan_state', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&pool)
+        .await
+        .expect("matcher scan-state denial");
+        assert!(
+            !granted,
+            "rf_bts_matcher must not have {privilege} on alert_scan_state"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bts_site_scan_state_is_seeded_at_zero(pool: PgPool) {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT stream, last_id FROM alert_scan_state
+         WHERE stream = 'bts_site_events'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("bts site-event scan state");
+    assert_eq!(
+        rows,
+        vec![("bts_site_events".to_string(), 0)],
+        "a fresh database starts the event cursor at zero"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn alert_events_accepts_bts_site_entity_type(pool: PgPool) {
+    let user_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role)
+         VALUES ('bts-site-event-user', 'not-a-real-hash', 'admin')
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("site-event user");
+
+    let watchdog_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO watchdogs
+             (user_id, name, channel_type, target_endpoint, teryt_code,
+              event_types)
+         VALUES ($1, 'BTS check', 'DISCORD_WEBHOOK',
+                 'https://discord.com/api/webhooks/1/token', '1465',
+                 ARRAY['BTS_NEW'])
+         RETURNING id",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("site-event watchdog");
+
+    sqlx::query(
+        "INSERT INTO alert_events
+             (watchdog_id, user_id, event_type, entity_type, entity_id,
+              title, body, dedupe_key)
+         VALUES ($1, $2, 'BTS_NEW', 'BTS_SITE', 'uke:bbbbbbbbbbbbbbbb',
+                 'BTS site changed', 'A BTS site changed state', repeat('a', 64))",
+    )
+    .bind(watchdog_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .expect("BTS_SITE must be an accepted alert entity type");
+
+    let error = sqlx::query(
+        "INSERT INTO alert_events
+             (watchdog_id, user_id, event_type, entity_type, entity_id,
+              title, body, dedupe_key)
+         VALUES ($1, $2, 'BTS_NEW', 'BTS_UNKNOWN', 'uke:bbbbbbbbbbbbbbbb',
+                 'BTS site changed', 'A BTS site changed state', repeat('b', 64))",
+    )
+    .bind(watchdog_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .expect_err("an unknown alert entity type must be rejected");
+    assert_eq!(
+        database_code(&error).as_deref(),
+        Some("23514"),
+        "alert_events_entity_chk must reject BTS_UNKNOWN: {error}"
     );
 }
 

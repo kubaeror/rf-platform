@@ -28,6 +28,17 @@
 //! inactive/deleted alias takes effect on the next run. The matcher only reads
 //! `bts_operator_mnc_aliases`; it never writes it.
 //!
+//! The matcher also appends a sanitized change stream to `bts_site_events`:
+//! one event per site per run (`BTS_MATCH_CHANGED`, `BTS_CHANGED`,
+//! `BTS_NEW`, `BTS_EXPIRED`), diffed against the pre-rebuild snapshot. A
+//! direct `site_key` continuation wins over a cluster alias, and extra alias
+//! predecessors absorbed by a merge stay silent. The very first successful
+//! snapshot is baselined and writes no events. Event rows have no foreign key
+//! and survive rebuilds; retention keeps 30 days, but only below the
+//! `alert_scan_state` cursor so the watchdog never loses an unconsumed event.
+//! The `summary` JSON is sanitized to the old/new comparison fields only; raw
+//! source payloads are never copied.
+//!
 //! Admin match overrides (`bts_match_overrides`) are loaded the same way, once
 //! at the start of the run, active rows only (`revoked_at IS NULL`):
 //!   * `LEAVE_CELL_ONLY` removes the cell from UKE matching entirely and
@@ -88,6 +99,20 @@ const UNKNOWN_OPERATOR: &str = "unknown";
 const UKE_PERMIT_PRECISION: &str = "UKE_PERMIT";
 const ESTIMATED_PRECISION: &str = "ESTIMATED";
 const UNKNOWN_PRECISION: &str = "UNKNOWN";
+
+/// A site moved when exactly one side has a point, or when both points exist
+/// and the great-circle distance is strictly greater than this threshold.
+const EVENT_LOCATION_THRESHOLD_M: f64 = 100.0;
+/// A confidence change of at least this many points is a visible change.
+const EVENT_CONFIDENCE_THRESHOLD: i16 = 5;
+/// Event history retention window; pruning additionally requires the event id
+/// to be at or below the watchdog's `alert_scan_state` cursor.
+const EVENT_RETENTION_DAYS: i64 = 30;
+
+const EVENT_NEW: &str = "BTS_NEW";
+const EVENT_CHANGED: &str = "BTS_CHANGED";
+const EVENT_MATCH_CHANGED: &str = "BTS_MATCH_CHANGED";
+const EVENT_EXPIRED: &str = "BTS_EXPIRED";
 
 /// `match_method` stamped on sites/members attached by an admin override.
 const MANUAL_OVERRIDE_METHOD: &str = "manual_override";
@@ -433,6 +458,35 @@ struct DerivedAlias {
     site_key: String,
 }
 
+/// One site from the previous derived snapshot, captured before the rebuild
+/// deletes it. `member_count` counts every `bts_site_members` row for the key.
+#[derive(Debug, sqlx::FromRow)]
+struct PreviousSite {
+    site_key: String,
+    operator_key: String,
+    match_state: String,
+    confidence: i16,
+    match_method: Option<String>,
+    lon: Option<f64>,
+    lat: Option<f64>,
+    member_count: i64,
+}
+
+/// One pending `bts_site_events` row. The summary carries only the sanitized
+/// old/new comparison fields; raw payloads, source URLs, and tokens never
+/// enter this struct.
+struct PendingEvent {
+    event_type: &'static str,
+    site_key: String,
+    operator_key: String,
+    match_state: String,
+    confidence: i16,
+    /// `(longitude, latitude)`, or `None` for a site without a point.
+    location: Option<(f64, f64)>,
+    match_method: Option<String>,
+    summary: serde_json::Value,
+}
+
 // ---------------------------------------------------------------------------
 // Run
 // ---------------------------------------------------------------------------
@@ -491,6 +545,29 @@ async fn run_inner(
 
     let operator_aliases = load_operator_aliases(&mut tx).await?;
     let match_overrides = load_match_overrides(&mut tx).await?;
+
+    // Read the pre-run freshness marker before this run updates it: it is what
+    // distinguishes the one-time initial baseline from a permanently empty
+    // source, so a later first site still emits `BTS_NEW`.
+    let bts_match_last_success_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT last_success_at FROM source_freshness WHERE source_key = $1")
+            .bind(SOURCE)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+
+    // An older schema 43 database has no event table; the rebuild must still
+    // succeed there, so the whole event path is skipped (including the previous
+    // snapshot load) instead of aborting the transaction.
+    let events_table_exists = bts_site_events_table_exists(&mut tx).await?;
+    if !events_table_exists {
+        tracing::warn!("bts_site_events is missing; skipping the BTS site event history");
+    }
+    let previous_sites = if events_table_exists {
+        load_previous_sites(&mut tx).await?
+    } else {
+        Vec::new()
+    };
 
     // A full rebuild: the derived rows are disposable and every run rewrites
     // them. The deletes stay inside the transaction so a later failure leaves
@@ -573,6 +650,28 @@ async fn run_inner(
     let aliases = derive_cluster_aliases(&previous_cell_sites, &sites, &members);
     insert_aliases(&mut tx, &aliases).await?;
 
+    let mut event_count = 0usize;
+    let mut pruned_events = 0u64;
+    if events_table_exists {
+        // The first snapshot of a fresh derived layer is a baseline: writing
+        // one `BTS_NEW` per site would flood the watchdog. The freshness marker
+        // makes this one-time: an empty layer before the very first success is
+        // still later able to emit events for its first real rows.
+        let has_events: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bts_site_events)")
+            .fetch_one(&mut *tx)
+            .await?;
+        let baseline =
+            previous_sites.is_empty() && !has_events && bts_match_last_success_at.is_none();
+        if baseline {
+            tracing::info!("initial BTS snapshot baselined; no events");
+        } else {
+            let events = diff_events(&previous_sites, &sites, &members, &aliases);
+            insert_events(&mut tx, &events).await?;
+            pruned_events = prune_events(&mut tx, now).await?;
+            event_count = events.len();
+        }
+    }
+
     sqlx::query(
         "INSERT INTO source_freshness
              (source_key, last_success_at, last_attempt_at, last_error, stale,
@@ -604,6 +703,8 @@ async fn run_inner(
         sites = sites.len(),
         members = members.len(),
         aliases = aliases.len(),
+        events = event_count,
+        pruned = pruned_events,
         "derived BTS sites rebuilt"
     );
     Ok(Some(stats))
@@ -1378,4 +1479,662 @@ async fn insert_aliases(
         query.build().execute(&mut **tx).await?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Site event diff
+// ---------------------------------------------------------------------------
+
+/// Loads the pre-rebuild derived sites and their member counts. This runs
+/// before the deletes inside the same transaction, so the diff compares the
+/// previous snapshot with the rows built by the current run.
+async fn load_previous_sites(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+) -> Result<Vec<PreviousSite>> {
+    sqlx::query_as(
+        "SELECT s.site_key,
+                s.operator_key,
+                s.match_state,
+                s.confidence,
+                s.match_method,
+                ST_X(s.location::geometry) AS lon,
+                ST_Y(s.location::geometry) AS lat,
+                COALESCE(m.member_count, 0) AS member_count
+           FROM bts_sites s
+           LEFT JOIN (
+                SELECT site_key, count(*) AS member_count
+                  FROM bts_site_members
+                 GROUP BY site_key
+           ) m ON m.site_key = s.site_key
+          ORDER BY s.site_key",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .context("failed to load previous derived BTS sites")
+}
+
+/// Compares the previous snapshot with the freshly built rows and returns the
+/// site events for this run.
+///
+/// Precedence, one event per site: a direct `site_key` continuation first; an
+/// unclaimed new key reachable through a cluster alias second; then
+/// `BTS_EXPIRED` for vanished old keys and `BTS_NEW` for unclaimed new keys.
+/// Extra alias predecessors on the same target are absorbed: a merge is one
+/// changed site, not an expiry plus an arrival.
+fn diff_events(
+    previous: &[PreviousSite],
+    sites: &[DerivedSite],
+    members: &[DerivedMember],
+    aliases: &[DerivedAlias],
+) -> Vec<PendingEvent> {
+    let new_by_key: HashMap<&str, &DerivedSite> = sites
+        .iter()
+        .map(|site| (site.site_key.as_str(), site))
+        .collect();
+    let mut new_member_count: HashMap<&str, i64> = HashMap::new();
+    for member in members {
+        *new_member_count
+            .entry(member.site_key.as_str())
+            .or_insert(0) += 1;
+    }
+    let alias_target: HashMap<&str, &str> = aliases
+        .iter()
+        .map(|alias| (alias.alias_key.as_str(), alias.site_key.as_str()))
+        .collect();
+
+    let mut events = Vec::new();
+    let mut claimed: BTreeSet<&str> = BTreeSet::new();
+
+    // Direct continuations: same key on both sides.
+    for old in previous {
+        let Some(new) = new_by_key.get(old.site_key.as_str()) else {
+            continue;
+        };
+        claimed.insert(new.site_key.as_str());
+        let member_count = new_member_count
+            .get(new.site_key.as_str())
+            .copied()
+            .unwrap_or(0);
+        if let Some(event_type) = diff_event_type(old, new, member_count) {
+            events.push(changed_event(event_type, None, old, new, member_count));
+        }
+    }
+
+    // Alias continuations: an old cluster key that moved to a new `cell:` key.
+    // Group by target so a merge picks one representative.
+    let mut alias_groups: BTreeMap<&str, Vec<&PreviousSite>> = BTreeMap::new();
+    for old in previous {
+        if new_by_key.contains_key(old.site_key.as_str()) {
+            continue;
+        }
+        let Some(target) = alias_target.get(old.site_key.as_str()).copied() else {
+            continue;
+        };
+        if !new_by_key.contains_key(target) || claimed.contains(target) {
+            continue;
+        }
+        alias_groups.entry(target).or_default().push(old);
+    }
+    for (target, mut candidates) in alias_groups {
+        if claimed.contains(target) {
+            continue;
+        }
+        // The largest previous cluster is the best predecessor; the key
+        // tie-break keeps the output deterministic.
+        candidates.sort_by(|left, right| {
+            right
+                .member_count
+                .cmp(&left.member_count)
+                .then_with(|| left.site_key.cmp(&right.site_key))
+        });
+        let chosen = candidates[0];
+        let Some(new) = new_by_key.get(target) else {
+            continue;
+        };
+        claimed.insert(target);
+        let member_count = new_member_count.get(target).copied().unwrap_or(0);
+        if let Some(event_type) = diff_event_type(chosen, new, member_count) {
+            events.push(changed_event(
+                event_type,
+                Some(&chosen.site_key),
+                chosen,
+                new,
+                member_count,
+            ));
+        }
+    }
+
+    // Expired: an old key that no longer exists and has no alias target in the
+    // current snapshot. An old key whose alias target exists is absorbed, even
+    // when a direct continuation or another predecessor claimed that target.
+    for old in previous {
+        if new_by_key.contains_key(old.site_key.as_str()) {
+            continue;
+        }
+        if let Some(target) = alias_target.get(old.site_key.as_str())
+            && new_by_key.contains_key(*target)
+        {
+            continue;
+        }
+        events.push(expired_event(old));
+    }
+
+    // New: a current key that no continuation or alias predecessor claimed.
+    for new in sites {
+        if claimed.contains(new.site_key.as_str()) {
+            continue;
+        }
+        let member_count = new_member_count
+            .get(new.site_key.as_str())
+            .copied()
+            .unwrap_or(0);
+        events.push(new_event(new, member_count));
+    }
+
+    events.sort_by(|left, right| {
+        left.site_key
+            .cmp(&right.site_key)
+            .then_with(|| left.event_type.cmp(right.event_type))
+    });
+    events
+}
+
+/// The event kind for a continued site, or `None` when nothing visible
+/// changed. `BTS_MATCH_CHANGED` takes precedence over `BTS_CHANGED`.
+fn diff_event_type(
+    old: &PreviousSite,
+    new: &DerivedSite,
+    new_member_count: i64,
+) -> Option<&'static str> {
+    if old.match_state != new.match_state || old.match_method.as_deref() != Some(new.match_method) {
+        return Some(EVENT_MATCH_CHANGED);
+    }
+    let (location_moved, _) = location_change(old, new);
+    if old.operator_key != new.operator_key
+        || old.member_count != new_member_count
+        || location_moved
+        || (new.confidence - old.confidence).abs() >= EVENT_CONFIDENCE_THRESHOLD
+    {
+        return Some(EVENT_CHANGED);
+    }
+    None
+}
+
+fn previous_location(old: &PreviousSite) -> Option<(f64, f64)> {
+    match (old.lon, old.lat) {
+        (Some(lon), Some(lat)) => Some((lon, lat)),
+        _ => None,
+    }
+}
+
+/// Returns whether the site moved and the rounded distance in metres when both
+/// sides have a point. Exactly one point is a move with no computable delta.
+fn location_change(old: &PreviousSite, new: &DerivedSite) -> (bool, Option<i64>) {
+    match (previous_location(old), new.location) {
+        (Some((old_lon, old_lat)), Some((new_lon, new_lat))) => {
+            let distance_m = haversine_m(old_lon, old_lat, new_lon, new_lat);
+            (
+                distance_m > EVENT_LOCATION_THRESHOLD_M,
+                Some(distance_m.round() as i64),
+            )
+        }
+        (None, None) => (false, None),
+        _ => (true, None),
+    }
+}
+
+/// Always emits every summary key, with `null` where that side has no value.
+fn event_summary(
+    previous_site_key: Option<&str>,
+    old: Option<&PreviousSite>,
+    new: Option<&DerivedSite>,
+    new_member_count: Option<i64>,
+    location_delta_m: Option<i64>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "previous_site_key": previous_site_key,
+        "old_match_state": old.map(|site| site.match_state.as_str()),
+        "new_match_state": new.map(|site| site.match_state),
+        "old_confidence": old.map(|site| site.confidence),
+        "new_confidence": new.map(|site| site.confidence),
+        "old_match_method": old.and_then(|site| site.match_method.as_deref()),
+        "new_match_method": new.map(|site| site.match_method),
+        "old_operator_key": old.map(|site| site.operator_key.as_str()),
+        "new_operator_key": new.map(|site| site.operator_key.as_str()),
+        "old_member_count": old.map(|site| site.member_count),
+        "new_member_count": new_member_count,
+        "location_delta_m": location_delta_m,
+    })
+}
+
+fn new_event(new: &DerivedSite, new_member_count: i64) -> PendingEvent {
+    PendingEvent {
+        event_type: EVENT_NEW,
+        site_key: new.site_key.clone(),
+        operator_key: new.operator_key.clone(),
+        match_state: new.match_state.to_string(),
+        confidence: new.confidence,
+        location: new.location,
+        match_method: Some(new.match_method.to_string()),
+        summary: event_summary(None, None, Some(new), Some(new_member_count), None),
+    }
+}
+
+fn expired_event(old: &PreviousSite) -> PendingEvent {
+    PendingEvent {
+        event_type: EVENT_EXPIRED,
+        site_key: old.site_key.clone(),
+        operator_key: old.operator_key.clone(),
+        match_state: old.match_state.clone(),
+        confidence: old.confidence,
+        location: previous_location(old),
+        match_method: old.match_method.clone(),
+        summary: event_summary(None, Some(old), None, None, None),
+    }
+}
+
+fn changed_event(
+    event_type: &'static str,
+    previous_site_key: Option<&str>,
+    old: &PreviousSite,
+    new: &DerivedSite,
+    new_member_count: i64,
+) -> PendingEvent {
+    let (_, location_delta_m) = location_change(old, new);
+    PendingEvent {
+        event_type,
+        site_key: new.site_key.clone(),
+        operator_key: new.operator_key.clone(),
+        match_state: new.match_state.to_string(),
+        confidence: new.confidence,
+        location: new.location,
+        match_method: Some(new.match_method.to_string()),
+        summary: event_summary(
+            previous_site_key,
+            Some(old),
+            Some(new),
+            Some(new_member_count),
+            location_delta_m,
+        ),
+    }
+}
+
+/// `to_regclass` keeps an older database (schema 43) from aborting the rebuild
+/// transaction with an undefined-table error.
+async fn bts_site_events_table_exists(tx: &mut sqlx::Transaction<'_, Postgres>) -> Result<bool> {
+    sqlx::query_scalar("SELECT to_regclass('public.bts_site_events') IS NOT NULL")
+        .fetch_one(&mut **tx)
+        .await
+        .context("failed to check the BTS site event table")
+}
+
+async fn insert_events(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    events: &[PendingEvent],
+) -> Result<()> {
+    for chunk in events.chunks(BATCH_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO bts_site_events
+                 (event_type, site_key, operator_key, match_state, confidence,
+                  location, match_method, summary) ",
+        );
+        query.push_values(chunk.iter(), |mut row, event| {
+            row.push_bind(event.event_type)
+                .push_bind(&event.site_key)
+                .push_bind(&event.operator_key)
+                .push_bind(&event.match_state)
+                .push_bind(event.confidence);
+            match event.location {
+                Some((lon, lat)) => {
+                    row.push("ST_SetSRID(ST_MakePoint(")
+                        .push_bind_unseparated(lon)
+                        .push_unseparated(", ")
+                        .push_bind_unseparated(lat)
+                        .push_unseparated("), 4326)::geography");
+                }
+                None => {
+                    row.push("NULL::geography");
+                }
+            }
+            row.push_bind(event.match_method.as_deref())
+                .push_bind(&event.summary);
+        });
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+/// Deletes events older than the retention window, but never one the watchdog
+/// has not consumed yet (`id <= alert_scan_state.last_id`). A missing cursor
+/// row means nothing is deleted.
+async fn prune_events(tx: &mut sqlx::Transaction<'_, Postgres>, now: DateTime<Utc>) -> Result<u64> {
+    let cutoff = now - chrono::Duration::days(EVENT_RETENTION_DAYS);
+    let result = sqlx::query(
+        "DELETE FROM bts_site_events
+          WHERE created_at < $1
+            AND id <= COALESCE(
+                (SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'),
+                0
+            )",
+    )
+    .bind(cutoff)
+    .execute(&mut **tx)
+    .await
+    .context("failed to prune consumed BTS site events")?;
+    Ok(result.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn previous(site_key: &str, member_count: i64) -> PreviousSite {
+        PreviousSite {
+            site_key: site_key.to_string(),
+            operator_key: "orange".to_string(),
+            match_state: "UKE_ONLY".to_string(),
+            confidence: 100,
+            match_method: Some("uke_only".to_string()),
+            lon: Some(21.0),
+            lat: Some(52.2),
+            member_count,
+        }
+    }
+
+    fn derived(site_key: &str) -> DerivedSite {
+        DerivedSite {
+            site_key: site_key.to_string(),
+            operator_key: "orange".to_string(),
+            location: Some((21.0, 52.2)),
+            location_precision: UKE_PERMIT_PRECISION,
+            match_state: "UKE_ONLY",
+            confidence: 100,
+            match_method: "uke_only",
+            first_seen_at: None,
+            last_seen_at: None,
+        }
+    }
+
+    fn previous_cell(site_key: &str, member_count: i64) -> PreviousSite {
+        PreviousSite {
+            site_key: site_key.to_string(),
+            operator_key: "unknown".to_string(),
+            match_state: "OPENCELLID_ONLY".to_string(),
+            confidence: 0,
+            match_method: Some("cell_cluster".to_string()),
+            lon: Some(21.0),
+            lat: Some(52.2),
+            member_count,
+        }
+    }
+
+    fn derived_cell(site_key: &str) -> DerivedSite {
+        DerivedSite {
+            site_key: site_key.to_string(),
+            operator_key: "unknown".to_string(),
+            location: Some((21.0, 52.2)),
+            location_precision: ESTIMATED_PRECISION,
+            match_state: "OPENCELLID_ONLY",
+            confidence: 0,
+            match_method: "cell_cluster",
+            first_seen_at: None,
+            last_seen_at: None,
+        }
+    }
+
+    fn uke_member(site_key: &str) -> DerivedMember {
+        DerivedMember {
+            site_key: site_key.to_string(),
+            source_key: "UKE",
+            network_site_id: None,
+            cell_site_id: None,
+            confidence: 100,
+            match_method: "uke_only",
+        }
+    }
+
+    fn cell_member(site_key: &str) -> DerivedMember {
+        DerivedMember {
+            site_key: site_key.to_string(),
+            source_key: "OPENCELLID",
+            network_site_id: None,
+            cell_site_id: None,
+            confidence: 0,
+            match_method: "cell_cluster",
+        }
+    }
+
+    fn alias(alias_key: &str, site_key: &str) -> DerivedAlias {
+        DerivedAlias {
+            alias_key: alias_key.to_string(),
+            site_key: site_key.to_string(),
+        }
+    }
+
+    fn metres_north(lat: f64, metres: f64) -> f64 {
+        lat + metres / 111_195.0
+    }
+
+    /// A meridian offset derived from `haversine_m`'s own Earth radius. At the
+    /// equator, a 100.0 m offset round-trips to exactly 100.0 m, so the
+    /// boundary case can distinguish the strict `>` comparison from `>=`.
+    fn exact_metres_north(metres: f64) -> f64 {
+        (metres / 6_371_000.0).to_degrees()
+    }
+
+    #[test]
+    fn diff_emits_new_for_an_unseen_site() {
+        let site = derived("uke:0000000000000001");
+        let events = diff_events(&[], &[site], &[uke_member("uke:0000000000000001")], &[]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, "BTS_NEW");
+        assert_eq!(events[0].site_key, "uke:0000000000000001");
+        assert_eq!(events[0].match_state, "UKE_ONLY");
+        assert_eq!(events[0].confidence, 100);
+        assert_eq!(events[0].match_method.as_deref(), Some("uke_only"));
+        assert!(events[0].location.is_some());
+    }
+
+    #[test]
+    fn diff_emits_expired_for_a_vanished_site() {
+        let old = previous("uke:0000000000000002", 1);
+        let events = diff_events(&[old], &[], &[], &[]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, "BTS_EXPIRED");
+        assert_eq!(events[0].site_key, "uke:0000000000000002");
+        assert_eq!(events[0].operator_key, "orange");
+        assert_eq!(events[0].match_state, "UKE_ONLY");
+        assert_eq!(events[0].confidence, 100);
+        assert_eq!(events[0].match_method.as_deref(), Some("uke_only"));
+        assert_eq!(events[0].location, Some((21.0, 52.2)));
+        assert_eq!(events[0].summary["old_match_state"], "UKE_ONLY");
+        assert_eq!(
+            events[0].summary["new_match_state"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn diff_prefers_match_changed_over_changed() {
+        let key = "uke:0000000000000003";
+        let old = previous(key, 1);
+        let mut new = derived(key);
+        new.match_state = "MATCHED";
+        new.match_method = "operator_tech_distance";
+        new.confidence = 90;
+        let events = diff_events(&[old], &[new], &[uke_member(key)], &[]);
+        assert_eq!(events.len(), 1, "one site emits at most one event");
+        assert_eq!(events[0].event_type, "BTS_MATCH_CHANGED");
+    }
+
+    #[test]
+    fn diff_emits_changed_on_operator_member_location_or_confidence() {
+        let key = "uke:0000000000000004";
+
+        // Operator change.
+        let mut old = previous(key, 1);
+        old.operator_key = "plus".to_string();
+        let new = derived(key);
+        let events = diff_events(&[old], &[new], &[uke_member(key)], &[]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, "BTS_CHANGED");
+
+        // Member count change.
+        let old = previous(key, 1);
+        let new = derived(key);
+        let events = diff_events(&[old], &[new], &[uke_member(key), uke_member(key)], &[]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, "BTS_CHANGED");
+
+        // Location moved just under the threshold: no event.
+        let old = previous(key, 1);
+        let mut new = derived(key);
+        new.location = Some((21.0, metres_north(52.2, 99.9)));
+        let events = diff_events(&[old], &[new], &[uke_member(key)], &[]);
+        assert!(events.is_empty(), "99.9 m is not over the 100 m threshold");
+
+        // Location moved just over the threshold: an event.
+        let old = previous(key, 1);
+        let mut new = derived(key);
+        new.location = Some((21.0, metres_north(52.2, 100.1)));
+        let events = diff_events(&[old], &[new], &[uke_member(key)], &[]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, "BTS_CHANGED");
+
+        // Confidence delta of 4: no event.
+        let old = previous(key, 1);
+        let mut new = derived(key);
+        new.confidence = 96;
+        let events = diff_events(&[old], &[new], &[uke_member(key)], &[]);
+        assert!(events.is_empty(), "a delta of 4 is below the threshold");
+
+        // Confidence delta of 5: an event.
+        let old = previous(key, 1);
+        let mut new = derived(key);
+        new.confidence = 95;
+        let events = diff_events(&[old], &[new], &[uke_member(key)], &[]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, "BTS_CHANGED");
+    }
+
+    #[test]
+    fn diff_does_not_emit_for_an_unchanged_site() {
+        let key = "uke:0000000000000005";
+        let events = diff_events(
+            &[previous(key, 1)],
+            &[derived(key)],
+            &[uke_member(key)],
+            &[],
+        );
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn diff_prefers_a_direct_continuation_over_an_alias_predecessor() {
+        let old_direct = previous_cell("cell:2", 1);
+        let old_alias = previous_cell("cell:1", 1);
+        let new = derived_cell("cell:2");
+        let members = [cell_member("cell:2"), cell_member("cell:2")];
+        let aliases = [alias("cell:1", "cell:2")];
+
+        let events = diff_events(&[old_direct, old_alias], &[new], &members, &aliases);
+
+        assert_eq!(events.len(), 1, "the alias predecessor is absorbed");
+        assert_eq!(events[0].event_type, "BTS_CHANGED");
+        assert_eq!(events[0].site_key, "cell:2");
+        assert_eq!(
+            events[0].summary["previous_site_key"],
+            serde_json::Value::Null,
+            "a direct continuation has no previous_site_key"
+        );
+    }
+
+    #[test]
+    fn diff_absorbs_extra_alias_predecessors_in_a_merge() {
+        let old_small = previous_cell("cell:1", 1);
+        let old_large = previous_cell("cell:2", 3);
+        let new = derived_cell("cell:9");
+        let members = [
+            cell_member("cell:9"),
+            cell_member("cell:9"),
+            cell_member("cell:9"),
+            cell_member("cell:9"),
+        ];
+        let aliases = [alias("cell:1", "cell:9"), alias("cell:2", "cell:9")];
+
+        let events = diff_events(&[old_small, old_large], &[new], &members, &aliases);
+
+        assert_eq!(events.len(), 1, "one merged target emits one event");
+        assert_eq!(events[0].event_type, "BTS_CHANGED");
+        assert_eq!(events[0].site_key, "cell:9");
+        assert_eq!(
+            events[0].summary["previous_site_key"], "cell:2",
+            "the predecessor with the largest member count wins the comparison"
+        );
+    }
+
+    #[test]
+    fn diff_summary_has_exactly_the_sanitized_keys() {
+        let key = "uke:0000000000000006";
+        let old = previous(key, 1);
+        let mut new = derived(key);
+        new.match_state = "MATCHED";
+        new.match_method = "operator_tech_distance";
+        new.confidence = 96;
+        let events = diff_events(&[old], &[new], &[uke_member(key), cell_member(key)], &[]);
+        assert_eq!(events.len(), 1);
+        let summary = events[0]
+            .summary
+            .as_object()
+            .expect("the summary is an object");
+        let keys: std::collections::BTreeSet<&str> = summary.keys().map(String::as_str).collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "previous_site_key",
+            "old_match_state",
+            "new_match_state",
+            "old_confidence",
+            "new_confidence",
+            "old_match_method",
+            "new_match_method",
+            "old_operator_key",
+            "new_operator_key",
+            "old_member_count",
+            "new_member_count",
+            "location_delta_m",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys, expected);
+        for forbidden in ["raw", "payload", "url"] {
+            assert!(!summary.contains_key(forbidden));
+        }
+    }
+
+    #[test]
+    fn location_threshold_is_strictly_greater_than_100_metres() {
+        let key = "uke:0000000000000007";
+        for (metres, expected_event) in [(99.9, false), (100.0, false), (100.1, true)] {
+            let new_lat = exact_metres_north(metres);
+            if metres == 100.0 {
+                assert_eq!(
+                    haversine_m(21.0, 0.0, 21.0, new_lat),
+                    100.0,
+                    "the boundary fixture must compute to exactly 100.0 m; a `>=` comparison \
+                     would otherwise not be caught"
+                );
+            }
+            let old = PreviousSite {
+                lat: Some(0.0),
+                ..previous(key, 1)
+            };
+            let mut new = derived(key);
+            new.location = Some((21.0, new_lat));
+            let events = diff_events(&[old], &[new], &[uke_member(key)], &[]);
+            assert_eq!(
+                !events.is_empty(),
+                expected_event,
+                "a {metres} m move is {expected_event} event(s)"
+            );
+        }
+    }
 }

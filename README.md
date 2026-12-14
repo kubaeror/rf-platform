@@ -155,7 +155,8 @@ rf-platform/
     │   ├── 0040_bts_category.sql
     │   ├── 0041_bts_site_aliases.sql
     │   ├── 0042_bts_operator_aliases.sql
-    │   └── 0043_bts_match_overrides.sql
+    │   ├── 0043_bts_match_overrides.sql
+    │   └── 0044_bts_site_events.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -494,6 +495,9 @@ Git and must never be committed.
   radio/MCC/MNC/LAC/CID, `range_m`, `samples`, the estimated-position caveat,
   the external OpenCelliD link, and the same attribution. `/open-data` no
   longer exposes a standalone OpenCelliD tab and links to `/bts` instead.
+  Admins get a read-only quality dashboard at `/admin/bts/quality` with the
+  unmatched/ambiguous ratios, confidence and location-delta buckets, freshness,
+  and the recent matcher runs; it serves aggregates only and never raw fields.
 - The authenticated `/analytics` page (**Pokrycie**) shows current UKE coverage
   only: active stations/channels per source, band, top operator, and the static
   TERYT voivodeship map plus “Nieprzypisane”, with quality gaps and
@@ -678,7 +682,7 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0043` (`EXPECTED_SCHEMA_VERSION` 43).
+The current schema is migration `0044` (`EXPECTED_SCHEMA_VERSION` 44).
 The seeded catalogs contain 50 `source_catalog` rows and 39 `worker_catalog`
 rows, and the `/admin/data-status` worker list has the same 39 rows; the
 `UKE_DAB` and `UKE_DVB` sources are seeded
@@ -1302,7 +1306,7 @@ shared `DATABASE_URL`/`S3_*` environment, `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
-secrets and must never be baked into the image or CI. Deploy migration `0043`
+secrets and must never be baked into the image or CI. Deploy migration `0044`
 first, then the API/frontend release, then the twenty-four deployable Phase B/C
 worker apps (including `rf-bts-matcher` with `WORKER_SOURCE=bts-matcher` — the
 DB-only derived matcher, image-only, key-free, no `OPENCELLID_API_KEY`). Deploy
@@ -1555,8 +1559,14 @@ value, it does not match. TERYT watchdogs match UKE stations/channels only,
 because live repeaters have no TERYT code.
 
 Supported events are station new/changed/expired, channel new/changed/expired,
-and repeater new/changed/status. Sondes and WebSDR availability do not generate
-alerts in Step 6. Channel expiry caused by a mass station expiry is suppressed.
+repeater new/changed/status, and BTS new/changed/match-changed/expired
+(`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`), grouped in the
+UI under **BTS (warstwa pochodna)**. Sondes and WebSDR availability do not
+generate alerts in Step 6. Channel expiry caused by a mass station expiry is
+suppressed. BTS alerts are **area-only**: a derived BTS site has no TERYT code
+and no channel frequency, so a watchdog with only a TERYT or frequency filter
+never matches a BTS event. Give a BTS watchdog an area filter (or a very large
+radius for nationwide coverage); the UI states this limitation.
 
 ### Delivery and retries
 
@@ -1705,7 +1715,7 @@ data endpoint.
 - `GET /ready` — readiness. Checks PostgreSQL (`SELECT 1`), the applied schema
   version (`SELECT max(version) FROM _sqlx_migrations WHERE success` must be at
   least `EXPECTED_SCHEMA_VERSION` in
-  `backend/crates/api-server/src/lib.rs`, currently `43`), and Redis (`PING`)
+  `backend/crates/api-server/src/lib.rs`, currently `44`), and Redis (`PING`)
   with a 2 second timeout. Returns `200` with
   `{"status":"ready","db":"ok","redis":"ok"}`, or `503` with
   `{"status":"not_ready"}` when a dependency is unavailable or the schema is
@@ -1839,6 +1849,7 @@ All admin routes require the `admin` role. They never return `password_hash`.
 | `DELETE` | `/api/v1/admin/web-sdrs/{id}` | Delete a receiver and its checks. |
 | `GET` | `/api/v1/admin/alert-events` | Alert outbox with status filter; no endpoints, payloads, or dedupe keys. |
 | `GET` | `/api/v1/admin/bts/overview` | Read-only source state for `BTS_MATCH` and `OPENCELLID`, `bts-matcher` worker/run state, derived counts, and active admin decisions. |
+| `GET` | `/api/v1/admin/bts/quality` | Read-only current-snapshot quality aggregates: totals/ratios, confidence and location-delta buckets, freshness, and recent matcher runs; aggregates only, never raw payloads. |
 | `GET` | `/api/v1/admin/bts/operator-aliases` | Every MNC → operator alias, active or inactive. |
 | `POST` | `/api/v1/admin/bts/operator-aliases` | Create/upsert `{"mcc","mnc","operator_key","operator_name","is_active"}`; `mcc` defaults to 260. |
 | `PATCH` | `/api/v1/admin/bts/operator-aliases/{mcc}/{mnc}` | Update `operator_key`, `operator_name`, or `is_active`. |

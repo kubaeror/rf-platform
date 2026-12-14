@@ -163,6 +163,12 @@ export function UserMenu() {
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>
+                <Link to="/admin/bts/quality">
+                  <ChartColumn />
+                  Jakość BTS
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
                 <Link to="/admin/bts/operator-aliases">
                   <RadioTower />
                   Aliasy BTS

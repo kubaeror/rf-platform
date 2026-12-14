@@ -209,7 +209,7 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0043` first,
+always, `ports_exposes=8080`, and no domain. Deploy migration `0044` first,
 then the API/frontend release, then the twenty-four deployable apps (plus the
 gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
@@ -266,7 +266,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 43 for this release.
+report schema 44 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -726,6 +726,105 @@ and the `/bts` route first, then drop only
 never drop or modify `network_sites`, `cell_sites`, their rows, or the
 `source_catalog` rows for UKE/OPENCELLID. Remove `rf-bts-matcher` only after
 `BTS_MATCH` is disabled and the BTS route is gone.
+
+### Phase C14c BTS quality + watchdogs runbook
+
+This phase ships the read-only BTS quality dashboard (D15) and the four BTS
+watchdog event types (D07). It adds **no Coolify application, worker, image, or
+secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
+`rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
+start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
+
+Deploy in this order: migration `0044` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 44) → frontend → watchdog →
+`rf-bts-matcher` (update the existing worker-fleet app only).
+
+Migration `0044_bts_site_events.sql` adds the append-only `bts_site_events`
+history stream (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`),
+its `alert_scan_state` cursor seeded at `0`, the `BTS_SITE` value in
+`alert_events_entity_chk`, and the matcher/watchdog/API grants. The table has
+no foreign key to the rebuilt `bts_sites`/`bts_site_members` layer, so events
+survive every rebuild. Retention is 30 days by `created_at`, and a row is
+deleted only while `id <= alert_scan_state.last_id` for the `bts_site_events`
+stream; a missing cursor deletes nothing. `summary` is sanitized JSONB and never
+contains raw source payloads. The very first successful matcher snapshot is
+baselined and writes zero events; only sites that change after that snapshot
+produce an alert.
+
+After the migration, rerun the role bootstrap and checker with
+`OWNER_DATABASE_URL`: expected `database roles bootstrapped` and `database role
+checks passed`. The matrix is `rf_bts_matcher` `SELECT/INSERT/DELETE` on
+`bts_site_events` (never `UPDATE`), `USAGE` on its id sequence, and `SELECT` on
+`alert_scan_state`; `rf_watchdog` and `rf_api` are SELECT-only; `rf_backup`
+keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
+
+Verify the migration before deploying the API:
+
+```sql
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 44
+SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
+SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
+```
+
+The API must be released before the frontend: `/ready` returns `503` until
+schema 44 is applied. Then check the dashboard and the API:
+
+- `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
+  `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
+  `freshness`, and the newest ten `bts-matcher` runs. It is aggregates only;
+  it never returns `cell_sites.raw`, raw UKE rows, tokens, or source URLs. An
+  empty derived layer returns zeros and every bucket instead of `404`/`500`.
+- `/admin/bts/quality` renders the Polish read-only dashboard (totals, ratios,
+  confidence, location deltas, freshness, recent runs). It is admin-only and
+  links from `/admin/bts` and the admin user menu.
+
+The watchdog API now accepts **13 event types**: `STATION_NEW`,
+`STATION_CHANGED`, `STATION_EXPIRED`, `CHANNEL_NEW`, `CHANNEL_CHANGED`,
+`CHANNEL_EXPIRED`, `REPEATER_NEW`, `REPEATER_CHANGED`, `REPEATER_STATUS`, plus
+`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, and `BTS_EXPIRED`. `TEST` remains
+a trigger-only type and is not selectable. `/watchdogs` groups the four BTS
+types under **BTS (warstwa pochodna)**. The watchdog scans `bts_site_events` as
+a fourth history stream with its own cursor and builds `BTS_SITE` alerts whose
+deep link is `/bts?site=<site_key>` (for example
+`https://<host>/bts?site=uke%3A0123456789abcdef`). Both the matcher and the
+watchdog guard on `to_regclass`, so an early start before the migration is
+harmless and the stream is skipped until the table exists.
+
+**BTS alerts are area-only.** A derived BTS site has no TERYT code and no
+channel frequency, so a watchdog with only a TERYT or frequency filter never
+matches a BTS event. Use an area filter; a nationwide BTS watchdog needs a very
+large radius until a future no-area mode exists. The watchdog dialog states
+this in its BTS hint.
+
+After the first matcher run on the new image, verify:
+
+```sql
+SELECT count(*) FROM bts_sites;
+SELECT match_state, count(*) FROM bts_sites GROUP BY match_state ORDER BY match_state;
+SELECT count(*) FROM bts_site_events;
+SELECT id, event_type, site_key, created_at FROM bts_site_events ORDER BY id DESC LIMIT 5;
+SELECT event_type, entity_type, entity_id, status FROM alert_events
+ WHERE entity_type = 'BTS_SITE' ORDER BY created_at DESC LIMIT 5;
+```
+
+On a populated production layer the first post-migration run should emit
+**zero** events when the snapshot is unchanged. To prove one event and one
+delivered alert, use staging (or a production admin-approved temporary
+`LEAVE_CELL_ONLY` override on one `AMBIGUOUS` cell, then revoke it): the next
+matcher run writes at least one BTS event (typically `BTS_MATCH_CHANGED`; a
+cluster-key change may also produce `BTS_EXPIRED`/`BTS_NEW`), the watchdog
+queues at least one `BTS_SITE` alert, and the deep link opens
+`/bts?site=<site_key>`. Never insert synthetic event rows in production.
+
+To roll back, revert the API/frontend/watchdog/`rf-bts-matcher` images to the
+previous SHA. Do **not** drop `bts_site_events` or the `alert_scan_state` row:
+the old binaries ignore both, and keeping them preserves event history. A full
+schema rollback is not required for a code rollback. If BTS alerts must stop
+immediately while the new watchdog is still running, deactivate the BTS event
+types on the affected watchdogs or stop `rf-watchdog`. If you roll back only
+the watchdog and leave the new matcher running, retention stops advancing past
+the frozen cursor and the table grows; either roll back the matcher too or
+accept the growth until the watchdog is restored.
 
 ### Phase C4b satellite-position runbook
 
@@ -1291,7 +1390,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 43), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 44), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -1383,7 +1482,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0043`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0044`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1420,7 +1519,10 @@ the `bts-matcher` worker, and the `rf_bts_matcher` role, and
 and its matcher/API grants, `0042_bts_operator_aliases.sql` for the
 API-owned `bts_operator_mnc_aliases` admin map and its matcher/API grants, and
 `0043_bts_match_overrides.sql` for the API-owned `bts_match_overrides` review
-decisions (API CRUD, matcher SELECT only) and its grants). The
+decisions (API CRUD, matcher SELECT only) and its grants, and
+`0044_bts_site_events.sql` for the append-only `bts_site_events` history
+stream, its `alert_scan_state` cursor, the `BTS_SITE` alert entity type, and the
+matcher/watchdog/API grants). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -2914,12 +3016,12 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 43). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 44). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
-`0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`, and
-`0043_bts_match_overrides.sql`.
+`0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`,
+`0043_bts_match_overrides.sql`, and `0044_bts_site_events.sql`.
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
