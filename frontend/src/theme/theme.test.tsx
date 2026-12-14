@@ -218,6 +218,8 @@ describe('ThemeToggle', () => {
 
     const toggle = screen.getByRole('button', { name: /motyw/i })
     expect(toggle).toHaveAccessibleName('Przełącz na ciemny motyw')
+    expect(toggle).toHaveClass('pointer-coarse:size-11')
+    expect(toggle).not.toHaveClass('max-lg:min-w-11')
 
     await user.click(toggle)
 

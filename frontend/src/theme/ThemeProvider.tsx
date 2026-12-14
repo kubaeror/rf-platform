@@ -67,7 +67,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setTheme = useCallback((next: Theme) => {
     persistTheme(next)
-    applyTheme(next)
     setThemeState(next)
   }, [])
 
@@ -90,9 +89,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      const next: Theme = event.matches ? 'dark' : 'light'
-      applyTheme(next)
-      setThemeState(next)
+      setThemeState(event.matches ? 'dark' : 'light')
     }
 
     if (typeof mediaQuery.addEventListener === 'function') {
