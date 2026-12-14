@@ -44,7 +44,11 @@ function Badge({
     <Comp
       data-slot="badge"
       data-variant={variant}
-      className={cn(badgeVariants({ variant }), asChild && "touch-target", className)}
+      className={cn(
+        badgeVariants({ variant }),
+        asChild && "pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+        className
+      )}
       {...props}
     />
   )

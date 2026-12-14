@@ -56,7 +56,7 @@ function Checkbox({
         aria-labelledby={labelId}
         aria-describedby={describedBy}
         className={cn(
-          "group/checkbox peer touch-target inline-flex size-5 shrink-0 items-center justify-center rounded-md outline-none disabled:cursor-not-allowed disabled:opacity-50",
+          "group/checkbox peer pointer-coarse:min-h-11 pointer-coarse:min-w-11 inline-flex size-5 shrink-0 items-center justify-center rounded-md outline-none disabled:cursor-not-allowed disabled:opacity-50",
           className
         )}
         {...props}

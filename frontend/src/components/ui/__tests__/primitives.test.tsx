@@ -86,7 +86,12 @@ describe('Input', () => {
 
     const input = screen.getByRole('textbox', { name: 'Nazwa' })
     expect(input).toHaveAttribute('aria-invalid', 'true')
-    expect(input).toHaveClass('text-base', 'md:text-sm', 'touch-target')
+    expect(input).toHaveClass(
+      'text-base',
+      'md:text-sm',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
 
     await user.type(input, 'abc')
     expect(onChange).toHaveBeenCalled()
@@ -320,10 +325,9 @@ describe('Badge', () => {
       </Badge>,
     )
 
-    expect(screen.getByRole('link', { name: 'Szczegóły' })).toHaveAttribute(
-      'href',
-      '/details',
-    )
+    const link = screen.getByRole('link', { name: 'Szczegóły' })
+    expect(link).toHaveAttribute('href', '/details')
+    expect(link).toHaveClass('pointer-coarse:min-h-11', 'pointer-coarse:min-w-11')
   })
 })
 
@@ -339,7 +343,7 @@ describe('Skeleton', () => {
 })
 
 describe('shared coarse-pointer touch targets', () => {
-  it('applies the touch-target utility to interactive primitives', () => {
+  it('applies coarse-pointer min dimensions to interactive primitives', () => {
     render(
       <>
         <Button>Zapisz</Button>
@@ -353,14 +357,27 @@ describe('shared coarse-pointer touch targets', () => {
       </>,
     )
 
-    expect(screen.getByRole('button', { name: 'Zapisz' })).toHaveClass(
-      'touch-target',
-    )
-    expect(screen.getByRole('textbox', { name: 'Nazwa' })).toHaveClass(
-      'touch-target',
-    )
-    expect(screen.getByRole('checkbox', { name: 'Zgoda' })).toHaveClass(
-      'touch-target',
+    for (const element of [
+      screen.getByRole('button', { name: 'Zapisz' }),
+      screen.getByRole('textbox', { name: 'Nazwa' }),
+      screen.getByRole('checkbox', { name: 'Zgoda' }),
+    ]) {
+      expect(element).toHaveClass(
+        'pointer-coarse:min-h-11',
+        'pointer-coarse:min-w-11',
+      )
+      expect(element).not.toHaveClass('touch-target')
+    }
+  })
+
+  it('keeps the input min-w-0 layout utility while coarse min-width wins', () => {
+    render(<Input aria-label="Nazwa" />)
+
+    const input = screen.getByRole('textbox', { name: 'Nazwa' })
+    expect(input).toHaveClass(
+      'min-w-0',
+      'pointer-coarse:min-w-11',
+      'pointer-coarse:min-h-11',
     )
   })
 })

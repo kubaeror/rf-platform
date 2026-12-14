@@ -116,7 +116,6 @@
   --sidebar-border: oklch(91% .006 225);
   --sidebar-ring: oklch(40% .09 230);
   --radius: .625rem;
-  --touch-target-min: 2.75rem;
 }
 
 .dark {
@@ -171,12 +170,5 @@
   body {
     @apply bg-background text-foreground font-sans antialiased;
     margin: 0;
-  }
-}
-
-@utility touch-target {
-  @media (pointer: coarse) {
-    min-width: var(--touch-target-min);
-    min-height: var(--touch-target-min);
   }
 }
