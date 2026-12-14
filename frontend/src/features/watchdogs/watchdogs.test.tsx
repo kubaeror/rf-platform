@@ -1220,7 +1220,7 @@ describe('WatchdogsPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('routes /watchdogs and links Watchdogi from the user menu', async () => {
+  it('routes /watchdogs and marks Watchdogi active in the sidebar', async () => {
     server.use(
       meHandler('user'),
       watchdogsHandler([makeWatchdog()]),
@@ -1234,9 +1234,15 @@ describe('WatchdogsPage', () => {
       await screen.findByRole('heading', { name: 'Watchdogi' }),
     ).toBeInTheDocument()
 
-    await user.click(await screen.findByRole('button', { name: /anna/ }))
+    const sidebar = screen.getByRole('navigation', { name: 'Menu główne' })
     expect(
-      await screen.findByRole('menuitem', { name: 'Watchdogi' }),
-    ).toHaveAttribute('href', '/watchdogs')
+      within(sidebar).getByRole('link', { name: 'Watchdogi' }),
+    ).toHaveAttribute('aria-current', 'page')
+
+    await user.click(await screen.findByRole('button', { name: /anna/ }))
+    await screen.findByRole('menuitem', { name: 'Zmień hasło' })
+    expect(
+      screen.queryByRole('menuitem', { name: 'Watchdogi' }),
+    ).not.toBeInTheDocument()
   })
 })

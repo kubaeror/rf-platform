@@ -24,8 +24,15 @@ export interface RouteHandle {
 
 // Route-level code splitting keeps MapLibre, the analysis panels, and the admin
 // screens out of the login bundle.
-const AppShell = lazy(() =>
+// The legacy map shell (station panel/topbar) stays on `/map` until the map
+// shell task replaces it; every other protected route uses the content shell.
+const LegacyMapShell = lazy(() =>
   import('@/features/shell/AppShell').then((module) => ({
+    default: module.AppShell,
+  })),
+)
+const AppShell = lazy(() =>
+  import('@/components/layout/app-shell').then((module) => ({
     default: module.AppShell,
   })),
 )
@@ -255,17 +262,23 @@ export const appRoutes: RouteObject[] = [
         errorElement: <RouteErrorPage />,
         children: [
           {
-            element: lazyRoute(<AppShell />),
+            index: true,
+            element: <Navigate to="/map" replace />,
+          },
+          {
+            element: lazyRoute(<LegacyMapShell />),
             errorElement: <RouteErrorPage />,
             children: [
-              {
-                index: true,
-                element: <Navigate to="/map" replace />,
-              },
               pageRoute('/map', <MapPage />, {
                 title: 'Mapa',
                 breadcrumb: 'Mapa',
               }),
+            ],
+          },
+          {
+            element: lazyRoute(<AppShell />),
+            errorElement: <RouteErrorPage />,
+            children: [
               pageRoute('/analytics', <AnalyticsPage />, {
                 title: 'Pokrycie',
                 breadcrumb: 'Pokrycie',
