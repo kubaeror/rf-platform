@@ -15,8 +15,44 @@ export function getMapStyleUrl(theme: Theme): string {
   return import.meta.env.VITE_MAP_STYLE_LIGHT_URL ?? DEFAULT_LIGHT_STYLE_URL
 }
 
-/** Transitional default until MapView switches styles with the theme (Task 7). */
-export const MAP_STYLE_URL = getMapStyleUrl('dark')
+/**
+ * Polish translations for MapLibre's built-in controls and popup chrome.
+ * Passed through `MapOptions.locale` so native control titles/labels are
+ * localized alongside the custom React control rail.
+ */
+export const POLISH_MAP_LOCALE: Record<string, string> = {
+  'AttributionControl.ToggleAttribution': 'Pokaż lub ukryj atrybucję',
+  'AttributionControl.MapFeedback': 'Przekaż opinię o mapie',
+  'FullscreenControl.Enter': 'Włącz pełny ekran',
+  'FullscreenControl.Exit': 'Wyłącz pełny ekran',
+  'GeolocateControl.FindMyLocation': 'Znajdź moją lokalizację',
+  'GeolocateControl.LocationNotAvailable': 'Lokalizacja jest niedostępna',
+  'LogoControl.Title': 'Logo MapLibre',
+  'Map.Title': 'Mapa',
+  'Marker.Title': 'Znacznik mapy',
+  'NavigationControl.ResetBearing': 'Ustaw północ',
+  'NavigationControl.ZoomIn': 'Przybliż mapę',
+  'NavigationControl.ZoomOut': 'Oddal mapę',
+  'Popup.Close': 'Zamknij okno',
+  'ScaleControl.Feet': 'ft',
+  'ScaleControl.Meters': 'm',
+  'ScaleControl.Kilometers': 'km',
+  'ScaleControl.Miles': 'mi',
+  'ScaleControl.NauticalMiles': 'nm',
+  'GlobeControl.Enable': 'Włącz widok globusa',
+  'GlobeControl.Disable': 'Wyłącz widok globusa',
+  'TerrainControl.Enable': 'Włącz rzeźbę terenu',
+  'TerrainControl.Disable': 'Wyłącz rzeźbę terenu',
+  'CooperativeGesturesHandler.WindowsHelpText':
+    'Użyj Ctrl i kółka myszy, aby zmienić zbliżenie mapy',
+  'CooperativeGesturesHandler.MacHelpText':
+    'Użyj ⌘ i kółka myszy, aby zmienić zbliżenie mapy',
+  'CooperativeGesturesHandler.MobileHelpText':
+    'Użyj dwóch palców, aby przesunąć mapę',
+}
+
+/** Default style URL (kept for callers that need a non-reactive light default). */
+export const MAP_STYLE_URL = getMapStyleUrl('light')
 
 /** MVT sources stop at this zoom; MapLibre overzooms beyond it. */
 export const MAX_ZOOM = 14

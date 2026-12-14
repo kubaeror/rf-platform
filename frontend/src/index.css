@@ -175,3 +175,183 @@
     margin: 0;
   }
 }
+
+/* Map-marker popups use raw HTML inside MapLibre's Popup. Keep every
+   `.rf-popup*` class on theme tokens and constrain long values to the
+   viewport. */
+.maplibregl-popup {
+  max-width: calc(100vw - 1rem);
+}
+
+.maplibregl-popup-content {
+  max-width: min(24rem, calc(100vw - 1.5rem));
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 10px 30px -12px color-mix(in oklch, var(--foreground) 35%, transparent);
+}
+
+.maplibregl-popup-tip {
+  border-top-color: var(--popover);
+  border-bottom-color: var(--popover);
+}
+
+.maplibregl-popup-close-button {
+  display: inline-flex;
+  min-width: 2rem;
+  min-height: 2rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(var(--radius) * 0.8);
+  color: var(--popover-foreground);
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.maplibregl-popup-close-button:hover,
+.maplibregl-popup-close-button:focus-visible {
+  background: var(--muted);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.rf-popup {
+  display: grid;
+  gap: 0.5rem;
+  max-width: min(22rem, calc(100vw - 2rem));
+  max-height: min(24rem, 55vh);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  padding: 0.125rem;
+  color: var(--popover-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  hyphens: auto;
+}
+
+.rf-popup dl {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  margin: 0;
+}
+
+.rf-popup dt {
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--popover-foreground);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+.rf-popup p {
+  margin: 0;
+}
+
+.rf-popup__title {
+  color: var(--foreground);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__section {
+  margin: 0.125rem 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.rf-popup__warning {
+  padding: 0.4rem 0.55rem;
+  border-left: 3px solid var(--warning);
+  border-radius: calc(var(--radius) * 0.6);
+  background: color-mix(in oklch, var(--warning) 14%, transparent);
+  color: var(--warning);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__source {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__link {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__aqi {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rf-popup__aqi--missing {
+  color: var(--muted-foreground) !important;
+}
+
+/* MapLibre scale/attribution controls follow the theme tokens. */
+.maplibregl-ctrl-scale {
+  border-color: var(--border);
+  background: color-mix(in oklch, var(--background) 85%, transparent);
+  color: var(--foreground);
+}
+
+.maplibregl-ctrl-attrib {
+  background: color-mix(in oklch, var(--background) 85%, transparent);
+  color: var(--foreground);
+  font-size: 0.6875rem;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: var(--foreground);
+}
+
+.maplibregl-ctrl-attrib-button {
+  color: var(--foreground);
+}
+
+@media (pointer: coarse) {
+  .maplibregl-ctrl-group button,
+  .maplibregl-popup-close-button,
+  .maplibregl-ctrl-attrib-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

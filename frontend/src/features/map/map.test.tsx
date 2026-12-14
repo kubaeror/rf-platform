@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { createExpression } from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
 import { createRef } from 'react'
@@ -68,6 +75,7 @@ import { LORAWAN_ATTRIBUTION } from '@/lib/lorawan'
 import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
+import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
 import { useUiStore, type MapFilters } from '@/stores/ui'
 import type {
   BtsSiteDetail,
@@ -78,7 +86,13 @@ import type {
 } from '@/types/api'
 
 import { MapView, type MapHandle, type MapViewProps } from './MapView'
-import { BTS_SITES_LAYER_MIN_ZOOM, POLAND_BOUNDS } from './mapConfig'
+import {
+  BTS_SITES_LAYER_MIN_ZOOM,
+  getMapStyleUrl,
+  POLAND_BOUNDS,
+  POLISH_MAP_LOCALE,
+} from './mapConfig'
+import { getMapPalette } from './mapPalette'
 import {
   applyVisibility,
   BTS_MATCH_STATE_COLORS,
@@ -95,6 +109,13 @@ import {
   syncLiveSourceTiles,
   syncSourceTiles,
 } from './mapSources'
+
+function render(
+  ui: Parameters<typeof rtlRender>[0],
+  options?: Parameters<typeof rtlRender>[1],
+) {
+  return rtlRender(ui, { wrapper: ThemeProvider, ...options })
+}
 
 const mocks = vi.hoisted(() => {
   const handlers: Record<string, (event: unknown) => void> = {}
@@ -146,6 +167,11 @@ const mocks = vi.hoisted(() => {
     flyTo: vi.fn(),
     jumpTo: vi.fn(),
     project: vi.fn(() => ({ x: 0, y: 0 })),
+    setStyle: vi.fn(),
+    zoomIn: vi.fn(),
+    zoomOut: vi.fn(),
+    resetNorth: vi.fn(),
+    panBy: vi.fn(),
   }
 
   const popup = {
@@ -174,9 +200,11 @@ const mocks = vi.hoisted(() => {
     mapOptions.push(options)
     return map
   })
+  const supported = vi.fn(() => true)
 
   const emitStyleLoad = () => {
     styleLoaded = true
+    handlers['style.load']?.({})
     onceHandlers['style.load']?.()
   }
 
@@ -185,6 +213,7 @@ const mocks = vi.hoisted(() => {
     for (const key of Object.keys(onceHandlers)) {
       delete onceHandlers[key]
     }
+    delete handlers['style.load']
   }
 
   return {
@@ -199,6 +228,7 @@ const mocks = vi.hoisted(() => {
     NavigationControl,
     ScaleControl,
     AttributionControl,
+    supported,
     emitStyleLoad,
     resetLoadGate,
   }
@@ -210,6 +240,7 @@ vi.mock('maplibre-gl', () => ({
   NavigationControl: mocks.NavigationControl,
   ScaleControl: mocks.ScaleControl,
   AttributionControl: mocks.AttributionControl,
+  supported: mocks.supported,
   setWorkerUrl: vi.fn(),
 }))
 
@@ -335,6 +366,16 @@ function makeProps(overrides: Partial<MapViewProps> = {}): MapViewProps {
   }
 }
 
+function ThemeSwitchButton() {
+  const { theme, toggleTheme } = useTheme()
+
+  return (
+    <button type="button" onClick={toggleTheme}>
+      Motyw: {theme}
+    </button>
+  )
+}
+
 function requestView(view: { lat: number; lon: number; zoom: number }) {
   useUiStore.getState().requestMapView(view)
   const request = useUiStore.getState().mapViewRequest
@@ -348,7 +389,9 @@ function requestView(view: { lat: number; lon: number; zoom: number }) {
 
 async function waitForMap() {
   await waitFor(() => {
-    expect(mocks.onceHandlers['style.load']).toBeTypeOf('function')
+    expect(
+      mocks.handlers['style.load'] ?? mocks.onceHandlers['style.load'],
+    ).toBeTypeOf('function')
   })
   expect(mocks.map.addSource).not.toHaveBeenCalled()
   expect(mocks.map.addLayer).not.toHaveBeenCalled()
@@ -381,6 +424,7 @@ function addedLayers(): {
 }
 
 beforeEach(() => {
+  window.localStorage.clear()
   useUiStore.setState(useUiStore.getInitialState(), true)
   vi.clearAllMocks()
   mocks.resetLoadGate()
@@ -677,7 +721,7 @@ describe('MapView', () => {
     render(<MapView {...makeProps()} />)
 
     await waitFor(() => {
-      expect(mocks.onceHandlers['style.load']).toBeTypeOf('function')
+      expect(mocks.handlers['style.load']).toBeTypeOf('function')
     })
 
     expect(mocks.map.addSource).not.toHaveBeenCalled()
@@ -707,7 +751,7 @@ describe('MapView', () => {
 
     mocks.handlers.error({ error: new Error('style failed') })
 
-    expect(await screen.findByRole('status')).toHaveTextContent(
+    expect(await screen.findByRole('alert')).toHaveTextContent(
       'Nie udało się załadować mapy',
     )
     expect(mocks.map.addSource).not.toHaveBeenCalled()
@@ -1051,7 +1095,7 @@ describe('MapView', () => {
       expect.objectContaining({ id: LAYER_IDS.losLine }),
     )
 
-    expect(mocks.map.addControl).toHaveBeenCalledTimes(3)
+    expect(mocks.map.addControl).toHaveBeenCalledTimes(2)
   })
 
   it('paints the D-RAP HAF overlay only when its layer is enabled', async () => {
@@ -2344,7 +2388,7 @@ describe('MapView', () => {
     expect(html).toContain('<dt>Kategoria</dt><dd>BTS</dd>')
     expect(html).toContain('GSM-R')
     expect(html).toContain('SITE-42')
-    expect(html).toContain('ACTIVE')
+    expect(html).toContain('<dt>Status</dt><dd>Aktywna</dd>')
     expect(html).toContain('Warszawa Centrum')
     expect(mocks.popup.addTo).toHaveBeenCalledWith(mocks.map)
   })
@@ -2415,7 +2459,7 @@ describe('MapView', () => {
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('RTCN Ryki')
     expect(html).toContain('Emitel')
-    expect(html).toContain('TOWER')
+    expect(html).toContain('Wieża')
     expect(html).toContain('OSM')
     expect(html).toContain('Licencja')
     expect(html).toContain('ODbL-1.0')
@@ -2451,7 +2495,7 @@ describe('MapView', () => {
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('SIIS node')
     expect(html).toContain('Orange Polska')
-    expect(html).toContain('2020-12-31')
+    expect(html).toContain('31.12.2020')
     expect(html).toContain('UKE_SIIB_BROADBAND')
     expect(html).toContain('SIIS 2020 — dane archiwalne')
     expect(html).toContain('Licencja')
@@ -2493,7 +2537,7 @@ describe('MapView', () => {
     expect(html).toContain('EPWA')
     expect(html).toContain('WAW')
     expect(html).toContain('Warsaw Chopin')
-    expect(html).toContain('large_airport')
+    expect(html).toContain('Duże lotnisko')
     expect(html).toContain('Warszawa')
     expect(html).toContain('110.3 m')
     expect(html).toContain('OURAIRPORTS')
@@ -2612,7 +2656,7 @@ describe('MapView', () => {
     expect(html).toContain('000013 / ttn')
     expect(html).toContain('00:00:00:00:00:00:00:01')
     expect(html).toContain('Online')
-    expect(html).toContain('OUTDOOR')
+    expect(html).toContain('Zewnętrzna')
     expect(html).toContain('2')
     expect(html).toContain('0 m (zgłoszone 0 — prawdopodobnie nieznane)')
     expect(html).toContain('EU_863_870')
@@ -2679,9 +2723,9 @@ describe('MapView', () => {
 
     const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
     expect(html).toContain('W7FED SANDIA')
-    expect(html).toContain('MESHTASTIC')
+    expect(html).toContain('Meshtastic')
     expect(html).toContain('!010b5c24')
-    expect(html).toContain('ROUTER')
+    expect(html).toContain('Router')
     expect(html).toContain('55%')
     expect(html).toContain('0.90')
     expect(html).toContain('Meshtastic MQTT via MeshMap.net')
@@ -5511,5 +5555,361 @@ describe('BTS map deep link', () => {
         new URLSearchParams(window.location.search).has('bts'),
       ).toBe(false)
     })
+  })
+})
+
+describe('MapView theme, palette, controls, accessibility and failures', () => {
+  it('uses the light style URL, dark palette-ready layers and Polish locale by default', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const options = mocks.mapOptions[0] as Record<string, unknown>
+    expect(options.style).toBe(getMapStyleUrl('light'))
+    expect(options.keyboard).toBe(false)
+    expect(options.locale).toMatchObject(POLISH_MAP_LOCALE)
+    expect((options.locale as Record<string, string>)['NavigationControl.ZoomIn']).toBe(
+      'Przybliż mapę',
+    )
+
+    const light = getMapPalette('light')
+    const labels = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.stationLabels,
+    )
+    expect(labels?.paint?.['text-color']).toBe(light.labelText)
+    expect(labels?.paint?.['text-halo-color']).toBe(light.labelHalo)
+    const circles = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.stationCircles,
+    )
+    expect(circles?.paint?.['circle-stroke-color']).toBe(light.markerStroke)
+  })
+
+  it('selects the dark style URL and dark palette when the stored theme is dark', async () => {
+    window.localStorage.setItem('ui-theme', 'dark')
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const options = mocks.mapOptions[0] as Record<string, unknown>
+    expect(options.style).toBe(getMapStyleUrl('dark'))
+
+    const dark = getMapPalette('dark')
+    const labels = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.stationLabels,
+    )
+    expect(labels?.paint?.['text-color']).toBe(dark.labelText)
+    expect(labels?.paint?.['text-halo-color']).toBe(dark.labelHalo)
+  })
+
+  it('switches style on theme change and re-adds all layers, filters and overlays with the new palette', async () => {
+    render(
+      <>
+        <MapView {...makeProps()} />
+        <ThemeSwitchButton />
+      </>,
+    )
+    await waitForMap()
+
+    mocks.map.addSource.mockClear()
+    mocks.map.addLayer.mockClear()
+    mocks.map.setFilter.mockClear()
+    mocks.map.setLayoutProperty.mockClear()
+    mocks.map.setStyle.mockClear()
+    mocks.map.jumpTo.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: /Motyw: light/ }))
+
+    await waitFor(() => {
+      expect(mocks.map.setStyle).toHaveBeenCalledWith(getMapStyleUrl('dark'))
+    })
+    expect(mocks.map.jumpTo).not.toHaveBeenCalled()
+
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+
+    await waitFor(() => {
+      expect(mocks.map.addLayer).toHaveBeenCalled()
+    })
+
+    expect(mocks.map.addSource).toHaveBeenCalledTimes(
+      Object.keys(SOURCE_IDS).length + 5,
+    )
+    expect(mocks.map.setFilter).toHaveBeenCalled()
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalled()
+
+    const dark = getMapPalette('dark')
+    const labels = addedLayers().find(
+      (layer) => layer.id === LAYER_IDS.stationLabels,
+    )
+    expect(labels?.paint?.['text-color']).toBe(dark.labelText)
+    expect(labels?.paint?.['text-halo-color']).toBe(dark.labelHalo)
+  })
+
+  it('renders localized zoom and north controls with coarse touch targets', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const zoomIn = screen.getByRole('button', { name: 'Przybliż mapę' })
+    const zoomOut = screen.getByRole('button', { name: 'Oddal mapę' })
+    const north = screen.getByRole('button', { name: 'Ustaw północ' })
+
+    for (const button of [zoomIn, zoomOut, north]) {
+      expect(button).toHaveClass(
+        'pointer-coarse:min-h-11',
+        'pointer-coarse:min-w-11',
+      )
+    }
+
+    fireEvent.click(zoomIn)
+    fireEvent.click(zoomOut)
+    fireEvent.click(north)
+
+    expect(mocks.map.zoomIn).toHaveBeenCalled()
+    expect(mocks.map.zoomOut).toHaveBeenCalled()
+    expect(mocks.map.resetNorth).toHaveBeenCalled()
+  })
+
+  it('makes the map region keyboard accessible with pan, zoom and north shortcuts', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const region = screen.getByRole('region', { name: 'Mapa stacji' })
+    expect(screen.queryByRole('application')).toBeNull()
+    expect(region).toHaveAttribute('tabindex', '0')
+    expect(region).toHaveAttribute(
+      'aria-describedby',
+      'map-keyboard-instructions',
+    )
+    expect(
+      screen.getByText(/Użyj strzałek, aby przesuwać mapę/),
+    ).toBeInTheDocument()
+
+    fireEvent.keyDown(region, { key: 'ArrowLeft' })
+    fireEvent.keyDown(region, { key: 'ArrowRight' })
+    fireEvent.keyDown(region, { key: 'ArrowUp' })
+    fireEvent.keyDown(region, { key: 'ArrowDown' })
+    expect(mocks.map.panBy).toHaveBeenCalledWith([-80, 0], { duration: 0 })
+    expect(mocks.map.panBy).toHaveBeenCalledWith([80, 0], { duration: 0 })
+    expect(mocks.map.panBy).toHaveBeenCalledWith([0, -80], { duration: 0 })
+    expect(mocks.map.panBy).toHaveBeenCalledWith([0, 80], { duration: 0 })
+
+    fireEvent.keyDown(region, { key: '+' })
+    fireEvent.keyDown(region, { key: '-' })
+    expect(mocks.map.zoomIn).toHaveBeenCalled()
+    expect(mocks.map.zoomOut).toHaveBeenCalled()
+
+    fireEvent.keyDown(region, { key: '0' })
+    fireEvent.keyDown(region, { key: 'Home' })
+    expect(mocks.map.resetNorth).toHaveBeenCalledTimes(2)
+
+    mocks.map.panBy.mockClear()
+    const input = document.createElement('input')
+    region.appendChild(input)
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+    expect(mocks.map.panBy).not.toHaveBeenCalled()
+    input.remove()
+  })
+
+  it('shows a loading overlay until the style loads and hides controls while loading', async () => {
+    render(<MapView {...makeProps()} />)
+
+    await waitFor(() => {
+      expect(mocks.handlers['style.load']).toBeTypeOf('function')
+    })
+    expect(screen.getByTestId('map-loading')).toHaveTextContent(
+      'Ładowanie mapy',
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Przybliż mapę' }),
+    ).not.toBeInTheDocument()
+
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('map-loading')).not.toBeInTheDocument()
+    })
+    expect(
+      screen.getByRole('button', { name: 'Przybliż mapę' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows an alert with a working retry button after a style failure', async () => {
+    render(<MapView {...makeProps()} />)
+
+    await waitFor(() => {
+      expect(mocks.handlers.error).toBeTypeOf('function')
+    })
+    act(() => {
+      mocks.handlers.error({ error: new Error('style failed') })
+    })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Nie udało się załadować mapy')
+    expect(
+      screen.queryByRole('button', { name: 'Przybliż mapę' }),
+    ).not.toBeInTheDocument()
+    expect(mocks.Map).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+
+    await waitFor(() => {
+      expect(mocks.Map).toHaveBeenCalledTimes(2)
+    })
+    await waitFor(() => {
+      expect(mocks.handlers['style.load']).toBeTypeOf('function')
+    })
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows a specific WebGL message when WebGL is unavailable and retries', async () => {
+    mocks.supported.mockReturnValueOnce(false)
+    render(<MapView {...makeProps()} />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('WebGL')
+    expect(alert).toHaveTextContent('Mapa nie może zostać wyświetlona')
+    expect(mocks.Map).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    await waitFor(() => {
+      expect(mocks.Map).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('shows the WebGL message when the MapLibre constructor throws a context error', async () => {
+    mocks.Map.mockImplementationOnce(function () {
+      throw new Error('Failed to initialize WebGL context')
+    })
+    render(<MapView {...makeProps()} />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('WebGL')
+  })
+
+  it('exposes zoom, visible feature queries and viewport subscriptions on the handle', async () => {
+    const ref = createRef<MapHandle>()
+    render(<MapView {...makeProps()} ref={ref} />)
+    await waitForMap()
+
+    ref.current?.zoomIn()
+    ref.current?.zoomOut()
+    ref.current?.resetNorth()
+    expect(mocks.map.zoomIn).toHaveBeenCalled()
+    expect(mocks.map.zoomOut).toHaveBeenCalled()
+    expect(mocks.map.resetNorth).toHaveBeenCalled()
+
+    mocks.map.queryRenderedFeatures.mockClear()
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          id: 'st-1',
+          station_name: 'Stacja A',
+          callsign: 'SP1',
+          status: 'ACTIVE',
+        },
+        layer: { id: LAYER_IDS.stationCircles },
+        geometry: { type: 'Point', coordinates: [21.0, 52.0] },
+      },
+      {
+        properties: {
+          site_key: 'bts-1',
+          name: 'BTS-1',
+          status: 'ACTIVE',
+        },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+        geometry: { type: 'Point', coordinates: [19.0, 50.0] },
+      },
+    ])
+
+    const features = ref.current?.queryVisibleFeatures() ?? []
+    expect(features).toHaveLength(2)
+    expect(features[0]).toMatchObject({
+      id: 'st-1',
+      layerId: LAYER_IDS.stationCircles,
+      title: 'Stacja A',
+      lngLat: [21.0, 52.0],
+    })
+    expect(features[0]?.subtitle).toBe('Aktywna')
+    expect(features[1]).toMatchObject({
+      id: 'bts-1',
+      layerId: LAYER_IDS.btsSiteCircles,
+      title: 'BTS-1',
+      lngLat: [19.0, 50.0],
+    })
+    expect(mocks.map.queryRenderedFeatures).toHaveBeenCalledWith({
+      layers: expect.arrayContaining([LAYER_IDS.stationCircles]),
+    })
+
+    const listener = vi.fn()
+    const unsubscribe = ref.current?.subscribeViewport(listener)
+    act(() => {
+      mocks.handlers.moveend({})
+    })
+    expect(listener).toHaveBeenCalledTimes(1)
+    act(() => {
+      mocks.handlers.idle({})
+    })
+    expect(listener).toHaveBeenCalledTimes(2)
+    act(() => {
+      mocks.handlers.sourcedata({})
+    })
+    expect(listener).toHaveBeenCalledTimes(3)
+
+    unsubscribe?.()
+    act(() => {
+      mocks.handlers.idle({})
+    })
+    expect(listener).toHaveBeenCalledTimes(3)
+  })
+
+  it('uses a theme token for the wrapper background and never a dark-only slate class', async () => {
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    const view = screen.getByTestId('map-view')
+    const darkOnlyClass = ['bg', 'slate', '950'].join('-')
+    expect(view.className).not.toContain(darkOnlyClass)
+    expect(view.className).toMatch(/bg-(background|muted)/)
+    expect(view.style.backgroundColor).not.toBe('')
+  })
+
+  it('escapes malicious popup properties and renders translated labels', async () => {
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: {
+          site_category: 'BTS & <b>',
+          network_type: 'NR',
+          site_ref: '<script>alert(1)</script>',
+          status: 'ACTIVE',
+          location_name: '"Quoted" \'single\'',
+        },
+        layer: { id: LAYER_IDS.networkSiteCircles },
+      },
+    ])
+    render(<MapView {...makeProps()} />)
+    await waitForMap()
+
+    act(() => {
+      mocks.handlers.click({
+        point: { x: 10, y: 12 },
+        lngLat: { lat: 52.2, lng: 21.0 },
+      })
+    })
+
+    const html = String(mocks.popup.setHTML.mock.calls[0]?.[0])
+    expect(html).toContain('class="rf-popup"')
+    expect(html).toContain('<dt>Status</dt><dd>Aktywna</dd>')
+    expect(html).toContain('5G NR')
+    expect(html).toContain('BTS &amp; &lt;b&gt;')
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(html).toContain('&quot;Quoted&quot; &#39;single&#39;')
+    expect(html).not.toContain('<script>')
+    expect(html).not.toContain('<b>')
   })
 })

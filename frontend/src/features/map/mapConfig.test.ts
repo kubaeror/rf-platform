@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { getMapStyleUrl } from './mapConfig'
+import { getMapStyleUrl, POLISH_MAP_LOCALE } from './mapConfig'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -22,5 +22,24 @@ describe('getMapStyleUrl', () => {
 
     expect(getMapStyleUrl('light')).toBe('https://styles.example.test/light')
     expect(getMapStyleUrl('dark')).toBe('https://styles.example.test/dark')
+  })
+
+  it('provides Polish MapLibre control and popup locale strings', () => {
+    expect(POLISH_MAP_LOCALE['NavigationControl.ZoomIn']).toBe(
+      'Przybliż mapę',
+    )
+    expect(POLISH_MAP_LOCALE['NavigationControl.ZoomOut']).toBe(
+      'Oddal mapę',
+    )
+    expect(POLISH_MAP_LOCALE['NavigationControl.ResetBearing']).toBe(
+      'Ustaw północ',
+    )
+    expect(POLISH_MAP_LOCALE['GeolocateControl.FindMyLocation']).toBe(
+      'Znajdź moją lokalizację',
+    )
+    expect(POLISH_MAP_LOCALE['Popup.Close']).toBe('Zamknij okno')
+    expect(POLISH_MAP_LOCALE['AttributionControl.ToggleAttribution']).toMatch(
+      /atrybucj/i,
+    )
   })
 })

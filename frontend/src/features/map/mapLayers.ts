@@ -13,27 +13,12 @@ import type {
 } from 'maplibre-gl'
 
 import { circlePolygon } from '@/lib/geo'
-import { AIR_QUALITY_COLOR_EXPRESSION } from '@/features/environment/airQuality'
 import {
-  AMATEUR_STATUS_COLOR_EXPRESSION,
-} from '@/features/amateur/amateur'
-import { ATLAS_STATUS_COLOR_EXPRESSION } from '@/features/atlas/atlas'
-import {
-  CELL_RADIO_COLOR_EXPRESSION,
   CELL_RADIO_RADIUS_EXPRESSION,
   CELLS_LAYER_MIN_ZOOM,
 } from '@/features/cells/cells'
-import { DAB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dab'
 import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'
-import { DVB_SCOPE_COLOR_EXPRESSION } from '@/features/broadcast/dvb'
 import {
-  MARITIME_BATHYMETRY_COLOR_EXPRESSION,
-  MARITIME_HABITAT_COLOR_EXPRESSION,
-  MARITIME_RESTRICTION_COLOR_EXPRESSION,
-  MARITIME_WIND_STATUS_COLOR_EXPRESSION,
-} from '@/features/maritime/maritime'
-import {
-  DRAP_HAF_COLOR,
   DRAP_LAYER_ID,
   DRAP_SOURCE_ID,
 } from '@/features/propagation/drapLayer'
@@ -45,6 +30,7 @@ import {
   BTS_SITES_LAYER_MIN_ZOOM,
   SOURCE_IDS,
 } from './mapConfig'
+import { getMapPalette, type MapPalette } from './mapPalette'
 import type {
   CurrentTileLayer,
   LiveTileLayer,
@@ -206,162 +192,197 @@ export interface SondeTrack {
 
 export type { LosLine }
 
+const LIGHT_PALETTE = getMapPalette('light')
+
 /** The LOS line colours shared by the line and target layers. */
-export const LOS_CLEAR_COLOR = '#22c55e'
-export const LOS_BLOCKED_COLOR = '#ef4444'
+export const LOS_CLEAR_COLOR = LIGHT_PALETTE.overlay.losClear
+export const LOS_BLOCKED_COLOR = LIGHT_PALETTE.overlay.losBlocked
 
 // Amber/orange and violet keep the open-data layers distinct from the green
 // stations, blue links, purple BTS and cyan/amber live layers.
-export const HOTSPOT_COLOR = '#fb923c'
-export const BROADBAND_COLOR = '#7c3aed'
-export const OSM_OTHER_COLOR = '#94a3b8'
-export const AIRPORT_COLOR = '#67e8f9'
-export const NAVAID_COLOR = '#fbbf24'
-export const AIRSPACE_FILL_COLOR = '#38bdf8'
+export const HOTSPOT_COLOR = LIGHT_PALETTE.hotspot
+export const BROADBAND_COLOR = LIGHT_PALETTE.broadband
+export const OSM_OTHER_COLOR = LIGHT_PALETTE.osmOther
+export const AIRPORT_COLOR = LIGHT_PALETTE.airport
+export const NAVAID_COLOR = LIGHT_PALETTE.navaid
+export const AIRSPACE_FILL_COLOR = LIGHT_PALETTE.airspaceFill
 
 /**
  * Unified BTS match-state palette. The legend/title carries the OpenCelliD
  * attribution; the layer itself is current-only and server-gated below z10.
  */
 export const BTS_MATCH_STATE_COLORS = {
-  MATCHED: '#22d3ee',
-  UKE_ONLY: '#22c55e',
-  OPENCELLID_ONLY: '#a78bfa',
-  AMBIGUOUS: '#f59e0b',
+  MATCHED: LIGHT_PALETTE.btsMatch.matched,
+  UKE_ONLY: LIGHT_PALETTE.btsMatch.ukeOnly,
+  OPENCELLID_ONLY: LIGHT_PALETTE.btsMatch.opencellidOnly,
+  AMBIGUOUS: LIGHT_PALETTE.btsMatch.ambiguous,
 } as const
 
-const BTS_MATCH_STATE_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'match_state'],
-  'MATCHED',
-  BTS_MATCH_STATE_COLORS.MATCHED,
-  'UKE_ONLY',
-  BTS_MATCH_STATE_COLORS.UKE_ONLY,
-  'OPENCELLID_ONLY',
-  BTS_MATCH_STATE_COLORS.OPENCELLID_ONLY,
-  'AMBIGUOUS',
-  BTS_MATCH_STATE_COLORS.AMBIGUOUS,
-  '#94a3b8',
-]
+function btsMatchStateColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'match_state'],
+    'MATCHED',
+    palette.btsMatch.matched,
+    'UKE_ONLY',
+    palette.btsMatch.ukeOnly,
+    'OPENCELLID_ONLY',
+    palette.btsMatch.opencellidOnly,
+    'AMBIGUOUS',
+    palette.btsMatch.ambiguous,
+    palette.btsMatch.unknown,
+  ]
+}
+
+export const BTS_MATCH_STATE_COLOR = btsMatchStateColor(LIGHT_PALETTE)
 
 /** Packet Broker gateway state colours: green online, grey offline, blue unknown. */
-export const LORAWAN_ONLINE_COLOR = '#22c55e'
-export const LORAWAN_OFFLINE_COLOR = '#94a3b8'
-export const LORAWAN_UNKNOWN_COLOR = '#3b82f6'
-export const LORAWAN_STATUS_COLOR: ExpressionSpecification = [
-  'case',
-  ['==', ['get', 'online'], true],
-  LORAWAN_ONLINE_COLOR,
-  ['==', ['get', 'online'], false],
-  LORAWAN_OFFLINE_COLOR,
-  LORAWAN_UNKNOWN_COLOR,
-]
+export const LORAWAN_ONLINE_COLOR = LIGHT_PALETTE.lorawan.online
+export const LORAWAN_OFFLINE_COLOR = LIGHT_PALETTE.lorawan.offline
+export const LORAWAN_UNKNOWN_COLOR = LIGHT_PALETTE.lorawan.unknown
+
+function lorawanStatusColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'case',
+    ['==', ['get', 'online'], true],
+    palette.lorawan.online,
+    ['==', ['get', 'online'], false],
+    palette.lorawan.offline,
+    palette.lorawan.unknown,
+  ]
+}
+
+export const LORAWAN_STATUS_COLOR = lorawanStatusColor(LIGHT_PALETTE)
 
 /** Airports are coloured by type; closed fields stay muted. */
-export const AIRPORT_TYPE_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'airport_type'],
-  'large_airport',
-  '#f8fafc',
-  'medium_airport',
-  '#38bdf8',
-  'heliport',
-  '#f472b6',
-  'seaplane_base',
-  '#34d399',
-  'closed_airport',
-  '#9ca3af',
-  AIRPORT_COLOR,
-]
+function airportTypeColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'airport_type'],
+    'large_airport',
+    palette.airportTypes.large,
+    'medium_airport',
+    palette.airportTypes.medium,
+    'heliport',
+    palette.airportTypes.heliport,
+    'seaplane_base',
+    palette.airportTypes.seaplane,
+    'closed_airport',
+    palette.airportTypes.closed,
+    palette.airport,
+  ]
+}
+
+export const AIRPORT_TYPE_COLOR = airportTypeColor(LIGHT_PALETTE)
 
 /** Navaids are coloured by type, not by identifier (identifiers repeat). */
-export const NAVAID_TYPE_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'navaid_type'],
-  'VOR',
-  '#f59e0b',
-  'VOR-DME',
-  '#f59e0b',
-  'DVOR',
-  '#f59e0b',
-  'DVOR-DME',
-  '#f59e0b',
-  'NDB',
-  '#fb7185',
-  'DME',
-  '#a78bfa',
-  'TACAN',
-  '#a78bfa',
-  NAVAID_COLOR,
-]
+function navaidTypeColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'navaid_type'],
+    'VOR',
+    palette.navaidTypes.vor,
+    'VOR-DME',
+    palette.navaidTypes.vor,
+    'DVOR',
+    palette.navaidTypes.vor,
+    'DVOR-DME',
+    palette.navaidTypes.vor,
+    'NDB',
+    palette.navaidTypes.ndb,
+    'DME',
+    palette.navaidTypes.dme,
+    'TACAN',
+    palette.navaidTypes.dme,
+    palette.navaidTypes.fallback,
+  ]
+}
+
+export const NAVAID_TYPE_COLOR = navaidTypeColor(LIGHT_PALETTE)
 
 /** Airspace types the C3 map makes prominent; other types stay neutral. */
-export const AIRSPACE_TYPE_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'airspace_type'],
-  'CTR',
-  '#22d3ee',
-  'TMA',
-  '#38bdf8',
-  'ATZ',
-  '#a3e635',
-  'RMZ',
-  '#facc15',
-  'TRA',
-  '#f472b6',
-  'TSA',
-  '#fb7185',
-  '#94a3b8',
-]
+function airspaceTypeColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'airspace_type'],
+    'CTR',
+    palette.airspaceTypes.ctr,
+    'TMA',
+    palette.airspaceTypes.tma,
+    'ATZ',
+    palette.airspaceTypes.atz,
+    'RMZ',
+    palette.airspaceTypes.rmz,
+    'TRA',
+    palette.airspaceTypes.tra,
+    'TSA',
+    palette.airspaceTypes.tsa,
+    palette.airspaceTypes.fallback,
+  ]
+}
+
+export const AIRSPACE_TYPE_COLOR = airspaceTypeColor(LIGHT_PALETTE)
 
 /** OSM sites are coloured by their external-site category. */
-export const OSM_SITE_CATEGORY_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'category'],
-  'TOWER',
-  '#f472b6',
-  'ANTENNA',
-  '#a3e635',
-  'BTS',
-  '#facc15',
-  'REPEATER',
-  '#fb7185',
-  OSM_OTHER_COLOR,
-]
+function osmSiteCategoryColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'category'],
+    'TOWER',
+    palette.osmCategory.tower,
+    'ANTENNA',
+    palette.osmCategory.antenna,
+    'BTS',
+    palette.osmCategory.bts,
+    'REPEATER',
+    palette.osmCategory.repeater,
+    palette.osmCategory.fallback,
+  ]
+}
 
-const STATION_STATUS_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'status'],
-  'ACTIVE',
-  '#22c55e',
-  'EXPIRED',
-  '#f59e0b',
-  'CONFIRMED_DEAD',
-  '#9ca3af',
-  '#64748b',
-]
+export const OSM_SITE_CATEGORY_COLOR = osmSiteCategoryColor(LIGHT_PALETTE)
 
-const LINK_STATUS_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'status'],
-  'ACTIVE',
-  '#38bdf8',
-  'EXPIRED',
-  '#f59e0b',
-  'CONFIRMED_DEAD',
-  '#9ca3af',
-  '#64748b',
-]
+function stationStatusColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'status'],
+    'ACTIVE',
+    palette.stationStatus.active,
+    'EXPIRED',
+    palette.stationStatus.expired,
+    'CONFIRMED_DEAD',
+    palette.stationStatus.confirmedDead,
+    palette.stationStatus.unknown,
+  ]
+}
 
-const LIVE_REPEATER_SOURCE_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'source_type'],
-  'BRANDMEISTER',
-  '#a78bfa',
-  'FM_POLAND',
-  '#22d3ee',
-  '#94a3b8',
-]
+function linkStatusColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'status'],
+    'ACTIVE',
+    palette.linkStatus.active,
+    'EXPIRED',
+    palette.linkStatus.expired,
+    'CONFIRMED_DEAD',
+    palette.linkStatus.confirmedDead,
+    palette.linkStatus.unknown,
+  ]
+}
+
+function liveRepeaterSourceColor(
+  palette: MapPalette,
+): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'source_type'],
+    'BRANDMEISTER',
+    palette.liveRepeaterSource.brandmeister,
+    'FM_POLAND',
+    palette.liveRepeaterSource.fmPoland,
+    palette.liveRepeaterSource.fallback,
+  ]
+}
 
 const LIVE_REPEATER_OPACITY: ExpressionSpecification = [
   'case',
@@ -370,25 +391,276 @@ const LIVE_REPEATER_OPACITY: ExpressionSpecification = [
   0.45,
 ]
 
-const APRS_PACKET_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'packet_type'],
-  'WEATHER',
-  '#22d3ee',
-  'TELEMETRY',
-  '#fbbf24',
-  'STATUS',
-  '#94a3b8',
-  '#60a5fa',
-]
+function aprsPacketColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'packet_type'],
+    'WEATHER',
+    palette.aprsPacket.weather,
+    'TELEMETRY',
+    palette.aprsPacket.telemetry,
+    'STATUS',
+    palette.aprsPacket.status,
+    palette.aprsPacket.fallback,
+  ]
+}
 
-const LIVE_REPEATER_STROKE_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'status'],
-  'ONLINE',
-  '#0f172a',
-  '#9ca3af',
-]
+function liveRepeaterStrokeColor(
+  palette: MapPalette,
+): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'status'],
+    'ONLINE',
+    palette.liveRepeaterStroke.online,
+    palette.liveRepeaterStroke.offline,
+  ]
+}
+
+function dabScopeColor(palette: MapPalette): ExpressionSpecification {
+  const networkTokenCase = (token: string): unknown[] => [
+    'in',
+    token,
+    ['upcase', ['coalesce', ['get', 'network'], '']],
+  ]
+
+  return [
+    'case',
+    [
+      'any',
+      networkTokenCase('MUXR-EXP'),
+      networkTokenCase('EKSPERYM'),
+    ],
+    palette.dabScope.experimental,
+    networkTokenCase('MUXR3'),
+    palette.dabScope.national,
+    networkTokenCase('MUXRL'),
+    palette.dabScope.local,
+    networkTokenCase('REGIONAL'),
+    palette.dabScope.regional,
+    palette.dabScope.unknown,
+  ] as unknown as ExpressionSpecification
+}
+
+function dvbScopeColor(palette: MapPalette): ExpressionSpecification {
+  const networkContains = (token: string): unknown[] => [
+    'in',
+    token,
+    ['upcase', ['coalesce', ['get', 'network'], '']],
+  ]
+
+  return [
+    'case',
+    networkContains('EKSPERYMENT'),
+    palette.dvbScope.experimental,
+    networkContains('MUX LITWA'),
+    palette.dvbScope.crossBorder,
+    networkContains('MUXL'),
+    palette.dvbScope.local,
+    networkContains('MUX'),
+    palette.dvbScope.national,
+    palette.dvbScope.unknown,
+  ] as unknown as ExpressionSpecification
+}
+
+function amateurStatusColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'status'],
+    'on_air',
+    palette.amateurStatus.onAir,
+    'off_air',
+    palette.amateurStatus.offAir,
+    'testing',
+    palette.amateurStatus.testing,
+    'building',
+    palette.amateurStatus.building,
+    'planned',
+    palette.amateurStatus.planned,
+    palette.amateurStatus.unknown,
+  ]
+}
+
+function atlasStatusColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['downcase', ['coalesce', ['get', 'status'], '']],
+    'connected',
+    palette.atlasStatus.connected,
+    'disconnected',
+    palette.atlasStatus.disconnected,
+    'abandoned',
+    palette.atlasStatus.abandoned,
+    'never connected',
+    palette.atlasStatus.neverConnected,
+    'written off',
+    palette.atlasStatus.writtenOff,
+    palette.atlasStatus.other,
+  ] as unknown as ExpressionSpecification
+}
+
+function airQualityColor(palette: MapPalette): ExpressionSpecification {
+  const [c0, c1, c2, c3, c4, c5] = palette.airQuality.colors
+
+  return [
+    'match',
+    ['get', 'aqi'],
+    0,
+    c0,
+    1,
+    c1,
+    2,
+    c2,
+    3,
+    c3,
+    4,
+    c4,
+    5,
+    c5,
+    palette.airQuality.missing,
+  ]
+}
+
+function cellRadioColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'radio'],
+    'GSM',
+    palette.cellRadio.GSM,
+    'UMTS',
+    palette.cellRadio.UMTS,
+    'LTE',
+    palette.cellRadio.LTE,
+    'NR',
+    palette.cellRadio.NR,
+    'CDMA',
+    palette.cellRadio.CDMA,
+    palette.cellRadio.other,
+  ]
+}
+
+function maritimeZoneColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'feature_type'],
+    'EEZ',
+    palette.maritime.zones.eez,
+    'TERRITORIAL_SEA',
+    palette.maritime.zones.territorialSea,
+    'CONTIGUOUS_ZONE',
+    palette.maritime.zones.contiguousZone,
+    'BASELINE',
+    palette.maritime.zones.baseline,
+    palette.maritime.zones.fallback,
+  ]
+}
+
+function maritimePortColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'feature_type'],
+    'PORT',
+    palette.maritime.ports.port,
+    'ROADSTEAD',
+    palette.maritime.ports.roadstead,
+    'MARINA',
+    palette.maritime.ports.marina,
+    palette.maritime.ports.fallback,
+  ]
+}
+
+function maritimeRestrictionColor(
+  palette: MapPalette,
+): ExpressionSpecification {
+  const restrictions = palette.maritime.restrictions
+  return [
+    'match',
+    ['get', 'feature_type'],
+    'RESTRICTED_ZONE',
+    restrictions.RESTRICTED_ZONE,
+    'SAFETY_ZONE',
+    restrictions.SAFETY_ZONE,
+    'TRAFFIC_ROUTE',
+    restrictions.TRAFFIC_ROUTE,
+    'WRECK',
+    restrictions.WRECK,
+    'CABLE_PIPELINE',
+    restrictions.CABLE_PIPELINE,
+    'WIND_FARM',
+    restrictions.WIND_FARM,
+    restrictions.fallback,
+  ]
+}
+
+function maritimeBathymetryColor(
+  palette: MapPalette,
+): ExpressionSpecification {
+  return [
+    'step',
+    ['coalesce', ['get', 'elevation_m'], 0],
+    palette.maritime.depth['100+'],
+    -100,
+    palette.maritime.depth['50-100'],
+    -50,
+    palette.maritime.depth['20-50'],
+    -20,
+    palette.maritime.depth['0-20'],
+  ]
+}
+
+function maritimeHabitatColor(palette: MapPalette): ExpressionSpecification {
+  const entries = Object.entries(palette.maritime.habitats)
+
+  return [
+    'case',
+    ...entries.flatMap(([code, color]) => [
+      [
+        '==',
+        ['index-of', code, ['coalesce', ['get', 'eunis_level2'], '']],
+        0,
+      ],
+      color,
+    ]),
+    palette.maritime.habitatUnknown,
+  ] as unknown as ExpressionSpecification
+}
+
+function maritimeWindStatusColor(
+  palette: MapPalette,
+): ExpressionSpecification {
+  const status = palette.maritime.windStatus
+  return [
+    'match',
+    ['get', 'status'],
+    'Operational',
+    status.Operational,
+    'Construction',
+    status.Construction,
+    'Planned',
+    status.Planned,
+    'Approved',
+    status.Approved,
+    status.fallback,
+  ]
+}
+
+function drapHafColor(palette: MapPalette): ExpressionSpecification {
+  return [
+    'step',
+    ['get', 'haf_mhz'],
+    palette.drap.transparent,
+    3,
+    palette.drap.yellow,
+    5,
+    palette.drap.orange,
+    7,
+    palette.drap.red,
+    10,
+    palette.drap.magenta,
+    15,
+    palette.drap.purple,
+  ]
+}
 
 function emptyFeatureCollection(): FeatureCollection {
   return { type: 'FeatureCollection', features: [] }
@@ -546,7 +818,7 @@ export function setGeoJsonSourceData(
   source?.setData(data)
 }
 
-function stationCircleLayer(): AddLayerObject {
+function stationCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.stationCircles,
     type: 'circle',
@@ -554,15 +826,15 @@ function stationCircleLayer(): AddLayerObject {
     'source-layer': 'stations',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5, 12, 8],
-      'circle-color': STATION_STATUS_COLOR,
+      'circle-color': stationStatusColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.92,
     },
   }
 }
 
-function stationLabelLayer(): AddLayerObject {
+function stationLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.stationLabels,
     type: 'symbol',
@@ -582,14 +854,14 @@ function stationLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#e2e8f0',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
 }
 
-function linkLineLayer(): AddLayerObject {
+function linkLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.linkLines,
     type: 'line',
@@ -601,14 +873,14 @@ function linkLineLayer(): AddLayerObject {
       'line-join': 'round',
     },
     paint: {
-      'line-color': LINK_STATUS_COLOR,
+      'line-color': linkStatusColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 10, 2.5],
       'line-opacity': 0.8,
     },
   }
 }
 
-function expiredLinkLineLayer(): AddLayerObject {
+function expiredLinkLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.expiredLinkLines,
     type: 'line',
@@ -620,7 +892,7 @@ function expiredLinkLineLayer(): AddLayerObject {
       'line-join': 'round',
     },
     paint: {
-      'line-color': '#f59e0b',
+      'line-color': palette.stationStatus.expired,
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 10, 2],
       'line-dasharray': [2, 1.5],
       'line-opacity': 0.8,
@@ -628,7 +900,7 @@ function expiredLinkLineLayer(): AddLayerObject {
   }
 }
 
-function networkSiteLayer(): AddLayerObject {
+function networkSiteLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.networkSiteCircles,
     type: 'circle',
@@ -637,9 +909,9 @@ function networkSiteLayer(): AddLayerObject {
     filter: ['==', ['get', 'site_category'], 'BTS'],
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
-      'circle-color': '#a855f7',
+      'circle-color': palette.networkSite,
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#e9d5ff',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.9,
     },
   }
@@ -651,7 +923,7 @@ function networkSiteLayer(): AddLayerObject {
  * whole-layer z6 gate and a server-side-only filter. Circles are coloured by
  * the re-derived `match_state`; the popover carries licence and attribution.
  */
-function btsSiteCircleLayer(): AddLayerObject {
+function btsSiteCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.btsSiteCircles,
     type: 'circle',
@@ -670,15 +942,15 @@ function btsSiteCircleLayer(): AddLayerObject {
         14,
         7,
       ],
-      'circle-color': BTS_MATCH_STATE_COLOR,
+      'circle-color': btsMatchStateColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.92,
     },
   }
 }
 
-function btsSiteLabelLayer(): AddLayerObject {
+function btsSiteLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.btsSiteLabels,
     type: 'symbol',
@@ -698,14 +970,14 @@ function btsSiteLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#cffafe',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
 }
 
-function externalSiteCircleLayer(): AddLayerObject {
+function externalSiteCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.externalSiteCircles,
     type: 'circle',
@@ -713,15 +985,15 @@ function externalSiteCircleLayer(): AddLayerObject {
     'source-layer': 'external_sites',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
-      'circle-color': HOTSPOT_COLOR,
+      'circle-color': palette.hotspot,
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#7c2d12',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.9,
     },
   }
 }
 
-function osmSiteCircleLayer(): AddLayerObject {
+function osmSiteCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.osmSiteCircles,
     type: 'circle',
@@ -729,15 +1001,15 @@ function osmSiteCircleLayer(): AddLayerObject {
     'source-layer': 'external_sites',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
-      'circle-color': OSM_SITE_CATEGORY_COLOR,
+      'circle-color': osmSiteCategoryColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#4c0519',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.85,
     },
   }
 }
 
-function broadbandSiteCircleLayer(): AddLayerObject {
+function broadbandSiteCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.broadbandSiteCircles,
     type: 'circle',
@@ -745,15 +1017,15 @@ function broadbandSiteCircleLayer(): AddLayerObject {
     'source-layer': 'broadband_sites',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2, 10, 4],
-      'circle-color': BROADBAND_COLOR,
+      'circle-color': palette.broadband,
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#ede9fe',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.8,
     },
   }
 }
 
-function airportCircleLayer(): AddLayerObject {
+function airportCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.airportCircles,
     type: 'circle',
@@ -771,15 +1043,15 @@ function airportCircleLayer(): AddLayerObject {
         12,
         ['case', ['get', 'scheduled_service'], 9, 7],
       ],
-      'circle-color': AIRPORT_TYPE_COLOR,
+      'circle-color': airportTypeColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
 }
 
-function airportLabelLayer(): AddLayerObject {
+function airportLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.airportLabels,
     type: 'symbol',
@@ -800,14 +1072,14 @@ function airportLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#cffafe',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
 }
 
-function navaidCircleLayer(): AddLayerObject {
+function navaidCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.navaidCircles,
     type: 'circle',
@@ -815,15 +1087,15 @@ function navaidCircleLayer(): AddLayerObject {
     'source-layer': 'navaids',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 4.5, 12, 7],
-      'circle-color': NAVAID_TYPE_COLOR,
+      'circle-color': navaidTypeColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
 }
 
-function navaidLabelLayer(): AddLayerObject {
+function navaidLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.navaidLabels,
     type: 'symbol',
@@ -838,41 +1110,41 @@ function navaidLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#fef3c7',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
 }
 
-function airspaceFillLayer(): AddLayerObject {
+function airspaceFillLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.airspaceFill,
     type: 'fill',
     source: SOURCE_IDS.airspaces,
     'source-layer': 'airspaces',
     paint: {
-      'fill-color': AIRSPACE_TYPE_COLOR,
+      'fill-color': airspaceTypeColor(palette),
       'fill-opacity': 0.12,
     },
   }
 }
 
-function airspaceLineLayer(): AddLayerObject {
+function airspaceLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.airspaceLines,
     type: 'line',
     source: SOURCE_IDS.airspaces,
     'source-layer': 'airspaces',
     paint: {
-      'line-color': AIRSPACE_TYPE_COLOR,
+      'line-color': airspaceTypeColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 10, 2],
       'line-opacity': 0.75,
     },
   }
 }
 
-function airspaceLabelLayer(): AddLayerObject {
+function airspaceLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.airspaceLabels,
     type: 'symbol',
@@ -885,8 +1157,8 @@ function airspaceLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#bae6fd',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
@@ -896,13 +1168,13 @@ function airspaceLabelLayer(): AddLayerObject {
  * NOAA SWPC D-RAP HAF cells. The overlay is an environmental layer, never a
  * station source; quiet (0–3 MHz) cells stay fully transparent.
  */
-function drapHafLayer(): AddLayerObject {
+function drapHafLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.drapHaf,
     type: 'fill',
     source: OVERLAY_SOURCE_IDS.drapHaf,
     paint: {
-      'fill-color': DRAP_HAF_COLOR,
+      'fill-color': drapHafColor(palette),
       'fill-opacity': 0.55,
     },
   }
@@ -915,7 +1187,7 @@ function drapHafLayer(): AddLayerObject {
  * enlarged, semi-transparent points until the individual markers appear at
  * zoom 8. The list tab provides exact counts and filters.
  */
-function lorawanGatewayClusterLayer(): AddLayerObject {
+function lorawanGatewayClusterLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.lorawanGatewayClusters,
     type: 'circle',
@@ -924,14 +1196,14 @@ function lorawanGatewayClusterLayer(): AddLayerObject {
     maxzoom: 8,
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 10, 8, 6],
-      'circle-color': LORAWAN_STATUS_COLOR,
+      'circle-color': lorawanStatusColor(palette),
       'circle-opacity': 0.35,
       'circle-blur': 0.4,
     },
   }
 }
 
-function lorawanGatewayCircleLayer(): AddLayerObject {
+function lorawanGatewayCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.lorawanGatewayCircles,
     type: 'circle',
@@ -940,9 +1212,9 @@ function lorawanGatewayCircleLayer(): AddLayerObject {
     minzoom: 8,
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 3.5, 12, 6.5],
-      'circle-color': LORAWAN_STATUS_COLOR,
+      'circle-color': lorawanStatusColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.92,
     },
   }
@@ -952,7 +1224,7 @@ function lorawanGatewayCircleLayer(): AddLayerObject {
  * GIOŚ current AQI stations. The layer only exists in the present: values are
  * the latest hourly index, never a historical snapshot. Missing AQI is grey.
  */
-function airQualityCircleLayer(): AddLayerObject {
+function airQualityCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.airQualityCircles,
     type: 'circle',
@@ -960,9 +1232,9 @@ function airQualityCircleLayer(): AddLayerObject {
     'source-layer': 'air_quality',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
-      'circle-color': AIR_QUALITY_COLOR_EXPRESSION,
+      'circle-color': airQualityColor(palette),
       'circle-stroke-width': 1.5,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
@@ -973,7 +1245,7 @@ function airQualityCircleLayer(): AddLayerObject {
  * labels; circles are coloured by scope (national/local/experimental). A
  * missing site ERP is normal and does not affect the marker.
  */
-function broadcastSiteCircleLayer(): AddLayerObject {
+function broadcastSiteCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.broadcastSiteCircles,
     type: 'circle',
@@ -981,9 +1253,9 @@ function broadcastSiteCircleLayer(): AddLayerObject {
     'source-layer': 'broadcast_sites',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
-      'circle-color': DAB_SCOPE_COLOR_EXPRESSION,
+      'circle-color': dabScopeColor(palette),
       'circle-stroke-width': 1.5,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
@@ -994,7 +1266,7 @@ function broadcastSiteCircleLayer(): AddLayerObject {
  * experiment; circles are coloured by multiplex scope (national/local/
  * experimental/cross-border). A missing site ERP does not affect the marker.
  */
-function broadcastDvbSiteCircleLayer(): AddLayerObject {
+function broadcastDvbSiteCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.broadcastDvbSiteCircles,
     type: 'circle',
@@ -1002,9 +1274,9 @@ function broadcastDvbSiteCircleLayer(): AddLayerObject {
     'source-layer': 'broadcast_dvb_sites',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
-      'circle-color': DVB_SCOPE_COLOR_EXPRESSION,
+      'circle-color': dvbScopeColor(palette),
       'circle-stroke-width': 1.5,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
@@ -1016,7 +1288,7 @@ function broadcastDvbSiteCircleLayer(): AddLayerObject {
  * dimension rather than by the multi-valued `modes`; the status legend keeps a
  * multi-mode repeater unambiguous. Missing modes are handled by the popup.
  */
-function amateurNodeCircleLayer(): AddLayerObject {
+function amateurNodeCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.amateurNodeCircles,
     type: 'circle',
@@ -1024,98 +1296,72 @@ function amateurNodeCircleLayer(): AddLayerObject {
     'source-layer': 'amateur_nodes',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
-      'circle-color': AMATEUR_STATUS_COLOR_EXPRESSION,
+      'circle-color': amateurStatusColor(palette),
       'circle-stroke-width': 1.5,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
 }
 
-const MARITIME_ZONE_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'feature_type'],
-  'EEZ',
-  '#0ea5e9',
-  'TERRITORIAL_SEA',
-  '#22d3ee',
-  'CONTIGUOUS_ZONE',
-  '#38bdf8',
-  'BASELINE',
-  '#94a3b8',
-  '#64748b',
-]
-
-const MARITIME_PORT_COLOR: ExpressionSpecification = [
-  'match',
-  ['get', 'feature_type'],
-  'PORT',
-  '#f59e0b',
-  'ROADSTEAD',
-  '#fbbf24',
-  'MARINA',
-  '#34d399',
-  '#94a3b8',
-]
-
 /**
  * Phase C12a SIPAM EEZ/territorial/contiguous/baseline zones. The source is
  * current-only and the layers stay hidden until the Morze toggle is opened.
  */
-function maritimeZoneFillLayer(): AddLayerObject {
+function maritimeZoneFillLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimeZoneFill,
     type: 'fill',
     source: SOURCE_IDS.maritimeZones,
     'source-layer': 'maritime_zones',
     paint: {
-      'fill-color': MARITIME_ZONE_COLOR,
+      'fill-color': maritimeZoneColor(palette),
       'fill-opacity': 0.1,
     },
   }
 }
 
-function maritimeZoneLineLayer(): AddLayerObject {
+function maritimeZoneLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimeZoneLines,
     type: 'line',
     source: SOURCE_IDS.maritimeZones,
     'source-layer': 'maritime_zones',
     paint: {
-      'line-color': MARITIME_ZONE_COLOR,
+      'line-color': maritimeZoneColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 2],
       'line-opacity': 0.9,
     },
   }
 }
 
-function maritimePortFillLayer(): AddLayerObject {
+function maritimePortFillLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimePortFill,
     type: 'fill',
     source: SOURCE_IDS.maritimePorts,
     'source-layer': 'maritime_ports',
     paint: {
-      'fill-color': MARITIME_PORT_COLOR,
+      'fill-color': maritimePortColor(palette),
       'fill-opacity': 0.25,
     },
   }
 }
 
-function maritimePortLineLayer(): AddLayerObject {
+function maritimePortLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimePortLines,
     type: 'line',
     source: SOURCE_IDS.maritimePorts,
     'source-layer': 'maritime_ports',
     paint: {
-      'line-color': MARITIME_PORT_COLOR,
+      'line-color': maritimePortColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.6],
     },
   }
 }
 
-function maritimePortCircleLayer(): AddLayerObject {
+function maritimePortCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimePortCircles,
     type: 'circle',
@@ -1123,9 +1369,9 @@ function maritimePortCircleLayer(): AddLayerObject {
     'source-layer': 'maritime_ports',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
-      'circle-color': MARITIME_PORT_COLOR,
+      'circle-color': maritimePortColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.9,
     },
   }
@@ -1137,7 +1383,7 @@ const FEATURE_AREA_FILTER: FilterSpecification = [
   ['literal', ['RESTRICTED_ZONE', 'SAFETY_ZONE', 'WIND_FARM']],
 ]
 
-function maritimeFeatureAreaFillLayer(): AddLayerObject {
+function maritimeFeatureAreaFillLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimeFeatureAreaFill,
     type: 'fill',
@@ -1145,13 +1391,13 @@ function maritimeFeatureAreaFillLayer(): AddLayerObject {
     'source-layer': 'maritime_features',
     filter: FEATURE_AREA_FILTER,
     paint: {
-      'fill-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'fill-color': maritimeRestrictionColor(palette),
       'fill-opacity': 0.22,
     },
   }
 }
 
-function maritimeFeatureAreaLineLayer(): AddLayerObject {
+function maritimeFeatureAreaLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimeFeatureAreaLines,
     type: 'line',
@@ -1159,14 +1405,14 @@ function maritimeFeatureAreaLineLayer(): AddLayerObject {
     'source-layer': 'maritime_features',
     filter: FEATURE_AREA_FILTER,
     paint: {
-      'line-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'line-color': maritimeRestrictionColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.6],
       'line-opacity': 0.9,
     },
   }
 }
 
-function maritimeFeatureRouteLineLayer(): AddLayerObject {
+function maritimeFeatureRouteLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimeFeatureRouteLines,
     type: 'line',
@@ -1174,14 +1420,14 @@ function maritimeFeatureRouteLineLayer(): AddLayerObject {
     'source-layer': 'maritime_features',
     filter: ['==', ['get', 'feature_type'], 'TRAFFIC_ROUTE'],
     paint: {
-      'line-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'line-color': maritimeRestrictionColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 2],
       'line-opacity': 0.85,
     },
   }
 }
 
-function maritimeFeatureCableLineLayer(): AddLayerObject {
+function maritimeFeatureCableLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimeFeatureCableLines,
     type: 'line',
@@ -1189,14 +1435,14 @@ function maritimeFeatureCableLineLayer(): AddLayerObject {
     'source-layer': 'maritime_features',
     filter: ['==', ['get', 'feature_type'], 'CABLE_PIPELINE'],
     paint: {
-      'line-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'line-color': maritimeRestrictionColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.8],
       'line-dasharray': [2, 1.5],
     },
   }
 }
 
-function maritimeFeatureWreckCircleLayer(): AddLayerObject {
+function maritimeFeatureWreckCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.maritimeFeatureWreckCircles,
     type: 'circle',
@@ -1205,23 +1451,23 @@ function maritimeFeatureWreckCircleLayer(): AddLayerObject {
     filter: ['==', ['get', 'feature_type'], 'WRECK'],
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 10, 5],
-      'circle-color': MARITIME_RESTRICTION_COLOR_EXPRESSION,
+      'circle-color': maritimeRestrictionColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.9,
     },
   }
 }
 
 /** EMODnet DTM 2024 contours, coloured by depth interval. */
-function bathymetryLineLayer(): AddLayerObject {
+function bathymetryLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.bathymetryLines,
     type: 'line',
     source: SOURCE_IDS.bathymetry,
     'source-layer': 'bathymetry',
     paint: {
-      'line-color': MARITIME_BATHYMETRY_COLOR_EXPRESSION,
+      'line-color': maritimeBathymetryColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.6, 10, 1.4],
       'line-opacity': 0.85,
     },
@@ -1229,27 +1475,27 @@ function bathymetryLineLayer(): AddLayerObject {
 }
 
 /** Modelled EUSeaMap polygons, coloured by EUNIS level 2. */
-function seabedHabitatFillLayer(): AddLayerObject {
+function seabedHabitatFillLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.seabedHabitatFill,
     type: 'fill',
     source: SOURCE_IDS.seabedHabitats,
     'source-layer': 'seabed_habitats',
     paint: {
-      'fill-color': MARITIME_HABITAT_COLOR_EXPRESSION,
+      'fill-color': maritimeHabitatColor(palette),
       'fill-opacity': 0.32,
     },
   }
 }
 
-function seabedHabitatLineLayer(): AddLayerObject {
+function seabedHabitatLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.seabedHabitatLines,
     type: 'line',
     source: SOURCE_IDS.seabedHabitats,
     'source-layer': 'seabed_habitats',
     paint: {
-      'line-color': MARITIME_HABITAT_COLOR_EXPRESSION,
+      'line-color': maritimeHabitatColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.4, 10, 1],
       'line-opacity': 0.75,
     },
@@ -1257,7 +1503,7 @@ function seabedHabitatLineLayer(): AddLayerObject {
 }
 
 /** EMODnet Human Activities wind-farm areas and their status colours. */
-function humanActivityAreaFillLayer(): AddLayerObject {
+function humanActivityAreaFillLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.humanActivityAreaFill,
     type: 'fill',
@@ -1265,13 +1511,13 @@ function humanActivityAreaFillLayer(): AddLayerObject {
     'source-layer': 'human_activities',
     filter: ['==', ['get', 'feature_type'], 'WIND_FARM_AREA'],
     paint: {
-      'fill-color': MARITIME_WIND_STATUS_COLOR_EXPRESSION,
+      'fill-color': maritimeWindStatusColor(palette),
       'fill-opacity': 0.28,
     },
   }
 }
 
-function humanActivityAreaLineLayer(): AddLayerObject {
+function humanActivityAreaLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.humanActivityAreaLines,
     type: 'line',
@@ -1279,13 +1525,13 @@ function humanActivityAreaLineLayer(): AddLayerObject {
     'source-layer': 'human_activities',
     filter: ['==', ['get', 'feature_type'], 'WIND_FARM_AREA'],
     paint: {
-      'line-color': MARITIME_WIND_STATUS_COLOR_EXPRESSION,
+      'line-color': maritimeWindStatusColor(palette),
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.8],
     },
   }
 }
 
-function humanActivityPipelineLineLayer(): AddLayerObject {
+function humanActivityPipelineLineLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.humanActivityPipelineLines,
     type: 'line',
@@ -1293,14 +1539,14 @@ function humanActivityPipelineLineLayer(): AddLayerObject {
     'source-layer': 'human_activities',
     filter: ['==', ['get', 'feature_type'], 'PIPELINE'],
     paint: {
-      'line-color': '#eab308',
+      'line-color': palette.maritime.restrictions.CABLE_PIPELINE,
       'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 10, 1.8],
       'line-dasharray': [3, 1.5],
     },
   }
 }
 
-function humanActivityPointCircleLayer(): AddLayerObject {
+function humanActivityPointCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.humanActivityPointCircles,
     type: 'circle',
@@ -1317,11 +1563,11 @@ function humanActivityPointCircleLayer(): AddLayerObject {
         'match',
         ['get', 'feature_type'],
         'PORT_POINT',
-        '#34d399',
-        MARITIME_WIND_STATUS_COLOR_EXPRESSION,
+        palette.maritime.ports.marina,
+        maritimeWindStatusColor(palette),
       ],
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.9,
     },
   }
@@ -1333,7 +1579,7 @@ function humanActivityPointCircleLayer(): AddLayerObject {
  * circle colour carries the status and the popup carries the approximate
  * location warning.
  */
-function atlasProbeCircleLayer(): AddLayerObject {
+function atlasProbeCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.atlasProbeCircles,
     type: 'circle',
@@ -1341,9 +1587,9 @@ function atlasProbeCircleLayer(): AddLayerObject {
     'source-layer': 'atlas_probes',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5.5, 12, 9],
-      'circle-color': ATLAS_STATUS_COLOR_EXPRESSION,
+      'circle-color': atlasStatusColor(palette),
       'circle-stroke-width': 1.5,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
@@ -1355,7 +1601,7 @@ function atlasProbeCircleLayer(): AddLayerObject {
  * markers. Colours follow the radio legend; the popup carries the estimated
  * position caveat and the CC BY-SA attribution.
  */
-function cellSiteCircleLayer(): AddLayerObject {
+function cellSiteCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.cellSiteCircles,
     type: 'circle',
@@ -1374,9 +1620,9 @@ function cellSiteCircleLayer(): AddLayerObject {
         14,
         ['*', 7.5, CELL_RADIO_RADIUS_EXPRESSION],
       ] as unknown as ExpressionSpecification,
-      'circle-color': CELL_RADIO_COLOR_EXPRESSION,
+      'circle-color': cellRadioColor(palette),
       'circle-stroke-width': 1.5,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
@@ -1386,7 +1632,7 @@ function cellSiteCircleLayer(): AddLayerObject {
  * Phase C4b CelesTrak SGP4 positions. The layer is current-only and hidden
  * below zoom 4; the popup carries the prediction caveat and attribution.
  */
-function satellitePositionCircleLayer(): AddLayerObject {
+function satellitePositionCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.satellitePositionCircles,
     type: 'circle',
@@ -1395,15 +1641,15 @@ function satellitePositionCircleLayer(): AddLayerObject {
     minzoom: SATELLITE_POSITIONS_MIN_ZOOM,
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 8, 4, 12, 6],
-      'circle-color': '#f59e0b',
+      'circle-color': palette.satellite,
       'circle-stroke-width': 1.5,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.95,
     },
   }
 }
 
-function liveRepeaterCircleLayer(): AddLayerObject {
+function liveRepeaterCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterCircles,
     type: 'circle',
@@ -1411,15 +1657,15 @@ function liveRepeaterCircleLayer(): AddLayerObject {
     'source-layer': 'live_repeaters',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5, 12, 8],
-      'circle-color': LIVE_REPEATER_SOURCE_COLOR,
+      'circle-color': liveRepeaterSourceColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': LIVE_REPEATER_STROKE_COLOR,
+      'circle-stroke-color': liveRepeaterStrokeColor(palette),
       'circle-opacity': LIVE_REPEATER_OPACITY,
     },
   }
 }
 
-function liveRepeaterLabelLayer(): AddLayerObject {
+function liveRepeaterLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.liveRepeaterLabels,
     type: 'symbol',
@@ -1439,14 +1685,14 @@ function liveRepeaterLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#e2e8f0',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
 }
 
-function liveSondeCircleLayer(): AddLayerObject {
+function liveSondeCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.liveSondeCircles,
     type: 'circle',
@@ -1454,15 +1700,15 @@ function liveSondeCircleLayer(): AddLayerObject {
     'source-layer': 'live_sondes',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3.5, 8, 6, 12, 9],
-      'circle-color': '#fbbf24',
+      'circle-color': palette.liveSonde,
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.92,
     },
   }
 }
 
-function liveSondeLabelLayer(): AddLayerObject {
+function liveSondeLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.liveSondeLabels,
     type: 'symbol',
@@ -1477,18 +1723,18 @@ function liveSondeLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#fde68a',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
 }
 
 /** Mesh source colours, distinct from the existing live palette. */
-export const MESH_MESHTASTIC_COLOR = '#2dd4bf'
-export const MESH_MESHCORE_COLOR = '#f472b6'
+export const MESH_MESHTASTIC_COLOR = LIGHT_PALETTE.mesh.meshtastic
+export const MESH_MESHCORE_COLOR = LIGHT_PALETTE.mesh.meshcore
 
-function liveAprsCircleLayer(): AddLayerObject {
+function liveAprsCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.liveAprsCircles,
     type: 'circle',
@@ -1496,15 +1742,15 @@ function liveAprsCircleLayer(): AddLayerObject {
     'source-layer': 'live_aprs',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 8, 4.5, 12, 7],
-      'circle-color': APRS_PACKET_COLOR,
+      'circle-color': aprsPacketColor(palette),
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.9,
     },
   }
 }
 
-function liveAprsLabelLayer(): AddLayerObject {
+function liveAprsLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.liveAprsLabels,
     type: 'symbol',
@@ -1519,8 +1765,8 @@ function liveAprsLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#dbeafe',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
@@ -1530,6 +1776,7 @@ function meshNodeCircleLayer(
   id: string,
   source: 'MESHTASTIC' | 'MESHCORE',
   color: string,
+  palette: MapPalette,
 ): AddLayerObject {
   return {
     id,
@@ -1550,7 +1797,7 @@ function meshNodeCircleLayer(
         0.95,
       ],
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
     },
   }
 }
@@ -1558,7 +1805,7 @@ function meshNodeCircleLayer(
 function meshNodeLabelLayer(
   id: string,
   source: 'MESHTASTIC' | 'MESHCORE',
-  color: string,
+  palette: MapPalette,
 ): AddLayerObject {
   return {
     id,
@@ -1581,14 +1828,14 @@ function meshNodeLabelLayer(
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': color,
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
 }
 
-function webSdrCircleLayer(): AddLayerObject {
+function webSdrCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.webSdrCircles,
     type: 'circle',
@@ -1596,15 +1843,15 @@ function webSdrCircleLayer(): AddLayerObject {
     'source-layer': 'web_sdrs',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3, 8, 5, 12, 8],
-      'circle-color': '#34d399',
+      'circle-color': palette.webSdr,
       'circle-stroke-width': 1,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.markerStroke,
       'circle-opacity': 0.92,
     },
   }
 }
 
-function webSdrLabelLayer(): AddLayerObject {
+function webSdrLabelLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.webSdrLabels,
     type: 'symbol',
@@ -1619,14 +1866,14 @@ function webSdrLabelLayer(): AddLayerObject {
       'text-allow-overlap': false,
     },
     paint: {
-      'text-color': '#bbf7d0',
-      'text-halo-color': '#020617',
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
     },
   }
 }
 
-function sondeTrackLayer(): AddLayerObject {
+function sondeTrackLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.sondeTrackLine,
     type: 'line',
@@ -1636,14 +1883,14 @@ function sondeTrackLayer(): AddLayerObject {
       'line-join': 'round',
     },
     paint: {
-      'line-color': '#fbbf24',
+      'line-color': palette.overlay.sondeTrack,
       'line-width': 2,
       'line-opacity': 0.85,
     },
   }
 }
 
-function sondeHaloLayer(): AddLayerObject {
+function sondeHaloLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.sondeHalo,
     type: 'circle',
@@ -1651,35 +1898,35 @@ function sondeHaloLayer(): AddLayerObject {
     filter: ['==', ['geometry-type'], 'Point'],
     paint: {
       'circle-radius': 11,
-      'circle-color': '#fbbf24',
+      'circle-color': palette.overlay.sondeHalo,
       'circle-opacity': 0.16,
       'circle-stroke-width': 2,
-      'circle-stroke-color': '#fbbf24',
+      'circle-stroke-color': palette.overlay.sondeHalo,
       'circle-stroke-opacity': 0.9,
     },
   }
 }
 
-function selectedHaloLayer(): AddLayerObject {
+function selectedHaloLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.selectedHalo,
     type: 'line',
     source: OVERLAY_SOURCE_IDS.selectedStation,
     paint: {
-      'line-color': '#22d3ee',
+      'line-color': palette.overlay.selected,
       'line-width': 2,
       'line-opacity': 0.95,
     },
   }
 }
 
-function scanCircleLayer(): AddLayerObject {
+function scanCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.scanCircle,
     type: 'line',
     source: OVERLAY_SOURCE_IDS.scanArea,
     paint: {
-      'line-color': '#fbbf24',
+      'line-color': palette.overlay.scan,
       'line-width': 1.5,
       'line-dasharray': [2, 1.5],
       'line-opacity': 0.9,
@@ -1687,7 +1934,7 @@ function scanCircleLayer(): AddLayerObject {
   }
 }
 
-export function losLineLayer(): AddLayerObject {
+export function losLineLayer(palette: MapPalette = LIGHT_PALETTE): AddLayerObject {
   return {
     id: LAYER_IDS.losLine,
     type: 'line',
@@ -1696,8 +1943,8 @@ export function losLineLayer(): AddLayerObject {
       'line-color': [
         'case',
         ['get', 'clear'],
-        LOS_CLEAR_COLOR,
-        LOS_BLOCKED_COLOR,
+        palette.overlay.losClear,
+        palette.overlay.losBlocked,
       ],
       'line-width': 3,
       'line-opacity': 0.95,
@@ -1705,7 +1952,7 @@ export function losLineLayer(): AddLayerObject {
   }
 }
 
-function losTargetLayer(): AddLayerObject {
+function losTargetLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.losTarget,
     type: 'circle',
@@ -1713,9 +1960,9 @@ function losTargetLayer(): AddLayerObject {
     filter: ['==', ['geometry-type'], 'Point'],
     paint: {
       'circle-radius': 5,
-      'circle-color': '#f8fafc',
+      'circle-color': palette.overlay.losTargetFill,
       'circle-stroke-width': 2,
-      'circle-stroke-color': '#0f172a',
+      'circle-stroke-color': palette.overlay.losTargetStroke,
     },
   }
 }
@@ -1814,144 +2061,147 @@ export function layersForTileLayer(
 export function addLayerForTileLayer(
   map: MapLibreMap,
   layer: TileLayer | LiveTileLayer | CurrentTileLayer,
+  palette: MapPalette = LIGHT_PALETTE,
 ): void {
   switch (layer) {
     case 'stations':
-      map.addLayer(stationCircleLayer())
-      map.addLayer(stationLabelLayer())
+      map.addLayer(stationCircleLayer(palette))
+      map.addLayer(stationLabelLayer(palette))
       return
     case 'links':
-      map.addLayer(linkLineLayer())
-      map.addLayer(expiredLinkLineLayer())
+      map.addLayer(linkLineLayer(palette))
+      map.addLayer(expiredLinkLineLayer(palette))
       return
     case 'network_sites':
-      map.addLayer(networkSiteLayer())
+      map.addLayer(networkSiteLayer(palette))
       return
     case 'bts_sites':
-      map.addLayer(btsSiteCircleLayer())
-      map.addLayer(btsSiteLabelLayer())
+      map.addLayer(btsSiteCircleLayer(palette))
+      map.addLayer(btsSiteLabelLayer(palette))
       return
     case 'external_sites':
-      map.addLayer(externalSiteCircleLayer())
+      map.addLayer(externalSiteCircleLayer(palette))
       return
     case 'osm':
-      map.addLayer(osmSiteCircleLayer())
+      map.addLayer(osmSiteCircleLayer(palette))
       return
     case 'broadband_sites':
-      map.addLayer(broadbandSiteCircleLayer())
+      map.addLayer(broadbandSiteCircleLayer(palette))
       return
     case 'airports':
-      map.addLayer(airportCircleLayer())
-      map.addLayer(airportLabelLayer())
+      map.addLayer(airportCircleLayer(palette))
+      map.addLayer(airportLabelLayer(palette))
       return
     case 'navaids':
-      map.addLayer(navaidCircleLayer())
-      map.addLayer(navaidLabelLayer())
+      map.addLayer(navaidCircleLayer(palette))
+      map.addLayer(navaidLabelLayer(palette))
       return
     case 'airspaces':
-      map.addLayer(airspaceFillLayer())
-      map.addLayer(airspaceLineLayer())
-      map.addLayer(airspaceLabelLayer())
+      map.addLayer(airspaceFillLayer(palette))
+      map.addLayer(airspaceLineLayer(palette))
+      map.addLayer(airspaceLabelLayer(palette))
       return
     case 'lorawan_gateways':
-      map.addLayer(lorawanGatewayClusterLayer())
-      map.addLayer(lorawanGatewayCircleLayer())
+      map.addLayer(lorawanGatewayClusterLayer(palette))
+      map.addLayer(lorawanGatewayCircleLayer(palette))
       return
     case 'air_quality':
-      map.addLayer(airQualityCircleLayer())
+      map.addLayer(airQualityCircleLayer(palette))
       return
     case 'broadcast_sites':
-      map.addLayer(broadcastSiteCircleLayer())
+      map.addLayer(broadcastSiteCircleLayer(palette))
       return
     case 'broadcast_dvb_sites':
-      map.addLayer(broadcastDvbSiteCircleLayer())
+      map.addLayer(broadcastDvbSiteCircleLayer(palette))
       return
     case 'amateur_nodes':
-      map.addLayer(amateurNodeCircleLayer())
+      map.addLayer(amateurNodeCircleLayer(palette))
       return
     case 'maritime_zones':
-      map.addLayer(maritimeZoneFillLayer())
-      map.addLayer(maritimeZoneLineLayer())
+      map.addLayer(maritimeZoneFillLayer(palette))
+      map.addLayer(maritimeZoneLineLayer(palette))
       return
     case 'maritime_ports':
-      map.addLayer(maritimePortFillLayer())
-      map.addLayer(maritimePortLineLayer())
-      map.addLayer(maritimePortCircleLayer())
+      map.addLayer(maritimePortFillLayer(palette))
+      map.addLayer(maritimePortLineLayer(palette))
+      map.addLayer(maritimePortCircleLayer(palette))
       return
     case 'maritime_features':
-      map.addLayer(maritimeFeatureAreaFillLayer())
-      map.addLayer(maritimeFeatureAreaLineLayer())
-      map.addLayer(maritimeFeatureRouteLineLayer())
-      map.addLayer(maritimeFeatureCableLineLayer())
-      map.addLayer(maritimeFeatureWreckCircleLayer())
+      map.addLayer(maritimeFeatureAreaFillLayer(palette))
+      map.addLayer(maritimeFeatureAreaLineLayer(palette))
+      map.addLayer(maritimeFeatureRouteLineLayer(palette))
+      map.addLayer(maritimeFeatureCableLineLayer(palette))
+      map.addLayer(maritimeFeatureWreckCircleLayer(palette))
       return
     case 'bathymetry':
-      map.addLayer(bathymetryLineLayer())
+      map.addLayer(bathymetryLineLayer(palette))
       return
     case 'seabed_habitats':
-      map.addLayer(seabedHabitatFillLayer())
-      map.addLayer(seabedHabitatLineLayer())
+      map.addLayer(seabedHabitatFillLayer(palette))
+      map.addLayer(seabedHabitatLineLayer(palette))
       return
     case 'human_activities':
-      map.addLayer(humanActivityAreaFillLayer())
-      map.addLayer(humanActivityAreaLineLayer())
-      map.addLayer(humanActivityPipelineLineLayer())
-      map.addLayer(humanActivityPointCircleLayer())
+      map.addLayer(humanActivityAreaFillLayer(palette))
+      map.addLayer(humanActivityAreaLineLayer(palette))
+      map.addLayer(humanActivityPipelineLineLayer(palette))
+      map.addLayer(humanActivityPointCircleLayer(palette))
       return
     case 'atlas_probes':
-      map.addLayer(atlasProbeCircleLayer())
+      map.addLayer(atlasProbeCircleLayer(palette))
       return
     case 'cell_sites':
-      map.addLayer(cellSiteCircleLayer())
+      map.addLayer(cellSiteCircleLayer(palette))
       return
     case 'satellite_positions':
-      map.addLayer(satellitePositionCircleLayer())
+      map.addLayer(satellitePositionCircleLayer(palette))
       return
     case 'live_repeaters':
-      map.addLayer(liveRepeaterCircleLayer())
-      map.addLayer(liveRepeaterLabelLayer())
+      map.addLayer(liveRepeaterCircleLayer(palette))
+      map.addLayer(liveRepeaterLabelLayer(palette))
       return
     case 'live_sondes':
-      map.addLayer(liveSondeCircleLayer())
-      map.addLayer(liveSondeLabelLayer())
+      map.addLayer(liveSondeCircleLayer(palette))
+      map.addLayer(liveSondeLabelLayer(palette))
       return
     case 'live_aprs':
-      map.addLayer(liveAprsCircleLayer())
-      map.addLayer(liveAprsLabelLayer())
+      map.addLayer(liveAprsCircleLayer(palette))
+      map.addLayer(liveAprsLabelLayer(palette))
       return
     case 'mesh_nodes':
       map.addLayer(
         meshNodeCircleLayer(
           LAYER_IDS.meshNodeCirclesMeshtastic,
           'MESHTASTIC',
-          MESH_MESHTASTIC_COLOR,
+          palette.mesh.meshtastic,
+          palette,
         ),
       )
       map.addLayer(
         meshNodeCircleLayer(
           LAYER_IDS.meshNodeCirclesMeshcore,
           'MESHCORE',
-          MESH_MESHCORE_COLOR,
+          palette.mesh.meshcore,
+          palette,
         ),
       )
       map.addLayer(
         meshNodeLabelLayer(
           LAYER_IDS.meshNodeLabelsMeshtastic,
           'MESHTASTIC',
-          MESH_MESHTASTIC_COLOR,
+          palette,
         ),
       )
       map.addLayer(
         meshNodeLabelLayer(
           LAYER_IDS.meshNodeLabelsMeshcore,
           'MESHCORE',
-          MESH_MESHCORE_COLOR,
+          palette,
         ),
       )
       return
     case 'web_sdrs':
-      map.addLayer(webSdrCircleLayer())
-      map.addLayer(webSdrLabelLayer())
+      map.addLayer(webSdrCircleLayer(palette))
+      map.addLayer(webSdrLabelLayer(palette))
       return
   }
 }
@@ -1983,44 +2233,47 @@ function addOverlaySources(map: MapLibreMap): void {
  * Add every data and overlay layer. The order keeps the selected halo and the
  * scan circle beneath the stations and the LOS line above them.
  */
-export function addLayers(map: MapLibreMap): void {
+export function addLayers(
+  map: MapLibreMap,
+  palette: MapPalette = LIGHT_PALETTE,
+): void {
   addOverlaySources(map)
-  map.addLayer(selectedHaloLayer())
-  map.addLayer(scanCircleLayer())
-  addLayerForTileLayer(map, 'links')
-  addLayerForTileLayer(map, 'network_sites')
-  addLayerForTileLayer(map, 'bts_sites')
-  addLayerForTileLayer(map, 'external_sites')
-  addLayerForTileLayer(map, 'osm')
-  addLayerForTileLayer(map, 'broadband_sites')
-  addLayerForTileLayer(map, 'airspaces')
-  map.addLayer(drapHafLayer())
-  addLayerForTileLayer(map, 'lorawan_gateways')
-  addLayerForTileLayer(map, 'airports')
-  addLayerForTileLayer(map, 'navaids')
-  addLayerForTileLayer(map, 'air_quality')
-  addLayerForTileLayer(map, 'broadcast_sites')
-  addLayerForTileLayer(map, 'broadcast_dvb_sites')
-  addLayerForTileLayer(map, 'amateur_nodes')
-  addLayerForTileLayer(map, 'maritime_zones')
-  addLayerForTileLayer(map, 'maritime_ports')
-  addLayerForTileLayer(map, 'maritime_features')
-  addLayerForTileLayer(map, 'bathymetry')
-  addLayerForTileLayer(map, 'seabed_habitats')
-  addLayerForTileLayer(map, 'human_activities')
-  addLayerForTileLayer(map, 'atlas_probes')
-  addLayerForTileLayer(map, 'cell_sites')
-  addLayerForTileLayer(map, 'satellite_positions')
-  addLayerForTileLayer(map, 'stations')
-  addLayerForTileLayer(map, 'live_repeaters')
-  addLayerForTileLayer(map, 'live_aprs')
-  addLayerForTileLayer(map, 'mesh_nodes')
-  map.addLayer(sondeTrackLayer())
-  map.addLayer(sondeHaloLayer())
-  addLayerForTileLayer(map, 'live_sondes')
-  addLayerForTileLayer(map, 'web_sdrs')
-  map.addLayer(losLineLayer())
-  map.addLayer(losTargetLayer())
+  map.addLayer(selectedHaloLayer(palette))
+  map.addLayer(scanCircleLayer(palette))
+  addLayerForTileLayer(map, 'links', palette)
+  addLayerForTileLayer(map, 'network_sites', palette)
+  addLayerForTileLayer(map, 'bts_sites', palette)
+  addLayerForTileLayer(map, 'external_sites', palette)
+  addLayerForTileLayer(map, 'osm', palette)
+  addLayerForTileLayer(map, 'broadband_sites', palette)
+  addLayerForTileLayer(map, 'airspaces', palette)
+  map.addLayer(drapHafLayer(palette))
+  addLayerForTileLayer(map, 'lorawan_gateways', palette)
+  addLayerForTileLayer(map, 'airports', palette)
+  addLayerForTileLayer(map, 'navaids', palette)
+  addLayerForTileLayer(map, 'air_quality', palette)
+  addLayerForTileLayer(map, 'broadcast_sites', palette)
+  addLayerForTileLayer(map, 'broadcast_dvb_sites', palette)
+  addLayerForTileLayer(map, 'amateur_nodes', palette)
+  addLayerForTileLayer(map, 'maritime_zones', palette)
+  addLayerForTileLayer(map, 'maritime_ports', palette)
+  addLayerForTileLayer(map, 'maritime_features', palette)
+  addLayerForTileLayer(map, 'bathymetry', palette)
+  addLayerForTileLayer(map, 'seabed_habitats', palette)
+  addLayerForTileLayer(map, 'human_activities', palette)
+  addLayerForTileLayer(map, 'atlas_probes', palette)
+  addLayerForTileLayer(map, 'cell_sites', palette)
+  addLayerForTileLayer(map, 'satellite_positions', palette)
+  addLayerForTileLayer(map, 'stations', palette)
+  addLayerForTileLayer(map, 'live_repeaters', palette)
+  addLayerForTileLayer(map, 'live_aprs', palette)
+  addLayerForTileLayer(map, 'mesh_nodes', palette)
+  map.addLayer(sondeTrackLayer(palette))
+  map.addLayer(sondeHaloLayer(palette))
+  addLayerForTileLayer(map, 'live_sondes', palette)
+  addLayerForTileLayer(map, 'web_sdrs', palette)
+  map.addLayer(losLineLayer(palette))
+  map.addLayer(losTargetLayer(palette))
 }
 
 /**

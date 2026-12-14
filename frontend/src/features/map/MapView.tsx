@@ -1,9 +1,11 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import type {
   ErrorEvent as MapLibreErrorEvent,
@@ -13,9 +15,13 @@ import type {
   MapOptions,
   Popup,
 } from 'maplibre-gl'
+import { AlertTriangle, Compass, Loader2, LocateFixed, Minus, Plus } from 'lucide-react'
 
 import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
+
+import { Button } from '@/components/ui/button'
+import { useTheme } from '@/theme/ThemeProvider'
 
 import { drapPopupHtml } from '@/features/propagation/drapLayer'
 import { SPACE_WEATHER_ATTRIBUTION } from '@/features/propagation/format'
@@ -86,14 +92,6 @@ import {
 } from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
 import {
-  formatLorawanAltitude,
-  formatLorawanEui,
-  formatLorawanFrequencyPlanSource,
-  formatLorawanOnline,
-  formatLorawanSourceUpdated,
-  LORAWAN_ATTRIBUTION,
-} from '@/lib/lorawan'
-import {
   useUiStore,
   type LiveSelection,
   type MapFilters,
@@ -107,12 +105,24 @@ import type {
 
 import { LayerToggles } from './LayerToggles'
 import { MapControls } from './MapControls'
-import { MAP_MAX_ZOOM, MAP_STYLE_URL, POLAND_BOUNDS } from './mapConfig'
+import {
+  getMapStyleUrl,
+  MAP_MAX_ZOOM,
+  POLAND_BOUNDS,
+  POLISH_MAP_LOCALE,
+} from './mapConfig'
+import {
+  buildFeaturePopupHtml,
+  buildFeatureSummary,
+  type MapFeatureSummary,
+} from './mapFeatureDetails'
+import type { MapHandle } from './mapHandle'
 import {
   addLayers,
   applyFilters,
   applyVisibility,
   LAYER_IDS,
+  LAYER_ORDER,
   losLineGeoJson,
   OVERLAY_SOURCE_IDS,
   scanAreaGeoJson,
@@ -123,6 +133,7 @@ import {
   type ScanArea,
   type SondeTrack,
 } from './mapLayers'
+import { getMapPalette, type MapPalette } from './mapPalette'
 import {
   addDataSources,
   syncLiveSourceTiles,
@@ -159,9 +170,12 @@ export interface MapViewProps {
   onViewChange: (view: MapViewState) => void
 }
 
-export interface MapHandle {
-  flyTo(point: GeoPoint, zoom?: number): void
-}
+export type { MapHandle } from './mapHandle'
+export type { MapFeatureSummary } from './mapFeatureDetails'
+
+const KEYBOARD_PAN_PX = 80
+const MAP_KEYBOARD_INSTRUCTIONS =
+  'Mapa stacji. Użyj strzałek, aby przesuwać mapę, klawiszy plus i minus, aby zmieniać zbliżenie, oraz klawisza 0 lub Home, aby ustawić północ.'
 
 const CLICKABLE_LAYERS = [
   LAYER_IDS.networkSiteCircles,
@@ -295,249 +309,86 @@ function reportMapFailure(message: string, error: unknown): void {
   }
 }
 
-const HTML_ESCAPES: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-}
+function isWebglFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
 
-function escapeHtml(value: unknown): string {
-  if (value === null || value === undefined || value === '') {
-    return '—'
-  }
-
-  return String(value).replace(/[&<>"']/g, (character) => {
-    return HTML_ESCAPES[character] ?? character
-  })
-}
-
-function networkSitePopupHtml(
-  properties: Record<string, unknown>,
-): string {
-  const rows: [string, unknown][] = [
-    ['Kategoria', properties.site_category],
-    ['Typ sieci', properties.network_type],
-    ['Identyfikator', properties.site_ref],
-    ['Status', properties.status],
-    ['Lokalizacja', properties.location_name],
-  ]
-
-  const body = rows
-    .map(([label, value]) => {
-      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
-    })
-    .join('')
-
-  return `<div class="rf-popup"><dl>${body}</dl></div>`
-}
-
-// Older cached hotspot tiles may not carry a licence; the catalogue value is
-// the fallback. The tile query now also emits licence and attribution.
-const HOTSPOT_LICENSE = 'CC0 1.0'
-const BROADBAND_ARCHIVAL_NOTE = 'SIIS 2020 — dane archiwalne'
-
-function popupRowsHtml(rows: [string, unknown][]): string {
-  return rows
-    .map(([label, value]) => {
-      return `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
-    })
-    .join('')
-}
-
-function hotspotPopupHtml(properties: Record<string, unknown>): string {
-  const rows: [string, unknown][] = [
-    ['Nazwa', properties.name],
-    ['Miasto', properties.city],
-    ['Gmina', properties.commune],
-    ['Ulica', properties.street],
-    ['Źródło', properties.source],
-    ['Licencja', properties.license ?? HOTSPOT_LICENSE],
-    ['Atrybucja', properties.attribution],
-  ]
-
-  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
-}
-
-function osmPopupHtml(properties: Record<string, unknown>): string {
-  const rows: [string, unknown][] = [
-    ['Nazwa', properties.name],
-    ['Operator', properties.operator],
-    ['Kategoria', properties.category],
-    ['Źródło', properties.source],
-    ['Licencja', properties.license],
-    ['Atrybucja', properties.attribution],
-  ]
-
-  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
-}
-
-function broadbandPopupHtml(properties: Record<string, unknown>): string {
-  const rows: [string, unknown][] = [
-    ['Nazwa', properties.name],
-    ['Operator', properties.operator_name],
-    ['Data migawki', properties.snapshot_date],
-    ['Źródło', properties.source],
-    ['Licencja', properties.license],
-    ['Atrybucja', properties.attribution],
-  ]
-
-  return (
-    `<div class="rf-popup">` +
-    `<p class="rf-popup__warning">${BROADBAND_ARCHIVAL_NOTE}</p>` +
-    `<dl>${popupRowsHtml(rows)}</dl>` +
-    `</div>`
+  return /webgl|context creation|failed to create.*context|could not initialize/i.test(
+    message,
   )
 }
 
-/** Formats a stored hertz value as MHz (or kHz for low-band navaids). */
-function frequencyLabel(value: unknown): string | null {
-  const hertz = Number(value)
-  if (!Number.isFinite(hertz) || hertz <= 0) {
+function featureLngLat(feature: MapGeoJSONFeature): [number, number] | null {
+  const candidate = feature as unknown as {
+    lngLat?: { lng?: number; lat?: number } | [number, number]
+  }
+  if (candidate.lngLat) {
+    if (Array.isArray(candidate.lngLat)) {
+      const [lng, lat] = candidate.lngLat
+      if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        return [lng, lat]
+      }
+    } else if (
+      typeof candidate.lngLat.lng === 'number' &&
+      typeof candidate.lngLat.lat === 'number' &&
+      Number.isFinite(candidate.lngLat.lng) &&
+      Number.isFinite(candidate.lngLat.lat)
+    ) {
+      return [candidate.lngLat.lng, candidate.lngLat.lat]
+    }
+  }
+
+  const geometry = feature.geometry
+  if (!geometry) {
     return null
   }
-  if (hertz < 30_000_000) {
-    return `${(hertz / 1_000).toFixed(0)} kHz`
-  }
-  return `${(hertz / 1_000_000).toFixed(3)} MHz`
-}
 
-/** Formats a stored metre value, keeping a valid zero. */
-function metresLabel(value: unknown): string | null {
-  if (value === null || value === undefined || value === '') {
-    return null
-  }
-  const metres = Number(value)
-  if (!Number.isFinite(metres)) {
-    return null
-  }
-  return `${metres} m`
-}
-
-function airportPopupHtml(properties: Record<string, unknown>): string {
-  const rows: [string, unknown][] = [
-    ['ICAO', properties.icao ?? properties.ident],
-    ['IATA', properties.iata],
-    ['Nazwa', properties.name],
-    ['Typ', properties.airport_type],
-    ['Gmina', properties.municipality],
-    ['Elewacja', metresLabel(properties.elevation_m)],
-    ['Źródło', properties.source],
-    ['Licencja', properties.license],
-    ['Atrybucja', properties.attribution],
-  ]
-
-  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
-}
-
-function navaidPopupHtml(properties: Record<string, unknown>): string {
-  const rows: [string, unknown][] = [
-    ['Identyfikator', properties.ident],
-    ['Nazwa', properties.name],
-    ['Typ', properties.navaid_type],
-    ['Częstotliwość', frequencyLabel(properties.frequency_hz)],
-    ['Elewacja', metresLabel(properties.elevation_m)],
-    ['Powiązane lotnisko', properties.associated_airport],
-    ['Źródło', properties.source],
-    ['Licencja', properties.license],
-    ['Atrybucja', properties.attribution],
-  ]
-
-  return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
-}
-
-function airspacePopupHtml(properties: Record<string, unknown>): string {
-  const rows: [string, unknown][] = [
-    ['Nazwa', properties.name],
-    ['Typ', properties.airspace_type],
-    ['Klasa', properties.airspace_class],
-    ['Dolna granica', metresLabel(properties.lower_limit_m)],
-    ['Górna granica', metresLabel(properties.upper_limit_m)],
-    ['Źródło', properties.source],
-    ['Licencja', properties.license],
-    ['Atrybucja', properties.attribution],
-  ]
-
-  return (
-    `<div class="rf-popup">` +
-    `<p class="rf-popup__warning">Dane referencyjne — nie do nawigacji.</p>` +
-    `<dl>${popupRowsHtml(rows)}</dl>` +
-    `</div>`
-  )
-}
-
-function lorawanNetworkLabel(properties: Record<string, unknown>): string | null {
-  const netId = properties.net_id
-  const tenantId = properties.tenant_id
-
-  if (netId === null || netId === undefined || netId === '') {
-    return tenantId === null || tenantId === undefined || tenantId === ''
-      ? null
-      : String(tenantId)
+  if (geometry.type === 'Point') {
+    const [lng, lat] = geometry.coordinates
+    return Number.isFinite(lng) && Number.isFinite(lat) ? [lng, lat] : null
   }
 
-  return tenantId === null || tenantId === undefined || tenantId === ''
-    ? String(netId)
-    : `${netId} / ${tenantId}`
-}
+  if (geometry.type === 'MultiPoint' && geometry.coordinates.length > 0) {
+    const [lng, lat] = geometry.coordinates[0]!
+    return Number.isFinite(lng) && Number.isFinite(lat) ? [lng, lat] : null
+  }
 
-/**
- * Packet Broker popup. Only the Task 3 MVT fields are read: no owner, contact,
- * or raw payload is available here. `source_updated_at` is the registry update
- * time and must never be labelled "last seen".
- */
-function lorawanPopupHtml(properties: Record<string, unknown>): string {
-  const rows: [string, unknown][] = [
-    ['Bramka', properties.gateway_id],
-    ['Identyfikator', properties.external_id],
-    ['Sieć', lorawanNetworkLabel(properties)],
-    ['EUI', formatLorawanEui(properties.eui)],
-    ['Status', formatLorawanOnline(properties.online)],
-    ['Umiejscowienie anteny', properties.antenna_placement],
-    ['Liczba anten', properties.antenna_count],
-    ['Wysokość', formatLorawanAltitude(properties.altitude_m)],
-    ['Plan częstotliwości', properties.frequency_plan],
-    ['Źródło planu', formatLorawanFrequencyPlanSource(properties.frequency_plan_source)],
-    ['Aktualizacja źródła', formatLorawanSourceUpdated(properties.source_updated_at)],
-    ['Atrybucja', LORAWAN_ATTRIBUTION],
-  ]
+  if (geometry.type === 'LineString' && geometry.coordinates.length > 0) {
+    const coords = geometry.coordinates
+    const middle = coords[Math.floor(coords.length / 2)]!
+    return [middle[0], middle[1]]
+  }
 
-  return (
-    `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl>` +
-    `<p class="rf-popup__warning">Lokalizacja publiczna opublikowana przez ` +
-    `operatora sieci. Brak danych właściciela lub kontaktu.</p></div>`
-  )
-}
+  if (geometry.type === 'MultiLineString' && geometry.coordinates.length > 0) {
+    const middle =
+      geometry.coordinates[0]![
+        Math.floor(geometry.coordinates[0]!.length / 2)
+      ]!
+    return [middle[0], middle[1]]
+  }
 
-function meshNodePopupHtml(properties: Record<string, unknown>): string {
-  const lastSeen =
-    typeof properties.last_seen === 'number'
-      ? new Date(properties.last_seen * 1000).toLocaleString('pl-PL')
-      : null
-  const battery =
-    typeof properties.battery_pct === 'number'
-      ? `${properties.battery_pct}%`
-      : null
-  const confidence =
-    typeof properties.confidence === 'number'
-      ? properties.confidence.toFixed(2)
-      : null
-  const rows: [string, unknown][] = [
-    ['Nazwa', properties.long_name ?? properties.short_name],
-    ['Źródło', properties.source],
-    ['Rola', properties.role],
-    ['Node ID', properties.node_id],
-    ['Bateria', battery],
-    ['Pewność', confidence],
-    ['Ostatnio widziany', lastSeen],
-  ]
+  if (geometry.type === 'Polygon' && geometry.coordinates.length > 0) {
+    const ring = geometry.coordinates[0]!
+    if (ring.length === 0) {
+      return null
+    }
+    let sumLng = 0
+    let sumLat = 0
+    for (const [lng, lat] of ring) {
+      sumLng += lng
+      sumLat += lat
+    }
+    return [sumLng / ring.length, sumLat / ring.length]
+  }
 
-  return (
-    `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl>` +
-    `<p class="rf-popup__warning">Dane: Meshtastic MQTT via MeshMap.net; ` +
-    `MeshCore Map. Niepowiązane z projektami Meshtastic/MeshCore.</p></div>`
-  )
+  if (geometry.type === 'MultiPolygon' && geometry.coordinates.length > 0) {
+    const ring = geometry.coordinates[0]?.[0] ?? []
+    if (ring.length === 0) {
+      return null
+    }
+    return [ring[0]![0], ring[0]![1]]
+  }
+
+  return null
 }
 
 function featureProperty(
@@ -611,6 +462,13 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   },
   ref,
 ) {
+  const { theme } = useTheme()
+  const palette = getMapPalette(theme)
+  const paletteRef = useRef<MapPalette>(palette)
+  const themeRef = useRef(theme)
+  const styleReadyRef = useRef(false)
+  const viewportListenersRef = useRef<Set<() => void>>(new Set())
+  const previousThemeRef = useRef(theme)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const popupRef = useRef<Popup | null>(null)
@@ -642,14 +500,18 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     (state) => state.clearMapViewRequest,
   )
   const [ready, setReady] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [error, setError] = useState<'load' | 'webgl' | null>(null)
+  const [retryNonce, setRetryNonce] = useState(0)
   const [satelliteTileVersion, setSatelliteTileVersion] = useState(0)
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
   const filtersRef = useRef(filters)
   const liveTileVersionRef = useRef(liveTileVersion)
+  const liveSelectionRef = useRef(liveSelection)
   const selectedStationRef = useRef(selectedStation)
+  const sondeTrackRef = useRef(sondeTrack)
+  const drapGridRef = useRef(drapGrid)
   const scanAreaRef = useRef(scanArea)
   const losLineRef = useRef(losLine)
   const toolRef = useRef(tool)
@@ -661,10 +523,15 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     onViewChange,
   })
 
+  themeRef.current = theme
+  paletteRef.current = palette
   asOfRef.current = asOf
   filtersRef.current = filters
   liveTileVersionRef.current = liveTileVersion
+  liveSelectionRef.current = liveSelection
   selectedStationRef.current = selectedStation
+  sondeTrackRef.current = sondeTrack
+  drapGridRef.current = drapGrid
   scanAreaRef.current = scanArea
   losLineRef.current = losLine
   toolRef.current = tool
@@ -676,6 +543,124 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     onViewChange,
   }
 
+  const zoomIn = useCallback(() => {
+    mapRef.current?.zoomIn()
+  }, [])
+
+  const zoomOut = useCallback(() => {
+    mapRef.current?.zoomOut()
+  }, [])
+
+  const resetNorth = useCallback(() => {
+    mapRef.current?.resetNorth()
+  }, [])
+
+  const retry = useCallback(() => {
+    setReady(false)
+    setError(null)
+    setRetryNonce((value) => value + 1)
+  }, [])
+
+  const queryVisibleFeatures = useCallback((): MapFeatureSummary[] => {
+    const map = mapRef.current
+    if (!map) {
+      return []
+    }
+
+    const availableLayers = LAYER_ORDER.filter((layerId) => {
+      return typeof map.getLayer === 'function' ? Boolean(map.getLayer(layerId)) : true
+    })
+    if (availableLayers.length === 0) {
+      return []
+    }
+
+    const features = map.queryRenderedFeatures({
+      layers: availableLayers,
+    }) as MapGeoJSONFeature[]
+    const summaries: MapFeatureSummary[] = []
+    const seen = new Set<string>()
+
+    for (const feature of features) {
+      const layerId = feature.layer?.id ?? 'unknown'
+      const properties = (feature.properties ?? {}) as Record<string, unknown>
+      const lngLat = featureLngLat(feature)
+      if (!lngLat) {
+        continue
+      }
+
+      const summary = buildFeatureSummary(
+        layerId,
+        properties,
+        lngLat,
+        `${layerId}:${lngLat[0]},${lngLat[1]}`,
+      )
+      const key = `${summary.layerId}:${summary.id}`
+      if (seen.has(key)) {
+        continue
+      }
+      seen.add(key)
+      summaries.push(summary)
+    }
+
+    return summaries
+  }, [])
+
+  const handleKeyboard = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[contenteditable="true"]'))
+      ) {
+        return
+      }
+
+      const map = mapRef.current
+      if (!map) {
+        return
+      }
+
+      switch (event.key) {
+        case 'ArrowLeft':
+          event.preventDefault()
+          map.panBy([-KEYBOARD_PAN_PX, 0], { duration: 0 })
+          break
+        case 'ArrowRight':
+          event.preventDefault()
+          map.panBy([KEYBOARD_PAN_PX, 0], { duration: 0 })
+          break
+        case 'ArrowUp':
+          event.preventDefault()
+          map.panBy([0, -KEYBOARD_PAN_PX], { duration: 0 })
+          break
+        case 'ArrowDown':
+          event.preventDefault()
+          map.panBy([0, KEYBOARD_PAN_PX], { duration: 0 })
+          break
+        case '+':
+        case '=':
+          event.preventDefault()
+          map.zoomIn()
+          break
+        case '-':
+        case '_':
+          event.preventDefault()
+          map.zoomOut()
+          break
+        case '0':
+        case 'Home':
+          event.preventDefault()
+          map.resetNorth()
+          break
+      }
+    },
+    [],
+  )
+
   useEffect(() => {
     const container = containerRef.current
     if (!container) {
@@ -684,12 +669,39 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
     let cancelled = false
     let map: MapLibreMap | null = null
-    let styleReady = false
+    let interactionBound = false
+    let webglContextError = false
+    const subscriptions: Array<() => void> = []
+    styleReadyRef.current = false
+
+    const handleWebglContextError = () => {
+      webglContextError = true
+      if (!cancelled) {
+        setReady(false)
+        setError('webgl')
+      }
+    }
+    container.addEventListener(
+      'webglcontextcreationerror',
+      handleWebglContextError,
+      true,
+    )
 
     void (async () => {
       try {
         const maplibregl = await import('maplibre-gl')
         if (cancelled) {
+          return
+        }
+
+        const maybeSupported = (
+          maplibregl as unknown as { supported?: () => boolean }
+        ).supported
+        if (typeof maybeSupported === 'function' && !maybeSupported()) {
+          if (!cancelled) {
+            setReady(false)
+            setError('webgl')
+          }
           return
         }
 
@@ -699,32 +711,44 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         maplibregl.setWorkerUrl(maplibreWorkerUrl)
 
         const initial = initialViewRef.current
+        const styleUrl = getMapStyleUrl(themeRef.current)
         const options: MapOptions = initial
           ? {
               container,
-              style: MAP_STYLE_URL,
+              style: styleUrl,
               center: [initial.lon, initial.lat],
               zoom: initial.zoom,
               maxZoom: MAP_MAX_ZOOM,
               attributionControl: false,
+              keyboard: false,
+              locale: POLISH_MAP_LOCALE,
             }
           : {
               container,
-              style: MAP_STYLE_URL,
+              style: styleUrl,
               bounds: POLAND_BOUNDS,
               fitBoundsOptions: { padding: 24 },
               maxZoom: MAP_MAX_ZOOM,
               attributionControl: false,
+              keyboard: false,
+              locale: POLISH_MAP_LOCALE,
             }
 
         const instance = new maplibregl.Map(options)
+        if (webglContextError) {
+          instance.remove()
+          if (!cancelled) {
+            setReady(false)
+            setError('webgl')
+          }
+          return
+        }
         if (initial) {
           initialViewAppliedRef.current = true
         }
         map = instance
         mapRef.current = instance
 
-        instance.addControl(new maplibregl.NavigationControl(), 'top-right')
         instance.addControl(
           new maplibregl.ScaleControl({ unit: 'metric' }),
           'bottom-left',
@@ -733,6 +757,41 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           new maplibregl.AttributionControl({ compact: true }),
           'bottom-right',
         )
+
+        const notifyCurrentViewport = () => {
+          for (const listener of viewportListenersRef.current) {
+            listener()
+          }
+        }
+
+        const bindEvent = (
+          type: Parameters<MapLibreMap['on']>[0],
+          handler: (event: never) => void,
+        ) => {
+          const subscription = instance.on(
+            type,
+            handler as never,
+          ) as unknown as { unsubscribe?: () => void } | undefined
+          if (subscription && typeof subscription.unsubscribe === 'function') {
+            subscriptions.push(() => subscription.unsubscribe?.())
+          } else {
+            subscriptions.push(() => {
+              instance.off?.(type, handler as never)
+            })
+          }
+        }
+
+        const markFailure = (message: string, failure: unknown) => {
+          reportMapFailure(message, failure)
+          if (!cancelled) {
+            setReady(false)
+            setError(
+              webglContextError || isWebglFailure(failure)
+                ? 'webgl'
+                : 'load',
+            )
+          }
+        }
 
         const handleError = (event: MapLibreErrorEvent) => {
           const status = (event.error as { status?: number } | undefined)?.status
@@ -746,34 +805,37 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
 
           // A style URL that fails to load never fires `style.load`; surface it
           // instead of leaving an empty base map behind.
-          if (!styleReady) {
-            reportMapFailure('Map style failed to load', event.error)
-            if (!cancelled) {
-              setFailed(true)
-            }
+          if (!styleReadyRef.current) {
+            markFailure('Map style failed to load', event.error)
           }
         }
 
         // Register before waiting for the style so a failed style fetch is not
         // swallowed by the async load.
-        instance.on('error', handleError)
+        bindEvent('error', handleError as (event: never) => void)
+        bindEvent('idle', notifyCurrentViewport as (event: never) => void)
+        bindEvent(
+          'sourcedata',
+          notifyCurrentViewport as (event: never) => void,
+        )
 
         const handleStyleLoad = () => {
           if (cancelled) {
             return
           }
 
-          styleReady = true
-          setFailed(false)
+          styleReadyRef.current = true
+          setError(null)
 
           try {
+            const activePalette = paletteRef.current
             addDataSources(
               instance,
               asOfRef.current,
               liveTileVersionRef.current,
             )
             appliedLiveTileVersionRef.current = liveTileVersionRef.current
-            addLayers(instance)
+            addLayers(instance, activePalette)
             applyFilters(instance, filtersRef.current)
             applyVisibility(instance, filtersRef.current, asOfRef.current)
             setGeoJsonSourceData(
@@ -791,6 +853,31 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               OVERLAY_SOURCE_IDS.losLine,
               losLineGeoJson(losLineRef.current),
             )
+            const selectedSonde =
+              asOfRef.current === null &&
+              liveSelectionRef.current?.kind === 'sonde'
+                ? liveSelectionRef.current.serial
+                : null
+            const sondePositions =
+              selectedSonde &&
+              sondeTrackRef.current?.serial === selectedSonde
+                ? sondeTrackRef.current.positions
+                : null
+            setGeoJsonSourceData(
+              instance,
+              OVERLAY_SOURCE_IDS.sondeTrack,
+              sondeTrackGeoJson(sondePositions, selectedSonde),
+            )
+            setGeoJsonSourceData(
+              instance,
+              OVERLAY_SOURCE_IDS.drapHaf,
+              drapGridRef.current ?? {
+                type: 'FeatureCollection',
+                features: [],
+              },
+            )
+            instance.getCanvas().style.cursor =
+              toolRef.current === 'none' ? '' : 'crosshair'
 
             const handleClick = (event: MapMouseEvent) => {
               // An armed tool owns the next click: it must not be swallowed by
@@ -842,7 +929,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (meshNode) {
-                openPopup(meshNodePopupHtml(meshNode.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    meshNode.layer?.id ?? LAYER_IDS.meshNodeCirclesMeshtastic,
+                    meshNode.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -861,7 +953,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (externalSite) {
-                openPopup(hotspotPopupHtml(externalSite.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    LAYER_IDS.externalSiteCircles,
+                    externalSite.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -870,7 +967,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (osmSite) {
-                openPopup(osmPopupHtml(osmSite.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    LAYER_IDS.osmSiteCircles,
+                    osmSite.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -880,7 +982,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (broadbandSite) {
-                openPopup(broadbandPopupHtml(broadbandSite.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    LAYER_IDS.broadbandSiteCircles,
+                    broadbandSite.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -1072,7 +1179,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (airport) {
-                openPopup(airportPopupHtml(airport.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    airport.layer?.id ?? LAYER_IDS.airportCircles,
+                    airport.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -1102,7 +1214,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (networkSite) {
-                openPopup(networkSitePopupHtml(networkSite.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    LAYER_IDS.networkSiteCircles,
+                    networkSite.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -1113,7 +1230,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (navaid) {
-                openPopup(navaidPopupHtml(navaid.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    navaid.layer?.id ?? LAYER_IDS.navaidCircles,
+                    navaid.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -1124,7 +1246,12 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (airspace) {
-                openPopup(airspacePopupHtml(airspace.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    airspace.layer?.id ?? LAYER_IDS.airspaceFill,
+                    airspace.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -1135,7 +1262,13 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               )
 
               if (lorawanGateway) {
-                openPopup(lorawanPopupHtml(lorawanGateway.properties ?? {}))
+                openPopup(
+                  buildFeaturePopupHtml(
+                    lorawanGateway.layer?.id ??
+                      LAYER_IDS.lorawanGatewayCircles,
+                    lorawanGateway.properties ?? {},
+                  ),
+                )
                 return
               }
 
@@ -1170,6 +1303,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             }
 
             const handleMoveEnd = () => {
+              notifyCurrentViewport()
               if (moveEndTimerRef.current !== null) {
                 clearTimeout(moveEndTimerRef.current)
               }
@@ -1195,24 +1329,34 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               }, MOVEEND_DEBOUNCE_MS)
             }
 
-            instance.on('click', handleClick)
-            instance.on('mousemove', handleMouseMove)
-            instance.on('moveend', handleMoveEnd)
+            if (!interactionBound) {
+              interactionBound = true
+              bindEvent('click', handleClick as (event: never) => void)
+              bindEvent(
+                'mousemove',
+                handleMouseMove as (event: never) => void,
+              )
+              bindEvent(
+                'moveend',
+                handleMoveEnd as (event: never) => void,
+              )
+            }
 
             setReady(true)
+            notifyCurrentViewport()
           } catch (error) {
-            reportMapFailure('Map layer setup failed', error)
-            if (!cancelled) {
-              setFailed(true)
-            }
+            markFailure('Map layer setup failed', error)
           }
         }
 
-        instance.once('style.load', handleStyleLoad)
+        bindEvent('style.load', handleStyleLoad as (event: never) => void)
       } catch (error) {
         reportMapFailure('Map initialisation failed', error)
         if (!cancelled) {
-          setFailed(true)
+          setReady(false)
+          setError(
+            webglContextError || isWebglFailure(error) ? 'webgl' : 'load',
+          )
         }
       }
     })()
@@ -1223,12 +1367,46 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         clearTimeout(moveEndTimerRef.current)
         moveEndTimerRef.current = null
       }
+      container.removeEventListener(
+        'webglcontextcreationerror',
+        handleWebglContextError,
+        true,
+      )
+      for (const unsubscribe of subscriptions) {
+        unsubscribe()
+      }
+      subscriptions.length = 0
+      styleReadyRef.current = false
       popupRef.current?.remove()
       popupRef.current = null
       mapRef.current = null
       map?.remove()
     }
-  }, [])
+  }, [retryNonce])
+
+  // Switch the base style with the UI theme. MapLibre keeps the camera; the
+  // persistent `style.load` handler re-adds our sources, layers, filters,
+  // visibility and overlay data with the new palette.
+  useEffect(() => {
+    if (previousThemeRef.current === theme) {
+      return
+    }
+    previousThemeRef.current = theme
+
+    const map = mapRef.current
+    if (!map || typeof map.setStyle !== 'function') {
+      return
+    }
+
+    styleReadyRef.current = false
+    try {
+      map.setStyle(getMapStyleUrl(theme))
+    } catch (failure) {
+      reportMapFailure('Map style switch failed', failure)
+      setReady(false)
+      setError(isWebglFailure(failure) ? 'webgl' : 'load')
+    }
+  }, [theme])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1272,7 +1450,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
-    syncSourceTiles(map, asOf, filtersRef.current)
+    syncSourceTiles(map, asOf, filtersRef.current, paletteRef.current)
   }, [asOf, ready])
 
   useEffect(() => {
@@ -1288,7 +1466,11 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     }
 
     appliedLiveTileVersionRef.current = liveTileVersion
-    const rebuilt = syncLiveSourceTiles(map, liveTileVersion)
+    const rebuilt = syncLiveSourceTiles(
+      map,
+      liveTileVersion,
+      paletteRef.current,
+    )
 
     // The fallback rebuild appends visible layers; restore the toggles after
     // it. A plain `setTiles` leaves the existing visibility untouched.
@@ -1324,7 +1506,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
-    syncSatelliteSourceTiles(map, satelliteTileVersion)
+    syncSatelliteSourceTiles(map, satelliteTileVersion, paletteRef.current)
     applyVisibility(map, filtersRef.current, asOf)
   }, [asOf, filters.showSatellitePositions, ready, satelliteTileVersion])
 
@@ -1435,37 +1617,132 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     })
   }, [ready])
 
+  const flyTo = useCallback((point: GeoPoint, zoom?: number) => {
+    const map = mapRef.current
+    if (!map) {
+      pendingFlyRef.current = { point, zoom }
+      return
+    }
+
+    map.flyTo({
+      center: [point.lon, point.lat],
+      zoom: zoom ?? Math.max(map.getZoom(), 12),
+    })
+  }, [])
+
   useImperativeHandle(
     ref,
     () => ({
-      flyTo(point: GeoPoint, zoom?: number) {
-        const map = mapRef.current
-        if (!map) {
-          pendingFlyRef.current = { point, zoom }
-          return
+      flyTo,
+      zoomIn,
+      zoomOut,
+      resetNorth,
+      queryVisibleFeatures,
+      subscribeViewport(listener: () => void) {
+        viewportListenersRef.current.add(listener)
+        return () => {
+          viewportListenersRef.current.delete(listener)
         }
-
-        map.flyTo({
-          center: [point.lon, point.lat],
-          zoom: zoom ?? Math.max(map.getZoom(), 12),
-        })
       },
     }),
-    [],
+    [flyTo, queryVisibleFeatures, resetNorth, zoomIn, zoomOut],
   )
+
+  const geolocationSupported =
+    typeof navigator !== 'undefined' && Boolean(navigator.geolocation)
+
+  const handleGeolocate = () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.geolocation
+    ) {
+      return
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const map = mapRef.current
+        if (!map) {
+          return
+        }
+        map.flyTo({
+          center: [position.coords.longitude, position.coords.latitude],
+          zoom: Math.max(map.getZoom(), 12),
+        })
+      },
+      () => {
+        // Permission denied/unavailable: keep the current view.
+      },
+    )
+  }
 
   return (
     <div
       data-testid="map-view"
-      className="relative h-full w-full overflow-hidden bg-slate-950"
+      className="relative h-full w-full overflow-hidden bg-background"
+      style={{ backgroundColor: palette.background }}
     >
       <div
         ref={containerRef}
         data-testid="map-canvas"
-        role="application"
+        role="region"
+        tabIndex={0}
         aria-label="Mapa stacji"
-        className="absolute! inset-0"
+        aria-describedby="map-keyboard-instructions"
+        onKeyDown={handleKeyboard}
+        className="absolute! inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       />
+      <p id="map-keyboard-instructions" className="sr-only">
+        {MAP_KEYBOARD_INSTRUCTIONS}
+      </p>
+
+      {!ready && !error ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="map-loading"
+          className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-background p-6 text-sm text-muted-foreground"
+        >
+          <Loader2 aria-hidden="true" className="size-6 animate-spin" />
+          <p>Ładowanie mapy…</p>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div
+          role="alert"
+          data-testid="map-error"
+          className="absolute inset-0 z-20 flex items-center justify-center bg-background p-4"
+        >
+          <div className="flex max-w-sm flex-col gap-3 rounded-lg border border-border bg-card p-4 text-sm text-card-foreground shadow-sm">
+            <div className="flex items-start gap-2">
+              <AlertTriangle
+                aria-hidden="true"
+                className="mt-0.5 size-5 shrink-0 text-destructive"
+              />
+              <p>
+                {error === 'webgl'
+                  ? 'Mapa nie może zostać wyświetlona, ponieważ WebGL jest niedostępny w tej przeglądarce. Włącz akcelerację sprzętową lub użyj innej przeglądarki.'
+                  : 'Nie udało się załadować mapy. Sprawdź połączenie z siecią i spróbuj ponownie.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" onClick={retry}>
+                Spróbuj ponownie
+              </Button>
+              {error === 'webgl' ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => window.location.reload()}
+                >
+                  Odśwież stronę
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="pointer-events-none absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
         <div className="pointer-events-auto">
@@ -1476,10 +1753,65 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
         </div>
       </div>
 
-      <div
-        data-testid="map-bottom-legends"
-        className="pointer-events-none absolute bottom-12 left-3 z-10 flex max-w-sm flex-col gap-2"
-      >
+      {ready && !error ? (
+        <>
+          <div
+            role="group"
+            aria-label="Sterowanie mapą"
+            className="pointer-events-auto absolute top-3 right-3 z-10 flex flex-col gap-2"
+          >
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon-lg"
+              aria-label="Przybliż mapę"
+              title="Przybliż mapę"
+              onClick={zoomIn}
+              className="shadow-sm"
+            >
+              <Plus aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon-lg"
+              aria-label="Oddal mapę"
+              title="Oddal mapę"
+              onClick={zoomOut}
+              className="shadow-sm"
+            >
+              <Minus aria-hidden="true" />
+            </Button>
+            {geolocationSupported ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon-lg"
+                aria-label="Pokaż moją lokalizację"
+                title="Pokaż moją lokalizację"
+                onClick={handleGeolocate}
+                className="shadow-sm"
+              >
+                <LocateFixed aria-hidden="true" />
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon-lg"
+              aria-label="Ustaw północ"
+              title="Ustaw północ"
+              onClick={resetNorth}
+              className="shadow-sm"
+            >
+              <Compass aria-hidden="true" />
+            </Button>
+          </div>
+
+          <div
+            data-testid="map-bottom-legends"
+            className="pointer-events-none absolute bottom-12 left-3 z-10 flex max-w-sm flex-col gap-2"
+          >
         {asOf === null &&
         (filters.showMaritimeZones ||
           filters.showMaritimePorts ||
@@ -1515,16 +1847,22 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
           >
             <p className="mb-1 font-semibold text-foreground">Batymetria</p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {MARITIME_DEPTH_LEGEND.map((entry) => (
+              {MARITIME_DEPTH_LEGEND.map((entry) => {
+                const swatch =
+                  palette.maritime.depth[
+                    entry.key as keyof MapPalette['maritime']['depth']
+                  ] ?? entry.color
+                return (
                 <li key={entry.key} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block h-0.5 w-4"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
             <p className="mt-1">{MARITIME_BATHYMETRY_WARNING}</p>
           </div>
@@ -1539,16 +1877,22 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               Siedliska denne (EUNIS)
             </p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => (
+              {MARITIME_EUNIS_LEVEL2_LEGEND.map((entry) => {
+                const swatch =
+                  palette.maritime.habitats[
+                    entry.code as keyof MapPalette['maritime']['habitats']
+                  ] ?? entry.color
+                return (
                 <li key={entry.code} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 rounded-sm"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
             <p className="mt-1">{MARITIME_HABITATS_MODELLED}</p>
           </div>
@@ -1563,16 +1907,22 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               Bezpieczeństwo i infrastruktura
             </p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {MARITIME_RESTRICTION_LEGEND.map((entry) => (
+              {MARITIME_RESTRICTION_LEGEND.map((entry) => {
+                const swatch =
+                  palette.maritime.restrictions[
+                    entry.type as keyof MapPalette['maritime']['restrictions']
+                  ] ?? entry.color
+                return (
                 <li key={entry.type} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
           </div>
         ) : null}
@@ -1586,16 +1936,22 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               Aktywność człowieka (EMODnet)
             </p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {MARITIME_WIND_STATUS_LEGEND.map((entry) => (
+              {MARITIME_WIND_STATUS_LEGEND.map((entry) => {
+                const swatch =
+                  palette.maritime.windStatus[
+                    entry.status as keyof MapPalette['maritime']['windStatus']
+                  ] ?? entry.color
+                return (
                 <li key={entry.status} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
           </div>
         ) : null}
@@ -1609,16 +1965,29 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               {AMATEUR_LAYER_LABEL}
             </p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {AMATEUR_STATUS_LEGEND.map((entry) => (
+              {AMATEUR_STATUS_LEGEND.map((entry) => {
+                const key = (
+                  {
+                    on_air: 'onAir',
+                    off_air: 'offAir',
+                    testing: 'testing',
+                    building: 'building',
+                    planned: 'planned',
+                    unknown: 'unknown',
+                  } as const
+                )[entry.status as 'on_air' | 'off_air' | 'testing' | 'building' | 'planned' | 'unknown']
+                const swatch = palette.amateurStatus[key] ?? entry.color
+                return (
                 <li key={entry.status} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
             <p className="mt-1">{AMATEUR_PZK_ATTRIBUTION}</p>
           </div>
@@ -1633,16 +2002,29 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               {ATLAS_LAYER_LABEL}
             </p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {ATLAS_STATUS_LEGEND.map((entry) => (
+              {ATLAS_STATUS_LEGEND.map((entry) => {
+                const key = (
+                  {
+                    connected: 'connected',
+                    disconnected: 'disconnected',
+                    abandoned: 'abandoned',
+                    never_connected: 'neverConnected',
+                    written_off: 'writtenOff',
+                    other: 'other',
+                  } as const
+                )[entry.status as 'connected' | 'disconnected' | 'abandoned' | 'never_connected' | 'written_off' | 'other']
+                const swatch = palette.atlasStatus[key] ?? entry.color
+                return (
                 <li key={entry.status} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
             <p className="mt-1">{ATLAS_APPROXIMATE_NOTE}</p>
             <p>{ATLAS_ATTRIBUTION}</p>
@@ -1658,16 +2040,19 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               {CELLS_LAYER_LABEL}
             </p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {CELL_RADIO_LEGEND.map((entry) => (
+              {CELL_RADIO_LEGEND.map((entry) => {
+                const swatch = palette.cellRadio[entry.radio] ?? entry.color
+                return (
                 <li key={entry.radio} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
             <p className="mt-1">{CELLS_ZOOM_NOTE}</p>
             <p>{CELLS_APPROXIMATE_NOTE}</p>
@@ -1710,16 +2095,28 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               {DVB_LAYER_LABEL}
             </p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {DVB_SCOPE_LEGEND.map((entry) => (
+              {DVB_SCOPE_LEGEND.map((entry) => {
+                const key = (
+                  {
+                    national: 'national',
+                    local: 'local',
+                    experimental: 'experimental',
+                    cross_border: 'crossBorder',
+                    unknown: 'unknown',
+                  } as const
+                )[entry.scope]
+                const swatch = palette.dvbScope[key] ?? entry.color
+                return (
                 <li key={entry.scope} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
             <p className="mt-1">{DVB_ATTRIBUTION}</p>
           </div>
@@ -1734,16 +2131,19 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               {DAB_LAYER_LABEL}
             </p>
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {DAB_SCOPE_LEGEND.map((entry) => (
+              {DAB_SCOPE_LEGEND.map((entry) => {
+                const swatch = palette.dabScope[entry.scope] ?? entry.color
+                return (
                 <li key={entry.scope} className="flex items-center gap-1">
                   <span
                     aria-hidden="true"
                     className="inline-block size-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
+                    style={{ backgroundColor: swatch }}
                   />
                   {entry.label}
                 </li>
-              ))}
+                )
+              })}
             </ul>
             <p className="mt-1">{DAB_ATTRIBUTION}</p>
           </div>
@@ -1766,15 +2166,8 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
             {SPACE_WEATHER_ATTRIBUTION}
           </p>
         ) : null}
-      </div>
-
-      {failed ? (
-        <div
-          role="status"
-          className="absolute inset-x-4 bottom-4 z-10 mx-auto max-w-sm rounded-lg border border-border bg-card/95 px-4 py-3 text-sm text-muted-foreground"
-        >
-          Nie udało się załadować mapy. Odśwież stronę, aby spróbować ponownie.
-        </div>
+          </div>
+        </>
       ) : null}
     </div>
   )
