@@ -1,24 +1,76 @@
 <!doctype html>
-<html lang="pl" class="dark">
+<html lang="pl">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#14161d" />
+    <meta name="theme-color" content="oklch(99% .003 225)" />
     <meta
       name="description"
       content="RF Platform — prywatna analiza widma radiowego"
     />
     <title>RF Platform</title>
+    <script>
+      ;(function () {
+        try {
+          var stored = null
+          try {
+            stored = window.localStorage.getItem('ui-theme')
+          } catch (error) {
+            stored = null
+          }
+          var prefersDark =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches
+          var theme =
+            stored === 'light' || stored === 'dark'
+              ? stored
+              : prefersDark
+                ? 'dark'
+                : 'light'
+          var root = document.documentElement
+          root.classList.remove('light', 'dark')
+          root.classList.add(theme)
+          root.style.colorScheme = theme
+          var meta = document.querySelector('meta[name="theme-color"]')
+          if (meta) {
+            meta.setAttribute(
+              'content',
+              theme === 'dark'
+                ? 'oklch(14.5% .008 225)'
+                : 'oklch(99% .003 225)',
+            )
+          }
+        } catch (error) {
+          // Keep the light no-JS fallback when theming is unavailable.
+        }
+      })()
+    </script>
     <style>
+      :root {
+        color-scheme: light;
+        --loader-background: oklch(99% .003 225);
+        --loader-foreground: oklch(13% .012 225);
+        --loader-muted: oklch(52% .01 225);
+        --loader-accent: oklch(40% .09 230);
+      }
+
+      html.dark {
+        color-scheme: dark;
+        --loader-background: oklch(14.5% .008 225);
+        --loader-foreground: oklch(97% .003 225);
+        --loader-muted: oklch(66.5% .003 225);
+        --loader-accent: oklch(65% .1 230);
+      }
+
       html,
       body {
         margin: 0;
-        background: #14161d;
-        color: #e6e8ee;
+        background: var(--loader-background);
+        color: var(--loader-foreground);
         font-family:
-          ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-          sans-serif;
+          "Nunito Sans Variable", ui-sans-serif, system-ui, -apple-system,
+          "Segoe UI", Roboto, sans-serif;
       }
 
       #app-loading {
@@ -29,7 +81,7 @@
         gap: 0.75rem;
         font-size: 0.875rem;
         letter-spacing: 0.02em;
-        color: #9aa3b5;
+        color: var(--loader-muted);
       }
 
       #app-loading::before {
@@ -37,7 +89,7 @@
         width: 0.6rem;
         height: 0.6rem;
         border-radius: 9999px;
-        background: #3fc1c9;
+        background: var(--loader-accent);
         animation: app-pulse 1.2s ease-in-out infinite;
       }
 

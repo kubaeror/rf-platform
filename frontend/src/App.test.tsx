@@ -5,12 +5,12 @@ import App from './App'
 import { renderWithProviders } from './test/render'
 
 describe('App shell', () => {
-  it('renders the dark RF Platform shell without errors', async () => {
+  it('renders the RF Platform shell without errors', async () => {
     renderWithProviders(<App />, { route: '/map' })
 
     expect(await screen.findByTestId('app-shell')).toHaveAttribute(
       'data-theme',
-      'dark',
+      'light',
     )
     expect(screen.getByRole('banner')).toBeInTheDocument()
     expect(

@@ -1,6 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
-import { Toaster } from 'sonner'
 
 import {
   Sheet,
@@ -11,6 +10,7 @@ import {
 import { useAsOfUrl } from '@/features/time/useAsOfUrl'
 import { useDeepLink } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
+import { useTheme } from '@/theme/ThemeProvider'
 import { SidePanel } from './SidePanel'
 import { TopBar } from './TopBar'
 
@@ -50,6 +50,7 @@ function useIsDesktop(): boolean {
 export function AppShell() {
   const isDesktop = useIsDesktop()
   const location = useLocation()
+  const { theme } = useTheme()
   const panelOpen = useUiStore((state) => state.panelOpen)
   const setPanelOpen = useUiStore((state) => state.setPanelOpen)
 
@@ -65,7 +66,7 @@ export function AppShell() {
   return (
     <div
       data-testid="app-shell"
-      data-theme="dark"
+      data-theme={theme}
       className="flex h-dvh min-h-dvh flex-col overflow-hidden bg-background text-foreground"
     >
       <TopBar
@@ -102,8 +103,6 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
-
-      <Toaster theme="dark" position="bottom-right" richColors />
     </div>
   )
 }

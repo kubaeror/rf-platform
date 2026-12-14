@@ -4,6 +4,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 
 import { AuthProvider } from '@/features/auth/AuthProvider'
+import { ThemeProvider } from '@/theme/ThemeProvider'
 
 export interface RenderWithProvidersOptions extends Omit<RenderOptions, 'wrapper'> {
   route?: string
@@ -23,9 +24,11 @@ export function renderWithProviders(
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[route]}>
-          <AuthProvider>{children}</AuthProvider>
-        </MemoryRouter>
+        <ThemeProvider>
+          <MemoryRouter initialEntries={[route]}>
+            <AuthProvider>{children}</AuthProvider>
+          </MemoryRouter>
+        </ThemeProvider>
       </QueryClientProvider>
     )
   }

@@ -1,7 +1,22 @@
+import type { Theme } from '@/theme/theme'
+
 /** Map-wide configuration shared by the imperative MapLibre helpers. */
 
-export const MAP_STYLE_URL =
-  import.meta.env.VITE_MAP_STYLE_URL ?? 'https://tiles.openfreemap.org/styles/dark'
+const DEFAULT_LIGHT_STYLE_URL =
+  'https://tiles.openfreemap.org/styles/positron'
+const DEFAULT_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark'
+
+/** Resolve the MapLibre style for the active UI theme. */
+export function getMapStyleUrl(theme: Theme): string {
+  if (theme === 'dark') {
+    return import.meta.env.VITE_MAP_STYLE_DARK_URL ?? DEFAULT_DARK_STYLE_URL
+  }
+
+  return import.meta.env.VITE_MAP_STYLE_LIGHT_URL ?? DEFAULT_LIGHT_STYLE_URL
+}
+
+/** Transitional default until MapView switches styles with the theme (Task 7). */
+export const MAP_STYLE_URL = getMapStyleUrl('dark')
 
 /** MVT sources stop at this zoom; MapLibre overzooms beyond it. */
 export const MAX_ZOOM = 14
