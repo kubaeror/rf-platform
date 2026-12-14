@@ -178,12 +178,18 @@
 
 /* Map-marker popups use raw HTML inside MapLibre's Popup. Keep every
    `.rf-popup*` class on theme tokens and constrain long values to the
-   viewport. */
-.maplibregl-popup {
+   viewport.
+
+   MapLibre's stylesheet is imported from the lazy /map chunk, so it can be
+   appended to <head> after this entry stylesheet. Every MapLibre override is
+   therefore scoped under .maplibregl-map with higher specificity than the
+   library default (including anchor-specific popup tips, compact attribution
+   and close-button hover/focus rules) so stylesheet order cannot defeat it. */
+.maplibregl-map .maplibregl-popup {
   max-width: calc(100vw - 1rem);
 }
 
-.maplibregl-popup-content {
+.maplibregl-map .maplibregl-popup .maplibregl-popup-content {
   max-width: min(24rem, calc(100vw - 1.5rem));
   padding: 0.75rem;
   border: 1px solid var(--border);
@@ -193,26 +199,43 @@
   box-shadow: 0 10px 30px -12px color-mix(in oklch, var(--foreground) 35%, transparent);
 }
 
-.maplibregl-popup-tip {
-  border-top-color: var(--popover);
+.maplibregl-map .maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.maplibregl-map .maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.maplibregl-map .maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
   border-bottom-color: var(--popover);
 }
 
-.maplibregl-popup-close-button {
+.maplibregl-map .maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.maplibregl-map .maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.maplibregl-map .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+  border-top-color: var(--popover);
+}
+
+.maplibregl-map .maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: var(--popover);
+}
+
+.maplibregl-map .maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: var(--popover);
+}
+
+.maplibregl-map .maplibregl-popup .maplibregl-popup-close-button {
   display: inline-flex;
   min-width: 2rem;
   min-height: 2rem;
   align-items: center;
   justify-content: center;
   border-radius: calc(var(--radius) * 0.8);
+  background-color: transparent;
   color: var(--popover-foreground);
   font-size: 1.25rem;
   line-height: 1;
 }
 
-.maplibregl-popup-close-button:hover,
-.maplibregl-popup-close-button:focus-visible {
-  background: var(--muted);
+.maplibregl-map .maplibregl-popup .maplibregl-popup-close-button:hover,
+.maplibregl-map .maplibregl-popup .maplibregl-popup-close-button:focus-visible {
+  background-color: var(--muted);
+  color: var(--popover-foreground);
   outline: none;
   box-shadow: 0 0 0 2px var(--ring);
 }
@@ -327,30 +350,34 @@
 }
 
 /* MapLibre scale/attribution controls follow the theme tokens. */
-.maplibregl-ctrl-scale {
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-scale {
   border-color: var(--border);
-  background: color-mix(in oklch, var(--background) 85%, transparent);
+  background-color: color-mix(in oklch, var(--background) 85%, transparent);
   color: var(--foreground);
 }
 
-.maplibregl-ctrl-attrib {
-  background: color-mix(in oklch, var(--background) 85%, transparent);
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact-show {
+  background-color: color-mix(in oklch, var(--background) 85%, transparent);
   color: var(--foreground);
   font-size: 0.6875rem;
 }
 
-.maplibregl-ctrl-attrib a {
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a:hover,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a:focus-visible {
   color: var(--foreground);
 }
 
-.maplibregl-ctrl-attrib-button {
+.maplibregl-map .maplibregl-ctrl .maplibregl-ctrl-attrib-button {
   color: var(--foreground);
 }
 
 @media (pointer: coarse) {
-  .maplibregl-ctrl-group button,
-  .maplibregl-popup-close-button,
-  .maplibregl-ctrl-attrib-button {
+  .maplibregl-map .maplibregl-ctrl-group button,
+  .maplibregl-map .maplibregl-popup .maplibregl-popup-close-button,
+  .maplibregl-map .maplibregl-ctrl .maplibregl-ctrl-attrib-button {
     min-width: 44px;
     min-height: 44px;
   }

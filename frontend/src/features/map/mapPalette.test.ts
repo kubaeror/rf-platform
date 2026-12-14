@@ -88,3 +88,306 @@ describe('mapPalette', () => {
     expect(source).not.toMatch(/#[0-9a-f]{3,8}\b/i)
   })
 })
+
+interface CssRule {
+  selector: string
+  declarations: string
+}
+
+type Specificity = [number, number, number]
+
+function parseCssRules(css: string): CssRule[] {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules: CssRule[] = []
+  let index = 0
+
+  while (index < clean.length) {
+    const open = clean.indexOf('{', index)
+    if (open === -1) {
+      break
+    }
+
+    const prelude = clean.slice(index, open).trim()
+    let depth = 1
+    let cursor = open + 1
+    while (cursor < clean.length && depth > 0) {
+      if (clean[cursor] === '{') {
+        depth += 1
+      } else if (clean[cursor] === '}') {
+        depth -= 1
+      }
+      cursor += 1
+    }
+    const body = clean.slice(open + 1, cursor - 1)
+
+    if (
+      prelude.startsWith('@media') ||
+      prelude.startsWith('@supports') ||
+      prelude.startsWith('@layer')
+    ) {
+      rules.push(...parseCssRules(body))
+    } else if (!prelude.startsWith('@')) {
+      rules.push({ selector: prelude, declarations: body })
+    }
+
+    index = cursor
+  }
+
+  return rules
+}
+
+function splitSelectors(selector: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let current = ''
+
+  for (const character of selector) {
+    if (character === '(' || character === '[') {
+      depth += 1
+    } else if (character === ')' || character === ']') {
+      depth -= 1
+    }
+
+    if (character === ',' && depth === 0) {
+      parts.push(current.trim())
+      current = ''
+    } else {
+      current += character
+    }
+  }
+
+  if (current.trim() !== '') {
+    parts.push(current.trim())
+  }
+
+  return parts
+}
+
+function specificityOf(selector: string): Specificity {
+  const ids = (selector.match(/#[\w-]+/g) ?? []).length
+  const classes = (selector.match(/\.[\w-]+/g) ?? []).length
+  const attributes = (selector.match(/\[[^\]]+\]/g) ?? []).length
+  const pseudoElements = (selector.match(/::[\w-]+/g) ?? []).length
+  const withoutPseudoElements = selector.replace(/::[\w-]+/g, '')
+  const pseudoClasses = (
+    withoutPseudoElements.match(/:[a-zA-Z-]+(?:\([^)]*\))?/g) ?? []
+  ).length
+
+  return [ids, classes + attributes + pseudoClasses, pseudoElements]
+}
+
+function compareSpecificity(
+  first: Specificity,
+  second: Specificity,
+): number {
+  for (let index = 0; index < 3; index += 1) {
+    if (first[index]! !== second[index]!) {
+      return first[index]! - second[index]!
+    }
+  }
+
+  return 0
+}
+
+function decimalSpecificity(specificity: Specificity): number {
+  return specificity[0] * 10_000 + specificity[1] * 100 + specificity[2]
+}
+
+function maxSpecificity(
+  rules: CssRule[],
+  selectorMatches: (selector: string) => boolean,
+  propertyMatches: RegExp,
+): Specificity {
+  let maximum: Specificity = [0, 0, 0]
+
+  for (const rule of rules) {
+    if (!propertyMatches.test(rule.declarations)) {
+      continue
+    }
+
+    for (const selector of splitSelectors(rule.selector)) {
+      if (!selectorMatches(selector)) {
+        continue
+      }
+
+      const specificity = specificityOf(selector)
+      if (compareSpecificity(specificity, maximum) > 0) {
+        maximum = specificity
+      }
+    }
+  }
+
+  return maximum
+}
+
+function declarationsContainProperty(
+  declarations: string,
+  property: string,
+): boolean {
+  return new RegExp(`(?:^|;)\\s*${property}\\s*:`).test(declarations)
+}
+
+describe('MapLibre CSS overrides', () => {
+  const mapCss = readFileSync(
+    resolve(dirname(fileURLToPath(import.meta.url)), '../../index.css'),
+    'utf8',
+  )
+  const libraryCss = readFileSync(
+    resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../node_modules/maplibre-gl/dist/maplibre-gl.css',
+    ),
+    'utf8',
+  )
+  const mapViewSource = readFileSync(
+    resolve(dirname(fileURLToPath(import.meta.url)), 'MapView.tsx'),
+    'utf8',
+  )
+  const mapRules = parseCssRules(mapCss)
+  const libraryRules = parseCssRules(libraryCss)
+
+  function overrideBeatsLibrary(
+    selectorMatch: (selector: string) => boolean,
+    librarySelectorMatch: (selector: string) => boolean,
+    property: string,
+  ): void {
+    const ours = maxSpecificity(
+      mapRules,
+      selectorMatch,
+      new RegExp(`(?:^|;)\\s*${property}\\s*:`),
+    )
+    const library = maxSpecificity(
+      libraryRules,
+      librarySelectorMatch,
+      new RegExp(`(?:^|;)\\s*${property}\\s*:`),
+    )
+
+    expect(decimalSpecificity(ours)).toBeGreaterThan(
+      decimalSpecificity(library),
+    )
+  }
+
+  it('keeps MapLibre CSS lazy-loaded from MapView', () => {
+    expect(mapViewSource).toContain(
+      "import 'maplibre-gl/dist/maplibre-gl.css'",
+    )
+  })
+
+  it('overrides popup content background and foreground above library specificity', () => {
+    const contentSelector = (selector: string) =>
+      selector.includes('.maplibregl-popup-content')
+    const librarySelector = (selector: string) =>
+      selector.includes('.maplibregl-popup-content')
+
+    for (const property of [
+      'background',
+      'color',
+      'border-radius',
+      'padding',
+    ]) {
+      overrideBeatsLibrary(contentSelector, librarySelector, property)
+    }
+
+    const contentRules = mapRules.filter((rule) =>
+      splitSelectors(rule.selector).some(contentSelector),
+    )
+    for (const rule of contentRules) {
+      for (const selector of splitSelectors(rule.selector)) {
+        expect(selector).toContain('.maplibregl-map')
+      }
+    }
+    expect(
+      contentRules.some(
+        (rule) =>
+          declarationsContainProperty(rule.declarations, 'background') ||
+          declarationsContainProperty(rule.declarations, 'background-color'),
+      ),
+    ).toBe(true)
+  })
+
+  it('overrides every anchor-specific popup tip colour above library specificity', () => {
+    const properties = [
+      'border-bottom-color',
+      'border-top-color',
+      'border-right-color',
+      'border-left-color',
+    ]
+
+    for (const property of properties) {
+      overrideBeatsLibrary(
+        (selector) => selector.includes('.maplibregl-popup-tip'),
+        (selector) => selector.includes('.maplibregl-popup-tip'),
+        property,
+      )
+    }
+
+    const tipRules = mapRules.filter((rule) =>
+      splitSelectors(rule.selector).some((selector) =>
+        selector.includes('.maplibregl-popup-tip'),
+      ),
+    )
+    for (const rule of tipRules) {
+      for (const selector of splitSelectors(rule.selector)) {
+        expect(selector).toContain('.maplibregl-map')
+        expect(selector).toMatch(
+          /:is\(|\.maplibregl-popup-anchor-(?:top|bottom|left|right)/,
+        )
+      }
+    }
+  })
+
+  it('overrides close-button hover/focus, scale and attribution rules above library specificity', () => {
+    overrideBeatsLibrary(
+      (selector) => selector.includes('.maplibregl-popup-close-button:hover'),
+      (selector) => selector.includes('.maplibregl-popup-close-button:hover'),
+      'background-color',
+    )
+    overrideBeatsLibrary(
+      (selector) =>
+        selector.includes('.maplibregl-popup-close-button:focus-visible'),
+      (selector) => selector.includes('.maplibregl-popup-close-button'),
+      'box-shadow',
+    )
+    overrideBeatsLibrary(
+      (selector) => selector.includes('.maplibregl-ctrl-scale'),
+      (selector) => selector.includes('.maplibregl-ctrl-scale'),
+      'background-color',
+    )
+    overrideBeatsLibrary(
+      (selector) => selector.includes('.maplibregl-ctrl-scale'),
+      (selector) => selector.includes('.maplibregl-ctrl-scale'),
+      'color',
+    )
+
+    const attribSelector = (selector: string) =>
+      selector.includes('.maplibregl-ctrl.maplibregl-ctrl-attrib') &&
+      !selector.includes(' a')
+    const libraryAttribSelector = (selector: string) =>
+      selector.includes('.maplibregl-ctrl-attrib') &&
+      !selector.includes(' a ')
+
+    for (const property of ['background-color', 'color']) {
+      overrideBeatsLibrary(
+        attribSelector,
+        libraryAttribSelector,
+        property,
+      )
+    }
+
+    const compactRules = mapRules.filter(
+      (rule) =>
+        declarationsContainProperty(rule.declarations, 'background-color') &&
+        splitSelectors(rule.selector).some(
+          (selector) =>
+            selector.includes('.maplibregl-ctrl-attrib.maplibregl-compact'),
+        ),
+    )
+    expect(compactRules.length).toBeGreaterThan(0)
+
+    overrideBeatsLibrary(
+      (selector) => selector.includes('.maplibregl-ctrl-attrib a'),
+      (selector) => selector.includes('.maplibregl-ctrl-attrib a'),
+      'color',
+    )
+  })
+})
