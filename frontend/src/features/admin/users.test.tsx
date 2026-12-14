@@ -2,8 +2,11 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { StrictMode } from 'react'
+import { Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
 import { AdminUsersPage } from '@/routes/AdminUsersPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -61,7 +64,16 @@ function usersHandler(users: UserSummary[], total = users.length) {
 }
 
 function renderPage() {
-  return renderWithProviders(<AdminUsersPage />, { route: '/admin/users' })
+  return renderWithProviders(
+    <Routes>
+      <Route element={<RequireAuth />}>
+        <Route element={<RequireAdmin />}>
+          <Route path="*" element={<AdminUsersPage />} />
+        </Route>
+      </Route>
+    </Routes>,
+    { route: '/admin/users' },
+  )
 }
 
 async function openUserAction(

@@ -1,0 +1,313 @@
+import { lazy, Suspense, useEffect, type ReactNode } from 'react'
+import {
+  createBrowserRouter,
+  Navigate,
+  Outlet,
+  useMatches,
+  type RouteObject,
+} from 'react-router-dom'
+
+import { Skeleton } from '@/components/ui/skeleton'
+import { RouteErrorPage } from '@/app/RouteErrorPage'
+import { AuthProvider } from '@/features/auth/AuthProvider'
+import { LoginPage } from '@/features/auth/LoginPage'
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
+import { NotFound } from '@/routes/NotFound'
+
+export const APP_NAME = 'RF Platform'
+
+export interface RouteHandle {
+  title: string
+  breadcrumb?: string
+}
+
+// Route-level code splitting keeps MapLibre, the analysis panels, and the admin
+// screens out of the login bundle.
+const AppShell = lazy(() =>
+  import('@/features/shell/AppShell').then((module) => ({
+    default: module.AppShell,
+  })),
+)
+const MapPage = lazy(() =>
+  import('@/routes/MapPage').then((module) => ({ default: module.MapPage })),
+)
+const WatchdogsPage = lazy(() =>
+  import('@/features/watchdogs/WatchdogsPage').then((module) => ({
+    default: module.WatchdogsPage,
+  })),
+)
+const AnalyticsPage = lazy(() =>
+  import('@/features/analytics/AnalyticsPage').then((module) => ({
+    default: module.AnalyticsPage,
+  })),
+)
+const OpenDataPage = lazy(() =>
+  import('@/features/open-data/OpenDataPage').then((module) => ({
+    default: module.OpenDataPage,
+  })),
+)
+const BtsPage = lazy(() =>
+  import('@/features/bts/BtsPage').then((module) => ({
+    default: module.BtsPage,
+  })),
+)
+const PropagationPage = lazy(() =>
+  import('@/features/propagation/PropagationPage').then((module) => ({
+    default: module.PropagationPage,
+  })),
+)
+const AdminUsersPage = lazy(() =>
+  import('@/features/admin/UsersPage').then((module) => ({
+    default: module.UsersPage,
+  })),
+)
+const AdminIngestRunsPage = lazy(() =>
+  import('@/features/admin/IngestRunsPage').then((module) => ({
+    default: module.IngestRunsPage,
+  })),
+)
+const AdminDataStatusPage = lazy(() =>
+  import('@/features/admin/data-status/DataStatusPage').then((module) => ({
+    default: module.DataStatusPage,
+  })),
+)
+const AdminWorkersPage = lazy(() =>
+  import('@/features/admin/workers/WorkersPage').then((module) => ({
+    default: module.WorkersPage,
+  })),
+)
+const AdminSourcesPage = lazy(() =>
+  import('@/features/admin/sources/SourcesPage').then((module) => ({
+    default: module.SourcesPage,
+  })),
+)
+const AdminManualImportsPage = lazy(() =>
+  import('@/features/admin/manual-imports/ManualImportsPage').then((module) => ({
+    default: module.ManualImportsPage,
+  })),
+)
+const AdminWebSdrsPage = lazy(() =>
+  import('@/features/admin/web-sdrs/WebSdrsPage').then((module) => ({
+    default: module.WebSdrsPage,
+  })),
+)
+const AdminAlertEventsPage = lazy(() =>
+  import('@/features/admin/alerts/AlertEventsPage').then((module) => ({
+    default: module.AlertEventsPage,
+  })),
+)
+const AdminBtsPage = lazy(() =>
+  import('@/features/admin/bts/BtsAdminPage').then((module) => ({
+    default: module.BtsAdminPage,
+  })),
+)
+const AdminBtsOperatorAliasesPage = lazy(() =>
+  import('@/features/admin/bts/OperatorAliasesPage').then((module) => ({
+    default: module.OperatorAliasesPage,
+  })),
+)
+const AdminBtsReviewQueuePage = lazy(() =>
+  import('@/features/admin/bts/BtsReviewQueuePage').then((module) => ({
+    default: module.BtsReviewQueuePage,
+  })),
+)
+const AdminBtsQualityPage = lazy(() =>
+  import('@/features/admin/bts/BtsQualityPage').then((module) => ({
+    default: module.BtsQualityPage,
+  })),
+)
+
+export function RouteFallback() {
+  return (
+    <div
+      data-testid="route-loading"
+      role="status"
+      aria-label="Ładowanie widoku"
+      className="flex flex-1 flex-col gap-3 p-6"
+    >
+      <Skeleton className="h-8 w-56" />
+      <Skeleton className="h-4 w-80" />
+      <Skeleton className="h-64 w-full" />
+    </div>
+  )
+}
+
+/**
+ * A boundary per lazy route keeps the shell mounted while a child route chunk
+ * loads; only the route area shows the skeleton.
+ */
+function lazyRoute(element: ReactNode) {
+  return <Suspense fallback={<RouteFallback />}>{element}</Suspense>
+}
+
+function pageRoute(
+  path: string,
+  element: ReactNode,
+  handle: RouteHandle,
+): RouteObject {
+  return {
+    path,
+    element: lazyRoute(element),
+    errorElement: <RouteErrorPage />,
+    handle,
+  }
+}
+
+function DocumentTitle() {
+  const matches = useMatches()
+  let title: string | undefined
+
+  for (let index = matches.length - 1; index >= 0; index -= 1) {
+    const handle = matches[index]?.handle as RouteHandle | undefined
+
+    if (typeof handle?.title === 'string' && handle.title.length > 0) {
+      title = handle.title
+      break
+    }
+  }
+
+  useEffect(() => {
+    document.title = title ? `${title} — ${APP_NAME}` : APP_NAME
+  }, [title])
+
+  return null
+}
+
+function RootLayout() {
+  return (
+    <AuthProvider>
+      <DocumentTitle />
+      <Outlet />
+    </AuthProvider>
+  )
+}
+
+const adminRoutes: RouteObject[] = [
+  pageRoute('/admin/users', <AdminUsersPage />, {
+    title: 'Użytkownicy',
+    breadcrumb: 'Użytkownicy',
+  }),
+  pageRoute('/admin/data-status', <AdminDataStatusPage />, {
+    title: 'Status danych',
+    breadcrumb: 'Status danych',
+  }),
+  pageRoute('/admin/ingest-runs', <AdminIngestRunsPage />, {
+    title: 'Historia importów',
+    breadcrumb: 'Historia importów',
+  }),
+  pageRoute('/admin/workers', <AdminWorkersPage />, {
+    title: 'Workery',
+    breadcrumb: 'Workery',
+  }),
+  pageRoute('/admin/sources', <AdminSourcesPage />, {
+    title: 'Źródła',
+    breadcrumb: 'Źródła',
+  }),
+  pageRoute('/admin/manual-imports', <AdminManualImportsPage />, {
+    title: 'Importy ręczne',
+    breadcrumb: 'Importy ręczne',
+  }),
+  pageRoute('/admin/web-sdrs', <AdminWebSdrsPage />, {
+    title: 'WebSDR',
+    breadcrumb: 'WebSDR',
+  }),
+  pageRoute('/admin/alerts', <AdminAlertEventsPage />, {
+    title: 'Alerty',
+    breadcrumb: 'Alerty',
+  }),
+  pageRoute('/admin/bts', <AdminBtsPage />, {
+    title: 'Przegląd BTS',
+    breadcrumb: 'Przegląd BTS',
+  }),
+  pageRoute('/admin/bts/operator-aliases', <AdminBtsOperatorAliasesPage />, {
+    title: 'Aliasy MNC/operatorów',
+    breadcrumb: 'Aliasy BTS',
+  }),
+  pageRoute('/admin/bts/review-queue', <AdminBtsReviewQueuePage />, {
+    title: 'Kolejka BTS',
+    breadcrumb: 'Kolejka BTS',
+  }),
+  pageRoute('/admin/bts/quality', <AdminBtsQualityPage />, {
+    title: 'Jakość warstwy BTS',
+    breadcrumb: 'Jakość BTS',
+  }),
+]
+
+export const appRoutes: RouteObject[] = [
+  {
+    path: '/',
+    element: <RootLayout />,
+    errorElement: <RouteErrorPage />,
+    handle: { title: APP_NAME } satisfies RouteHandle,
+    children: [
+      {
+        path: '/login',
+        element: <LoginPage />,
+        errorElement: <RouteErrorPage />,
+        handle: {
+          title: 'Logowanie',
+          breadcrumb: 'Logowanie',
+        } satisfies RouteHandle,
+      },
+      {
+        element: <RequireAuth />,
+        errorElement: <RouteErrorPage />,
+        children: [
+          {
+            element: lazyRoute(<AppShell />),
+            errorElement: <RouteErrorPage />,
+            children: [
+              {
+                index: true,
+                element: <Navigate to="/map" replace />,
+              },
+              pageRoute('/map', <MapPage />, {
+                title: 'Mapa',
+                breadcrumb: 'Mapa',
+              }),
+              pageRoute('/analytics', <AnalyticsPage />, {
+                title: 'Pokrycie',
+                breadcrumb: 'Pokrycie',
+              }),
+              pageRoute('/watchdogs', <WatchdogsPage />, {
+                title: 'Watchdogi',
+                breadcrumb: 'Watchdogi',
+              }),
+              pageRoute('/open-data', <OpenDataPage />, {
+                title: 'Dane otwarte',
+                breadcrumb: 'Dane otwarte',
+              }),
+              pageRoute('/bts', <BtsPage />, {
+                title: 'BTS — stacje bazowe',
+                breadcrumb: 'BTS',
+              }),
+              pageRoute('/propagation', <PropagationPage />, {
+                title: 'Propagacja',
+                breadcrumb: 'Propagacja',
+              }),
+              {
+                element: <RequireAdmin />,
+                errorElement: <RouteErrorPage />,
+                children: adminRoutes,
+              },
+              {
+                path: '*',
+                element: <NotFound />,
+                errorElement: <RouteErrorPage />,
+                handle: {
+                  title: 'Nie znaleziono strony',
+                  breadcrumb: 'Nie znaleziono strony',
+                } satisfies RouteHandle,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+]
+
+export function createAppRouter() {
+  return createBrowserRouter(appRoutes)
+}

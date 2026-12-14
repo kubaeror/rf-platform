@@ -1,15 +1,12 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { effectiveLocation } from '@/lib/url'
 import { useAuth } from './useAuth'
 
-export interface ProtectedRouteProps {
-  adminOnly?: boolean
-}
-
-export function ProtectedRoute({ adminOnly = false }: ProtectedRouteProps) {
-  const { user, isLoading } = useAuth()
+export function RequireAuth() {
+  const { user, isLoading, isError, refetch } = useAuth()
   const location = useLocation()
 
   if (isLoading) {
@@ -27,6 +24,26 @@ export function ProtectedRoute({ adminOnly = false }: ProtectedRouteProps) {
     )
   }
 
+  if (isError) {
+    return (
+      <section
+        data-testid="auth-error"
+        role="alert"
+        className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+      >
+        <h2 className="text-lg font-semibold">
+          Nie udało się sprawdzić sesji
+        </h2>
+        <p className="max-w-md text-sm text-muted-foreground">
+          Wystąpił błąd podczas weryfikacji zalogowania. Spróbuj ponownie.
+        </p>
+        <Button type="button" onClick={() => void refetch()}>
+          Spróbuj ponownie
+        </Button>
+      </section>
+    )
+  }
+
   if (!user) {
     // The router snapshot can lag behind direct `replaceState` writes made by
     // the URL hooks. Build the login return target from the effective URL so
@@ -35,21 +52,6 @@ export function ProtectedRoute({ adminOnly = false }: ProtectedRouteProps) {
     const returnTo = encodeURIComponent(effective.pathname + effective.search)
 
     return <Navigate to={`/login?returnTo=${returnTo}`} replace />
-  }
-
-  if (adminOnly && user.role !== 'admin') {
-    return (
-      <section
-        data-testid="access-denied"
-        role="alert"
-        className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
-      >
-        <h2 className="text-lg font-semibold">Brak dostępu</h2>
-        <p className="text-sm text-muted-foreground">
-          Nie masz uprawnień do wyświetlenia tej strony.
-        </p>
-      </section>
-    )
   }
 
   return <Outlet />

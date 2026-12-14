@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 
-import { apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
+import { ApiError, apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
 import { effectiveLocation } from '@/lib/url'
 import { stripDeepLinkParams } from '@/features/time/useDeepLink'
 import { useUiStore } from '@/stores/ui'
@@ -14,8 +14,14 @@ export const ME_QUERY_KEY = ['me'] as const
 export interface AuthContextValue {
   user: AuthUser | null
   isLoading: boolean
+  isError: boolean
+  refetch: () => Promise<void>
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
+}
+
+function isUnauthorizedError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null)
@@ -97,7 +103,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       // Clean the address bar synchronously before navigating. The auth-null
       // redirect can render before a router navigation flushes, and
-      // `ProtectedRoute` builds `returnTo` from `effectiveLocation`, which
+      // `RequireAuth` builds `returnTo` from `effectiveLocation`, which
       // prefers the live URL. This must not depend on the live pathname
       // matching the router: MemoryRouter tests leave `window.location` on a
       // different path, and gating the write on that match left the stale URL
@@ -155,14 +161,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [resetSessionCache])
 
+  const refetchMe = meQuery.refetch
+
+  const refetch = useCallback(async () => {
+    await refetchMe()
+  }, [refetchMe])
+
+  const isError = meQuery.isError && !isUnauthorizedError(meQuery.error)
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user: meQuery.data?.user ?? null,
       isLoading: meQuery.isPending,
+      isError,
+      refetch,
       login,
       logout,
     }),
-    [login, logout, meQuery.data?.user, meQuery.isPending],
+    [
+      isError,
+      login,
+      logout,
+      meQuery.data?.user,
+      meQuery.isPending,
+      refetch,
+    ],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

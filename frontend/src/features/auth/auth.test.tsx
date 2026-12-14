@@ -13,7 +13,8 @@ import { renderWithProviders } from '../../test/render'
 import { AuthContext, ME_QUERY_KEY } from './AuthProvider'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { LoginPage } from './LoginPage'
-import { ProtectedRoute } from './ProtectedRoute'
+import { RequireAdmin } from './RequireAdmin'
+import { RequireAuth } from './RequireAuth'
 import { useAuth } from './useAuth'
 
 function LocationDisplay() {
@@ -77,11 +78,14 @@ function renderApp(route: string) {
     <>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
-        <Route element={<ProtectedRoute />}>
+        <Route element={<RequireAuth />}>
           <Route path="/map" element={<div>Mapa</div>} />
-        </Route>
-        <Route element={<ProtectedRoute adminOnly />}>
-          <Route path="/admin/users" element={<div>Panel administratora</div>} />
+          <Route element={<RequireAdmin />}>
+            <Route
+              path="/admin/users"
+              element={<div>Panel administratora</div>}
+            />
+          </Route>
         </Route>
         <Route path="*" element={<div>Nie znaleziono strony</div>} />
       </Routes>
@@ -106,7 +110,7 @@ afterEach(() => {
   window.history.replaceState(null, '', '/')
 })
 
-describe('ProtectedRoute', () => {
+describe('route guards', () => {
   it('renders the protected child when /auth/me succeeds', async () => {
     server.use(meHandler('admin'))
 
@@ -149,11 +153,18 @@ describe('ProtectedRoute', () => {
     render(
       <MemoryRouter initialEntries={['/map?as_of=2026-09-30&station=stale']}>
         <AuthContext.Provider
-          value={{ user: null, isLoading: false, login: noop, logout: noop }}
+          value={{
+            user: null,
+            isLoading: false,
+            isError: false,
+            refetch: noop,
+            login: noop,
+            logout: noop,
+          }}
         >
           <Routes>
             <Route path="/login" element={<LocationDisplay />} />
-            <Route element={<ProtectedRoute />}>
+            <Route element={<RequireAuth />}>
               <Route path="/map" element={<div>Mapa</div>} />
             </Route>
           </Routes>
@@ -701,7 +712,7 @@ describe('AuthProvider session cache', () => {
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
+          <Route element={<RequireAuth />}>
             <Route path="/map" element={<SessionProbe />} />
           </Route>
         </Routes>
@@ -774,7 +785,7 @@ describe('AuthProvider session cache', () => {
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
+          <Route element={<RequireAuth />}>
             <Route path="/map" element={<FullSessionProbe />} />
           </Route>
         </Routes>
@@ -843,7 +854,7 @@ describe('AuthProvider session cache', () => {
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
+          <Route element={<RequireAuth />}>
             <Route path="/map" element={<FullSessionProbe />} />
           </Route>
         </Routes>
@@ -892,7 +903,7 @@ describe('AuthProvider session cache', () => {
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
+          <Route element={<RequireAuth />}>
             <Route path="/map" element={<AuthProbe />} />
           </Route>
         </Routes>
@@ -942,7 +953,7 @@ describe('AuthProvider session cache', () => {
       <>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route element={<ProtectedRoute />}>
+          <Route element={<RequireAuth />}>
             <Route path="/map" element={<FullSessionProbe />} />
           </Route>
         </Routes>

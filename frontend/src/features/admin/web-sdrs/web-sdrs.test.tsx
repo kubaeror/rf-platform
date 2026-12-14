@@ -1,9 +1,12 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { Route, Routes } from 'react-router-dom'
 import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
 import {
   WEB_SDR_URL_PRIVATE_MESSAGE,
   WEB_SDR_URL_SCHEME_MESSAGE,
@@ -87,9 +90,16 @@ function receiversHandler(receivers: AdminWebSdrSummary[]) {
 }
 
 function renderPage() {
-  return renderWithProviders(<AdminWebSdrsPage />, {
-    route: '/admin/web-sdrs',
-  })
+  return renderWithProviders(
+    <Routes>
+      <Route element={<RequireAuth />}>
+        <Route element={<RequireAdmin />}>
+          <Route path="*" element={<AdminWebSdrsPage />} />
+        </Route>
+      </Route>
+    </Routes>,
+    { route: '/admin/web-sdrs' },
+  )
 }
 
 async function openAction(

@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 
+import { RequireAuth } from '@/features/auth/RequireAuth'
 import { AnalyticsPage } from '@/routes/AnalyticsPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -217,7 +218,9 @@ describe('AnalyticsPage', () => {
 
     renderWithProviders(
       <Routes>
-        <Route path="/analytics/*" element={<AnalyticsPage />} />
+        <Route element={<RequireAuth />}>
+          <Route path="/analytics/*" element={<AnalyticsPage />} />
+        </Route>
         <Route path="/login" element={<h1>Logowanie testowe</h1>} />
       </Routes>,
       { route: '/analytics' },

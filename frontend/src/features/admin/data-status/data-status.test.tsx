@@ -1,8 +1,11 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
+import { Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
 import { UserMenu } from '@/features/shell/UserMenu'
 import { AdminDataStatusPage } from '@/routes/AdminDataStatusPage'
 import { server } from '@/test/msw'
@@ -256,9 +259,16 @@ function meHandler(role: Role) {
 }
 
 function renderPage() {
-  return renderWithProviders(<AdminDataStatusPage />, {
-    route: '/admin/data-status',
-  })
+  return renderWithProviders(
+    <Routes>
+      <Route element={<RequireAuth />}>
+        <Route element={<RequireAdmin />}>
+          <Route path="*" element={<AdminDataStatusPage />} />
+        </Route>
+      </Route>
+    </Routes>,
+    { route: '/admin/data-status' },
+  )
 }
 
 /**

@@ -1,8 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
+import { Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RequireAdmin } from '@/features/auth/RequireAdmin'
+import { RequireAuth } from '@/features/auth/RequireAuth'
 import { AdminIngestRunsPage } from '@/routes/AdminIngestRunsPage'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
@@ -80,9 +83,16 @@ function ingestHandler(payload: () => JsonBodyType) {
 }
 
 function renderPage() {
-  return renderWithProviders(<AdminIngestRunsPage />, {
-    route: '/admin/ingest-runs',
-  })
+  return renderWithProviders(
+    <Routes>
+      <Route element={<RequireAuth />}>
+        <Route element={<RequireAdmin />}>
+          <Route path="*" element={<AdminIngestRunsPage />} />
+        </Route>
+      </Route>
+    </Routes>,
+    { route: '/admin/ingest-runs' },
+  )
 }
 
 async function chooseStatus(
