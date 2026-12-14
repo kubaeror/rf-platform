@@ -429,7 +429,7 @@ describe('BtsPage', () => {
       ORANGE_KEY,
     )
 
-    await user.click(within(drawer).getByRole('button', { name: 'Close' }))
+    await user.click(within(drawer).getByRole('button', { name: 'Zamknij' }))
     await waitFor(() => {
       expect(new URLSearchParams(window.location.search).has('site')).toBe(
         false,

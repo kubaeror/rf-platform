@@ -15,6 +15,7 @@ import {
 import App, { type AppProps } from '@/App'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { appRoutes } from '@/app/router'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { AuthProvider } from '@/features/auth/AuthProvider'
 import { ThemeProvider } from '@/theme/ThemeProvider'
 import type { AuthUser } from '@/types/api'
@@ -63,7 +64,9 @@ export function renderWithProviders(
       return (
         <RootErrorBoundary>
           <QueryClientProvider client={queryClient}>
-            <ThemeProvider>{children}</ThemeProvider>
+            <ThemeProvider>
+              <TooltipProvider>{children}</TooltipProvider>
+            </ThemeProvider>
           </QueryClientProvider>
         </RootErrorBoundary>
       )
@@ -73,9 +76,11 @@ export function renderWithProviders(
       <RootErrorBoundary>
         <QueryClientProvider client={queryClient}>
           <ThemeProvider>
-            <MemoryRouter initialEntries={[route]}>
-              <AuthProvider>{children}</AuthProvider>
-            </MemoryRouter>
+            <TooltipProvider>
+              <MemoryRouter initialEntries={[route]}>
+                <AuthProvider>{children}</AuthProvider>
+              </MemoryRouter>
+            </TooltipProvider>
           </ThemeProvider>
         </QueryClientProvider>
       </RootErrorBoundary>

@@ -7,6 +7,7 @@ import './index.css'
 import App from './App.tsx'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { createAppRouter } from '@/app/router'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { queryClient } from '@/lib/queryClient'
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
 
@@ -23,8 +24,10 @@ createRoot(document.getElementById('root')!).render(
     <RootErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
-          <App router={router} />
-          <RootToaster />
+          <TooltipProvider>
+            <App router={router} />
+            <RootToaster />
+          </TooltipProvider>
         </ThemeProvider>
       </QueryClientProvider>
     </RootErrorBoundary>
