@@ -1398,6 +1398,50 @@ describe('OpenDataPage', () => {
     })
   })
 
+  it('keeps a pending sibling draft when another debounced field commits first', async () => {
+    server.use(numberingHandler(() => [makePlan()]))
+    const { router } = renderPage('/open-data/numbering')
+
+    const provider = await screen.findByRole('searchbox', {
+      name: 'Szukaj dostawcy numeracji',
+    })
+    const zone = screen.getByRole('searchbox', {
+      name: 'Szukaj strefy numeracji',
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(provider, { target: { value: 'Orange' } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+      })
+      expect(provider).toHaveValue('Orange')
+
+      fireEvent.change(zone, { target: { value: 'Strefa 2' } })
+      expect(zone).toHaveValue('Strefa 2')
+
+      // The provider debounce fires while the zone draft is still inside its
+      // 250ms window. The sibling PUSH navigation must not cancel the zone.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(router.state.location.search).toBe('?provider=Orange')
+      expect(provider).toHaveValue('Orange')
+      expect(zone).toHaveValue('Strefa 2')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+      })
+      expect(router.state.location.search).toBe(
+        '?provider=Orange&zone=Strefa+2',
+      )
+      expect(provider).toHaveValue('Orange')
+      expect(zone).toHaveValue('Strefa 2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('cancels a pending debounce and resets the draft when back changes other params with the same q', async () => {
     server.use(operatorsHandler(() => [makeOperator()]))
     const { router } = renderPage('/open-data/operators?q=Orange')

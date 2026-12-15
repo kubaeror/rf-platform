@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 
@@ -110,6 +110,7 @@ export function useDebouncedUrlField({
   delayMs = OPEN_DATA_SEARCH_DEBOUNCE_MS,
 }: DebouncedUrlFieldOptions): DebouncedUrlFieldController {
   const location = useLocation()
+  const navigationType = useNavigationType()
   const [draft, setDraft] = useState(urlValue)
   const debounced = useDebouncedValue(draft, delayMs)
   const lastCommittedRef = useRef(urlValue)
@@ -128,25 +129,25 @@ export function useDebouncedUrlField({
     const locationChanged = location.key !== lastLocationKeyRef.current
     lastLocationKeyRef.current = location.key
     const urlChanged = urlValue !== lastCommittedRef.current
+    let adoptUrl = urlChanged
 
-    if (urlChanged || pendingRef.current) {
+    if (!adoptUrl && locationChanged) {
+      if (navigationType === 'POP') {
+        adoptUrl = true
+      } else if (skipLocationResetRef.current) {
+        skipLocationResetRef.current = false
+      }
+      // PUSH/REPLACE navigations from sibling debounced fields or other
+      // filters must not cancel this field's pending draft/timer.
+    }
+
+    if (adoptUrl) {
       skipLocationResetRef.current = false
       lastCommittedRef.current = urlValue
       pendingRef.current = false
       setDraft(urlValue)
-      return
     }
-
-    if (locationChanged) {
-      if (skipLocationResetRef.current) {
-        skipLocationResetRef.current = false
-        return
-      }
-
-      pendingRef.current = false
-      setDraft(urlValue)
-    }
-  }, [location.key, urlValue])
+  }, [location.key, navigationType, urlValue])
 
   useEffect(() => {
     if (!pendingRef.current || debounced !== draft) {
