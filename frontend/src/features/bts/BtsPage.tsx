@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { EmptyState } from '@/components/data/empty-state'
@@ -116,9 +116,30 @@ export function BtsPage() {
     [location.search],
   )
   const value = parsed.value
-  const debouncedQ = useDebouncedValue(value.q, SEARCH_DEBOUNCE_MS).trim()
-  const activeQ = value.q.trim() === '' ? '' : debouncedQ
+  const urlQ = value.q
+  const [searchInput, setSearchInput] = useState(urlQ)
+  const debouncedSearchInput = useDebouncedValue(
+    searchInput,
+    SEARCH_DEBOUNCE_MS,
+  )
+  const lastCommittedQRef = useRef(urlQ)
+  const pendingSearchRef = useRef(false)
   const bbox = mapBbox.trim() || POLAND_BOUNDS.join(',')
+
+  const writeSearch = useCallback(
+    (next: BtsSearch) => {
+      const search = buildBtsSearch(next).toString()
+      navigate(
+        {
+          pathname: location.pathname,
+          search: search ? `?${search}` : '',
+          hash: location.hash,
+        },
+        { replace: true },
+      )
+    },
+    [location.hash, location.pathname, navigate],
+  )
 
   // Keep the URL canonical: drop unknown/invalid params and omitted defaults
   // once, without pushing extra browser history entries.
@@ -149,17 +170,35 @@ export function BtsPage() {
     value,
   ])
 
-  function writeSearch(next: BtsSearch) {
-    const search = buildBtsSearch(next).toString()
-    navigate(
-      {
-        pathname: location.pathname,
-        search: search ? `?${search}` : '',
-        hash: location.hash,
-      },
-      { replace: true },
-    )
-  }
+  // Follow external URL changes (refresh/back-forward/filter clear), but do
+  // not overwrite the raw local draft when our own trimmed commit lands.
+  useEffect(() => {
+    if (urlQ === lastCommittedQRef.current) {
+      return
+    }
+
+    lastCommittedQRef.current = urlQ
+    pendingSearchRef.current = false
+    setSearchInput(urlQ)
+  }, [urlQ])
+
+  // Debounce URL writes and API queries together. The visible input keeps raw
+  // spaces while typing; only the committed URL/API query is trimmed.
+  useEffect(() => {
+    if (!pendingSearchRef.current || debouncedSearchInput !== searchInput) {
+      return
+    }
+
+    const committedQ = debouncedSearchInput.trim()
+    pendingSearchRef.current = false
+
+    if (committedQ === urlQ) {
+      return
+    }
+
+    lastCommittedQRef.current = committedQ
+    writeSearch({ ...value, q: committedQ, page: 1 })
+  }, [debouncedSearchInput, searchInput, urlQ, value, writeSearch])
 
   function updateListSearch(patch: Partial<BtsSearch>) {
     writeSearch({
@@ -170,6 +209,9 @@ export function BtsPage() {
   }
 
   function clearFilters() {
+    pendingSearchRef.current = false
+    lastCommittedQRef.current = ''
+    setSearchInput('')
     writeSearch({
       ...emptyBtsSearch(),
       site: value.site,
@@ -200,7 +242,7 @@ export function BtsPage() {
     () => ({
       bbox,
       source: value.source === BTS_ALL ? undefined : value.source,
-      q: activeQ || undefined,
+      q: urlQ || undefined,
       operator: value.operator === BTS_ALL ? undefined : value.operator,
       network_type: value.network === BTS_ALL ? undefined : value.network,
       status: value.status === BTS_ALL ? undefined : value.status,
@@ -208,8 +250,8 @@ export function BtsPage() {
       offset: (value.page - 1) * OPEN_DATA_PAGE_SIZE,
     }),
     [
-      activeQ,
       bbox,
+      urlQ,
       value.network,
       value.operator,
       value.page,
@@ -231,7 +273,7 @@ export function BtsPage() {
   const sites = data?.items ?? []
   const hasActiveFilters =
     value.source !== BTS_ALL ||
-    value.q.trim() !== '' ||
+    searchInput.trim() !== '' ||
     value.operator !== BTS_ALL ||
     value.network !== BTS_ALL ||
     value.status !== BTS_ALL
@@ -274,8 +316,11 @@ export function BtsPage() {
         <SearchField
           label="Szukaj stacji bazowych"
           placeholder="operator, pozwolenie, identyfikator stacji lub CID"
-          value={value.q}
-          onChange={(next) => updateListSearch({ q: next })}
+          value={searchInput}
+          onChange={(next) => {
+            pendingSearchRef.current = true
+            setSearchInput(next)
+          }}
           className="min-w-0 flex-1 basis-64"
         />
 

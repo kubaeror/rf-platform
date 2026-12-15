@@ -436,6 +436,98 @@ describe('BtsPage', () => {
     expect(listRequests.length).toBeGreaterThan(before)
   })
 
+  it('keeps spaces in a multi-word search while typing and commits a debounced trimmed query', async () => {
+    const user = userEvent.setup()
+    server.use(btsListHandler(makeList([makeSite()])))
+
+    const first = renderPage()
+    await findRow(ORANGE_KEY)
+
+    const input = screen.getByRole('searchbox', {
+      name: 'Szukaj stacji bazowych',
+    })
+    await user.click(input)
+    for (const character of 'Orange ') {
+      await user.keyboard(character)
+    }
+
+    expect(input).toHaveValue('Orange ')
+
+    // The own debounced commit of the trimmed query must not clobber the raw
+    // trailing space in the controlled input.
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
+      const params = new URLSearchParams(
+        (screen.getByTestId('location').textContent ?? '').split('?')[1] ??
+          '',
+      )
+      expect(params.get('q')).toBe('Orange')
+    })
+    expect(input).toHaveValue('Orange ')
+    expect(
+      listRequests.every((url) => {
+        const q = url.searchParams.get('q')
+        return q === null || q === q.trim()
+      }),
+    ).toBe(true)
+
+    expect(input).toHaveFocus()
+    for (const character of 'LTE') {
+      await user.keyboard(character)
+    }
+    expect(input).toHaveValue('Orange LTE')
+
+    // API/URL writes wait for the 250 ms debounce; the previous request still
+    // carries the trimmed first word.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
+
+    await waitFor(() => {
+      const params = listRequests.at(-1)?.searchParams
+      expect(params?.get('q')).toBe('Orange LTE')
+      expect(params?.get('offset')).toBe('0')
+      const search = new URLSearchParams(
+        (screen.getByTestId('location').textContent ?? '').split('?')[1] ??
+          '',
+      )
+      expect(search.get('q')).toBe('Orange LTE')
+    })
+    expect(input).toHaveValue('Orange LTE')
+
+    const address = screen.getByTestId('location').textContent ?? ''
+    first.unmount()
+    listRequests.length = 0
+
+    renderPage(address)
+    await waitFor(() => {
+      expect(
+        screen.getByRole('searchbox', { name: 'Szukaj stacji bazowych' }),
+      ).toHaveValue('Orange LTE')
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Orange LTE')
+    })
+  })
+
+  it('syncs the search input when the URL query changes through router navigation', async () => {
+    server.use(btsListHandler(makeList([makeSite()])))
+    const { router } = renderApp({ route: '/bts?q=Orange' })
+
+    const input = await screen.findByRole('searchbox', {
+      name: 'Szukaj stacji bazowych',
+    })
+    expect(input).toHaveValue('Orange')
+
+    await act(async () => {
+      await router.navigate('/bts?q=Orange+LTE')
+    })
+
+    await waitFor(() => {
+      expect(input).toHaveValue('Orange LTE')
+    })
+    await waitFor(() => {
+      expect(listRequests.at(-1)?.searchParams.get('q')).toBe('Orange LTE')
+    })
+  })
+
   it('restores filters and page from a refreshable URL and writes changes back', async () => {
     const user = userEvent.setup()
     server.use(btsListHandler(makeList([makeSite()], { total: 250 })))
@@ -867,6 +959,9 @@ describe('BtsPage', () => {
       expect(params?.get('offset')).toBe('0')
     })
     expect(screen.getByTestId('location').textContent).toBe('/bts')
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj stacji bazowych' }),
+    ).toHaveValue('')
     expect(
       screen.queryByRole('button', { name: 'Wyczyść filtry' }),
     ).not.toBeInTheDocument()
