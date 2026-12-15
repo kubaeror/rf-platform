@@ -330,6 +330,28 @@ describe('BtsPage', () => {
     expect(attribution).toHaveTextContent('CC BY-SA 4.0')
   })
 
+  it('describes the nationwide catalog scope without map-viewport status', async () => {
+    server.use(btsListHandler(makeList([makeSite()])))
+
+    renderPage()
+
+    await findRow(ORANGE_KEY)
+    const page = screen.getByTestId('bts-page')
+    expect(screen.getByTestId('bts-scope')).toHaveTextContent(
+      'Zakres: cała Polska (stały obszar katalogu).',
+    )
+    expect(page).toHaveTextContent(
+      'Katalog obejmuje całą Polskę; wyniki można filtrować i przeglądać stronicami.',
+    )
+    expect(page).toHaveTextContent(
+      'Wyniki obejmują stacje z całej Polski i są stronicowane — użyj filtrów lub wyszukiwania, aby zawęzić listę.',
+    )
+    expect(page).not.toHaveTextContent(/bieżący widok mapy/i)
+    expect(page).not.toHaveTextContent(/bieżący obszar mapy/i)
+    expect(page).not.toHaveTextContent(/Przesuń lub oddal mapę/i)
+    expect(screen.queryByTestId('bts-bbox')).not.toBeInTheDocument()
+  })
+
   it('labels matched, UKE-only, and OpenCelliD-only sites', async () => {
     const ukeOnly = makeSite({
       site_key: PLUS_KEY,
@@ -811,16 +833,33 @@ describe('BtsPage', () => {
 
     const truncated = await screen.findByTestId('bts-cells-truncated')
     expect(truncated).toHaveTextContent('Pokazano 1000 z')
-    expect(truncated).toHaveTextContent('komórek — zawęź obszar mapy')
+    expect(truncated).toHaveTextContent(
+      'komórek — lista komórek została ograniczona',
+    )
   })
 
   it('distinguishes no results, no data yet, and a disabled catalog with user-friendly copy', async () => {
     server.use(btsListHandler(makeList([], { total: 0 })))
     const first = renderPage()
-    expect(await screen.findByTestId('bts-empty-no-results')).toHaveTextContent(
-      'Brak stacji bazowych w tym obszarze.',
+    const empty = await screen.findByTestId('bts-empty-no-results')
+    expect(empty).toHaveTextContent('Brak stacji bazowych w katalogu.')
+    expect(empty).toHaveTextContent(
+      'Katalog obejmuje stacje bazowe z całej Polski — obecnie nie znaleziono żadnych pozycji.',
     )
+    expect(empty).not.toHaveTextContent(/mapę|obszar mapy/i)
     first.unmount()
+
+    server.use(btsListHandler(makeList([], { total: 0 })))
+    const filtered = renderPage('/bts?source=uke')
+    const filteredEmpty = await screen.findByTestId('bts-empty-no-results')
+    expect(filteredEmpty).toHaveTextContent(
+      'Brak wyników spełniających wybrane filtry.',
+    )
+    expect(filteredEmpty).toHaveTextContent(
+      'Zmień filtry lub wyczyść wyszukiwanie, aby zobaczyć więcej stacji.',
+    )
+    expect(filteredEmpty).not.toHaveTextContent(/mapę|obszar mapy/i)
+    filtered.unmount()
 
     server.use(
       btsListHandler(makeList([], { total: 0, refreshed_at: null })),

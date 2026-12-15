@@ -260,5 +260,5 @@ export function formatBtsConfidence(value: number | null | undefined): string {
 
 /** The mandatory truncation notice when the detail response capped cells. */
 export function btsCellsTruncatedMessage(total: number): string {
-  return `Pokazano ${formatCount(BTS_MAX_DETAIL_CELLS)} z ${formatCount(total)} komórek — zawęź obszar mapy`
+  return `Pokazano ${formatCount(BTS_MAX_DETAIL_CELLS)} z ${formatCount(total)} komórek — lista komórek została ograniczona`
 }

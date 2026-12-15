@@ -85,12 +85,12 @@ function BtsEmptyState({
         title={
           hasActiveFilters
             ? 'Brak wyników spełniających wybrane filtry.'
-            : 'Brak stacji bazowych w tym obszarze.'
+            : 'Brak stacji bazowych w katalogu.'
         }
         description={
           hasActiveFilters
-            ? 'Zmień filtry lub rozszerz obszar mapy.'
-            : 'Przesuń lub oddal mapę, aby zmienić obszar wyszukiwania.'
+            ? 'Zmień filtry lub wyczyść wyszukiwanie, aby zobaczyć więcej stacji.'
+            : 'Katalog obejmuje stacje bazowe z całej Polski — obecnie nie znaleziono żadnych pozycji.'
         }
       />
     </div>
@@ -100,8 +100,8 @@ function BtsEmptyState({
 /**
  * Phase C14b unified BTS catalog. One row is one canonical site; UKE permits
  * and OpenCelliD observations are provenance badges, not separate categories.
- * The list is current-only and viewport-scoped: the API requires a bbox, and
- * `as_of` is never sent.
+ * The list is current-only and nationwide: the API requires a bbox, so queries
+ * use the fixed Poland bounds, and `as_of` is never sent.
  */
 export function BtsPage() {
   const location = useLocation()
@@ -120,8 +120,8 @@ export function BtsPage() {
   )
   const lastCommittedQRef = useRef(urlQ)
   const pendingSearchRef = useRef(false)
-  // The content route is outside the `/map` provider, so viewport-scoped
-  // catalog queries use the default Poland bounds instead of hidden global map
+  // The content route is outside the `/map` provider, so catalog queries use
+  // the fixed nationwide Poland bounds instead of hidden global map viewport
   // state.
   const bbox = POLAND_BOUNDS.join(',')
 
@@ -294,7 +294,7 @@ export function BtsPage() {
     >
       <PageHeader
         title="BTS — stacje bazowe"
-        description="Połączony katalog stacji bazowych z pozwoleń UKE i obserwacji OpenCelliD — jeden wpis na stację. Wyniki obejmują bieżący obszar mapy."
+        description="Połączony katalog stacji bazowych z pozwoleń UKE i obserwacji OpenCelliD — jeden wpis na stację. Katalog obejmuje całą Polskę; wyniki można filtrować i przeglądać stronicami."
       />
 
       <FilterBar
@@ -435,12 +435,11 @@ export function BtsPage() {
       </FilterBar>
 
       <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-        <p data-testid="bts-bbox" className="break-words">
-          {'Obszar: Polska (domyślny — bieżący widok mapy nie został jeszcze zgłoszony).'}
+        <p data-testid="bts-scope" className="break-words">
+          {'Zakres: cała Polska (stały obszar katalogu).'}
         </p>
         <p className="break-words">
-          Wyszukiwanie jest ograniczone do obszaru mapy — szeroki zakres kraju
-          może zwrócić tylko pierwsze strony wyników.
+          {'Wyniki obejmują stacje z całej Polski i są stronicowane — użyj filtrów lub wyszukiwania, aby zawęzić listę.'}
         </p>
       </div>
 

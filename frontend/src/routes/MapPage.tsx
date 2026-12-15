@@ -206,6 +206,7 @@ function MapPageContent() {
   const hasAppliedUrlRef = useRef(false)
   const prevDurableRef = useRef<DurableSnapshot | null>(null)
   const pendingAppliedDurableRef = useRef<DurableSnapshot | null>(null)
+  const pendingAppliedWaitRef = useRef(0)
   const lastSyncedCameraRef = useRef<CameraView | null>(null)
   const suppressedCamerasRef = useRef<CameraView[] | null>(null)
   const [pendingLiveFocus, setPendingLiveFocus] =
@@ -300,6 +301,7 @@ function MapPageContent() {
       const expectedDurable = captureDurable(nextInternal)
       prevDurableRef.current = expectedDurable
       pendingAppliedDurableRef.current = expectedDurable
+      pendingAppliedWaitRef.current = 0
 
       setPendingLiveFocus(value.live)
 
@@ -359,9 +361,21 @@ function MapPageContent() {
     if (pendingApplied !== null) {
       if (sameDurable(current, pendingApplied)) {
         pendingAppliedDurableRef.current = null
+        pendingAppliedWaitRef.current = 0
         prevDurableRef.current = current
+        return
       }
-      return
+      // React commits the URL application dispatch after this effect runs.
+      // Wait one follow-up render for it, but if the state still does not match
+      // (for example due to an intervening durable action or reducer
+      // normalization), stop blocking provider -> URL syncing and reconcile
+      // against the actual state below.
+      if (pendingAppliedWaitRef.current === 0) {
+        pendingAppliedWaitRef.current = 1
+        return
+      }
+      pendingAppliedDurableRef.current = null
+      pendingAppliedWaitRef.current = 0
     }
 
     if (previous === null) {
