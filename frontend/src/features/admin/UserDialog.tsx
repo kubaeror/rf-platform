@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Copy } from 'lucide-react'
 import { toast } from 'sonner'
@@ -59,6 +59,30 @@ export function generatePassword(byteLength = PASSWORD_BYTES): string {
 type UserField = 'username' | 'password' | 'resetPassword'
 type UserFieldErrors = Partial<Record<UserField, string>>
 
+function getMeaningfulFocusTarget(element: Element | null): HTMLElement | null {
+  if (
+    typeof document === 'undefined' ||
+    !(element instanceof HTMLElement) ||
+    !element.isConnected ||
+    element === document.body ||
+    element === document.documentElement
+  ) {
+    return null
+  }
+
+  return element
+}
+
+function focusIfMeaningful(element: HTMLElement | null): boolean {
+  const target = getMeaningfulFocusTarget(element)
+  if (!target) {
+    return false
+  }
+
+  target.focus()
+  return true
+}
+
 export interface UserDialogProps {
   open: boolean
   mode: UserDialogMode
@@ -68,6 +92,8 @@ export interface UserDialogProps {
    * it in the open handler keeps `crypto.getRandomValues` out of render.
    */
   generatedPassword?: string
+  /** Trigger to restore focus to when the opener itself is unavailable. */
+  returnFocusTo?: HTMLElement | null
   onOpenChange: (open: boolean) => void
 }
 
@@ -76,6 +102,7 @@ export function UserDialog({
   mode,
   user,
   generatedPassword = '',
+  returnFocusTo = null,
   onOpenChange,
 }: UserDialogProps) {
   const createUser = useCreateUser()
@@ -95,6 +122,9 @@ export function UserDialog({
   const submitEditRef = useRef<HTMLButtonElement>(null)
   const cancelDeactivateRef = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
+  const triggerFallbackRef = useRef<HTMLElement | null>(null)
+  const wasOpenRef = useRef(false)
   const wasConfirmingRef = useRef(false)
   const errorRef = useRef<HTMLParagraphElement>(null)
 
@@ -127,6 +157,17 @@ export function UserDialog({
     }
   }
 
+  useLayoutEffect(() => {
+    if (open && !wasOpenRef.current) {
+      openerRef.current = getMeaningfulFocusTarget(document.activeElement)
+      triggerFallbackRef.current = getMeaningfulFocusTarget(returnFocusTo)
+    } else if (open && returnFocusTo) {
+      triggerFallbackRef.current = getMeaningfulFocusTarget(returnFocusTo)
+    }
+
+    wasOpenRef.current = open
+  }, [open, returnFocusTo])
+
   useEffect(() => {
     if (confirming) {
       wasConfirmingRef.current = true
@@ -144,10 +185,8 @@ export function UserDialog({
 
     if (wasConfirming) {
       const previous = returnFocusRef.current
-      if (previous && previous.isConnected) {
-        previous.focus()
-      } else {
-        submitEditRef.current?.focus()
+      if (!focusIfMeaningful(previous)) {
+        focusIfMeaningful(submitEditRef.current)
       }
       returnFocusRef.current = null
     }
@@ -161,6 +200,18 @@ export function UserDialog({
     errorRef.current?.focus()
     errorRef.current?.scrollIntoView?.({ block: 'center' })
   }, [error])
+
+  function handleDialogCloseAutoFocus(event: Event) {
+    const target =
+      getMeaningfulFocusTarget(openerRef.current) ??
+      getMeaningfulFocusTarget(triggerFallbackRef.current)
+    if (!target) {
+      return
+    }
+
+    event.preventDefault()
+    target.focus({ preventScroll: true })
+  }
 
   function clearFieldError(field: UserField) {
     setError(null)
@@ -259,10 +310,8 @@ export function UserDialog({
 
     if (user?.is_active && !active) {
       returnFocusRef.current =
-        typeof document !== 'undefined' &&
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : submitEditRef.current
+        getMeaningfulFocusTarget(document.activeElement) ??
+        submitEditRef.current
       setConfirming(true)
       return
     }
@@ -346,7 +395,10 @@ export function UserDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange}>
-      <DialogContent aria-modal="true">
+      <DialogContent
+        aria-modal="true"
+        onCloseAutoFocus={handleDialogCloseAutoFocus}
+      >
         {showingDeactivateConfirm ? (
           <>
             <DialogHeader>
@@ -405,6 +457,7 @@ export function UserDialog({
                   id="user-username"
                   label="Nazwa użytkownika"
                   error={fieldErrors.username}
+                  required
                 >
                   {({ id, ...controlProps }) => (
                     <Input
@@ -418,7 +471,6 @@ export function UserDialog({
                         clearFieldError('username')
                       }}
                       disabled={createUser.isPending}
-                      required
                     />
                   )}
                 </Field>
@@ -427,6 +479,7 @@ export function UserDialog({
                   id="user-password"
                   label="Hasło"
                   error={fieldErrors.password}
+                  required
                 >
                   {({ id, ...controlProps }) => (
                     <Input
@@ -441,7 +494,6 @@ export function UserDialog({
                         clearFieldError('password')
                       }}
                       disabled={createUser.isPending}
-                      required
                     />
                   )}
                 </Field>

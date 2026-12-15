@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { Ellipsis } from 'lucide-react'
 
 import {
@@ -22,8 +23,50 @@ import { roleLabel } from './useAdminUsers'
 
 export interface UserTableProps {
   users: UserSummary[]
-  onEdit: (user: UserSummary) => void
-  onResetPassword: (user: UserSummary) => void
+  onEdit: (user: UserSummary, trigger?: HTMLElement | null) => void
+  onResetPassword: (user: UserSummary, trigger?: HTMLElement | null) => void
+}
+
+function UserRowActions({
+  user,
+  onEdit,
+  onResetPassword,
+}: {
+  user: UserSummary
+  onEdit: UserTableProps['onEdit']
+  onResetPassword: UserTableProps['onResetPassword']
+}) {
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          ref={triggerRef}
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+          aria-label={`Akcje dla ${user.username}`}
+        >
+          <Ellipsis aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem
+          onSelect={() => onEdit(user, triggerRef.current)}
+        >
+          Edytuj
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => onResetPassword(user, triggerRef.current)}
+        >
+          Zresetuj hasło
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
 
 export function UserTable({
@@ -99,28 +142,11 @@ export function UserTable({
       align: 'right',
       mobile: 'actions',
       cell: (user) => (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-              aria-label={`Akcje dla ${user.username}`}
-            >
-              <Ellipsis aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => onEdit(user)}>
-              Edytuj
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => onResetPassword(user)}>
-              Zresetuj hasło
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <UserRowActions
+          user={user}
+          onEdit={onEdit}
+          onResetPassword={onResetPassword}
+        />
       ),
     },
   ]

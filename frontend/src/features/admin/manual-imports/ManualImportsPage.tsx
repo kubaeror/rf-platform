@@ -45,6 +45,7 @@ import {
 import {
   useAdminSearchState,
   useDebouncedAdminField,
+  useOutOfRangePageRecovery,
 } from '../adminUrlState'
 import { useSources } from '../sources/useSources'
 import { UploadImportDialog } from './UploadImportDialog'
@@ -128,6 +129,14 @@ export function ManualImportsPage() {
     value.status !== '' ||
     value.q !== '' ||
     searchField.value.trim() !== ''
+  const recoveringPage = useOutOfRangePageRecovery({
+    page: value.page,
+    pageSize: MANUAL_IMPORTS_PAGE_SIZE,
+    total,
+    itemCount: rows.length,
+    isError: imports.isError,
+    onRecover: (page) => writeSearch({ ...value, page }, { replace: true }),
+  })
 
   async function handleRetry(row: ManualImportSummary) {
     try {
@@ -290,9 +299,14 @@ export function ManualImportsPage() {
     },
   ]
 
-  const queryPending = imports.isPending && !imports.data
+  const queryPending =
+    (imports.isPending && !imports.data) || recoveringPage
   const queryError = imports.isError && rows.length === 0
-  const queryEmpty = !imports.isPending && !imports.isError && rows.length === 0
+  const queryEmpty =
+    !imports.isPending &&
+    !imports.isError &&
+    !recoveringPage &&
+    rows.length === 0
 
   return (
     <section

@@ -699,6 +699,49 @@ describe('AdminManualImportsPage', () => {
     )
   })
 
+  it('replaces an out-of-range page with the last valid page, preserving filters, search and pagination', async () => {
+    const imports = Array.from({ length: 45 }, (_, index) =>
+      makeImport({ id: index + 1, filename: `file-${index}.csv` }),
+    )
+    server.use(
+      sourcesHandler(),
+      http.get('/api/v1/admin/manual-imports', ({ request }) => {
+        const url = new URL(request.url)
+        listRequests.push(url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const limit = Number(url.searchParams.get('limit') ?? 20)
+        return HttpResponse.json({
+          imports: imports.slice(offset, offset + limit),
+          total: imports.length,
+        })
+      }),
+    )
+
+    const { router } = renderApp({
+      route:
+        '/admin/manual-imports?source=KRRIT&status=FAILED&q=lic&page=99',
+    })
+
+    expect(await screen.findByText('file-40.csv')).toBeInTheDocument()
+    expect(router.state.location.search).toBe(
+      '?q=lic&source=KRRIT&status=FAILED&page=3',
+    )
+    expect(await screen.findByText('Strona 3 z 3')).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Brak plików w kolejce/),
+    ).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(
+        listRequests.map((url) => url.searchParams.get('offset')),
+      ).toEqual([
+        String((99 - 1) * 20),
+        String((3 - 1) * 20),
+      ])
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(listRequests).toHaveLength(2)
+  })
+
   it('keeps the last known imports and hides pagination when a background refresh fails', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     let calls = 0

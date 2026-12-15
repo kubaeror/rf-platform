@@ -909,6 +909,47 @@ describe('AdminIngestRunsPage', () => {
     ).toHaveTextContent('download failed')
   })
 
+  it('replaces an out-of-range page with the last valid page, preserving filters and sort', async () => {
+    const runs = Array.from({ length: 45 }, (_, index) =>
+      makeRun({ id: index + 1, dataset_id: `dataset-${index}` }),
+    )
+    server.use(
+      http.get('/api/v1/admin/ingest-runs', ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const limit = Number(
+          url.searchParams.get('limit') ?? INGEST_RUNS_PAGE_SIZE,
+        )
+        return HttpResponse.json(
+          pagePayload(runs.slice(offset, offset + limit), 45, limit, offset),
+        )
+      }),
+    )
+
+    const { router } = renderApp({
+      route:
+        '/admin/ingest-runs?status=FAILED&source_type=osm&sort=status&order=asc&page=99',
+    })
+
+    expect(await screen.findByText('dataset-40')).toBeInTheDocument()
+    expect(router.state.location.search).toBe(
+      '?status=FAILED&source_type=osm&sort=status&order=asc&page=3',
+    )
+    expect(await screen.findByText('Strona 3 z 3')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Brak importów do wyświetlenia.'),
+    ).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(requests.map((url) => url.searchParams.get('offset'))).toEqual([
+        String((99 - 1) * INGEST_RUNS_PAGE_SIZE),
+        String((3 - 1) * INGEST_RUNS_PAGE_SIZE),
+      ])
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(requests).toHaveLength(2)
+  })
+
   it('keeps the last known table when a background refetch fails', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     let calls = 0

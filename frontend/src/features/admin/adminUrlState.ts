@@ -69,6 +69,81 @@ export function readPageParam(
   return 1
 }
 
+/** Last 1-based page for a positive total; falls back to page 1. */
+export function lastPageForTotal(total: number, pageSize: number): number {
+  if (
+    !Number.isFinite(total) ||
+    total <= 0 ||
+    !Number.isFinite(pageSize) ||
+    pageSize <= 0
+  ) {
+    return 1
+  }
+
+  return Math.max(1, Math.ceil(total / pageSize))
+}
+
+export interface OutOfRangePageRecoveryOptions {
+  page: number
+  pageSize: number
+  total: number
+  itemCount: number
+  isError?: boolean
+  onRecover: (page: number) => void
+}
+
+/**
+ * Replace an out-of-range URL page with the last valid page once successful
+ * data reports a positive total. Valid empty results (total 0) and inconsistent
+ * data already on the last page are left untouched so recovery cannot loop.
+ * Returns true while a replacement is pending so pages can keep their loading
+ * state instead of flashing an empty state that hides pagination.
+ */
+export function useOutOfRangePageRecovery({
+  page,
+  pageSize,
+  total,
+  itemCount,
+  isError = false,
+  onRecover,
+}: OutOfRangePageRecoveryOptions): boolean {
+  const lastPage = lastPageForTotal(total, pageSize)
+  const needsRecovery =
+    !isError &&
+    total > 0 &&
+    (page > lastPage || (itemCount === 0 && page !== lastPage))
+  const onRecoverRef = useRef(onRecover)
+  const attemptedRef = useRef<{ page: number; target: number } | null>(null)
+
+  useEffect(() => {
+    onRecoverRef.current = onRecover
+  })
+
+  useEffect(() => {
+    if (!needsRecovery) {
+      const attempted = attemptedRef.current
+      if (attempted && attempted.page !== page) {
+        attemptedRef.current = null
+      }
+      return
+    }
+
+    const attempted = attemptedRef.current
+    if (
+      attempted &&
+      attempted.page === page &&
+      attempted.target === lastPage
+    ) {
+      return
+    }
+
+    attemptedRef.current = { page, target: lastPage }
+    onRecoverRef.current(lastPage)
+  }, [lastPage, needsRecovery, page])
+
+  return needsRecovery
+}
+
 /** Read a trimmed text query parameter, dropping blank values. */
 export function readTextParam(
   params: URLSearchParams,

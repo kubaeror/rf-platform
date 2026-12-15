@@ -586,6 +586,10 @@ describe('AdminUsersPage', () => {
 
     const username = screen.getByLabelText('Nazwa użytkownika')
     const password = screen.getByLabelText('Hasło')
+    expect(username).toHaveAttribute('required')
+    expect(username).toHaveAttribute('aria-required', 'true')
+    expect(password).toHaveAttribute('required')
+    expect(password).toHaveAttribute('aria-required', 'true')
     expect(username).toHaveAttribute('aria-invalid', 'true')
     expect(username).toHaveAttribute('aria-describedby', 'user-username-error')
     expect(password).toHaveAttribute('aria-invalid', 'true')
@@ -910,5 +914,200 @@ describe('AdminUsersPage', () => {
     expect(
       screen.queryByRole('navigation', { name: 'Paginacja' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('replaces an out-of-range page with the last valid page and shows its users', async () => {
+    const allUsers = Array.from({ length: 45 }, (_, index) =>
+      makeUser({ id: `user-${index}`, username: `user-${index}` }),
+    )
+    server.use(
+      http.get('/api/v1/admin/users', ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const limit = Number(url.searchParams.get('limit') ?? USER_PAGE_SIZE)
+        return HttpResponse.json({
+          users: allUsers.slice(offset, offset + limit),
+          total: allUsers.length,
+        })
+      }),
+    )
+
+    const { router } = renderPage('/admin/users?q=ali&page=99')
+
+    expect(await screen.findByText('user-40')).toBeInTheDocument()
+    expect(router.state.location.search).toBe('?q=ali&page=3')
+    expect(await screen.findByText('Strona 3 z 3')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Brak użytkowników spełniających kryteria wyszukiwania.'),
+    ).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(requests.map((url) => url.searchParams.get('offset'))).toEqual([
+        String((99 - 1) * USER_PAGE_SIZE),
+        String((3 - 1) * USER_PAGE_SIZE),
+      ])
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(requests).toHaveLength(2)
+  })
+
+  it('keeps the URL and empty state when an out-of-range page has no results at all', async () => {
+    server.use(usersHandler([], 0))
+    const { router } = renderPage('/admin/users?q=nikt&page=4')
+
+    expect(
+      await screen.findByText(
+        'Brak użytkowników spełniających kryteria wyszukiwania.',
+      ),
+    ).toBeInTheDocument()
+    expect(router.state.location.search).toBe('?q=nikt&page=4')
+    expect(
+      screen.queryByRole('navigation', { name: 'Paginacja' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('clears active search and page with one history entry and restores them on Back', async () => {
+    const user = userEvent.setup()
+    server.use(usersHandler([makeUser()], 45))
+    const { router } = renderPage('/admin/users?q=ali&page=2')
+
+    await screen.findByText('anna')
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('offset')).toBe(
+        String(USER_PAGE_SIZE),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+    expect(
+      screen.getByRole('searchbox', { name: 'Szukaj użytkownika' }),
+    ).toHaveValue('')
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('offset')).toBe('0')
+    })
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=ali&page=2')
+    })
+    await waitFor(() => {
+      expect(requests.at(-1)?.searchParams.get('offset')).toBe(
+        String(USER_PAGE_SIZE),
+      )
+    })
+  })
+
+  it('does not push duplicate history when clearing a draft on a canonical empty URL', async () => {
+    server.use(usersHandler([makeUser()], 45))
+    const { router } = renderPage('/admin/users?q=ali')
+    await screen.findByText('anna')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+
+    const searchbox = screen.getByRole('searchbox', {
+      name: 'Szukaj użytkownika',
+    })
+    fireEvent.change(searchbox, { target: { value: 'draft' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Wyczyść filtry' }))
+
+    expect(searchbox).toHaveValue('')
+    expect(router.state.location.search).toBe('')
+    expect(
+      screen.queryByRole('button', { name: 'Wyczyść filtry' }),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?q=ali')
+    })
+  })
+
+  it('returns focus to the create trigger when the dialog is opened by an unfocused click', async () => {
+    server.use(usersHandler([makeUser()]))
+    renderPage()
+    await screen.findByText('anna')
+
+    const trigger = screen.getByRole('button', { name: 'Nowy użytkownik' })
+    fireEvent.click(trigger)
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy użytkownik',
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
+  it('restores focus to the row action trigger after closing the edit dialog', async () => {
+    const user = userEvent.setup()
+    server.use(
+      usersHandler([
+        makeUser({ id: 'user-2', username: 'bob', role: 'user' }),
+      ]),
+    )
+    renderPage()
+    await screen.findByText('bob')
+
+    const trigger = screen.getByRole('button', { name: 'Akcje dla bob' })
+    await user.click(trigger)
+    await user.click(await screen.findByRole('menuitem', { name: 'Edytuj' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Edytuj użytkownika',
+    })
+    await user.click(within(dialog).getByRole('button', { name: 'Anuluj' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
+})
+
+describe('UserDialog deactivation focus restoration', () => {
+  it('focuses the edit submit button instead of body when deactivation is triggered from an unfocused button', async () => {
+    renderWithProviders(
+      <UserDialog
+        open
+        mode="edit"
+        user={makeUser({ username: 'bob', role: 'user' })}
+        onOpenChange={vi.fn()}
+      />,
+    )
+
+    const active = screen.getByLabelText('Konto aktywne')
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
+    fireEvent.click(active)
+    expect(active).not.toBeChecked()
+
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.click(screen.getByRole('button', { name: 'Zapisz zmiany' }))
+
+    const confirmation = await screen.findByRole('dialog', {
+      name: 'Potwierdź dezaktywację',
+    })
+    fireEvent.click(
+      within(confirmation).getByRole('button', { name: 'Anuluj' }),
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Zapisz zmiany' })).toHaveFocus()
+    })
+    expect(document.activeElement).not.toBe(document.body)
   })
 })

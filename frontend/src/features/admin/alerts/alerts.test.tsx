@@ -534,6 +534,49 @@ describe('AdminAlertEventsPage', () => {
     })
   })
 
+  it('replaces an out-of-range page with the last valid page, preserving the status filter', async () => {
+    const alerts = Array.from({ length: 45 }, (_, index) =>
+      makeAlert({
+        id: `alert-${index}`,
+        title: `Alert ${index}`,
+        status: 'SENT',
+      }),
+    )
+    server.use(
+      http.get('/api/v1/admin/alert-events', ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const limit = Number(url.searchParams.get('limit') ?? 20)
+        return HttpResponse.json({
+          items: alerts.slice(offset, offset + limit),
+          total: alerts.length,
+          limit,
+          offset,
+        })
+      }),
+    )
+
+    const { router } = renderApp({
+      route: '/admin/alerts?status=SENT&page=99',
+    })
+
+    expect(await screen.findByText('Alert 40')).toBeInTheDocument()
+    expect(router.state.location.search).toBe('?status=SENT&page=3')
+    expect(await screen.findByText('Strona 3 z 3')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Brak alertów do wyświetlenia.'),
+    ).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(requests.map((url) => url.searchParams.get('offset'))).toEqual([
+        String((99 - 1) * 20),
+        String((3 - 1) * 20),
+      ])
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(requests).toHaveLength(2)
+  })
+
   it('renders alerts as mobile cards with Polish labels', async () => {
     installMobileMatchMedia()
     server.use(

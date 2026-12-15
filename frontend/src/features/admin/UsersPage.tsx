@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import type { UserSummary } from '@/types/api'
 
+import { useOutOfRangePageRecovery } from './adminUrlState'
 import {
   generatePassword,
   UserDialog,
@@ -108,6 +109,8 @@ interface DialogState {
   user: UserSummary | null
   /** Prepared once when the reset dialog opens; cleared when it closes. */
   generatedPassword?: string
+  /** Trigger to restore focus to when closing the dialog. */
+  returnFocusTo?: HTMLElement | null
 }
 
 export function UsersPage() {
@@ -223,24 +226,45 @@ export function UsersPage() {
   const total = data?.total ?? 0
   const pageCount = Math.max(1, Math.ceil(total / ADMIN_USERS_PAGE_SIZE))
   const hasSearch = urlQ !== '' || searchInput.trim() !== ''
+  const recoveringPage = useOutOfRangePageRecovery({
+    page: value.page,
+    pageSize: ADMIN_USERS_PAGE_SIZE,
+    total,
+    itemCount: users.length,
+    isError,
+    onRecover: (page) => writeSearch({ ...value, page }, { replace: true }),
+  })
 
-  function openCreate() {
-    setDialog({ mode: 'create', user: null })
+  function openCreate(trigger?: HTMLElement | null) {
+    setDialog({ mode: 'create', user: null, returnFocusTo: trigger ?? null })
   }
 
-  function openEdit(user: UserSummary) {
-    setDialog({ mode: 'edit', user })
+  function openEdit(user: UserSummary, trigger?: HTMLElement | null) {
+    setDialog({ mode: 'edit', user, returnFocusTo: trigger ?? null })
   }
 
-  function openResetPassword(user: UserSummary) {
-    setDialog({ mode: 'reset', user, generatedPassword: generatePassword() })
+  function openResetPassword(user: UserSummary, trigger?: HTMLElement | null) {
+    setDialog({
+      mode: 'reset',
+      user,
+      generatedPassword: generatePassword(),
+      returnFocusTo: trigger ?? null,
+    })
   }
 
   function clearFilters() {
     pendingSearchRef.current = false
     lastCommittedQRef.current = ''
     setSearchInput('')
-    writeSearch(emptyAdminUsersSearch())
+
+    const next = emptyAdminUsersSearch()
+    const targetSearch = buildAdminUsersSearch(next).toString()
+    if (normalizeSearch(location.search) === targetSearch) {
+      return
+    }
+
+    const alreadyAtDefaults = value.q === '' && value.page === 1
+    writeSearch(next, { replace: alreadyAtDefaults })
   }
 
   return (
@@ -253,7 +277,10 @@ export function UsersPage() {
         title="Użytkownicy"
         description="Twórz konta, zmieniaj role i resetuj hasła."
         actions={
-          <Button type="button" onClick={openCreate}>
+          <Button
+            type="button"
+            onClick={(event) => openCreate(event.currentTarget)}
+          >
             Nowy użytkownik
           </Button>
         }
@@ -276,12 +303,12 @@ export function UsersPage() {
       </FilterBar>
 
       <QueryState
-        isPending={isPending}
+        isPending={isPending || recoveringPage}
         isError={isError}
         error={error}
         onRetry={() => void refetch()}
         errorFallback="Nie udało się pobrać listy użytkowników."
-        isEmpty={users.length === 0}
+        isEmpty={users.length === 0 && !recoveringPage}
         loading={<LoadingState variant="table" />}
         empty={
           <EmptyState
@@ -326,6 +353,7 @@ export function UsersPage() {
         mode={dialog?.mode ?? 'create'}
         user={dialog?.user ?? null}
         generatedPassword={dialog?.generatedPassword ?? ''}
+        returnFocusTo={dialog?.returnFocusTo ?? null}
         onOpenChange={(open) => {
           if (!open) {
             setDialog(null)

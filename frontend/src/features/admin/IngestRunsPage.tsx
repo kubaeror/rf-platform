@@ -22,6 +22,7 @@ import type { IngestRunSort } from '@/types/api'
 import {
   useAdminSearchState,
   useDebouncedAdminField,
+  useOutOfRangePageRecovery,
 } from './adminUrlState'
 import { IngestRunsTable } from './IngestRunsTable'
 import {
@@ -74,9 +75,18 @@ export function IngestRunsPage() {
     value.status !== '' ||
     value.source_type !== '' ||
     searchField.value.trim() !== ''
-  const queryPending = isPending && !data
+  const recoveringPage = useOutOfRangePageRecovery({
+    page: value.page,
+    pageSize: INGEST_RUNS_PAGE_SIZE,
+    total,
+    itemCount: runs.length,
+    isError,
+    onRecover: (page) => writeSearch({ ...value, page }, { replace: true }),
+  })
+  const queryPending = (isPending && !data) || recoveringPage
   const queryError = isError && runs.length === 0
-  const queryEmpty = !isPending && !isError && runs.length === 0
+  const queryEmpty =
+    !isPending && !isError && !recoveringPage && runs.length === 0
 
   function changeSort(nextSort: IngestRunSort) {
     const nextOrder =

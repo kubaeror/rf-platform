@@ -28,6 +28,7 @@ import type { AlertEventSummary } from '@/types/api'
 import { RawCode } from '../adminLabels'
 import {
   useAdminSearchState,
+  useOutOfRangePageRecovery,
 } from '../adminUrlState'
 import {
   buildAlertEventsSearch,
@@ -93,6 +94,14 @@ export function AlertEventsPage() {
   const total = data?.total ?? 0
   const pageCount = Math.max(1, Math.ceil(total / ALERT_EVENTS_PAGE_SIZE))
   const hasActiveFilters = value.status !== ''
+  const recoveringPage = useOutOfRangePageRecovery({
+    page: value.page,
+    pageSize: ALERT_EVENTS_PAGE_SIZE,
+    total,
+    itemCount: events.length,
+    isError,
+    onRecover: (page) => writeSearch({ ...value, page }, { replace: true }),
+  })
 
   const columns: DataTableColumn<AlertEventSummary>[] = [
     {
@@ -166,9 +175,10 @@ export function AlertEventsPage() {
     writeSearch(emptyAlertEventsSearch())
   }
 
-  const queryPending = isPending && !data
+  const queryPending = (isPending && !data) || recoveringPage
   const queryError = isError && events.length === 0
-  const queryEmpty = !isPending && !isError && events.length === 0
+  const queryEmpty =
+    !isPending && !isError && !recoveringPage && events.length === 0
 
   return (
     <section
