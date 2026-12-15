@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useUiStore } from '@/stores/ui'
 
@@ -56,6 +56,13 @@ function mockHandle(features: MapFeatureSummary[] = [STATION, BTS]) {
 
   return { handle, queryVisibleFeatures, flyTo, viewportListeners }
 }
+
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+  Element.prototype.scrollIntoView = () => {}
+})
 
 beforeEach(() => {
   useUiStore.setState(useUiStore.getInitialState(), true)
@@ -196,6 +203,39 @@ describe('MapFeatureDetails', () => {
     expect(details).toHaveTextContent('wartość')
   })
 
+  it('renders translated rows for a specialized layer without raw fallback keys or booleans', () => {
+    render(
+      <MapFeatureDetails
+        feature={{
+          id: 'uke:1',
+          layerId: LAYER_IDS.btsSiteCircles,
+          title: 'uke:1',
+          properties: {
+            site_key: 'uke:1',
+            operator_key: 'orange',
+            match_state: 'MATCHED',
+            confidence: 99,
+            network_types: 'LTE,NR',
+            status: 'ACTIVE',
+            has_uke: true,
+            has_opencellid: false,
+          },
+          lngLat: [21, 52],
+        }}
+      />,
+    )
+
+    const details = screen.getByTestId('map-feature-details')
+    expect(details).toHaveTextContent('Operator')
+    expect(details).toHaveTextContent('Orange')
+    expect(details).toHaveTextContent('LTE, 5G NR')
+    expect(details).toHaveTextContent('Tak')
+    expect(details).toHaveTextContent('Nie')
+    expect(details).not.toHaveTextContent(/\btrue\b/)
+    expect(details).not.toHaveTextContent(/\bfalse\b/)
+    expect(within(details).queryByText('site_key')).not.toBeInTheDocument()
+  })
+
   it('renders nothing without a feature', () => {
     render(<MapFeatureDetails feature={null} />)
     expect(screen.queryByTestId('map-feature-details')).not.toBeInTheDocument()
@@ -243,14 +283,21 @@ describe('MapFeaturePanel', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
     const select = within(dialog).getByRole('combobox', { name: 'Warstwa' })
 
+    expect(select.tagName).toBe('BUTTON')
+    expect(dialog.querySelector('select')).toBeNull()
+
+    await user.click(select)
+
     expect(
-      within(select).getByRole('option', { name: 'Wszystkie aktywne warstwy' }),
+      await screen.findByRole('option', {
+        name: 'Wszystkie aktywne warstwy',
+      }),
     ).toBeInTheDocument()
     expect(
-      within(select).getByRole('group', { name: 'Stacje i łączność' }),
+      screen.getByRole('group', { name: 'Stacje i łączność' }),
     ).toBeInTheDocument()
 
-    await user.selectOptions(select, 'bts')
+    await user.click(await screen.findByRole('option', { name: 'BTS (połączone)' }))
 
     expect(
       within(dialog).queryByRole('button', { name: /Stacja A/ }),
@@ -258,6 +305,7 @@ describe('MapFeaturePanel', () => {
     expect(
       within(dialog).getByRole('button', { name: /BTS-1/ }),
     ).toBeInTheDocument()
+    expect(select).toHaveTextContent('BTS (połączone)')
   })
 
   it('calls onOpenChange(false) on the panel close button', async () => {

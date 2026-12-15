@@ -5,6 +5,7 @@ import { PanelLeftClose, PanelLeftOpen, RadioTower } from 'lucide-react'
 import { Breadcrumbs } from '@/components/layout/breadcrumbs'
 import { MobileBottomNav } from '@/components/layout/mobile-bottom-nav'
 import { SidebarNav } from '@/components/layout/sidebar-nav'
+import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
 import { ThemeToggle } from '@/theme/ThemeToggle'
@@ -143,13 +144,15 @@ export function AppShell({ children }: AppShellProps) {
           </div>
         </header>
 
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className="min-w-0 flex-1 px-4 pt-4 pb-[calc(4.5rem_+_env(safe-area-inset-bottom))] outline-none sm:px-6 lg:px-8 lg:py-6 lg:pb-6"
-        >
-          {children ?? <Outlet />}
-        </main>
+        <ShellMainContext.Provider value={true}>
+          <main
+            id="main-content"
+            tabIndex={-1}
+            className="min-w-0 flex-1 px-4 pt-4 pb-[calc(4.5rem_+_env(safe-area-inset-bottom))] outline-none sm:px-6 lg:px-8 lg:py-6 lg:pb-6"
+          >
+            {children ?? <Outlet />}
+          </main>
+        </ShellMainContext.Provider>
       </div>
 
       <MobileBottomNav />

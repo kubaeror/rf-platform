@@ -13,7 +13,7 @@ export function RequireAdmin() {
         role="alert"
         className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
       >
-        <h2 className="text-lg font-semibold">Brak dostępu</h2>
+        <h1 className="text-lg font-semibold">Brak dostępu</h1>
         <p className="text-sm text-muted-foreground">
           Nie masz uprawnień do wyświetlenia tej strony.
         </p>

@@ -281,15 +281,10 @@ function popupRowsHtml(rows: [string, string][]): string {
     .join('')
 }
 
-/**
- * Popup for one `atlas_probes` feature. Only the enriched MVT properties are
- * read: probe id, status, ASN v4, anchor flag, tags, country, first/last
- * connection and total uptime. Absent source values are hidden, never
- * rendered as invented coordinates or dates.
- */
-export function atlasProbePopupHtml(
+/** Polish tile rows shared by the map popup and accessible feature panel. */
+export function atlasProbeDetailRows(
   properties: Record<string, unknown>,
-): string {
+): [string, string][] {
   const rows: [string, string][] = []
   const probeId = text(properties.probe_id)
   const status = text(properties.status)
@@ -303,7 +298,6 @@ export function atlasProbePopupHtml(
   )
   const lastConnected = formatDateTime(text(properties.last_connected) ?? null)
   const uptime = formatAtlasUptime(properties.total_uptime)
-  const externalUrl = atlasProbeExternalUrl(properties.probe_id)
 
   if (probeId !== null) {
     rows.push(['ID', probeId])
@@ -333,6 +327,21 @@ export function atlasProbePopupHtml(
     rows.push(['Czas działania', uptime])
   }
   rows.push(['Atrybucja', ATLAS_ATTRIBUTION])
+
+  return rows
+}
+
+/**
+ * Popup for one `atlas_probes` feature. Only the enriched MVT properties are
+ * read: probe id, status, ASN v4, anchor flag, tags, country, first/last
+ * connection and total uptime. Absent source values are hidden, never
+ * rendered as invented coordinates or dates.
+ */
+export function atlasProbePopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const rows = atlasProbeDetailRows(properties)
+  const externalUrl = atlasProbeExternalUrl(properties.probe_id)
 
   const link = externalUrl
     ? `<p class="rf-popup__link"><a href="${escapeHtml(

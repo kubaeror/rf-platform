@@ -173,7 +173,7 @@ function uniqueJoined(
   return unique.length > 0 ? unique.join(separator) : EMPTY_VALUE
 }
 
-function detailRows(detail: BroadcastSiteDetail): [string, unknown][] {
+function detailRows(detail: BroadcastSiteDetail): [string, string][] {
   const transmitters = detail.transmitters
 
   return [
@@ -196,6 +196,29 @@ function detailRows(detail: BroadcastSiteDetail): [string, unknown][] {
       uniqueJoined(transmitters.map((row) => row.polarization)),
     ],
     ['Ważność', formatDvbValidRange(transmitters)],
+  ]
+}
+
+function rowText(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return EMPTY_VALUE
+  }
+
+  return String(value)
+}
+
+/** Polish tile rows shared by the map popup and accessible feature panel. */
+export function dvbSiteDetailRows(
+  properties: Record<string, unknown>,
+): [string, string][] {
+  return [
+    ['Stacja', rowText(properties.name)],
+    ['UKE ID', rowText(properties.external_id)],
+    ['Województwo', rowText(properties.voivodeship)],
+    ['Sieci', rowText(properties.network)],
+    ['Bloki', rowText(properties.block)],
+    ['ERP (maks.)', formatDvbErp(numberOrNull(properties.erp))],
+    ['Nadajniki', rowText(properties.transmitter_count)],
   ]
 }
 
@@ -234,15 +257,7 @@ export function dvbSitePopupHtml(
   properties: Record<string, unknown>,
   detail?: BroadcastSiteDetail | null,
 ): string {
-  const rows: [string, unknown][] = [
-    ['Stacja', properties.name],
-    ['UKE ID', properties.external_id],
-    ['Województwo', properties.voivodeship],
-    ['Sieci', properties.network],
-    ['Bloki', properties.block],
-    ['ERP (maks.)', formatDvbErp(numberOrNull(properties.erp))],
-    ['Nadajniki', properties.transmitter_count],
-  ]
+  const rows = dvbSiteDetailRows(properties)
 
   if (detail) {
     rows.push(...detailRows(detail))

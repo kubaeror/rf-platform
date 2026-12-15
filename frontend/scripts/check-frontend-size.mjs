@@ -125,6 +125,55 @@ if (!manifest[entryKey]) {
   fail(`manifest has no "${entryKey}" entry`)
 }
 
+// Production Nginx sends `script-src 'self'`, so the SPA shell must reference
+// only same-origin external scripts and the pre-paint theme bootstrap must be
+// emitted at /theme-init.js. Catch any inline classic script regression here
+// in the post-build gate, in addition to the source-level Vitest assertion.
+function assertNoInlineScripts(html, label) {
+  const inlineScripts = html.match(
+    /<script\b(?![^>]*\bsrc=)[^>]*>/gi,
+  )
+
+  if (inlineScripts && inlineScripts.length > 0) {
+    fail(
+      `${label} contains inline script tag(s) blocked by CSP script-src 'self': ${inlineScripts.join(', ')}`,
+    )
+  }
+}
+
+const sourceIndex = readFileSync(join(ROOT, 'index.html'), 'utf8')
+const distIndexPath = join(DIST_DIR, 'index.html')
+const nginxTemplatePath = join(ROOT, 'nginx.conf.template')
+
+if (!existsSync(distIndexPath)) {
+  fail(`missing ${distIndexPath}; run "npm run build" first.`)
+}
+
+const distIndex = readFileSync(distIndexPath, 'utf8')
+assertNoInlineScripts(sourceIndex, 'index.html')
+assertNoInlineScripts(distIndex, 'dist/index.html')
+
+if (!distIndex.includes('<script src="/theme-init.js"></script>')) {
+  fail('dist/index.html does not reference the self-hosted /theme-init.js script')
+}
+
+if (!existsSync(join(DIST_DIR, 'theme-init.js'))) {
+  fail('dist/theme-init.js is missing; public/theme-init.js must be copied by Vite')
+}
+
+const nginxTemplate = readFileSync(nginxTemplatePath, 'utf8')
+const csp = nginxTemplate.match(
+  /add_header Content-Security-Policy "([^"]+)"/,
+)?.[1]
+
+if (!csp || !/script-src 'self'(?:;|$)/.test(csp)) {
+  fail("nginx.conf.template must keep script-src 'self' in the CSP")
+}
+
+if (/script-src[^;]*'unsafe-inline'/.test(csp)) {
+  fail("nginx.conf.template CSP must not allow 'unsafe-inline' scripts")
+}
+
 const staticKeys = collectStaticChunks(manifest, entryKey)
 const entryFiles = new Set(
   [...staticKeys]

@@ -69,12 +69,11 @@ function popupRowsHtml(rows: [string, string][]): string {
     .join('')
 }
 
-/** Popup for one `satellite_positions` feature. No TLE or raw payload is read. */
-export function satellitePositionPopupHtml(
+/** Polish tile rows shared by the map popup and accessible feature panel. */
+export function satellitePositionDetailRows(
   properties: Record<string, unknown>,
-): string {
+): [string, string][] {
   const rows: [string, string][] = []
-  const name = text(properties.name)
   const norad = text(properties.norad_cat_id)
   const altitude = number(properties.altitude_km, 0)
   const velocity = number(properties.velocity_km_s, 2)
@@ -94,6 +93,15 @@ export function satellitePositionPopupHtml(
   }
   rows.push(['Atrybucja', CELESTRAK_ATTRIBUTION])
 
+  return rows
+}
+
+/** Popup for one `satellite_positions` feature. No TLE or raw payload is read. */
+export function satellitePositionPopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const name = text(properties.name)
+  const rows = satellitePositionDetailRows(properties)
   const title = name === null ? '' : `<p class="rf-popup__title">${escapeHtml(name)}</p>`
 
   return (

@@ -30,7 +30,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { apiErrorMessage } from '@/lib/apiErrors'
-import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
+import { EMPTY_VALUE, formatDateTime, safeExternalUrl } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
 import type { SortDirection, SourceSort, SourceStatus } from '@/types/api'
 
@@ -413,14 +413,18 @@ function SourceDetailDrawer({
             </DetailItem>
             <DetailItem label="Zasady / licencja (URL)" className="sm:col-span-2">
               {source.terms_url ? (
-                <a
-                  className="break-all underline underline-offset-4"
-                  href={source.terms_url}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {source.terms_url}
-                </a>
+                safeExternalUrl(source.terms_url) ? (
+                  <a
+                    className="break-all underline underline-offset-4"
+                    href={safeExternalUrl(source.terms_url) ?? undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {source.terms_url}
+                  </a>
+                ) : (
+                  <span className="break-all">{source.terms_url}</span>
+                )
               ) : (
                 EMPTY_VALUE
               )}

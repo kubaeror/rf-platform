@@ -7,6 +7,11 @@ import { LoadingState } from '@/components/data/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
+  MAP_POPOVER_BODY_CLASS,
+  MAP_POPOVER_PANEL_CLASS,
+  MAP_POPOVER_SAFE_AREA_CLASS,
+} from '@/features/map/mapPopover'
+import {
   EMPTY_VALUE,
   formatBearing,
   formatCount,
@@ -708,37 +713,44 @@ export function LiveDetailPopover({
   }
 
   return (
-    <div
-      ref={popoverRef}
-      role="dialog"
-      aria-labelledby="live-detail-title"
-      aria-describedby="live-detail-description"
-      data-testid="live-detail-popover"
-      className="absolute right-3 bottom-3 z-20 flex max-h-[calc(100%-1.5rem)] w-[22rem] max-w-[calc(100%-1.5rem)] flex-col gap-3 overflow-y-auto rounded-lg border border-border bg-card/95 p-3 shadow-lg"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h2 id="live-detail-title" className="text-sm font-semibold">
-            {title}
-          </h2>
-          <p id="live-detail-description" className="sr-only">
-            Szczegóły wybranego elementu live.
-          </p>
+    <div className={MAP_POPOVER_SAFE_AREA_CLASS}>
+      <div
+        ref={popoverRef}
+        role="dialog"
+        aria-labelledby="live-detail-title"
+        aria-describedby="live-detail-description"
+        data-testid="live-detail-popover"
+        className={MAP_POPOVER_PANEL_CLASS}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2 id="live-detail-title" className="text-sm font-semibold break-words">
+              {title}
+            </h2>
+            <p id="live-detail-description" className="sr-only">
+              Szczegóły wybranego elementu live.
+            </p>
+          </div>
+          <Button
+            ref={closeButtonRef}
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            aria-label="Zamknij szczegóły"
+            onClick={onClose}
+          >
+            <X aria-hidden="true" />
+          </Button>
         </div>
-        <Button
-          ref={closeButtonRef}
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-          aria-label="Zamknij szczegóły"
-          onClick={onClose}
-        >
-          <X aria-hidden="true" />
-        </Button>
-      </div>
 
-      {body}
+        <div
+          data-testid="live-detail-popover-body"
+          className={MAP_POPOVER_BODY_CLASS}
+        >
+          {body}
+        </div>
+      </div>
     </div>
   )
 }

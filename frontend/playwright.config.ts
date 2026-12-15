@@ -19,6 +19,7 @@ const fixtureProjects = [
   {
     name: 'app-desktop',
     testMatch: 'app/**/*.spec.ts',
+    testIgnore: 'app/overflow.spec.ts',
     use: {
       browserName: 'chromium' as const,
       viewport: { width: 1440, height: 900 },
@@ -30,6 +31,7 @@ const fixtureProjects = [
   {
     name: 'app-tablet',
     testMatch: 'app/**/*.spec.ts',
+    testIgnore: 'app/overflow.spec.ts',
     use: {
       browserName: 'chromium' as const,
       viewport: { width: 768, height: 1024 },
@@ -41,12 +43,35 @@ const fixtureProjects = [
   {
     name: 'app-mobile',
     testMatch: 'app/**/*.spec.ts',
+    testIgnore: 'app/overflow.spec.ts',
     use: {
       browserName: 'chromium' as const,
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 1,
       isMobile: true,
       hasTouch: true,
+    },
+  },
+  {
+    name: 'app-mobile-360',
+    testMatch: 'app/overflow.spec.ts',
+    use: {
+      browserName: 'chromium' as const,
+      viewport: { width: 360, height: 800 },
+      deviceScaleFactor: 1,
+      isMobile: true,
+      hasTouch: true,
+    },
+  },
+  {
+    name: 'app-desktop-1024',
+    testMatch: 'app/overflow.spec.ts',
+    use: {
+      browserName: 'chromium' as const,
+      viewport: { width: 1024, height: 768 },
+      deviceScaleFactor: 1,
+      isMobile: false,
+      hasTouch: false,
     },
   },
 ]

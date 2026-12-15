@@ -292,15 +292,19 @@ function numberOrNull(value: unknown): number | null {
   return Number.isFinite(number) ? number : null
 }
 
-/**
- * Popup for one PZK repeater. The MVT carries callsign, name, modes, status and
- * frequencies; the detail fetch adds the network name, location, updated time
- * and provenance. The attribution is always the exact PZK string.
- */
-export function amateurNodePopupHtml(
+function rowText(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return EMPTY_VALUE
+  }
+
+  return String(value)
+}
+
+/** Polish rows shared by the map popup and accessible feature panel. */
+export function amateurNodeDetailRows(
   properties: Record<string, unknown>,
   detail?: AmateurNode | null,
-): string {
+): [string, string][] {
   const modes = formatAmateurModes(
     (properties.modes as string | undefined) ?? detail?.modes,
   )
@@ -308,12 +312,11 @@ export function amateurNodePopupHtml(
   const offsetHz = numberOrNull(properties.offset_hz ?? detail?.offset_hz)
   const status =
     (properties.status as string | undefined) ?? detail?.status ?? null
-  const attribution = detail?.attribution ?? AMATEUR_PZK_ATTRIBUTION
 
-  const rows: [string, unknown][] = [
-    ['Znak wywoławczy', properties.callsign ?? detail?.callsign],
-    ['Nazwa', properties.name ?? detail?.name],
-    ['Sieć', detail?.network_name ?? 'PZK'],
+  return [
+    ['Znak wywoławczy', rowText(properties.callsign ?? detail?.callsign)],
+    ['Nazwa', rowText(properties.name ?? detail?.name)],
+    ['Sieć', rowText(detail?.network_name ?? 'PZK')],
     ['Tryby', modes],
     ['TX', formatFrequencyHz(freqHz)],
     ['RX', formatAmateurRxHz(freqHz, offsetHz)],
@@ -327,9 +330,25 @@ export function amateurNodePopupHtml(
         detail?.lon,
       ),
     ],
-    ['Aktualizacja', formatAmateurUpdated(detail?.last_seen_at, detail?.fetched_at)],
-    ['Atrybucja', attribution],
+    [
+      'Aktualizacja',
+      formatAmateurUpdated(detail?.last_seen_at, detail?.fetched_at),
+    ],
+    ['Atrybucja', detail?.attribution ?? AMATEUR_PZK_ATTRIBUTION],
   ]
+}
+
+/**
+ * Popup for one PZK repeater. The MVT carries callsign, name, modes, status and
+ * frequencies; the detail fetch adds the network name, location, updated time
+ * and provenance. The attribution is always the exact PZK string.
+ */
+export function amateurNodePopupHtml(
+  properties: Record<string, unknown>,
+  detail?: AmateurNode | null,
+): string {
+  const attribution = detail?.attribution ?? AMATEUR_PZK_ATTRIBUTION
+  const rows = amateurNodeDetailRows(properties, detail)
 
   return (
     `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl>` +

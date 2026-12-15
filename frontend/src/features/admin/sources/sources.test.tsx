@@ -288,6 +288,29 @@ describe('AdminSourcesPage', () => {
     expect(within(drawer).queryByText('super-secret')).not.toBeInTheDocument()
   })
 
+  it('renders an unsafe terms URL as plain text instead of a link', async () => {
+    const user = userEvent.setup()
+    server.use(
+      sourcesHandler(() => [
+        makeSource({ terms_url: 'javascript:alert(1)' }),
+      ]),
+    )
+
+    renderPage()
+    await user.click(
+      await screen.findByRole('button', { name: 'Szczegóły źródła RRL' }),
+    )
+
+    const drawer = await screen.findByTestId('source-detail-drawer')
+    expect(
+      within(drawer).getByText('javascript:alert(1)'),
+    ).toBeInTheDocument()
+    expect(
+      within(drawer).queryByRole('link', { name: 'javascript:alert(1)' }),
+    ).not.toBeInTheDocument()
+    expect(drawer.querySelector('a[href^="javascript:"]')).toBeNull()
+  })
+
   it('patches the flag and surfaces a license conflict', async () => {
     const user = userEvent.setup()
     const sources = [

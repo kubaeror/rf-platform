@@ -1,4 +1,42 @@
-import { EMPTY_VALUE, formatDate, safeExternalUrl } from '@/lib/format'
+import {
+  amateurNodeDetailRows,
+} from '@/features/amateur/amateur'
+import {
+  atlasProbeDetailRows,
+} from '@/features/atlas/atlas'
+import {
+  DAB_ATTRIBUTION,
+  DAB_LICENSE,
+  dabSiteDetailRows,
+} from '@/features/broadcast/dab'
+import {
+  DVB_ATTRIBUTION,
+  DVB_LICENSE,
+  dvbSiteDetailRows,
+} from '@/features/broadcast/dvb'
+import { formatBtsConfidence } from '@/features/bts/bts'
+import { cellSiteDetailRows } from '@/features/cells/cells'
+import {
+  airQualityCategoryLabel,
+  airQualityDetailRows,
+} from '@/features/environment/airQuality'
+import {
+  bathymetryDetailRows,
+  habitatDetailRows,
+  maritimeFeatureDetailRows,
+  maritimeFeatureTypeLabel,
+  maritimeStatusLabel,
+} from '@/features/maritime/maritime'
+import { drapDetailRows } from '@/features/propagation/drapLayer'
+import { satellitePositionDetailRows } from '@/features/satellites/satellitePositions'
+import {
+  EMPTY_VALUE,
+  formatBearing,
+  formatCount,
+  formatDate,
+  formatMeters,
+  safeExternalUrl,
+} from '@/lib/format'
 import {
   labelOf,
   UNKNOWN_LABEL,
@@ -13,6 +51,7 @@ import {
   LORAWAN_ATTRIBUTION,
 } from '@/lib/lorawan'
 
+import { layerLabelForStyleLayer } from './layerCatalog'
 import { LAYER_IDS } from './mapLayers'
 
 /** One translated label/value row in a map feature popup or details panel. */
@@ -85,6 +124,73 @@ const LINK_LAYERS = new Set<string>([
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
 ])
+const BTS_SITE_LAYERS = new Set<string>([
+  LAYER_IDS.btsSiteCircles,
+  LAYER_IDS.btsSiteLabels,
+])
+const LIVE_REPEATER_LAYERS = new Set<string>([
+  LAYER_IDS.liveRepeaterCircles,
+  LAYER_IDS.liveRepeaterLabels,
+])
+const LIVE_SONDE_LAYERS = new Set<string>([
+  LAYER_IDS.liveSondeCircles,
+  LAYER_IDS.liveSondeLabels,
+])
+const LIVE_APRS_LAYERS = new Set<string>([
+  LAYER_IDS.liveAprsCircles,
+  LAYER_IDS.liveAprsLabels,
+])
+const WEBSDR_LAYERS = new Set<string>([
+  LAYER_IDS.webSdrCircles,
+  LAYER_IDS.webSdrLabels,
+])
+const AIR_QUALITY_LAYERS = new Set<string>([
+  LAYER_IDS.airQualityCircles,
+])
+const BROADCAST_DAB_LAYERS = new Set<string>([
+  LAYER_IDS.broadcastSiteCircles,
+])
+const BROADCAST_DVB_LAYERS = new Set<string>([
+  LAYER_IDS.broadcastDvbSiteCircles,
+])
+const AMATEUR_LAYERS = new Set<string>([LAYER_IDS.amateurNodeCircles])
+const ATLAS_LAYERS = new Set<string>([LAYER_IDS.atlasProbeCircles])
+const CELL_LAYERS = new Set<string>([LAYER_IDS.cellSiteCircles])
+const SATELLITE_LAYERS = new Set<string>([
+  LAYER_IDS.satellitePositionCircles,
+])
+const DRAP_LAYERS = new Set<string>([LAYER_IDS.drapHaf])
+const MARITIME_FEATURE_LAYERS = new Set<string>([
+  LAYER_IDS.maritimeZoneFill,
+  LAYER_IDS.maritimeZoneLines,
+  LAYER_IDS.maritimePortFill,
+  LAYER_IDS.maritimePortLines,
+  LAYER_IDS.maritimePortCircles,
+  LAYER_IDS.maritimeFeatureAreaFill,
+  LAYER_IDS.maritimeFeatureAreaLines,
+  LAYER_IDS.maritimeFeatureRouteLines,
+  LAYER_IDS.maritimeFeatureCableLines,
+  LAYER_IDS.maritimeFeatureWreckCircles,
+  LAYER_IDS.humanActivityAreaFill,
+  LAYER_IDS.humanActivityAreaLines,
+  LAYER_IDS.humanActivityPipelineLines,
+  LAYER_IDS.humanActivityPointCircles,
+])
+const MARITIME_BATHYMETRY_LAYERS = new Set<string>([
+  LAYER_IDS.bathymetryLines,
+])
+const MARITIME_HABITAT_LAYERS = new Set<string>([
+  LAYER_IDS.seabedHabitatFill,
+  LAYER_IDS.seabedHabitatLines,
+])
+const OVERLAY_LAYERS = new Set<string>([
+  LAYER_IDS.selectedHalo,
+  LAYER_IDS.scanCircle,
+  LAYER_IDS.sondeTrackLine,
+  LAYER_IDS.sondeHalo,
+  LAYER_IDS.losLine,
+  LAYER_IDS.losTarget,
+])
 
 const OSM_CATEGORY_LABELS: Record<string, string> = {
   TOWER: 'Wieża',
@@ -119,10 +225,121 @@ function textValue(value: unknown): string | null {
   }
 
   if (typeof value === 'boolean') {
-    return value ? 'true' : 'false'
+    return value ? 'Tak' : 'Nie'
   }
 
   return null
+}
+
+function numericValue(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') {
+    return null
+  }
+
+  const numeric = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(numeric) ? numeric : null
+}
+
+function booleanLabel(value: unknown): string {
+  if (typeof value === 'boolean') {
+    return value ? 'Tak' : 'Nie'
+  }
+
+  if (value === 1 || value === '1' || value === 'true') {
+    return 'Tak'
+  }
+
+  if (value === 0 || value === '0' || value === 'false') {
+    return 'Nie'
+  }
+
+  return EMPTY_VALUE
+}
+
+function networkTypesLabel(value: unknown): string {
+  const values = Array.isArray(value)
+    ? value
+    : (textValue(value)?.split(',') ?? [])
+
+  const labels = values
+    .map((entry) => textValue(entry))
+    .filter((entry): entry is string => entry !== null)
+    .map((entry) => labelOf('btsNetworkType', entry.trim()))
+
+  return labels.length > 0 ? labels.join(', ') : EMPTY_VALUE
+}
+
+function usersLabel(users: unknown, usersMax: unknown): string {
+  const current = numericValue(users)
+  const maximum = numericValue(usersMax)
+
+  if (current === null) {
+    return EMPTY_VALUE
+  }
+
+  const currentLabel = formatCount(current)
+  return maximum === null
+    ? currentLabel
+    : `${currentLabel} / ${formatCount(maximum)}`
+}
+
+function webSdrApiLabel(value: unknown): string {
+  const api = numericValue(value)
+
+  if (api === null) {
+    return EMPTY_VALUE
+  }
+
+  if (api === 0) {
+    return 'Tylko web'
+  }
+
+  if (api > 0) {
+    return `API: ${api}`
+  }
+
+  return 'API: nieznane'
+}
+
+function speedKmhLabel(value: unknown): string {
+  const speed = numericValue(value)
+
+  if (speed === null) {
+    return EMPTY_VALUE
+  }
+
+  return `${speed.toLocaleString('pl-PL', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  })} km/h`
+}
+
+function temperatureLabel(value: unknown): string {
+  const temperature = numericValue(value)
+
+  if (temperature === null) {
+    return EMPTY_VALUE
+  }
+
+  return `${temperature.toLocaleString('pl-PL', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  })} °C`
+}
+
+function symbolLabel(table: unknown, code: unknown): string {
+  const symbolTable = textValue(table)
+  const symbolCode = textValue(code)
+
+  if (symbolTable === null && symbolCode === null) {
+    return EMPTY_VALUE
+  }
+
+  return `${symbolTable ?? ''}${symbolCode ?? ''}`
+}
+
+function featureRows(rows: [string, string][]): FeatureDetail[] {
+  return rows.map(([label, value]) => ({ label, value }))
 }
 
 function valueOrEmpty(value: unknown): string {
@@ -203,7 +420,15 @@ function meshLastSeen(value: unknown): string {
   }
 
   if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = new Date(value)
+    const trimmed = value.trim()
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const epoch = Number(trimmed)
+      if (Number.isFinite(epoch)) {
+        return new Date(epoch * 1000).toLocaleString('pl-PL')
+      }
+    }
+
+    const parsed = new Date(trimmed)
     if (!Number.isNaN(parsed.getTime())) {
       return parsed.toLocaleString('pl-PL')
     }
@@ -231,7 +456,7 @@ function meshConfidence(value: unknown): string {
 function rowsForLayer(
   layerId: string,
   properties: Record<string, unknown>,
-): FeatureDetail[] {
+): FeatureDetail[] | null {
   if (NETWORK_SITE_LAYERS.has(layerId)) {
     return [
       { label: 'Kategoria', value: valueOrEmpty(properties.site_category) },
@@ -439,7 +664,196 @@ function rowsForLayer(
     ]
   }
 
-  return []
+  if (BTS_SITE_LAYERS.has(layerId)) {
+    return [
+      { label: 'Klucz stacji', value: valueOrEmpty(properties.site_key) },
+      {
+        label: 'Operator',
+        value: translated('btsOperator', properties.operator_key),
+      },
+      {
+        label: 'Stan dopasowania',
+        value: translated('btsMatch', properties.match_state),
+      },
+      {
+        label: 'Pewność',
+        value: formatBtsConfidence(numericValue(properties.confidence)),
+      },
+      {
+        label: 'Status',
+        value: translated('btsStatus', properties.status),
+      },
+      {
+        label: 'Typy sieci',
+        value: networkTypesLabel(properties.network_types),
+      },
+      {
+        label: 'Pozwolenie UKE',
+        value: booleanLabel(properties.has_uke),
+      },
+      {
+        label: 'Obserwacja OpenCelliD',
+        value: booleanLabel(properties.has_opencellid),
+      },
+    ]
+  }
+
+  if (DRAP_LAYERS.has(layerId)) {
+    return featureRows(drapDetailRows(properties))
+  }
+
+  if (AIR_QUALITY_LAYERS.has(layerId)) {
+    return featureRows(airQualityDetailRows(properties))
+  }
+
+  if (BROADCAST_DAB_LAYERS.has(layerId)) {
+    return featureRows([
+      ...dabSiteDetailRows(properties),
+      ['Licencja', DAB_LICENSE],
+      ['Atrybucja', DAB_ATTRIBUTION],
+    ])
+  }
+
+  if (BROADCAST_DVB_LAYERS.has(layerId)) {
+    return featureRows([
+      ...dvbSiteDetailRows(properties),
+      ['Licencja', DVB_LICENSE],
+      ['Atrybucja', DVB_ATTRIBUTION],
+    ])
+  }
+
+  if (AMATEUR_LAYERS.has(layerId)) {
+    return featureRows(amateurNodeDetailRows(properties))
+  }
+
+  if (ATLAS_LAYERS.has(layerId)) {
+    return featureRows(atlasProbeDetailRows(properties))
+  }
+
+  if (CELL_LAYERS.has(layerId)) {
+    return featureRows(cellSiteDetailRows(properties))
+  }
+
+  if (SATELLITE_LAYERS.has(layerId)) {
+    return featureRows(satellitePositionDetailRows(properties))
+  }
+
+  if (MARITIME_FEATURE_LAYERS.has(layerId)) {
+    return featureRows(maritimeFeatureDetailRows(properties))
+  }
+
+  if (MARITIME_BATHYMETRY_LAYERS.has(layerId)) {
+    return featureRows(bathymetryDetailRows(properties))
+  }
+
+  if (MARITIME_HABITAT_LAYERS.has(layerId)) {
+    return featureRows(habitatDetailRows(properties))
+  }
+
+  if (LIVE_REPEATER_LAYERS.has(layerId)) {
+    return [
+      { label: 'Identyfikator', value: valueOrEmpty(properties.id) },
+      {
+        label: 'Znak wywoławczy',
+        value: valueOrEmpty(properties.callsign),
+      },
+      { label: 'Nazwa', value: valueOrEmpty(properties.name) },
+      {
+        label: 'Rodzaj',
+        value: translated('repeaterKind', properties.repeater_kind),
+      },
+      { label: 'Status', value: translated('liveStatus', properties.status) },
+      {
+        label: 'Źródło',
+        value: translated('liveSource', properties.source_type),
+      },
+      {
+        label: 'Częstotliwość TX',
+        value: frequencyLabel(properties.freq_tx_hz),
+      },
+    ]
+  }
+
+  if (LIVE_SONDE_LAYERS.has(layerId)) {
+    return [
+      { label: 'Serial', value: valueOrEmpty(properties.serial) },
+      { label: 'Status', value: translated('liveStatus', properties.status) },
+      { label: 'Typ sondy', value: valueOrEmpty(properties.sonde_type) },
+      {
+        label: 'Częstotliwość',
+        value: frequencyLabel(properties.frequency_hz),
+      },
+      {
+        label: 'Wysokość',
+        value: formatMeters(numericValue(properties.latest_alt_m)),
+      },
+    ]
+  }
+
+  if (LIVE_APRS_LAYERS.has(layerId)) {
+    const rows: FeatureDetail[] = [
+      {
+        label: 'Znak wywoławczy',
+        value: valueOrEmpty(properties.callsign),
+      },
+      {
+        label: 'Typ pakietu',
+        value: translated('aprsPacketType', properties.packet_type),
+      },
+      {
+        label: 'Wysokość',
+        value: formatMeters(numericValue(properties.altitude_m)),
+      },
+      { label: 'Prędkość', value: speedKmhLabel(properties.speed_kmh) },
+      {
+        label: 'Kurs',
+        value: formatBearing(numericValue(properties.course_deg)),
+      },
+      {
+        label: 'Symbol',
+        value: symbolLabel(properties.symbol_table, properties.symbol_code),
+      },
+      {
+        label: 'Pewność',
+        value: translated('dataQuality', properties.confidence),
+      },
+      {
+        label: 'Ostatnio widziany',
+        value: meshLastSeen(properties.last_seen),
+      },
+      { label: 'Pogoda', value: booleanLabel(properties.has_weather) },
+    ]
+
+    if (properties.temp_c !== null && properties.temp_c !== undefined) {
+      rows.push({
+        label: 'Temperatura',
+        value: temperatureLabel(properties.temp_c),
+      })
+    }
+
+    return rows
+  }
+
+  if (WEBSDR_LAYERS.has(layerId)) {
+    return [
+      { label: 'Nazwa', value: valueOrEmpty(properties.name) },
+      { label: 'Identyfikator', value: valueOrEmpty(properties.id) },
+      { label: 'Typ', value: translated('webSdrType', properties.sdr_type) },
+      { label: 'Status', value: translated('liveStatus', properties.status) },
+      { label: 'Pasma', value: valueOrEmpty(properties.bands) },
+      {
+        label: 'Użytkownicy',
+        value: usersLabel(properties.users, properties.users_max),
+      },
+      { label: 'API', value: webSdrApiLabel(properties.ext_api) },
+    ]
+  }
+
+  if (OVERLAY_LAYERS.has(layerId)) {
+    return []
+  }
+
+  return null
 }
 
 /** Turn a raw tile key into a human-readable, non-raw primary label. */
@@ -492,7 +906,7 @@ export function buildFeatureDetail(
   properties: Record<string, unknown>,
 ): FeatureDetail[] {
   const rows = rowsForLayer(layerId, properties)
-  if (rows.length > 0) {
+  if (rows !== null) {
     return rows
   }
 
@@ -638,11 +1052,28 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.webSdrLabels]: 'WebSDR',
   [LAYER_IDS.maritimeZoneFill]: 'Strefa morska',
   [LAYER_IDS.maritimeZoneLines]: 'Strefa morska',
+  [LAYER_IDS.maritimePortFill]: 'Port',
+  [LAYER_IDS.maritimePortLines]: 'Port',
   [LAYER_IDS.maritimePortCircles]: 'Port',
   [LAYER_IDS.maritimeFeatureAreaFill]: 'Obszar morski',
+  [LAYER_IDS.maritimeFeatureAreaLines]: 'Obszar morski',
+  [LAYER_IDS.maritimeFeatureRouteLines]: 'Szlak żeglugowy',
+  [LAYER_IDS.maritimeFeatureCableLines]: 'Kabel/rurociąg',
+  [LAYER_IDS.maritimeFeatureWreckCircles]: 'Wrak',
   [LAYER_IDS.bathymetryLines]: 'Batymetria',
   [LAYER_IDS.seabedHabitatFill]: 'Siedlisko denne',
+  [LAYER_IDS.seabedHabitatLines]: 'Siedlisko denne',
+  [LAYER_IDS.humanActivityAreaFill]: 'Aktywność człowieka',
+  [LAYER_IDS.humanActivityAreaLines]: 'Aktywność człowieka',
+  [LAYER_IDS.humanActivityPipelineLines]: 'Rurociąg',
+  [LAYER_IDS.humanActivityPointCircles]: 'Punkt aktywności człowieka',
   [LAYER_IDS.drapHaf]: 'D-RAP HAF',
+  [LAYER_IDS.sondeTrackLine]: 'Trasa sondy',
+  [LAYER_IDS.sondeHalo]: 'Sonda',
+  [LAYER_IDS.selectedHalo]: 'Zaznaczenie',
+  [LAYER_IDS.scanCircle]: 'Obszar skanu',
+  [LAYER_IDS.losLine]: 'Linia LOS',
+  [LAYER_IDS.losTarget]: 'Cel LOS',
 }
 
 const TITLE_KEYS = [
@@ -679,9 +1110,6 @@ function firstText(
   return null
 }
 
-const AMATEUR_LAYER_IDS = new Set<string>([LAYER_IDS.amateurNodeCircles])
-const ATLAS_LAYER_IDS = new Set<string>([LAYER_IDS.atlasProbeCircles])
-
 const STATUS_GROUPS: Record<string, LabelGroup> = {
   [LAYER_IDS.networkSiteCircles]: 'btsStatus',
   [LAYER_IDS.btsSiteCircles]: 'btsStatus',
@@ -697,14 +1125,20 @@ function subtitleForLayer(
     if (STATUS_GROUPS[layerId]) {
       return translated(STATUS_GROUPS[layerId]!, status)
     }
-    if (AMATEUR_LAYER_IDS.has(layerId)) {
+    if (AMATEUR_LAYERS.has(layerId)) {
       return translated('amateurStatus', status)
     }
-    if (ATLAS_LAYER_IDS.has(layerId)) {
+    if (ATLAS_LAYERS.has(layerId)) {
       return translated('atlasStatus', status)
     }
-    if (LAYER_TITLES[layerId] === 'Stacja' || LAYER_TITLES[layerId] === 'Łącze' || LAYER_TITLES[layerId] === 'Wygasłe łącze') {
+    if (
+      STATION_LAYERS.has(layerId) ||
+      LINK_LAYERS.has(layerId)
+    ) {
       return translated('stationStatus', status)
+    }
+    if (MARITIME_FEATURE_LAYERS.has(layerId)) {
+      return maritimeStatusLabel(status)
     }
     if (LORAWAN_LAYERS.has(layerId)) {
       return formatLorawanOnline(properties.online)
@@ -713,6 +1147,22 @@ function subtitleForLayer(
       return translated('meshRole', properties.role)
     }
     return translated('liveStatus', status)
+  }
+
+  if (AIR_QUALITY_LAYERS.has(layerId)) {
+    const aqi = numericValue(properties.aqi)
+    const category =
+      typeof properties.category === 'string' ? properties.category : null
+    if (aqi !== null || category) {
+      return airQualityCategoryLabel(category, aqi)
+    }
+  }
+
+  if (MARITIME_FEATURE_LAYERS.has(layerId)) {
+    const type = maritimeFeatureTypeLabel(properties.feature_type)
+    if (type !== EMPTY_VALUE) {
+      return type
+    }
   }
 
   if (AIRPORT_LAYERS.has(layerId)) {
@@ -771,7 +1221,10 @@ export function buildFeatureSummary(
     `${layerId}:${lngLat[0]},${lngLat[1]}`
 
   const title =
-    firstText(properties, TITLE_KEYS) ?? LAYER_TITLES[layerId] ?? layerId
+    firstText(properties, TITLE_KEYS) ??
+    LAYER_TITLES[layerId] ??
+    layerLabelForStyleLayer(layerId) ??
+    'Obiekt mapy'
   const subtitle = subtitleForLayer(layerId, properties)
 
   return {

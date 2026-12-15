@@ -12,6 +12,11 @@ import { LoadingState } from '@/components/data/loading-state'
 import { StatusBadge } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  MAP_POPOVER_BODY_CLASS,
+  MAP_POPOVER_PANEL_CLASS,
+  MAP_POPOVER_SAFE_AREA_CLASS,
+} from '@/features/map/mapPopover'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatDateTime } from '@/lib/format'
 import type { BtsSiteDetail } from '@/types/api'
@@ -235,42 +240,49 @@ export function BtsMapPopover({ siteKey, onClose }: BtsMapPopoverProps) {
   }
 
   return (
-    <div
-      ref={popoverRef}
-      role="dialog"
-      aria-labelledby="bts-map-title"
-      aria-describedby="bts-map-description"
-      data-testid="bts-map-popover"
-      className="absolute right-3 bottom-3 z-20 flex max-h-[calc(100%-1.5rem)] w-[22rem] max-w-[calc(100%-1.5rem)] flex-col gap-3 overflow-y-auto rounded-lg border border-border bg-card/95 p-3 shadow-lg"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 id="bts-map-title" className="text-sm font-semibold break-words">
-            {site
-              ? btsOperatorLabel(site.operator_key, site.operator_name)
-              : 'BTS'}
-          </h2>
-          <p className="font-mono text-[0.7rem] break-all text-muted-foreground">
-            {siteKey}
-          </p>
-          <p id="bts-map-description" className="sr-only">
-            Szczegóły wybranej stacji bazowej BTS.
-          </p>
+    <div className={MAP_POPOVER_SAFE_AREA_CLASS}>
+      <div
+        ref={popoverRef}
+        role="dialog"
+        aria-labelledby="bts-map-title"
+        aria-describedby="bts-map-description"
+        data-testid="bts-map-popover"
+        className={MAP_POPOVER_PANEL_CLASS}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2 id="bts-map-title" className="text-sm font-semibold break-words">
+              {site
+                ? btsOperatorLabel(site.operator_key, site.operator_name)
+                : 'BTS'}
+            </h2>
+            <p className="font-mono text-[0.7rem] break-all text-muted-foreground">
+              {siteKey}
+            </p>
+            <p id="bts-map-description" className="sr-only">
+              Szczegóły wybranej stacji bazowej BTS.
+            </p>
+          </div>
+          <Button
+            ref={closeButtonRef}
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            aria-label="Zamknij szczegóły BTS"
+            onClick={onClose}
+          >
+            <X aria-hidden="true" />
+          </Button>
         </div>
-        <Button
-          ref={closeButtonRef}
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-          aria-label="Zamknij szczegóły BTS"
-          onClick={onClose}
-        >
-          <X aria-hidden="true" />
-        </Button>
-      </div>
 
-      {body}
+        <div
+          data-testid="bts-map-popover-body"
+          className={MAP_POPOVER_BODY_CLASS}
+        >
+          {body}
+        </div>
+      </div>
     </div>
   )
 }

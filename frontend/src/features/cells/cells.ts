@@ -154,6 +154,49 @@ function numberOrNull(value: unknown): number | null {
   return Number.isFinite(number) ? number : null
 }
 
+/** Polish tile rows shared by the map popup and accessible feature panel. */
+export function cellSiteDetailRows(
+  properties: Record<string, unknown>,
+): [string, string][] {
+  const rows: [string, string][] = []
+  const radio = text(properties.radio)
+  const mcc = formatCellNumber(properties.mcc)
+  const mnc = formatCellNumber(properties.mnc)
+  const lac = formatCellNumber(properties.lac)
+  const cid = formatCellNumber(properties.cell_id)
+  const externalId = text(properties.external_id)
+  const range = formatCellRange(properties.range_m)
+  const samples = formatCellNumber(properties.samples)
+
+  if (radio !== null) {
+    rows.push(['Radio', cellRadioLabel(properties.radio)])
+  }
+  if (mcc !== EMPTY_VALUE) {
+    rows.push(['MCC', mcc])
+  }
+  if (mnc !== EMPTY_VALUE) {
+    rows.push(['MNC', mnc])
+  }
+  if (lac !== EMPTY_VALUE) {
+    rows.push(['LAC', lac])
+  }
+  if (cid !== EMPTY_VALUE) {
+    rows.push(['CID', cid])
+  }
+  if (externalId !== null) {
+    rows.push(['Identyfikator OpenCelliD', externalId])
+  }
+  if (range !== EMPTY_VALUE) {
+    rows.push(['Zasięg', range])
+  }
+  if (samples !== EMPTY_VALUE) {
+    rows.push(['Próbki', samples])
+  }
+  rows.push(['Atrybucja', CELLS_ATTRIBUTION])
+
+  return rows
+}
+
 /** Polish label for a stored OpenCelliD radio value. */
 export function cellRadioLabel(value: unknown): string {
   const raw = text(value)
@@ -237,41 +280,7 @@ function popupRowsHtml(rows: [string, string][]): string {
 export function cellSitePopupHtml(
   properties: Record<string, unknown>,
 ): string {
-  const rows: [string, string][] = []
-  const radio = text(properties.radio)
-  const mcc = formatCellNumber(properties.mcc)
-  const mnc = formatCellNumber(properties.mnc)
-  const lac = formatCellNumber(properties.lac)
-  const cid = formatCellNumber(properties.cell_id)
-  const externalId = text(properties.external_id)
-  const range = formatCellRange(properties.range_m)
-  const samples = formatCellNumber(properties.samples)
-
-  if (radio !== null) {
-    rows.push(['Radio', radio])
-  }
-  if (mcc !== EMPTY_VALUE) {
-    rows.push(['MCC', mcc])
-  }
-  if (mnc !== EMPTY_VALUE) {
-    rows.push(['MNC', mnc])
-  }
-  if (lac !== EMPTY_VALUE) {
-    rows.push(['LAC', lac])
-  }
-  if (cid !== EMPTY_VALUE) {
-    rows.push(['CID', cid])
-  }
-  if (externalId !== null) {
-    rows.push(['Identyfikator OpenCelliD', externalId])
-  }
-  if (range !== EMPTY_VALUE) {
-    rows.push(['Zasięg', range])
-  }
-  if (samples !== EMPTY_VALUE) {
-    rows.push(['Próbki', samples])
-  }
-  rows.push(['Atrybucja', CELLS_ATTRIBUTION])
+  const rows = cellSiteDetailRows(properties)
 
   return (
     `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl>` +

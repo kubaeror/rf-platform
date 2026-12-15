@@ -235,6 +235,23 @@ describe('MapPage URL as source of truth', () => {
     })
   })
 
+  it('applies BTS deep-link layers from the URL without resetting other selected layers', async () => {
+    const { router } = renderApp({
+      route:
+        '/map?bts=uke%3A1111111111111111&layers=bts,cell-sites',
+    })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+
+    await waitFor(() => {
+      const filters = useUiStore.getState().filters
+      expect(filters.showBtsSites).toBe(true)
+      expect(filters.showCellSites).toBe(true)
+      expect(filters.showStations).toBe(false)
+    })
+    expect(mapParams(router).get('layers')).toBe('bts,cell-sites')
+  })
+
   it('opens AnalysisPanel on the matching tab from map tool buttons and keeps tool arming', async () => {
     const { router } = renderApp({ route: '/map' })
     const user = userEvent.setup()

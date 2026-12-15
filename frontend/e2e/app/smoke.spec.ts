@@ -65,6 +65,22 @@ test.describe('fixture route smoke and axe', () => {
     })
   }
 
+  test('unknown route renders a Polish 404 with one h1, main landmark, no overflow, and passes axe', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/nie-istnieje')
+    await waitForRouteReady(page, { heading: 'Nie znaleziono strony' })
+    await expect(page.getByTestId('not-found')).toBeVisible()
+    await expect(page.locator('main')).toBeVisible()
+    await expectSingleH1(page, 'Nie znaleziono strony')
+    await expectNoHorizontalOverflow(page)
+    issues.expectClean()
+    await expectNoSeriousAxeViolations(page)
+  })
+
   test('root and open-data index redirects reach their default routes', async ({
     page,
   }) => {

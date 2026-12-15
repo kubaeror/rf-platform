@@ -362,39 +362,36 @@ function popupRowsHtml(rows: [string, unknown][]): string {
     .join('')
 }
 
-function sourceRows(properties: Record<string, unknown>): [string, unknown][] {
+function rowText(value: unknown): string {
+  return text(value) ?? EMPTY_VALUE
+}
+
+function sourceRows(properties: Record<string, unknown>): [string, string][] {
   const source = text(properties.source)
 
   return [
     ['Źródło', maritimeSourceLabel(source)],
     [
       'Licencja',
-      text(properties.license) ?? maritimeLicense(source) ?? EMPTY_VALUE,
+      rowText(text(properties.license) ?? maritimeLicense(source)),
     ],
     [
       'Atrybucja',
-      text(properties.attribution) ??
-        maritimeAttribution(source) ??
-        EMPTY_VALUE,
+      rowText(text(properties.attribution) ?? maritimeAttribution(source)),
     ],
   ]
 }
 
-/**
- * Popup for any `maritime_features` / `maritime_ports` / `maritime_zones` /
- * `human_activities` feature. Dimensions are read as strings from the MVT and
- * parsed here; absent values stay an em dash. SIPAM free-text keys are never
- * read, even if an old tile happened to carry them.
- */
-export function maritimeFeaturePopupHtml(
+/** Polish rows shared by the map popup and accessible feature panel. */
+export function maritimeFeatureDetailRows(
   properties: Record<string, unknown>,
-): string {
-  const rows: [string, unknown][] = [
-    ['Nazwa', properties.name],
-    ['Nazwa skrócona', properties.name_short],
+): [string, string][] {
+  return [
+    ['Nazwa', rowText(properties.name)],
+    ['Nazwa skrócona', rowText(properties.name_short)],
     ['Typ', maritimeFeatureTypeLabel(properties.feature_type)],
     ['Status', maritimeStatusLabel(properties.status)],
-    ['Kod typu portu', properties.port_type_code],
+    ['Kod typu portu', rowText(properties.port_type_code)],
     [
       'Głębokość',
       formatMaritimeMetric(
@@ -441,19 +438,38 @@ export function maritimeFeaturePopupHtml(
     ],
     ...sourceRows(properties),
   ]
+}
+
+/**
+ * Popup for any `maritime_features` / `maritime_ports` / `maritime_zones` /
+ * `human_activities` feature. Dimensions are read as strings from the MVT and
+ * parsed here; absent values stay an em dash. SIPAM free-text keys are never
+ * read, even if an old tile happened to carry them.
+ */
+export function maritimeFeaturePopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const rows = maritimeFeatureDetailRows(properties)
 
   return `<div class="rf-popup"><dl>${popupRowsHtml(rows)}</dl></div>`
+}
+
+/** Polish rows shared by the bathymetry popup and accessible feature panel. */
+export function bathymetryDetailRows(
+  properties: Record<string, unknown>,
+): [string, string][] {
+  return [
+    ['Identyfikator', rowText(properties.external_id)],
+    ['Wysokość', formatMaritimeMetric(properties.elevation_m, 'm', 0)],
+    ...sourceRows(properties),
+  ]
 }
 
 /** Bathymetry contour popup. The not-for-navigation warning is mandatory. */
 export function bathymetryPopupHtml(
   properties: Record<string, unknown>,
 ): string {
-  const rows: [string, unknown][] = [
-    ['Identyfikator', properties.external_id],
-    ['Wysokość', formatMaritimeMetric(properties.elevation_m, 'm', 0)],
-    ...sourceRows(properties),
-  ]
+  const rows = bathymetryDetailRows(properties)
 
   return (
     `<div class="rf-popup">` +
@@ -463,22 +479,29 @@ export function bathymetryPopupHtml(
   )
 }
 
+/** Polish rows shared by the habitat popup and accessible feature panel. */
+export function habitatDetailRows(
+  properties: Record<string, unknown>,
+): [string, string][] {
+  return [
+    ['Kod EUNIS', rowText(properties.eunis2019_code)],
+    ['Poziom 2', rowText(properties.eunis_level2)],
+    ['Substrat', maritimeSubstrateLabel(properties.substrate)],
+    ['Biozona', maritimeBiozoneLabel(properties.biozone)],
+    ['Klasa energii', rowText(properties.energy_class)],
+    ['Zasolenie', rowText(properties.salinity)],
+    ['Tlen', rowText(properties.oxygen)],
+    ['MSFD BBHT', rowText(properties.msfd_bbht)],
+    ['Pewność', maritimeConfidenceLabel(properties.confidence)],
+    ...sourceRows(properties),
+  ]
+}
+
 /** Modelled EUSeaMap habitat polygon popup. */
 export function habitatPopupHtml(
   properties: Record<string, unknown>,
 ): string {
-  const rows: [string, unknown][] = [
-    ['Kod EUNIS', properties.eunis2019_code],
-    ['Poziom 2', properties.eunis_level2],
-    ['Substrat', maritimeSubstrateLabel(properties.substrate)],
-    ['Biozona', maritimeBiozoneLabel(properties.biozone)],
-    ['Klasa energii', properties.energy_class],
-    ['Zasolenie', properties.salinity],
-    ['Tlen', properties.oxygen],
-    ['MSFD BBHT', properties.msfd_bbht],
-    ['Pewność', maritimeConfidenceLabel(properties.confidence)],
-    ...sourceRows(properties),
-  ]
+  const rows = habitatDetailRows(properties)
 
   return (
     `<div class="rf-popup">` +

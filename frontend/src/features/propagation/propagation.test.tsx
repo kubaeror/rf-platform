@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import type { ForwardedRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
-import { Route, Routes } from 'react-router-dom'
+import { Route, Routes, useLocation } from 'react-router-dom'
 
 import { LayerManager } from '@/features/map/LayerManager'
 import { useUiStore } from '@/stores/ui'
@@ -35,6 +36,33 @@ import { Sparkline } from './Sparkline'
 
 const AS_OF = '2026-12-04T09:20:00Z'
 const ALERT_AT = '2026-12-04T08:45:00Z'
+
+const mapViewProps = vi.hoisted(() => ({
+  current: null as Record<string, unknown> | null,
+}))
+
+vi.mock('@/features/map/MapView', async () => {
+  const React = await import('react')
+
+  return {
+    MapView: React.forwardRef(function MockMapView(
+      props: Record<string, unknown>,
+      ref: ForwardedRef<{ flyTo: () => void }>,
+    ) {
+      // eslint-disable-next-line react-hooks/immutability
+      mapViewProps.current = props
+      React.useImperativeHandle(ref, () => ({ flyTo: () => {} }), [])
+
+      return React.createElement('div', { 'data-testid': 'map-view' })
+    }),
+  }
+})
+
+function LocationSearchProbe() {
+  const location = useLocation()
+
+  return <span data-testid="location-search">{location.search}</span>
+}
 
 const summaryRequests: URL[] = []
 const seriesRequests: URL[] = []
@@ -222,6 +250,7 @@ beforeEach(() => {
   summaryRequests.length = 0
   seriesRequests.length = 0
   gridRequests.length = 0
+  mapViewProps.current = null
   useUiStore.setState(useUiStore.getInitialState(), true)
   window.localStorage.clear()
   document.documentElement.className = ''
@@ -477,15 +506,26 @@ describe('Propagation page', () => {
     expect(screen.getByTestId('propagation-attribution')).toBeInTheDocument()
   })
 
-  it('turns on the D-RAP map layer, clears history and navigates to the map', async () => {
+  it('turns on the D-RAP map layer, clears history and navigates with URL layers', async () => {
     installHandlers(makeSummary())
     const user = userEvent.setup()
-    useUiStore.setState({ asOf: '2026-09-30' })
+    useUiStore.setState({
+      asOf: '2026-09-30',
+      filters: { ...useUiStore.getState().filters, showAprs: true },
+    })
 
     renderWithProviders(
       <Routes>
         <Route path="/propagation" element={<PropagationPage />} />
-        <Route path="/map" element={<div data-testid="map-route" />} />
+        <Route
+          path="/map"
+          element={
+            <>
+              <div data-testid="map-route" />
+              <LocationSearchProbe />
+            </>
+          }
+        />
       </Routes>,
       { route: '/propagation' },
     )
@@ -503,6 +543,63 @@ describe('Propagation page', () => {
     expect(useUiStore.getState().filters.showDrapHaf).toBe(true)
     expect(useUiStore.getState().asOf).toBeNull()
     expect(await screen.findByTestId('map-route')).toBeInTheDocument()
+    const params = new URLSearchParams(
+      screen.getByTestId('location-search').textContent ?? '',
+    )
+    expect(params.get('layers')?.split(',')).toEqual(
+      expect.arrayContaining(['drap-haf', 'aprs']),
+    )
+    expect(params.has('as_of')).toBe(false)
+  })
+
+  it('keeps D-RAP enabled after the real MapPage applies the navigation URL', async () => {
+    installHandlers(makeSummary())
+    server.use(
+      http.get('/api/v1/propagation/drap/grid', () =>
+        HttpResponse.json({
+          type: 'FeatureCollection',
+          source_key: 'NOAA_SWPC',
+          generated_at: '2026-12-04T09:40:00Z',
+          as_of: '2026-12-04T09:31:00Z',
+          stale: false,
+          bbox: [14.1, 49, 24.2, 54.9],
+          step: 1,
+          count: 0,
+          features: [],
+        }),
+      ),
+    )
+    const user = userEvent.setup()
+    useUiStore.setState({
+      asOf: '2026-09-30',
+      filters: { ...useUiStore.getState().filters, showAprs: true },
+    })
+
+    const { router } = renderWithProviders(<App />, {
+      route: '/propagation',
+    })
+
+    await screen.findByTestId('drap-card')
+    await user.click(
+      within(screen.getByTestId('drap-card')).getByRole('button', {
+        name: 'Pokaż na mapie warstwę D-RAP',
+      }),
+    )
+
+    expect(await screen.findByTestId('map-view')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mapViewProps.current).toMatchObject({
+        asOf: null,
+        filters: expect.objectContaining({
+          showDrapHaf: true,
+          showAprs: true,
+        }),
+      })
+    })
+    expect(useUiStore.getState().filters.showDrapHaf).toBe(true)
+    const search = router?.state.location.search ?? ''
+    expect(search).toContain('drap-haf')
+    expect(search).not.toContain('as_of')
   })
 
   it('is reachable through the /propagation route', async () => {

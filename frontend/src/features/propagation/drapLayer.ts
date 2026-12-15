@@ -103,11 +103,29 @@ function escapeHtml(value: unknown): string {
   })
 }
 
-interface DrapPopupProperties {
+export interface DrapPopupProperties {
   haf_mhz?: unknown
   lat?: unknown
   lon?: unknown
   valid_at?: unknown
+}
+
+/** Polish label/value rows shared by the map popup and feature details panel. */
+export function drapDetailRows(
+  properties: DrapPopupProperties,
+): [string, string][] {
+  const haf = Number(properties.haf_mhz)
+  const lat = Number(properties.lat)
+  const lon = Number(properties.lon)
+  const validAt =
+    typeof properties.valid_at === 'string' ? properties.valid_at : null
+
+  return [
+    ['HAF 1 dB', formatHafMhz(haf)],
+    ['Szerokość', formatCoordinate(lat, 'lat')],
+    ['Długość', formatCoordinate(lon, 'lon')],
+    ['Ważne', formatUtcDateTime(validAt)],
+  ]
 }
 
 /**
@@ -115,21 +133,13 @@ interface DrapPopupProperties {
  * The caller injects this HTML into a MapLibre popup, so escape every value.
  */
 export function drapPopupHtml(properties: DrapPopupProperties): string {
-  const haf = Number(properties.haf_mhz)
-  const lat = Number(properties.lat)
-  const lon = Number(properties.lon)
-  const validAt =
-    typeof properties.valid_at === 'string' ? properties.valid_at : null
-
-  const rows: [string, string][] = [
-    ['HAF 1 dB', escapeHtml(formatHafMhz(haf))],
-    ['Szerokość', escapeHtml(formatCoordinate(lat, 'lat'))],
-    ['Długość', escapeHtml(formatCoordinate(lon, 'lon'))],
-    ['Ważne', escapeHtml(formatUtcDateTime(validAt))],
-  ]
+  const rows = drapDetailRows(properties)
 
   const body = rows
-    .map(([label, value]) => `<dt>${label}</dt><dd>${value}</dd>`)
+    .map(
+      ([label, value]) =>
+        `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`,
+    )
     .join('')
 
   return (

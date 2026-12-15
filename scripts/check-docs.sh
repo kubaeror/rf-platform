@@ -390,8 +390,8 @@ if grep -nE '(^|[^_A-Za-z0-9])SESSION_SECRET' "${live_env_docs[@]}"; then
   echo "SESSION_SECRET must not appear in live docs" >&2
   exit 1
 fi
-if grep -nE '(^|[^_A-Za-z0-9])MAP_STYLE_URL' "${live_env_docs[@]}"; then
-  echo "MAP_STYLE_URL must not appear in live docs; use VITE_MAP_STYLE_LIGHT_URL / VITE_MAP_STYLE_DARK_URL" >&2
+if grep -nE '(^|[^A-Za-z0-9])(VITE_)?MAP_STYLE_URL' "${live_env_docs[@]}"; then
+  echo "MAP_STYLE_URL / VITE_MAP_STYLE_URL must not appear in live docs; use VITE_MAP_STYLE_LIGHT_URL / VITE_MAP_STYLE_DARK_URL" >&2
   exit 1
 fi
 

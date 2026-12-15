@@ -137,6 +137,13 @@ describe('OpenDataLayout', () => {
     const notFound = await screen.findByTestId('not-found')
     expect(notFound).toHaveTextContent('Nie znaleziono strony')
     expect(notFound).toHaveTextContent('Ten adres nie istnieje')
+    expect(
+      within(notFound).getByRole('heading', {
+        level: 2,
+        name: 'Nie znaleziono strony',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(screen.getByTestId('open-data-page')).toBeInTheDocument()
     expect(
       screen.getByRole('navigation', { name: 'Sekcje danych otwartych' }),

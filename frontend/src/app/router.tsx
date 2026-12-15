@@ -318,7 +318,7 @@ export const appRoutes: RouteObject[] = [
                   })),
                   {
                     path: '*',
-                    element: <NotFound />,
+                    element: <NotFound headingLevel={2} />,
                     errorElement: <RouteErrorPage />,
                     handle: {
                       title: 'Nie znaleziono strony',

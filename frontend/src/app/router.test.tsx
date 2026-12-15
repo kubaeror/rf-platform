@@ -2,10 +2,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RouteErrorPage } from '@/app/RouteErrorPage'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
-import { renderApp } from '@/test/render'
+import { renderApp, renderWithProviders } from '@/test/render'
 import type { AuthUser } from '@/types/api'
 
 vi.mock('@/features/propagation/PropagationPage', () => ({
@@ -79,8 +80,12 @@ describe('app router guards', () => {
     const denied = await screen.findByTestId('access-denied')
     expect(denied).toHaveTextContent('Brak dostępu')
     expect(
+      within(denied).getByRole('heading', { level: 1, name: 'Brak dostępu' }),
+    ).toBeInTheDocument()
+    expect(
       within(denied).getByRole('link', { name: 'Wróć do mapy' }),
     ).toHaveAttribute('href', '/map')
+    expect(screen.getAllByRole('main')).toHaveLength(1)
     expect(adminRequests).toBe(0)
   })
 })
@@ -114,6 +119,14 @@ describe('app router auth failure', () => {
     const errorState = await screen.findByTestId('auth-error')
     expect(errorState).toHaveTextContent('Nie udało się sprawdzić sesji')
     expect(errorState).not.toHaveTextContent('server exploded')
+    expect(
+      within(errorState).getByRole('heading', {
+        level: 1,
+        name: 'Nie udało się sprawdzić sesji',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByRole('main')).toContainElement(errorState)
     expect(router.state.location.pathname).toBe('/map')
     expect(screen.queryByTestId('login-page')).not.toBeInTheDocument()
     expect(calls).toBe(1)
@@ -137,10 +150,33 @@ describe('app router error handling', () => {
     expect(errorPage).toHaveTextContent('Nie udało się załadować strony')
     expect(errorPage).not.toHaveTextContent('wewnętrzny błąd renderowania')
     expect(
+      within(errorPage).getByRole('heading', {
+        level: 1,
+        name: 'Nie udało się załadować strony',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByRole('main')).toContainElement(errorPage)
+    expect(
       within(errorPage).getByRole('link', { name: 'Wróć do mapy' }),
     ).toHaveAttribute('href', '/map')
     expect(
       within(errorPage).getByRole('button', { name: 'Spróbuj ponownie' }),
+    ).toBeInTheDocument()
+  })
+
+  it('renders a top-level route error with its own main landmark and single h1', () => {
+    renderWithProviders(<RouteErrorPage />)
+
+    const errorPage = screen.getByTestId('route-error')
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByRole('main')).toContainElement(errorPage)
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(
+      within(errorPage).getByRole('heading', {
+        level: 1,
+        name: 'Nie udało się załadować strony',
+      }),
     ).toBeInTheDocument()
   })
 
@@ -158,6 +194,9 @@ describe('app router error handling', () => {
     const fallback = screen.getByTestId('root-error')
     expect(fallback).toHaveTextContent('Coś poszło nie tak')
     expect(fallback).not.toHaveTextContent('sekretny błąd providera')
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByRole('main')).toContainElement(fallback)
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(
       within(fallback).getByRole('link', { name: 'Wróć do mapy' }),
     ).toHaveAttribute('href', '/map')
@@ -199,6 +238,14 @@ describe('app router metadata and 404', () => {
 
     const notFound = await screen.findByTestId('not-found')
     expect(notFound).toHaveTextContent('Nie znaleziono strony')
+    expect(
+      within(notFound).getByRole('heading', {
+        level: 1,
+        name: 'Nie znaleziono strony',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(screen.getAllByRole('main')).toHaveLength(1)
     expect(
       within(notFound).getByRole('link', { name: 'Wróć do mapy' }),
     ).toHaveAttribute('href', '/map')

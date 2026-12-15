@@ -4,6 +4,7 @@ import { PanelLeftClose, PanelLeftOpen, RadioTower } from 'lucide-react'
 
 import { MobileBottomNav } from '@/components/layout/mobile-bottom-nav'
 import { SidebarNav } from '@/components/layout/sidebar-nav'
+import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
 import { ThemeToggle } from '@/theme/ThemeToggle'
@@ -112,22 +113,24 @@ export function MapShell({ children, overlay, className }: MapShellProps) {
           <UserMenu />
         </header>
 
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className="relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none"
-        >
-          {children ?? <Outlet />}
+        <ShellMainContext.Provider value={true}>
+          <main
+            id="main-content"
+            tabIndex={-1}
+            className="relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none"
+          >
+            {children ?? <Outlet />}
 
-          {overlay ? (
-            <div
-              data-testid="map-overlay-slot"
-              className="pointer-events-none absolute inset-0 z-20"
-            >
-              {overlay}
-            </div>
-          ) : null}
-        </main>
+            {overlay ? (
+              <div
+                data-testid="map-overlay-slot"
+                className="pointer-events-none absolute inset-0 z-20"
+              >
+                {overlay}
+              </div>
+            ) : null}
+          </main>
+        </ShellMainContext.Provider>
       </div>
 
       <MobileBottomNav />

@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/select'
 import { POLAND_BOUNDS } from '@/features/map/mapConfig'
 import { mapHref } from '@/features/map/mapLinks'
+import { layersFromFilters } from '@/features/map/mapSearch'
 import { OPEN_DATA_PAGE_SIZE } from '@/features/open-data/useOpenData'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { useUiStore } from '@/stores/ui'
@@ -233,9 +234,15 @@ export function BtsPage() {
 
     // BTS is current-only. Leaving a historical UKE view must not carry
     // `as_of` onto the map (or this catalog); the map link is always live.
+    // Layers are URL-owned: carry the full active layer set plus BTS so the
+    // map preserves other enabled layers and shows the selected site.
+    const layers = layersFromFilters({
+      ...useUiStore.getState().filters,
+      showBtsSites: true,
+    })
     setAsOf(null)
     setFilters({ showBtsSites: true })
-    navigate(mapHref({ bts: site.site_key }))
+    navigate(mapHref({ bts: site.site_key, layers }))
   }
 
   const params = useMemo<BtsListParams>(

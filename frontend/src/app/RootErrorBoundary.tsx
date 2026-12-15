@@ -35,25 +35,27 @@ export class RootErrorBoundary extends Component<
     }
 
     return (
-      <section
-        data-testid="root-error"
-        role="alert"
-        className="flex min-h-dvh flex-1 flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground"
-      >
-        <h1 className="text-xl font-semibold">Coś poszło nie tak</h1>
-        <p className="max-w-md text-sm text-muted-foreground">
-          Wystąpił nieoczekiwany błąd aplikacji. Spróbuj ponownie lub wróć do
-          mapy.
-        </p>
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <Button type="button" onClick={this.handleRetry}>
-            Spróbuj ponownie
-          </Button>
-          <Button asChild variant="outline">
-            <a href="/map">Wróć do mapy</a>
-          </Button>
-        </div>
-      </section>
+      <main className="flex min-h-dvh w-full flex-1 flex-col bg-background p-6 text-center text-foreground">
+        <section
+          data-testid="root-error"
+          role="alert"
+          className="flex flex-1 flex-col items-center justify-center gap-3"
+        >
+          <h1 className="text-xl font-semibold">Coś poszło nie tak</h1>
+          <p className="max-w-md text-sm text-muted-foreground">
+            Wystąpił nieoczekiwany błąd aplikacji. Spróbuj ponownie lub wróć
+            do mapy.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button type="button" onClick={this.handleRetry}>
+              Spróbuj ponownie
+            </Button>
+            <Button asChild variant="outline">
+              <a href="/map">Wróć do mapy</a>
+            </Button>
+          </div>
+        </section>
+      </main>
     )
   }
 }

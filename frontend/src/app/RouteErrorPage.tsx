@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 
+import { useInsideShellMain } from '@/components/layout/shell-main-context'
 import { Button } from '@/components/ui/button'
 
 /**
@@ -8,13 +9,17 @@ import { Button } from '@/components/ui/button'
  * way to retry or return to the map.
  */
 export function RouteErrorPage() {
-  return (
+  const insideShellMain = useInsideShellMain()
+
+  const content = (
     <section
       data-testid="route-error"
       role="alert"
-      className="flex min-h-dvh flex-1 flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground"
+      className={`flex flex-1 flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground ${
+        insideShellMain ? 'min-h-[60dvh]' : 'min-h-dvh'
+      }`}
     >
-      <h2 className="text-lg font-semibold">Nie udało się załadować strony</h2>
+      <h1 className="text-lg font-semibold">Nie udało się załadować strony</h1>
       <p className="max-w-md text-sm text-muted-foreground">
         Wystąpił błąd podczas ładowania widoku. Odśwież stronę lub wróć do
         mapy.
@@ -28,5 +33,15 @@ export function RouteErrorPage() {
         </Button>
       </div>
     </section>
+  )
+
+  if (insideShellMain) {
+    return content
+  }
+
+  return (
+    <main className="flex min-h-dvh w-full flex-1 flex-col bg-background text-foreground">
+      {content}
+    </main>
   )
 }

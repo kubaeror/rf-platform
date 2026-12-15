@@ -4,13 +4,21 @@ import { MapPin } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { inputVariants } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { useUiStore, type MapFilters } from '@/stores/ui'
 
@@ -88,26 +96,39 @@ export function MapFeaturePanel({ open, onOpenChange }: MapFeaturePanelProps) {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 p-4">
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={selectId}>Warstwa</Label>
-            <select
-              id={selectId}
+            <Select
               value={effectiveLayerFilter}
-              onChange={(event) => {
-                setLayerFilter(event.target.value)
+              onValueChange={(next) => {
+                setLayerFilter(next)
                 setSelectedFeature(null)
               }}
-              className={cn(inputVariants({ size: 'md' }), 'pr-3')}
             >
-              <option value="all">Wszystkie aktywne warstwy</option>
-              {grouped.map(({ category, layers }) => (
-                <optgroup key={category.id} label={category.label}>
-                  {layers.map((layer) => (
-                    <option key={layer.key} value={layer.key}>
-                      {layer.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
+              <SelectTrigger
+                id={selectId}
+                aria-label="Warstwa"
+                className="w-full min-w-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent
+                position="popper"
+                className="max-w-[calc(100vw-2rem)] w-(--radix-select-trigger-width)"
+              >
+                <SelectItem value="all">
+                  Wszystkie aktywne warstwy
+                </SelectItem>
+                {grouped.map(({ category, layers }) => (
+                  <SelectGroup key={category.id}>
+                    <SelectLabel>{category.label}</SelectLabel>
+                    {layers.map((layer) => (
+                      <SelectItem key={layer.key} value={layer.key}>
+                        {layer.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <MapFeatureList

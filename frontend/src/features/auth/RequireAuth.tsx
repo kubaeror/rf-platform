@@ -11,36 +11,40 @@ export function RequireAuth() {
 
   if (isLoading) {
     return (
-      <div
-        data-testid="auth-loading"
-        role="status"
-        aria-label="Ładowanie sesji"
-        className="flex flex-1 flex-col gap-3 p-6"
-      >
-        <Skeleton className="h-8 w-56" />
-        <Skeleton className="h-4 w-80" />
-        <Skeleton className="h-4 w-64" />
-      </div>
+      <main className="flex min-h-dvh w-full flex-1 flex-col bg-background text-foreground">
+        <div
+          data-testid="auth-loading"
+          role="status"
+          aria-label="Ładowanie sesji"
+          className="flex flex-1 flex-col gap-3 p-6"
+        >
+          <Skeleton className="h-8 w-56" />
+          <Skeleton className="h-4 w-80" />
+          <Skeleton className="h-4 w-64" />
+        </div>
+      </main>
     )
   }
 
   if (isError) {
     return (
-      <section
-        data-testid="auth-error"
-        role="alert"
-        className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
-      >
-        <h2 className="text-lg font-semibold">
-          Nie udało się sprawdzić sesji
-        </h2>
-        <p className="max-w-md text-sm text-muted-foreground">
-          Wystąpił błąd podczas weryfikacji zalogowania. Spróbuj ponownie.
-        </p>
-        <Button type="button" onClick={() => void refetch()}>
-          Spróbuj ponownie
-        </Button>
-      </section>
+      <main className="flex min-h-dvh w-full flex-1 flex-col bg-background text-foreground">
+        <section
+          data-testid="auth-error"
+          role="alert"
+          className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+        >
+          <h1 className="text-lg font-semibold">
+            Nie udało się sprawdzić sesji
+          </h1>
+          <p className="max-w-md text-sm text-muted-foreground">
+            Wystąpił błąd podczas weryfikacji zalogowania. Spróbuj ponownie.
+          </p>
+          <Button type="button" onClick={() => void refetch()}>
+            Spróbuj ponownie
+          </Button>
+        </section>
+      </main>
     )
   }
 
