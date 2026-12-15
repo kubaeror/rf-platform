@@ -2,16 +2,29 @@ import { useState } from 'react'
 import { Ellipsis } from 'lucide-react'
 import { toast } from 'sonner'
 
+import {
+  DataTable,
+  type DataTableColumn,
+} from '@/components/data/data-table'
+import { EmptyState } from '@/components/data/empty-state'
+import { FilterBar } from '@/components/data/filter-bar'
+import { LoadingState } from '@/components/data/loading-state'
+import { QueryState } from '@/components/data/query-state'
+import { StatusBadge } from '@/components/data/status-badge'
+import { PageHeader } from '@/components/layout/page-header'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,21 +32,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { useAuth } from '@/features/auth/useAuth'
+import { apiErrorMessage } from '@/lib/apiErrors'
 import {
   EMPTY_VALUE,
   formatDateTime,
   formatFrequencyHz,
   formatKm,
 } from '@/lib/format'
+import { labelOf } from '@/lib/labels'
 import type { WatchdogSummary } from '@/types/api'
 
 import { WatchdogDialog } from './WatchdogDialog'
@@ -43,9 +50,6 @@ import {
   useDeleteWatchdog,
   useTestWatchdog,
   useWatchdogs,
-  watchdogChannelLabel,
-  watchdogErrorMessage,
-  watchdogEventLabel,
 } from './useWatchdogs'
 
 const COORDINATE_FORMAT = new Intl.NumberFormat('pl-PL', {
@@ -103,99 +107,142 @@ function WatchdogTable({
   onTest: (watchdog: WatchdogSummary) => void
   onDelete: (watchdog: WatchdogSummary) => void
 }) {
-  return (
-    <Table data-testid="watchdogs-table" aria-label="Watchdogi">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Nazwa</TableHead>
-          {showOwner ? <TableHead>Właściciel</TableHead> : null}
-          <TableHead>Kanał</TableHead>
-          <TableHead>Cel</TableHead>
-          <TableHead>Filtry</TableHead>
-          <TableHead>Typy zdarzeń</TableHead>
-          <TableHead>Aktywny</TableHead>
-          <TableHead>Ostatni alert</TableHead>
-          <TableHead className="text-right">Akcje</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {watchdogs.map((watchdog) => (
-          <TableRow key={watchdog.id} data-testid="watchdog-row">
-            <TableCell className="font-medium">{watchdog.name}</TableCell>
-            {showOwner ? (
-              <TableCell className="text-muted-foreground">
+  const columns: DataTableColumn<WatchdogSummary>[] = [
+    {
+      id: 'name',
+      header: 'Nazwa',
+      mobile: 'title',
+      cell: (watchdog) => (
+        <span className="font-medium break-words">{watchdog.name}</span>
+      ),
+    },
+    ...(showOwner
+      ? [
+          {
+            id: 'owner',
+            header: 'Właściciel',
+            mobile: 'meta' as const,
+            cell: (watchdog: WatchdogSummary) => (
+              <span className="text-muted-foreground">
                 {/* The API masks targets for non-owners, so this flag is the
                     only owner signal exposed in WatchdogSummary. */}
                 {watchdog.target_masked ? 'Inny użytkownik' : 'Ty'}
-              </TableCell>
-            ) : null}
-            <TableCell>
-              <Badge variant="outline">
-                {watchdogChannelLabel(watchdog.channel_type)}
-              </Badge>
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              <span data-testid="watchdog-target">
-                {watchdog.target_masked ? 'Ukryty' : 'Widoczny'}
               </span>
-            </TableCell>
-            <TableCell className="max-w-72 whitespace-normal">
-              {watchdogFilterSummary(watchdog)}
-            </TableCell>
-            <TableCell className="max-w-72 whitespace-normal">
-              {watchdog.event_types.length > 0 ? (
-                <div className="flex flex-wrap gap-1">
-                  {watchdog.event_types.map((eventType) => (
-                    <Badge key={eventType} variant="outline">
-                      {watchdogEventLabel(eventType)}
-                    </Badge>
-                  ))}
-                </div>
-              ) : (
-                EMPTY_VALUE
-              )}
-            </TableCell>
-            <TableCell>
-              <Badge variant={watchdog.is_active ? 'secondary' : 'outline'}>
-                {watchdog.is_active ? 'Aktywny' : 'Nieaktywny'}
+            ),
+          },
+        ]
+      : []),
+    {
+      id: 'channel',
+      header: 'Kanał',
+      mobile: 'meta',
+      cell: (watchdog) => (
+        <Badge variant="outline">
+          {labelOf('watchdogChannel', watchdog.channel_type)}
+        </Badge>
+      ),
+    },
+    {
+      id: 'target',
+      header: 'Cel',
+      mobile: 'meta',
+      cell: (watchdog) => (
+        <span data-testid="watchdog-target" className="text-muted-foreground">
+          {watchdog.target_masked ? 'Ukryty' : 'Widoczny'}
+        </span>
+      ),
+    },
+    {
+      id: 'filters',
+      header: 'Filtry',
+      mobile: 'body',
+      cell: (watchdog) => (
+        <span className="break-words">{watchdogFilterSummary(watchdog)}</span>
+      ),
+    },
+    {
+      id: 'eventTypes',
+      header: 'Typy zdarzeń',
+      mobile: 'body',
+      cell: (watchdog) =>
+        watchdog.event_types.length > 0 ? (
+          <div className="flex flex-wrap gap-1">
+            {watchdog.event_types.map((eventType) => (
+              <Badge key={eventType} variant="outline">
+                {labelOf('watchdogEvent', eventType)}
               </Badge>
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {formatDateTime(watchdog.last_fired_at)}
-            </TableCell>
-            <TableCell className="text-right">
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={`Akcje dla ${watchdog.name}`}
-                  >
-                    <Ellipsis aria-hidden="true" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => onEdit(watchdog)}>
-                    Edytuj
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => onTest(watchdog)}>
-                    Testuj
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => onDelete(watchdog)}
-                  >
-                    Usuń
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+            ))}
+          </div>
+        ) : (
+          EMPTY_VALUE
+        ),
+    },
+    {
+      id: 'active',
+      header: 'Aktywny',
+      mobile: 'meta',
+      cell: (watchdog) => (
+        <StatusBadge tone={watchdog.is_active ? 'success' : 'neutral'}>
+          {watchdog.is_active ? 'Aktywny' : 'Nieaktywny'}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: 'lastFired',
+      header: 'Ostatni alert',
+      mobile: 'body',
+      cell: (watchdog) => (
+        <span className="text-muted-foreground">
+          {formatDateTime(watchdog.last_fired_at)}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Akcje',
+      align: 'right',
+      mobile: 'actions',
+      cell: (watchdog) => (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              aria-label={`Akcje dla ${watchdog.name}`}
+            >
+              <Ellipsis aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => onEdit(watchdog)}>
+              Edytuj
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onTest(watchdog)}>
+              Testuj
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => onDelete(watchdog)}
+            >
+              Usuń
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ),
+    },
+  ]
+
+  return (
+    <DataTable
+      rows={watchdogs}
+      columns={columns}
+      rowKey={(watchdog) => watchdog.id}
+      rowTestId={() => 'watchdog-row'}
+      ariaLabel="Watchdogi"
+    />
   )
 }
 
@@ -203,7 +250,7 @@ export function WatchdogsPage() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const [showAll, setShowAll] = useState(false)
-  const { data, isPending, isError, refetch } = useWatchdogs(
+  const { data, isPending, isError, error, refetch } = useWatchdogs(
     isAdmin && showAll,
   )
   const deleteWatchdog = useDeleteWatchdog()
@@ -217,30 +264,29 @@ export function WatchdogsPage() {
     null,
   )
   const [deleteError, setDeleteError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   function openCreate() {
+    setActionError(null)
     setEditing(null)
     setDialogOpen(true)
   }
 
   function openEdit(watchdog: WatchdogSummary) {
+    setActionError(null)
     setEditing(watchdog)
     setDialogOpen(true)
   }
 
   async function testAlert(watchdog: WatchdogSummary) {
-    setNotice(null)
     setActionError(null)
 
     try {
       await testWatchdog.mutateAsync(watchdog.id)
-      setNotice('Testowy alert zakolejkowany.')
       toast.success('Testowy alert zakolejkowany.')
     } catch (error) {
       setActionError(
-        watchdogErrorMessage(
+        apiErrorMessage(
           error,
           'Nie udało się zakolejkować testowego alertu.',
         ),
@@ -254,111 +300,87 @@ export function WatchdogsPage() {
     }
 
     setDeleteError(null)
+    setActionError(null)
 
     try {
       await deleteWatchdog.mutateAsync(deleteTarget.id)
       toast.success('Watchdog został usunięty.')
       setDeleteTarget(null)
-    } catch {
-      setDeleteError('Nie udało się usunąć watchdoga.')
+    } catch (error) {
+      setDeleteError(
+        apiErrorMessage(error, 'Nie udało się usunąć watchdoga.'),
+      )
     }
   }
 
   return (
     <section
       data-testid="watchdogs-page"
-      aria-labelledby="watchdogs-title"
-      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
+      aria-label="Watchdogi"
+      className="@container flex min-w-0 flex-col gap-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id="watchdogs-title" className="text-lg font-semibold">
-            Watchdogi
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Otrzymuj alerty Discord lub Telegram o zmianach stacji, kanałów i
-            przemienników.
-          </p>
-          {isAdmin ? (
-            <label className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
-              <input
-                type="checkbox"
-                className="size-4 rounded border-input accent-primary"
-                checked={showAll}
-                onChange={(event) => setShowAll(event.target.checked)}
-              />
-              Pokaż watchdogi wszystkich użytkowników
-            </label>
-          ) : null}
-        </div>
-        <Button type="button" onClick={openCreate}>
-          Nowy watchdog
-        </Button>
-      </div>
+      <PageHeader
+        title="Watchdogi"
+        description="Otrzymuj alerty Discord lub Telegram o zmianach stacji, kanałów i przemienników."
+        actions={
+          <Button type="button" onClick={openCreate}>
+            Nowy watchdog
+          </Button>
+        }
+      />
 
-      {notice ? (
-        <p
-          role="status"
-          aria-live="polite"
-          className="rounded-lg border border-border bg-muted/40 p-2 text-sm"
-        >
-          {notice}
-        </p>
+      {isAdmin ? (
+        <FilterBar>
+          <Checkbox
+            id="watchdogs-show-all"
+            label="Pokaż watchdogi wszystkich użytkowników"
+            description="Lista obejmie watchdogi wszystkich użytkowników. Alerty poniżej nadal dotyczą tylko Twoich watchdogów."
+            checked={showAll}
+            onCheckedChange={(checked) => {
+              setActionError(null)
+              setShowAll(checked)
+            }}
+          />
+        </FilterBar>
       ) : null}
 
       {actionError ? (
         <p
           role="alert"
-          className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+          className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive"
         >
           {actionError}
         </p>
       ) : null}
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          <p>Nie udało się pobrać listy watchdogów.</p>
-          <button
-            type="button"
-            className="mt-2 min-h-8 underline underline-offset-4"
-            onClick={() => void refetch()}
-          >
-            Spróbuj ponownie
-          </button>
-        </div>
-      ) : null}
-
-      {isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Ładowanie watchdogów…
-        </p>
-      ) : null}
-
-      {!isPending && !isError && watchdogs.length === 0 ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.
-        </p>
-      ) : null}
-
-      {!isError && watchdogs.length > 0 ? (
-        <div className="rounded-lg border border-border">
+      <QueryState
+        isPending={isPending}
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
+        errorFallback="Nie udało się pobrać listy watchdogów."
+        isEmpty={watchdogs.length === 0}
+        loading={<LoadingState variant="table" />}
+        empty={
+          <EmptyState title="Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty." />
+        }
+      >
+        <div data-testid="watchdogs-table" className="min-w-0">
           <WatchdogTable
             watchdogs={watchdogs}
             showOwner={isAdmin && showAll}
             onEdit={openEdit}
             onTest={(watchdog) => void testAlert(watchdog)}
             onDelete={(watchdog) => {
+              setActionError(null)
               setDeleteError(null)
               setDeleteTarget(watchdog)
             }}
           />
         </div>
-      ) : null}
+      </QueryState>
 
-      <WatchdogEvents />
+      <WatchdogEvents showAllUsers={isAdmin && showAll} />
 
       <WatchdogDialog
         open={dialogOpen}
@@ -371,7 +393,7 @@ export function WatchdogsPage() {
         }}
       />
 
-      <Dialog
+      <AlertDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) {
@@ -380,44 +402,48 @@ export function WatchdogsPage() {
           }
         }}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Usuń watchdoga</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Usuń watchdoga</AlertDialogTitle>
+            <AlertDialogDescription>
               {deleteTarget
                 ? `Czy na pewno usunąć watchdoga ${deleteTarget.name}? Tej operacji nie można cofnąć.`
                 : 'Tej operacji nie można cofnąć.'}
-            </DialogDescription>
-          </DialogHeader>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
 
           {deleteError ? (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/40 p-2 text-sm text-destructive"
+              className="rounded-lg border border-destructive/40 p-2 text-sm break-words text-destructive"
             >
               {deleteError}
             </p>
           ) : null}
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setDeleteTarget(null)}
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={deleteWatchdog.isPending}
+              onClick={() => {
+                setDeleteTarget(null)
+                setDeleteError(null)
+              }}
             >
               Anuluj
-            </Button>
-            <Button
-              type="button"
+            </AlertDialogCancel>
+            <AlertDialogAction
               variant="destructive"
               disabled={deleteWatchdog.isPending}
-              onClick={() => void confirmDelete()}
+              onClick={(event) => {
+                event.preventDefault()
+                void confirmDelete()
+              }}
             >
               Usuń watchdoga
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   )
 }

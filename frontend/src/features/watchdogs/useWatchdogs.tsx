@@ -29,11 +29,6 @@ export const WATCHDOG_EVENTS_QUERY_KEY = ['watchdog-events'] as const
 
 export const DEFAULT_RADIUS_METERS = 50_000
 
-/** Keep the API's Polish error message when it is available. */
-export function watchdogErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.message : fallback
-}
-
 /**
  * Every watchdog owned by the current user. Admins can opt into the API's
  * documented `?all=true` view, which lists watchdogs owned by every user.
@@ -53,7 +48,7 @@ export function useWatchdogs(all = false) {
 /** Recent alert events across all of the user's watchdogs, or for one. */
 export function useWatchdogEvents(id?: string) {
   return useQuery<AlertEventsResponse>({
-    queryKey: ['watchdog-events', id],
+    queryKey: [...WATCHDOG_EVENTS_QUERY_KEY, id],
     queryFn: ({ signal }) =>
       apiFetch<AlertEventsResponse>(
         id

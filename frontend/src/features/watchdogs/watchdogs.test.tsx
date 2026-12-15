@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { toast } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -19,6 +24,13 @@ import type {
   WatchdogSummary,
 } from '@/types/api'
 
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}))
+
 const requests: URL[] = []
 
 const DISCORD_WEBHOOK =
@@ -35,11 +47,29 @@ beforeAll(() => {
 
 beforeEach(() => {
   requests.length = 0
+  vi.clearAllMocks()
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+
+function installMobileMatchMedia() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(() => false),
+    })),
+  )
+}
 
 function makeWatchdog(overrides: Partial<WatchdogSummary> = {}): WatchdogSummary {
   return {
@@ -153,12 +183,187 @@ describe('WatchdogsPage', () => {
     renderPage()
 
     expect(
+      await screen.findByRole('heading', { level: 1, name: 'Watchdogi' }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(
+      screen.queryByRole('heading', { level: 2, name: 'Watchdogi' }),
+    ).not.toBeInTheDocument()
+    expect(
       await screen.findByText(
         'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
       ),
     ).toBeInTheDocument()
     expect(screen.getByText('Brak ostatnich alertów.')).toBeInTheDocument()
     expect(screen.queryByTestId('watchdogs-table')).not.toBeInTheDocument()
+  })
+
+  it('shows list errors exclusively with no empty state and retries', async () => {
+    let listRequests = 0
+
+    server.use(
+      http.get('/api/v1/watchdogs', () => {
+        listRequests += 1
+        if (listRequests === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'teapot',
+                message: 'raw English backend failure',
+              },
+            },
+            { status: 418 },
+          )
+        }
+
+        return HttpResponse.json({
+          items: [makeWatchdog()],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+      eventsHandler([]),
+    )
+
+    const user = userEvent.setup()
+    renderPage('user')
+
+    expect(
+      await screen.findByText('Nie udało się pobrać listy watchdogów.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('raw English backend failure')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(
+        'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+      ),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('watchdogs-table')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+
+    expect(await screen.findByTestId('watchdogs-table')).toBeInTheDocument()
+    expect(listRequests).toBe(2)
+  })
+
+  it('shows recent-alert errors exclusively with no empty state and retries events', async () => {
+    let eventRequests = 0
+
+    server.use(
+      watchdogsHandler([makeWatchdog()]),
+      http.get('/api/v1/watchdogs/events', () => {
+        eventRequests += 1
+        if (eventRequests === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'teapot',
+                message: 'raw English events failure',
+              },
+            },
+            { status: 418 },
+          )
+        }
+
+        return HttpResponse.json({
+          items: [makeEvent()],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderPage('user')
+
+    expect(
+      await screen.findByText('Nie udało się pobrać ostatnich alertów.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('raw English events failure'),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Brak ostatnich alertów.')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('watchdog-events-table')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+
+    expect(await screen.findByTestId('watchdog-events-table')).toBeInTheDocument()
+    expect(eventRequests).toBe(2)
+  })
+
+  it('uses mobile cards for watchdogs and recent alerts with touch-friendly actions', async () => {
+    installMobileMatchMedia()
+    server.use(watchdogsHandler([makeWatchdog()]), eventsHandler([makeEvent()]))
+
+    const user = userEvent.setup()
+    renderPage('user')
+
+    expect(await screen.findByText('Watchdog Warszawa')).toBeInTheDocument()
+    const watchdogTable = screen.getByTestId('watchdogs-table')
+    expect(
+      watchdogTable.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(screen.queryByRole('table', { name: 'Watchdogi' })).not.toBeInTheDocument()
+
+    const watchdogList = screen.getByRole('list', { name: 'Watchdogi' })
+    expect(within(watchdogList).getByText('Watchdog Warszawa')).toBeInTheDocument()
+    expect(within(watchdogList).getByText(/Obszar/)).toBeInTheDocument()
+    expect(within(watchdogList).getByText('Nowa stacja')).toBeInTheDocument()
+
+    const trigger = within(watchdogList).getByRole('button', {
+      name: 'Akcje dla Watchdog Warszawa',
+    })
+    expect(trigger).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    await user.click(trigger)
+    const menuItem = await screen.findByRole('menuitem', { name: 'Edytuj' })
+    expect(menuItem).toHaveClass(
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+    )
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    })
+
+    const eventsTable = await screen.findByTestId('watchdog-events-table')
+    expect(
+      eventsTable.querySelector('[data-slot="data-table"]'),
+    ).toHaveAttribute('data-mode', 'cards')
+    expect(screen.getByRole('list', { name: 'Ostatnie alerty' })).toBeInTheDocument()
+    expect(screen.queryByTestId('watchdog-events-table')?.querySelector('table')).toBeNull()
+  })
+
+  it('renders Polish fallbacks instead of raw channel, event, or status codes', async () => {
+    server.use(
+      watchdogsHandler([
+        makeWatchdog({
+          channel_type: 'UNKNOWN_CHANNEL',
+          event_types: ['UNKNOWN_EVENT'],
+        }),
+      ]),
+      eventsHandler([
+        makeEvent({
+          event_type: 'UNKNOWN_EVENT',
+          status: 'UNKNOWN_STATUS',
+        }),
+      ]),
+    )
+
+    renderPage('user')
+
+    expect(await screen.findByTestId('watchdogs-table')).toBeInTheDocument()
+    expect(await screen.findByTestId('watchdog-events-table')).toBeInTheDocument()
+
+    expect(screen.queryByText('UNKNOWN_CHANNEL')).not.toBeInTheDocument()
+    expect(screen.queryByText('UNKNOWN_EVENT')).not.toBeInTheDocument()
+    expect(screen.queryByText('UNKNOWN_STATUS')).not.toBeInTheDocument()
+    expect(
+      screen.getAllByText('Nieznana wartość').length,
+    ).toBeGreaterThanOrEqual(4)
   })
 
   it('lists watchdogs with masked targets, filters, event types and recent alerts', async () => {
@@ -331,6 +536,9 @@ describe('WatchdogsPage', () => {
     expect(
       await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.filterRequired),
     ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: 'Obszar' })).toHaveFocus(),
+    )
     expect(posted).toBeNull()
 
     await user.click(screen.getByRole('checkbox', { name: 'Obszar' }))
@@ -364,6 +572,90 @@ describe('WatchdogsPage', () => {
     })
     expect(await screen.findByTestId('watchdogs-table')).toBeInTheDocument()
     expect(screen.getByText('Watchdog Warszawa')).toBeInTheDocument()
+  })
+
+  it('submits the watchdog form with Enter and focuses the first invalid field', async () => {
+    server.use(watchdogsHandler([]), eventsHandler([]))
+
+    const user = userEvent.setup()
+    renderPage('user')
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nowy watchdog' })
+    expect(dialog.querySelector('form')).not.toBeNull()
+
+    const nameField = screen.getByLabelText('Nazwa')
+    nameField.focus()
+    await user.keyboard('{Enter}')
+
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.nameRequired),
+    ).toBeInTheDocument()
+    await waitFor(() => expect(nameField).toHaveFocus())
+
+    await user.type(nameField, 'Watchdog')
+    await user.keyboard('{Enter}')
+
+    expect(
+      await screen.findByText(WATCHDOG_VALIDATION_MESSAGES.targetRequired),
+    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByLabelText('Adres docelowy')).toHaveFocus(),
+    )
+  })
+
+  it('maps a failed create to Polish copy without leaking the backend message', async () => {
+    server.use(
+      watchdogsHandler([]),
+      eventsHandler([]),
+      http.post('/api/v1/watchdogs', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'validation_error',
+              message: 'raw English backend message',
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage('user')
+    await screen.findByText(
+      'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+    await user.type(screen.getByLabelText('Nazwa'), 'Watchdog')
+    await user.type(screen.getByLabelText('Adres docelowy'), DISCORD_WEBHOOK)
+    await user.click(screen.getByRole('checkbox', { name: 'TERYT' }))
+    await user.type(screen.getByLabelText('Kod TERYT'), '1465')
+    await user.click(screen.getByRole('button', { name: 'Utwórz watchdoga' }))
+
+    expect(
+      await screen.findByText('Nieprawidłowe dane. Popraw zaznaczone pola.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('raw English backend message'),
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Nowy watchdog' })).toBeInTheDocument()
+  })
+
+  it('uses shared field and checkbox primitives in the watchdog dialog', () => {
+    const directory = dirname(fileURLToPath(import.meta.url))
+    const source = readFileSync(resolve(directory, 'WatchdogDialog.tsx'), 'utf8')
+
+    expect(source).not.toContain('function FieldError')
+    expect(source).not.toContain('function CheckboxField')
+    expect(source).not.toMatch(/SELECT_CLASS/)
+    expect(source).toContain("from '@/components/ui/field'")
+    expect(source).toContain("from '@/components/ui/checkbox'")
+    expect(source).toContain("from '@/lib/apiErrors'")
   })
 
   it('validates Telegram targets and submits a Telegram watchdog', async () => {
@@ -729,6 +1021,7 @@ describe('WatchdogsPage', () => {
       'aria-describedby',
       'watchdog-event-types-error',
     )
+    await waitFor(() => expect(group).toHaveFocus())
     expect(posted).toBeNull()
   })
 
@@ -1080,9 +1373,10 @@ describe('WatchdogsPage', () => {
     const initialGets = getCount
 
     await openAction(user, 'Watchdog Warszawa', 'Usuń')
-    expect(
-      await screen.findByRole('dialog', { name: 'Usuń watchdoga' }),
-    ).toBeInTheDocument()
+    const confirmDialog = await screen.findByRole('alertdialog', {
+      name: 'Usuń watchdoga',
+    })
+    expect(confirmDialog).toBeInTheDocument()
     expect(
       screen.getByText(
         'Czy na pewno usunąć watchdoga Watchdog Warszawa? Tej operacji nie można cofnąć.',
@@ -1092,27 +1386,77 @@ describe('WatchdogsPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Anuluj' }))
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     })
     expect(deleteCount).toBe(0)
+    expect(toast.success).not.toHaveBeenCalled()
 
     await openAction(user, 'Watchdog Warszawa', 'Usuń')
-    await user.click(
-      await screen.findByRole('button', { name: 'Usuń watchdoga' }),
-    )
+    const confirmDialogAgain = await screen.findByRole('alertdialog', {
+      name: 'Usuń watchdoga',
+    })
+    const confirmButton = within(confirmDialogAgain).getByRole('button', {
+      name: 'Usuń watchdoga',
+    })
+    expect(confirmButton).toHaveAttribute('data-variant', 'destructive')
+    await user.click(confirmButton)
 
     await waitFor(() => expect(deleteCount).toBe(1))
     expect(deletedUrl).toContain('/api/v1/watchdogs/watchdog-1')
     await waitFor(() => expect(getCount).toBeGreaterThan(initialGets))
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     })
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith('Watchdog został usunięty.'),
+    )
     expect(
       await screen.findByText(
         'Brak watchdogów. Dodaj pierwszy, aby otrzymywać alerty.',
       ),
     ).toBeInTheDocument()
     expect(screen.queryByTestId('watchdogs-table')).not.toBeInTheDocument()
+  })
+
+  it('keeps the delete alert dialog open with a mapped Polish error on failure', async () => {
+    server.use(
+      watchdogsHandler([makeWatchdog()]),
+      eventsHandler([]),
+      http.delete('/api/v1/watchdogs/:id', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'teapot',
+              message: 'raw English delete failure',
+            },
+          },
+          { status: 418 },
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage('user')
+    await screen.findByText('Watchdog Warszawa')
+
+    await openAction(user, 'Watchdog Warszawa', 'Usuń')
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Usuń watchdoga',
+    })
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Usuń watchdoga' }),
+    )
+
+    expect(
+      await within(dialog).findByRole('alert'),
+    ).toHaveTextContent('Nie udało się usunąć watchdoga.')
+    expect(
+      screen.queryByText('raw English delete failure'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('alertdialog', { name: 'Usuń watchdoga' }),
+    ).toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it('queues a test alert and refreshes recent alerts', async () => {
@@ -1143,13 +1487,58 @@ describe('WatchdogsPage', () => {
 
     await openAction(user, 'Watchdog Warszawa', 'Testuj')
 
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        'Testowy alert zakolejkowany.',
+      ),
+    )
+    expect(toast.success).toHaveBeenCalledTimes(1)
     expect(
-      await screen.findByText('Testowy alert zakolejkowany.'),
-    ).toBeInTheDocument()
+      screen.queryByText('Testowy alert zakolejkowany.'),
+    ).not.toBeInTheDocument()
     expect(testedUrl).toContain('/api/v1/watchdogs/watchdog-1/test')
     await waitFor(() =>
       expect(eventGets).toBeGreaterThan(initialEventGets),
     )
+  })
+
+  it('shows a mapped Polish error for a failed test alert and clears it on the next action', async () => {
+    server.use(
+      watchdogsHandler([makeWatchdog()]),
+      eventsHandler([]),
+      http.post('/api/v1/watchdogs/:id/test', () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'validation_error',
+              message: 'raw English backend message',
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderPage('user')
+    await screen.findByText('Watchdog Warszawa')
+
+    await openAction(user, 'Watchdog Warszawa', 'Testuj')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nieprawidłowe dane. Popraw zaznaczone pola.',
+    )
+    expect(
+      screen.queryByText('raw English backend message'),
+    ).not.toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Nowy watchdog' }))
+
+    expect(
+      screen.queryByText('Nieprawidłowe dane. Popraw zaznaczone pola.'),
+    ).not.toBeInTheDocument()
   })
 
   it('allows a normal user without an admin role', async () => {
@@ -1158,8 +1547,14 @@ describe('WatchdogsPage', () => {
     renderPage('user')
 
     expect(
-      await screen.findByRole('heading', { name: 'Watchdogi' }),
+      await screen.findByRole('heading', { level: 1, name: 'Watchdogi' }),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Ostatnie alerty' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { name: 'Twoje ostatnie alerty' }),
+    ).not.toBeInTheDocument()
     expect(await screen.findByTestId('watchdogs-table')).toBeInTheDocument()
     expect(screen.queryByTestId('access-denied')).not.toBeInTheDocument()
     expect(
@@ -1199,6 +1594,15 @@ describe('WatchdogsPage', () => {
     expect(
       screen.queryByRole('columnheader', { name: 'Właściciel' }),
     ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Ostatnie alerty' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Ostatnie zdarzenia zakolejkowane dla Twoich watchdogów.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { name: 'Twoje ostatnie alerty' }),
+    ).not.toBeInTheDocument()
 
     await user.click(
       screen.getByRole('checkbox', {
@@ -1211,6 +1615,17 @@ describe('WatchdogsPage', () => {
     })
     expect(
       screen.getByRole('columnheader', { name: 'Właściciel' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Twoje ostatnie alerty',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Alerty dotyczą wyłącznie Twoich watchdogów — nie obejmują watchdogów innych użytkowników.',
+      ),
     ).toBeInTheDocument()
 
     const rows = screen.getAllByTestId('watchdog-row')
