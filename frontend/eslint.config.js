@@ -80,8 +80,10 @@ export default defineConfig([
     },
   },
   {
-    // Approved palette/domain colour modules and tests that assert their
-    // exact values are the only places allowed to carry raw colour literals.
+    // Approved palette/domain colour modules and the specific tests that
+    // assert their exact values are the only places allowed to carry raw
+    // colour literals. Keep test exclusions explicit so new tests cannot
+    // silently bypass the design-token rules.
     files: [
       'src/theme/chartPalette.ts',
       'src/features/map/mapPalette.ts',
@@ -93,8 +95,13 @@ export default defineConfig([
       'src/features/environment/airQuality.ts',
       'src/features/maritime/maritime.ts',
       'src/features/propagation/drapLayer.ts',
-      '**/*.test.ts',
-      '**/*.test.tsx',
+      'src/theme/chartPalette.test.tsx',
+      'src/features/map/map.test.tsx',
+      'src/features/propagation/propagation.test.tsx',
+      'src/features/environment/airQuality.test.ts',
+      'src/features/broadcast/dab.test.ts',
+      'src/features/broadcast/dvb.test.ts',
+      'src/features/los/los.test.tsx',
     ],
     rules: {
       'no-restricted-syntax': 'off',

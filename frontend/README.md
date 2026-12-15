@@ -2,7 +2,7 @@
 
 Private, map-first SPA for the RF Platform API. Built with Vite 8, React 19,
 TypeScript, Tailwind CSS 4, Radix/shadcn UI primitives, TanStack Query,
-Zustand, MapLibre GL, and Sonner.
+MapLibre GL, and Sonner.
 
 ## Requirements
 
@@ -31,13 +31,15 @@ font subset is emitted, and enforces gzip budgets: entry JS <= 180 KB, MapLibre
 chunk + worker <= 500 KB, CSS <= 60 KB, fonts <= 60 KB, total JS + worker <=
 1100 KB (baseline ~873 KB including the worker; see the script comments).
 
-`npm run lighthouse` builds the frontend and starts the deterministic fixture
-server, then audits `/login`, `/map`, and `/bts` in both desktop and mobile
+`npm run lighthouse` builds the fixture bundle once with
+`VITE_FIXTURE_MODE=true`, then starts the deterministic fixture server for each
+profile and audits `/login`, `/map`, and `/bts` in both desktop and mobile
 profiles (three runs per URL, median assertions) with accessibility audits
-required to score 1. It uses `CHROME_PATH` when set and otherwise falls back to
-Playwright's bundled Chromium (`npx playwright install chromium`); reports are
-written to `lighthouse-report/desktop/` and `lighthouse-report/mobile/`.
-`npm run lighthouse` needs no live backend or external tile host.
+required to score 1. The fixture server does not rebuild per profile. It uses
+`CHROME_PATH` when set and otherwise falls back to Playwright's bundled
+Chromium (`npx playwright install chromium`); reports are written to
+`lighthouse-report/desktop/` and `lighthouse-report/mobile/`. `npm run
+lighthouse` needs no live backend or external tile host.
 
 The dev and preview servers proxy `/api`, `/health`, and `/ready` to the Rust
 API at `http://127.0.0.1:8080`.
@@ -107,21 +109,38 @@ default. `API_UPSTREAM` is a runtime-only variable for the Nginx container
 - The MapLibre style follows the active theme through `getMapStyleUrl(theme)`;
   MapLibre chrome and popup labels are localized through `POLISH_MAP_LOCALE`.
 
+## State and routing
+
+- Durable map state (`as_of`, panel/panel-closed, station/live/BTS selection,
+  camera, and active layers) is URL-owned: `src/routes/MapPage.tsx` parses and
+  writes the query string through React Router and mirrors it into map state.
+- Ephemeral map-session state (filters, scan/LOS overlays, armed map tool,
+  layer drawer, search focus, and camera requests) lives in the route-scoped
+  `MapUiProvider` (`src/features/map/MapUiProvider.tsx`), backed by a reducer
+  and React context. Leaving `/map` or logging out unmounts the provider and
+  resets all state; there is no module-level UI store.
+- Server data is cached by TanStack Query. Zustand was removed from direct
+  dependencies; it remains only as a transitive dependency of MapLibre GL.
+
 ## Testing
 
 Vitest runs in jsdom with Testing Library and MSW. `src/test/setup.ts` starts
-and stops the shared MSW server and installs jsdom shims for Radix pointer,
-scroll, and ResizeObserver APIs; add per-test handlers with `server.use(...)`.
-Use `renderWithProviders` for UI wrapped in the query client, theme, tooltip
-provider, router, and auth context, or `renderApp` for the full router with
-optional `/auth/me` overrides from `src/test/render.tsx`.
+and stops the shared MSW server and installs the only global jsdom shims:
+`HTMLCanvasElement.getContext` (a null canvas stub) and `ResizeObserver`.
+Radix pointer-capture and scroll (`scrollIntoView`) shims are installed per
+test file by specs that render those overlays. Add per-test handlers with
+`server.use(...)`. Use `renderWithProviders` for UI wrapped in the query
+client, theme, tooltip provider, router, auth context, and `MapUiProvider`
+(pass `mapUi` initial state when needed), or `renderApp` for the full router
+with optional `/auth/me` overrides from `src/test/render.tsx`.
 
 ESLint enables the `jsx-a11y` recommended flat config and rejects hardcoded
 Tailwind palette utilities and raw hex colour literals outside the approved
 palette/domain modules (`src/theme/chartPalette.ts`,
 `src/features/map/mapPalette.ts`, and the feature colour modules listed in
-`eslint.config.js`) and tests. Use semantic token utilities from
-`src/index.css` in components.
+`eslint.config.js`) and the specific tests listed there that assert exact
+colour constants. Use semantic token utilities from `src/index.css` in
+components.
 
 ## Structure
 
@@ -135,7 +154,6 @@ src/
 ├── features/        # lazy route pages, hooks, forms, domain modules, and colocated tests
 ├── routes/          # MapPage route composition and NotFound (feature pages are lazy-imported directly)
 ├── lib/             # API client/errors, formatting, labels, query client, shared helpers
-├── stores/          # transitional Zustand UI bridge shared with legacy map/feature panels
 ├── theme/           # ThemeProvider, ThemeToggle, chartPalette
 ├── test/            # Vitest setup, MSW server, render helpers
 ├── types/           # API types

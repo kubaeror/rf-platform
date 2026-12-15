@@ -182,7 +182,7 @@ runner labels are required. The jobs are:
 | --- | --- |
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, and `scripts/backup-s3-verify-smoke.sh`. |
 | `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile). |
-| `lighthouse` | Fixture build/server, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, and `/bts` in desktop and mobile profiles (three runs, median assertions). |
+| `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, and `/bts` in desktop and mobile profiles (three runs, median assertions). |
 | `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, and the ignored DB suites. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
@@ -193,16 +193,18 @@ The `backup-restore` job also runs the PostGIS backup/restore smoke on every
 pull request and push to `Master` but is not part of the required
 branch-protection set.
 
-The `lighthouse` job runs on every pull request and push to `Master` and uploads
-`frontend/lighthouse-report` (desktop and mobile subdirectories). The
-`images` and `promote` jobs require `lighthouse` in `needs`, so the staging and
-production deploy jobs behind them cannot publish images without green
-Lighthouse budgets. It collects three runs per URL and asserts on the median
-score, so one noisy run cannot fail the budget; accessibility audits
-(`color-contrast`, `label`, `button-name`, `link-name`, `heading-order`,
-`landmark-one-main`, `label-content-name-mismatch`, `target-size`) must score
-1. The fixture server mocks `/api/v1/...` and map styles, so no live backend or
-external tile host is required.
+The `lighthouse` job runs on every pull request and push to `Master`. It builds
+the fixture bundle once with `VITE_FIXTURE_MODE=true`, then runs the desktop and
+mobile profiles against the deterministic fixture server without rebuilding per
+profile, and uploads `frontend/lighthouse-report` (desktop and mobile
+subdirectories). The `images` and `promote` jobs require `lighthouse` in
+`needs`, so the staging and production deploy jobs behind them cannot publish
+images without green Lighthouse budgets. It collects three runs per URL and
+asserts on the median score, so one noisy run cannot fail the budget;
+accessibility audits (`color-contrast`, `label`, `button-name`, `link-name`,
+`heading-order`, `landmark-one-main`, `label-content-name-mismatch`,
+`target-size`) must score 1. The fixture server mocks `/api/v1/...` and map
+styles, so no live backend or external tile host is required.
 
 The `docker` job is capped at 45 minutes. It keeps BuildKit enabled so the five
 image builds reuse layers from the shared backend context, prunes stale build
@@ -355,9 +357,9 @@ that need it source it only as shell environment. Setting
 ## Frontend
 
 The frontend is a private, map-first SPA built with Vite 8, React 19,
-TypeScript, Tailwind CSS 4, shadcn/ui, TanStack Query, Zustand, and MapLibre
-GL. It builds to static files in `frontend/dist/`; Nginx serves the bundle and
-proxies the API paths, so the browser only talks to one origin.
+TypeScript, Tailwind CSS 4, shadcn/ui, TanStack Query, and MapLibre GL. It
+builds to static files in `frontend/dist/`; Nginx serves the bundle and proxies
+the API paths, so the browser only talks to one origin.
 
 ### Development
 
@@ -383,14 +385,15 @@ still renders but API requests return `502`.
 | `make test-db-guard` | Regression tests for the local-database guard (no database connection). |
 | `cd frontend && npm run lint` | ESLint. |
 | `cd frontend && npm run typecheck` | `tsc --noEmit`. |
-| `cd frontend && npm run lighthouse` | Lighthouse CI against fixture `/login`, `/map`, and `/bts` in desktop and mobile profiles. |
+| `cd frontend && npm run lighthouse` | Build the fixture bundle once and run Lighthouse CI against fixture `/login`, `/map`, and `/bts` in desktop and mobile profiles. |
 
 `make frontend-size` needs a fresh `make frontend-build` because it reads
 `frontend/dist/.vite/manifest.json`; budgets cover entry JS (180 KB gzip),
 MapLibre chunk + worker (500 KB), CSS (60 KB), latin/latin-ext WOFF2 fonts
-(60 KB), and total JS + worker (1100 KB). `npm run lighthouse` starts the
-deterministic fixture server after building, audits `/login`, `/map`, and `/bts`
-for desktop and mobile (three runs, median assertions), and falls back to
+(60 KB), and total JS + worker (1100 KB). `npm run lighthouse` builds the
+fixture bundle once with `VITE_FIXTURE_MODE=true`, then starts the
+deterministic fixture server for the desktop and mobile profiles and audits
+`/login`, `/map`, and `/bts` (three runs, median assertions). It falls back to
 Playwright's Chromium when `CHROME_PATH` is unset; install it with
 `npx playwright install chromium` or point `CHROME_PATH` at a system Chrome.
 
@@ -550,12 +553,18 @@ Git and must never be committed.
   `VITE_MAP_STYLE_DARK_URL` (default `dark`). The style, glyph, sprite, and tile
   requests go to `tiles.openfreemap.org`; MapLibre workers are created from
   blob URLs.
+- Map state is URL-owned for durable fields (`as_of`, selection, panel, camera,
+  and active layers); `src/routes/MapPage.tsx` mirrors the URL into the
+  route-scoped `MapUiProvider` (`src/features/map/MapUiProvider.tsx`), which
+  also holds ephemeral map-session state and resets on unmount/logout. Server
+  state uses TanStack Query; the frontend has no direct Zustand dependency
+  (Zustand remains only as a transitive dependency of MapLibre GL).
 - Auth uses the API's `rf_session` and `rf_csrf` cookies. State-changing
   requests echo the CSRF cookie in the `x-csrf-token` header.
 - `vite.config.ts` splits MapLibre and the React vendor code into separate
   chunks and enables the build manifest used by the size check.
-- `@maplibre/maplibre-gl-style-spec` (26.5.0) is declared directly as a dev
-  dependency at the version compatible with `maplibre-gl@6.16.0`. When MapLibre
+- `@maplibre/maplibre-gl-style-spec` (26.11.0) is declared directly as a dev
+  dependency at the version compatible with `maplibre-gl@6.20.0`. When MapLibre
   is upgraded, update the style-spec dev dependency in lockstep and re-run
   `npm run typecheck` and `npm run build`; this is a manual lockstep, not an
   automated check (Task 2.7).
@@ -567,17 +576,19 @@ Git and must never be committed.
 | Chunk | Budget |
 | --- | --- |
 | Entry JS (static imports) | 180 KB |
-| Map chunk JS (MapLibre) | 500 KB |
+| Map chunk + worker JS | 500 KB |
 | CSS | 60 KB |
-| Total JS | 800 KB |
+| Fonts (latin + latin-ext WOFF2) | 60 KB |
+| Total JS + worker | 1100 KB |
 
-The total includes every route chunk. It was raised from 700 KB after the
-MapLibre/lucide dependency updates; the map chunk keeps its tighter 500 KB
-budget, and the total remains an alert against unbounded growth.
+The total includes every route chunk and counts the MapLibre worker once. It
+was raised to 1100 KB after the UI rebuild; the map chunk keeps its tighter
+500 KB budget, and the total remains an alert against unbounded growth.
 
-Lighthouse CI enforces a performance and accessibility score of at least
-`0.95` on `/login`. It collects three runs and uses the median score for each
-assertion.
+Lighthouse CI audits fixture `/login`, `/map`, and `/bts` on desktop and mobile
+with three runs per URL and median assertions. Accessibility (and the listed
+accessibility audits) must score 1, with performance floors of 0.8 on desktop
+and 0.65 on mobile.
 
 ### Deployment
 

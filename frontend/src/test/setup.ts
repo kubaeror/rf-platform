@@ -25,7 +25,7 @@ beforeAll(() => {
 })
 
 beforeAll(() => {
-  // Radix Popper (Tooltip, Popover) observes trigger sizes in a layout effect.
+  // Radix Popper (Tooltip) observes trigger sizes in a layout effect.
   if (typeof globalThis.ResizeObserver === 'undefined') {
     class ResizeObserverStub {
       observe() {}

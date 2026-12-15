@@ -68,12 +68,14 @@ const perfectAudit = ['error', { minScore: 1, ...median }]
 module.exports = {
   ci: {
     collect: {
-      // Fixture builds opt into the runtime MapLibre style overrides injected
-      // by fixture-server.mjs; production/Docker builds leave the flag unset.
+      // run-lighthouse.mjs builds the fixture bundle once with
+      // VITE_FIXTURE_MODE=true before running both profiles; each profile
+      // only starts the fixture server against the prebuilt dist/ so the
+      // desktop and mobile runs do not rebuild.
       startServerCommand:
-        'VITE_FIXTURE_MODE=true npm run build && node scripts/fixtures/fixture-server.mjs --port 4173',
+        'node scripts/fixtures/fixture-server.mjs --port 4173',
       startServerReadyPattern: 'Fixture server ready',
-      startServerReadyTimeout: 120_000,
+      startServerReadyTimeout: 30_000,
       url: [
         'http://127.0.0.1:4173/login',
         'http://127.0.0.1:4173/map',
