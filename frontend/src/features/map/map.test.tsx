@@ -4685,6 +4685,52 @@ describe('Satellite position layer', () => {
     interval.mockRestore()
   })
 
+  it('reapplies satellite version 0 after a theme switch during the first interval', async () => {
+    const interval = vi.spyOn(window, 'setInterval')
+    const url = buildCurrentTileUrl('satellite_positions')
+
+    render(
+      <>
+        <MapView
+          {...makeProps({
+            filters: { ...EMPTY_FILTERS, showSatellitePositions: true },
+          })}
+        />
+        <ThemeSwitchButton />
+      </>,
+    )
+    await waitForMap()
+
+    const source = mocks.sources[SOURCE_IDS.satellitePositions]!
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=0`])
+    })
+
+    source.setTiles.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Motyw: light/ }))
+    await waitFor(() => {
+      expect(mocks.map.setStyle).toHaveBeenCalledWith(getMapStyleUrl('dark'))
+    })
+    act(() => {
+      mocks.emitStyleLoad()
+    })
+
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=0`])
+    })
+
+    const tick = interval.mock.calls.find(([, delay]) => delay === 10_000)?.[0]
+    expect(tick).toBeTypeOf('function')
+    source.setTiles.mockClear()
+    act(() => {
+      ;(tick as () => void)()
+    })
+    await waitFor(() => {
+      expect(source.setTiles).toHaveBeenCalledWith([`${url}?v=1`])
+    })
+    interval.mockRestore()
+  })
+
   it('opens a satellite popup from the MVT fields without exposing a TLE', async () => {
     mocks.map.queryRenderedFeatures.mockReturnValue([
       {

@@ -677,6 +677,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   const [satelliteTileVersion, setSatelliteTileVersion] = useState(0)
   const satelliteTileVersionRef = useRef(satelliteTileVersion)
   satelliteTileVersionRef.current = satelliteTileVersion
+  const appliedSatelliteTileVersionRef = useRef<number | null>(null)
 
   // The imperative map handlers read the latest props without re-binding.
   const asOfRef = useRef(asOf)
@@ -1024,17 +1025,18 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
               liveTileVersionRef.current,
             )
             appliedLiveTileVersionRef.current = liveTileVersionRef.current
-            // A theme style switch recreates every source. Restore the
-            // current SGP4 polling version so the first tick after the switch
-            // is the only request that changes it.
-            if (satelliteTileVersionRef.current > 0) {
-              syncSatelliteSourceTiles(
-                instance,
-                satelliteTileVersionRef.current,
-                activePalette,
-              )
-            }
             addLayers(instance, activePalette)
+            // A theme style switch recreates every source. Restore the
+            // current SGP4 polling version (including version 0) after the
+            // layers exist so the next tick is the only request that changes
+            // it.
+            syncSatelliteSourceTiles(
+              instance,
+              satelliteTileVersionRef.current,
+              activePalette,
+            )
+            appliedSatelliteTileVersionRef.current =
+              satelliteTileVersionRef.current
             applyFilters(instance, filtersRef.current)
             applyVisibility(instance, filtersRef.current, asOfRef.current)
             setGeoJsonSourceData(
@@ -1705,7 +1707,10 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
       return
     }
 
-    syncSatelliteSourceTiles(map, satelliteTileVersion, paletteRef.current)
+    if (appliedSatelliteTileVersionRef.current !== satelliteTileVersion) {
+      appliedSatelliteTileVersionRef.current = satelliteTileVersion
+      syncSatelliteSourceTiles(map, satelliteTileVersion, paletteRef.current)
+    }
     applyVisibility(map, filtersRef.current, asOf)
   }, [asOf, filters.showSatellitePositions, ready, satelliteTileVersion])
 

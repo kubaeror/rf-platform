@@ -64,6 +64,7 @@ import { safeExternalUrl } from '@/lib/format'
 import { LORAWAN_ATTRIBUTION, LORAWAN_LICENSE } from '@/lib/lorawan'
 import { cn } from '@/lib/utils'
 
+import { MAP_POPOVER_OPEN_SHEET_SELECTOR } from './mapPopover'
 import { useMapUi } from './MapUiProvider'
 import { HOTSPOT_LICENSE } from './mapFeatureDetails'
 import type { MapFilters } from './mapUiState'
@@ -121,12 +122,12 @@ export function activeMapAttributions(
     })
   }
 
-  if (filters.showBtsSites) {
+  if (current && filters.showBtsSites) {
     push({
       id: 'bts',
       title: 'BTS (połączone)',
       text:
-        `Źródła: UKE — pozwolenia (${BTS_UKE_LICENSE}) · ` +
+        `Źródła: UKE — ${BTS_UKE_ATTRIBUTION} (pozwolenia, ${BTS_UKE_LICENSE}) · ` +
         `OpenCelliD — obserwacje (${BTS_OPENCELLID_LICENSE}). ` +
         BTS_OPENCELLID_ATTRIBUTION,
       license: `${BTS_UKE_LICENSE} / ${BTS_OPENCELLID_LICENSE}`,
@@ -434,6 +435,11 @@ export function MapAttributionsButton({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+      }
+
+      // Let an open modal Sheet consume its own Escape first.
+      if (document.querySelector(MAP_POPOVER_OPEN_SHEET_SELECTOR)) {
         return
       }
 

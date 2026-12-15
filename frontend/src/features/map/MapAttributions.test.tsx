@@ -12,7 +12,11 @@ import {
   DAB_SOURCE_LINK_LABEL,
   DAB_SOURCE_URL,
 } from '@/features/broadcast/dab'
-import { BTS_UKE_ATTRIBUTION, BTS_UKE_LICENSE } from '@/features/bts/bts'
+import {
+  BTS_OPENCELLID_ATTRIBUTION,
+  BTS_UKE_ATTRIBUTION,
+  BTS_UKE_LICENSE,
+} from '@/features/bts/bts'
 import {
   CELESTRAK_ATTRIBUTION,
   CELESTRAK_URL,
@@ -125,6 +129,56 @@ describe('MapAttributionsButton', () => {
     expect(panel).toHaveTextContent(BTS_UKE_ATTRIBUTION)
   })
 
+  it('hides the current-only BTS attribution in historical mode', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+    act(() => {
+      getRenderedMapUi().setFilters({ showBtsSites: true })
+    })
+    await waitFor(() => {
+      expect(within(panel).getByTestId('map-attribution-bts')).toBeInTheDocument()
+    })
+
+    act(() => {
+      getRenderedMapUi().setAsOf('2026-09-30')
+    })
+    await waitFor(() => {
+      expect(
+        within(panel).queryByTestId('map-attribution-bts'),
+      ).not.toBeInTheDocument()
+    })
+    expect(
+      within(panel).getByTestId('map-attribution-uke-registry'),
+    ).toBeInTheDocument()
+  })
+
+  it('includes both BTS source attributions when only BTS is active', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showStations: false,
+        showLinks: false,
+        showNetworkSites: false,
+        showBtsSites: true,
+      })
+    })
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+
+    expect(
+      within(panel).queryByTestId('map-attribution-uke-registry'),
+    ).not.toBeInTheDocument()
+    const btsEntry = within(panel).getByTestId('map-attribution-bts')
+    expect(btsEntry).toHaveTextContent(BTS_UKE_ATTRIBUTION)
+    expect(btsEntry).toHaveTextContent(BTS_OPENCELLID_ATTRIBUTION)
+    expect(btsEntry).toHaveTextContent(BTS_UKE_LICENSE)
+  })
+
   it('closes on Escape and restores focus to the trigger', async () => {
     const user = userEvent.setup()
     renderWithProviders(<MapAttributionsButton />)
@@ -135,6 +189,31 @@ describe('MapAttributionsButton', () => {
 
     await user.keyboard('{Escape}')
 
+    expect(screen.queryByTestId('map-attributions-panel')).not.toBeInTheDocument()
+    expect(button).toHaveFocus()
+  })
+
+  it('defers Escape to an open modal Sheet', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />)
+
+    const button = screen.getByRole('button', { name: 'Atrybucje' })
+    await user.click(button)
+    expect(screen.getByTestId('map-attributions-panel')).toBeInTheDocument()
+
+    const sheet = document.createElement('div')
+    sheet.dataset.slot = 'sheet-content'
+    sheet.dataset.state = 'open'
+    document.body.appendChild(sheet)
+    try {
+      await user.keyboard('{Escape}')
+      expect(screen.getByTestId('map-attributions-panel')).toBeInTheDocument()
+      expect(button).toHaveAttribute('aria-expanded', 'true')
+    } finally {
+      sheet.remove()
+    }
+
+    await user.keyboard('{Escape}')
     expect(screen.queryByTestId('map-attributions-panel')).not.toBeInTheDocument()
     expect(button).toHaveFocus()
   })

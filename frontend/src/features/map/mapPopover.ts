@@ -27,7 +27,8 @@ export const MAP_POPOVER_PANEL_CLASS =
 export const MAP_POPOVER_BODY_CLASS =
   'flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto'
 
-const OPEN_SHEET_SELECTOR =
+/** Selector for a Radix modal Sheet currently owning focus and Escape. */
+export const MAP_POPOVER_OPEN_SHEET_SELECTOR =
   '[data-slot="sheet-content"][data-state="open"]'
 
 export interface MapPopoverBehaviorOptions {
@@ -99,7 +100,7 @@ export function useMapPopoverBehavior({
     }
 
     // Do not pull focus out of a modal Sheet while it is still open.
-    if (!document.querySelector(OPEN_SHEET_SELECTOR)) {
+    if (!document.querySelector(MAP_POPOVER_OPEN_SHEET_SELECTOR)) {
       closeButtonRef.current?.focus()
     }
   }, [activeKey])
@@ -115,7 +116,7 @@ export function useMapPopoverBehavior({
       }
 
       // Let an open modal Sheet consume its own Escape first.
-      if (document.querySelector(OPEN_SHEET_SELECTOR)) {
+      if (document.querySelector(MAP_POPOVER_OPEN_SHEET_SELECTOR)) {
         return
       }
 
