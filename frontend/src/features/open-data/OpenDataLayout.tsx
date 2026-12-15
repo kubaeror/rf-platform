@@ -23,7 +23,12 @@ function sectionFromPathname(pathname: string): OpenDataSection | undefined {
     return undefined
   }
 
-  const segment = pathname.slice(prefix.length).split('/')[0]
+  const rest = pathname.slice(prefix.length)
+  const segment = rest.endsWith('/') ? rest.slice(0, -1) : rest
+  if (!segment || segment.includes('/')) {
+    return undefined
+  }
+
   return findOpenDataSection(segment)
 }
 

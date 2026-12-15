@@ -11,7 +11,6 @@ import {
 import {
   isKnownLabel,
   labelOf,
-  UNKNOWN_LABEL,
   type LabelGroup,
 } from '@/lib/labels'
 
@@ -239,11 +238,7 @@ function formatTextValue(field: string, value: string): string {
 
   const group = FIELD_ENUM_GROUPS[field]
   if (group) {
-    if (isKnownLabel(group, trimmed)) {
-      return labelOf(group, trimmed)
-    }
-
-    return `${UNKNOWN_LABEL} (${trimmed})`
+    return labelOf(group, trimmed)
   }
 
   return trimmed
@@ -303,6 +298,105 @@ export function formatHistoryValue(field: string, value: unknown): string {
   }
 
   return String(value)
+}
+
+export interface HistoryRawCodes {
+  fields: string[]
+  enumValues: string[]
+}
+
+function emptyRawCodes(): HistoryRawCodes {
+  return { fields: [], enumValues: [] }
+}
+
+function addUniqueCode(list: string[], value: string): void {
+  const code = value.trim()
+  if (code && !list.includes(code)) {
+    list.push(code)
+  }
+}
+
+function collectValueRawCodes(
+  field: string,
+  value: unknown,
+  codes: HistoryRawCodes,
+  includeField: boolean,
+): void {
+  const normalizedField = field.trim()
+  if (
+    includeField &&
+    normalizedField &&
+    !isKnownHistoryField(normalizedField)
+  ) {
+    addUniqueCode(codes.fields, normalizedField)
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    const group = FIELD_ENUM_GROUPS[normalizedField]
+    if (
+      trimmed &&
+      group &&
+      !isKnownLabel(group, trimmed)
+    ) {
+      addUniqueCode(codes.enumValues, trimmed)
+    }
+    return
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectValueRawCodes(field, item, codes, false)
+    }
+    return
+  }
+
+  if (isRecord(value)) {
+    if (isGeoPoint(value)) {
+      return
+    }
+
+    for (const [key, nested] of Object.entries(value)) {
+      if (nested === undefined) {
+        continue
+      }
+      collectValueRawCodes(key, nested, codes, true)
+    }
+  }
+}
+
+function collectChangeRawCodes(
+  field: string,
+  before: unknown,
+  after: unknown,
+  codes: HistoryRawCodes,
+): void {
+  const normalizedField = field.trim()
+  if (normalizedField && !isKnownHistoryField(normalizedField)) {
+    addUniqueCode(codes.fields, normalizedField)
+  }
+
+  const pair = unwrapChangePair(before, after)
+  collectValueRawCodes(field, pair.before, codes, false)
+  collectValueRawCodes(field, pair.after, codes, false)
+}
+
+/**
+ * Secondary raw field/enum codes for one rendered history change. Primary
+ * sentences use Polish labels only; callers render these codes separately.
+ */
+export function historyChangeRawCodes(
+  field: string,
+  before: unknown,
+  after: unknown,
+): HistoryRawCodes {
+  if (field.trim() === 'channels') {
+    return channelDiffRawCodes(after ?? before)
+  }
+
+  const codes = emptyRawCodes()
+  collectChangeRawCodes(field, before, after, codes)
+  return codes
 }
 
 function isEmptyChangeValue(value: unknown): boolean {
@@ -415,17 +509,36 @@ function formatChannelEntry(entry: unknown): string {
     const keys = Array.from(
       new Set([...Object.keys(before), ...Object.keys(after)]),
     ).filter((key) => before[key] !== after[key])
+    const keyPrefix =
+      typeof entry.channel_key === 'string' && entry.channel_key.trim()
+        ? `${entry.channel_key.trim()}: `
+        : ''
+    const parts: string[] = []
 
     if (keys.length > 0) {
-      const changes = keys
-        .map((key) => formatHistoryChange(key, before[key], after[key]))
-        .join('; ')
-      const keyPrefix =
-        typeof entry.channel_key === 'string' && entry.channel_key.trim()
-          ? `${entry.channel_key.trim()}: `
-          : ''
+      parts.push(
+        keys
+          .map((key) => formatHistoryChange(key, before[key], after[key]))
+          .join('; '),
+      )
+    }
 
-      return `${keyPrefix}${changes}`
+    const extraParts = Object.entries(entry)
+      .filter(
+        ([field, value]) =>
+          field !== 'channel_key' &&
+          field !== 'before' &&
+          field !== 'after' &&
+          value !== undefined,
+      )
+      .map(([field, value]) =>
+        formatHistoryChange(field, undefined, value),
+      )
+
+    parts.push(...extraParts)
+
+    if (parts.length > 0) {
+      return `${keyPrefix}${parts.join('; ')}`
     }
   }
 
@@ -452,16 +565,27 @@ function formatChannelEntry(entry: unknown): string {
       parts.push(formatHistoryValue(field, value))
     }
 
-    if (key && parts.length > 0) {
-      return `${key} (${parts.join(', ')})`
-    }
+    const summary =
+      key && parts.length > 0
+        ? `${key} (${parts.join(', ')})`
+        : key || parts.join(', ')
+    const summaryFields: readonly string[] = CHANNEL_SUMMARY_FIELDS
+    const extraParts = Object.entries(entry)
+      .filter(
+        ([field, value]) =>
+          field !== 'channel_key' &&
+          field !== 'before' &&
+          field !== 'after' &&
+          !summaryFields.includes(field) &&
+          value !== undefined,
+      )
+      .map(([field, value]) =>
+        formatHistoryChange(field, undefined, value),
+      )
+    const output = [summary, ...extraParts].filter(Boolean)
 
-    if (key) {
-      return key
-    }
-
-    if (parts.length > 0) {
-      return parts.join(', ')
+    if (output.length > 0) {
+      return output.join('; ')
     }
   }
 
@@ -509,6 +633,115 @@ function channelDiffContainer(
     removed: toChannelList(entry.removed),
     changed: toChannelList(entry.changed),
   }
+}
+
+function collectChannelEntryRawCodes(
+  entry: unknown,
+  codes: HistoryRawCodes,
+): void {
+  if (
+    entry === null ||
+    entry === undefined ||
+    typeof entry === 'string' ||
+    typeof entry === 'number' ||
+    typeof entry === 'boolean'
+  ) {
+    return
+  }
+
+  if (Array.isArray(entry)) {
+    for (const item of entry) {
+      collectChannelEntryRawCodes(item, codes)
+    }
+    return
+  }
+
+  if (!isRecord(entry)) {
+    return
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(entry, 'field') &&
+    typeof entry.field === 'string' &&
+    (Object.prototype.hasOwnProperty.call(entry, 'before') ||
+      Object.prototype.hasOwnProperty.call(entry, 'after'))
+  ) {
+    collectChangeRawCodes(entry.field, entry.before, entry.after, codes)
+    return
+  }
+
+  if (isRecord(entry.before) && isRecord(entry.after)) {
+    const before = entry.before
+    const after = entry.after
+    const keys = Array.from(
+      new Set([...Object.keys(before), ...Object.keys(after)]),
+    ).filter((key) => before[key] !== after[key])
+
+    for (const key of keys) {
+      collectChangeRawCodes(key, before[key], after[key], codes)
+    }
+
+    for (const [field, value] of Object.entries(entry)) {
+      if (
+        field === 'channel_key' ||
+        field === 'before' ||
+        field === 'after' ||
+        value === undefined
+      ) {
+        continue
+      }
+      collectValueRawCodes(field, value, codes, true)
+    }
+    return
+  }
+
+  for (const [field, value] of Object.entries(entry)) {
+    if (field === 'channel_key' || value === undefined) {
+      continue
+    }
+    collectValueRawCodes(field, value, codes, true)
+  }
+}
+
+function collectChannelDiffRawCodes(
+  entry: unknown,
+  codes: HistoryRawCodes,
+): void {
+  if (entry === null || entry === undefined) {
+    return
+  }
+
+  if (Array.isArray(entry)) {
+    for (const item of entry) {
+      collectChannelEntryRawCodes(item, codes)
+    }
+    return
+  }
+
+  if (!isRecord(entry)) {
+    return
+  }
+
+  const container = channelDiffContainer(entry)
+  if (container) {
+    for (const item of [
+      ...container.added,
+      ...container.removed,
+      ...container.changed,
+    ]) {
+      collectChannelEntryRawCodes(item, codes)
+    }
+    return
+  }
+
+  collectChannelEntryRawCodes(entry, codes)
+}
+
+/** Secondary raw field/enum codes for one channel diff entry. */
+export function channelDiffRawCodes(entry: unknown): HistoryRawCodes {
+  const codes = emptyRawCodes()
+  collectChannelDiffRawCodes(entry, codes)
+  return codes
 }
 
 /**

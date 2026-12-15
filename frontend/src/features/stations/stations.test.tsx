@@ -1506,12 +1506,95 @@ describe('StationHistory readable diffs', () => {
     renderStationPanel()
 
     const history = await screen.findByTestId('station-history')
-    expect(await within(history).findByText('Inna zmiana')).toBeInTheDocument()
-    expect(within(history).getByText('SPLIT')).toBeInTheDocument()
+    const actionLabel = await within(history).findByText('Inna zmiana')
+    expect(actionLabel.textContent).toBe('Inna zmiana')
+    expect(actionLabel.textContent).not.toContain('SPLIT')
+    const actionCode = within(history).getByText('SPLIT')
+    expect(actionCode.tagName).toBe('CODE')
     expect(within(history).getByText('Status: Aktywna')).toBeInTheDocument()
     expect(within(history).getByText('Operator: brak')).toBeInTheDocument()
     expect(history.textContent).not.toContain('[object Object]')
     expect(history.textContent).not.toContain('"status"')
+  })
+
+  it('renders unknown enum values with a Polish fallback and secondary raw code', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 11,
+            action: 'MODIFIED',
+            diff: { status: 'SUSPENDED', custom_field: 'tajne' },
+          }),
+        ]),
+      ),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    const statusSentence = await within(history).findByText(
+      'Status: Nieznana wartość',
+    )
+    const statusRow = statusSentence.closest(
+      '[data-testid="history-field"]',
+    ) as HTMLElement | null
+    expect(statusRow).not.toBeNull()
+    expect(statusRow?.textContent).not.toContain(
+      'Nieznana wartość (SUSPENDED)',
+    )
+    const enumCode = within(statusRow as HTMLElement).getByText('SUSPENDED')
+    expect(enumCode.tagName).toBe('CODE')
+
+    const fieldRow = within(history)
+      .getByText('Inne pole: tajne')
+      .closest('[data-testid="history-field"]') as HTMLElement | null
+    expect(fieldRow).not.toBeNull()
+    const fieldCode = within(fieldRow as HTMLElement).getByText('custom_field')
+    expect(fieldCode.tagName).toBe('CODE')
+  })
+
+  it('preserves remaining fields on defensive channel entries with only channel_key', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page([
+          makeHistory({
+            id: 12,
+            action: 'MODIFIED',
+            diff: {
+              channels: {
+                added: [],
+                removed: [],
+                changed: [
+                  {
+                    channel_key: 'chan-defensive',
+                    status: 'SUSPENDED',
+                    bandwidth_hz: 12_500_000,
+                    mystery_field: 'tajne',
+                  },
+                ],
+              },
+            },
+          }),
+        ]),
+      ),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    expect(
+      await within(history).findByText(/chan-defensive \(Nieznana wartość\)/),
+    ).toBeInTheDocument()
+    expect(history.textContent).toContain('Szerokość pasma: 12,500 MHz')
+    expect(history.textContent).toContain('Inne pole: tajne')
+    expect(history.textContent).not.toContain('[object Object]')
+    expect(within(history).getByText('SUSPENDED').tagName).toBe('CODE')
+    expect(within(history).getByText('mystery_field').tagName).toBe('CODE')
   })
 
   it('renders a realistic ingestor metadata diff without raw codes or Inne pole rows', async () => {

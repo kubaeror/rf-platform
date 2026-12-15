@@ -127,7 +127,7 @@ function SectionAttribution({ section }: { section: MaritimeSection }) {
   return (
     <OpenDataAttribution testId="maritime-attribution">
       {lines.map((line) => (
-        <p key={line} className="break-words">
+        <p key={line} className="break-words [overflow-wrap:anywhere]">
           {line}
         </p>
       ))}
@@ -882,9 +882,6 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
                 />
               </div>
             ) : null}
-            <OpenDataAttribution testId="maritime-bathymetry-attribution">
-              <p className="break-words">{MARITIME_BATHYMETRY_ATTRIBUTION}</p>
-            </OpenDataAttribution>
             {!bathymetryQuery.isError &&
             bathymetryQuery.data &&
             bathymetryQuery.data.total > 0 &&
@@ -906,6 +903,11 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
             ) : null}
           </div>
         </QueryState>
+        <OpenDataAttribution testId="maritime-bathymetry-attribution">
+          <p className="break-words [overflow-wrap:anywhere]">
+            {MARITIME_BATHYMETRY_ATTRIBUTION}
+          </p>
+        </OpenDataAttribution>
       </section>
 
       <section className="flex min-w-0 flex-col gap-2">
@@ -963,9 +965,6 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
                 />
               </div>
             ) : null}
-            <OpenDataAttribution testId="maritime-habitats-attribution">
-              <p className="break-words">{MARITIME_HABITATS_ATTRIBUTION}</p>
-            </OpenDataAttribution>
             {!habitatsQuery.isError &&
             habitatsQuery.data &&
             habitatsQuery.data.total > 0 &&
@@ -985,6 +984,11 @@ function SeabedPanel({ value, writeSearch }: PanelProps) {
             ) : null}
           </div>
         </QueryState>
+        <OpenDataAttribution testId="maritime-habitats-attribution">
+          <p className="break-words [overflow-wrap:anywhere]">
+            {MARITIME_HABITATS_ATTRIBUTION}
+          </p>
+        </OpenDataAttribution>
       </section>
     </div>
   )

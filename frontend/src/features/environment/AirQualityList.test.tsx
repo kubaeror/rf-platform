@@ -408,6 +408,73 @@ describe('AirQualityList', () => {
     })
   })
 
+  it('refetches the station list from the retry button after an error', async () => {
+    let attempts = 0
+    server.use(
+      summaryHandler(),
+      http.get(
+        '/api/v1/environment/air-quality/stations',
+        ({ request }) => {
+          listRequests.push(new URL(request.url))
+          attempts += 1
+          if (attempts === 1) {
+            return HttpResponse.json(
+              { error: { code: 'internal', message: 'boom' } },
+              { status: 500 },
+            )
+          }
+          return HttpResponse.json(page([makeStation()]))
+        },
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderSection()
+
+    const alert = await screen.findByRole('alert')
+    const retry = within(alert).getByRole('button', {
+      name: 'Spróbuj ponownie',
+    })
+    expect(retry).toBeInTheDocument()
+    const requestsBefore = listRequests.length
+
+    await user.click(retry)
+
+    expect(await screen.findByTestId('air-quality-row')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(listRequests.length).toBeGreaterThan(requestsBefore)
+    })
+    expect(attempts).toBe(2)
+    expect(
+      screen.queryByText('Nie udało się pobrać stacji jakości powietrza.'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('wraps the long provenance source link with touch and wrapping classes', async () => {
+    server.use(summaryHandler(), stationsHandler(() => [makeStation()]))
+
+    renderList()
+
+    const provenance = await screen.findByTestId('air-quality-provenance')
+    expect(provenance).toHaveClass('min-w-0', 'break-words')
+    const sourceLink = within(provenance).getByRole('link', {
+      name: 'powietrze.gios.gov.pl',
+    })
+    expect(sourceLink).toHaveAttribute(
+      'href',
+      'https://powietrze.gios.gov.pl/',
+    )
+    expect(sourceLink).toHaveClass(
+      'max-w-full',
+      'break-words',
+      '[overflow-wrap:anywhere]',
+      'pointer-coarse:inline-flex',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
+      'pointer-coarse:items-center',
+    )
+  })
+
   it('shows an exclusive retryable error without empty state or pagination', async () => {
     server.use(
       summaryHandler(),
@@ -436,26 +503,37 @@ describe('AirQualityList', () => {
     server.use(
       http.get(
         '/api/v1/environment/air-quality/summary',
-        () =>
-          HttpResponse.json(
+        ({ request }) => {
+          summaryRequests.push(new URL(request.url))
+          return HttpResponse.json(
             { error: { code: 'internal', message: 'boom' } },
             { status: 500 },
-          ),
+          )
+        },
       ),
       stationsHandler(() => [makeStation()]),
     )
 
     renderSection()
 
+    const user = userEvent.setup()
+
     expect(await screen.findByTestId('air-quality-row')).toBeInTheDocument()
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(
       'Nie udało się pobrać podsumowania jakości powietrza.',
     )
-    expect(
-      within(alert).getByRole('button', { name: 'Spróbuj ponownie' }),
-    ).toBeInTheDocument()
+    const retry = within(alert).getByRole('button', {
+      name: 'Spróbuj ponownie',
+    })
+    expect(retry).toBeInTheDocument()
     expect(screen.queryByTestId('air-quality-summary')).not.toBeInTheDocument()
+
+    const summaryRequestsBefore = summaryRequests.length
+    await user.click(retry)
+    await waitFor(() => {
+      expect(summaryRequests.length).toBeGreaterThan(summaryRequestsBefore)
+    })
   })
 
   it('shows a loading state instead of a blank list while data is pending', async () => {

@@ -109,12 +109,15 @@ export function useDebouncedUrlField({
   normalize = (value) => value.trim(),
   delayMs = OPEN_DATA_SEARCH_DEBOUNCE_MS,
 }: DebouncedUrlFieldOptions): DebouncedUrlFieldController {
+  const location = useLocation()
   const [draft, setDraft] = useState(urlValue)
   const debounced = useDebouncedValue(draft, delayMs)
   const lastCommittedRef = useRef(urlValue)
   const pendingRef = useRef(false)
   const normalizeRef = useRef(normalize)
   const onCommitRef = useRef(onCommit)
+  const lastLocationKeyRef = useRef(location.key)
+  const skipLocationResetRef = useRef(false)
 
   useEffect(() => {
     normalizeRef.current = normalize
@@ -122,14 +125,28 @@ export function useDebouncedUrlField({
   }, [normalize, onCommit])
 
   useEffect(() => {
-    if (urlValue === lastCommittedRef.current) {
+    const locationChanged = location.key !== lastLocationKeyRef.current
+    lastLocationKeyRef.current = location.key
+    const urlChanged = urlValue !== lastCommittedRef.current
+
+    if (urlChanged || pendingRef.current) {
+      skipLocationResetRef.current = false
+      lastCommittedRef.current = urlValue
+      pendingRef.current = false
+      setDraft(urlValue)
       return
     }
 
-    lastCommittedRef.current = urlValue
-    pendingRef.current = false
-    setDraft(urlValue)
-  }, [urlValue])
+    if (locationChanged) {
+      if (skipLocationResetRef.current) {
+        skipLocationResetRef.current = false
+        return
+      }
+
+      pendingRef.current = false
+      setDraft(urlValue)
+    }
+  }, [location.key, urlValue])
 
   useEffect(() => {
     if (!pendingRef.current || debounced !== draft) {
@@ -147,6 +164,7 @@ export function useDebouncedUrlField({
       return
     }
 
+    skipLocationResetRef.current = true
     onCommitRef.current(committed)
   }, [debounced, draft, urlValue])
 
@@ -157,6 +175,7 @@ export function useDebouncedUrlField({
 
   const reset = useCallback((next = '') => {
     pendingRef.current = false
+    skipLocationResetRef.current = false
     lastCommittedRef.current = next
     setDraft(next)
   }, [])

@@ -9,16 +9,25 @@ import { formatDate, formatDateTime } from '@/lib/format'
 import type { HistoryItem } from '@/types/api'
 
 import {
+  channelDiffRawCodes,
   formatChannelDiff,
   formatHistoryChange,
   historyActionLabel,
+  historyChangeRawCodes,
   isIngestBookkeepingField,
   isKnownHistoryAction,
-  isKnownHistoryField,
 } from './historyFormat'
 import { useStationHistory } from './useStations'
 
 export const HISTORY_PAGE_SIZE = 20
+
+function SecondaryCode({ code }: { code: string }) {
+  return (
+    <code className="min-w-0 font-mono text-[10px] break-all opacity-70">
+      {code}
+    </code>
+  )
+}
 
 interface ChannelLists {
   added: unknown[]
@@ -73,14 +82,26 @@ function ChannelList({
     <div className="flex min-w-0 flex-col gap-1">
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
       <ul className="flex min-w-0 flex-wrap gap-1">
-        {values.map((value, index) => (
-          <li
-            key={`${index}-${formatChannelDiff(value)}`}
-            className="max-w-full rounded border border-border px-1.5 py-0.5 text-xs break-words"
-          >
-            {formatChannelDiff(value)}
-          </li>
-        ))}
+        {values.map((value, index) => {
+          const rawCodes = channelDiffRawCodes(value)
+
+          return (
+            <li
+              key={`${index}-${formatChannelDiff(value)}`}
+              className="flex min-w-0 max-w-full flex-wrap items-baseline gap-1 rounded border border-border px-1.5 py-0.5 text-xs break-words"
+            >
+              <span className="min-w-0 break-words">
+                {formatChannelDiff(value)}
+              </span>
+              {rawCodes.fields.map((code) => (
+                <SecondaryCode key={`field-${code}`} code={code} />
+              ))}
+              {rawCodes.enumValues.map((code) => (
+                <SecondaryCode key={`enum-${code}`} code={code} />
+              ))}
+            </li>
+          )
+        })}
       </ul>
     </div>
   )
@@ -107,20 +128,27 @@ function DiffView({ item }: { item: HistoryItem }) {
     <div className="flex min-w-0 flex-col gap-2">
       {fields.length > 0 ? (
         <ul className="flex min-w-0 flex-col gap-0.5">
-          {fields.map(([field, value]) => (
-            <li
-              key={field}
-              data-testid="history-field"
-              className="min-w-0 text-xs break-words text-muted-foreground"
-            >
-              <span>{formatHistoryChange(field, undefined, value)}</span>
-              {!isKnownHistoryField(field) ? (
-                <code className="ml-1 font-mono text-[10px] opacity-70">
-                  {field}
-                </code>
-              ) : null}
-            </li>
-          ))}
+          {fields.map(([field, value]) => {
+            const rawCodes = historyChangeRawCodes(field, undefined, value)
+
+            return (
+              <li
+                key={field}
+                data-testid="history-field"
+                className="flex min-w-0 flex-wrap items-baseline gap-1 text-xs break-words text-muted-foreground"
+              >
+                <span className="min-w-0 break-words">
+                  {formatHistoryChange(field, undefined, value)}
+                </span>
+                {rawCodes.fields.map((code) => (
+                  <SecondaryCode key={`field-${code}`} code={code} />
+                ))}
+                {rawCodes.enumValues.map((code) => (
+                  <SecondaryCode key={`enum-${code}`} code={code} />
+                ))}
+              </li>
+            )
+          })}
         </ul>
       ) : null}
 
@@ -252,11 +280,9 @@ export function StationHistory({ stationId }: StationHistoryProps) {
                   {formatDate(item.snapshot_date)}
                 </span>
                 <span className="inline-flex flex-wrap items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs">
-                  {historyActionLabel(item.action)}
+                  <span>{historyActionLabel(item.action)}</span>
                   {!isKnownHistoryAction(item.action) ? (
-                    <code className="font-mono text-[10px] opacity-70">
-                      {item.action}
-                    </code>
+                    <SecondaryCode code={item.action} />
                   ) : null}
                 </span>
                 <span className="text-xs text-muted-foreground">

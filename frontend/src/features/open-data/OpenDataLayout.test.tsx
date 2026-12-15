@@ -150,6 +150,27 @@ describe('OpenDataLayout', () => {
     ).toBeInTheDocument()
   })
 
+  it('does not mark the parent section active for a nested unknown path', async () => {
+    installDefaultHandlers()
+    renderApp({ route: '/open-data/operators/nie-ma' })
+
+    const notFound = await screen.findByTestId('not-found')
+    expect(notFound).toHaveTextContent('Nie znaleziono strony')
+    expect(screen.getByTestId('open-data-page')).toBeInTheDocument()
+
+    const nav = screen.getByRole('navigation', {
+      name: 'Sekcje danych otwartych',
+    })
+    expect(
+      within(nav).getByRole('link', { name: 'Operatorzy' }),
+    ).not.toHaveAttribute('aria-current')
+    expect(
+      within(nav)
+        .getAllByRole('link')
+        .filter((link) => link.getAttribute('aria-current') === 'page'),
+    ).toHaveLength(0)
+  })
+
   it('navigates sections with the accessible mobile select and keeps active state', async () => {
     installDefaultHandlers()
     const user = userEvent.setup()

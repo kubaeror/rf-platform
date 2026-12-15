@@ -304,7 +304,7 @@ export function AirQualityList() {
             href={AIR_QUALITY_SOURCE_URL}
             target="_blank"
             rel="noreferrer"
-            className="break-words underline underline-offset-2 hover:text-foreground pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+            className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full break-words [overflow-wrap:anywhere] underline underline-offset-2 hover:text-foreground"
           >
             {AIR_QUALITY_SOURCE_LINK_LABEL}
           </a>

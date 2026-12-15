@@ -189,7 +189,7 @@ function AtlasSourceSummary() {
             href={termsUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="break-words underline underline-offset-4 pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+            className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center max-w-full break-words [overflow-wrap:anywhere] underline underline-offset-4"
           >
             Regulamin RIPE Atlas
           </a>

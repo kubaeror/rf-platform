@@ -472,6 +472,29 @@ describe('openDataSearch parsers/builders', () => {
       })
     })
 
+    it('rejects q and page for seabed so canonical URLs stay stable', () => {
+      expect(
+        parseMaritimeSearch('?section=seabed&q=wrak&page=2'),
+      ).toEqual({
+        value: { ...emptyMaritimeSearch(), section: 'seabed' },
+        invalidKeys: ['q', 'page'],
+      })
+      expect(
+        parseMaritimeSearch('?section=seabed&q=%20&page=0'),
+      ).toEqual({
+        value: { ...emptyMaritimeSearch(), section: 'seabed' },
+        invalidKeys: ['q', 'page'],
+      })
+      expect(
+        buildMaritimeSearch({
+          ...emptyMaritimeSearch(),
+          section: 'seabed',
+          q: 'wrak',
+          page: 2,
+        }).toString(),
+      ).toBe('section=seabed')
+    })
+
     it('drops invalid section, type, status, elevation and pages', () => {
       const parsed = parseMaritimeSearch(
         '?section=atlantis&type=WRECK&min_elevation_m=abc&bathymetry_page=0&page=-1',

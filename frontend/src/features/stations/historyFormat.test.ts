@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  channelDiffRawCodes,
   formatChannelDiff,
   formatHistoryChange,
   historyActionLabel,
+  historyChangeRawCodes,
   historyFieldLabel,
   isKnownHistoryAction,
   isKnownHistoryField,
@@ -177,6 +179,31 @@ describe('formatHistoryChange', () => {
     expect(unknown).not.toContain('custom_code')
   })
 
+  it('renders unknown enums with the Polish fallback and keeps raw code separately', () => {
+    expect(formatHistoryChange('status', undefined, 'SUSPENDED')).toBe(
+      'Status: Nieznana wartość',
+    )
+    expect(formatHistoryChange('status', 'ACTIVE', 'SUSPENDED')).toBe(
+      'Status: Aktywna → Nieznana wartość',
+    )
+    expect(formatHistoryChange('status', undefined, 'SUSPENDED')).not.toContain(
+      'SUSPENDED',
+    )
+    expect(historyChangeRawCodes('status', undefined, 'SUSPENDED')).toEqual({
+      fields: [],
+      enumValues: ['SUSPENDED'],
+    })
+    expect(
+      historyChangeRawCodes('location', undefined, {
+        status: 'SUSPENDED',
+        extras: 'x',
+      }),
+    ).toEqual({
+      fields: ['extras'],
+      enumValues: ['SUSPENDED'],
+    })
+  })
+
   it('formats persisted ingest metadata fields with Polish labels', () => {
     expect(
       formatHistoryChange(
@@ -302,11 +329,33 @@ describe('formatChannelDiff', () => {
     const output = formatChannelDiff({
       channel_key: 'chan-a',
       mystery_field: { nested: true },
+      extra_note: 'tajne',
     })
 
     expect(output).toContain('chan-a')
+    expect(output).toContain('tak')
+    expect(output).toContain('tajne')
     expect(output).not.toContain('[object Object]')
     expect(output).not.toContain('mystery_field')
+    expect(output).not.toContain('extra_note')
     expect(formatChannelDiff(null)).toBe('Brak zmian kanałów.')
+  })
+
+  it('preserves remaining known and unknown fields on a defensive channel entry', () => {
+    const entry = {
+      channel_key: 'chan-a',
+      status: 'SUSPENDED',
+      bandwidth_hz: 12_500_000,
+      mystery_field: 'tajne',
+    }
+
+    expect(formatChannelDiff(entry)).toBe(
+      'chan-a (Nieznana wartość); Szerokość pasma: 12,500 MHz; Inne pole: tajne',
+    )
+    expect(channelDiffRawCodes(entry)).toEqual({
+      fields: ['mystery_field'],
+      enumValues: ['SUSPENDED'],
+    })
+    expect(formatChannelDiff({ channel_key: 'chan-a' })).toBe('chan-a')
   })
 })

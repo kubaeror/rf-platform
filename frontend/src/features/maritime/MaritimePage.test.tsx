@@ -829,6 +829,123 @@ describe('MaritimePage', () => {
     expect(eunis).toHaveValue('MB33 ')
   })
 
+  it('keeps seabed attribution blocks visible while loading', async () => {
+    let resolveBathymetry: (() => void) | undefined
+    let resolveHabitats: (() => void) | undefined
+    const bathymetryPending = new Promise<void>((resolve) => {
+      resolveBathymetry = resolve
+    })
+    const habitatsPending = new Promise<void>((resolve) => {
+      resolveHabitats = resolve
+    })
+    server.use(
+      http.get('/api/v1/maritime/bathymetry', async () => {
+        await bathymetryPending
+        return HttpResponse.json({
+          ...page([makeBathymetry()]),
+          source: 'EMODNET_BATHY',
+          not_for_navigation: true,
+          notice: 'Dane batymetryczne nie są przeznaczone do nawigacji.',
+        })
+      }),
+      http.get('/api/v1/maritime/habitats', async () => {
+        await habitatsPending
+        return HttpResponse.json(page([makeHabitat()]))
+      }),
+    )
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    expect(await screen.findByTestId('open-data-maritime')).toBeInTheDocument()
+    expect(
+      document.querySelector(
+        '[data-slot="loading-state"][data-variant="table"]',
+      ),
+    ).not.toBeNull()
+    expect(
+      screen.getByTestId('maritime-bathymetry-attribution'),
+    ).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(
+      screen.getByTestId('maritime-habitats-attribution'),
+    ).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+    const pageAttribution = screen.getByTestId('maritime-attribution')
+    expect(pageAttribution).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(pageAttribution).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+
+    await act(async () => {
+      resolveBathymetry?.()
+      resolveHabitats?.()
+    })
+    expect(
+      await screen.findByTestId('maritime-bathymetry-table'),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('maritime-habitats-table'),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps seabed attribution blocks visible on error with wrapping URL text', async () => {
+    server.use(
+      http.get('/api/v1/maritime/bathymetry', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+      http.get('/api/v1/maritime/habitats', () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts.length).toBeGreaterThanOrEqual(2)
+    const bathymetryAttribution = screen.getByTestId(
+      'maritime-bathymetry-attribution',
+    )
+    const habitatsAttribution = screen.getByTestId(
+      'maritime-habitats-attribution',
+    )
+    expect(bathymetryAttribution).toHaveTextContent(
+      MARITIME_BATHYMETRY_ATTRIBUTION,
+    )
+    expect(habitatsAttribution).toHaveTextContent(
+      MARITIME_HABITATS_ATTRIBUTION,
+    )
+    expect(
+      within(habitatsAttribution).getByText(MARITIME_HABITATS_ATTRIBUTION),
+    ).toHaveClass('break-words', '[overflow-wrap:anywhere]')
+    expect(habitatsAttribution).toHaveTextContent(
+      'https://emodnet.ec.europa.eu/en/seabed-habitats',
+    )
+    const pageAttribution = screen.getByTestId('maritime-attribution')
+    expect(pageAttribution).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(pageAttribution).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
+  it('keeps seabed attribution blocks visible when results are empty', async () => {
+    server.use(bathymetryHandler([]), habitatsHandler([]))
+
+    renderSection('/open-data/maritime?section=seabed')
+
+    expect(
+      await screen.findAllByText(/worker nie uruchomił się jeszcze/i),
+    ).not.toHaveLength(0)
+    expect(
+      screen.getByTestId('maritime-bathymetry-attribution'),
+    ).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(
+      screen.getByTestId('maritime-habitats-attribution'),
+    ).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+    const pageAttribution = screen.getByTestId('maritime-attribution')
+    expect(pageAttribution).toHaveTextContent(MARITIME_BATHYMETRY_ATTRIBUTION)
+    expect(pageAttribution).toHaveTextContent(MARITIME_HABITATS_ATTRIBUTION)
+  })
+
   it('shows loading states instead of blank tables while data is pending', async () => {
     let resolveRequest: (() => void) | undefined
     const pending = new Promise<void>((resolve) => {

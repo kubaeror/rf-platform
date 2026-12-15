@@ -58,7 +58,7 @@ export function OpenDataAttribution({
     <div
       data-testid={testId}
       className={cn(
-        'flex min-w-0 flex-col gap-1 text-xs break-words text-muted-foreground',
+        'flex min-w-0 flex-col gap-1 text-xs break-words [overflow-wrap:anywhere] text-muted-foreground',
         className,
       )}
     >

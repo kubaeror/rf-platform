@@ -1398,6 +1398,52 @@ describe('OpenDataPage', () => {
     })
   })
 
+  it('cancels a pending debounce and resets the draft when back changes other params with the same q', async () => {
+    server.use(operatorsHandler(() => [makeOperator()]))
+    const { router } = renderPage('/open-data/operators?q=Orange')
+
+    const searchbox = await screen.findByRole('searchbox', {
+      name: 'Szukaj operatora',
+    })
+    await screen.findByText('Orange Polska')
+    expect(searchbox).toHaveValue('Orange')
+
+    await act(async () => {
+      await router.navigate('/open-data/operators?q=Orange&status=removed')
+    })
+    expect(router.state.location.search).toBe(
+      '?q=Orange&status=removed',
+    )
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(searchbox, { target: { value: 'OrangeX' } })
+      expect(searchbox).toHaveValue('OrangeX')
+
+      await act(async () => {
+        await router.navigate(-1)
+      })
+
+      expect(router.state.location.search).toBe('?q=Orange')
+      expect(searchbox).toHaveValue('Orange')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+
+      expect(searchbox).toHaveValue('Orange')
+      expect(router.state.location.search).toBe('?q=Orange')
+      expect(
+        operatorRequests.some(
+          (url) => url.searchParams.get('q') === 'OrangeX',
+        ),
+      ).toBe(false)
+      expect(operatorRequests.at(-1)?.searchParams.get('q')).toBe('Orange')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('drops invalid params and canonicalizes the section URL with replace', async () => {
     server.use(operatorsHandler(() => [makeOperator()]))
     const { router } = renderPage(

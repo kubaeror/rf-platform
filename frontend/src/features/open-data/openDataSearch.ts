@@ -1045,12 +1045,28 @@ export function parseMaritimeSearch(
     }
   }
 
-  const page = parsePageParam(params, invalid)
+  let q = ''
+  if (params.has('q')) {
+    if (isSeabed) {
+      invalid.add('q')
+    } else {
+      q = parseTextParam(params, 'q', invalid)
+    }
+  }
+
+  let page = 1
+  if (params.has('page')) {
+    if (isSeabed) {
+      invalid.add('page')
+    } else {
+      page = parsePageParam(params, invalid)
+    }
+  }
 
   return {
     value: {
       section,
-      q: parseTextParam(params, 'q', invalid),
+      q,
       type,
       status,
       minElevation,
