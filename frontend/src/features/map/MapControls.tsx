@@ -1,12 +1,20 @@
 import { Crosshair, Radio } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { useUiStore } from '@/stores/ui'
+import { useUiStore, type PanelTab } from '@/stores/ui'
 
 /** Tool selection buttons layered over the map. */
 export function MapControls() {
   const tool = useUiStore((state) => state.mapTool)
   const setMapTool = useUiStore((state) => state.setMapTool)
+  const setPanel = useUiStore((state) => state.setPanel)
+  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+
+  function toggleTool(next: 'scan' | 'los', tab: PanelTab) {
+    setMapTool(tool === next ? 'none' : next)
+    setPanel(tab)
+    setPanelOpen(true)
+  }
 
   return (
     <div className="flex flex-col gap-2">
@@ -16,7 +24,7 @@ export function MapControls() {
         variant={tool === 'scan' ? 'default' : 'secondary'}
         aria-pressed={tool === 'scan'}
         className="justify-start max-lg:min-h-11"
-        onClick={() => setMapTool(tool === 'scan' ? 'none' : 'scan')}
+        onClick={() => toggleTool('scan', 'scanner')}
       >
         <Crosshair aria-hidden="true" />
         Skan obszaru
@@ -28,7 +36,7 @@ export function MapControls() {
         variant={tool === 'los' ? 'default' : 'secondary'}
         aria-pressed={tool === 'los'}
         className="justify-start max-lg:min-h-11"
-        onClick={() => setMapTool(tool === 'los' ? 'none' : 'los')}
+        onClick={() => toggleTool('los', 'los')}
       >
         <Radio aria-hidden="true" />
         Linia LOS

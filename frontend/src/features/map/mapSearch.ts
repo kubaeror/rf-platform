@@ -5,6 +5,8 @@ import { MAP_MAX_ZOOM } from './mapConfig'
 
 export const AS_OF_PARAM = 'as_of'
 export const PANEL_PARAM = 'panel'
+/** Explicit marker for a selection whose analysis panel was closed by the user. */
+export const PANEL_CLOSED_PARAM = 'panel_closed'
 export const STATION_PARAM = 'station'
 export const LIVE_PARAM = 'live'
 export const BTS_PARAM = 'bts'
@@ -32,6 +34,7 @@ export const MAP_SEARCH_PARAM_KEYS = [
   LON_PARAM,
   ZOOM_PARAM,
   LAYERS_PARAM,
+  PANEL_CLOSED_PARAM,
 ] as const
 
 /**
@@ -44,6 +47,7 @@ export const MAP_SESSION_PARAM_KEYS = [
   LIVE_PARAM,
   BTS_PARAM,
   PANEL_PARAM,
+  PANEL_CLOSED_PARAM,
   LAT_PARAM,
   LON_PARAM,
   ZOOM_PARAM,
@@ -106,6 +110,12 @@ const LAYER_KEY_SET = new Set<string>(
 export interface MapSearch {
   asOf: string | null
   panel: PanelTab | null
+  /**
+   * Selection-owned panel explicitly closed by the user. This distinguishes a
+   * closed panel from a fresh `?station=`/`?live=` deep link, which opens the
+   * panel automatically.
+   */
+  panelClosed?: boolean
   station: string | null
   live: LiveSelection | null
   bts: string | null
@@ -316,8 +326,9 @@ export function parseMapSearch(search: string): ParsedMapSearch {
   }
 
   // The URL carries at most one selection. Precedence is stable: `live` beats
-  // `station`, which beats the unified-BTS `bts` key. A station/live selection
-  // also owns the visible panel tab, so a conflicting `panel` is dropped.
+  // `station`, which beats the unified-BTS `bts` key. `panel` is independent:
+  // a selection can coexist with any visible analysis tab (or be explicitly
+  // closed via `panel_closed`).
   if (value.live) {
     if (params.has(STATION_PARAM)) {
       invalid.add(STATION_PARAM)
@@ -325,21 +336,23 @@ export function parseMapSearch(search: string): ParsedMapSearch {
     if (params.has(BTS_PARAM)) {
       invalid.add(BTS_PARAM)
     }
-    if (params.has(PANEL_PARAM)) {
-      invalid.add(PANEL_PARAM)
-    }
     value.station = null
     value.bts = null
-    value.panel = null
   } else if (value.station) {
     if (params.has(BTS_PARAM)) {
       invalid.add(BTS_PARAM)
     }
-    if (params.has(PANEL_PARAM)) {
-      invalid.add(PANEL_PARAM)
-    }
     value.bts = null
-    value.panel = null
+  }
+
+  if (params.has(PANEL_CLOSED_PARAM)) {
+    const raw = params.get(PANEL_CLOSED_PARAM)
+    const autoOpenSelection = Boolean(value.station || value.live)
+    if (raw === '1' && autoOpenSelection && value.panel === null) {
+      value.panelClosed = true
+    } else {
+      invalid.add(PANEL_CLOSED_PARAM)
+    }
   }
 
   const hasLat = params.has(LAT_PARAM)
@@ -451,6 +464,14 @@ export function buildMapSearch(state: MapSearch): URLSearchParams {
       // distinguishable from an absent param (which means the defaults).
       params.set(LAYERS_PARAM, '')
     }
+  }
+
+  if (
+    state.panelClosed &&
+    !isPanelTab(state.panel) &&
+    Boolean(station || state.live)
+  ) {
+    params.set(PANEL_CLOSED_PARAM, '1')
   }
 
   return params

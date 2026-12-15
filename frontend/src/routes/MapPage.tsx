@@ -266,18 +266,16 @@ export function MapPage() {
         }
 
         state = useUiStore.getState()
-        const desiredPanel: PanelTab = value.live
-          ? 'live'
-          : value.station
-            ? 'stations'
-            : value.panel ?? 'stations'
+        const desiredPanel: PanelTab =
+          value.panel ??
+          (value.live ? 'live' : value.station ? 'stations' : 'stations')
         if (state.panel !== desiredPanel) {
           state.setPanel(desiredPanel)
         }
 
-        const desiredOpen = Boolean(
-          value.live || value.station || value.panel,
-        )
+        const desiredOpen =
+          !value.panelClosed &&
+          Boolean(value.live || value.station || value.panel)
         if (state.panelOpen !== desiredOpen) {
           state.setPanelOpen(desiredOpen)
         }
@@ -431,9 +429,6 @@ export function MapPage() {
       next.station = station
       next.live = live
       next.bts = bts
-      if (station || live) {
-        next.panel = null
-      }
       changed = true
       push = true
     }
@@ -443,16 +438,29 @@ export function MapPage() {
       state.panelOpen !== previous.panelOpen
 
     if (selectionChanged || panelChanged) {
-      const desiredPanel =
-        next.station || next.live
-          ? null
-          : state.panelOpen
-            ? state.panel
-            : null
+      // The visible panel/tab is represented in the URL even when a station
+      // or live selection is active. An absent `panel` param is a fresh deep
+      // link (auto-open); an explicitly closed selection panel is marked with
+      // `panel_closed=1` so reload/forward stay closed and back reopens it.
+      const desiredPanel = state.panelOpen ? state.panel : null
       if (next.panel !== desiredPanel) {
         next.panel = desiredPanel
         changed = true
       }
+
+      const correspondsToSelection = Boolean(next.station || next.live)
+      const desiredPanelClosed =
+        !state.panelOpen && correspondsToSelection
+      const currentPanelClosed = next.panelClosed === true
+      if (desiredPanelClosed !== currentPanelClosed) {
+        if (desiredPanelClosed) {
+          next.panelClosed = true
+        } else {
+          delete next.panelClosed
+        }
+        changed = true
+      }
+
       if (panelChanged) {
         push = true
       }
@@ -464,8 +472,8 @@ export function MapPage() {
       return
     }
 
-    if (next.station || next.live) {
-      next.panel = null
+    if (next.panelClosed && !(next.station || next.live)) {
+      delete next.panelClosed
     }
 
     writeSearch(next, asOfChanged ? true : !push)

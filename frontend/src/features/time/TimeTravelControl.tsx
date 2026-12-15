@@ -207,7 +207,7 @@ export function TimeTravelControl({
           type="button"
           variant="ghost"
           size="icon-sm"
-          className="max-lg:min-h-11 max-lg:min-w-11"
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           aria-label="Poprzedni dzień"
           title="Poprzedni dzień"
           disabled={!canGoBack}
@@ -227,14 +227,14 @@ export function TimeTravelControl({
           min={MIN_AS_OF}
           max={dateToAsOf(today())}
           onChange={(event) => handleDateChange(event.target.value)}
-          className="h-8 w-[8.5rem] max-w-[42vw] min-w-0 rounded-md border border-input bg-background px-2 text-xs tabular-nums outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:min-h-11"
+          className="h-8 w-[8.5rem] max-w-[42vw] min-w-0 rounded-md border border-input bg-background px-2 text-xs tabular-nums outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
         />
 
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
-          className="max-lg:min-h-11 max-lg:min-w-11"
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           aria-label="Następny dzień"
           title="Następny dzień"
           disabled={!canGoForward}
@@ -257,7 +257,7 @@ export function TimeTravelControl({
         data-min-as-of={MIN_AS_OF}
         data-max-as-of={dateToAsOf(today())}
         onChange={(event) => handleSliderChange(event.target.value)}
-        className="h-9 w-24 min-w-0 cursor-pointer appearance-none rounded-full bg-muted accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:min-h-11 max-lg:w-32 [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary max-lg:[&::-moz-range-thumb]:size-11 max-lg:[&::-webkit-slider-thumb]:size-11"
+        className="h-9 w-24 min-w-0 cursor-pointer appearance-none rounded-full bg-muted accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:w-32 [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary pointer-coarse:[&::-moz-range-thumb]:size-11 pointer-coarse:[&::-webkit-slider-thumb]:size-11"
       />
 
       <span
@@ -272,7 +272,7 @@ export function TimeTravelControl({
         type="button"
         variant={live ? 'default' : 'outline'}
         size="sm"
-        className="max-lg:min-h-11 max-lg:min-w-11"
+        className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         aria-label="Teraz"
         aria-pressed={asOf === null}
         onClick={handleLive}
@@ -284,7 +284,7 @@ export function TimeTravelControl({
         type="button"
         variant="outline"
         size="icon-sm"
-        className="max-lg:min-h-11 max-lg:min-w-11"
+        className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         aria-label={isPlaying ? 'Zatrzymaj' : 'Odtwórz'}
         aria-pressed={isPlaying}
         aria-describedby={reducedMotionHintId}

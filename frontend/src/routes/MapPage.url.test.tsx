@@ -159,7 +159,7 @@ describe('MapPage URL as source of truth', () => {
     })
     await waitForSearch(
       router,
-      '?station=station-1&lat=50.1&lon=19.9&z=9',
+      '?panel=stations&station=station-1&lat=50.1&lon=19.9&z=9',
     )
 
     // Camera, time travel and layer changes all replace the current entry.
@@ -224,6 +224,152 @@ describe('MapPage URL as source of truth', () => {
       expect(state.filters.showAprs).toBe(true)
       expect(state.mapView).toMatchObject({ lat: 51.2, lon: 20.3, zoom: 7 })
     })
+  })
+
+  it('opens AnalysisPanel on the matching tab from map tool buttons and keeps tool arming', async () => {
+    const { router } = renderApp({ route: '/map' })
+    const user = userEvent.setup()
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Skan obszaru' }))
+
+    expect(useUiStore.getState().mapTool).toBe('scan')
+    expect(useUiStore.getState().panelOpen).toBe(true)
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Skaner' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(screen.getByTestId('panel-content')).toHaveTextContent(
+      'Skaner kanałów',
+    )
+    await waitFor(() => {
+      expect(mapParams(router).get('panel')).toBe('scanner')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Zamknij panel' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(useUiStore.getState().mapTool).toBe('scan')
+
+    await user.click(screen.getByRole('button', { name: 'Linia LOS' }))
+
+    expect(useUiStore.getState().mapTool).toBe('los')
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'LOS' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await waitFor(() => {
+      expect(mapParams(router).get('panel')).toBe('los')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Zamknij panel' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(useUiStore.getState().mapTool).toBe('los')
+
+    // Clicking the active tool still toggles arming off (and exposes its tab).
+    await user.click(screen.getByRole('button', { name: 'Linia LOS' }))
+    expect(useUiStore.getState().mapTool).toBe('none')
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(useUiStore.getState().panel).toBe('los')
+    expect(useUiStore.getState().panelOpen).toBe(true)
+  })
+
+  it('round-trips panel tab/close state with an active selection through URL history and reload', async () => {
+    const first = renderApp({ route: '/map?station=station-1' })
+    const user = userEvent.setup()
+    const { router } = first
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+      expect(useUiStore.getState().panelOpen).toBe(true)
+    })
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Stacje' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(router.state.location.search).toBe('?station=station-1')
+
+    await user.click(screen.getByRole('tab', { name: 'LOS' }))
+
+    await waitFor(() => {
+      const params = mapParams(router)
+      expect(params.get('panel')).toBe('los')
+      expect(params.get('station')).toBe('station-1')
+    })
+    expect(useUiStore.getState().panel).toBe('los')
+    expect(useUiStore.getState().panelOpen).toBe(true)
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?station=station-1')
+      expect(useUiStore.getState().panel).toBe('stations')
+      expect(useUiStore.getState().panelOpen).toBe(true)
+    })
+    expect(screen.getByRole('tab', { name: 'Stacje' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'LOS' }))
+    await waitFor(() => {
+      expect(mapParams(router).get('panel')).toBe('los')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Zamknij panel' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      const params = mapParams(router)
+      expect(params.has('panel')).toBe(false)
+      expect(params.get('station')).toBe('station-1')
+      expect(params.get('panel_closed')).toBe('1')
+    })
+    expect(useUiStore.getState().panelOpen).toBe(false)
+    const closedSearch = router.state.location.search
+
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'LOS' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      )
+      expect(useUiStore.getState().panel).toBe('los')
+      expect(useUiStore.getState().panelOpen).toBe(true)
+    })
+
+    await act(async () => {
+      await router.navigate(1)
+    })
+    await waitFor(() => {
+      expect(router.state.location.search).toBe(closedSearch)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(useUiStore.getState().panelOpen).toBe(false)
+    })
+
+    // Simulate a reload at the closed URL with a fresh store.
+    first.unmount()
+    useUiStore.setState(useUiStore.getInitialState(), true)
+    renderApp({ route: `/map${closedSearch}` })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+      expect(useUiStore.getState().panelOpen).toBe(false)
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('opens the analysis panel from the search pill, pushes panel history and closes it again', async () => {

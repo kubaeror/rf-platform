@@ -241,30 +241,38 @@ describe('TimeTravelControl', () => {
     )
   })
 
-  it('keeps coarse touch targets for mobile controls and slider', () => {
+  it('keeps coarse touch targets for all pointer sizes via pointer-coarse', () => {
     render(<TimeTravelControl asOf="2026-03-15" onChange={vi.fn()} />)
 
     expect(screen.getByRole('button', { name: 'Teraz' })).toHaveClass(
-      'max-lg:min-h-11',
-      'max-lg:min-w-11',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
     )
     expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveClass(
-      'max-lg:min-h-11',
-      'max-lg:min-w-11',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
     )
     expect(screen.getByRole('button', { name: 'Poprzedni dzień' })).toHaveClass(
-      'max-lg:min-h-11',
-      'max-lg:min-w-11',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:min-w-11',
     )
     expect(screen.getByLabelText('Wybierz datę')).toHaveClass(
-      'max-lg:min-h-11',
+      'pointer-coarse:min-h-11',
     )
 
     const slider = screen.getByRole('slider', { name: 'Data historyczna' })
     expect(slider).not.toBeDisabled()
     expect(slider).toHaveClass(
-      'max-lg:min-h-11',
-      'max-lg:[&::-webkit-slider-thumb]:size-11',
+      'pointer-coarse:min-h-11',
+      'pointer-coarse:[&::-webkit-slider-thumb]:size-11',
+      'pointer-coarse:[&::-moz-range-thumb]:size-11',
     )
+    for (const element of [
+      screen.getByRole('button', { name: 'Teraz' }),
+      screen.getByLabelText('Wybierz datę'),
+      slider,
+    ]) {
+      expect(element.className).not.toMatch(/max-lg:min-(h|w)-11/)
+    }
   })
 })

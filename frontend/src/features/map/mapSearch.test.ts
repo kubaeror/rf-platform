@@ -153,7 +153,7 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(parseMapSearch('?live=bogus').invalidKeys).toEqual(['live'])
   })
 
-  it('resolves selection precedence and drops conflicting params', () => {
+  it('resolves selection precedence while keeping an explicit panel tab', () => {
     const liveWins = parseMapSearch(
       '?live=repeater:r1&station=s1&bts=b1&panel=los',
     )
@@ -161,9 +161,9 @@ describe('parseMapSearch / buildMapSearch', () => {
       live: { kind: 'repeater', id: 'r1' },
       station: null,
       bts: null,
-      panel: null,
+      panel: 'los',
     })
-    expect(liveWins.invalidKeys).toEqual(['panel', 'station', 'bts'])
+    expect(liveWins.invalidKeys).toEqual(['station', 'bts'])
 
     const stationWins = parseMapSearch(
       '?station=s1&bts=b1&panel=stations',
@@ -171,10 +171,10 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(stationWins.value).toMatchObject({
       station: 's1',
       bts: null,
-      panel: null,
+      panel: 'stations',
       live: null,
     })
-    expect(stationWins.invalidKeys).toEqual(['panel', 'bts'])
+    expect(stationWins.invalidKeys).toEqual(['bts'])
 
     const btsWithPanel = parseMapSearch('?bts=b1&panel=scanner')
     expect(btsWithPanel.value).toMatchObject({
@@ -182,6 +182,44 @@ describe('parseMapSearch / buildMapSearch', () => {
       panel: 'scanner',
     })
     expect(btsWithPanel.invalidKeys).toEqual([])
+  })
+
+  it('round-trips the explicit closed-panel marker beside a selection', () => {
+    const closed = parseMapSearch('?station=s1&panel_closed=1')
+
+    expect(closed.invalidKeys).toEqual([])
+    expect(closed.value).toMatchObject({
+      station: 's1',
+      panel: null,
+      panelClosed: true,
+    })
+    expect(buildMapSearch(closed.value).toString()).toBe(
+      'station=s1&panel_closed=1',
+    )
+    expect(
+      parseMapSearch(buildMapSearch(closed.value).toString()).value,
+    ).toEqual(closed.value)
+
+    const liveClosed = parseMapSearch(
+      '?live=repeater:r1&panel_closed=1',
+    )
+    expect(liveClosed.invalidKeys).toEqual([])
+    expect(liveClosed.value).toMatchObject({
+      live: { kind: 'repeater', id: 'r1' },
+      panelClosed: true,
+    })
+
+    // The marker only applies to auto-opening selections without an open
+    // panel; otherwise it is dropped as invalid.
+    expect(
+      parseMapSearch('?panel_closed=1').invalidKeys,
+    ).toEqual(['panel_closed'])
+    expect(
+      parseMapSearch('?station=s1&panel=los&panel_closed=1').invalidKeys,
+    ).toEqual(['panel_closed'])
+    expect(
+      parseMapSearch('?station=s1&panel_closed=0').invalidKeys,
+    ).toEqual(['panel_closed'])
   })
 
   it('encodes and validates the layers list, including the explicit empty list', () => {
@@ -221,7 +259,7 @@ describe('parseMapSearch / buildMapSearch', () => {
 describe('stripMapSessionParams', () => {
   it('removes map selection/camera/layer params but preserves as_of', () => {
     const search = stripMapSessionParams(
-      '?as_of=2026-09-30&station=s1&live=repeater:r1&bts=b1&panel=los&lat=50.1&lon=19.9&z=9&layers=stations&site=cell%3A1&keep=1',
+      '?as_of=2026-09-30&station=s1&live=repeater:r1&bts=b1&panel=los&panel_closed=1&lat=50.1&lon=19.9&z=9&layers=stations&site=cell%3A1&keep=1',
     )
     const params = new URLSearchParams(search)
 
@@ -236,6 +274,7 @@ describe('stripMapSessionParams', () => {
       'lon',
       'z',
       'layers',
+      'panel_closed',
       'site',
     ]) {
       expect(params.has(key)).toBe(false)
