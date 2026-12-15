@@ -4,7 +4,6 @@ import type { ForwardedRef } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MapPage } from '@/routes/MapPage'
-import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 
@@ -69,7 +68,6 @@ function drapGridResponse() {
 beforeEach(() => {
   gridRequests.length = 0
   mapProps.current = null
-  useUiStore.setState(useUiStore.getInitialState(), true)
   server.use(
     http.get('/api/v1/propagation/drap/grid', ({ request }) => {
       gridRequests.push(new URL(request.url))

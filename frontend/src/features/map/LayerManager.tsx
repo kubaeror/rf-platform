@@ -13,7 +13,6 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
-import { useUiStore, type MapFilters } from '@/stores/ui'
 
 import {
   LAYER_BY_KEY,
@@ -23,14 +22,16 @@ import {
   type LayerDefinition,
 } from './layerCatalog'
 import { hasActiveLegends, MapLegends } from './MapLegends'
+import { useMapUi } from './MapUiProvider'
 import { layersFromFilters } from './mapSearch'
+import type { MapFilters } from './mapUiState'
 
 export interface LayerManagerProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   /**
    * Optional legend source for direct MapView rendering where filters arrive
-   * as props. The real map page keeps store and props in sync.
+   * as props. The real map page keeps provider state and props in sync.
    */
   legendFilters?: MapFilters
   legendAsOf?: string | null
@@ -130,7 +131,7 @@ function LayerToggleRow({
   layer: LayerDefinition
   filters: MapFilters
 }) {
-  const setFilters = useUiStore((state) => state.setFilters)
+  const { setFilters } = useMapUi()
   const parent = layer.parentKey ? LAYER_BY_KEY[layer.parentKey] : null
   const disabled = Boolean(parent && filters[parent.filter] !== true)
   const pendingHintId = layer.pending ? 'lorawan-toggle-pending' : undefined
@@ -169,7 +170,7 @@ function LayerToggleRow({
 /**
  * Searchable, grouped layer manager opened on demand from the floating
  * active-layers chip. On small screens it is a full-width sheet; on desktop a
- * right-hand drawer. Toggles write to the existing UI store consumed by
+ * right-hand drawer. Toggles write to the map-scoped provider consumed by
  * MapView, so URL/state synchronization is unchanged.
  */
 export function LayerManager({
@@ -178,8 +179,7 @@ export function LayerManager({
   legendFilters,
   legendAsOf,
 }: LayerManagerProps) {
-  const filters = useUiStore((state) => state.filters)
-  const asOf = useUiStore((state) => state.asOf)
+  const { filters, asOf } = useMapUi()
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<LayerCategory['id']>>(
     () => new Set(),
@@ -354,11 +354,8 @@ export function MapLayersButton({
   legendAsOf,
   className,
 }: MapLayersButtonProps) {
-  const layersOpen = useUiStore((state) => state.layersOpen)
-  const setLayersOpen = useUiStore((state) => state.setLayersOpen)
-  const activeLayerCount = useUiStore(
-    (state) => layersFromFilters(state.filters).length,
-  )
+  const { layersOpen, setLayersOpen, filters } = useMapUi()
+  const activeLayerCount = layersFromFilters(filters).length
 
   return (
     <>

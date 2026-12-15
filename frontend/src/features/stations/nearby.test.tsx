@@ -2,9 +2,12 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { delay, http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import {
+  renderWithProviders,
+  resetRenderedMapUi,
+  seedRenderedMapUi,
+} from '@/test/render'
 import type { NearbyResponse, StationDetail } from '@/types/api'
 
 import { StationPanel } from './StationPanel'
@@ -127,13 +130,13 @@ function nearbyHandler(build: () => NearbyResponse | Response = makeNearby) {
 }
 
 function renderPanel() {
-  useUiStore.setState({ selectedStationId: 'station-1', asOf: null })
+  seedRenderedMapUi({ selectedStationId: 'station-1', asOf: null })
   return renderWithProviders(<StationPanel />)
 }
 
 afterEach(() => {
   nearByRequests.length = 0
-  useUiStore.getState().resetUiState()
+  resetRenderedMapUi()
 })
 
 describe('Station nearby panel', () => {
@@ -256,13 +259,14 @@ describe('Station nearby panel', () => {
   })
 
   it('does not request nearby data in historical snapshot mode', async () => {
-    useUiStore.setState({
-      selectedStationId: 'station-1',
-      asOf: '2026-09-30',
-    })
     server.use(detailHandler(), historyHandler(), nearbyHandler())
 
-    renderWithProviders(<StationPanel />)
+    renderWithProviders(<StationPanel />, {
+      mapUi: {
+        selectedStationId: 'station-1',
+        asOf: '2026-09-30',
+      },
+    })
 
     expect(
       await screen.findByText('Dane bieżące niedostępne dla snapshotu'),

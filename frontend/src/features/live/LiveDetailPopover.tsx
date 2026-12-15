@@ -23,7 +23,7 @@ import {
   safeExternalUrl,
 } from '@/lib/format'
 import { isKnownLabel, labelOf } from '@/lib/labels'
-import type { LiveSelection } from '@/stores/ui'
+import type { LiveSelection } from '@/features/map/mapUiState'
 import type {
   LiveAprsDetail,
   LiveRepeaterDetail,

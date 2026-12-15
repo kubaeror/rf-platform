@@ -1,10 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RouteErrorPage } from '@/app/RouteErrorPage'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
-import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
 import { renderApp, renderWithProviders } from '@/test/render'
 import type { AuthUser } from '@/types/api'
@@ -26,10 +25,6 @@ const USER: AuthUser = {
   username: 'anna',
   role: 'user',
 }
-
-beforeEach(() => {
-  useUiStore.setState(useUiStore.getInitialState(), true)
-})
 
 afterEach(() => {
   document.title = 'RF Platform'

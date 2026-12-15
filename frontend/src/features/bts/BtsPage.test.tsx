@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import type { ForwardedRef } from 'react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route, Routes, useLocation } from 'react-router-dom'
 
@@ -8,7 +9,7 @@ import { BtsPage } from '@/features/bts/BtsPage'
 import { BtsDetailDrawer } from '@/features/bts/BtsDetailDrawer'
 import { CELLS_ATTRIBUTION, CELLS_LICENSE } from '@/features/cells/cells'
 import { POLAND_BOUNDS } from '@/features/map/mapConfig'
-import { useUiStore } from '@/stores/ui'
+import { defaultMapLayersWith } from '@/features/map/mapSearch'
 import { renderApp, renderWithProviders } from '@/test/render'
 import { server } from '@/test/msw'
 import type {
@@ -18,6 +19,27 @@ import type {
   BtsSiteSummary,
   BtsUkeMember,
 } from '@/types/api'
+
+const mapViewProps = vi.hoisted(() => ({
+  current: null as Record<string, unknown> | null,
+}))
+
+vi.mock('@/features/map/MapView', async () => {
+  const React = await import('react')
+
+  return {
+    MapView: React.forwardRef(function MockMapView(
+      props: Record<string, unknown>,
+      ref: ForwardedRef<{ flyTo: () => void }>,
+    ) {
+      // eslint-disable-next-line react-hooks/immutability
+      mapViewProps.current = props
+      React.useImperativeHandle(ref, () => ({ flyTo: () => {} }), [])
+
+      return React.createElement('div', { 'data-testid': 'map-view' })
+    }),
+  }
+})
 
 const ORANGE_KEY = 'uke:1111111111111111'
 const PLUS_KEY = 'uke:2222222222222222'
@@ -42,7 +64,7 @@ beforeAll(() => {
 beforeEach(() => {
   listRequests.length = 0
   detailRequests.length = 0
-  useUiStore.getState().resetUiState()
+  mapViewProps.current = null
   window.history.replaceState(null, '', '/bts')
 })
 
@@ -824,19 +846,11 @@ describe('BtsPage', () => {
     expect(disabled).not.toHaveTextContent(/matcher|BTS_MATCH/i)
   })
 
-  it('opens the map with the BTS deep link and enables the BTS layer', async () => {
+  it('opens the map with the BTS deep link and explicit default-plus-BTS layers', async () => {
     const user = userEvent.setup()
-    useUiStore.setState({
-      asOf: '2026-01-01T00:00:00Z',
-      filters: { ...useUiStore.getState().filters, showCellSites: true },
-    })
     server.use(btsListHandler(makeList([makeSite()])))
 
     renderPage()
-
-    expect(await screen.findByTestId('bts-current-only')).toHaveTextContent(
-      'BTS jest dostępny tylko dla teraz',
-    )
 
     const row = await findRow(ORANGE_KEY)
     await user.click(within(row).getByRole('button', { name: 'Pokaż na mapie' }))
@@ -846,15 +860,40 @@ describe('BtsPage', () => {
     const params = new URLSearchParams(location.split('?')[1] ?? '')
     expect(params.get('bts')).toBe(ORANGE_KEY)
     expect(params.has('as_of')).toBe(false)
-    expect(params.get('layers')?.split(',')).toEqual(
-      expect.arrayContaining(['bts', 'cell-sites']),
-    )
-    expect(useUiStore.getState().asOf).toBeNull()
-    expect(useUiStore.getState().filters.showBtsSites).toBe(true)
-    expect(useUiStore.getState().filters.showCellSites).toBe(true)
+    expect(params.get('layers')).toBe(defaultMapLayersWith('bts').join(','))
     expect(listRequests.every((url) => !url.searchParams.has('as_of'))).toBe(
       true,
     )
+  })
+
+  it('opens the real map with the BTS layer, deep link and popover', async () => {
+    const user = userEvent.setup()
+    const site = makeSite()
+    server.use(
+      btsListHandler(makeList([site])),
+      btsDetailHandler(makeDetail(site)),
+    )
+
+    const { router } = renderApp({ route: '/bts' })
+
+    const row = await findRow(ORANGE_KEY)
+    await user.click(within(row).getByRole('button', { name: 'Pokaż na mapie' }))
+
+    expect(await screen.findByTestId('map-view')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mapViewProps.current).toMatchObject({
+        filters: expect.objectContaining({
+          showBtsSites: true,
+          showStations: true,
+          showLinks: true,
+        }),
+      })
+    })
+    expect(await screen.findByTestId('bts-map-popover')).toBeInTheDocument()
+    const params = new URLSearchParams(router?.state.location.search ?? '')
+    expect(params.get('bts')).toBe(ORANGE_KEY)
+    expect(params.get('layers')).toBe(defaultMapLayersWith('bts').join(','))
+    expect(params.has('as_of')).toBe(false)
   })
 
   it('disables the map action for a site without coordinates and shows the reason accessibly', async () => {

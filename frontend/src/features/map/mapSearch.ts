@@ -1,7 +1,12 @@
 import { normalizeAsOf } from '@/features/time/date'
-import type { LiveSelection, MapFilters, PanelTab } from '@/stores/ui'
 
 import { MAP_MAX_ZOOM } from './mapConfig'
+import {
+  createDefaultMapFilters,
+  type LiveSelection,
+  type MapFilters,
+  type PanelTab,
+} from './mapUiState'
 
 export const AS_OF_PARAM = 'as_of'
 export const PANEL_PARAM = 'panel'
@@ -61,8 +66,8 @@ export type MapLayerKey = (
 
 /**
  * URL layer keys mapped to the boolean map filter fields. The URL is the
- * durable source of truth; the filter store remains the temporary bridge
- * consumed by MapView and the layer manager.
+ * durable source of truth; MapUiProvider mirrors the parsed URL layers for
+ * MapView and the layer manager.
  */
 export const LAYER_FILTERS = [
   { key: 'stations', filter: 'showStations' },
@@ -164,6 +169,22 @@ export function layersFromFilters(filters: MapFilters): MapLayerKey[] {
   return LAYER_FILTERS.filter(
     (entry) => filters[entry.filter as keyof MapFilters] === true,
   ).map((entry) => entry.key) as MapLayerKey[]
+}
+
+/** The canonical active layers of a fresh map session. */
+export const DEFAULT_MAP_LAYERS: readonly MapLayerKey[] =
+  layersFromFilters(createDefaultMapFilters())
+
+/**
+ * Build the canonical layer set for a shared map link: the default active
+ * layers plus explicitly requested layers. Content pages are outside `/map`
+ * and no longer own a global layer store, so links must carry the complete
+ * explicit layer set instead of mutating pre-navigation state.
+ */
+export function defaultMapLayersWith(
+  ...requested: MapLayerKey[]
+): MapLayerKey[] {
+  return normalizeLayerKeys([...DEFAULT_MAP_LAYERS, ...requested])
 }
 
 /**

@@ -1,8 +1,19 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useUiStore } from '@/stores/ui'
+import type { MapUiInitialState } from '@/features/map/MapUiProvider'
+import {
+  MapUiTestProvider,
+  resetRenderedMapUi,
+} from '@/test/render'
 
 import { MapFeatureDetails } from './MapFeatureDetails'
 import { MapFeatureList } from './MapFeatureList'
@@ -64,8 +75,26 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = () => {}
 })
 
+let mapUiInitial: MapUiInitialState | undefined
+
+function Wrapper({ children }: { children: ReactNode }) {
+  return (
+    <MapUiTestProvider initialState={mapUiInitial}>
+      {children}
+    </MapUiTestProvider>
+  )
+}
+
+function render(
+  ui: Parameters<typeof rtlRender>[0],
+  options?: Parameters<typeof rtlRender>[1],
+) {
+  return rtlRender(ui, { wrapper: Wrapper, ...options })
+}
+
 beforeEach(() => {
-  useUiStore.setState(useUiStore.getInitialState(), true)
+  resetRenderedMapUi()
+  mapUiInitial = undefined
 })
 
 afterEach(() => {
@@ -274,7 +303,7 @@ describe('MapFeaturePanel', () => {
 
   it('filters the feature list by active layer category', async () => {
     const user = userEvent.setup()
-    useUiStore.getState().setFilters({ showBtsSites: true })
+    mapUiInitial = { filters: { showBtsSites: true } }
     const { handle } = mockHandle()
     registerMapHandle(handle)
 

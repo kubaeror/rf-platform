@@ -1,0 +1,227 @@
+import { act, renderHook } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { describe, expect, it } from 'vitest'
+
+import {
+  MapUiProvider,
+  useMapUi,
+  type MapUiInitialState,
+} from './MapUiProvider'
+import { parseMapSearch } from './mapSearch'
+import {
+  createDefaultMapFilters,
+  createDefaultMapUiState,
+} from './mapUiState'
+
+function renderMapUi(initialState?: MapUiInitialState) {
+  return renderHook(() => useMapUi(), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <MapUiProvider initialState={initialState}>{children}</MapUiProvider>
+    ),
+  })
+}
+
+describe('MapUiProvider', () => {
+  it('starts from fresh defaults with the documented layers and tool state', () => {
+    const { result } = renderMapUi()
+    const defaults = createDefaultMapUiState()
+
+    expect(result.current.asOf).toBeNull()
+    expect(result.current.panel).toBe('stations')
+    expect(result.current.panelOpen).toBe(false)
+    expect(result.current.filters).toEqual(createDefaultMapFilters())
+    expect(result.current.mapView).toEqual(defaults.mapView)
+    expect(result.current.scanRadiusKm).toBe(50)
+    expect(result.current.mapTool).toBe('none')
+    expect(result.current.layersOpen).toBe(false)
+  })
+
+  it('keeps selections mutually exclusive and clears live/BTS on time travel', () => {
+    const { result } = renderMapUi()
+
+    act(() => result.current.setSelectedStationId('station-1'))
+    act(() =>
+      result.current.setLiveSelection({ kind: 'repeater', id: 'rep-1' }),
+    )
+    expect(result.current.selectedStationId).toBeNull()
+    expect(result.current.liveSelection).toEqual({
+      kind: 'repeater',
+      id: 'rep-1',
+    })
+
+    act(() => result.current.setSelectedBtsSiteKey('uke:1'))
+    expect(result.current.selectedStationId).toBeNull()
+    expect(result.current.liveSelection).toBeNull()
+    expect(result.current.selectedBtsSiteKey).toBe('uke:1')
+
+    act(() => result.current.setSelectedStationId('station-2'))
+    expect(result.current.selectedStationId).toBe('station-2')
+    expect(result.current.selectedBtsSiteKey).toBeNull()
+    expect(result.current.liveSelection).toBeNull()
+
+    act(() => result.current.setSelectedBtsSiteKey('uke:1'))
+    act(() => result.current.setAsOf('2026-09-30'))
+    expect(result.current.asOf).toBe('2026-09-30')
+    expect(result.current.selectedBtsSiteKey).toBeNull()
+    expect(result.current.liveSelection).toBeNull()
+  })
+
+  it('merges filters and tracks panel/drawer/tool ephemeral state', () => {
+    const { result } = renderMapUi()
+
+    act(() => result.current.setFilters({ showAprs: true }))
+    expect(result.current.filters.showAprs).toBe(true)
+    expect(result.current.filters.showStations).toBe(true)
+
+    act(() => result.current.setPanel('los'))
+    act(() => result.current.setPanelOpen(true))
+    expect(result.current.panel).toBe('los')
+    expect(result.current.panelOpen).toBe(true)
+
+    act(() => result.current.setMapTool('los'))
+    expect(result.current.mapTool).toBe('los')
+    act(() => result.current.setScanPoint({ lat: 52.2, lon: 21 }))
+    act(() => result.current.setScanRadiusKm(120))
+    expect(result.current.scanPoint).toEqual({ lat: 52.2, lon: 21 })
+    expect(result.current.scanRadiusKm).toBe(120)
+
+    act(() => result.current.toggleLayers())
+    expect(result.current.layersOpen).toBe(true)
+    act(() => result.current.setLayersOpen(false))
+    expect(result.current.layersOpen).toBe(false)
+
+    act(() => result.current.requestSearchFocus())
+    expect(result.current.searchFocusNonce).toBe(1)
+  })
+
+  it('deduplicates identical camera requests and preserves a monotonic sequence', () => {
+    const { result } = renderMapUi()
+
+    act(() => result.current.requestMapView({ lat: 50, lon: 20, zoom: 8 }))
+    const first = result.current.mapViewRequest
+    expect(first).toMatchObject({ lat: 50, lon: 20, zoom: 8 })
+    expect(first?.seq).toBeGreaterThan(0)
+
+    act(() => result.current.requestMapView({ lat: 50, lon: 20, zoom: 8 }))
+    expect(result.current.mapViewRequest?.seq).toBe(first?.seq)
+
+    act(() => result.current.clearMapViewRequest(first!.seq))
+    expect(result.current.mapViewRequest).toBeNull()
+
+    act(() => result.current.requestMapView({ lat: 51, lon: 21, zoom: 6 }))
+    expect(result.current.mapViewRequest?.seq).toBeGreaterThan(first!.seq)
+
+    act(() => result.current.clearMapViewRequest(first!.seq))
+    expect(result.current.mapViewRequest).not.toBeNull()
+  })
+
+  it('resets to fresh nested defaults and does not leak state across mounts', () => {
+    const first = renderMapUi()
+    act(() => {
+      first.result.current.setFilters({ showAprs: true })
+      first.result.current.setMapView({
+        lat: 50,
+        lon: 20,
+        zoom: 9,
+        bbox: '14,49,24,55',
+      })
+      first.result.current.setMapTool('scan')
+      first.result.current.setScanPoint({ lat: 50, lon: 20 })
+      first.result.current.setAsOf('2026-09-30')
+      first.result.current.setPanelOpen(true)
+    })
+
+    const poisonedFilters = first.result.current.filters
+    poisonedFilters.kinds.push('leak')
+    const poisonedMapView = first.result.current.mapView
+    poisonedMapView.zoom = 99
+
+    act(() => first.result.current.resetUiState())
+    expect(first.result.current.filters).not.toBe(poisonedFilters)
+    expect(first.result.current.filters.kinds).toEqual([])
+    expect(first.result.current.mapView).not.toBe(poisonedMapView)
+    expect(first.result.current.mapView.zoom).toBe(5)
+    expect(first.result.current.asOf).toBeNull()
+    expect(first.result.current.mapTool).toBe('none')
+    expect(first.result.current.scanPoint).toBeNull()
+    expect(first.result.current.panelOpen).toBe(false)
+
+    act(() => {
+      first.result.current.setMapTool('los')
+      first.result.current.setFilters({ showBtsSites: true })
+    })
+    first.unmount()
+
+    const second = renderMapUi()
+    expect(second.result.current.mapTool).toBe('none')
+    expect(second.result.current.filters.showBtsSites).toBe(false)
+    expect(second.result.current.filters.showStations).toBe(true)
+    expect(second.result.current).not.toBe(first.result.current)
+  })
+
+  it('applies URL search state atomically, including BTS layer reveal', () => {
+    const { result } = renderMapUi()
+    const btsValue = parseMapSearch(
+      '?panel=scanner&bts=uke%3A1&lat=50.1&lon=19.9&z=8&layers=bts,cell-sites',
+    ).value
+
+    act(() => result.current.applyUrlSearch(btsValue, true))
+
+    expect(result.current.panel).toBe('scanner')
+    expect(result.current.panelOpen).toBe(true)
+    expect(result.current.selectedBtsSiteKey).toBe('uke:1')
+    expect(result.current.selectedStationId).toBeNull()
+    expect(result.current.filters.showBtsSites).toBe(true)
+    expect(result.current.filters.showCellSites).toBe(true)
+    expect(result.current.filters.showStations).toBe(false)
+    expect(result.current.mapView).toMatchObject({
+      lat: 50.1,
+      lon: 19.9,
+      zoom: 8,
+    })
+    expect(result.current.mapViewRequest).toMatchObject({
+      lat: 50.1,
+      lon: 19.9,
+      zoom: 8,
+    })
+
+    act(() =>
+      result.current.applyUrlSearch(
+        parseMapSearch('?bts=uke%3A1').value,
+        false,
+      ),
+    )
+    expect(result.current.filters.showBtsSites).toBe(true)
+    expect(result.current.filters.showStations).toBe(true)
+    expect(result.current.panel).toBe('stations')
+    expect(result.current.panelOpen).toBe(false)
+
+    act(() =>
+      result.current.applyUrlSearch(
+        parseMapSearch('?station=s1&panel_closed=1').value,
+        false,
+      ),
+    )
+    expect(result.current.selectedStationId).toBe('s1')
+    expect(result.current.selectedBtsSiteKey).toBeNull()
+    expect(result.current.panel).toBe('stations')
+    expect(result.current.panelOpen).toBe(false)
+
+    act(() =>
+      result.current.applyUrlSearch(
+        {
+          ...parseMapSearch('?bts=uke%3A2').value,
+          station: 's2',
+          live: { kind: 'repeater', id: 'rep-1' },
+        },
+        false,
+      ),
+    )
+    expect(result.current.liveSelection).toEqual({
+      kind: 'repeater',
+      id: 'rep-1',
+    })
+    expect(result.current.selectedStationId).toBeNull()
+    expect(result.current.selectedBtsSiteKey).toBeNull()
+  })
+})

@@ -21,7 +21,7 @@ import {
   formatMeters,
 } from '@/lib/format'
 import { isKnownLabel, labelOf } from '@/lib/labels'
-import { useUiStore } from '@/stores/ui'
+import { useMapUi } from '@/features/map/MapUiProvider'
 import type { LiveSondeParams, LiveSondeSummary } from '@/types/api'
 
 import {
@@ -53,10 +53,9 @@ function emptyCopy(status: string): string {
 }
 
 export function LiveSondeList() {
-  const bbox = useUiStore((state) => state.mapView.bbox)
-  const liveSelection = useUiStore((state) => state.liveSelection)
-  const setLiveSelection = useUiStore((state) => state.setLiveSelection)
-  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+  const { mapView, liveSelection, setLiveSelection, setPanelOpen } =
+    useMapUi()
+  const bbox = mapView.bbox
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 
   const [status, setStatus] = useState('ACTIVE')

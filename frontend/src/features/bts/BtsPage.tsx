@@ -18,10 +18,9 @@ import {
 } from '@/components/ui/select'
 import { POLAND_BOUNDS } from '@/features/map/mapConfig'
 import { mapHref } from '@/features/map/mapLinks'
-import { layersFromFilters } from '@/features/map/mapSearch'
+import { defaultMapLayersWith } from '@/features/map/mapSearch'
 import { OPEN_DATA_PAGE_SIZE } from '@/features/open-data/useOpenData'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { useUiStore } from '@/stores/ui'
 import type { BtsListParams, BtsSiteSummary } from '@/types/api'
 
 import { BtsDetailDrawer } from './BtsDetailDrawer'
@@ -107,10 +106,6 @@ function BtsEmptyState({
 export function BtsPage() {
   const location = useLocation()
   const navigate = useNavigate()
-  const mapBbox = useUiStore((state) => state.mapView.bbox)
-  const asOf = useUiStore((state) => state.asOf)
-  const setAsOf = useUiStore((state) => state.setAsOf)
-  const setFilters = useUiStore((state) => state.setFilters)
 
   const parsed = useMemo(
     () => parseBtsSearch(location.search),
@@ -125,7 +120,10 @@ export function BtsPage() {
   )
   const lastCommittedQRef = useRef(urlQ)
   const pendingSearchRef = useRef(false)
-  const bbox = mapBbox.trim() || POLAND_BOUNDS.join(',')
+  // The content route is outside the `/map` provider, so viewport-scoped
+  // catalog queries use the default Poland bounds instead of hidden global map
+  // state.
+  const bbox = POLAND_BOUNDS.join(',')
 
   const writeSearch = useCallback(
     (next: BtsSearch) => {
@@ -232,16 +230,10 @@ export function BtsPage() {
       return
     }
 
-    // BTS is current-only. Leaving a historical UKE view must not carry
-    // `as_of` onto the map (or this catalog); the map link is always live.
-    // Layers are URL-owned: carry the full active layer set plus BTS so the
-    // map preserves other enabled layers and shows the selected site.
-    const layers = layersFromFilters({
-      ...useUiStore.getState().filters,
-      showBtsSites: true,
-    })
-    setAsOf(null)
-    setFilters({ showBtsSites: true })
+    // BTS is current-only. The map link is always live and carries the
+    // canonical default layers plus the unified BTS layer; content pages no
+    // longer mutate global map state before navigation.
+    const layers = defaultMapLayersWith('bts')
     navigate(mapHref({ bts: site.site_key, layers }))
   }
 
@@ -304,17 +296,6 @@ export function BtsPage() {
         title="BTS — stacje bazowe"
         description="Połączony katalog stacji bazowych z pozwoleń UKE i obserwacji OpenCelliD — jeden wpis na stację. Wyniki obejmują bieżący obszar mapy."
       />
-
-      {asOf !== null ? (
-        <p
-          role="status"
-          data-testid="bts-current-only"
-          className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm break-words text-warning"
-        >
-          BTS jest dostępny tylko dla teraz — widok historyczny dotyczy
-          wyłącznie UKE.
-        </p>
-      ) : null}
 
       <FilterBar
         onClear={clearFilters}
@@ -455,9 +436,7 @@ export function BtsPage() {
 
       <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
         <p data-testid="bts-bbox" className="break-words">
-          {mapBbox.trim()
-            ? `Obszar: bieżący widok mapy (${bbox}).`
-            : 'Obszar: Polska (domyślny — bieżący widok mapy nie został jeszcze zgłoszony).'}
+          {'Obszar: Polska (domyślny — bieżący widok mapy nie został jeszcze zgłoszony).'}
         </p>
         <p className="break-words">
           Wyszukiwanie jest ograniczone do obszaru mapy — szeroki zakres kraju

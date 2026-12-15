@@ -1,19 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useUiStore } from '@/stores/ui'
-
 import { MIN_AS_OF } from '@/features/time/date'
 
 import {
   buildMapSearch,
+  defaultMapLayersWith,
   emptyMapSearch,
   filtersFromLayers,
   formatLiveParam,
   layersFromFilters,
+  normalizeLayerKeys,
   parseLiveParam,
   parseMapSearch,
   stripMapSessionParams,
 } from './mapSearch'
+import { createDefaultMapFilters } from './mapUiState'
 
 const TODAY = new Date(2026, 9, 28, 12, 0, 0)
 
@@ -241,7 +242,7 @@ describe('parseMapSearch / buildMapSearch', () => {
   })
 
   it('maps layer filter state to and from URL layers', () => {
-    const defaults = useUiStore.getInitialState().filters
+    const defaults = createDefaultMapFilters()
     const defaultLayers = layersFromFilters(defaults)
 
     expect(defaultLayers).toContain('stations')
@@ -253,6 +254,20 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(custom.showBtsSites).toBe(true)
     expect(custom.showLinks).toBe(false)
     expect(layersFromFilters(custom)).toEqual(['stations', 'bts'])
+  })
+
+  it('builds canonical content-page layer sets from defaults plus requested layers', () => {
+    const defaults = layersFromFilters(createDefaultMapFilters())
+
+    expect(defaultMapLayersWith('drap-haf')).toEqual(
+      normalizeLayerKeys([...defaults, 'drap-haf']),
+    )
+    expect(defaultMapLayersWith('bts')).toEqual(
+      normalizeLayerKeys([...defaults, 'bts']),
+    )
+    expect(defaultMapLayersWith('labels', 'bts')).toEqual(
+      normalizeLayerKeys([...defaults, 'bts']),
+    )
   })
 })
 

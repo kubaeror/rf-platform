@@ -29,7 +29,7 @@ import {
   labelOf,
   type LabelGroup,
 } from '@/lib/labels'
-import { useUiStore } from '@/stores/ui'
+import { useMapUi } from '@/features/map/MapUiProvider'
 import type {
   ChannelSummary,
   GeoPoint,
@@ -274,13 +274,13 @@ export function StationDetailPanel({
   asOf,
   onFlyTo,
 }: StationDetailPanelProps) {
-  const setSelectedStationId = useUiStore(
-    (state) => state.setSelectedStationId,
-  )
-  const setPanel = useUiStore((state) => state.setPanel)
-  const setLosStationId = useUiStore((state) => state.setLosStationId)
-  const setLosChannelKey = useUiStore((state) => state.setLosChannelKey)
-  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
+  const {
+    setSelectedStationId,
+    setPanel,
+    setLosStationId,
+    setLosChannelKey,
+    setPanelOpen,
+  } = useMapUi()
   const mobileSheet = useMobileSheet()
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 

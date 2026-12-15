@@ -3,9 +3,9 @@ import { CalendarClock, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { TimeTravelControl } from '@/features/time/TimeTravelControl'
 import { formatAsOfLabel } from '@/features/time/date'
-import { useUiStore } from '@/stores/ui'
 
 import { MapLayersButton } from './LayerManager'
+import { useMapUi } from './MapUiProvider'
 import { MapControls } from './MapControls'
 import { MapFeatureObjectsButton } from './MapFeaturePanel'
 
@@ -20,16 +20,14 @@ import { MapFeatureObjectsButton } from './MapFeaturePanel'
  * two control sets are never duplicated.
  */
 export function MapShellControls() {
-  const asOf = useUiStore((state) => state.asOf)
-  const setAsOf = useUiStore((state) => state.setAsOf)
-  const setPanel = useUiStore((state) => state.setPanel)
-  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
-  const setSelectedStationId = useUiStore(
-    (state) => state.setSelectedStationId,
-  )
-  const requestSearchFocus = useUiStore(
-    (state) => state.requestSearchFocus,
-  )
+  const {
+    asOf,
+    setAsOf,
+    setPanel,
+    setPanelOpen,
+    setSelectedStationId,
+    requestSearchFocus,
+  } = useMapUi()
 
   function handleSearch() {
     setPanel('stations')

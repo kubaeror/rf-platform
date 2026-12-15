@@ -20,10 +20,11 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
-import { useUiStore, type MapFilters } from '@/stores/ui'
 
 import { MapFeatureDetails } from './MapFeatureDetails'
 import { MapFeatureList } from './MapFeatureList'
+import { useMapUi } from './MapUiProvider'
+import type { MapFilters } from './mapUiState'
 import {
   LAYER_CATALOG,
   LAYER_CATEGORIES,
@@ -49,7 +50,7 @@ function activeLayers(filters: MapFilters): LayerDefinition[] {
  */
 export function MapFeaturePanel({ open, onOpenChange }: MapFeaturePanelProps) {
   const selectId = useId()
-  const filters = useUiStore((state) => state.filters)
+  const { filters } = useMapUi()
   const [layerFilter, setLayerFilter] = useState<string>('all')
   const [selectedFeature, setSelectedFeature] =
     useState<MapFeatureSummary | null>(null)

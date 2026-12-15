@@ -11,9 +11,10 @@ import { useState } from 'react'
 import { Route, Routes, useLocation } from 'react-router-dom'
 
 import { LayerManager } from '@/features/map/LayerManager'
-import { useUiStore } from '@/stores/ui'
+import { defaultMapLayersWith } from '@/features/map/mapSearch'
+import { createDefaultMapFilters } from '@/features/map/mapUiState'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import { getRenderedMapUi, renderWithProviders } from '@/test/render'
 import { getChartPalette } from '@/theme/chartPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import type {
@@ -251,7 +252,6 @@ beforeEach(() => {
   seriesRequests.length = 0
   gridRequests.length = 0
   mapViewProps.current = null
-  useUiStore.setState(useUiStore.getInitialState(), true)
   window.localStorage.clear()
   document.documentElement.className = ''
 })
@@ -506,13 +506,9 @@ describe('Propagation page', () => {
     expect(screen.getByTestId('propagation-attribution')).toBeInTheDocument()
   })
 
-  it('turns on the D-RAP map layer, clears history and navigates with URL layers', async () => {
+  it('navigates to the map with an explicit default-plus-D-RAP layer set', async () => {
     installHandlers(makeSummary())
     const user = userEvent.setup()
-    useUiStore.setState({
-      asOf: '2026-09-30',
-      filters: { ...useUiStore.getState().filters, showAprs: true },
-    })
 
     renderWithProviders(
       <Routes>
@@ -531,8 +527,6 @@ describe('Propagation page', () => {
     )
 
     await screen.findByTestId('drap-card')
-    expect(useUiStore.getState().filters.showDrapHaf).toBe(false)
-    expect(useUiStore.getState().asOf).toBe('2026-09-30')
 
     await user.click(
       within(screen.getByTestId('drap-card')).getByRole('button', {
@@ -540,14 +534,12 @@ describe('Propagation page', () => {
       }),
     )
 
-    expect(useUiStore.getState().filters.showDrapHaf).toBe(true)
-    expect(useUiStore.getState().asOf).toBeNull()
     expect(await screen.findByTestId('map-route')).toBeInTheDocument()
     const params = new URLSearchParams(
       screen.getByTestId('location-search').textContent ?? '',
     )
-    expect(params.get('layers')?.split(',')).toEqual(
-      expect.arrayContaining(['drap-haf', 'aprs']),
+    expect(params.get('layers')).toBe(
+      defaultMapLayersWith('drap-haf').join(','),
     )
     expect(params.has('as_of')).toBe(false)
   })
@@ -570,10 +562,6 @@ describe('Propagation page', () => {
       ),
     )
     const user = userEvent.setup()
-    useUiStore.setState({
-      asOf: '2026-09-30',
-      filters: { ...useUiStore.getState().filters, showAprs: true },
-    })
 
     const { router } = renderWithProviders(<App />, {
       route: '/propagation',
@@ -592,11 +580,12 @@ describe('Propagation page', () => {
         asOf: null,
         filters: expect.objectContaining({
           showDrapHaf: true,
-          showAprs: true,
+          showStations: true,
+          showLinks: true,
+          showAprs: false,
         }),
       })
     })
-    expect(useUiStore.getState().filters.showDrapHaf).toBe(true)
     const search = router?.state.location.search ?? ''
     expect(search).toContain('drap-haf')
     expect(search).not.toContain('as_of')
@@ -833,18 +822,19 @@ describe('Propagation source hygiene', () => {
   })
 })
 
-describe('D-RAP map layer', () => {  it('keeps the toggle off by default and turns it on', async () => {
+describe('D-RAP map layer', () => {
+  it('keeps the toggle off by default and turns it on', async () => {
     const user = userEvent.setup()
     renderWithProviders(<LayerManager open onOpenChange={() => {}} />)
 
     const toggle = screen.getByRole('checkbox', { name: 'D-RAP HAF' })
     expect(toggle).not.toBeChecked()
-    expect(useUiStore.getInitialState().filters.showDrapHaf).toBe(false)
+    expect(createDefaultMapFilters().showDrapHaf).toBe(false)
 
     await user.click(toggle)
 
     expect(toggle).toBeChecked()
-    expect(useUiStore.getState().filters.showDrapHaf).toBe(true)
+    expect(getRenderedMapUi().filters.showDrapHaf).toBe(true)
   })
 
   it('builds the Poland grid URL with step 1', () => {

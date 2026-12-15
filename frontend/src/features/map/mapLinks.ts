@@ -1,6 +1,9 @@
-import type { LiveSelection, PanelTab } from '@/stores/ui'
-
-import { buildMapSearch, emptyMapSearch } from './mapSearch'
+import {
+  buildMapSearch,
+  emptyMapSearch,
+  parseMapSearch,
+} from './mapSearch'
+import type { LiveSelection, PanelTab } from './mapUiState'
 
 export interface MapHrefTarget {
   panel?: PanelTab | null
@@ -14,10 +17,14 @@ export interface MapHrefTarget {
 /**
  * Build a router-safe link to the map with only the provided target fields.
  * Camera fields are intentionally not part of shared links.
+ *
+ * The target is round-tripped through the map parser/builder so conflicting
+ * selections, invalid values and non-canonical layer order can never produce a
+ * URL whose parsed state or rebuilt form differs from the emitted link.
  */
 export function mapHref(target: MapHrefTarget = {}): string {
   const base = emptyMapSearch()
-  const params = buildMapSearch({
+  const raw = buildMapSearch({
     ...base,
     asOf: target.asOf ?? null,
     panel: target.panel ?? null,
@@ -26,7 +33,8 @@ export function mapHref(target: MapHrefTarget = {}): string {
     bts: target.bts ?? null,
     layers: target.layers ?? null,
   })
-  const search = params.toString()
+  const canonical = parseMapSearch(raw.toString()).value
+  const search = buildMapSearch(canonical).toString()
 
   return search ? `/map?${search}` : '/map'
 }

@@ -1,6 +1,6 @@
 import type { Map as MapLibreMap, VectorTileSource } from 'maplibre-gl'
 
-import type { MapFilters } from '@/stores/ui'
+import type { MapFilters } from './mapUiState'
 
 import { CELLS_LAYER_MIN_ZOOM } from '@/features/cells/cells'
 import { SATELLITE_POSITIONS_MIN_ZOOM } from '@/features/satellites/satellitePositions'

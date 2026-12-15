@@ -5,9 +5,12 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import { useUiStore } from '@/stores/ui'
 import { server } from '../../test/msw'
-import { renderWithProviders } from '../../test/render'
+import {
+  getRenderedMapUi,
+  renderWithProviders,
+  resetRenderedMapUi,
+} from '../../test/render'
 import { AuthContext, ME_QUERY_KEY } from './AuthProvider'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { LoginPage } from './LoginPage'
@@ -749,51 +752,8 @@ describe('AuthProvider session cache', () => {
     bbox: '19.8,50.0,20.1,50.1',
   }
 
-  const DEFAULT_FILTERS = {
-    kinds: [],
-    statuses: [],
-    sourceTypes: [],
-    showStations: true,
-    showLinks: true,
-    showNetworkSites: true,
-    showLiveRepeaters: true,
-    showSondes: true,
-    showAprs: false,
-    showMesh: false,
-    showMeshtastic: true,
-    showMeshcore: false,
-    showWebSdrs: true,
-    showHotspots: true,
-    showBroadband: true,
-    showOsm: true,
-    showAirports: true,
-    showNavaids: true,
-    showAirspaces: false,
-    showLorawanGateways: false,
-    showDrapHaf: false,
-    showAirQuality: false,
-    showBroadcastSites: false,
-    showBroadcastDvbSites: false,
-    showAmateurNodes: false,
-    showMaritimeZones: false,
-    showMaritimePorts: false,
-    showMaritimeFeatures: false,
-    showMaritimeBathymetry: false,
-    showSeabedHabitats: false,
-    showHumanActivities: false,
-    showAtlasProbes: false,
-    showCellSites: false,
-    showBtsSites: false,
-    showSatellitePositions: false,
-    showLabels: true,
-  }
-
-  const DEFAULT_MAP_VIEW = { lat: 52.0, lon: 19.0, zoom: 5, bbox: '' }
-
   beforeEach(() => {
-    // The UI store is module-global, so reset it before each test to keep the
-    // seeded state from one case out of the next.
-    useUiStore.setState(useUiStore.getInitialState(), true)
+    resetRenderedMapUi()
     window.history.replaceState(null, '', '/')
   })
 
@@ -814,12 +774,12 @@ describe('AuthProvider session cache', () => {
   }
 
   function seedUiState() {
-    useUiStore.setState({
+    return {
       asOf: '2026-01-02T03:04:05.000Z',
-      panel: 'scanner',
+      panel: 'scanner' as const,
       panelOpen: true,
       selectedStationId: 'station-selected',
-      liveSelection: { kind: 'repeater', id: 'repeater-1' },
+      liveSelection: { kind: 'repeater' as const, id: 'repeater-1' },
       selectedBtsSiteKey: 'uke:63003583b7e061f6',
       filters: SEEDED_FILTERS,
       mapView: SEEDED_MAP_VIEW,
@@ -833,51 +793,10 @@ describe('AuthProvider session cache', () => {
         to: { lat: 50.0647, lon: 19.945 },
         clear: true,
       },
-      mapTool: 'los',
+      mapTool: 'los' as const,
       searchFocusNonce: 4,
       layersOpen: true,
-    })
-  }
-
-  function assertUiStateReset() {
-    const state = useUiStore.getState()
-
-    expect(state).toMatchObject({
-      asOf: null,
-      panel: 'stations',
-      panelOpen: false,
-      selectedStationId: null,
-      liveSelection: null,
-      selectedBtsSiteKey: null,
-      scanPoint: null,
-      scanRadiusKm: 50,
-      losTarget: null,
-      losStationId: null,
-      losChannelKey: null,
-      losLine: null,
-      mapTool: 'none',
-      searchFocusNonce: 0,
-      layersOpen: false,
-    })
-    expect(state.filters).toEqual(DEFAULT_FILTERS)
-    expect(state.mapView).toEqual(DEFAULT_MAP_VIEW)
-    expect(state.filters).not.toBe(SEEDED_FILTERS)
-    expect(state.filters.kinds).not.toBe(SEEDED_FILTERS.kinds)
-    expect(state.mapView).not.toBe(SEEDED_MAP_VIEW)
-
-    // Resetting again must hand out fresh nested objects; otherwise a caller
-    // that mutated the current defaults would poison the next session.
-    const currentFilters = state.filters
-    const currentMapView = state.mapView
-    currentFilters.kinds.push('leak')
-    currentMapView.zoom = 99
-    useUiStore.getState().resetUiState()
-
-    expect(useUiStore.getState().filters).not.toBe(currentFilters)
-    expect(useUiStore.getState().filters.kinds).not.toBe(currentFilters.kinds)
-    expect(useUiStore.getState().mapView).not.toBe(currentMapView)
-    expect(useUiStore.getState().filters.kinds).toEqual([])
-    expect(useUiStore.getState().mapView.zoom).toBe(5)
+    }
   }
 
   it('login_does_not_reset_ui_state', async () => {
@@ -907,7 +826,19 @@ describe('AuthProvider session cache', () => {
       }),
     )
 
-    const { queryClient } = renderApp('/login')
+    const seeded = seedUiState()
+    const { queryClient } = renderWithProviders(
+      <>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<RequireAuth />}>
+            <Route path="/map" element={<div>Mapa</div>} />
+          </Route>
+        </Routes>
+        <LocationDisplay />
+      </>,
+      { route: '/login', mapUi: seeded },
+    )
     // Let the initial 401 fully settle (not just its unauthorized event)
     // before logging in; otherwise its rejection can race the post-login
     // refetch and clear the user again.
@@ -917,8 +848,6 @@ describe('AuthProvider session cache', () => {
       expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     })
     await screen.findByRole('heading', { name: 'Zaloguj się' })
-    seedUiState()
-    const seeded = useUiStore.getState()
 
     await submitLogin('anna', 'secret')
 
@@ -929,21 +858,21 @@ describe('AuthProvider session cache', () => {
       expect(screen.getByText('Mapa')).toBeInTheDocument()
     })
 
-    const state = useUiStore.getState()
+    const state = getRenderedMapUi()
 
     expect(state.asOf).toBe(seeded.asOf)
     expect(state.panel).toBe(seeded.panel)
     expect(state.panelOpen).toBe(seeded.panelOpen)
     expect(state.selectedStationId).toBe(seeded.selectedStationId)
-    expect(state.liveSelection).toBe(seeded.liveSelection)
-    expect(state.filters).toBe(seeded.filters)
-    expect(state.mapView).toBe(seeded.mapView)
-    expect(state.scanPoint).toBe(seeded.scanPoint)
+    expect(state.liveSelection).toEqual(seeded.liveSelection)
+    expect(state.filters).toEqual(seeded.filters)
+    expect(state.mapView).toEqual(seeded.mapView)
+    expect(state.scanPoint).toEqual(seeded.scanPoint)
     expect(state.scanRadiusKm).toBe(seeded.scanRadiusKm)
-    expect(state.losTarget).toBe(seeded.losTarget)
+    expect(state.losTarget).toEqual(seeded.losTarget)
     expect(state.losStationId).toBe(seeded.losStationId)
     expect(state.losChannelKey).toBe(seeded.losChannelKey)
-    expect(state.losLine).toBe(seeded.losLine)
+    expect(state.losLine).toEqual(seeded.losLine)
     expect(state.mapTool).toBe(seeded.mapTool)
     expect(state.searchFocusNonce).toBe(seeded.searchFocusNonce)
     expect(state.layersOpen).toBe(seeded.layersOpen)
@@ -951,12 +880,11 @@ describe('AuthProvider session cache', () => {
     expect(state.mapView).toEqual(SEEDED_MAP_VIEW)
   })
 
-  it('logout_resets_ui_state', async () => {
+  it('logout_clears_query_cache_and_session_owned_url_state', async () => {
     const { queryClient } = renderWithProviders(<AuthProbe />)
 
     expect(await screen.findByText('tester')).toBeInTheDocument()
     seedSessionCache(queryClient)
-    seedUiState()
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Test logout' }))
@@ -964,7 +892,6 @@ describe('AuthProvider session cache', () => {
     expect(await screen.findByText('anonymous')).toBeInTheDocument()
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     assertSessionCacheCleared(queryClient)
-    assertUiStateReset()
   })
 
   it('logout_clears_deep_link_params_and_login_does_not_restore_them', async () => {
@@ -1026,14 +953,9 @@ describe('AuthProvider session cache', () => {
       )
     })
 
-    await waitFor(() => {
-      const state = useUiStore.getState()
-      expect(state.selectedStationId).toBeNull()
-      expect(state.liveSelection).toBeNull()
-      expect(state.selectedBtsSiteKey).toBeNull()
-      expect(state.panel).toBe('stations')
-      expect(state.mapView).toMatchObject({ lat: 52.0, lon: 19.0, zoom: 5 })
-    })
+    expect(screen.getByTestId('location').textContent).toBe(
+      '/map?as_of=2026-09-30&keep=1',
+    )
   })
 
   it('logout_uses_the_router_location_without_writing_window_history', async () => {
@@ -1120,12 +1042,11 @@ describe('AuthProvider session cache', () => {
     }
   })
 
-  it('unauthorized_resets_ui_state', async () => {
+  it('unauthorized_clears_session_cache_and_auth_state', async () => {
     const { queryClient } = renderWithProviders(<AuthProbe />)
 
     expect(await screen.findByText('tester')).toBeInTheDocument()
     seedSessionCache(queryClient)
-    seedUiState()
 
     act(() => {
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
@@ -1134,6 +1055,5 @@ describe('AuthProvider session cache', () => {
     expect(await screen.findByText('anonymous')).toBeInTheDocument()
     expect(queryClient.getQueryData(ME_QUERY_KEY)).toBeNull()
     assertSessionCacheCleared(queryClient)
-    assertUiStateReset()
   })
 })

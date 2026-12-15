@@ -1,18 +1,31 @@
 import { act, render as rtlRender, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useUiStore } from '@/stores/ui'
+import {
+  getRenderedMapUi,
+  MapUiTestProvider,
+  resetRenderedMapUi,
+} from '@/test/render'
 import { ThemeProvider } from '@/theme/ThemeProvider'
 
 import { LayerManager } from './LayerManager'
 
+function TestWrapper({ children }: { children: ReactNode }) {
+  return (
+    <ThemeProvider>
+      <MapUiTestProvider>{children}</MapUiTestProvider>
+    </ThemeProvider>
+  )
+}
+
 function render(ui: Parameters<typeof rtlRender>[0]) {
-  return rtlRender(ui, { wrapper: ThemeProvider })
+  return rtlRender(ui, { wrapper: TestWrapper })
 }
 
 beforeEach(() => {
-  useUiStore.setState(useUiStore.getInitialState(), true)
+  resetRenderedMapUi()
 })
 
 describe('LayerManager', () => {
@@ -93,7 +106,7 @@ describe('LayerManager', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(33)
   })
 
-  it('updates store filters and active counters when toggles change', async () => {
+  it('updates provider filters and active counters when toggles change', async () => {
     const user = userEvent.setup()
     render(<LayerManager open onOpenChange={() => {}} />)
 
@@ -102,7 +115,7 @@ describe('LayerManager', () => {
 
     await user.click(aprs)
 
-    expect(useUiStore.getState().filters.showAprs).toBe(true)
+    expect(getRenderedMapUi().filters.showAprs).toBe(true)
     expect(
       screen.getByTestId('layer-manager-active-count'),
     ).toHaveTextContent('Aktywne: 14')
@@ -140,7 +153,7 @@ describe('LayerManager', () => {
     ).not.toBeInTheDocument()
 
     act(() => {
-      useUiStore.getState().setFilters({ showBroadcastSites: true })
+      getRenderedMapUi().setFilters({ showBroadcastSites: true })
     })
 
     const legend = await screen.findByTestId('dab-map-legend')

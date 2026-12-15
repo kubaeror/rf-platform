@@ -28,7 +28,7 @@ import { ApiError } from '@/lib/api'
 import { formatFrequencyHz } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { useUiStore } from '@/stores/ui'
+import { useMapUi } from '@/features/map/MapUiProvider'
 import type {
   ChannelSummary,
   GeoPoint,
@@ -295,16 +295,18 @@ function focusFirstInvalid(
  * overlay so the displayed answer always matches the form.
  */
 export function LosPanel() {
-  const losStationId = useUiStore((state) => state.losStationId)
-  const losChannelKey = useUiStore((state) => state.losChannelKey)
-  const losTarget = useUiStore((state) => state.losTarget)
-  const mapTool = useUiStore((state) => state.mapTool)
-  const asOf = useUiStore((state) => state.asOf)
-  const mapView = useUiStore((state) => state.mapView)
-  const setLosStationId = useUiStore((state) => state.setLosStationId)
-  const setLosChannelKey = useUiStore((state) => state.setLosChannelKey)
-  const setLosLine = useUiStore((state) => state.setLosLine)
-  const setMapTool = useUiStore((state) => state.setMapTool)
+  const {
+    losStationId,
+    losChannelKey,
+    losTarget,
+    mapTool,
+    asOf,
+    mapView,
+    setLosStationId,
+    setLosChannelKey,
+    setLosLine,
+    setMapTool,
+  } = useMapUi()
 
   const [values, setValues] = useState<LosFormValues>(() =>
     initialLosFormValues(

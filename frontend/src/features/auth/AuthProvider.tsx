@@ -5,7 +5,6 @@ import { useLocation, useNavigate } from 'react-router-dom'
 
 import { ApiError, apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
 import { stripMapSessionParams } from '@/features/map/mapSearch'
-import { useUiStore } from '@/stores/ui'
 import type { AuthUser, LoginResponse, MeResponse } from '@/types/api'
 
 export const ME_QUERY_KEY = ['me'] as const
@@ -50,9 +49,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * Drop every cached payload from the previous session while keeping the
    * `me` query itself so the auth state can settle to "logged out" without a
    * refetch. Without this, a new login could briefly paint the old user's
-   * stations, scans, or admin rows. The client-only UI state is reset too, so
-   * the next session starts from the default date, panel, selection, overlays,
-   * filters, map view, and tool state instead of the previous user's.
+   * stations, scans, or admin rows. Map UI state is scoped to the `/map`
+   * provider mount and therefore disappears when logout redirects away from
+   * the map; the router URL cleanup below removes any durable session params.
    */
   const resetSessionCache = useCallback(
     (clearDeepLink = true) => {
@@ -60,7 +59,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       queryClient.removeQueries({
         predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
       })
-      useUiStore.getState().resetUiState()
       if (clearDeepLink) {
         setSessionEnded(true)
       }

@@ -19,10 +19,11 @@ import { LosPanel } from '@/features/los/LosPanel'
 import { flyToStation } from '@/features/map/mapHandle'
 import { ScannerPanel } from '@/features/scanner/ScannerPanel'
 import { StationPanel } from '@/features/stations/StationPanel'
-import { useUiStore, type PanelTab } from '@/stores/ui'
 
 import { AnalysisPanelCloseContext } from './analysisPanelContext'
 import { PANEL_TABS } from './mapSearch'
+import { useMapUi } from './MapUiProvider'
+import type { PanelTab } from './mapUiState'
 
 const PANEL_TITLES: Record<PanelTab, string> = {
   stations: 'Stacje',
@@ -35,7 +36,7 @@ const PANEL_TITLES: Record<PanelTab, string> = {
 const FORCE_MOUNTED_TABS = new Set<PanelTab>(['scanner', 'los'])
 
 export interface AnalysisPanelProps {
-  /** Optional controlled open state; defaults to the UI store bridge. */
+  /** Optional controlled open state; defaults to the map UI state. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }
@@ -50,10 +51,12 @@ export function AnalysisPanel({
   open: openProp,
   onOpenChange: onOpenChangeProp,
 }: AnalysisPanelProps = {}) {
-  const storeOpen = useUiStore((state) => state.panelOpen)
-  const setStoreOpen = useUiStore((state) => state.setPanelOpen)
-  const panel = useUiStore((state) => state.panel)
-  const setPanel = useUiStore((state) => state.setPanel)
+  const {
+    panelOpen: storeOpen,
+    setPanelOpen: setStoreOpen,
+    panel,
+    setPanel,
+  } = useMapUi()
 
   const open = openProp ?? storeOpen
   const setOpen = onOpenChangeProp ?? setStoreOpen

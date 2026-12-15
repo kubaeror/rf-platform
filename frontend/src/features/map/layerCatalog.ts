@@ -15,7 +15,7 @@ import {
   BTS_OPENCELLID_LICENSE,
   BTS_UKE_LICENSE,
 } from '@/features/bts/bts'
-import type { MapFilters } from '@/stores/ui'
+import type { MapFilters } from './mapUiState'
 
 import { LAYER_IDS } from './mapLayers'
 import type { MapLayerKey } from './mapSearch'

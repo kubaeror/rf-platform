@@ -22,7 +22,7 @@ import {
 import { formatCount, formatDate } from '@/lib/format'
 import { isKnownLabel, labelOf } from '@/lib/labels'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { useUiStore } from '@/stores/ui'
+import { useMapUi } from '@/features/map/MapUiProvider'
 import type {
   GeoPoint,
   Page,
@@ -90,13 +90,14 @@ function stationName(station: StationSummary): string {
 }
 
 export function StationList({ asOf, onFlyTo }: StationListProps) {
-  const bbox = useUiStore((state) => state.mapView.bbox)
-  const selectedStationId = useUiStore((state) => state.selectedStationId)
-  const setSelectedStationId = useUiStore(
-    (state) => state.setSelectedStationId,
-  )
-  const setPanelOpen = useUiStore((state) => state.setPanelOpen)
-  const searchFocusNonce = useUiStore((state) => state.searchFocusNonce)
+  const {
+    mapView,
+    selectedStationId,
+    setSelectedStationId,
+    setPanelOpen,
+    searchFocusNonce,
+  } = useMapUi()
+  const bbox = mapView.bbox
   const mobileSheet = useMobileSheet()
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
 

@@ -22,7 +22,7 @@ import {
   DRAP_LAYER_ID,
   DRAP_SOURCE_ID,
 } from '@/features/propagation/drapLayer'
-import type { LosLine, MapFilters } from '@/stores/ui'
+import type { LosLine, MapFilters } from './mapUiState'
 import type { SondePosition, StationDetail } from '@/types/api'
 
 import {

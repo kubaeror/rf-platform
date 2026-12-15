@@ -49,12 +49,6 @@ import {
   maritimeFeaturePopupHtml,
 } from '@/features/maritime/maritime'
 import { UNAUTHORIZED_EVENT } from '@/lib/api'
-import {
-  useUiStore,
-  type LiveSelection,
-  type MapFilters,
-  type MapViewRequest,
-} from '@/stores/ui'
 import type {
   GeoPoint,
   PropagationDrapFeatureCollection,
@@ -65,6 +59,12 @@ import { MapControls } from './MapControls'
 import { MapLayersButton } from './LayerManager'
 import { MapFeatureObjectsButton } from './MapFeaturePanel'
 import { canonicalFeatureLayerId } from './layerCatalog'
+import { useMapUiActions } from './MapUiProvider'
+import type {
+  LiveSelection,
+  MapFilters,
+  MapViewRequest,
+} from './mapUiState'
 import {
   getMapStyleUrl,
   MAP_MAX_ZOOM,
@@ -458,7 +458,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   // A deep link can request a fly-to before MapLibre finishes loading.
   const pendingFlyRef = useRef<{ point: GeoPoint; zoom?: number } | null>(null)
   // The URL view is only a starting camera: keep the first value it had and
-  // never follow later store updates, which the map itself produces.
+  // never follow later provider updates, which the map itself produces.
   const initialViewRef = useRef(initialView)
   const initialViewAppliedRef = useRef(initialView !== undefined)
   // Only URL-driven requests move an existing map; ordinary `mapView` updates
@@ -471,9 +471,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
   // MapLibre fires `moveend` for every drag/zoom step; collapse them into one
   // view update so the station-list query does not refetch on every step.
   const moveEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const clearMapViewRequest = useUiStore(
-    (state) => state.clearMapViewRequest,
-  )
+  const { clearMapViewRequest } = useMapUiActions()
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<'load' | 'webgl' | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
@@ -1401,7 +1399,7 @@ export const MapView = forwardRef<MapHandle, MapViewProps>(function MapView(
     }
 
     // A URL view can land a render after the map was constructed (the URL is
-    // read in an effect). Apply it once and let later store updates be ignored.
+    // read in an effect). Apply it once and let later provider updates be ignored.
     initialViewAppliedRef.current = true
     map.jumpTo({
       center: [initialView.lon, initialView.lat],

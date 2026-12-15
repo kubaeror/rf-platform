@@ -22,9 +22,13 @@ import {
   kindLabel,
   statusLabel,
 } from '@/lib/format'
-import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import {
+  getRenderedMapUi,
+  renderWithProviders,
+  resetRenderedMapUi,
+  seedRenderedMapUi,
+} from '@/test/render'
 import type {
   ChannelSummary,
   HistoryItem,
@@ -306,7 +310,7 @@ function watchForCombination(required: string, forbidden: string) {
 }
 
 beforeEach(() => {
-  useUiStore.setState(useUiStore.getInitialState(), true)
+  resetRenderedMapUi()
   virtualizer.items = null
   vi.mocked(toast.success).mockClear()
   vi.mocked(toast.error).mockClear()
@@ -326,6 +330,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetRenderedMapUi()
   vi.restoreAllMocks()
 })
 
@@ -372,7 +377,7 @@ describe('StationList', () => {
       ),
     )
 
-    useUiStore.setState({
+    seedRenderedMapUi({
       asOf: '2026-09-30',
       mapView: {
         lat: 52,
@@ -513,7 +518,7 @@ describe('StationList', () => {
       stationListHandler(() => page([makeStation()]), requests),
     )
 
-    useUiStore.setState({
+    seedRenderedMapUi({
       mapView: { lat: 52, lon: 19, zoom: 6, bbox: '14,49,24.2,54.9' },
     })
 
@@ -583,7 +588,7 @@ describe('StationList', () => {
 
     try {
       flushSync(() => {
-        useUiStore.getState().setSelectedStationId(null)
+        getRenderedMapUi().setSelectedStationId(null)
       })
       expect(
         screen.getByRole('button', { name: /Alpha FM/ }),
@@ -685,7 +690,7 @@ describe('StationList', () => {
       await screen.findByRole('button', { name: /Alpha FM/ }),
     )
 
-    expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    expect(getRenderedMapUi().selectedStationId).toBe('station-1')
     expect(
       await screen.findByRole('heading', { name: 'Alpha FM' }),
     ).toBeInTheDocument()
@@ -709,7 +714,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -740,7 +745,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -774,7 +779,7 @@ describe('StationDetailPanel', () => {
       stationDetailHandler(() => makeDetail()),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     try {
       renderStationPanel()
@@ -807,7 +812,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -822,7 +827,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -842,7 +847,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -876,7 +881,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -912,7 +917,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -937,7 +942,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -960,7 +965,7 @@ describe('StationDetailPanel', () => {
       ),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -1001,7 +1006,7 @@ describe('StationDetailPanel', () => {
         })
       }),
     )
-    useUiStore.setState({
+    seedRenderedMapUi({
       selectedStationId: 'station-1',
       asOf: '2026-09-30',
     })
@@ -1019,7 +1024,7 @@ describe('StationDetailPanel', () => {
     await user.click(
       screen.getByRole('button', { name: 'LOS dla chan-a' }),
     )
-    expect(useUiStore.getState()).toMatchObject({
+    expect(getRenderedMapUi()).toMatchObject({
       losStationId: 'station-1',
       losChannelKey: 'chan-a',
       panel: 'los',
@@ -1043,7 +1048,7 @@ describe('StationDetailPanel', () => {
       stationDetailHandler(() => notFound()),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ selectedStationId: 'missing' })
+    seedRenderedMapUi({ selectedStationId: 'missing' })
 
     renderStationPanel()
 
@@ -1065,7 +1070,7 @@ describe('StationDetailPanel', () => {
       }, detailRequests),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({
+    seedRenderedMapUi({
       selectedStationId: 'station-1',
       asOf: '2026-09-30',
     })
@@ -1081,7 +1086,7 @@ describe('StationDetailPanel', () => {
     })
 
     act(() => {
-      useUiStore.getState().setAsOf('2026-10-05')
+      getRenderedMapUi().setAsOf('2026-10-05')
     })
 
     expect(
@@ -1125,7 +1130,7 @@ describe('StationHistory', () => {
         ]),
       ),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -1156,7 +1161,7 @@ describe('StationHistory', () => {
         ]),
       ),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     const watcher = watchForText('Brak historii zmian.')
 
@@ -1190,7 +1195,7 @@ describe('StationHistory', () => {
         ])
       }),
     )
-    useUiStore.setState({ selectedStationId: 'station-a' })
+    seedRenderedMapUi({ selectedStationId: 'station-a' })
 
     renderStationPanel()
 
@@ -1202,7 +1207,7 @@ describe('StationHistory', () => {
     ).toBeInTheDocument()
 
     act(() => {
-      useUiStore.getState().setSelectedStationId('station-b')
+      getRenderedMapUi().setSelectedStationId('station-b')
     })
     expect(
       await screen.findByRole('heading', { name: 'Beta FM' }),
@@ -1214,7 +1219,7 @@ describe('StationHistory', () => {
     // Both details and histories are now cached; switch back and forth and
     // ensure the old station's timeline never commits under the new header.
     act(() => {
-      useUiStore.getState().setSelectedStationId('station-a')
+      getRenderedMapUi().setSelectedStationId('station-a')
     })
     await screen.findByRole('heading', { name: 'Alpha FM' })
     await screen.findByText('Inne pole: alpha-history')
@@ -1223,7 +1228,7 @@ describe('StationHistory', () => {
 
     try {
       flushSync(() => {
-        useUiStore.getState().setSelectedStationId('station-b')
+        getRenderedMapUi().setSelectedStationId('station-b')
       })
       expect(
         screen.getByRole('heading', { name: 'Beta FM' }),
@@ -1275,7 +1280,7 @@ describe('StationHistory', () => {
         )
       }, requests),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     const user = userEvent.setup()
     renderStationPanel()
@@ -1306,7 +1311,7 @@ describe('StationHistory', () => {
       stationDetailHandler(() => makeDetail()),
       stationHistoryHandler(() => notFound()),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -1407,7 +1412,7 @@ describe('StationHistory readable diffs', () => {
         ]),
       ),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -1450,7 +1455,7 @@ describe('StationHistory readable diffs', () => {
         ]),
       ),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -1522,7 +1527,7 @@ describe('StationHistory readable diffs', () => {
         ]),
       ),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -1563,7 +1568,7 @@ describe('StationHistory readable diffs', () => {
         ]),
       ),
     )
-    useUiStore.setState({ selectedStationId: 'station-1' })
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
 
     renderStationPanel()
 
@@ -1602,7 +1607,7 @@ describe('StationList mobile sheet', () => {
       stationDetailHandler(() => makeDetail()),
       stationHistoryHandler(() => page([])),
     )
-    useUiStore.setState({ panelOpen: true })
+    seedRenderedMapUi({ panelOpen: true })
 
     try {
       const user = userEvent.setup()
@@ -1612,8 +1617,8 @@ describe('StationList mobile sheet', () => {
         await screen.findByRole('button', { name: /Alpha FM/ }),
       )
 
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
-      expect(useUiStore.getState().panelOpen).toBe(false)
+      expect(getRenderedMapUi().selectedStationId).toBe('station-1')
+      expect(getRenderedMapUi().panelOpen).toBe(false)
       expect(onFlyTo).toHaveBeenCalledWith({
         lat: 52.2297,
         lon: 21.0122,

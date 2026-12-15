@@ -12,9 +12,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { AnalysisPanel } from '@/features/map/AnalysisPanel'
 import { MapPage } from '@/routes/MapPage'
-import { useUiStore } from '@/stores/ui'
 import { server } from '@/test/msw'
-import { renderWithProviders } from '@/test/render'
+import {
+  getRenderedMapUi,
+  renderWithProviders,
+  resetRenderedMapUi,
+  seedRenderedMapUi,
+} from '@/test/render'
 import type {
   ChannelSummary,
   GeoPoint,
@@ -65,6 +69,7 @@ vi.mock('sonner', () => ({
 const mapProps = vi.hoisted(() => ({
   current: null as null | {
     scanArea: { lat: number; lon: number; radiusKm: number } | null
+    tool: string
     onMapPoint: (point: GeoPoint) => void
   },
 }))
@@ -72,6 +77,7 @@ const mapProps = vi.hoisted(() => ({
 vi.mock('@/features/map/MapView', () => ({
   MapView: (props: {
     scanArea: { lat: number; lon: number; radiusKm: number } | null
+    tool: string
     onMapPoint: (point: GeoPoint) => void
   }) => {
     mapProps.current = props
@@ -226,7 +232,7 @@ async function chooseOption(
 }
 
 beforeEach(() => {
-  useUiStore.setState(useUiStore.getInitialState(), true)
+  resetRenderedMapUi()
   virtualizer.items = null
   mapProps.current = null
   vi.mocked(toast.success).mockClear()
@@ -254,7 +260,7 @@ describe('ScanFilters validation', () => {
   it('rejects a radius outside 1-500 km and an inverted frequency range', async () => {
     const requests: URL[] = []
     server.use(scanHandler(() => page([]), requests))
-    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
 
     const user = userEvent.setup()
     renderScanner()
@@ -291,7 +297,7 @@ describe('ScanFilters validation', () => {
   it('submits with Enter and focuses the first invalid field', async () => {
     const requests: URL[] = []
     server.use(scanHandler(() => page([]), requests))
-    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
 
     const user = userEvent.setup()
     renderScanner()
@@ -314,7 +320,7 @@ describe('ScannerPanel', () => {
   it('sends the receiver point, radius, frequency range, filters and link budget', async () => {
     const requests: URL[] = []
     server.use(scanHandler(() => page([]), requests))
-    useUiStore.setState({
+    seedRenderedMapUi({
       scanPoint: { lat: 52.2297, lon: 21.0122 },
       asOf: '2026-09-30',
     })
@@ -394,7 +400,7 @@ describe('ScannerPanel', () => {
         ]),
       ),
     )
-    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
 
     const user = userEvent.setup()
     renderScanner()
@@ -421,7 +427,7 @@ describe('ScannerPanel', () => {
 
     await user.click(rows[0]!)
 
-    expect(useUiStore.getState()).toMatchObject({
+    expect(getRenderedMapUi()).toMatchObject({
       selectedStationId: 'station-1',
       panelOpen: true,
       panel: 'stations',
@@ -447,7 +453,7 @@ describe('ScannerPanel', () => {
         ]),
       ),
     )
-    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
 
     const user = userEvent.setup()
     renderScanner()
@@ -465,7 +471,7 @@ describe('ScannerPanel', () => {
     expect(rows[0]).toHaveAttribute('tabindex', '-1')
 
     await user.keyboard('{Enter}')
-    expect(useUiStore.getState()).toMatchObject({
+    expect(getRenderedMapUi()).toMatchObject({
       selectedStationId: 'station-2',
       panel: 'stations',
     })
@@ -473,7 +479,7 @@ describe('ScannerPanel', () => {
 
   it('shows the empty state when nothing is audible', async () => {
     server.use(scanHandler(() => page([])))
-    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
 
     renderScanner()
     await runScan()
@@ -514,7 +520,7 @@ describe('ScannerPanel', () => {
             )
       }, requests),
     )
-    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
 
     const user = userEvent.setup()
     renderScanner()
@@ -534,7 +540,7 @@ describe('ScannerPanel', () => {
   })
 
   it('uses the map center by default and arms the scan tool', async () => {
-    useUiStore.setState({
+    seedRenderedMapUi({
       mapView: { lat: 50.1, lon: 19.9, zoom: 6, bbox: '' },
     })
 
@@ -551,10 +557,10 @@ describe('ScannerPanel', () => {
     await user.click(
       screen.getByRole('button', { name: 'Wskaż na mapie' }),
     )
-    expect(useUiStore.getState().mapTool).toBe('scan')
+    expect(getRenderedMapUi().mapTool).toBe('scan')
 
     act(() => {
-      useUiStore.getState().setScanPoint({ lat: 51.25, lon: 20.75 })
+      getRenderedMapUi().setScanPoint({ lat: 51.25, lon: 20.75 })
     })
 
     expect(
@@ -565,12 +571,12 @@ describe('ScannerPanel', () => {
     )
 
     setValue('Promień (km)', '120')
-    expect(useUiStore.getState().scanRadiusKm).toBe(120)
+    expect(getRenderedMapUi().scanRadiusKm).toBe(120)
   })
 
   it('exposes grid roles with associated column headers and cells', async () => {
     server.use(scanHandler(() => page([makeScanItem()])))
-    useUiStore.setState({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
+    seedRenderedMapUi({ scanPoint: { lat: 52.2297, lon: 21.0122 } })
 
     renderScanner()
     await runScan()
@@ -621,14 +627,11 @@ describe('ScannerPanel', () => {
     server.use(scanHandler(() => page([])))
 
     const user = userEvent.setup()
-    renderWithProviders(
-      <>
-        <MapPage />
-        <ScannerPanel />
-      </>,
-      { route: '/map?lat=50.1&lon=19.9&z=6' },
-    )
+    renderWithProviders(<MapPage />, {
+      route: '/map?panel=scanner&lat=50.1&lon=19.9&z=6',
+    })
 
+    await screen.findByRole('heading', { name: 'Skaner kanałów' })
     expect(mapProps.current?.scanArea).toBeNull()
 
     await user.click(screen.getByRole('button', { name: 'Skanuj' }))
@@ -665,7 +668,7 @@ describe('ScannerPanel', () => {
         HttpResponse.json(page([])),
       ),
     )
-    useUiStore.setState({
+    seedRenderedMapUi({
       panel: 'scanner',
       scanPoint: { lat: 52.2297, lon: 21.0122 },
     })
@@ -688,7 +691,7 @@ describe('ScannerPanel', () => {
 
     await user.click(screen.getAllByTestId('scan-row')[0]!)
 
-    expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    expect(getRenderedMapUi().selectedStationId).toBe('station-1')
     expect(
       await screen.findByRole('heading', { name: 'Alpha FM' }),
     ).toBeInTheDocument()
@@ -746,7 +749,7 @@ describe('ScannerPanel', () => {
         })
       }),
     )
-    useUiStore.setState({
+    seedRenderedMapUi({
       scanPoint: { lat: 52.2297, lon: 21.0122 },
       asOf: '2026-09-30',
     })
@@ -814,7 +817,7 @@ describe('ScannerPanel', () => {
         })
       }),
     )
-    useUiStore.setState({
+    seedRenderedMapUi({
       scanPoint: { lat: 52.2297, lon: 21.0122 },
       asOf: '2026-09-30',
     })
@@ -826,7 +829,7 @@ describe('ScannerPanel', () => {
     expect(scanRequests[0]?.searchParams.get('as_of')).toBe('2026-09-30')
 
     act(() => {
-      useUiStore.getState().setAsOf('2026-08-31')
+      getRenderedMapUi().setAsOf('2026-08-31')
     })
 
     await waitFor(() => {
@@ -881,7 +884,7 @@ describe('ScannerPanel', () => {
         return HttpResponse.json(page([makeScanItem()]))
       }),
     )
-    useUiStore.setState({
+    seedRenderedMapUi({
       scanPoint: { lat: 52.2297, lon: 21.0122 },
       asOf: '2026-09-30',
     })
@@ -896,7 +899,7 @@ describe('ScannerPanel', () => {
     expect(scroll.scrollTop).toBe(240)
 
     act(() => {
-      useUiStore.getState().setAsOf('2026-08-31')
+      getRenderedMapUi().setAsOf('2026-08-31')
     })
 
     await waitFor(() => {
@@ -920,17 +923,21 @@ describe('ScannerPanel', () => {
 
 describe('MapPage scan tool', () => {
   it('sets the scan point and resets the tool after a map click', async () => {
-    useUiStore.setState({ mapTool: 'scan' })
-
     const user = userEvent.setup()
     renderWithProviders(<MapPage />)
 
-    await user.click(screen.getByTestId('mock-map-point'))
+    await user.click(screen.getByRole('button', { name: 'Skan obszaru' }))
+    expect(mapProps.current?.tool).toBe('scan')
 
-    expect(useUiStore.getState().scanPoint).toEqual({
-      lat: 51.5,
-      lon: 20.5,
+    fireEvent.click(screen.getByTestId('mock-map-point'))
+
+    await waitFor(() => {
+      expect(mapProps.current?.scanArea).toEqual({
+        lat: 51.5,
+        lon: 20.5,
+        radiusKm: 50,
+      })
     })
-    expect(useUiStore.getState().mapTool).toBe('none')
+    expect(mapProps.current?.tool).toBe('none')
   })
 })

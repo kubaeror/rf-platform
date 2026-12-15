@@ -3,6 +3,7 @@ import { render, type RenderOptions } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import {
   cloneElement,
+  useEffect,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -17,12 +18,66 @@ import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { appRoutes } from '@/app/router'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { AuthProvider } from '@/features/auth/AuthProvider'
+import {
+  MapUiProvider,
+  useMapUi,
+  type MapUiContextValue,
+  type MapUiInitialState,
+} from '@/features/map/MapUiProvider'
 import { ThemeProvider } from '@/theme/ThemeProvider'
 import type { AuthUser } from '@/types/api'
 import { server } from './msw'
 
 export interface RenderWithProvidersOptions extends Omit<RenderOptions, 'wrapper'> {
   route?: string
+  /** Initial state for the map-scoped provider in component tests. */
+  mapUi?: MapUiInitialState
+}
+
+let testMapUi: MapUiContextValue | null = null
+let pendingMapUiInitial: MapUiInitialState | undefined
+
+function MapUiTestProbe() {
+  const ui = useMapUi()
+  useEffect(() => {
+    testMapUi = ui
+  }, [ui])
+  return null
+}
+
+/** Seed the map provider state for the next `renderWithProviders` mount. */
+export function seedRenderedMapUi(initial?: MapUiInitialState) {
+  pendingMapUiInitial = initial
+}
+
+/** Reset the map UI test capture between test cases. */
+export function resetRenderedMapUi() {
+  testMapUi = null
+  pendingMapUiInitial = undefined
+}
+
+/** Read the latest map provider state from a rendered component test. */
+export function getRenderedMapUi(): MapUiContextValue {
+  if (!testMapUi) {
+    throw new Error('No MapUiProvider is mounted in this render')
+  }
+  return testMapUi
+}
+
+/** Provider wrapper for tests that render components outside renderWithProviders. */
+export function MapUiTestProvider({
+  children,
+  initialState,
+}: {
+  children: ReactNode
+  initialState?: MapUiInitialState
+}) {
+  return (
+    <MapUiProvider initialState={initialState ?? pendingMapUiInitial}>
+      <MapUiTestProbe />
+      {children}
+    </MapUiProvider>
+  )
 }
 
 export interface RenderAppOptions extends RenderWithProvidersOptions {
@@ -46,11 +101,12 @@ function isAppElement(ui: ReactElement): ui is ReactElement<AppProps> {
 
 export function renderWithProviders(
   ui: ReactElement,
-  { route = '/', ...options }: RenderWithProvidersOptions = {},
+  { route = '/', mapUi, ...options }: RenderWithProvidersOptions = {},
 ) {
   const queryClient = createTestQueryClient()
   let router: AppRouter | undefined
   let element = ui
+  testMapUi = null
 
   if (isAppElement(ui)) {
     router = createMemoryRouter(appRoutes, { initialEntries: [route] })
@@ -58,6 +114,12 @@ export function renderWithProviders(
   }
 
   const rendersRouteTree = router !== undefined
+  const mapUiInitial = rendersRouteTree
+    ? undefined
+    : (mapUi ?? pendingMapUiInitial)
+  if (!rendersRouteTree) {
+    pendingMapUiInitial = undefined
+  }
 
   function Wrapper({ children }: { children: ReactNode }) {
     if (rendersRouteTree) {
@@ -78,7 +140,12 @@ export function renderWithProviders(
           <ThemeProvider>
             <TooltipProvider>
               <MemoryRouter initialEntries={[route]}>
-                <AuthProvider>{children}</AuthProvider>
+                <AuthProvider>
+                  <MapUiProvider initialState={mapUiInitial}>
+                    <MapUiTestProbe />
+                    {children}
+                  </MapUiProvider>
+                </AuthProvider>
               </MemoryRouter>
             </TooltipProvider>
           </ThemeProvider>

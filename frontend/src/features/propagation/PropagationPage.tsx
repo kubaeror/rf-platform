@@ -6,8 +6,7 @@ import { PageHeader } from '@/components/layout/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { mapHref } from '@/features/map/mapLinks'
-import { layersFromFilters } from '@/features/map/mapSearch'
-import { useUiStore } from '@/stores/ui'
+import { defaultMapLayersWith } from '@/features/map/mapSearch'
 
 import {
   AlertsCard,
@@ -64,8 +63,6 @@ function seriesChartState(query: {
  */
 export function PropagationPage() {
   const navigate = useNavigate()
-  const setAsOf = useUiStore((state) => state.setAsOf)
-  const setFilters = useUiStore((state) => state.setFilters)
   const summaryQuery = usePropagationSummary()
   const summary = summaryQuery.data
 
@@ -90,16 +87,10 @@ export function PropagationPage() {
   const ssnState = seriesChartState(ssnSeries)
 
   function showDrapOnMap() {
-    // The D-RAP grid is current-state only, so leave historical mode before
-    // enabling the overlay; otherwise the toggle would stay hidden on the map.
-    // Layers are URL-owned: include the complete active layer set so MapPage
-    // applies the overlay instead of resetting layers to the URL defaults.
-    const layers = layersFromFilters({
-      ...useUiStore.getState().filters,
-      showDrapHaf: true,
-    })
-    setAsOf(null)
-    setFilters({ showDrapHaf: true })
+    // The D-RAP grid is current-state only, so the map link opens live and
+    // carries the canonical default layers plus the D-RAP overlay. Content
+    // pages no longer mutate pre-navigation global map state.
+    const layers = defaultMapLayersWith('drap-haf')
     navigate(mapHref({ asOf: null, layers }))
   }
 

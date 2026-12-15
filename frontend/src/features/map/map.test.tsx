@@ -8,13 +8,22 @@ import {
 } from '@testing-library/react'
 import { createExpression } from '@maplibre/maplibre-gl-style-spec'
 import { http, HttpResponse } from 'msw'
-import { createRef, useState } from 'react'
+import { createRef, useEffect, useState, type ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BtsMapPopover } from '@/features/bts/BtsMapPopover'
 import { BTS_OPENCELLID_ATTRIBUTION } from '@/features/bts/bts'
+import {
+  MapUiProvider,
+  useMapUi,
+  type MapUiInitialState,
+} from '@/features/map/MapUiProvider'
+import {
+  createDefaultMapFilters,
+  type MapFilters,
+} from '@/features/map/mapUiState'
 import { MapPage } from '@/routes/MapPage'
 
 import {
@@ -80,7 +89,6 @@ import { formatDateTime } from '@/lib/format'
 import { server } from '@/test/msw'
 import { renderWithProviders } from '@/test/render'
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider'
-import { useUiStore, type MapFilters } from '@/stores/ui'
 import type {
   BtsSiteDetail,
   BtsSiteSummary,
@@ -114,11 +122,41 @@ import {
   syncSourceTiles,
 } from './mapSources'
 
+let latestMapUi: ReturnType<typeof useMapUi> | null = null
+let mapUiInitial: MapUiInitialState | undefined
+let nextTestViewRequestSeq = 0
+
+function MapUiProbe() {
+  const ui = useMapUi()
+  useEffect(() => {
+    latestMapUi = ui
+  }, [ui])
+  return null
+}
+
+function MapUiWrapper({ children }: { children: ReactNode }) {
+  return (
+    <ThemeProvider>
+      <MapUiProvider initialState={mapUiInitial}>
+        <MapUiProbe />
+        {children}
+      </MapUiProvider>
+    </ThemeProvider>
+  )
+}
+
+function currentUi() {
+  if (!latestMapUi) {
+    throw new Error('MapUiProvider is not mounted')
+  }
+  return latestMapUi
+}
+
 function render(
   ui: Parameters<typeof rtlRender>[0],
   options?: Parameters<typeof rtlRender>[1],
 ) {
-  return rtlRender(ui, { wrapper: ThemeProvider, ...options })
+  return rtlRender(ui, { wrapper: MapUiWrapper, ...options })
 }
 
 const mocks = vi.hoisted(() => {
@@ -381,14 +419,8 @@ function ThemeSwitchButton() {
 }
 
 function requestView(view: { lat: number; lon: number; zoom: number }) {
-  useUiStore.getState().requestMapView(view)
-  const request = useUiStore.getState().mapViewRequest
-
-  if (!request) {
-    throw new Error('expected a map view request')
-  }
-
-  return request
+  nextTestViewRequestSeq += 1
+  return { ...view, seq: nextTestViewRequestSeq }
 }
 
 async function waitForMap() {
@@ -436,7 +468,8 @@ function addedLayers(): {
 
 beforeEach(() => {
   window.localStorage.clear()
-  useUiStore.setState(useUiStore.getInitialState(), true)
+  latestMapUi = null
+  mapUiInitial = undefined
   vi.clearAllMocks()
   mocks.resetLoadGate()
   for (const key of Object.keys(mocks.handlers)) {
@@ -461,6 +494,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  latestMapUi = null
+  mapUiInitial = undefined
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -543,7 +578,7 @@ describe('buildCurrentTileUrl', () => {
 
 describe('LoRaWAN layer defaults', () => {
   it('keeps the pending LoRaWAN layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showLorawanGateways).toBe(false)
   })
@@ -551,7 +586,7 @@ describe('LoRaWAN layer defaults', () => {
 
 describe('aviation layer defaults', () => {
   it('shows airports and navaids while keeping airspaces hidden', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showAirports).toBe(true)
     expect(filters.showNavaids).toBe(true)
@@ -561,7 +596,7 @@ describe('aviation layer defaults', () => {
 
 describe('air-quality layer defaults', () => {
   it('keeps the GIOŚ layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showAirQuality).toBe(false)
   })
@@ -569,7 +604,7 @@ describe('air-quality layer defaults', () => {
 
 describe('DAB+ layer defaults', () => {
   it('keeps the current-only UKE DAB+ layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showBroadcastSites).toBe(false)
   })
@@ -577,7 +612,7 @@ describe('DAB+ layer defaults', () => {
 
 describe('DVB-T layer defaults', () => {
   it('keeps the current-only UKE DVB-T layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showBroadcastDvbSites).toBe(false)
   })
@@ -585,7 +620,7 @@ describe('DVB-T layer defaults', () => {
 
 describe('amateur layer defaults', () => {
   it('keeps the PZK repeater layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showAmateurNodes).toBe(false)
   })
@@ -593,7 +628,7 @@ describe('amateur layer defaults', () => {
 
 describe('Atlas layer defaults', () => {
   it('keeps the RIPE Atlas probe layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showAtlasProbes).toBe(false)
   })
@@ -601,7 +636,7 @@ describe('Atlas layer defaults', () => {
 
 describe('OpenCelliD cell layer defaults', () => {
   it('keeps the cell-site layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showCellSites).toBe(false)
   })
@@ -651,6 +686,7 @@ describe('MapView', () => {
 
   it('applies and consumes a view request', async () => {
     const viewRequest = requestView({ lat: 50.1, lon: 19.9, zoom: 9 })
+    mapUiInitial = { mapViewRequest: viewRequest }
     const { unmount } = render(
       <MapView {...makeProps({ viewRequest })} />,
     )
@@ -661,7 +697,7 @@ describe('MapView', () => {
         center: [19.9, 50.1],
         zoom: 9,
       })
-      expect(useUiStore.getState().mapViewRequest).toBeNull()
+      expect(currentUi().mapViewRequest).toBeNull()
     })
     expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
 
@@ -679,6 +715,7 @@ describe('MapView', () => {
 
   it('applies a new view request once and ignores a repeated seq', async () => {
     const first = requestView({ lat: 50.1, lon: 19.9, zoom: 9 })
+    mapUiInitial = { mapViewRequest: first }
     const { rerender } = render(
       <MapView {...makeProps({ viewRequest: first })} />,
     )
@@ -686,7 +723,7 @@ describe('MapView', () => {
 
     await waitFor(() => {
       expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
-      expect(useUiStore.getState().mapViewRequest).toBeNull()
+      expect(currentUi().mapViewRequest).toBeNull()
     })
     expect(mocks.map.jumpTo).toHaveBeenLastCalledWith({
       center: [19.9, 50.1],
@@ -701,7 +738,7 @@ describe('MapView', () => {
 
     await waitFor(() => {
       expect(mocks.map.jumpTo).toHaveBeenCalledTimes(1)
-      expect(useUiStore.getState().mapViewRequest).toBeNull()
+      expect(currentUi().mapViewRequest).toBeNull()
     })
     expect(mocks.map.jumpTo).toHaveBeenLastCalledWith({
       center: [20.7, 51.4],
@@ -1352,13 +1389,13 @@ describe('MapView', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showBroadcastSites).toBe(true)
+      expect(currentUi().filters.showBroadcastSites).toBe(true)
     })
 
     rerender(
       <MapView
         {...makeProps({
-          filters: useUiStore.getState().filters,
+          filters: currentUi().filters,
         })}
       />,
     )
@@ -1438,13 +1475,13 @@ describe('MapView', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showBroadcastDvbSites).toBe(true)
+      expect(currentUi().filters.showBroadcastDvbSites).toBe(true)
     })
 
     rerender(
       <MapView
         {...makeProps({
-          filters: useUiStore.getState().filters,
+          filters: currentUi().filters,
         })}
       />,
     )
@@ -1557,13 +1594,13 @@ describe('MapView', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showAmateurNodes).toBe(true)
+      expect(currentUi().filters.showAmateurNodes).toBe(true)
     })
 
     rerender(
       <MapView
         {...makeProps({
-          filters: useUiStore.getState().filters,
+          filters: currentUi().filters,
         })}
       />,
     )
@@ -1695,13 +1732,13 @@ describe('MapView', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showAirQuality).toBe(true)
+      expect(currentUi().filters.showAirQuality).toBe(true)
     })
 
     rerender(
       <MapView
         {...makeProps({
-          filters: useUiStore.getState().filters,
+          filters: currentUi().filters,
         })}
       />,
     )
@@ -3418,7 +3455,7 @@ describe('maritime layers', () => {
   ] as const
 
   it('keeps every maritime layer off by default', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     for (const key of [
       'showMaritimeZones',
@@ -3725,12 +3762,12 @@ describe('maritime layers', () => {
     bathymetry.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showMaritimeBathymetry).toBe(true)
+      expect(currentUi().filters.showMaritimeBathymetry).toBe(true)
     })
 
     rerender(
       <MapView
-        {...makeProps({ filters: useUiStore.getState().filters })}
+        {...makeProps({ filters: currentUi().filters })}
       />,
     )
 
@@ -4303,11 +4340,11 @@ describe('atlas layer', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showAtlasProbes).toBe(true)
+      expect(currentUi().filters.showAtlasProbes).toBe(true)
     })
 
     rerender(
-      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+      <MapView {...makeProps({ filters: currentUi().filters })} />,
     )
 
     await waitFor(() => {
@@ -4527,11 +4564,11 @@ describe('Satellite position layer', () => {
 
     toggle.click()
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showSatellitePositions).toBe(true)
+      expect(currentUi().filters.showSatellitePositions).toBe(true)
     })
 
     rerender(
-      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+      <MapView {...makeProps({ filters: currentUi().filters })} />,
     )
 
     await waitFor(() => {
@@ -4735,11 +4772,11 @@ describe('OpenCelliD cell layer', () => {
     toggle.click()
 
     await waitFor(() => {
-      expect(useUiStore.getState().filters.showCellSites).toBe(true)
+      expect(currentUi().filters.showCellSites).toBe(true)
     })
 
     rerender(
-      <MapView {...makeProps({ filters: useUiStore.getState().filters })} />,
+      <MapView {...makeProps({ filters: currentUi().filters })} />,
     )
 
     await waitFor(() => {
@@ -4998,7 +5035,7 @@ function currentSearch(): string {
 
 describe('BTS unified layer', () => {
   it('keeps the unified layer off while the raw UKE layer stays on', () => {
-    const filters = useUiStore.getInitialState().filters
+    const filters = createDefaultMapFilters()
 
     expect(filters.showBtsSites).toBe(false)
     expect(filters.showNetworkSites).toBe(true)
@@ -5006,23 +5043,37 @@ describe('BTS unified layer', () => {
   })
 
   it('keeps station, live and unified-BTS selections mutually exclusive', () => {
-    const store = useUiStore.getState()
+    render(<div />)
 
-    store.setSelectedStationId('station-1')
-    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
-    expect(useUiStore.getState().selectedStationId).toBeNull()
-    expect(useUiStore.getState().liveSelection).toBeNull()
+    act(() => {
+      currentUi().setSelectedStationId('station-1')
+    })
+    act(() => {
+      currentUi().setSelectedBtsSiteKey(BTS_SITE_KEY)
+    })
+    expect(currentUi().selectedStationId).toBeNull()
+    expect(currentUi().liveSelection).toBeNull()
 
-    store.setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    act(() => {
+      currentUi().setLiveSelection({ kind: 'repeater', id: 'repeater-1' })
+    })
+    expect(currentUi().selectedBtsSiteKey).toBeNull()
 
-    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
-    store.setSelectedStationId('station-2')
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    act(() => {
+      currentUi().setSelectedBtsSiteKey(BTS_SITE_KEY)
+    })
+    act(() => {
+      currentUi().setSelectedStationId('station-2')
+    })
+    expect(currentUi().selectedBtsSiteKey).toBeNull()
 
-    store.setSelectedBtsSiteKey(BTS_SITE_KEY)
-    store.setAsOf('2026-09-30')
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
+    act(() => {
+      currentUi().setSelectedBtsSiteKey(BTS_SITE_KEY)
+    })
+    act(() => {
+      currentUi().setAsOf('2026-09-30')
+    })
+    expect(currentUi().selectedBtsSiteKey).toBeNull()
   })
 
   it('builds the current-only bts_sites template without as_of', () => {
@@ -5541,9 +5592,6 @@ describe('BTS unified layer', () => {
       lngLat: { lat: 52.2, lng: 21.0 },
     })
 
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
-    })
     const popover = await screen.findByTestId('bts-map-popover')
     expect(
       await within(popover).findByText('Orange'),
@@ -5554,8 +5602,15 @@ describe('BTS unified layer', () => {
 describe('BTS map deep link', () => {
   beforeEach(() => {
     btsDetailRequests.length = 0
-    useUiStore.setState(useUiStore.getInitialState(), true)
-    server.use(btsDetailHandler(makeBtsDetail()))
+    server.use(
+      http.get('/api/v1/stations/:id', () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'station not found' } },
+          { status: 404 },
+        ),
+      ),
+      btsDetailHandler(makeBtsDetail()),
+    )
   })
 
   const btsRoute = `/map?bts=${encodeURIComponent(BTS_SITE_KEY)}`
@@ -5584,9 +5639,7 @@ describe('BTS map deep link', () => {
       })
     })
 
-    expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
     // The layer is default-off; the deep link must reveal the selected site.
-    expect(useUiStore.getState().filters.showBtsSites).toBe(true)
     await waitFor(() => {
       expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
         LAYER_IDS.btsSiteCircles,
@@ -5602,16 +5655,17 @@ describe('BTS map deep link', () => {
   })
 
   it('clears a historical view to live before showing the popover', async () => {
-    useUiStore.setState({ asOf: '2026-09-30' })
     renderMapPage(
       `/map?as_of=2026-09-30&bts=${encodeURIComponent(BTS_SITE_KEY)}`,
     )
     await waitForMap()
 
-    await waitFor(() => {
-      expect(useUiStore.getState().asOf).toBeNull()
-    })
     expect(await screen.findByTestId('bts-map-popover')).toBeInTheDocument()
+    await waitFor(() => {
+      const params = new URLSearchParams(currentSearch())
+      expect(params.has('as_of')).toBe(false)
+      expect(params.get('bts')).toBe(BTS_SITE_KEY)
+    })
   })
 
   it('gives a station deep link precedence over bts and strips the bts param', async () => {
@@ -5620,13 +5674,15 @@ describe('BTS map deep link', () => {
     )
     await waitForMap()
 
+    expect(
+      await screen.findByRole('heading', { name: 'Stacja nie znaleziona' }),
+    ).toBeInTheDocument()
     await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+      const params = new URLSearchParams(currentSearch())
+      expect(params.get('station')).toBe('station-1')
+      expect(params.has('bts')).toBe(false)
     })
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
-    await waitFor(() => {
-      expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)
-    })
+    expect(screen.queryByTestId('bts-map-popover')).not.toBeInTheDocument()
   })
 
   it('gives a live deep link precedence over bts and strips the bts param', async () => {
@@ -5644,51 +5700,59 @@ describe('BTS map deep link', () => {
     )
     await waitForMap()
 
+    expect(await screen.findByTestId('live-detail-popover')).toBeInTheDocument()
     await waitFor(() => {
-      expect(useUiStore.getState().liveSelection).toEqual({
-        kind: 'repeater',
-        id: 'repeater-1',
-      })
+      const params = new URLSearchParams(currentSearch())
+      expect(params.get('live')).toBe('repeater:repeater-1')
+      expect(params.has('bts')).toBe(false)
     })
-    expect(useUiStore.getState().selectedBtsSiteKey).toBeNull()
-    expect(useUiStore.getState().filters.showBtsSites).toBe(false)
-    await waitFor(() => {
-      expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)
-    })
+    expect(mocks.map.setLayoutProperty).toHaveBeenCalledWith(
+      LAYER_IDS.btsSiteCircles,
+      'visibility',
+      'none',
+    )
+    expect(screen.queryByTestId('bts-map-popover')).not.toBeInTheDocument()
   })
 
   it('clears the station selection and its param when a BTS site is selected', async () => {
     renderMapPage('/map?station=station-1')
     await waitForMap()
+    expect(
+      await screen.findByRole('heading', { name: 'Stacja nie znaleziona' }),
+    ).toBeInTheDocument()
 
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedStationId).toBe('station-1')
+    mocks.map.queryRenderedFeatures.mockReturnValue([
+      {
+        properties: { site_key: BTS_SITE_KEY, match_state: 'MATCHED' },
+        layer: { id: LAYER_IDS.btsSiteCircles },
+      },
+    ])
+    mocks.handlers.click({
+      point: { x: 10, y: 12 },
+      lngLat: { lat: 52.2, lon: 21.0 },
     })
 
-    act(() => {
-      useUiStore.getState().setSelectedBtsSiteKey(BTS_SITE_KEY)
-    })
-
+    expect(await screen.findByTestId('bts-map-popover')).toBeInTheDocument()
     await waitFor(() => {
       const params = new URLSearchParams(currentSearch())
       expect(params.get('bts')).toBe(BTS_SITE_KEY)
       expect(params.has('station')).toBe(false)
     })
-    expect(useUiStore.getState().selectedStationId).toBeNull()
-    expect(useUiStore.getState().liveSelection).toBeNull()
+    expect(
+      screen.queryByRole('heading', { name: 'Stacja nie znaleziona' }),
+    ).not.toBeInTheDocument()
   })
 
   it('removes the bts param when the selection is cleared', async () => {
     renderMapPage(btsRoute)
     await waitForMap()
 
-    await waitFor(() => {
-      expect(useUiStore.getState().selectedBtsSiteKey).toBe(BTS_SITE_KEY)
-    })
-
-    act(() => {
-      useUiStore.getState().setSelectedBtsSiteKey(null)
-    })
+    const popover = await screen.findByTestId('bts-map-popover')
+    fireEvent.click(
+      within(popover).getByRole('button', {
+        name: 'Zamknij szczegóły BTS',
+      }),
+    )
 
     await waitFor(() => {
       expect(new URLSearchParams(currentSearch()).has('bts')).toBe(false)

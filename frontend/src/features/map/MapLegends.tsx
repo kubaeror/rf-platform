@@ -53,9 +53,9 @@ import {
   MARITIME_WIND_STATUS_LEGEND,
 } from '@/features/maritime/maritime'
 import { useTheme } from '@/theme/ThemeProvider'
-import type { MapFilters } from '@/stores/ui'
 
 import { getMapPalette, type MapPalette } from './mapPalette'
+import type { MapFilters } from './mapUiState'
 
 export interface MapLegendsProps {
   filters: MapFilters

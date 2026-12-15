@@ -14,27 +14,35 @@ import { AnalysisPanel } from '@/features/map/AnalysisPanel'
 import { MapShellControls } from '@/features/map/MapShellControls'
 import { registerMapHandle } from '@/features/map/mapHandle'
 import {
+  DEFAULT_MAP_LAYERS,
   buildMapSearch,
   emptyMapSearch,
-  filtersFromLayers,
-  LAYER_FILTERS,
   layersFromFilters,
   parseMapSearch,
   type MapLayerKey,
   type MapSearch,
 } from '@/features/map/mapSearch'
-import { MapView, type MapHandle } from '@/features/map/MapView'
-import { useDrapGrid } from '@/features/propagation/usePropagation'
-import { useStationDetail } from '@/features/stations/useStations'
+import {
+  applyMapSearchState,
+  MapUiProvider,
+  useMapUi,
+  type InternalMapUiState,
+  type MapUiInitialState,
+  type MapUiState,
+} from '@/features/map/MapUiProvider'
 import {
   DEFAULT_MAP_VIEW,
   sameLiveSelection,
-  useUiStore,
   type LiveSelection,
-  type MapFilters,
   type PanelTab,
-  type UiState,
-} from '@/stores/ui'
+} from '@/features/map/mapUiState'
+import {
+  MapView,
+  type MapHandle,
+  type MapViewState,
+} from '@/features/map/MapView'
+import { useDrapGrid } from '@/features/propagation/usePropagation'
+import { useStationDetail } from '@/features/stations/useStations'
 import type { GeoPoint, PropagationDrapFeatureCollection } from '@/types/api'
 
 interface CameraView {
@@ -53,14 +61,15 @@ interface DurableSnapshot {
   layers: MapLayerKey[] | null
 }
 
-const INITIAL_FILTERS = useUiStore.getInitialState().filters
-const DEFAULT_LAYERS = layersFromFilters(INITIAL_FILTERS)
+const DEFAULT_LAYERS = DEFAULT_MAP_LAYERS
 
 function layersParamKey(layers: MapLayerKey[] | null): string {
   return layers === null ? 'null' : layers.join(',')
 }
 
-function urlLayersFromFilters(filters: MapFilters): MapLayerKey[] | null {
+function urlLayersFromFilters(
+  filters: MapUiState['filters'],
+): MapLayerKey[] | null {
   const active = layersFromFilters(filters)
 
   if (
@@ -73,7 +82,22 @@ function urlLayersFromFilters(filters: MapFilters): MapLayerKey[] | null {
   return active
 }
 
-function captureDurable(state: UiState): DurableSnapshot {
+function sameDurable(
+  left: DurableSnapshot,
+  right: DurableSnapshot,
+): boolean {
+  return (
+    left.asOf === right.asOf &&
+    left.station === right.station &&
+    sameLiveSelection(left.live, right.live) &&
+    left.bts === right.bts &&
+    left.panel === right.panel &&
+    left.panelOpen === right.panelOpen &&
+    layersParamKey(left.layers) === layersParamKey(right.layers)
+  )
+}
+
+function captureDurable(state: MapUiState): DurableSnapshot {
   return {
     asOf: state.asOf,
     station: state.selectedStationId,
@@ -105,51 +129,53 @@ function stripQuestion(search: string): string {
   return search.startsWith('?') ? search.slice(1) : search
 }
 
-function layerBooleans(filters: MapFilters): Partial<MapFilters> {
-  const patch: Record<string, boolean> = {}
-
-  for (const entry of LAYER_FILTERS) {
-    patch[entry.filter] = filters[entry.filter] as boolean
-  }
-
-  return patch as Partial<MapFilters>
+export interface MapPageProps {
+  /** Optional initial session state for tests and embedded map views. */
+  initialState?: MapUiInitialState
 }
 
-function sameLayerBooleans(left: MapFilters, right: MapFilters): boolean {
-  return LAYER_FILTERS.every(
-    (entry) => left[entry.filter] === right[entry.filter],
+export function MapPage({ initialState }: MapPageProps = {}) {
+  return (
+    <MapUiProvider initialState={initialState}>
+      <MapPageContent />
+    </MapUiProvider>
   )
 }
 
-export function MapPage() {
+function MapPageContent() {
   const location = useLocation()
   const navigate = useNavigate()
-  const asOf = useUiStore((state) => state.asOf)
-  const filters = useUiStore((state) => state.filters)
-  const mapTool = useUiStore((state) => state.mapTool)
-  const scanPoint = useUiStore((state) => state.scanPoint)
-  const scanRadiusKm = useUiStore((state) => state.scanRadiusKm)
-  const losLine = useUiStore((state) => state.losLine)
-  const selectedStationId = useUiStore((state) => state.selectedStationId)
-  const liveSelection = useUiStore((state) => state.liveSelection)
-  const selectedBtsSiteKey = useUiStore(
-    (state) => state.selectedBtsSiteKey,
-  )
-  const panel = useUiStore((state) => state.panel)
-  const panelOpen = useUiStore((state) => state.panelOpen)
-  const mapViewRequest = useUiStore((state) => state.mapViewRequest)
-  const setAsOf = useUiStore((state) => state.setAsOf)
-  const setMapView = useUiStore((state) => state.setMapView)
-  const setSelectedStationId = useUiStore(
-    (state) => state.setSelectedStationId,
-  )
-  const setLiveSelection = useUiStore((state) => state.setLiveSelection)
-  const setSelectedBtsSiteKey = useUiStore(
-    (state) => state.setSelectedBtsSiteKey,
-  )
-  const setScanPoint = useUiStore((state) => state.setScanPoint)
-  const setLosTarget = useUiStore((state) => state.setLosTarget)
-  const setMapTool = useUiStore((state) => state.setMapTool)
+  const ui = useMapUi()
+  const uiRef = useRef(ui)
+  useEffect(() => {
+    uiRef.current = ui
+  }, [ui])
+
+  const {
+    asOf,
+    filters,
+    mapTool,
+    scanPoint,
+    scanRadiusKm,
+    losLine,
+    selectedStationId,
+    liveSelection,
+    selectedBtsSiteKey,
+    panel,
+    panelOpen,
+    mapViewRequest,
+    setAsOf,
+    setMapView,
+    setSelectedStationId,
+    setLiveSelection,
+    setSelectedBtsSiteKey,
+    setScanPoint,
+    setLosTarget,
+    setMapTool,
+    setPanel,
+    setPanelOpen,
+    applyUrlSearch,
+  } = ui
 
   const mapRef = useRef<MapHandle>(null)
   const navigateRef = useRef(navigate)
@@ -167,20 +193,19 @@ export function MapPage() {
   })
 
   /**
-   * Transitional URL <-> store bridge.
+   * URL <-> MapUiProvider bridge.
    *
    * React Router search params are the source of truth for durable map state
-   * (as_of, station/live/bts selection, panel, camera, active layers). The
-   * existing panels still read/write the Zustand store, so MapPage mirrors
-   * URL -> store on mount/back/forward and store -> router on user changes.
-   * Camera/time/layer changes use `replace`; selection/panel changes push so
-   * back/forward restores them. Tasks 10/19 remove the remaining store bridge.
+   * (as_of, station/live/bts selection, panel, camera, active layers).
+   * MapPage mirrors URL -> provider on mount/back/forward and provider ->
+   * router on user changes. Camera/time/layer changes use `replace`;
+   * selection/panel changes push so back/forward restores them.
    */
   const currentUrlValueRef = useRef<MapSearch>(emptyMapSearch())
-  const pendingSearchesRef = useRef<Set<string>>(new Set())
-  const applyingUrlRef = useRef(false)
+  const pendingSearchesRef = useRef<string[]>([])
   const hasAppliedUrlRef = useRef(false)
   const prevDurableRef = useRef<DurableSnapshot | null>(null)
+  const pendingAppliedDurableRef = useRef<DurableSnapshot | null>(null)
   const lastSyncedCameraRef = useRef<CameraView | null>(null)
   const suppressedCamerasRef = useRef<CameraView[] | null>(null)
   const [pendingLiveFocus, setPendingLiveFocus] =
@@ -198,14 +223,11 @@ export function MapPage() {
 
     currentUrlValueRef.current = value
 
-    if (
-      targetRaw === currentRaw &&
-      pendingSearchesRef.current.size === 0
-    ) {
+    if (targetRaw === currentRaw && pendingSearchesRef.current.length === 0) {
       return
     }
 
-    pendingSearchesRef.current.add(targetRaw)
+    pendingSearchesRef.current.push(targetRaw)
     navigateRef.current(
       {
         pathname: locationRef.current.pathname,
@@ -223,113 +245,61 @@ export function MapPage() {
       const firstApplication = !hasAppliedUrlRef.current
       hasAppliedUrlRef.current = true
 
-      applyingUrlRef.current = true
-      try {
-        const initial = useUiStore.getState()
-
-        // Layers are applied as a complete boolean set; invalid/absent layers
-        // fall back to defaults. A BTS deep link still reveals its canonical
-        // site layer so the selected popover is anchored to a visible marker.
-        const baseLayers =
-          value.layers !== null
-            ? filtersFromLayers(initial.filters, value.layers)
-            : filtersFromLayers(initial.filters, DEFAULT_LAYERS)
-        const nextFilters =
-          value.bts && !baseLayers.showBtsSites
-            ? { ...baseLayers, showBtsSites: true }
-            : baseLayers
-
-        if (!sameLayerBooleans(initial.filters, nextFilters)) {
-          initial.setFilters(layerBooleans(nextFilters))
-        }
-
-        const beforeAsOf = useUiStore.getState()
-        if (beforeAsOf.asOf !== value.asOf) {
-          beforeAsOf.setAsOf(value.asOf)
-        }
-
-        // Apply low-precedence selections first; store setters clear lower
-        // precedence selections, so the final store matches parse precedence.
-        let state = useUiStore.getState()
-        if (state.selectedBtsSiteKey !== value.bts) {
-          state.setSelectedBtsSiteKey(value.bts)
-        }
-
-        state = useUiStore.getState()
-        if (state.selectedStationId !== value.station) {
-          state.setSelectedStationId(value.station)
-        }
-
-        state = useUiStore.getState()
-        if (!sameLiveSelection(state.liveSelection, value.live)) {
-          state.setLiveSelection(value.live)
-        }
-
-        state = useUiStore.getState()
-        const desiredPanel: PanelTab =
-          value.panel ??
-          (value.live ? 'live' : value.station ? 'stations' : 'stations')
-        if (state.panel !== desiredPanel) {
-          state.setPanel(desiredPanel)
-        }
-
-        const desiredOpen =
-          !value.panelClosed &&
-          Boolean(value.live || value.station || value.panel)
-        if (state.panelOpen !== desiredOpen) {
-          state.setPanelOpen(desiredOpen)
-        }
-
-        const cameraState = useUiStore.getState()
-        const defaultView: CameraView = {
-          lat: DEFAULT_MAP_VIEW.lat,
-          lon: DEFAULT_MAP_VIEW.lon,
-          zoom: DEFAULT_MAP_VIEW.zoom,
-        }
-
-        if (
-          value.lat !== null &&
-          value.lon !== null &&
-          value.z !== null
-        ) {
-          const view: CameraView = {
-            lat: value.lat,
-            lon: value.lon,
-            zoom: value.z,
-          }
-          suppressedCamerasRef.current = [
-            cameraFromMapView(cameraState.mapView),
-          ]
-          lastSyncedCameraRef.current = view
-          cameraState.setMapView({
-            ...view,
-            bbox: cameraState.mapView.bbox,
-          })
-          cameraState.requestMapView(view)
-        } else if (!firstApplication) {
-          suppressedCamerasRef.current = [
-            defaultView,
-            cameraFromMapView(cameraState.mapView),
-          ]
-          lastSyncedCameraRef.current = defaultView
-          cameraState.setMapView({
-            ...DEFAULT_MAP_VIEW,
-            bbox: cameraState.mapView.bbox,
-          })
-          cameraState.requestMapView(defaultView)
-        } else {
-          lastSyncedCameraRef.current = defaultView
-          if (
-            cameraState.mapView.bbox ||
-            !sameCamera(cameraFromMapView(cameraState.mapView), defaultView)
-          ) {
-            suppressedCamerasRef.current = [defaultView]
-            cameraState.setMapView({ ...DEFAULT_MAP_VIEW, bbox: '' })
-          }
-        }
-      } finally {
-        applyingUrlRef.current = false
+      const current = uiRef.current
+      const defaultView: CameraView = {
+        lat: DEFAULT_MAP_VIEW.lat,
+        lon: DEFAULT_MAP_VIEW.lon,
+        zoom: DEFAULT_MAP_VIEW.zoom,
       }
+
+      if (
+        value.lat !== null &&
+        value.lon !== null &&
+        value.z !== null
+      ) {
+        const view: CameraView = {
+          lat: value.lat,
+          lon: value.lon,
+          zoom: value.z,
+        }
+        // On first mount MapView is constructed at the URL camera, so the
+        // placeholder default camera was never active on the map. Suppressing
+        // it would ignore the user's first pan back to the default view.
+        suppressedCamerasRef.current = firstApplication
+          ? null
+          : [cameraFromMapView(current.mapView)]
+        lastSyncedCameraRef.current = view
+      } else if (!firstApplication) {
+        suppressedCamerasRef.current = [
+          cameraFromMapView(current.mapView),
+        ]
+        lastSyncedCameraRef.current = defaultView
+      } else {
+        lastSyncedCameraRef.current = defaultView
+        if (
+          current.mapView.bbox ||
+          !sameCamera(cameraFromMapView(current.mapView), defaultView)
+        ) {
+          suppressedCamerasRef.current = [defaultView]
+        }
+      }
+
+      applyUrlSearch(value, firstApplication)
+
+      // Predict the reducer's durable snapshot so the provider -> URL effect
+      // neither echoes the applied URL nor writes stale defaults while React
+      // commits the dispatch.
+      const nextInternal: InternalMapUiState = applyMapSearchState(
+        {
+          ...current,
+          viewRequestSeq: current.mapViewRequest?.seq ?? 0,
+        },
+        value,
+        firstApplication,
+      )
+      const expectedDurable = captureDurable(nextInternal)
+      prevDurableRef.current = expectedDurable
+      pendingAppliedDurableRef.current = expectedDurable
 
       setPendingLiveFocus(value.live)
 
@@ -339,7 +309,7 @@ export function MapPage() {
       currentUrlValueRef.current = value
 
       if (canonical !== currentCanonical) {
-        pendingSearchesRef.current.add(canonical)
+        pendingSearchesRef.current.push(canonical)
         navigateRef.current(
           {
             pathname: locationRef.current.pathname,
@@ -349,45 +319,57 @@ export function MapPage() {
           { replace: true },
         )
       }
-
-      prevDurableRef.current = captureDurable(useUiStore.getState())
     },
-    [setPendingLiveFocus],
+    [applyUrlSearch, setPendingLiveFocus],
   )
 
-  // Keep the latest router primitives available to stable callbacks and the
-  // external store subscription without reading them during render.
+  // Keep the latest router primitives available to stable callbacks without
+  // reading them during render.
   useEffect(() => {
     navigateRef.current = navigate
     locationRef.current = location
   }, [location, navigate])
 
-  // URL -> store on mount and every external navigation (back/forward, links).
+  // URL -> provider on mount and every external navigation (back/forward,
+  // links). Track location.key as well as search so a no-op navigation with
+  // unchanged search still consumes its pending marker instead of leaking a
+  // stale entry into a later history navigation.
   useEffect(() => {
     const raw = stripQuestion(location.search)
+    const pending = pendingSearchesRef.current
+    const matchIndex = pending.lastIndexOf(raw)
 
-    if (pendingSearchesRef.current.has(raw)) {
-      pendingSearchesRef.current.delete(raw)
+    if (matchIndex !== -1) {
+      pendingSearchesRef.current = pending.slice(matchIndex + 1)
       return
     }
 
-    pendingSearchesRef.current.clear()
+    pendingSearchesRef.current = []
     applySearch(location.search)
-  }, [applySearch, location.search])
+  }, [applySearch, location.key, location.search])
 
-  // Store -> URL for durable fields. Changes are batched through React, so
+  // Provider -> URL for durable fields. Changes are batched through React, so
   // multi-setter actions (e.g. select + open panel) produce one navigation.
   useEffect(() => {
-    if (applyingUrlRef.current) {
-      return
-    }
-
-    const state = useUiStore.getState()
+    const state = uiRef.current
     const previous = prevDurableRef.current
     const current = captureDurable(state)
 
+    const pendingApplied = pendingAppliedDurableRef.current
+    if (pendingApplied !== null) {
+      if (sameDurable(current, pendingApplied)) {
+        pendingAppliedDurableRef.current = null
+        prevDurableRef.current = current
+      }
+      return
+    }
+
     if (previous === null) {
       prevDurableRef.current = current
+      return
+    }
+
+    if (sameDurable(current, previous)) {
       return
     }
 
@@ -488,43 +470,51 @@ export function MapPage() {
     writeSearch,
   ])
 
-  // Camera updates come from the map itself on pan/zoom (potentially many
-  // times); subscribe outside React so MapPage does not re-render for each
-  // one and write them with replace so history is not polluted.
-  useEffect(() => {
-    return useUiStore.subscribe((state, previousState) => {
-      if (state.mapView === previousState.mapView) {
-        return
-      }
-      if (applyingUrlRef.current) {
-        return
-      }
-      if (!state.mapView.bbox) {
+  // Camera updates come from the map itself on pan/zoom; write them with
+  // replace so history is not polluted. Suppressed cameras are consumed once
+  // (so returning to a previously suppressed camera later updates the URL),
+  // and seeing the URL-synced target camera ends the suppression window.
+  const handleViewChange = useCallback(
+    (view: MapViewState) => {
+      setMapView(view)
+      if (!view.bbox) {
         return
       }
 
-      const view = cameraFromMapView(state.mapView)
+      const camera = cameraFromMapView(view)
       const last = lastSyncedCameraRef.current
-      if (last && sameCamera(view, last)) {
+      if (last && sameCamera(camera, last)) {
+        suppressedCamerasRef.current = null
         return
       }
 
       const suppressed = suppressedCamerasRef.current
-      if (suppressed?.some((candidate) => sameCamera(candidate, view))) {
-        return
+      if (suppressed) {
+        const matchIndex = suppressed.findIndex((candidate) =>
+          sameCamera(candidate, camera),
+        )
+        if (matchIndex !== -1) {
+          const remaining = suppressed.filter(
+            (_, index) => index !== matchIndex,
+          )
+          suppressedCamerasRef.current =
+            remaining.length > 0 ? remaining : null
+          return
+        }
+        suppressedCamerasRef.current = null
       }
 
-      suppressedCamerasRef.current = null
-      lastSyncedCameraRef.current = view
+      lastSyncedCameraRef.current = camera
       const next: MapSearch = {
         ...currentUrlValueRef.current,
-        lat: view.lat,
-        lon: view.lon,
-        z: view.zoom,
+        lat: camera.lat,
+        lon: camera.lon,
+        z: camera.zoom,
       }
       writeSearch(next, true)
-    })
-  }, [writeSearch])
+    },
+    [setMapView, writeSearch],
+  )
 
   const liveTileVersion = useLiveTileVersion()
   const { data: selectedStation } = useStationDetail(
@@ -574,8 +564,8 @@ export function MapPage() {
   function handleSelectStation(stationId: string) {
     setLiveSelection(null)
     setSelectedStationId(stationId)
-    useUiStore.getState().setPanel('stations')
-    useUiStore.getState().setPanelOpen(true)
+    setPanel('stations')
+    setPanelOpen(true)
   }
 
   function handleSelectLive(selection: LiveSelection) {
@@ -584,7 +574,7 @@ export function MapPage() {
   }
 
   function handleSelectBts(siteKey: string) {
-    // The store setter clears the station and live selections.
+    // The provider setter clears the station and live selections.
     setSelectedBtsSiteKey(siteKey)
   }
 
@@ -747,7 +737,7 @@ export function MapPage() {
             setMapTool('none')
           }
         }}
-        onViewChange={setMapView}
+        onViewChange={handleViewChange}
         showBuiltInControls={false}
       />
 
